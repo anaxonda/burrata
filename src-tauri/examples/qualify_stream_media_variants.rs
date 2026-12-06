@@ -747,7 +747,10 @@ async fn main() -> Result<(), String> {
     let profile =
         PathBuf::from(std::env::var_os(PROFILE_ENV).ok_or("Set BURRATA_STREAM_VARIANT_PROFILE")?);
     let (database_path, _lock) = open_profile(&profile, phase, &marker)?;
-    let store = Arc::new(Store::open(&database_path).map_err(|_| "Could not open marked Store")?);
+    let store = Arc::new(
+        burrata_lib::storage_open::open_store(&database_path)
+            .map_err(|_| "Could not open marked Store")?,
+    );
     let connections = Arc::new(ConnectionManager::new(store.clone()));
     let acquisition = Arc::new(AcquisitionManager::new_for_diagnostics(
         store.clone(),

@@ -1418,7 +1418,7 @@ mod tests {
         let root = temp_path.join("music");
         fs::create_dir(&root).unwrap();
         let manager = DirectoryBrowser::new(Arc::new(
-            Store::open(&temp_path.join("library.sqlite")).unwrap(),
+            crate::storage_open::open_store(&temp_path.join("library.sqlite")).unwrap(),
         ));
         let registered = manager.add_root(root.to_str().unwrap()).unwrap();
         (temp, manager, registered)

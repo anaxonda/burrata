@@ -52,7 +52,7 @@ mod tests {
 
     fn test_store() -> (tempfile::TempDir, Store) {
         let dir = tempfile::tempdir().unwrap();
-        let store = Store::open(&dir.path().join("aliases.sqlite")).unwrap();
+        let store = crate::storage_open::open_store(&dir.path().join("aliases.sqlite")).unwrap();
         (dir, store)
     }
 

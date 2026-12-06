@@ -3206,7 +3206,8 @@ mod tests {
 
     fn retry_test_store() -> (tempfile::TempDir, Store) {
         let directory = tempfile::tempdir().unwrap();
-        let store = Store::open(&directory.path().join("retry.sqlite")).unwrap();
+        let store =
+            crate::storage_open::open_store(&directory.path().join("retry.sqlite")).unwrap();
         (directory, store)
     }
 

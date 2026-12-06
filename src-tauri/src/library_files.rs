@@ -900,7 +900,7 @@ mod tests {
     fn f1_missing_configured_root_and_thirty_percent_threshold_trigger_banner() {
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("library.sqlite");
-        let store = Store::open(&db).unwrap();
+        let store = crate::storage_open::open_store(&db).unwrap();
 
         let missing_root = dir.path().join("missing-music");
         let settings = Settings {
@@ -1017,7 +1017,7 @@ mod tests {
     #[test]
     fn f1_storage_missing_filter_excludes_streaming_only_tracks() {
         let dir = tempfile::tempdir().unwrap();
-        let store = Store::open(&dir.path().join("library.sqlite")).unwrap();
+        let store = crate::storage_open::open_store(&dir.path().join("library.sqlite")).unwrap();
 
         let present_path = dir.path().join("present.flac");
         std::fs::write(&present_path, b"fLaC").unwrap();
@@ -1111,7 +1111,7 @@ mod tests {
     #[test]
     fn f2_relocate_assets_preview_apply_and_undo_relink_with_size_and_sha256_only() {
         let dir = tempfile::tempdir().unwrap();
-        let store = Store::open(&dir.path().join("library.sqlite")).unwrap();
+        let store = crate::storage_open::open_store(&dir.path().join("library.sqlite")).unwrap();
 
         let old_root = dir.path().join("OldMusic");
         let new_root = dir.path().join("MovedMusic");
@@ -1301,7 +1301,7 @@ mod tests {
     #[test]
     fn f2_filename_scan_is_bounded() {
         let dir = tempfile::tempdir().unwrap();
-        let store = Store::open(&dir.path().join("library.sqlite")).unwrap();
+        let store = crate::storage_open::open_store(&dir.path().join("library.sqlite")).unwrap();
         let old_root = dir.path().join("Old");
         let new_root = dir.path().join("New");
         std::fs::create_dir_all(&new_root).unwrap();
@@ -1336,7 +1336,7 @@ mod tests {
     #[test]
     fn f2_empty_hash_at_exact_path_marks_unverifiable_and_skips_relink() {
         let dir = tempfile::tempdir().unwrap();
-        let store = Store::open(&dir.path().join("library.sqlite")).unwrap();
+        let store = crate::storage_open::open_store(&dir.path().join("library.sqlite")).unwrap();
         let old_root = dir.path().join("Old");
         let new_root = dir.path().join("New");
         std::fs::create_dir_all(&new_root).unwrap();

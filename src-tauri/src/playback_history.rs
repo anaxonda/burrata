@@ -1216,7 +1216,8 @@ mod tests {
     #[test]
     fn restore_freeze_rejects_history_writes_and_thaws_on_abort() {
         let directory = tempdir().unwrap();
-        let store = Store::open(&directory.path().join("library.sqlite")).unwrap();
+        let store =
+            crate::storage_open::open_store(&directory.path().join("library.sqlite")).unwrap();
         let history = Arc::new(
             PlaybackHistory::open_with_barrier(
                 &directory.path().join("history.sqlite"),
@@ -1303,7 +1304,7 @@ mod tests {
     #[test]
     fn track_library_summary_counts_successful_sessions_not_playlist_occurrences() {
         let dir = tempdir().unwrap();
-        let store = Store::open(&dir.path().join("library.sqlite")).unwrap();
+        let store = crate::storage_open::open_store(&dir.path().join("library.sqlite")).unwrap();
         let history = PlaybackHistory::open(&dir.path().join("history.sqlite")).unwrap();
         let track = Track {
             id: "catalog:summary-track".into(),
@@ -1436,7 +1437,7 @@ mod tests {
     #[test]
     fn track_summary_keeps_distinct_session_ids_for_duplicate_timestamps() {
         let dir = tempdir().unwrap();
-        let store = Store::open(&dir.path().join("library.sqlite")).unwrap();
+        let store = crate::storage_open::open_store(&dir.path().join("library.sqlite")).unwrap();
         let history = PlaybackHistory::open(&dir.path().join("history.sqlite")).unwrap();
         let track = Track {
             id: "catalog:duplicate-time".into(),
@@ -1480,7 +1481,7 @@ mod tests {
     fn archived_url_snapshot_enriches_without_changing_history_identity_or_chapter() {
         let dir = tempdir().unwrap();
         let history = PlaybackHistory::open(&dir.path().join("playback-history.sqlite")).unwrap();
-        let store = Store::open(&dir.path().join("library.sqlite")).unwrap();
+        let store = crate::storage_open::open_store(&dir.path().join("library.sqlite")).unwrap();
         let url = "https://www.youtube.com/watch?v=History1234";
         let snapshot = imported_url_track(url);
         let chapter = serde_json::json!({"id":"chapter-3", "title":"Act III", "start":42.0});
@@ -1515,7 +1516,7 @@ mod tests {
     fn history_search_filters_after_enrichment_and_before_pagination() {
         let dir = tempdir().unwrap();
         let history = PlaybackHistory::open(&dir.path().join("playback-history.sqlite")).unwrap();
-        let store = Store::open(&dir.path().join("library.sqlite")).unwrap();
+        let store = crate::storage_open::open_store(&dir.path().join("library.sqlite")).unwrap();
         let url = "https://www.youtube.com/watch?v=History1234";
         let snapshot = imported_url_track(url);
         let mut repaired = snapshot.clone();
@@ -1552,7 +1553,7 @@ mod tests {
     fn unfiltered_history_pages_preserve_total_and_stable_tie_order() {
         let dir = tempdir().unwrap();
         let history = PlaybackHistory::open(&dir.path().join("history.sqlite")).unwrap();
-        let store = Store::open(&dir.path().join("library.sqlite")).unwrap();
+        let store = crate::storage_open::open_store(&dir.path().join("library.sqlite")).unwrap();
         let played_at = "2026-10-27T12:00:00Z";
         for index in 0..4 {
             let mut value = track();
@@ -1610,7 +1611,7 @@ mod tests {
     fn history_download_filter_uses_current_files_before_counting_and_paging() {
         let dir = tempdir().unwrap();
         let history = PlaybackHistory::open(&dir.path().join("history.sqlite")).unwrap();
-        let store = Store::open(&dir.path().join("library.sqlite")).unwrap();
+        let store = crate::storage_open::open_store(&dir.path().join("library.sqlite")).unwrap();
         for (index, name) in ["A", "B", "C", "D"].into_iter().enumerate() {
             let path = dir.path().join(format!("{name}.flac"));
             if index % 2 == 1 {
@@ -1670,7 +1671,7 @@ mod tests {
     fn history_duration_bounds_and_sort_apply_before_page_window_and_use_chapter_length() {
         let dir = tempdir().unwrap();
         let history = PlaybackHistory::open(&dir.path().join("playback-history.sqlite")).unwrap();
-        let store = Store::open(&dir.path().join("library.sqlite")).unwrap();
+        let store = crate::storage_open::open_store(&dir.path().join("library.sqlite")).unwrap();
         let mut long = track();
         long.id = "long".into();
         long.title = "Zulu".into();
@@ -1751,7 +1752,7 @@ mod tests {
     fn new_history_records_are_enriched_before_persistence() {
         let dir = tempdir().unwrap();
         let history = PlaybackHistory::open(&dir.path().join("playback-history.sqlite")).unwrap();
-        let store = Store::open(&dir.path().join("library.sqlite")).unwrap();
+        let store = crate::storage_open::open_store(&dir.path().join("library.sqlite")).unwrap();
         let url = "https://www.youtube.com/watch?v=History1234";
         let snapshot = imported_url_track(url);
         let mut repaired = snapshot.clone();
@@ -1772,7 +1773,7 @@ mod tests {
     fn recording_a_cached_search_result_keeps_it_out_of_the_library() {
         let dir = tempdir().unwrap();
         let history = PlaybackHistory::open(&dir.path().join("playback-history.sqlite")).unwrap();
-        let store = Store::open(std::path::Path::new(":memory:")).unwrap();
+        let store = crate::storage_open::open_store(std::path::Path::new(":memory:")).unwrap();
         let mut search_result = track();
         search_result.id = "youtube:search-result".into();
         search_result.provider = "youtube".into();
@@ -1808,7 +1809,7 @@ mod tests {
     fn opted_in_playlist_capture_is_independent_of_history_and_target_failures() {
         let dir = tempdir().unwrap();
         let history = PlaybackHistory::open(&dir.path().join("history.sqlite")).unwrap();
-        let store = Store::open(&dir.path().join("library.sqlite")).unwrap();
+        let store = crate::storage_open::open_store(&dir.path().join("library.sqlite")).unwrap();
         let station = crate::radio::get_radio_stations_saved(&store)
             .unwrap()
             .remove(0);
@@ -1861,7 +1862,7 @@ mod tests {
     fn radio_song_history_obeys_default_on_setting_and_dedupes_per_occurrence() {
         let dir = tempdir().unwrap();
         let history = PlaybackHistory::open(&dir.path().join("playback-history.sqlite")).unwrap();
-        let store = Store::open(&dir.path().join("library.sqlite")).unwrap();
+        let store = crate::storage_open::open_store(&dir.path().join("library.sqlite")).unwrap();
         assert!(include_radio_songs_in_history(&store).unwrap());
         let station = RadioStation {
             id: "station-1".into(),
@@ -2011,7 +2012,7 @@ mod tests {
     fn dedupe_fixture() -> (tempfile::TempDir, PlaybackHistory, Store) {
         let dir = tempdir().unwrap();
         let history = PlaybackHistory::open(&dir.path().join("history.sqlite")).unwrap();
-        let store = Store::open(&dir.path().join("library.sqlite")).unwrap();
+        let store = crate::storage_open::open_store(&dir.path().join("library.sqlite")).unwrap();
         (dir, history, store)
     }
 

@@ -152,10 +152,7 @@ fn load_groups(conn: &Connection, tracks: &[Track]) -> Result<Vec<LocalGroup>> {
     }
     Ok(groups.into_values().collect())
 }
-fn catalogs(
-    hooks: &dyn burrata_store::hooks::StoreHooks,
-    conn: &Connection,
-) -> Result<Vec<Catalog>> {
+fn catalogs(hooks: &dyn crate::hooks::StoreHooks, conn: &Connection) -> Result<Vec<Catalog>> {
     let refs = base_canonical_refs(conn, "album")?;
     let rows = conn
         .prepare("SELECT payload FROM library_entity_saves WHERE kind='album' ORDER BY id")
@@ -232,11 +229,11 @@ fn strict_track(local: &Track, source: &Track) -> bool {
     let isrc_local = local
         .isrc
         .as_deref()
-        .and_then(crate::recording_identity::normalize_isrc);
+        .and_then(burrata_core::recording_identity::normalize_isrc);
     let isrc_source = source
         .isrc
         .as_deref()
-        .and_then(crate::recording_identity::normalize_isrc);
+        .and_then(burrata_core::recording_identity::normalize_isrc);
     if isrc_local.is_some() && isrc_source.is_some() && isrc_local != isrc_source {
         return false;
     }
@@ -423,7 +420,7 @@ fn write_choice(conn: &Connection, group: &LocalGroup, target: &str, state: &str
     Ok(())
 }
 pub(super) fn reconcile(
-    hooks: &dyn burrata_store::hooks::StoreHooks,
+    hooks: &dyn crate::hooks::StoreHooks,
     conn: &Connection,
     tracks: &[Track],
 ) -> Result<Vec<Resolution>> {
@@ -540,7 +537,7 @@ fn asset_rank(asset: &LocalAsset) -> (bool, bool, u64, std::cmp::Reverse<String>
     )
 }
 pub(super) fn populate_bindings(
-    hooks: &dyn burrata_store::hooks::StoreHooks,
+    hooks: &dyn crate::hooks::StoreHooks,
     conn: &Connection,
     resolutions: &[Resolution],
 ) -> Result<()> {
@@ -702,7 +699,7 @@ pub(super) fn overlay(
 }
 
 fn match_page(
-    hooks: &dyn burrata_store::hooks::StoreHooks,
+    hooks: &dyn crate::hooks::StoreHooks,
     conn: &Connection,
     local_ref: &str,
     query: &str,
@@ -787,7 +784,7 @@ fn match_page(
 // runtime/identity evidence and numbered, one-to-one agreement throughout the
 // group, including its declared edition size.
 fn infer_cached_release_ownership(
-    hooks: &dyn burrata_store::hooks::StoreHooks,
+    hooks: &dyn crate::hooks::StoreHooks,
     conn: &Connection,
     release_ref: &str,
     listing_ids: &[String],
@@ -956,7 +953,7 @@ fn same_album_metadata(left: &LibraryEntity, right: &LibraryEntity) -> bool {
 impl Store {
     /// Report present, independently proven occurrences for this exact catalog edition.
     /// This projection never supplies playback paths or changes generic matching.
-    pub(crate) fn release_owned_listings(
+    pub fn release_owned_listings(
         &self,
         provider: &str,
         release_id: &str,
@@ -1129,7 +1126,7 @@ mod tests {
     #[test]
     fn unique_full_tracklist_links_reversibly_and_uses_present_local_files() {
         let dir = tempfile::tempdir().unwrap();
-        let store = Store::open(&dir.path().join("db")).unwrap();
+        let store = Store::open_for_test(&dir.path().join("db")).unwrap();
         let catalog = save_catalog(&store, "edition");
         let (local, path) = save_local(&store, dir.path(), 1);
         save_local(&store, dir.path(), 2);
@@ -1185,7 +1182,7 @@ mod tests {
             "rejected"
         );
         drop(store);
-        let reopened = Store::open(&dir.path().join("db")).unwrap();
+        let reopened = Store::open_for_test(&dir.path().join("db")).unwrap();
         assert_eq!(
             reopened
                 .list_library_entities("album", None, "", 200, 0)
@@ -1197,7 +1194,7 @@ mod tests {
     #[test]
     fn partial_numbered_album_links_only_the_nine_matching_occurrences() {
         let dir = tempfile::tempdir().unwrap();
-        let store = Store::open(&dir.path().join("db")).unwrap();
+        let store = Store::open_for_test(&dir.path().join("db")).unwrap();
         let mut entry: LibraryEntity = serde_json::from_value(json!({
             "id": "", "kind": "album", "name": "An Album", "artist": "An Artist",
             "provider": "spotify", "providerId": "ten-track-edition", "releaseDate": "2020",
@@ -1335,7 +1332,7 @@ mod tests {
     #[test]
     fn partial_or_multiple_editions_require_confirmation_and_stale_tokens_fail() {
         let dir = tempfile::tempdir().unwrap();
-        let store = Store::open(&dir.path().join("db")).unwrap();
+        let store = Store::open_for_test(&dir.path().join("db")).unwrap();
         let catalog = save_catalog(&store, "edition");
         let (local, _) = save_local(&store, dir.path(), 1);
         assert_eq!(
@@ -1393,7 +1390,7 @@ mod tests {
     #[test]
     fn embedded_release_identity_links_a_partial_album_to_the_verified_edition() {
         let dir = tempfile::tempdir().unwrap();
-        let store = Store::open(&dir.path().join("db")).unwrap();
+        let store = Store::open_for_test(&dir.path().join("db")).unwrap();
         save_catalog(&store, "edition");
         let mb = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
         store

@@ -301,7 +301,7 @@ mod tests {
     #[test]
     fn shared_identifier_never_overrides_recording_policy_or_measured_runtime() {
         let root = tempfile::tempdir().unwrap();
-        let store = crate::Store::open(&root.path().join("policy.sqlite")).unwrap();
+        let store = crate::storage_open::open_store(&root.path().join("policy.sqlite")).unwrap();
         let requested = crate::models::Track {
             title: "Synthetic Song".into(),
             artist: "Synthetic Artist".into(),
@@ -363,7 +363,8 @@ mod tests {
     #[test]
     fn identifier_link_requires_two_explicit_agreeing_observations() {
         let root = tempfile::tempdir().unwrap();
-        let store = crate::Store::open(&root.path().join("verification.sqlite")).unwrap();
+        let store =
+            crate::storage_open::open_store(&root.path().join("verification.sqlite")).unwrap();
         let mut requested = crate::models::Track {
             isrc: Some("USABC2600001".into()),
             ..Default::default()

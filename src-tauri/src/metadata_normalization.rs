@@ -153,7 +153,8 @@ mod tests {
         };
         let selected_catalog_before = track.clone();
         let temp = tempfile::tempdir().unwrap();
-        let store = crate::Store::open(&temp.path().join("catalog-identity.sqlite")).unwrap();
+        let store =
+            crate::storage_open::open_store(&temp.path().join("catalog-identity.sqlite")).unwrap();
         store.save_track(&track).unwrap();
         assert!(normalize_catalog_live_download(
             &mut track,

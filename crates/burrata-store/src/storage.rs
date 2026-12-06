@@ -1,7 +1,7 @@
-use crate::models::*;
 use burrata_core::browser_import::{
     snapshot_complete, snapshot_warnings, BrowserImportResult, BrowserSnapshot,
 };
+use burrata_core::models::*;
 use icu_normalizer::ComposingNormalizerBorrowed;
 use rusqlite::{
     functions::FunctionFlags, params, Connection, OpenFlags, OptionalExtension, Transaction,
@@ -19,11 +19,11 @@ use std::{
 use tokio::sync::{OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock};
 
 #[path = "storage_artist_links.rs"]
-pub(crate) mod artist_links;
+pub mod artist_links;
 #[path = "storage_bookmarks.rs"]
 pub mod bookmarks;
 #[path = "storage_downloads_playlist.rs"]
-pub(crate) mod downloads_playlist;
+pub mod downloads_playlist;
 #[path = "storage_library.rs"]
 pub mod library;
 #[path = "storage_local_albums.rs"]
@@ -32,16 +32,16 @@ pub mod local_albums;
 #[path = "storage_local_matches_tests.rs"]
 mod local_match_tests;
 #[path = "storage_local_matches.rs"]
-mod local_matches;
+pub mod local_matches;
 #[path = "storage_playlist_artwork.rs"]
 mod playlist_artwork;
 #[path = "storage_server_library.rs"]
 mod server_library;
 
 /// A dedicated retained cache for stable source locators, never stream URLs.
-pub(crate) const PLAYBACK_LOCATOR_CACHE_NAMESPACE: &str = "playback.matching-locators.v2";
-pub(crate) const ACOUSTID_VERIFICATION_NAMESPACE: &str = "playback.acoustid-verification.v1";
-pub(crate) const USER_CHOSEN_SOURCE_NAMESPACE: &str = "playback.user-chosen-source.v1";
+pub const PLAYBACK_LOCATOR_CACHE_NAMESPACE: &str = "playback.matching-locators.v2";
+pub const ACOUSTID_VERIFICATION_NAMESPACE: &str = "playback.acoustid-verification.v1";
+pub const USER_CHOSEN_SOURCE_NAMESPACE: &str = "playback.user-chosen-source.v1";
 
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct TrackPrefixEntry {
@@ -119,7 +119,7 @@ struct TrackPageRow {
 }
 
 /// Expand immutable snapshot references for runtime and portable backup readers.
-pub(crate) fn expand_playlist_snapshot_refs(
+pub fn expand_playlist_snapshot_refs(
     value: &mut serde_json::Value,
     mut read: impl FnMut(&str) -> Result<Option<serde_json::Value>>,
 ) -> Result<()> {
@@ -154,7 +154,7 @@ pub(crate) fn expand_playlist_snapshot_refs(
 }
 
 #[derive(Default)]
-pub(crate) struct RegisteredAssetPaths {
+pub struct RegisteredAssetPaths {
     by_path: std::collections::HashMap<String, Vec<(String, String)>>,
     by_name: std::collections::HashMap<std::ffi::OsString, std::collections::HashSet<String>>,
 }
@@ -195,7 +195,7 @@ impl RegisteredAssetPaths {
             .map(|(_, recording_id)| recording_id.as_str())
     }
 
-    pub(crate) fn other_recording(&self, path: &str, asset_id: &str) -> Option<&str> {
+    pub fn other_recording(&self, path: &str, asset_id: &str) -> Option<&str> {
         let key = burrata_core::relocate_log::asset_path_key(path);
         if let Some(owner) = self.owner_of_key(&key, asset_id) {
             return Some(owner);
@@ -251,7 +251,7 @@ fn reject_asset_path_owner(owner: Option<&str>, recording_id: &str) -> Result<()
 
 pub struct Store {
     playback_settings: std::sync::RwLock<Option<Settings>>,
-    pub(crate) playlist_incremental: Mutex<crate::playlist_incremental::Cache>,
+    pub playlist_incremental: Mutex<crate::playlist_incremental::Cache>,
     change_feed: Mutex<crate::change_feed::Ring>,
     connection: Mutex<Connection>,
     read_connections: Vec<Mutex<Connection>>,
@@ -263,16 +263,16 @@ pub struct Store {
     /// briefly so back-to-back lock loops cannot starve it.
     checkpoint_pending: std::sync::atomic::AtomicBool,
     wal_path: Option<PathBuf>,
-    pub(crate) hooks: Arc<dyn burrata_store::hooks::StoreHooks>,
+    pub hooks: Arc<dyn crate::hooks::StoreHooks>,
 }
 
 /// WAL size above which a startup checkpoint is worth running. SQLite must scan
 /// the whole WAL index on open, so a large leftover WAL slows every start.
-pub(crate) const WAL_STARTUP_CHECKPOINT_THRESHOLD: u64 = 8 * 1024 * 1024;
+pub const WAL_STARTUP_CHECKPOINT_THRESHOLD: u64 = 8 * 1024 * 1024;
 
 /// Outcome of a bounded checkpoint attempt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum CheckpointOutcome {
+pub enum CheckpointOutcome {
     Truncated,
     /// Readers or a writer kept the WAL from being fully reset.
     Incomplete,
@@ -289,7 +289,7 @@ fn wal_trace_enabled() -> bool {
 /// transaction is open on this connection. Restores the 5 s busy timeout.
 /// Under `BURRATA_STARTUP_TRACE=1` the SQLite result (busy flag, WAL frames,
 /// frames checkpointed) is written to stderr so an incomplete reset is visible.
-pub(crate) fn checkpoint_truncate(
+pub fn checkpoint_truncate(
     conn: &Connection,
     busy_timeout: std::time::Duration,
 ) -> std::result::Result<CheckpointOutcome, String> {
@@ -324,12 +324,12 @@ pub(crate) fn checkpoint_truncate(
 }
 
 /// Size of a `-wal` file, or 0 when absent.
-pub(crate) fn wal_len(wal_path: &Path) -> u64 {
+pub fn wal_len(wal_path: &Path) -> u64 {
     std::fs::metadata(wal_path).map(|m| m.len()).unwrap_or(0)
 }
 
 /// Checkpoint `conn` only when its WAL file exceeds `threshold`.
-pub(crate) fn checkpoint_if_wal_large(
+pub fn checkpoint_if_wal_large(
     conn: &std::sync::Mutex<Connection>,
     wal_path: Option<&Path>,
     threshold: u64,
@@ -344,7 +344,7 @@ pub(crate) fn checkpoint_if_wal_large(
 /// Bounded checkpoint that never queues on the connection mutex. While the
 /// connection is in use, a reader still pins the WAL, or a transaction is open,
 /// it retries until `budget` is spent; the last outcome is returned.
-pub(crate) fn checkpoint_locked(
+pub fn checkpoint_locked(
     conn: &std::sync::Mutex<Connection>,
     budget: std::time::Duration,
 ) -> std::result::Result<CheckpointOutcome, String> {
@@ -353,7 +353,7 @@ pub(crate) fn checkpoint_locked(
 
 /// `prepare` runs under the connection lock and `release_others` runs without
 /// it, both ahead of every attempt.
-pub(crate) fn checkpoint_locked_with(
+pub fn checkpoint_locked_with(
     conn: &std::sync::Mutex<Connection>,
     budget: std::time::Duration,
     prepare: impl Fn(&Connection),
@@ -391,7 +391,7 @@ impl Store {
     /// stepped but never reset keeps a read snapshot, and a held snapshot stops
     /// `wal_checkpoint(TRUNCATE)` from resetting the WAL. Readers that are
     /// mid-query are skipped.
-    pub(crate) fn release_read_snapshots(&self) {
+    pub fn release_read_snapshots(&self) {
         for reader in &self.read_connections {
             if let Ok(conn) = reader.try_lock() {
                 if !conn.is_autocommit() {
@@ -446,7 +446,7 @@ impl Store {
         outcome
     }
 
-    pub(crate) fn checkpoint_wal_if_large(
+    pub fn checkpoint_wal_if_large(
         &self,
         threshold: u64,
         busy_timeout: std::time::Duration,
@@ -461,7 +461,7 @@ impl Store {
         self.checkpoint_store(busy_timeout)
     }
 
-    pub(crate) fn checkpoint_wal(
+    pub fn checkpoint_wal(
         &self,
         busy_timeout: std::time::Duration,
     ) -> std::result::Result<CheckpointOutcome, String> {
@@ -472,7 +472,7 @@ impl Store {
 /// Read-only cache view used by request-scoped verifiers while a caller already
 /// holds the SQLite connection lock. Connection callers avoid recursively
 /// locking Store; expired cache entries remain unusable and are cleaned later.
-pub(crate) trait CachedProviderRead {
+pub trait CachedProviderRead {
     fn cached_provider_value(&self, namespace: &str, key: &str) -> Option<serde_json::Value>;
     fn cached_library_track(&self, id: &str) -> Option<Track>;
 }
@@ -526,7 +526,7 @@ impl CachedProviderRead for Connection {
 /// Minimal indexed identity needed by the deferred local audio facts worker.
 /// Unlike `LocalAsset`, this deliberately omits its hydrated catalog track.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct QualityFactsCandidate {
+pub struct QualityFactsCandidate {
     pub id: String,
     pub path: String,
     pub hash: String,
@@ -549,7 +549,7 @@ pub struct RestorePermit {
     _guard: OwnedRwLockWriteGuard<()>,
 }
 impl RestorePermit {
-    pub(crate) fn belongs_to(&self, barrier: &LibraryWriteBarrier) -> bool {
+    pub fn belongs_to(&self, barrier: &LibraryWriteBarrier) -> bool {
         Arc::ptr_eq(&self.barrier, barrier)
     }
 }
@@ -622,7 +622,8 @@ impl ConnectionWaitMetrics {
     }
 }
 
-struct MeasuredConnectionGuard<'a> {
+#[doc(hidden)]
+pub struct MeasuredConnectionGuard<'a> {
     guard: MutexGuard<'a, Connection>,
     metrics: Option<&'a ConnectionWaitMetrics>,
     operation: String,
@@ -680,8 +681,8 @@ pub struct MatchingEvidenceRecord {
     pub requested_fingerprint: String,
     pub source_provider: String,
     pub source_id: String,
-    pub policy: crate::recording_match::MatchLevel,
-    pub relationship: crate::recording_match::MatchRelationship,
+    pub policy: burrata_core::recording_match::MatchLevel,
+    pub relationship: burrata_core::recording_match::MatchRelationship,
     pub evidence: serde_json::Value,
 }
 #[derive(Debug, Clone)]
@@ -708,13 +709,11 @@ tokio::task_local! {
     static READ_ONLY_CATALOG_REQUEST: ();
 }
 
-pub(crate) fn catalog_request_is_read_only() -> bool {
+pub fn catalog_request_is_read_only() -> bool {
     READ_ONLY_CATALOG_REQUEST.try_with(|_| ()).is_ok()
 }
 
-pub(crate) async fn with_read_only_catalog_request<T>(
-    request: impl std::future::Future<Output = T>,
-) -> T {
+pub async fn with_read_only_catalog_request<T>(request: impl std::future::Future<Output = T>) -> T {
     READ_ONLY_CATALOG_REQUEST.scope((), request).await
 }
 
@@ -722,7 +721,7 @@ type Result<T> = std::result::Result<T, String>;
 /// Reserved collection identity for the automatically populated Downloads view.
 /// Collection names are user-editable and therefore are not used as identity.
 pub const DOWNLOADS_COLLECTION_ID: &str = "00000000-0000-4000-8000-000000000001";
-pub(crate) enum DownloadMoveCommitError {
+pub enum DownloadMoveCommitError {
     Rejected(String),
     Uncertain(String),
 }
@@ -828,7 +827,7 @@ fn update_download_organize_log(
     Ok(())
 }
 
-pub(crate) fn download_move_job_is_active(state: &str) -> bool {
+pub fn download_move_job_is_active(state: &str) -> bool {
     !matches!(state, "completed" | "failed" | "interrupted" | "cancelled")
 }
 
@@ -925,7 +924,7 @@ fn is_javascript_whitespace(character: char) -> bool {
     )
 }
 fn materialize_artist_asset_candidates(
-    hooks: &dyn burrata_store::hooks::StoreHooks,
+    hooks: &dyn crate::hooks::StoreHooks,
     conn: &Connection,
     requested: &std::collections::HashSet<String>,
     playback_sources: Option<&[Track]>,
@@ -1411,28 +1410,20 @@ impl Store {
         Ok(updated)
     }
 
-    pub fn open(path: &Path) -> Result<Self> {
-        Self::open_observed(path, |_| {})
+    /// Test-only: opens with `NoopStoreHooks`. Production code must pass real hooks.
+    #[cfg(test)]
+    pub(crate) fn open_for_test(path: &Path) -> Result<Self> {
+        Self::open(path, Arc::new(crate::hooks::NoopStoreHooks))
     }
 
-    pub fn open_with_hooks(
-        path: &Path,
-        hooks: Arc<dyn burrata_store::hooks::StoreHooks>,
-    ) -> Result<Self> {
-        Self::open_observed_with_hooks(path, |_| {}, hooks)
+    pub fn open(path: &Path, hooks: Arc<dyn crate::hooks::StoreHooks>) -> Result<Self> {
+        Self::open_observed(path, |_| {}, hooks)
     }
 
-    pub(crate) fn open_observed(
-        path: &Path,
-        mark: impl FnMut(crate::startup_phases::Phase),
-    ) -> Result<Self> {
-        Self::open_observed_with_hooks(path, mark, Arc::new(crate::store_hooks::AppStoreHooks))
-    }
-
-    pub(crate) fn open_observed_with_hooks(
+    pub fn open_observed(
         path: &Path,
         mut mark: impl FnMut(crate::startup_phases::Phase),
-        hooks: Arc<dyn burrata_store::hooks::StoreHooks>,
+        hooks: Arc<dyn crate::hooks::StoreHooks>,
     ) -> Result<Self> {
         let mut conn = Connection::open(path).map_err(err)?;
         crate::track_sort_text::register_sqlite(&conn)?;
@@ -1936,7 +1927,7 @@ impl Store {
             _guard: guard,
         })
     }
-    pub(crate) fn with_restore_connection<T>(
+    pub fn with_restore_connection<T>(
         &self,
         permit: &RestorePermit,
         operation: impl FnOnce(&Connection) -> Result<T>,
@@ -1947,7 +1938,7 @@ impl Store {
         let connection = self.lock_connection()?;
         operation(&connection)
     }
-    pub(crate) fn freeze_for_restore(
+    pub fn freeze_for_restore(
         self: &Arc<Self>,
         permit: &RestorePermit,
         expected_change_count: u64,
@@ -1964,7 +1955,7 @@ impl Store {
             armed: true,
         })
     }
-    pub(crate) fn change_count_for_restore(&self, permit: &RestorePermit) -> Result<u64> {
+    pub fn change_count_for_restore(&self, permit: &RestorePermit) -> Result<u64> {
         self.with_restore_connection(permit, |connection| {
             connection
                 .query_row("SELECT total_changes()", [], |row| row.get(0))
@@ -1972,7 +1963,8 @@ impl Store {
         })
     }
     #[track_caller]
-    fn lock_connection(&self) -> Result<MeasuredConnectionGuard<'_>> {
+    #[doc(hidden)]
+    pub fn lock_connection(&self) -> Result<MeasuredConnectionGuard<'_>> {
         if catalog_request_is_read_only() {
             return Err("This catalog request is read-only".into());
         }
@@ -2084,7 +2076,7 @@ impl Store {
     /// Run a read-only snapshot operation while holding the library connection
     /// mutex. Backup coordination always acquires this guard before the
     /// playback-history guard.
-    pub(crate) fn with_backup_connection<T>(
+    pub fn with_backup_connection<T>(
         &self,
         operation: impl FnOnce(&Connection) -> Result<T>,
     ) -> Result<T> {
@@ -2116,7 +2108,7 @@ impl Store {
     }
     /// Playback consumes a coherent in-memory snapshot. Saves refresh it only
     /// after SQLite commits; backup restore replaces the Store on restart.
-    pub(crate) fn playback_settings(&self) -> Result<Settings> {
+    pub fn playback_settings(&self) -> Result<Settings> {
         if let Some(settings) = self.playback_settings.read().map_err(err)?.as_ref() {
             return Ok(settings.clone());
         }
@@ -2158,8 +2150,8 @@ impl Store {
         burrata_core::dj_target_root::target_root(&settings.dj_xml_target_music_root)
             .map(|_| ())?;
         let mut settings = settings.clone();
-        if settings.download_layout == crate::models::DownloadLayout::ArtistAlbum {
-            settings.download_layout = crate::models::DownloadLayout::LidarrJellyfin;
+        if settings.download_layout == burrata_core::models::DownloadLayout::ArtistAlbum {
+            settings.download_layout = burrata_core::models::DownloadLayout::LidarrJellyfin;
         }
         // Exact is internal; a user setting is Strict or Flexible.
         settings.matching_level = settings.matching_level.user_mode();
@@ -2170,14 +2162,14 @@ impl Store {
         *self.playback_settings.write().map_err(err)? = Some(settings);
         Ok(())
     }
-    pub(crate) fn minimum_profile_reader(&self) -> Result<Option<&'static str>> {
+    pub fn minimum_profile_reader(&self) -> Result<Option<&'static str>> {
         let conn = self.lock_connection()?;
         self.hooks.profile_minimum_reader(&conn)
     }
 
     /// Read an exact settings key from committed state without holding the
     /// writer mutex when a WAL reader is available.
-    pub(crate) fn read_json_preference_raw(&self, key: &str) -> Result<Option<String>> {
+    pub fn read_json_preference_raw(&self, key: &str) -> Result<Option<String>> {
         let conn = self.lock_read_connection()?;
         conn.query_row("SELECT value FROM settings WHERE key=?1", [key], |row| {
             row.get(0)
@@ -2460,7 +2452,7 @@ impl Store {
     }
     /// Durable state owned by the playlist synchronizer. Keeping this in SQLite means
     /// source bindings and immutable snapshots survive a missing or moved playlist file.
-    pub(crate) fn playlist_sync_generation(&self) -> Result<(i64, i64)> {
+    pub fn playlist_sync_generation(&self) -> Result<(i64, i64)> {
         let conn = self.lock_connection()?;
         let generation = conn
             .query_row(
@@ -2474,13 +2466,13 @@ impl Store {
             .map_err(err)?;
         Ok((generation, external))
     }
-    pub(crate) fn local_match_dependency_paths(&self) -> Result<Vec<String>> {
+    pub fn local_match_dependency_paths(&self) -> Result<Vec<String>> {
         let conn = self.lock_connection()?;
         let mut statement = conn.prepare("SELECT DISTINCT a.path FROM local_assets a JOIN local_match_dependencies d ON d.asset_id=a.id ORDER BY a.path").map_err(err)?;
         let rows = statement.query_map([], |row| row.get(0)).map_err(err)?;
         rows.collect::<std::result::Result<_, _>>().map_err(err)
     }
-    pub(crate) fn playlist_asset_paths(&self, id: &str) -> Result<Vec<String>> {
+    pub fn playlist_asset_paths(&self, id: &str) -> Result<Vec<String>> {
         let conn = self.lock_connection()?;
         let mut statement = conn.prepare("WITH member_recordings AS (
             SELECT recording_id FROM collection_members WHERE collection_id=?1
@@ -2493,7 +2485,7 @@ impl Store {
         let rows = statement.query_map([id], |row| row.get(0)).map_err(err)?;
         rows.collect::<std::result::Result<_, _>>().map_err(err)
     }
-    pub(crate) fn playlist_mirror_revision(&self, id: &str) -> Result<(i64, i64, i64)> {
+    pub fn playlist_mirror_revision(&self, id: &str) -> Result<(i64, i64, i64)> {
         let conn = self.lock_connection()?;
         let (global, revision) = conn.query_row("SELECT global,COALESCE((SELECT revision FROM playlist_sync_dirty WHERE collection_id=?1),0) FROM playlist_sync_epoch WHERE id=1", [id], |row| Ok((row.get(0)?,row.get(1)?))).map_err(err)?;
         let external = conn
@@ -2501,20 +2493,16 @@ impl Store {
             .map_err(err)?;
         Ok((global, external, revision))
     }
-    pub(crate) fn automation_changes(
-        &self,
-        since: u64,
-        limit: usize,
-    ) -> Result<crate::change_feed::Page> {
+    pub fn automation_changes(&self, since: u64, limit: usize) -> Result<crate::change_feed::Page> {
         let conn = self.lock_connection()?;
         let mut cache = self.change_feed.lock().map_err(err)?;
         cache.page(&conn, since, limit).map_err(err)
     }
 
-    pub(crate) fn playlist_sync_revisions(&self) -> Result<crate::playlist_incremental::Revisions> {
+    pub fn playlist_sync_revisions(&self) -> Result<crate::playlist_incremental::Revisions> {
         crate::playlist_incremental::revisions(&*self.lock_connection()?)
     }
-    pub(crate) fn playlist_snapshot_revision(&self, key: &str) -> Result<String> {
+    pub fn playlist_snapshot_revision(&self, key: &str) -> Result<String> {
         self.lock_connection()?
             .query_row(
                 "SELECT json_extract(value,'$.revision') FROM settings WHERE key=?1",
@@ -2668,7 +2656,7 @@ impl Store {
         source_provider: &str,
         source_id: &str,
         evaluator_version: &str,
-        policy: crate::recording_match::MatchLevel,
+        policy: burrata_core::recording_match::MatchLevel,
     ) -> Result<String> {
         if requested_track_id.trim().is_empty()
             || requested_track_id.len() > 512
@@ -2759,7 +2747,7 @@ impl Store {
         source_provider: &str,
         source_id: &str,
         evaluator_version: &str,
-        policy: crate::recording_match::MatchLevel,
+        policy: burrata_core::recording_match::MatchLevel,
     ) -> Result<Option<MatchingEvidenceRecord>> {
         let key = Self::matching_evidence_cache_key(
             requested_track_id,
@@ -2795,7 +2783,7 @@ impl Store {
     /// Retain identity evidence independently of its refresh age. Callers must
     /// store and validate their own provenance, fingerprint and fetchedAt.
     /// Unlike ordinary provider responses this evidence never expires by age.
-    pub(crate) fn set_retained_provider_cache(
+    pub fn set_retained_provider_cache(
         &self,
         namespace: &str,
         key: &str,
@@ -2809,7 +2797,7 @@ impl Store {
 
     /// Only this explicit API can retain a playback locator. The general
     /// retained-provider API remains restricted to artist evidence.
-    pub(crate) fn set_retained_playback_locator(
+    pub fn set_retained_playback_locator(
         &self,
         key: &str,
         payload: &serde_json::Value,
@@ -2822,7 +2810,7 @@ impl Store {
 
     /// AcoustID verdicts are bound to one exact source and requested
     /// recording, so they never expire by age.
-    pub(crate) fn set_retained_acoustid_verification(
+    pub fn set_retained_acoustid_verification(
         &self,
         key: &str,
         payload: &serde_json::Value,
@@ -2833,16 +2821,13 @@ impl Store {
         self.write_retained_provider_cache(ACOUSTID_VERIFICATION_NAMESPACE, key, payload)
     }
 
-    pub(crate) fn retained_acoustid_verification(
-        &self,
-        key: &str,
-    ) -> Result<Option<serde_json::Value>> {
+    pub fn retained_acoustid_verification(&self, key: &str) -> Result<Option<serde_json::Value>> {
         self.get_provider_cache(ACOUSTID_VERIFICATION_NAMESPACE, key)
     }
 
     /// A source the user explicitly chose for one requested recording with
     /// "Play anyway". It is a user override, never a verification result.
-    pub(crate) fn set_user_chosen_playback_source(
+    pub fn set_user_chosen_playback_source(
         &self,
         track_id: &str,
         payload: &serde_json::Value,
@@ -2853,10 +2838,7 @@ impl Store {
         self.write_retained_provider_cache(USER_CHOSEN_SOURCE_NAMESPACE, track_id, payload)
     }
 
-    pub(crate) fn user_chosen_playback_source(
-        &self,
-        track_id: &str,
-    ) -> Result<Option<serde_json::Value>> {
+    pub fn user_chosen_playback_source(&self, track_id: &str) -> Result<Option<serde_json::Value>> {
         if track_id.trim().is_empty() || track_id.len() > 512 {
             return Ok(None);
         }
@@ -2865,7 +2847,7 @@ impl Store {
             .filter(|value| !value.is_null()))
     }
 
-    pub(crate) fn clear_user_chosen_playback_source(&self, track_id: &str) -> Result<()> {
+    pub fn clear_user_chosen_playback_source(&self, track_id: &str) -> Result<()> {
         self.lock_connection()?
             .execute(
                 "DELETE FROM provider_cache WHERE namespace=?1 AND key=?2",
@@ -2875,14 +2857,14 @@ impl Store {
         Ok(())
     }
 
-    pub(crate) fn retained_catalog_duration(
+    pub fn retained_catalog_duration(
         &self,
         fingerprint: &str,
     ) -> Result<Option<serde_json::Value>> {
         self.get_provider_cache("playback.verified-catalog-duration.v1", fingerprint)
     }
 
-    pub(crate) fn retain_catalog_duration(
+    pub fn retain_catalog_duration(
         &self,
         fingerprint: &str,
         evidence: &serde_json::Value,
@@ -2908,14 +2890,14 @@ impl Store {
     }
 
     /// Retain only a scorer-produced notice, separately from imported track metadata.
-    pub(crate) fn save_local_alternative_notice(
+    pub fn save_local_alternative_notice(
         &self,
         asset: &LocalAsset,
         requested: &Track,
         actual_title: &str,
-        assessment: &crate::recording_match::MatchAssessment,
+        assessment: &burrata_core::recording_match::MatchAssessment,
     ) -> Result<()> {
-        use crate::recording_match::{MatchAction, MatchRelationship};
+        use burrata_core::recording_match::{MatchAction, MatchRelationship};
         let bounded = |text: &str| {
             !text.trim().is_empty() && text.len() <= 512 && !text.chars().any(char::is_control)
         };
@@ -2964,7 +2946,7 @@ impl Store {
     }
 
     /// Resolve a retained notice only against the registered asset and current recording identity.
-    pub(crate) fn local_alternative_notice(
+    pub fn local_alternative_notice(
         &self,
         asset: &LocalAsset,
         requested: &Track,
@@ -3116,7 +3098,7 @@ impl Store {
     }
     /// Register recently browsed tracks for ID-based actions without promoting them
     /// to the Library or replacing source metadata on an existing listing.
-    pub(crate) fn cache_missing_tracks(&self, tracks: &[Track]) -> Result<()> {
+    pub fn cache_missing_tracks(&self, tracks: &[Track]) -> Result<()> {
         if tracks.is_empty() {
             return Ok(());
         }
@@ -3315,7 +3297,7 @@ impl Store {
     }
 
     /// Record navigation-only artist credits on the still-matching saved listing.
-    pub(crate) fn cache_spotify_artist_navigation(
+    pub fn cache_spotify_artist_navigation(
         &self,
         id: &str,
         provider_id: &str,
@@ -3476,7 +3458,7 @@ impl Store {
 
     /// Refuse a Search join when the same locator has been saved against
     /// different recordings, even if the other listing is not in this page.
-    pub(crate) fn playback_source_is_unambiguous(
+    pub fn playback_source_is_unambiguous(
         &self,
         track_id: &str,
         provider_id: &str,
@@ -3496,7 +3478,7 @@ impl Store {
 
     /// Returns a private digest of the verified mapping, regardless of its
     /// expiry. Refreshing `expires_at` or `updated_at` does not change it.
-    pub(crate) fn verified_playback_source_mapping_fingerprint(
+    pub fn verified_playback_source_mapping_fingerprint(
         &self,
         track_id: &str,
         fingerprint: &str,
@@ -5282,7 +5264,7 @@ impl Store {
 
     /// Saved playlists the user made in the sidebar: not deleted, not bound to
     /// an online account playlist and not created by an import.
-    pub(crate) fn user_created_playlist_ids(&self) -> Result<Vec<String>> {
+    pub fn user_created_playlist_ids(&self) -> Result<Vec<String>> {
         fn collect(
             value: &serde_json::Value,
             keys: &[&str],
@@ -5365,10 +5347,10 @@ impl Store {
     /// Fill only empty fields of one saved listing from a verified exact
     /// catalog match. Manual edits and existing values are never replaced.
     /// Returns the names of the fields written.
-    pub(crate) fn apply_playlist_enrichment(
+    pub fn apply_playlist_enrichment(
         &self,
         track_id: &str,
-        found: &crate::playlist_enrichment::EnrichmentFields,
+        found: &burrata_core::playlist_enrichment::EnrichmentFields,
         provenance: &serde_json::Value,
     ) -> Result<Vec<&'static str>> {
         use serde_json::{json, Value};
@@ -5423,7 +5405,7 @@ impl Store {
         if let Some(isrc) = found
             .isrc
             .as_deref()
-            .and_then(crate::recording_identity::normalize_isrc)
+            .and_then(burrata_core::recording_identity::normalize_isrc)
         {
             if empty(&metadata["isrc"]) && !manual_field("isrc") {
                 metadata["isrc"] = json!(isrc);
@@ -5477,11 +5459,9 @@ impl Store {
         Ok(if changed == 1 { filled } else { Vec::new() })
     }
 
-    #[cfg(test)]
-    pub(crate) fn insert_test_browser_import_payload(
-        &self,
-        payload: &serde_json::Value,
-    ) -> Result<()> {
+    /// Test-only helper (used by app tests); not part of the stable API.
+    #[doc(hidden)]
+    pub fn insert_test_browser_import_payload(&self, payload: &serde_json::Value) -> Result<()> {
         let conn = self.lock_connection()?;
         let id = uuid::Uuid::new_v4().to_string();
         conn.execute(
@@ -6359,7 +6339,7 @@ impl Store {
         &self,
         collection_id: &str,
         tracks: &[Track],
-        sections: &[crate::portable_playlist::NamedItem],
+        sections: &[burrata_core::portable_playlist::NamedItem],
         assignments: &[Option<String>],
     ) -> Result<()> {
         const MAX_SECTIONS: usize = 256;
@@ -6445,7 +6425,7 @@ impl Store {
                 |row| row.get(0),
             )
             .map_err(err)?;
-        let mut hierarchy: crate::playlist_hierarchy::PlaylistHierarchy =
+        let mut hierarchy: burrata_core::playlist_hierarchy::PlaylistHierarchy =
             serde_json::from_str(&raw).map_err(err)?;
         let placement = hierarchy
             .playlists
@@ -6464,7 +6444,7 @@ impl Store {
                 .map(|section| section.id.clone())
                 .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
             token_to_local.insert(section.id.as_str(), id.clone());
-            updated_sections.push(crate::playlist_hierarchy::PlaylistSection {
+            updated_sections.push(burrata_core::playlist_hierarchy::PlaylistSection {
                 id,
                 name: section.name.clone(),
                 position: position as u32,
@@ -6485,7 +6465,7 @@ impl Store {
                 })
                 .transpose()?;
         }
-        crate::playlist_hierarchy::validate(&hierarchy)?;
+        burrata_core::playlist_hierarchy::validate(&hierarchy)?;
         let encoded = serde_json::to_string(&hierarchy).map_err(err)?;
         tx.execute(
             "INSERT INTO settings(key,value) VALUES('playlistHierarchy.v1',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
@@ -6800,10 +6780,7 @@ impl Store {
     }
     /// Full stored snapshots for a browser-owned playlist collection, newest first.
     /// Each payload contains that capture's actual track list rather than the cumulative membership union.
-    pub(crate) fn browser_snapshot_headers(
-        &self,
-        collection_id: &str,
-    ) -> Result<Vec<(String, String)>> {
+    pub fn browser_snapshot_headers(&self, collection_id: &str) -> Result<Vec<(String, String)>> {
         let conn = self.lock_connection()?;
         let mut statement = conn.prepare("SELECT s.id,s.fetched_at FROM browser_sources b JOIN chart_snapshots s ON s.source_url=b.source_url AND s.provider=b.provider WHERE b.collection_id=?1 ORDER BY s.fetched_at DESC,s.rowid DESC").map_err(err)?;
         let rows = statement
@@ -6811,7 +6788,7 @@ impl Store {
             .map_err(err)?;
         rows.collect::<std::result::Result<_, _>>().map_err(err)
     }
-    pub(crate) fn raw_chart_snapshot(&self, id: &str) -> Result<Chart> {
+    pub fn raw_chart_snapshot(&self, id: &str) -> Result<Chart> {
         let raw: String = self
             .lock_connection()?
             .query_row(
@@ -6924,7 +6901,7 @@ impl Store {
     }
     /// Jobs whose state is not terminal. Startup only needs these, and decoding
     /// the whole download history there delayed every launch.
-    pub(crate) fn list_unfinished_jobs(&self) -> Result<Vec<DownloadJob>> {
+    pub fn list_unfinished_jobs(&self) -> Result<Vec<DownloadJob>> {
         let conn = self.lock_connection()?;
         let mut stmt = conn
             .prepare(
@@ -6953,7 +6930,7 @@ impl Store {
         tx.commit().map_err(err)
     }
 
-    pub(crate) fn preflight_download_move(
+    pub fn preflight_download_move(
         &self,
         asset_id: &str,
         hash: &str,
@@ -6970,7 +6947,7 @@ impl Store {
 
     /// Change the location while preserving the asset and recording identity.
     /// The file publisher keeps the old name until this commits.
-    pub(crate) fn commit_download_move(
+    pub fn commit_download_move(
         &self,
         asset_id: &str,
         hash: &str,
@@ -6980,7 +6957,7 @@ impl Store {
         self.commit_download_move_with_log(asset_id, hash, old_path, new_path, None)
     }
 
-    pub(crate) fn commit_download_move_with_log(
+    pub fn commit_download_move_with_log(
         &self,
         asset_id: &str,
         hash: &str,
@@ -7041,7 +7018,7 @@ impl Store {
         tx.commit()
             .map_err(|error| DownloadMoveCommitError::Uncertain(err(error)))
     }
-    pub(crate) fn last_download_organize_entries(
+    pub fn last_download_organize_entries(
         &self,
         root: &str,
     ) -> Result<Vec<burrata_core::download_organize::OrganizeEntry>> {
@@ -7064,7 +7041,7 @@ impl Store {
 
     /// A filesystem freshness observation must not add the asset's recording
     /// to the Library. Update only the still-matching asset and keep its tags.
-    pub(crate) fn remember_directory_asset_fingerprint(
+    pub fn remember_directory_asset_fingerprint(
         &self,
         asset: &LocalAsset,
         fingerprint: &serde_json::Value,
@@ -7091,7 +7068,7 @@ impl Store {
         .map_err(err)?;
         Ok(())
     }
-    pub(crate) fn save_flexible_excerpt_asset(
+    pub fn save_flexible_excerpt_asset(
         &self,
         asset: &LocalAsset,
         request_fingerprint: &str,
@@ -7110,12 +7087,12 @@ impl Store {
             .map(decode::<Settings>)
             .transpose()?
             .unwrap_or_default();
-        if settings.matching_level != crate::recording_match::MatchLevel::Flexible
+        if settings.matching_level != burrata_core::recording_match::MatchLevel::Flexible
             || !settings.background_source_preparation
             || !settings.streaming_fallback_enabled
             || burrata_core::track_fingerprint::request_fingerprint_with_options(
                 &asset.track,
-                crate::recording_match::MatchLevel::Flexible,
+                burrata_core::recording_match::MatchLevel::Flexible,
                 settings.flexible_matching,
             ) != request_fingerprint
             || asset.track.provenance["automaticExcerpt"]["requestFingerprint"].as_str()
@@ -7123,7 +7100,7 @@ impl Store {
             || !self.hooks.asset_proof_is_eligible_with_options(
                 &asset.track,
                 &asset.track.provenance,
-                crate::recording_match::MatchLevel::Flexible,
+                burrata_core::recording_match::MatchLevel::Flexible,
                 settings.flexible_matching,
             )
         {
@@ -7144,7 +7121,7 @@ impl Store {
         if current_track.is_none_or(|track| {
             burrata_core::track_fingerprint::request_fingerprint_with_options(
                 &track,
-                crate::recording_match::MatchLevel::Flexible,
+                burrata_core::recording_match::MatchLevel::Flexible,
                 settings.flexible_matching,
             ) != request_fingerprint
         }) {
@@ -7221,7 +7198,7 @@ impl Store {
         raw.map(decode).transpose()
     }
     /// Lyrics-only publication updates the file hash without changing recording metadata or membership.
-    pub(crate) fn save_lyric_asset(&self, asset: &LocalAsset, prior_hash: &str) -> Result<()> {
+    pub fn save_lyric_asset(&self, asset: &LocalAsset, prior_hash: &str) -> Result<()> {
         let conn = self.lock_connection()?;
         let changed=conn.execute("UPDATE local_assets SET hash=?1,payload=?2 WHERE id=?3 AND hash=?4 AND path=?5 AND recording_id=(SELECT recording_id FROM catalog_listings WHERE id=?6)",params![asset.hash,encode(asset)?,asset.id,prior_hash,asset.path,asset.recording_id]).map_err(err)?;
         if changed != 1 {
@@ -7823,7 +7800,7 @@ impl Store {
         Ok(result)
     }
     /// Lightweight membership lookup for exports: no audio/track payload hydration.
-    pub(crate) fn registered_asset_paths(
+    pub fn registered_asset_paths(
         &self,
         paths: &[String],
     ) -> Result<std::collections::HashSet<String>> {
@@ -8335,7 +8312,7 @@ impl Store {
     }
 
     /// List registered assets whose stored path is beneath `old_root`.
-    pub(crate) fn list_assets_under_root(&self, old_root: &str) -> Result<Vec<LocalAsset>> {
+    pub fn list_assets_under_root(&self, old_root: &str) -> Result<Vec<LocalAsset>> {
         let trimmed = old_root.trim();
         if trimmed.is_empty() {
             return Ok(Vec::new());
@@ -8366,7 +8343,7 @@ impl Store {
         Ok(assets)
     }
 
-    pub(crate) fn registered_asset_path_map(&self) -> Result<RegisteredAssetPaths> {
+    pub fn registered_asset_path_map(&self) -> Result<RegisteredAssetPaths> {
         let conn = self.lock_connection()?;
         Self::read_registered_asset_paths(&conn)
     }
@@ -8528,7 +8505,7 @@ impl Store {
         reject_asset_path_owner(owner.as_deref(), recording_id)
     }
 
-    pub(crate) fn locate_missing_track_file(
+    pub fn locate_missing_track_file(
         &self,
         track_id: &str,
         asset_id: &str,
@@ -8559,7 +8536,7 @@ impl Store {
         Ok(())
     }
 
-    pub(crate) fn apply_relocate_assets_tx(
+    pub fn apply_relocate_assets_tx(
         &self,
         log: &burrata_core::relocate_log::RelocateMoveLog,
     ) -> Result<usize> {
@@ -8630,7 +8607,7 @@ impl Store {
         Ok(updated)
     }
 
-    pub(crate) fn get_relocate_assets_log(
+    pub fn get_relocate_assets_log(
         &self,
     ) -> Result<Option<burrata_core::relocate_log::RelocateMoveLog>> {
         let conn = self.lock_connection()?;
@@ -8645,7 +8622,7 @@ impl Store {
         raw.map(decode).transpose()
     }
 
-    pub(crate) fn undo_relocate_assets_tx(
+    pub fn undo_relocate_assets_tx(
         &self,
     ) -> Result<burrata_core::relocate_log::UndoRelocateAssetsResult> {
         let _permit = self.try_library_write()?;
@@ -8708,11 +8685,7 @@ impl Store {
         })
     }
 
-    pub(crate) fn remove_missing_track_file_record(
-        &self,
-        track_id: &str,
-        asset_id: &str,
-    ) -> Result<()> {
+    pub fn remove_missing_track_file_record(&self, track_id: &str, asset_id: &str) -> Result<()> {
         let _permit = self.try_library_write()?;
         let mut conn = self.lock_connection()?;
         let tx = conn
@@ -8782,7 +8755,7 @@ impl Store {
     /// Select the bounded identity-only batch consumed by deferred technical-facts work.
     /// The pending predicate and ordering match `list_assets_needing_quality_facts`, but this
     /// avoids hydrating catalog tracks while holding the shared Store connection mutex.
-    pub(crate) fn list_quality_facts_candidates(
+    pub fn list_quality_facts_candidates(
         &self,
         limit: usize,
     ) -> Result<Vec<QualityFactsCandidate>> {
@@ -8808,7 +8781,7 @@ impl Store {
         &self,
         asset_id: &str,
         expected_hash: &str,
-        facts: &crate::models::AudioFacts,
+        facts: &burrata_core::models::AudioFacts,
     ) -> Result<()> {
         let conn = self.lock_connection()?;
         let (hash, payload): (String, String) = conn
@@ -9464,7 +9437,7 @@ fn upsert_track(conn: &Connection, track: &Track, promote: bool) -> Result<()> {
     )
     .map_err(err)?;
     let mut metadata = serde_json::to_value(track).map_err(err)?;
-    crate::metadata_normalization::repair_legacy_youtube_caption(&mut metadata);
+    repair_legacy_youtube_caption(&mut metadata);
     let old: Option<String> = conn
         .query_row(
             "SELECT metadata FROM catalog_listings WHERE provider=?1 AND provider_id=?2",
@@ -9475,9 +9448,9 @@ fn upsert_track(conn: &Connection, track: &Track, promote: bool) -> Result<()> {
     let now = chrono::Utc::now().to_rfc3339();
     if let Some(old) = old {
         let mut old: serde_json::Value = decode(old)?;
-        crate::metadata_normalization::repair_legacy_youtube_caption(&mut old);
+        repair_legacy_youtube_caption(&mut old);
         burrata_core::import_evidence::merge_evidence(&old, &mut metadata);
-        crate::metadata_normalization::preserve_structured_youtube_search_fields(
+        burrata_core::metadata_normalization::preserve_structured_youtube_search_fields(
             &old,
             &mut metadata,
         );
@@ -9804,7 +9777,7 @@ fn listing_duplicate_key(metadata: &serde_json::Value) -> (String, i64) {
     if title.is_empty() || artist.is_empty() {
         return (String::new(), pref);
     }
-    let parsed = crate::recording_identity::parse_recording_text(&title);
+    let parsed = burrata_core::recording_identity::parse_recording_text(&title);
     let base = if parsed.parsing_incomplete {
         title.clone()
     } else {
@@ -9814,21 +9787,21 @@ fn listing_duplicate_key(metadata: &serde_json::Value) -> (String, i64) {
         .annotations
         .iter()
         .filter(|annotation| {
-            annotation.kind == crate::recording_identity::AnnotationKind::SemanticVersion
+            annotation.kind == burrata_core::recording_identity::AnnotationKind::SemanticVersion
         })
-        .map(|annotation| crate::recording_identity::search_fold(&annotation.value))
+        .map(|annotation| burrata_core::recording_identity::search_fold(&annotation.value))
         .collect();
     let version = text("version");
     if !version.is_empty() {
-        versions.push(crate::recording_identity::search_fold(&version));
+        versions.push(burrata_core::recording_identity::search_fold(&version));
     }
     versions.retain(|value| !value.is_empty() && !value.contains("remaster"));
     versions.sort();
     versions.dedup();
     let key = format!(
         "{}{sep}{}{sep}{}",
-        crate::recording_identity::search_fold(&artist),
-        crate::recording_identity::search_fold(&base),
+        burrata_core::recording_identity::search_fold(&artist),
+        burrata_core::recording_identity::search_fold(&base),
         versions.join(","),
         sep = LISTING_SEARCH_SEPARATOR
     );
@@ -9946,7 +9919,7 @@ fn fast_asset_sort_track(
 /// occurrence separate. Page chapter JSON and ordering never pass through an
 /// ID-keyed output map. No state is cached beyond this connection-locked call.
 fn hydrate_page_tracks(
-    hooks: &dyn burrata_store::hooks::StoreHooks,
+    hooks: &dyn crate::hooks::StoreHooks,
     conn: &Connection,
     tracks: Vec<Track>,
 ) -> Result<Vec<Track>> {
@@ -9954,7 +9927,7 @@ fn hydrate_page_tracks(
 }
 
 fn hydrate_track_batches(
-    hooks: &dyn burrata_store::hooks::StoreHooks,
+    hooks: &dyn crate::hooks::StoreHooks,
     conn: &Connection,
     tracks: Vec<Track>,
     include_cross_recording_matches: bool,
@@ -9979,7 +9952,7 @@ fn hydrate_track_batches(
 }
 
 fn hydrate_track_chunk(
-    hooks: &dyn burrata_store::hooks::StoreHooks,
+    hooks: &dyn crate::hooks::StoreHooks,
     conn: &Connection,
     tracks: Vec<Track>,
     include_cross_recording_matches: bool,
@@ -10148,7 +10121,7 @@ type AnalysisHydrationRow = (String, String, String);
 type SelectedHydrationAsset = (AssetHydrationRow, Option<AnalysisHydrationRow>, bool);
 
 /// Recheck request-scoped file reuse after queue/settings changes; never a merge.
-pub(crate) fn local_asset_matches_request(
+pub fn local_asset_matches_request(
     store: &Store,
     request: &Track,
     asset: &LocalAsset,
@@ -10380,11 +10353,10 @@ fn backfill_asset_durations(conn: &Connection) -> Result<()> {
     tx.commit().map_err(err)
 }
 
-pub(crate) const SOULSEEK_REPAIR_MARKER: &str = "migration.soulseekMetadataRepair.v1";
-pub(crate) const SOULSEEK_REPAIR_CURSOR_KEY: &str = "migration.soulseekMetadataRepair.cursor.v1";
-pub(crate) const SOULSEEK_REPAIR_BATCH_LIMIT: usize = 50;
-pub(crate) const SOULSEEK_REPAIR_TIME_BUDGET: std::time::Duration =
-    std::time::Duration::from_secs(2);
+pub const SOULSEEK_REPAIR_MARKER: &str = "migration.soulseekMetadataRepair.v1";
+pub const SOULSEEK_REPAIR_CURSOR_KEY: &str = "migration.soulseekMetadataRepair.cursor.v1";
+pub const SOULSEEK_REPAIR_BATCH_LIMIT: usize = 50;
+pub const SOULSEEK_REPAIR_TIME_BUDGET: std::time::Duration = std::time::Duration::from_secs(2);
 
 #[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -10422,7 +10394,7 @@ struct ComputedSoulseekRepairUpdate {
 impl Store {
     /// Fill only missing fields on an existing `catalog_listings` row from a completed Soulseek download,
     /// preserving manual overrides and source identity.
-    pub(crate) fn merge_missing_listing_metadata(&self, merged: &Track) -> Result<bool> {
+    pub fn merge_missing_listing_metadata(&self, merged: &Track) -> Result<bool> {
         let mut conn = self.lock_connection()?;
         let tx = conn.transaction().map_err(err)?;
         let Some((metadata_raw, manual_raw)): Option<(String, String)> = tx
@@ -10476,7 +10448,7 @@ impl Store {
         Ok(report)
     }
 
-    pub(crate) fn repair_soulseek_missing_metadata_with_budget(
+    pub fn repair_soulseek_missing_metadata_with_budget(
         &self,
         batch_limit: usize,
         budget: std::time::Duration,
@@ -10844,7 +10816,7 @@ impl Store {
 }
 
 fn record_soulseek_repair_diagnostics(
-    hooks: &dyn burrata_store::hooks::StoreHooks,
+    hooks: &dyn crate::hooks::StoreHooks,
     report: &SoulseekMetadataRepairReport,
 ) {
     if !hooks.diagnostics_enabled() {
@@ -10883,11 +10855,7 @@ fn recover_asset_duration(track: &mut Track, asset: &LocalAsset) {
     }
 }
 
-fn hydrate(
-    hooks: &dyn burrata_store::hooks::StoreHooks,
-    conn: &Connection,
-    track: Track,
-) -> Result<Track> {
+fn hydrate(hooks: &dyn crate::hooks::StoreHooks, conn: &Connection, track: Track) -> Result<Track> {
     let values: RecordingHydration = conn.query_row("SELECT r.favorite,r.disposition,r.manual_metadata FROM recordings r JOIN catalog_listings l ON l.recording_id=r.id WHERE l.id=?1", [&track.id], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).map_err(err)?;
     let (track, manual) = apply_hydration_metadata(track, values)?;
     let selected = load_hydration_asset(hooks, conn, &track)?;
@@ -10902,7 +10870,7 @@ fn apply_hydration_metadata(
     track.disposition = values.1;
     let manual: serde_json::Value = decode(values.2)?;
     let mut metadata = serde_json::to_value(&track).map_err(err)?;
-    crate::metadata_normalization::repair_legacy_youtube_caption(&mut metadata);
+    repair_legacy_youtube_caption(&mut metadata);
     if let (Some(obj), Some(overrides)) = (metadata.as_object_mut(), manual.as_object()) {
         for (k, v) in overrides {
             if k != library::LIBRARY_ARTIST_CREDITS {
@@ -10938,7 +10906,7 @@ fn apply_hydration_metadata(
 }
 
 fn load_hydration_asset(
-    hooks: &dyn burrata_store::hooks::StoreHooks,
+    hooks: &dyn crate::hooks::StoreHooks,
     conn: &Connection,
     request: &Track,
 ) -> Result<Option<SelectedHydrationAsset>> {
@@ -10997,7 +10965,7 @@ fn current_matching_settings(conn: &Connection) -> Settings {
 }
 
 fn eligible_hydration_rows(
-    hooks: &dyn burrata_store::hooks::StoreHooks,
+    hooks: &dyn crate::hooks::StoreHooks,
     rows: &[AssetHydrationRow],
     request: &Track,
     settings: &Settings,
@@ -11040,7 +11008,7 @@ fn select_hydration_asset(
 }
 
 fn finish_hydration(
-    hooks: &dyn burrata_store::hooks::StoreHooks,
+    hooks: &dyn crate::hooks::StoreHooks,
     mut track: Track,
     manual: serde_json::Value,
     selected: Option<SelectedHydrationAsset>,
@@ -11178,7 +11146,7 @@ fn finish_hydration(
                 .join("-")
         });
     }
-    crate::recording_identity::hydrate_identifiers(&mut track);
+    burrata_core::recording_identity::hydrate_identifiers(&mut track);
     Ok(track)
 }
 
@@ -11204,13 +11172,13 @@ fn copy_provenance_value(target: &mut Track, key: &str, value: serde_json::Value
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::models::Candidate;
+    use burrata_core::models::Candidate;
     #[test]
     fn store_opens_with_noop_hooks_and_saves_and_lists_a_track() {
         let directory = tempfile::tempdir().unwrap();
-        let store = Store::open_with_hooks(
+        let store = Store::open(
             &directory.path().join("library.sqlite"),
-            Arc::new(burrata_store::hooks::NoopStoreHooks),
+            Arc::new(crate::hooks::NoopStoreHooks),
         )
         .unwrap();
         store
@@ -11229,7 +11197,7 @@ mod tests {
     #[test]
     fn playback_settings_are_available_while_sqlite_is_busy_and_follow_committed_saves() {
         let directory = tempfile::tempdir().unwrap();
-        let store = Store::open(&directory.path().join("library.sqlite")).unwrap();
+        let store = Store::open_for_test(&directory.path().join("library.sqlite")).unwrap();
         let mut settings = store.settings().unwrap();
         settings.playback_startup_timeout_seconds = 30;
         store.save_settings(&settings).unwrap();
@@ -11247,7 +11215,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("library.sqlite");
         let wal = directory.path().join("library.sqlite-wal");
-        let store = Store::open(&path).unwrap();
+        let store = Store::open_for_test(&path).unwrap();
         let mut settings = store.settings().unwrap();
         settings.playback_startup_timeout_seconds = 45;
         store.save_settings(&settings).unwrap();
@@ -11303,7 +11271,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("library.sqlite");
         let wal = directory.path().join("library.sqlite-wal");
-        let store = Store::open(&path).unwrap();
+        let store = Store::open_for_test(&path).unwrap();
         assert!(!store.read_connections.is_empty());
         // A read connection left inside a transaction pins its snapshot.
         {
@@ -11346,7 +11314,7 @@ mod tests {
         let path = directory.path().join("library.sqlite");
         let key = "a".repeat(64);
         let payload = serde_json::json!({"bins":[[0.1,0.3],null],"complete":false});
-        let store = Store::open(&path).unwrap();
+        let store = Store::open_for_test(&path).unwrap();
         store
             .write_analysis_cache_record("observed-waveform-v1", &key, &payload, None)
             .unwrap();
@@ -11363,7 +11331,7 @@ mod tests {
             vec![(key.clone(), payload)]
         );
         drop(store);
-        let reopened = Store::open(&path).unwrap();
+        let reopened = Store::open_for_test(&path).unwrap();
         assert!(reopened
             .read_analysis_cache_record("observed-waveform-v1", &key)
             .unwrap()
@@ -11373,7 +11341,7 @@ mod tests {
     #[test]
     fn durable_analysis_cache_rejects_unbounded_or_nonopaque_keys() {
         let directory = tempfile::tempdir().unwrap();
-        let store = Store::open(&directory.path().join("library.sqlite")).unwrap();
+        let store = Store::open_for_test(&directory.path().join("library.sqlite")).unwrap();
         assert!(store
             .write_analysis_cache_record("Observed", &"a".repeat(64), &serde_json::json!({}), None)
             .is_err());
@@ -11611,7 +11579,7 @@ mod tests {
     }
     fn db() -> (tempfile::TempDir, Store) {
         let d = tempfile::tempdir().unwrap();
-        let s = Store::open(&d.path().join("library.sqlite")).unwrap();
+        let s = Store::open_for_test(&d.path().join("library.sqlite")).unwrap();
         (d, s)
     }
 
@@ -11640,7 +11608,7 @@ mod tests {
         };
 
         // Fresh profile: triggers created and hash stored.
-        Store::open(&path).unwrap();
+        Store::open_for_test(&path).unwrap();
         let conn = Connection::open(&path).unwrap();
         assert!(marker(&conn, SORT_AVAILABILITY_TRIGGERS_MARKER)
             .unwrap()
@@ -11654,7 +11622,7 @@ mod tests {
         // Second open: no trigger DDL and no library initialize writes.
         let rebuilds = SCHEMA_TRIGGER_REBUILDS.with(|c| c.get());
         let init_writes = library::INIT_WRITES.with(|c| c.get());
-        Store::open(&path).unwrap();
+        Store::open_for_test(&path).unwrap();
         assert_eq!(SCHEMA_TRIGGER_REBUILDS.with(|c| c.get()), rebuilds);
         assert_eq!(library::INIT_WRITES.with(|c| c.get()), init_writes);
         assert_eq!(trigger_sql(&conn), baseline);
@@ -11665,7 +11633,7 @@ mod tests {
             [SORT_AVAILABILITY_TRIGGERS_MARKER],
         )
         .unwrap();
-        Store::open(&path).unwrap();
+        Store::open_for_test(&path).unwrap();
         assert_eq!(SCHEMA_TRIGGER_REBUILDS.with(|c| c.get()), rebuilds + 1);
         assert!(marker(&conn, SORT_AVAILABILITY_TRIGGERS_MARKER)
             .unwrap()
@@ -11675,14 +11643,14 @@ mod tests {
         // A manually dropped trigger is recreated even with a matching hash.
         conn.execute_batch("DROP TRIGGER sort_availability_asset_delete")
             .unwrap();
-        Store::open(&path).unwrap();
+        Store::open_for_test(&path).unwrap();
         assert_eq!(SCHEMA_TRIGGER_REBUILDS.with(|c| c.get()), rebuilds + 2);
         assert_eq!(trigger_sql(&conn), baseline);
 
         // Library initialize: a dropped library object or stale hash triggers a rewrite.
         conn.execute_batch("DROP TRIGGER library_entities_asset_delete")
             .unwrap();
-        Store::open(&path).unwrap();
+        Store::open_for_test(&path).unwrap();
         assert_eq!(library::INIT_WRITES.with(|c| c.get()), init_writes + 1);
         assert_eq!(trigger_sql(&conn), baseline);
         conn.execute(
@@ -11690,7 +11658,7 @@ mod tests {
             [library::LIBRARY_INIT_MARKER],
         )
         .unwrap();
-        Store::open(&path).unwrap();
+        Store::open_for_test(&path).unwrap();
         assert_eq!(library::INIT_WRITES.with(|c| c.get()), init_writes + 2);
     }
 
@@ -11706,7 +11674,7 @@ mod tests {
         let Some(path) = std::env::var_os("BURRATA_PROFILE_LIBRARY") else {
             return;
         };
-        let store = Store::open(std::path::Path::new(&path)).unwrap();
+        let store = Store::open_for_test(std::path::Path::new(&path)).unwrap();
         while store.backfill_sort_availability_batch(500).unwrap() != 0 {}
         for query in ["bach", "bach cello", "b", "beatles", "máté"] {
             let terms = query
@@ -11851,7 +11819,7 @@ mod tests {
         let Some(path) = std::env::var_os("BURRATA_PROFILE_LIBRARY") else {
             return;
         };
-        let store = Store::open(std::path::Path::new(&path)).unwrap();
+        let store = Store::open_for_test(std::path::Path::new(&path)).unwrap();
         let started = std::time::Instant::now();
         while store.backfill_sort_availability_batch(500).unwrap() != 0 {}
         eprintln!("BACKFILL ms={}", started.elapsed().as_millis());
@@ -12157,7 +12125,8 @@ mod tests {
         let store = std::sync::Arc::new(store);
         let permit = store.try_library_write().unwrap();
         assert!(store.try_restore_permit().is_err());
-        let independent = Store::open(&directory.path().join("independent.sqlite")).unwrap();
+        let independent =
+            Store::open_for_test(&directory.path().join("independent.sqlite")).unwrap();
         assert!(independent.try_restore_permit().is_ok());
         drop(permit);
 
@@ -12182,7 +12151,7 @@ mod tests {
         );
 
         // Staging uses an independent Store connection and remains writable.
-        let staged = Store::open(&directory.path().join("staged.sqlite")).unwrap();
+        let staged = Store::open_for_test(&directory.path().join("staged.sqlite")).unwrap();
         staged
             .set_json_preference("restore-freeze-test", &serde_json::json!(true))
             .unwrap();
@@ -12375,124 +12344,6 @@ mod tests {
     }
 
     #[test]
-    fn flexible_excerpt_publication_is_transactional_policy_scoped_and_preserves_catalog_row() {
-        let (directory, store) = db();
-        let mut requested = track("excerpt-policy", "");
-        requested.title = "Verified soundtrack recording".into();
-        requested.duration_seconds = Some(180.0);
-        requested.album = Some("Fixture Album".into());
-        store.save_track(&requested).unwrap();
-        let raw_before: String = store
-            .connection
-            .lock()
-            .unwrap()
-            .query_row(
-                "SELECT metadata FROM catalog_listings WHERE id=?1",
-                [&requested.id],
-                |row| row.get(0),
-            )
-            .unwrap();
-
-        let mut settings = store.settings().unwrap();
-        settings.matching_level = crate::recording_match::MatchLevel::Flexible;
-        settings.background_source_preparation = true;
-        settings.streaming_fallback_enabled = true;
-        store.save_settings(&settings).unwrap();
-        let proof = crate::compilation_excerpt::test_eligible_excerpt_proof(&requested);
-        let request = burrata_core::track_fingerprint::request_fingerprint(
-            &requested,
-            crate::recording_match::MatchLevel::Flexible,
-        );
-        let path = directory.path().join("verified-excerpt.flac");
-        std::fs::write(&path, b"verified excerpt").unwrap();
-        let mut asset_track = requested.clone();
-        // `finalize_download` sets the embedded track duration to the actual
-        // cut length, which differs slightly from the catalog runtime.
-        asset_track.duration_seconds = Some(179.4);
-        asset_track.provenance["automaticExcerpt"] = proof["automaticExcerpt"].clone();
-        let mut asset = LocalAsset {
-            id: "asset-verified-excerpt".into(),
-            recording_id: requested.id.clone(),
-            path: path.to_string_lossy().into_owned(),
-            hash: burrata_core::file_identity::hash_file(&path).unwrap(),
-            source_codec: "flac".into(),
-            final_codec: "flac".into(),
-            source_bitrate: None,
-            final_bitrate: None,
-            sample_rate: Some(48_000),
-            channels: Some(2),
-            bit_depth: Some(24),
-            duration_seconds: Some(179.4),
-            size_bytes: Some(16),
-            bitrate_origin: None,
-            processing: "verified excerpt".into(),
-            track: asset_track,
-        };
-
-        assert_ne!(
-            burrata_core::track_fingerprint::request_fingerprint(
-                &asset.track,
-                crate::recording_match::MatchLevel::Flexible
-            ),
-            request,
-            "finalized media duration must not replace catalog request identity"
-        );
-        crate::compilation_excerpt::restore_requested_track_duration_for_excerpt_asset(
-            &mut asset, &requested,
-        );
-        assert_eq!(asset.track.duration_seconds, Some(180.0));
-        assert_eq!(asset.duration_seconds, Some(179.4));
-
-        store.save_flexible_excerpt_asset(&asset, &request).unwrap();
-        let hydrated = store.get_track(&requested.id).unwrap().unwrap();
-        assert_eq!(hydrated.local_path.as_deref(), Some(path.to_str().unwrap()));
-        assert_eq!(
-            hydrated.provenance["approximateExcerpt"]["relationship"],
-            "probable"
-        );
-        let raw_after: String = store
-            .connection
-            .lock()
-            .unwrap()
-            .query_row(
-                "SELECT metadata FROM catalog_listings WHERE id=?1",
-                [&requested.id],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert_eq!(
-            raw_after, raw_before,
-            "excerpt proof must not rewrite the catalog listing"
-        );
-
-        for level in [
-            crate::recording_match::MatchLevel::Balanced,
-            crate::recording_match::MatchLevel::Exact,
-        ] {
-            settings.matching_level = level;
-            store.save_settings(&settings).unwrap();
-            let hidden = store.get_track(&requested.id).unwrap().unwrap();
-            assert!(hidden.local_path.is_none());
-            assert!(hidden.provenance.get("approximateExcerpt").is_none());
-            let stale_queued =
-                crate::playback_sources::reconcile_stale_local_asset(&store, &hydrated, false)
-                    .unwrap();
-            assert!(stale_queued.local_path.is_none());
-            assert!(stale_queued.asset_id.is_none());
-            assert!(stale_queued.provenance.get("approximateExcerpt").is_none());
-            assert!(store.get_asset_by_id(&asset.id).unwrap().is_some());
-        }
-
-        let mut stale_asset = asset.clone();
-        stale_asset.id = "asset-stale-policy".into();
-        assert!(store
-            .save_flexible_excerpt_asset(&stale_asset, &request)
-            .is_err());
-        assert!(store.get_asset_by_id(&stale_asset.id).unwrap().is_none());
-        assert_eq!(raw_after, raw_before);
-    }
-
-    #[test]
     fn engine_switch_checkpoint_rolls_back_all_three_preferences_on_failure() {
         let (_directory, store) = db();
         let queue = serde_json::json!({"tracks":[],"entryIds":[],"queueRevision":1});
@@ -12547,7 +12398,7 @@ mod tests {
             .save_playback_checkpoint(Some(&queue), Some(&session))
             .unwrap();
         drop(store);
-        let reopened = Store::open(&directory.path().join("library.sqlite")).unwrap();
+        let reopened = Store::open_for_test(&directory.path().join("library.sqlite")).unwrap();
         assert_eq!(
             reopened
                 .get_json_preference("nativePlaybackQueue.v1")
@@ -13024,7 +12875,7 @@ mod tests {
                 .len(),
             5
         );
-        let range = crate::models::PlaybackRange {
+        let range = burrata_core::models::PlaybackRange {
             parent_track_id: first.id.clone(),
             chapter_id: "excerpt-10-25".into(),
             source_url: "https://example.test/parent".into(),
@@ -13089,7 +12940,7 @@ mod tests {
             let connection = store.lock_connection().unwrap();
             connection.execute_batch("CREATE TRIGGER fail_hierarchy_update BEFORE UPDATE OF value ON settings WHEN OLD.key='playlistHierarchy.v1' AND NEW.key='playlistHierarchy.v1' BEGIN SELECT RAISE(ABORT, 'injected hierarchy write failure'); END;").unwrap();
         }
-        let sections = [crate::portable_playlist::NamedItem {
+        let sections = [burrata_core::portable_playlist::NamedItem {
             id: "s1".into(),
             name: "Edited".into(),
             ..Default::default()
@@ -13334,11 +13185,11 @@ mod tests {
         let individual = tracks
             .iter()
             .cloned()
-            .map(|track| hydrate(&crate::store_hooks::AppStoreHooks, conn, track))
+            .map(|track| hydrate(&crate::hooks::NoopStoreHooks, conn, track))
             .collect::<Result<Vec<_>>>()
             .unwrap();
         let batched =
-            hydrate_page_tracks(&crate::store_hooks::AppStoreHooks, conn, tracks.to_vec()).unwrap();
+            hydrate_page_tracks(&crate::hooks::NoopStoreHooks, conn, tracks.to_vec()).unwrap();
         assert_eq!(batched, individual);
         batched
     }
@@ -13533,7 +13384,7 @@ mod tests {
             );
         }
         assert!(
-            hydrate_page_tracks(&crate::store_hooks::AppStoreHooks, &conn, Vec::new())
+            hydrate_page_tracks(&crate::hooks::NoopStoreHooks, &conn, Vec::new())
                 .unwrap()
                 .is_empty()
         );
@@ -13567,10 +13418,8 @@ mod tests {
             [format!("preferredAsset.{}", empty.id)],
         )
         .unwrap();
-        assert!(hydrate(&crate::store_hooks::AppStoreHooks, &conn, empty.clone()).is_err());
-        assert!(
-            hydrate_page_tracks(&crate::store_hooks::AppStoreHooks, &conn, vec![empty]).is_err()
-        );
+        assert!(hydrate(&crate::hooks::NoopStoreHooks, &conn, empty.clone()).is_err());
+        assert!(hydrate_page_tracks(&crate::hooks::NoopStoreHooks, &conn, vec![empty]).is_err());
     }
 
     #[test]
@@ -13867,7 +13716,7 @@ mod tests {
             )
             .unwrap();
         drop(connection);
-        let store = Store::open(&path).unwrap();
+        let store = Store::open_for_test(&path).unwrap();
         let read_snapshot = || {
             store
                 .connection
@@ -14211,137 +14060,6 @@ mod tests {
         assert_eq!(invalidated, None);
     }
 
-    #[tokio::test]
-    async fn single_asset_projection_backfill_is_pending_then_drives_exact_page_sort_and_filter() {
-        let (dir, store) = db();
-        let mut source = track("projection-backfill", "");
-        source.genre = Some("Projection needle".into());
-        store.save_track(&source).unwrap();
-        let path = dir.path().join("projection-backfill.flac");
-        std::fs::write(&path, b"fixture").unwrap();
-        let mut local = source.clone();
-        local.bpm = Some(127.0);
-        local.key = Some("8A".into());
-        store
-            .save_asset(&asset(
-                "projection-backfill-asset",
-                &local,
-                &path,
-                "projection-backfill-hash",
-            ))
-            .unwrap();
-
-        let readiness = std::sync::atomic::AtomicBool::new(false);
-        let first_wait = tokio::sync::OnceCell::new();
-        let first_batch = async {
-            crate::wait_for_first_sort_backfill(
-                &first_wait,
-                &readiness,
-                crate::STARTUP_READINESS_TIMEOUT,
-            )
-            .await;
-            store.backfill_sort_availability_batch(10)
-        };
-        tokio::pin!(first_batch);
-        assert!(
-            futures_util::FutureExt::now_or_never(first_batch.as_mut()).is_none(),
-            "the first projection write must wait for frontend readiness"
-        );
-
-        let (source_order_page, _, source_order_state, source_order_pending) = store
-            .list_tracks_page_with_sort_state(
-                "library",
-                None,
-                10,
-                0,
-                None,
-                Some("sourceOrder"),
-                Some("asc"),
-                None,
-                None,
-                None,
-                None,
-            )
-            .unwrap();
-        assert!(!source_order_pending);
-        assert_eq!(source_order_page.len(), 1);
-        assert!(matches!(
-            source_order_state,
-            Some(SortAvailabilityState::Pending)
-        ));
-
-        let (pending_page, _, pending_state, sort_pending) = store
-            .list_tracks_page_with_sort_state(
-                "library",
-                None,
-                10,
-                0,
-                Some("Projection needle"),
-                Some("bpm"),
-                Some("asc"),
-                None,
-                None,
-                None,
-                None,
-            )
-            .unwrap();
-        assert!(sort_pending);
-        assert!(
-            pending_page.is_empty(),
-            "never return a partial filtered/sorted page"
-        );
-        assert!(matches!(
-            pending_state,
-            Some(SortAvailabilityState::Pending)
-        ));
-
-        readiness.store(true, std::sync::atomic::Ordering::Release);
-        assert_eq!(first_batch.await.unwrap(), 1);
-        let projection_before_file_change: String = store
-            .connection
-            .lock()
-            .unwrap()
-            .query_row(
-                "SELECT sort_metadata_projection FROM catalog_listings WHERE id=?1",
-                [&source.id],
-                |row| row.get(0),
-            )
-            .unwrap();
-        std::fs::remove_file(&path).unwrap();
-        let (ready_page, total, ready_state, ready_pending) = store
-            .list_tracks_page_with_sort_state(
-                "library",
-                None,
-                10,
-                0,
-                Some("Projection needle"),
-                Some("bpm"),
-                Some("asc"),
-                None,
-                None,
-                None,
-                None,
-            )
-            .unwrap();
-        assert!(!ready_pending);
-        assert_eq!(total, 1);
-        assert_eq!(ready_page[0].id, source.id);
-        assert_eq!(ready_page[0].bpm, Some(127.0));
-        assert_eq!(ready_page[0].local_availability, "missing");
-        assert!(matches!(ready_state, Some(SortAvailabilityState::Ready(_))));
-        let projection_after_file_change: String = store
-            .connection
-            .lock()
-            .unwrap()
-            .query_row(
-                "SELECT sort_metadata_projection FROM catalog_listings WHERE id=?1",
-                [&source.id],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert_eq!(projection_after_file_change, projection_before_file_change);
-    }
-
     #[test]
     fn multi_asset_rows_stay_live_and_are_not_persisted_as_one_asset_projections() {
         let (dir, store) = db();
@@ -14485,7 +14203,7 @@ mod tests {
     #[test]
     fn artist_playback_matching_obeys_shared_source_conformance_fixture() {
         let fixture: serde_json::Value = serde_json::from_str(include_str!(
-            "../../src/lib/artist-playback-conformance.json"
+            "../../../src/lib/artist-playback-conformance.json"
         ))
         .unwrap();
         for case in fixture["cases"].as_array().unwrap() {
@@ -15226,77 +14944,6 @@ mod tests {
             ))
             .unwrap();
         assert_eq!(store.list_tracks("library", None).unwrap().len(), 5);
-    }
-
-    #[test]
-    fn radio_identified_track_favorites_accept_canonical_identity_and_reject_malformed_pairs() {
-        let (_dir, store) = db();
-        let station = crate::radio::RadioStation {
-            id: "test-station".into(),
-            name: "Test Station".into(),
-            stream_url: "https://radio.example/stream".into(),
-            source_url: "https://radio.example".into(),
-            provider: None,
-            country: None,
-            tags: None,
-            homepage_url: None,
-            favicon_url: None,
-            bitrate_kbps: None,
-            codec: None,
-            language: None,
-            is_custom: false,
-        };
-        let metadata = crate::radio::RadioTrackMetadata {
-            identifiers: None,
-            station_id: station.id.clone(),
-            artist: "Artist from radio".into(),
-            title: "Identified Song".into(),
-            album: None,
-            year: None,
-            artwork_url: None,
-            source_url: String::new(),
-            observed_at: None,
-            metadata_confidence: "fingerprint".into(),
-        };
-        let identified = crate::playback_history::radio_song_track(&station, &metadata);
-        assert!(identified.id.starts_with("radio_song:"));
-        assert_eq!(
-            identified.id,
-            format!("{}:{}", identified.provider, identified.provider_id)
-        );
-
-        store.set_favorite(&identified, true).unwrap();
-        assert_eq!(
-            store.list_favorite_track_ids().unwrap(),
-            [identified.id.clone()]
-        );
-        assert_eq!(
-            store.list_tracks("favorites", None).unwrap()[0].id,
-            identified.id
-        );
-
-        // This matches the former UI bug: the complete listing ID is copied
-        // into provider_id, producing radio_song:radio_song:<hash>.
-        let mut duplicated_provider_prefix = identified.clone();
-        duplicated_provider_prefix.provider_id = duplicated_provider_prefix.id.clone();
-        assert_eq!(
-            store
-                .set_favorite(&duplicated_provider_prefix, true)
-                .unwrap_err()
-                .to_string(),
-            "Invalid track identity"
-        );
-
-        let mut mismatched_provider = identified.clone();
-        mismatched_provider.provider = "radio".into();
-        assert_eq!(
-            store
-                .set_favorite(&mismatched_provider, true)
-                .unwrap_err()
-                .to_string(),
-            "Invalid track identity"
-        );
-        assert_eq!(store.list_favorite_track_ids().unwrap(), [identified.id]);
     }
 
     #[test]
@@ -18548,7 +18195,7 @@ mod tests {
             .unwrap();
         drop(store);
         let path = directory.path().join("library.sqlite");
-        let migrated = Store::open(&path).unwrap();
+        let migrated = Store::open_for_test(&path).unwrap();
         let mapping = migrated
             .verified_playback_source(&source.id, &fingerprint, "youtube")
             .unwrap()
@@ -18567,7 +18214,7 @@ mod tests {
             )
             .unwrap();
         drop(migrated);
-        let reopened = Store::open(&path).unwrap();
+        let reopened = Store::open_for_test(&path).unwrap();
         assert_eq!(
             reopened
                 .verified_playback_source(&source.id, &fingerprint, "youtube")
@@ -19116,7 +18763,7 @@ mod tests {
         drop(store);
         let reopen_db_path = dir.path().join("legacy-soulseek.sqlite");
         {
-            let seeded_store = Store::open(&reopen_db_path).unwrap();
+            let seeded_store = Store::open_for_test(&reopen_db_path).unwrap();
             seeded_store.save_track(&file_track).unwrap();
             seeded_store.save_asset(&file_asset).unwrap();
             seeded_store.save_track(&missing_listing_track).unwrap();
@@ -19128,7 +18775,7 @@ mod tests {
             )
             .unwrap();
         }
-        let reopened = Store::open(&reopen_db_path).unwrap();
+        let reopened = Store::open_for_test(&reopen_db_path).unwrap();
         // Store::open left the rows un-repaired and did not set the completion marker.
         assert!(reopened
             .get_track(&file_track.id)
@@ -19302,7 +18949,7 @@ mod tests {
             "identity-only selector preserves the existing LIMIT and row order"
         );
 
-        let facts = crate::models::AudioFacts {
+        let facts = burrata_core::models::AudioFacts {
             codec: "flac".into(),
             bitrate_kbps: Some(900.0),
             ..Default::default()
@@ -19321,83 +18968,6 @@ mod tests {
         assert!(store
             .save_asset_quality_facts(&pending.id, &pending.hash, &facts)
             .is_err());
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn registered_activity_presence_keeps_two_files_of_one_recording_independent() {
-        let (dir, store) = db();
-        let track = track("activity-presence", "");
-        store.save_track(&track).unwrap();
-        let preferred_path = dir.path().join("preferred.flac");
-        let alternate_path = dir.path().join("alternate.flac");
-        let unregistered_path = dir.path().join("unregistered.flac");
-        for path in [&preferred_path, &alternate_path, &unregistered_path] {
-            std::fs::write(path, b"synthetic audio placeholder").unwrap();
-        }
-        let preferred = asset(
-            "activity-preferred",
-            &track,
-            &preferred_path,
-            "hash-preferred",
-        );
-        let alternate = asset(
-            "activity-alternate",
-            &track,
-            &alternate_path,
-            "hash-alternate",
-        );
-        store.save_asset(&preferred).unwrap();
-        store.save_asset(&alternate).unwrap();
-        store
-            .set_preferred_track_file(&track.id, &preferred.id)
-            .unwrap();
-        assert_eq!(
-            store
-                .get_preferred_track_file(&track.id)
-                .unwrap()
-                .as_deref(),
-            Some(preferred.id.as_str())
-        );
-        let recording_id = store.recording_id(&track.id).unwrap();
-        assert!(store
-            .check_downloads_page(std::slice::from_ref(&track.id))
-            .unwrap()
-            .is_empty());
-
-        let paths = vec![
-            preferred.path.clone(),
-            alternate.path.clone(),
-            alternate.path.clone(),
-            unregistered_path.to_str().unwrap().to_owned(),
-        ];
-        let assert_presence = |alternate_presence| {
-            let mut rows = crate::registered_asset_presence_for_paths(&store, &paths).unwrap();
-            rows.sort_by(|left, right| left.asset.id.cmp(&right.asset.id));
-            assert_eq!(rows.len(), 2, "deduplicated registrations only");
-            for (row, (expected, presence)) in rows
-                .iter()
-                .zip([(&alternate, alternate_presence), (&preferred, "present")])
-            {
-                assert_eq!(row.asset.id, expected.id);
-                assert_eq!(row.asset.hash, expected.hash);
-                assert_eq!(row.asset.path, expected.path);
-                assert_eq!(row.asset.track.id, track.id);
-                assert_eq!(row.asset.recording_id, recording_id);
-                assert_eq!(row.presence, presence);
-            }
-        };
-
-        assert_presence("present");
-        std::fs::remove_file(&alternate_path).unwrap();
-        assert_presence("missing");
-
-        // A self-referential symbolic link produces ELOOP even when tests run as root.
-        std::os::unix::fs::symlink(&alternate_path, &alternate_path).unwrap();
-        assert_presence("unverified");
-        assert!(
-            crate::registered_asset_presence_for_paths(&store, &vec![preferred.path; 201]).is_err()
-        );
     }
 
     #[test]
@@ -19679,7 +19249,7 @@ mod tests {
             .is_err());
 
         drop(store);
-        let reopened = Store::open(&dir.path().join("library.sqlite")).unwrap();
+        let reopened = Store::open_for_test(&dir.path().join("library.sqlite")).unwrap();
         let hydrated = reopened.get_track(&track.id).unwrap().unwrap();
         assert_eq!(hydrated.asset_id.as_deref(), Some("asset-preferred"));
     }
@@ -19913,53 +19483,6 @@ mod tests {
     }
 
     #[test]
-    fn discogs_artist_fallback_rejects_guest_malformed_and_manual_credit_sets() {
-        let mut guest_only = track("guest-only", "Song");
-        guest_only.provider = "catalog".into();
-        guest_only.artist = "Unknown artist".into();
-        guest_only.provenance = serde_json::json!({
-            "catalogProvider":"discogs",
-            "artistCredits":[{"name":"Guest Singer","role":"Featuring","artist":{"provider":"discogs","id":"123"}}]
-        });
-        assert_eq!(
-            crate::artist_credit_aliases::recovered_discogs_performer_artist(&guest_only),
-            None
-        );
-        assert_eq!(guest_only.artist, "Unknown artist");
-
-        let mut malformed = track("malformed-credits", "Song");
-        malformed.provider = "catalog".into();
-        malformed.artist = "Unknown artist".into();
-        malformed.provenance = serde_json::json!({
-            "catalogProvider":"discogs",
-            "artistCredits":[
-                {"name":"Ambiguous Artist","role":{"unexpected":"object"},"artist":{"provider":"discogs","id":"255403"}},
-                {"name":"Cross-provider Guess","role":"Artist","artist":{"provider":"spotify","id":"123"}},
-                {"name":"Composer","role":"Written By","artist":{"provider":"discogs","id":"0"}}
-            ]
-        });
-        assert_eq!(
-            crate::artist_credit_aliases::recovered_discogs_performer_artist(&malformed),
-            None
-        );
-        assert_eq!(malformed.artist, "Unknown artist");
-
-        let mut manual = track("manual-credit-artist", "Song");
-        manual.provider = "catalog".into();
-        manual.artist = "Unknown artist".into();
-        manual.provenance = serde_json::json!({
-            "catalogProvider":"discogs",
-            "manualFields":{"artist":true},
-            "artistCredits":[{"name":"Gillian Welch","role":"Artist","artist":{"provider":"discogs","id":"255403"}}]
-        });
-        assert_eq!(
-            crate::artist_credit_aliases::recovered_discogs_performer_artist(&manual),
-            None
-        );
-        assert_eq!(manual.artist, "Unknown artist");
-    }
-
-    #[test]
     fn autotag_overlay_respects_acquisition_manual_flags_and_fills_other_fields() {
         let (_directory, store) = db();
         let mut source = track("overlay", "Original");
@@ -20078,7 +19601,7 @@ mod tests {
     fn remembered_audio_candidate_preserves_metadata_and_survives_reopen() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("library.sqlite");
-        let store = Store::open(&path).unwrap();
+        let store = Store::open_for_test(&path).unwrap();
         let catalog = Track {
             id: "spotify:catalog-id".into(),
             provider: "spotify".into(),
@@ -20113,166 +19636,13 @@ mod tests {
         assert_eq!(remembered.provenance["candidateUrl"], candidate.url);
         drop(store);
 
-        let reopened = Store::open(&path).unwrap();
+        let reopened = Store::open_for_test(&path).unwrap();
         let persisted = reopened.get_track(&catalog.id).unwrap().unwrap();
         assert_eq!(persisted.artist, "Manual Artist");
         assert_eq!(persisted.title, "Manual Title");
         assert_eq!(persisted.isrc.as_deref(), Some("MANUAL12345"));
         assert_eq!(persisted.provenance["candidateUrl"], candidate.url);
         assert_eq!(persisted.provenance["audioCandidate"]["id"], candidate.id);
-    }
-    fn browser_snapshot(ids: &[&str], complete: bool) -> BrowserSnapshot {
-        serde_json::from_value(serde_json::json!({
-            "schemaVersion":1,"provider":"spotify","kind":"playlist","title":"Imported playlist",
-            "sourceUrl":"https://open.spotify.com/playlist/1234567890123456789012",
-            "capturedAt":"2026-10-11T12:00:00Z","complete":complete,
-            "expectedTotal":if complete {ids.len()} else {ids.len()+1},"warnings":[],
-            "entries":ids.iter().enumerate().map(|(i,id)|serde_json::json!({
-                "providerId":id,"artist":"Artist","title":format!("Track {id}"),
-                "position":i+1,"rank":i+1
-            })).collect::<Vec<_>>()
-        }))
-        .unwrap()
-    }
-    fn import(s: &Store, snapshot: &BrowserSnapshot) -> BrowserImportResult {
-        let chart = crate::browser_bridge::validate_snapshot(snapshot).unwrap();
-        s.import_browser_chart(&chart, snapshot).unwrap()
-    }
-    #[test]
-    fn browser_partial_union_complete_replaces_and_history_remains() {
-        let (_d, s) = db();
-        let a = "1111111111111111111111";
-        let b = "2222222222222222222222";
-        let c = "3333333333333333333333";
-        let first = import(&s, &browser_snapshot(&[a, b], false));
-        let partial = import(&s, &browser_snapshot(&[b, c], false));
-        assert_eq!(first.collection_id, partial.collection_id);
-        let members = s
-            .list_tracks("collection", Some(&first.collection_id))
-            .unwrap();
-        assert_eq!(
-            members
-                .iter()
-                .map(|t| t.provider_id.as_str())
-                .collect::<Vec<_>>(),
-            vec![a, b, c]
-        );
-        let complete = import(&s, &browser_snapshot(&[c, a], true));
-        assert!(complete.complete);
-        let members = s
-            .list_tracks("collection", Some(&first.collection_id))
-            .unwrap();
-        assert_eq!(
-            members
-                .iter()
-                .map(|t| t.provider_id.as_str())
-                .collect::<Vec<_>>(),
-            vec![c, a]
-        );
-        assert!(members.iter().all(|t| t.rank.is_none()));
-        let historic = s.load_browser_import(&first.id).unwrap();
-        assert_eq!(historic.tracks.len(), 2);
-        assert_eq!(historic.tracks[0].provenance["playlistPosition"], 1);
-        assert_eq!(s.list_browser_imports().unwrap().len(), 3);
-        assert_eq!(s.list_collections().unwrap().len(), 1);
-    }
-    #[test]
-    fn browser_reimport_preserves_manual_merge_and_counts_duplicate_occurrences() {
-        let (_d, s) = db();
-        let a = "1111111111111111111111";
-        let b = "2222222222222222222222";
-        let snapshot = browser_snapshot(&[a, b, a], true);
-        let first = import(&s, &snapshot);
-        assert_eq!((first.captured_count, first.imported_count), (3, 2));
-        assert!(first.complete);
-        assert!(!first.warnings.is_empty());
-        let primary = format!("spotify:{a}");
-        s.set_favorite(&s.get_track(&primary).unwrap().unwrap(), true)
-            .unwrap();
-        s.merge_recordings(&primary, &[format!("spotify:{b}")])
-            .unwrap();
-        let again = import(&s, &snapshot);
-        let members = s
-            .list_tracks("collection", Some(&again.collection_id))
-            .unwrap();
-        assert_eq!(members.len(), 1);
-        assert!(members[0].favorite);
-        assert_eq!(s.recording_id(&format!("spotify:{b}")).unwrap(), primary);
-        assert_eq!(
-            s.load_browser_import(&first.id).unwrap().tracks[0].provenance["occurrencePositions"],
-            serde_json::json!([1, 3])
-        );
-        let displayed = s.load_browser_import(&first.id).unwrap();
-        assert_eq!(displayed.tracks.len(), 3);
-        assert_eq!(
-            displayed
-                .tracks
-                .iter()
-                .map(|track| track.provenance["playlistPosition"].as_u64().unwrap())
-                .collect::<Vec<_>>(),
-            vec![1, 2, 3]
-        );
-    }
-    #[test]
-    fn browser_complete_without_known_total_does_not_remove_existing_members() {
-        let (_d, s) = db();
-        let a = "1111111111111111111111";
-        let b = "2222222222222222222222";
-        let first = import(&s, &browser_snapshot(&[a, b], true));
-        let mut snapshot = browser_snapshot(&[b], true);
-        snapshot.expected_total = None;
-        let result = import(&s, &snapshot);
-        assert!(!result.complete);
-        assert_eq!(
-            s.list_tracks("collection", Some(&first.collection_id))
-                .unwrap()
-                .len(),
-            2
-        );
-    }
-    #[test]
-    fn browser_schema_migrates_v1_database_and_survives_reopen() {
-        let d = tempfile::tempdir().unwrap();
-        let path = d.path().join("old.sqlite");
-        let conn = Connection::open(&path).unwrap();
-        conn.execute_batch(include_str!("schema.sql")).unwrap();
-        drop(conn);
-        let s = Store::open(&path).unwrap();
-        let result = import(&s, &browser_snapshot(&["1111111111111111111111"], true));
-        drop(s);
-        let reopened = Store::open(&path).unwrap();
-        assert_eq!(reopened.list_browser_imports().unwrap()[0].id, result.id);
-        assert_eq!(
-            reopened
-                .load_browser_import(&result.id)
-                .unwrap()
-                .tracks
-                .len(),
-            1
-        );
-        assert!(reopened.load_browser_import("unknown").is_err());
-        let c = Connection::open(&path).unwrap();
-        assert_eq!(
-            c.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
-                .unwrap(),
-            17
-        );
-        let occurrence_column: bool = c.query_row(
-            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('playlist_ordered_entries') WHERE name='occurrence_id')",
-            [],
-            |row| row.get(0),
-        ).unwrap();
-        let occurrence_index: bool = c.query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='index' AND name='playlist_occurrence_id')",
-            [],
-            |row| row.get(0),
-        ).unwrap();
-        let occurrence_trigger: bool = c.query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='trigger' AND name='playlist_occurrence_id_insert')",
-            [],
-            |row| row.get(0),
-        ).unwrap();
-        assert!(occurrence_column && occurrence_index && occurrence_trigger);
     }
     #[test]
     fn fresh_schema_has_saved_membership_default_and_v7_rows_migrate_as_saved() {
@@ -20367,7 +19737,7 @@ mod tests {
             .unwrap();
         drop(legacy);
 
-        let migrated = Store::open(&path).unwrap();
+        let migrated = Store::open_for_test(&path).unwrap();
         assert_eq!(migrated.list_tracks("library", None).unwrap().len(), 2);
         let connection = migrated.connection.lock().unwrap();
         assert_eq!(
@@ -20492,87 +19862,6 @@ mod tests {
         assert_eq!(metadata["provenance"]["importedAt"], "2021-05-06T12:30:00Z");
     }
     #[test]
-    fn personal_playlists_are_independent_and_source_snapshot_survives_reopen() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("library.sqlite");
-        let store = Store::open(&path).unwrap();
-        let source = import(
-            &store,
-            &browser_snapshot(&["1111111111111111111111", "2222222222222222222222"], true),
-        );
-        let tracks = store
-            .list_tracks("collection", Some(&source.collection_id))
-            .unwrap();
-        let first = store.create_collection("Warmup").unwrap();
-        let second = store.create_collection("Closing Set").unwrap();
-        store.add_to_collection(&first.id, &tracks).unwrap();
-        store.add_to_collection(&second.id, &tracks).unwrap();
-
-        store
-            .remove_from_collection(&first.id, &[tracks[0].id.clone()])
-            .unwrap();
-        let renamed = store.rename_collection(&second.id, " Late Set ").unwrap();
-        assert_eq!(renamed.name, "Late Set");
-        assert_eq!(renamed.track_count, 2);
-        assert_eq!(
-            store
-                .list_tracks("collection", Some(&first.id))
-                .unwrap()
-                .len(),
-            1
-        );
-        assert_eq!(
-            store
-                .list_tracks("collection", Some(&second.id))
-                .unwrap()
-                .len(),
-            2
-        );
-        assert_eq!(
-            store
-                .list_tracks("collection", Some(&source.collection_id))
-                .unwrap()
-                .len(),
-            2
-        );
-        drop(store);
-
-        let reopened = Store::open(&path).unwrap();
-        let collections = reopened.list_collections().unwrap();
-        assert_eq!(collections.len(), 3);
-        assert!(collections
-            .iter()
-            .any(|c| c.id == first.id && c.name == "Warmup" && c.track_count == 1));
-        assert!(collections
-            .iter()
-            .any(|c| c.id == second.id && c.name == "Late Set" && c.track_count == 2));
-        assert_eq!(
-            reopened
-                .list_tracks("collection", Some(&source.collection_id))
-                .unwrap()
-                .len(),
-            2
-        );
-        assert_eq!(reopened.list_browser_imports().unwrap().len(), 1);
-        reopened.delete_collection(&source.collection_id).unwrap();
-        assert!(reopened.list_browser_imports().unwrap().is_empty());
-        assert!(reopened
-            .list_deleted_collections()
-            .unwrap()
-            .iter()
-            .any(|collection| collection.id == source.collection_id));
-        reopened.restore_collection(&source.collection_id).unwrap();
-        assert_eq!(reopened.list_browser_imports().unwrap().len(), 1);
-        assert_eq!(
-            reopened
-                .load_browser_import(&source.id)
-                .unwrap()
-                .tracks
-                .len(),
-            2
-        );
-    }
-    #[test]
     fn collection_edits_reject_unknown_collections_and_invalid_names() {
         let (_directory, store) = db();
         assert!(store.rename_collection("missing", "Valid").is_err());
@@ -20583,7 +19872,7 @@ mod tests {
     fn retained_artist_evidence_survives_ordinary_refresh_and_restart() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("retained.sqlite");
-        let store = Store::open(&path).unwrap();
+        let store = Store::open_for_test(&path).unwrap();
         store
             .set_retained_provider_cache(
                 "artists.profile.musicbrainz",
@@ -20602,7 +19891,7 @@ mod tests {
         let expires:String=store.lock_connection().unwrap().query_row("SELECT expires_at FROM provider_cache WHERE namespace='artists.profile.musicbrainz' AND key='artist'",[],|row|row.get(0)).unwrap();
         assert_eq!(expires, "9999-12-31T23:59:59Z");
         drop(store);
-        let reopened = Store::open(&path).unwrap();
+        let reopened = Store::open_for_test(&path).unwrap();
         assert_eq!(
             reopened
                 .get_provider_cache("artists.profile.musicbrainz", "artist")
@@ -20631,7 +19920,7 @@ mod tests {
     fn retained_playback_locator_has_a_dedicated_namespace_and_survives_restart() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("retained-locator.sqlite");
-        let store = Store::open(&path).unwrap();
+        let store = Store::open_for_test(&path).unwrap();
         let payload =
             serde_json::json!({"schemaVersion":2,"provider":"youtube","providerId":"abcdefghijk"});
         assert!(store
@@ -20655,7 +19944,7 @@ mod tests {
             .unwrap();
         assert_eq!(expires, "9999-12-31T23:59:59Z");
         drop(store);
-        let reopened = Store::open(&path).unwrap();
+        let reopened = Store::open_for_test(&path).unwrap();
         assert_eq!(
             reopened
                 .get_provider_cache(PLAYBACK_LOCATOR_CACHE_NAMESPACE, "key")
@@ -20677,7 +19966,7 @@ mod tests {
     }
 
     fn sample_matching_evidence(
-        policy: crate::recording_match::MatchLevel,
+        policy: burrata_core::recording_match::MatchLevel,
     ) -> MatchingEvidenceRecord {
         MatchingEvidenceRecord {
             schema_version: 1,
@@ -20687,7 +19976,7 @@ mod tests {
             source_provider: "youtube".into(),
             source_id: "abcdefghijk".into(),
             policy,
-            relationship: crate::recording_match::MatchRelationship::Probable,
+            relationship: burrata_core::recording_match::MatchRelationship::Probable,
             evidence: serde_json::json!({"title":"Song","artist":"Artist"}),
         }
     }
@@ -20695,7 +19984,7 @@ mod tests {
     #[test]
     fn matching_evidence_isolated_by_policy_identity_and_evaluator() {
         let (_dir, store) = db();
-        let record = sample_matching_evidence(crate::recording_match::MatchLevel::Flexible);
+        let record = sample_matching_evidence(burrata_core::recording_match::MatchLevel::Flexible);
         store.save_matching_evidence(&record).unwrap();
         assert!(store
             .get_matching_evidence(
@@ -20704,7 +19993,7 @@ mod tests {
                 &record.source_provider,
                 &record.source_id,
                 &record.evaluator_version,
-                crate::recording_match::MatchLevel::Exact,
+                burrata_core::recording_match::MatchLevel::Exact,
             )
             .unwrap()
             .is_none());
@@ -20748,7 +20037,8 @@ mod tests {
     #[test]
     fn matching_evidence_rejects_legacy_schema_and_secret_urls() {
         let (_dir, store) = db();
-        let mut record = sample_matching_evidence(crate::recording_match::MatchLevel::Balanced);
+        let mut record =
+            sample_matching_evidence(burrata_core::recording_match::MatchLevel::Balanced);
         record.schema_version = 0;
         assert!(store.save_matching_evidence(&record).is_err());
         record.schema_version = 1;
@@ -20810,7 +20100,7 @@ mod tests {
     fn provider_cache_expires_and_artist_mappings_persist() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("library.sqlite");
-        let store = Store::open(&path).unwrap();
+        let store = Store::open_for_test(&path).unwrap();
         store
             .set_provider_cache(
                 "artist-search",
@@ -20843,7 +20133,7 @@ mod tests {
             .save_artist_mapping("discogs", "123", "artist:local-1")
             .unwrap();
         drop(store);
-        let reopened = Store::open(&path).unwrap();
+        let reopened = Store::open_for_test(&path).unwrap();
         assert_eq!(
             reopened
                 .get_artist_mapping("discogs", "123")
@@ -20864,7 +20154,7 @@ mod tests {
         let path = directory.path().join("library.sqlite");
         let file = directory.path().join("track.flac");
         std::fs::write(&file, b"fixture audio bytes").unwrap();
-        let store = Store::open(&path).unwrap();
+        let store = Store::open_for_test(&path).unwrap();
         let source = track("local-hydrate", "Extended Mix");
         store.save_track(&source).unwrap();
         let asset = LocalAsset {
@@ -20962,7 +20252,7 @@ mod tests {
         assert_eq!(missing.asset_id.as_deref(), Some("asset-1"));
         drop(store);
 
-        let reopened = Store::open(&path).unwrap();
+        let reopened = Store::open_for_test(&path).unwrap();
         let reopened_records = reopened.list_analysis_records().unwrap();
         assert_eq!(reopened_records.len(), 2);
         assert!(reopened_records
@@ -20990,7 +20280,7 @@ mod tests {
         let db_path = directory.path().join("library.sqlite");
         let audio_path = directory.path().join("track.flac");
         std::fs::write(&audio_path, b"audio fixture").unwrap();
-        let store = Store::open(&db_path).unwrap();
+        let store = Store::open_for_test(&db_path).unwrap();
         let first = track("recover-a", "Extended Mix");
         let second = track("recover-b", "Radio Edit");
         store.save_track(&first).unwrap();
@@ -21044,7 +20334,7 @@ mod tests {
         assert!(audio_path.is_file());
         drop(store);
 
-        let reopened = Store::open(&db_path).unwrap();
+        let reopened = Store::open_for_test(&db_path).unwrap();
         let restored = reopened.restore_collection(&deleted.id).unwrap();
         assert_eq!(restored.id, deleted.id);
         assert_eq!(restored.name, "Recoverable set");
@@ -21280,12 +20570,13 @@ mod tests {
             ("job-queued", "queued"),
             ("job-running", "downloading"),
         ] {
-            let job: crate::models::DownloadJob = serde_json::from_value(serde_json::json!({
-                "id": id, "track": track(id, "Original Mix"), "candidate": Candidate::default(),
-                "state": state, "progress": 0.0, "error": null, "outputPath": null,
-                "createdAt": "", "outputProfile": "source",
-            }))
-            .unwrap();
+            let job: burrata_core::models::DownloadJob =
+                serde_json::from_value(serde_json::json!({
+                    "id": id, "track": track(id, "Original Mix"), "candidate": Candidate::default(),
+                    "state": state, "progress": 0.0, "error": null, "outputPath": null,
+                    "createdAt": "", "outputProfile": "source",
+                }))
+                .unwrap();
             store.save_job(&job).unwrap();
         }
         let mut ids = store
@@ -21752,7 +21043,7 @@ mod tests {
         let path = dir.path().join("library.sqlite");
         let favorite = track("1", "Favorite");
         {
-            let store = Store::open(&path).unwrap();
+            let store = Store::open_for_test(&path).unwrap();
             store.save_track(&favorite).unwrap();
             store.save_track(&track("2", "Ordinary")).unwrap();
             store.set_favorite(&favorite, true).unwrap();
@@ -21766,7 +21057,7 @@ mod tests {
             conn.execute_batch("DROP INDEX recordings_favorite")
                 .unwrap();
         }
-        let store = Store::open(&path).unwrap();
+        let store = Store::open_for_test(&path).unwrap();
         let conn = store.lock_connection().unwrap();
         let partial: String = conn
             .query_row(
@@ -22086,7 +21377,7 @@ mod tests {
 }
 
 fn hydrate_asset(
-    hooks: &dyn burrata_store::hooks::StoreHooks,
+    hooks: &dyn crate::hooks::StoreHooks,
     conn: &Connection,
     mut asset: LocalAsset,
 ) -> Result<LocalAsset> {
@@ -22097,7 +21388,7 @@ fn hydrate_asset(
             |r| r.get(0),
         )
         .map_err(err)?;
-    asset.track = hydrate(&crate::store_hooks::AppStoreHooks, conn, asset.track)?;
+    asset.track = hydrate(&crate::hooks::NoopStoreHooks, conn, asset.track)?;
     Ok(asset)
 }
 
@@ -22395,7 +21686,7 @@ mod persisted_text_sort_index_proposal {
             .unwrap();
 
         let conformance: Value = serde_json::from_str(include_str!(
-            "../../tests/fixtures/track-sort-conformance.json"
+            "../../../tests/fixtures/track-sort-conformance.json"
         ))
         .unwrap();
         let mut values = Vec::<Option<String>>::new();
@@ -22475,7 +21766,7 @@ mod persisted_text_sort_index_proposal {
     fn restore_handoff_ack_is_nonce_fenced_and_retryable() {
         let directory = tempfile::tempdir().unwrap();
         let db_path = directory.path().join("burrata.sqlite");
-        let store = crate::storage::Store::open(&db_path).unwrap();
+        let store = Store::open_for_test(&db_path).unwrap();
         let key = "backupPlaybackHydration.v1";
         store
             .set_json_preference(key, &serde_json::json!({"nonce":"first"}))
@@ -22507,7 +21798,7 @@ mod persisted_text_sort_index_proposal {
 #[cfg(test)]
 mod local_alternative_notice_tests {
     use super::*;
-    use crate::recording_match::{
+    use burrata_core::recording_match::{
         AlternativeKind, Comparison, MatchAction, MatchAssessment, MatchDimensions,
         MatchRelationship, ProofStrength,
     };
@@ -22515,7 +21806,7 @@ mod local_alternative_notice_tests {
     #[test]
     fn retained_notice_binds_registered_asset_and_both_recording_identities() {
         let directory = tempfile::tempdir().unwrap();
-        let store = Store::open(&directory.path().join("notices.sqlite")).unwrap();
+        let store = Store::open_for_test(&directory.path().join("notices.sqlite")).unwrap();
         let request = Track {
             id: "catalog:requested".into(),
             provider: "catalog".into(),
@@ -22613,4 +21904,13 @@ mod local_alternative_notice_tests {
             .unwrap()
             .is_none());
     }
+}
+
+/// Undo the old search import's delimiter guess only when the untouched pair
+/// still reproduces that guess from the caption of the same video.
+fn repair_legacy_youtube_caption(track: &mut serde_json::Value) {
+    burrata_core::metadata_normalization::repair_legacy_youtube_caption_with(
+        track,
+        burrata_core::source_url::youtube_video_id,
+    );
 }

@@ -74,7 +74,7 @@ async fn live_mapped_direct_youtube_reuses_fresh_v2_catalog_mapping_without_refr
     let (track, _, _) = super::tests::matthew_catalog_verification_fixture();
     let directory = tempfile::tempdir().unwrap();
     let database_path = directory.path().join("mapped-direct-live.sqlite");
-    let store = Arc::new(Store::open(&database_path).unwrap());
+    let store = Arc::new(crate::storage_open::open_store(&database_path).unwrap());
     store.save_track(&track).unwrap();
     let connections = Arc::new(crate::connections::ConnectionManager::new(store.clone()));
     let manager = AcquisitionManager::new_for_playback_test(store.clone(), connections);

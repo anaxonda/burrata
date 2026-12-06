@@ -208,7 +208,8 @@ mod tests {
     #[test]
     fn startup_handoffs_read_committed_state_while_the_writer_is_held() {
         let directory = tempfile::tempdir().unwrap();
-        let store = Store::open(&directory.path().join("burrata.sqlite")).unwrap();
+        let store =
+            crate::storage_open::open_store(&directory.path().join("burrata.sqlite")).unwrap();
         let playback_key = backup_state::BACKUP_PLAYBACK_HANDOFF_KEY;
         let preferences = PendingEnvelope::new(BTreeMap::from([(
             "burrata.layout.sidebar-collapsed.v1".into(),
@@ -278,7 +279,7 @@ mod tests {
     fn legacy_map_migrates_with_cas_and_keeps_session_identity_ephemeral() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("burrata.sqlite");
-        let store = Store::open(&path).unwrap();
+        let store = crate::storage_open::open_store(&path).unwrap();
         let session_id = session();
         store
             .set_json_preference(
@@ -304,7 +305,8 @@ mod tests {
     #[test]
     fn empty_cleared_value_and_empty_legacy_map_do_not_mint_a_pending_nonce() {
         let directory = tempfile::tempdir().unwrap();
-        let store = Store::open(&directory.path().join("burrata.sqlite")).unwrap();
+        let store =
+            crate::storage_open::open_store(&directory.path().join("burrata.sqlite")).unwrap();
         let current_session_id = session();
         for cleared in [
             serde_json::json!({}),
@@ -324,7 +326,8 @@ mod tests {
     #[test]
     fn acknowledgement_defers_same_session_and_never_clears_a_newer_import() {
         let directory = tempfile::tempdir().unwrap();
-        let store = Store::open(&directory.path().join("burrata.sqlite")).unwrap();
+        let store =
+            crate::storage_open::open_store(&directory.path().join("burrata.sqlite")).unwrap();
         let session_one = session();
         let session_two = session();
         let session_three = session();
@@ -376,7 +379,8 @@ mod tests {
     #[test]
     fn generic_nonce_ack_defers_same_session_and_clears_playback_handoff_later() {
         let directory = tempfile::tempdir().unwrap();
-        let store = Store::open(&directory.path().join("burrata.sqlite")).unwrap();
+        let store =
+            crate::storage_open::open_store(&directory.path().join("burrata.sqlite")).unwrap();
         let key = "backupPlaybackHydration.v1";
         let current_session = session();
         let prior_session = session();
@@ -421,7 +425,7 @@ mod tests {
     fn migration_cas_does_not_replace_a_concurrent_newer_import() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("burrata.sqlite");
-        let store = Store::open(&path).unwrap();
+        let store = crate::storage_open::open_store(&path).unwrap();
         let old_raw = serde_json::json!({"burrata.waveform-enabled.v1":true}).to_string();
         store
             .set_json_preference(PENDING_KEY, &serde_json::from_str(&old_raw).unwrap())
@@ -461,7 +465,8 @@ mod tests {
     #[test]
     fn corrupt_envelope_metadata_is_repaired_without_persisting_session_id() {
         let directory = tempfile::tempdir().unwrap();
-        let store = Store::open(&directory.path().join("burrata.sqlite")).unwrap();
+        let store =
+            crate::storage_open::open_store(&directory.path().join("burrata.sqlite")).unwrap();
         let current_session_id = session();
         store
             .set_json_preference(

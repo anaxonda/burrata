@@ -395,7 +395,8 @@ mod requested_artist_profile_tests {
     #[test]
     fn occurrence_enrichment_excludes_unrelated_release_artists_and_edited_tracks() {
         let temp = tempfile::tempdir().unwrap();
-        let store = Store::open(&temp.path().join("occurrence-artists.sqlite")).unwrap();
+        let store = crate::storage_open::open_store(&temp.path().join("occurrence-artists.sqlite"))
+            .unwrap();
         let mut release: Value = serde_json::from_str(include_str!(
             "../fixtures/musicbrainz-release-4f7f6950.json"
         ))
@@ -974,7 +975,8 @@ mod scoped_name_profile_tests {
     #[tokio::test]
     async fn cached_exact_alias_repairs_a_previous_search_no_hit() {
         let dir = tempdir().unwrap();
-        let store = Store::open(&dir.path().join("scoped-alias.sqlite")).unwrap();
+        let store =
+            crate::storage_open::open_store(&dir.path().join("scoped-alias.sqlite")).unwrap();
         let name = "Lakis Chalkias";
         let id = "612d1573-bdea-4657-bfc9-f78593c9ab09";
         let key = scoped_name_cache_key(name);
@@ -1017,7 +1019,8 @@ mod scoped_name_profile_tests {
     #[tokio::test]
     async fn cached_homonymous_name_profiles_do_not_expand_aliases() {
         let dir = tempdir().unwrap();
-        let store = Store::open(&dir.path().join("scoped-homonyms.sqlite")).unwrap();
+        let store =
+            crate::storage_open::open_store(&dir.path().join("scoped-homonyms.sqlite")).unwrap();
         let name = "Lakis Chalkias";
         let key = scoped_name_cache_key(name);
         store
@@ -1061,7 +1064,8 @@ mod scoped_name_profile_tests {
     #[test]
     fn cache_only_alias_lookup_uses_newly_cached_owned_profile_after_old_negative() {
         let dir = tempdir().unwrap();
-        let store = Store::open(&dir.path().join("scoped-late-profile.sqlite")).unwrap();
+        let store = crate::storage_open::open_store(&dir.path().join("scoped-late-profile.sqlite"))
+            .unwrap();
         let name = "Lakis Chalkias";
         let id = "612d1573-bdea-4657-bfc9-f78593c9ab09";
         store
@@ -1094,7 +1098,9 @@ mod scoped_name_profile_tests {
     #[test]
     fn cache_only_alias_lookup_respects_ambiguous_profile_owners_and_searches() {
         let dir = tempdir().unwrap();
-        let store = Store::open(&dir.path().join("scoped-late-homonyms.sqlite")).unwrap();
+        let store =
+            crate::storage_open::open_store(&dir.path().join("scoped-late-homonyms.sqlite"))
+                .unwrap();
         let name = "Lakis Chalkias";
         let key = scoped_name_cache_key(name);
         for (id, canonical) in [
@@ -2469,7 +2475,8 @@ mod recording_proof_tests {
     #[test]
     fn musicbrainz_catalog_occurrence_uses_same_release_credit_and_runtime_variant() {
         let directory = tempfile::tempdir().unwrap();
-        let store = Store::open(&directory.path().join("mb-runtime.sqlite")).unwrap();
+        let store =
+            crate::storage_open::open_store(&directory.path().join("mb-runtime.sqlite")).unwrap();
         let release_id = "1f602996-f661-3611-b25a-93c3337fd76e";
         let recording_id = "32f1893e-8c1b-4640-a001-54cf66971988";
         let source_artist_id = "80fb9c75-af15-4a6b-9528-715f9ef4ebea";
@@ -2714,7 +2721,8 @@ mod recording_proof_tests {
     #[test]
     fn independent_isrc_alias_proof_requires_every_identity_field() {
         let directory = tempfile::tempdir().unwrap();
-        let store = Store::open(&directory.path().join("evidence.sqlite")).unwrap();
+        let store =
+            crate::storage_open::open_store(&directory.path().join("evidence.sqlite")).unwrap();
         let track_id = "bbbbbbbbbbbbbbbbbbbbbb";
         let artists =
             json!([{"provider":"spotify","id":"aaaaaaaaaaaaaaaaaaaaaa","name":"Provider Name"}]);
@@ -2857,7 +2865,8 @@ mod live_qualification {
     #[ignore = "public metadata HTTP; run explicitly with --ignored --nocapture"]
     async fn public_artist_authority_aliases_are_independently_corroborated() {
         let directory = tempfile::tempdir().unwrap();
-        let store = Store::open(&directory.path().join("isolated.sqlite")).unwrap();
+        let store =
+            crate::storage_open::open_store(&directory.path().join("isolated.sqlite")).unwrap();
         let id = "612d1573-bdea-4657-bfc9-f78593c9ab09";
         hydrate_artist(
             &store,
@@ -3217,7 +3226,8 @@ mod provider_identity_tests {
     #[test]
     fn cached_spotify_artist_requires_consistent_verified_evidence() {
         let directory = tempfile::tempdir().unwrap();
-        let store = Store::open(&directory.path().join("artist.sqlite")).unwrap();
+        let store =
+            crate::storage_open::open_store(&directory.path().join("artist.sqlite")).unwrap();
         let spotify = "aaaaaaaaaaaaaaaaaaaaaa";
         let id = "00000000-0000-4000-8000-000000000002";
         assert!(cached_spotify_musicbrainz_artist(&store, spotify).is_none());
@@ -3293,7 +3303,8 @@ mod provider_identity_tests {
     #[tokio::test]
     async fn canonical_pass_reuses_valid_cache_without_overwriting_profile() {
         let directory = tempfile::tempdir().unwrap();
-        let store = Store::open(&directory.path().join("cache.sqlite")).unwrap();
+        let store =
+            crate::storage_open::open_store(&directory.path().join("cache.sqlite")).unwrap();
         let spotify = "aaaaaaaaaaaaaaaaaaaaaa";
         let id = "00000000-0000-4000-8000-000000000002";
         let resource = format!("https://open.spotify.com/artist/{spotify}");
@@ -3322,7 +3333,9 @@ mod shared_budget_tests {
     #[tokio::test]
     async fn lexical_and_fallback_stages_share_one_request_cap() {
         let directory = tempfile::tempdir().unwrap();
-        let store = Store::open(&directory.path().join("discovery-budget.sqlite")).unwrap();
+        let store =
+            crate::storage_open::open_store(&directory.path().join("discovery-budget.sqlite"))
+                .unwrap();
         let unsupported = Track::default();
         let trace = crate::playback_sources::SourceTrace::new(None, None, None);
         let (result, stats) = with_discovery_budget(async {
@@ -3785,7 +3798,8 @@ mod generic_isrc_tests {
     #[test]
     fn radio_isrc_can_establish_missing_duration_without_modifying_saved_tags() {
         let directory = tempfile::tempdir().unwrap();
-        let store = Store::open(&directory.path().join("radio-isrc.sqlite")).unwrap();
+        let store =
+            crate::storage_open::open_store(&directory.path().join("radio-isrc.sqlite")).unwrap();
         let mut track = fixture(&store, "radio_song");
         track.duration_seconds = None;
         store.save_track(&track).unwrap();
@@ -3808,7 +3822,8 @@ mod generic_isrc_tests {
     #[test]
     fn imports_share_recording_scoped_alias_proof_without_spotify_ids() {
         let directory = tempfile::tempdir().unwrap();
-        let store = Store::open(&directory.path().join("generic.sqlite")).unwrap();
+        let store =
+            crate::storage_open::open_store(&directory.path().join("generic.sqlite")).unwrap();
         for provider in ["beatport", "traxsource", "local"] {
             let track = fixture(&store, provider);
             let choices = cached_generic_isrc_authority_credit_choices(&store, &track).unwrap();
@@ -3865,7 +3880,10 @@ mod generic_isrc_tests {
     #[test]
     fn initial_generic_isrc_check_can_use_exact_release_credit_rendering() {
         let directory = tempfile::tempdir().unwrap();
-        let store = Store::open(&directory.path().join("generic-release-credit.sqlite")).unwrap();
+        let store = crate::storage_open::open_store(
+            &directory.path().join("generic-release-credit.sqlite"),
+        )
+        .unwrap();
         let track = fixture(&store, "local");
         let a = "00000000-0000-4000-8000-000000000002";
         let b = "00000000-0000-4000-8000-000000000003";
@@ -3898,7 +3916,8 @@ mod generic_isrc_tests {
     #[tokio::test]
     async fn cached_generic_discovery_reuses_proof_without_http() {
         let directory = tempfile::tempdir().unwrap();
-        let store = Store::open(&directory.path().join("cached.sqlite")).unwrap();
+        let store =
+            crate::storage_open::open_store(&directory.path().join("cached.sqlite")).unwrap();
         let track = fixture(&store, "traxsource");
         let report = discover_verified_artist_aliases(&store, &track).await;
         assert!(report.result.is_ok());
@@ -3916,7 +3935,8 @@ mod generic_isrc_tests {
     #[test]
     fn complete_search_uniqueness_and_provider_boundaries_are_required() {
         let directory = tempfile::tempdir().unwrap();
-        let store = Store::open(&directory.path().join("ambiguous.sqlite")).unwrap();
+        let store =
+            crate::storage_open::open_store(&directory.path().join("ambiguous.sqlite")).unwrap();
         let mut track = fixture(&store, "beatport");
         let second = "00000000-0000-4000-8000-000000000004";
         let mut raw = store

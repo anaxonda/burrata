@@ -1914,7 +1914,8 @@ mod tests {
     #[tokio::test]
     async fn full_media_handoff_analysis_cannot_apply_library_metadata() {
         let directory = tempfile::tempdir().unwrap();
-        let store = Store::open(&directory.path().join("library.sqlite")).unwrap();
+        let store =
+            crate::storage_open::open_store(&directory.path().join("library.sqlite")).unwrap();
         let jobs = SelectedStreamAnalysisJobs::new();
         let (cancel, _receiver) = watch::channel(false);
         let job_id = "full-media-cache-only".to_owned();
@@ -1976,7 +1977,8 @@ mod tests {
     #[test]
     fn stream_apply_keeps_imported_fields_unless_replace_is_selected() {
         let directory = tempfile::tempdir().unwrap();
-        let store = Store::open(&directory.path().join("library.sqlite")).unwrap();
+        let store =
+            crate::storage_open::open_store(&directory.path().join("library.sqlite")).unwrap();
         let current = track();
         store.save_track(&current).unwrap();
         let record = analysis();
@@ -2043,7 +2045,8 @@ mod tests {
     #[test]
     fn stream_apply_rejects_verified_source_mapping_changes() {
         let directory = tempfile::tempdir().unwrap();
-        let store = Store::open(&directory.path().join("library.sqlite")).unwrap();
+        let store =
+            crate::storage_open::open_store(&directory.path().join("library.sqlite")).unwrap();
         let current = track();
         store.save_track(&current).unwrap();
         let recording_fingerprint =

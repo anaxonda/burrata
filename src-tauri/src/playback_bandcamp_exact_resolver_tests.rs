@@ -91,8 +91,10 @@ impl Fixture {
         playback_enabled: bool,
     ) -> Self {
         let directory = tempfile::tempdir().unwrap();
-        let store =
-            Arc::new(Store::open(&directory.path().join("bandcamp-exact-route.sqlite")).unwrap());
+        let store = Arc::new(
+            crate::storage_open::open_store(&directory.path().join("bandcamp-exact-route.sqlite"))
+                .unwrap(),
+        );
         store.save_settings(&settings).unwrap();
         let deadline = PlaybackDeadline::after(Duration::from_secs(5));
         let io = Arc::new(acquisition::RecoveryAcquisitionFixture {

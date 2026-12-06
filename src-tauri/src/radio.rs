@@ -1408,7 +1408,8 @@ mod tests {
 
     fn test_store() -> (tempfile::TempDir, Store) {
         let directory = tempfile::tempdir().unwrap();
-        let store = Store::open(&directory.path().join("radio.sqlite")).unwrap();
+        let store =
+            crate::storage_open::open_store(&directory.path().join("radio.sqlite")).unwrap();
         (directory, store)
     }
 
@@ -1648,7 +1649,7 @@ mod tests {
     async fn editing_built_in_stream_keeps_station_id_and_name_across_reopen() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("radio.sqlite");
-        let store = Store::open(&path).unwrap();
+        let store = crate::storage_open::open_store(&path).unwrap();
         rename_radio_station("main".into(), "My Main Mix".into(), &store).unwrap();
         let edited = edit_radio_station_url(
             "main".into(),
@@ -1663,7 +1664,7 @@ mod tests {
         assert_eq!(main.codec, None);
         assert_eq!(main.bitrate_kbps, None);
         drop(store);
-        let reopened = Store::open(&path).unwrap();
+        let reopened = crate::storage_open::open_store(&path).unwrap();
         let main = get_radio_stations_saved(&reopened)
             .unwrap()
             .into_iter()
@@ -1679,7 +1680,7 @@ mod tests {
     async fn editing_saved_custom_and_radio_browser_streams_preserves_ids_on_reopen() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("radio.sqlite");
-        let store = Store::open(&path).unwrap();
+        let store = crate::storage_open::open_store(&path).unwrap();
         let custom = add_custom_radio_station(
             "Custom station".into(),
             "https://radio.example/custom".into(),
@@ -1728,7 +1729,7 @@ mod tests {
         assert_eq!(saved_browser.codec, None);
         assert_eq!(saved_browser.bitrate_kbps, None);
         drop(store);
-        let reopened = Store::open(&path).unwrap();
+        let reopened = crate::storage_open::open_store(&path).unwrap();
         let stations = get_radio_stations_saved(&reopened).unwrap();
         let saved_browser = stations.iter().find(|item| item.id == browser.id).unwrap();
         assert_eq!(saved_browser.codec, None);
@@ -1781,14 +1782,14 @@ mod tests {
     fn removing_a_built_in_station_persists_across_store_reopen() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("radio.sqlite");
-        let store = Store::open(&path).unwrap();
+        let store = crate::storage_open::open_store(&path).unwrap();
         assert!(get_radio_stations_saved(&store)
             .unwrap()
             .iter()
             .any(|station| station.id == "the-north"));
         remove_radio_station("the-north".into(), &store).unwrap();
 
-        let reopened = Store::open(&path).unwrap();
+        let reopened = crate::storage_open::open_store(&path).unwrap();
         assert!(get_radio_stations()
             .iter()
             .any(|station| station.id == "the-north"));
@@ -2026,7 +2027,8 @@ mod secure_radio_transport_tests {
     #[tokio::test]
     async fn cancellation_and_deadline_do_not_rewrite_saved_station_or_trust_old_cache() {
         let directory = tempfile::tempdir().unwrap();
-        let store = Store::open(&directory.path().join("radio.sqlite")).unwrap();
+        let store =
+            crate::storage_open::open_store(&directory.path().join("radio.sqlite")).unwrap();
         let stations = json!([{"id":"custom:transport","name":"Transport fixture","streamUrl":"http://127.0.0.1/private","sourceUrl":"https://radio.example","provider":"custom","isCustom":true}]);
         store
             .set_json_preference(SAVED_RADIO_STATIONS_KEY, &stations)

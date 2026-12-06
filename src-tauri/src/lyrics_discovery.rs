@@ -743,12 +743,12 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("lyrics.sqlite");
         {
-            let store = Store::open(&path).unwrap();
+            let store = crate::storage_open::open_store(&path).unwrap();
             remember(&store, &scope, "1").unwrap();
         }
         cache().lock().unwrap().remove(&scope);
         assert!(selected(&snapshot, None).is_none());
-        let store = Store::open(&path).unwrap();
+        let store = crate::storage_open::open_store(&path).unwrap();
         let restored = remembered(&store, &snapshot, None).unwrap();
         assert_eq!(result.document, restored.document);
         assert_eq!(result.selection_notice, restored.selection_notice);
@@ -792,7 +792,9 @@ mod tests {
     #[ignore = "live public LRCLIB and MusicBrainz lookup; sends metadata only"]
     async fn live_choir_discovery_returns_selectable_plain_lyrics() {
         let root = tempfile::tempdir().unwrap();
-        let store = std::sync::Arc::new(Store::open(&root.path().join("lyrics.sqlite")).unwrap());
+        let store = std::sync::Arc::new(
+            crate::storage_open::open_store(&root.path().join("lyrics.sqlite")).unwrap(),
+        );
         let artists = crate::artists::ArtistService::new(store.clone()).unwrap();
         let snapshot = serde_json::json!({"engine":"native","status":"paused","track":{"id":"catalog:lyrics:live-choir","title":"Kalimankou Denkou (The Evening Gathering)","artist":"Bulgarian State Television Female Choir","durationSeconds":311.4666669}});
         let page = search(&snapshot, None, &store, &artists).await;
@@ -821,7 +823,9 @@ mod tests {
     #[ignore = "authorized live lyric translation through OpenRouter using the supplied .env path"]
     async fn live_choir_selected_document_translates_with_luna() {
         let root = tempfile::tempdir().unwrap();
-        let store = std::sync::Arc::new(Store::open(&root.path().join("lyrics.sqlite")).unwrap());
+        let store = std::sync::Arc::new(
+            crate::storage_open::open_store(&root.path().join("lyrics.sqlite")).unwrap(),
+        );
         let artists = crate::artists::ArtistService::new(store.clone()).unwrap();
         let snapshot = serde_json::json!({"engine":"native","status":"paused","track":{"id":"catalog:lyrics:live-translation-choir","title":"Kalimankou Denkou (The Evening Gathering)","artist":"Bulgarian State Television Female Choir","durationSeconds":311.4666669}});
         let page = search(&snapshot, None, &store, &artists).await;
@@ -897,7 +901,9 @@ mod tests {
         let hash = doc.source_hash.as_ref().unwrap();
         assert!(lyrics::displayed_document_matches(&doc, hash, &received));
         let root = tempfile::tempdir().unwrap();
-        let store = std::sync::Arc::new(Store::open(&root.path().join("test.sqlite")).unwrap());
+        let store = std::sync::Arc::new(
+            crate::storage_open::open_store(&root.path().join("test.sqlite")).unwrap(),
+        );
         store.set_json_preference("connections",&serde_json::json!({"slskd":{"enabled":false,"baseUrl":"http://localhost:5030","downloadsPath":""},"discogsEnabled":false,"lastfmEnabled":false,"lyricsTranslation":{"provider":"auto","enabled":true,"baseUrl":"https://openrouter.ai/api/v1","model":"openai/gpt-6-luna","targetLanguage":"fr"}})).unwrap();
         let manager = crate::connections::ConnectionManager::new(store);
         let connection = manager.lyrics_translation().unwrap().unwrap();
@@ -948,7 +954,9 @@ mod tests {
         let hash = doc.source_hash.as_ref().unwrap();
         assert!(lyrics::displayed_document_matches(&doc, hash, &received));
         let root = tempfile::tempdir().unwrap();
-        let store = std::sync::Arc::new(Store::open(&root.path().join("test.sqlite")).unwrap());
+        let store = std::sync::Arc::new(
+            crate::storage_open::open_store(&root.path().join("test.sqlite")).unwrap(),
+        );
         store.set_json_preference("connections",&serde_json::json!({"slskd":{"enabled":false,"baseUrl":"http://localhost:5030","downloadsPath":""},"discogsEnabled":false,"lastfmEnabled":false,"lyricsTranslation":{"provider":"auto","enabled":true,"baseUrl":"https://openrouter.ai/api/v1","model":"openai/gpt-6-luna","targetLanguage":"fr"}})).unwrap();
         let manager = crate::connections::ConnectionManager::new(store);
         let connection = manager.lyrics_translation().unwrap().unwrap();
@@ -1042,7 +1050,9 @@ mod tests {
         )
         .unwrap();
         let root = tempfile::tempdir().unwrap();
-        let store = std::sync::Arc::new(Store::open(&root.path().join("test.sqlite")).unwrap());
+        let store = std::sync::Arc::new(
+            crate::storage_open::open_store(&root.path().join("test.sqlite")).unwrap(),
+        );
         for choice in raw["choices"].as_array().unwrap() {
             store
                 .set_json_preference(choice["key"].as_str().unwrap(), &choice["value"])

@@ -80,7 +80,7 @@ class Schema(unittest.TestCase):
     def setUp(self):
         self.db=sqlite3.connect(':memory:')
         self.db.execute('PRAGMA foreign_keys=ON')
-        self.db.executescript((ROOT/'src-tauri/src/schema.sql').read_text(encoding='utf-8'))
+        self.db.executescript((ROOT/'crates/burrata-store/src/schema.sql').read_text(encoding='utf-8'))
     def tearDown(self):
         self.db.close()
     def add(self,identifier):
@@ -109,7 +109,7 @@ class Schema(unittest.TestCase):
         for day,rank in [('2026-10-10',9),('2026-10-11',2)]:
             self.db.execute('INSERT INTO chart_snapshots VALUES(?,?,?,?,?)',(day,'beatport','chart',day,json.dumps({'title':'House Top 100'})))
             self.db.execute('INSERT INTO chart_entries VALUES(?,?,?)',(day,'beatport:1',rank))
-        storage=(ROOT/'src-tauri/src/storage.rs').read_text(encoding='utf-8').split('pub fn chart_memberships',1)[1].split('pub fn latest_snapshot',1)[0]
+        storage=(ROOT/'crates/burrata-store/src/storage.rs').read_text(encoding='utf-8').split('pub fn chart_memberships',1)[1].split('pub fn latest_snapshot',1)[0]
         statement=re.search(r'prepare\(("(?:[^"\\]|\\.)*")',storage).group(1)
         row=self.db.execute(json.loads(statement),('beatport:1',)).fetchone()
         self.assertEqual(row,('beatport','House Top 100','chart',2,'2026-10-11'))
@@ -121,7 +121,7 @@ class Schema(unittest.TestCase):
             self.db.execute("INSERT INTO collection_members VALUES('house',?,1)",(identifier,))
         self.db.execute("INSERT INTO chart_snapshots VALUES('snapshot','traxsource','chart','now','{}')")
         self.db.execute("INSERT INTO chart_entries VALUES('snapshot','traxsource:2',3)")
-        storage=(ROOT/'src-tauri/src/storage.rs').read_text(encoding='utf-8')
+        storage=(ROOT/'crates/burrata-store/src/storage.rs').read_text(encoding='utf-8')
         # Merge uses the current Store schema, including verified source mappings.
         # Execute the delivered migration SQL rather than inventing a test-only table.
         opening=storage.split('pub fn open(',1)[1].split('let store = Self',1)[0]

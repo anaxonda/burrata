@@ -34,7 +34,8 @@ async fn resolve_fixture_track(index: usize) {
     settings.flexible_matching.allow_different_lengths = true;
     settings.flexible_matching.max_shorter_by_seconds = 12;
     settings.flexible_matching.max_longer_by_seconds = 45;
-    let store = Arc::new(Store::open(&temp.path().join("library.sqlite")).unwrap());
+    let store =
+        Arc::new(crate::storage_open::open_store(&temp.path().join("library.sqlite")).unwrap());
     store.save_settings(&settings).unwrap();
     store.save_track(&track).unwrap();
     let connections = Arc::new(crate::connections::ConnectionManager::new(store.clone()));

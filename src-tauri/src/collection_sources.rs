@@ -1899,7 +1899,7 @@ mod tests {
     }
 
     async fn validate_and_persist(source_url: &str) -> (BrowserSnapshot, usize) {
-        let store = Arc::new(crate::storage::Store::open(Path::new(":memory:")).unwrap());
+        let store = Arc::new(crate::storage_open::open_store(Path::new(":memory:")).unwrap());
         let connections = ConnectionManager::new(Arc::clone(&store));
         let snapshot = import_source(source_url, &connections).await.unwrap();
         let chart = crate::browser_bridge::validate_snapshot(&snapshot).unwrap();
@@ -1926,7 +1926,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires public Last.fm chart access"]
     async fn live_lastfm_public_chart_import_or_browser_fallback_is_truthful() {
-        let store = Arc::new(crate::storage::Store::open(Path::new(":memory:")).unwrap());
+        let store = Arc::new(crate::storage_open::open_store(Path::new(":memory:")).unwrap());
         let connections = ConnectionManager::new(Arc::clone(&store));
         match import_source("https://www.last.fm/music/charts", &connections).await {
             Ok(snapshot) => {
@@ -1959,7 +1959,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires public Bandcamp album access"]
     async fn live_bandcamp_discover_collection_imports_one_explicit_album_tracklist() {
-        let store = Arc::new(crate::storage::Store::open(Path::new(":memory:")).unwrap());
+        let store = Arc::new(crate::storage_open::open_store(Path::new(":memory:")).unwrap());
         let snapshot = import_bandcamp_album_collection(
             "https://bandcamp.com/discover/hip-hop-rap",
             "Bandcamp Discover test",

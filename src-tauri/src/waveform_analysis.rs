@@ -787,7 +787,9 @@ mod tests {
     #[tokio::test]
     async fn registered_synthetic_wav_decodes_complete_peaks_and_cache_is_hash_bound() {
         let directory = tempfile::tempdir().unwrap();
-        let store = Arc::new(Store::open(&directory.path().join("library.sqlite")).unwrap());
+        let store = Arc::new(
+            crate::storage_open::open_store(&directory.path().join("library.sqlite")).unwrap(),
+        );
         let audio_path = directory.path().join("synthetic.wav");
         write_fixture_wav(&audio_path, 2);
         let asset = registered_asset(&store, &audio_path, "waveform-asset", 2.0);

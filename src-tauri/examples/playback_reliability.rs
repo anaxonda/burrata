@@ -199,7 +199,8 @@ struct Context {
 fn context(settings: &Settings, track: &Track) -> Result<Context, &'static str> {
     let directory = tempfile::tempdir().map_err(|_| "SCRATCH_UNAVAILABLE")?;
     let store = Arc::new(
-        Store::open(&directory.path().join("isolated.sqlite")).map_err(|_| "STORE_UNAVAILABLE")?,
+        burrata_lib::storage_open::open_store(&directory.path().join("isolated.sqlite"))
+            .map_err(|_| "STORE_UNAVAILABLE")?,
     );
     store
         .save_settings(settings)

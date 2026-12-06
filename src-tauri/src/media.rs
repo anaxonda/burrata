@@ -1848,7 +1848,7 @@ mod compatible_download_layout_tests {
     fn reorganization_recovers_linked_download_and_updates_bookmark_snapshot() {
         let directory = tempfile::tempdir().unwrap();
         let root = fs::canonicalize(directory.path()).unwrap();
-        let store = crate::Store::open(&root.join("library.sqlite")).unwrap();
+        let store = crate::storage_open::open_store(&root.join("library.sqlite")).unwrap();
         let settings = Settings {
             music_directory: root.to_str().unwrap().into(),
             ..Settings::default()
@@ -1905,7 +1905,7 @@ mod compatible_download_layout_tests {
     fn download_move_refuses_reserved_paths_active_jobs_and_changed_files_before_linking() {
         let directory = tempfile::tempdir().unwrap();
         let root = fs::canonicalize(directory.path()).unwrap();
-        let store = crate::Store::open(&root.join("library.sqlite")).unwrap();
+        let store = crate::storage_open::open_store(&root.join("library.sqlite")).unwrap();
         let settings = Settings {
             music_directory: root.to_str().unwrap().into(),
             ..Settings::default()
@@ -1955,7 +1955,7 @@ mod compatible_download_layout_tests {
     fn recovery_rolls_back_owned_destination_after_a_database_refusal() {
         let directory = tempfile::tempdir().unwrap();
         let root = fs::canonicalize(directory.path()).unwrap();
-        let store = crate::Store::open(&root.join("library.sqlite")).unwrap();
+        let store = crate::storage_open::open_store(&root.join("library.sqlite")).unwrap();
         let settings = Settings {
             music_directory: root.to_str().unwrap().into(),
             ..Settings::default()
@@ -3883,7 +3883,7 @@ mod lyric_tag_tests {
             key: Some("C".into()),
             ..Track::default()
         };
-        let store = crate::Store::open(&root.join("store.sqlite")).unwrap();
+        let store = crate::storage_open::open_store(&root.join("store.sqlite")).unwrap();
         let snapshot = serde_json::json!({"engine":"native","status":"paused","track":track});
         let (scope, _, _) = crate::lyrics_discovery::context(&snapshot, None).unwrap();
         store.set_json_preference(&format!("lyrics.choice.v1.{scope}"),&serde_json::json!({"candidate":{"id":"1","trackName":"Synthetic Song","artistName":"Related artist","durationSeconds":1.0,"hasSynced":false,"automaticMatch":false,"explanation":"User choice","sourceUrl":"https://lrclib.net/api/get/1"},"record":{"trackName":"Synthetic Song","artistName":"Related artist","duration":1.0,"instrumental":false,"plainLyrics":"Synthetic saved lyrics"}})).unwrap();
@@ -3981,7 +3981,7 @@ mod lyric_tag_tests {
         };
         let mut settings = Settings::default();
         settings.music_directory = root.to_string_lossy().into_owned();
-        let store = crate::Store::open(&root.join("library.sqlite")).unwrap();
+        let store = crate::storage_open::open_store(&root.join("library.sqlite")).unwrap();
         store.save_asset(&asset).unwrap();
         let mut readonly = asset.clone();
         readonly.processing = "external-readonly".into();
@@ -7948,7 +7948,7 @@ mod tests {
             "job-f4-1",
             settings.download_layout,
             None,
-            &crate::storage::Store::open(&dir.path().join("db.sqlite")).unwrap(),
+            &crate::storage_open::open_store(&dir.path().join("db.sqlite")).unwrap(),
         )
         .await
         .unwrap();

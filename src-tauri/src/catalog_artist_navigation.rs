@@ -983,7 +983,7 @@ mod tests {
     #[test]
     fn reverse_page_discards_a_cached_link_after_manual_unlink() {
         let dir = tempfile::tempdir().unwrap();
-        let store = Store::open(&dir.path().join("library.sqlite")).unwrap();
+        let store = crate::storage_open::open_store(&dir.path().join("library.sqlite")).unwrap();
         let primary = ArtistRef {
             provider: "musicbrainz".into(),
             id: "a".into(),
@@ -1044,7 +1044,7 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("library.sqlite");
-        let store = Arc::new(Store::open(&db).unwrap());
+        let store = Arc::new(crate::storage_open::open_store(&db).unwrap());
         store
             .set_provider_cache(
                 "artists.profile.musicbrainz",
@@ -1115,7 +1115,7 @@ mod tests {
     #[test]
     fn preview_candidates_reports_preset_decisions() {
         let dir = tempfile::tempdir().unwrap();
-        let store = Store::open(&dir.path().join("library.sqlite")).unwrap();
+        let store = crate::storage_open::open_store(&dir.path().join("library.sqlite")).unwrap();
         let anchor = ArtistRef {
             provider: "musicbrainz".into(),
             id: "11111111-1111-4111-8111-111111111111".into(),

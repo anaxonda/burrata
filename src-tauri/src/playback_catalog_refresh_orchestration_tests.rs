@@ -120,8 +120,10 @@ mod exact_refresh_orchestration {
         ) -> Self {
             use std::os::unix::fs::PermissionsExt;
             let directory = tempfile::tempdir().unwrap();
-            let store =
-                Arc::new(Store::open(&directory.path().join("orchestration.sqlite")).unwrap());
+            let store = Arc::new(
+                crate::storage_open::open_store(&directory.path().join("orchestration.sqlite"))
+                    .unwrap(),
+            );
             let helper = directory.path().join("fake-yt-dlp");
             let log = directory.path().join("helper.jsonl");
             let pid = directory.path().join("blocked-helper.pid");

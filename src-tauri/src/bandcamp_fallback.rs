@@ -1407,7 +1407,9 @@ mod tests {
         assert_eq!(track.provider, "spotify");
         assert_eq!(track.title, "When Jesus Calls All His Children In");
         let root = tempfile::tempdir().unwrap();
-        let store = std::sync::Arc::new(Store::open(&root.path().join("store.sqlite")).unwrap());
+        let store = std::sync::Arc::new(
+            crate::storage_open::open_store(&root.path().join("store.sqlite")).unwrap(),
+        );
         let connections =
             std::sync::Arc::new(crate::connections::ConnectionManager::new(store.clone()));
         let acquisition = AcquisitionManager::new_for_diagnostics(store.clone(), connections);
@@ -1448,7 +1450,7 @@ mod tests {
     #[test]
     fn verified_unsaved_spotify_playback_does_not_require_or_publish_a_library_record() {
         let root = tempfile::tempdir().unwrap();
-        let store = Store::open(&root.path().join("fixture.sqlite")).unwrap();
+        let store = crate::storage_open::open_store(&root.path().join("fixture.sqlite")).unwrap();
         let incoming = Track {
             id: "spotify:unsaved-fixture".into(),
             provider: "spotify".into(),
@@ -1784,7 +1786,9 @@ mod tests {
     async fn live_nighttime_verification_then_cached_foreground_playback() {
         assert_eq!(std::env::var("BURRATA_BANDCAMP_LIVE").as_deref(), Ok("1"));
         let dir = tempfile::tempdir().unwrap();
-        let store = std::sync::Arc::new(Store::open(&dir.path().join("library.sqlite")).unwrap());
+        let store = std::sync::Arc::new(
+            crate::storage_open::open_store(&dir.path().join("library.sqlite")).unwrap(),
+        );
         let original = track();
         store.save_track(&original).unwrap();
         let original = store.get_track(&original.id).unwrap().unwrap();

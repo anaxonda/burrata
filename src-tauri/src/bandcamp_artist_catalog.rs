@@ -238,7 +238,8 @@ mod tests {
         use crate::bandcamp_artist_listing::{BandcampItemKind, BandcampListingItem};
 
         let directory = tempfile::tempdir().unwrap();
-        let store = Store::open(&directory.path().join("bandcamp.sqlite")).unwrap();
+        let store =
+            crate::storage_open::open_store(&directory.path().join("bandcamp.sqlite")).unwrap();
         let origin = url::Url::parse("https://artist.bandcamp.com/").unwrap();
         let items = [BandcampItemKind::Album, BandcampItemKind::Track]
             .into_iter()

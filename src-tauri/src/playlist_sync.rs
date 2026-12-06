@@ -6462,7 +6462,7 @@ mod tests {
     #[test]
     fn immutable_mirror_snapshots_are_stored_once_and_expand_for_readers() {
         let dir = tempfile::tempdir().unwrap();
-        let store = Store::open(&dir.path().join("library.sqlite")).unwrap();
+        let store = crate::storage_open::open_store(&dir.path().join("library.sqlite")).unwrap();
         let mut state = SyncState::default();
         state.mirror_snapshots.insert(
             "playlist-a".into(),
@@ -6496,7 +6496,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let music = dir.path().join("Music");
         fs::create_dir_all(&music).unwrap();
-        let store = Store::open(&dir.path().join("library.sqlite")).unwrap();
+        let store = crate::storage_open::open_store(&dir.path().join("library.sqlite")).unwrap();
         let a = store.create_collection("First").unwrap().id;
         let b = store.create_collection("Second").unwrap().id;
         for id in [&a, &b] {
@@ -6553,7 +6553,7 @@ mod tests {
     #[test]
     fn runtime_sync_does_not_expand_archived_snapshot_bodies() {
         let dir = tempfile::tempdir().unwrap();
-        let store = Store::open(&dir.path().join("library.sqlite")).unwrap();
+        let store = crate::storage_open::open_store(&dir.path().join("library.sqlite")).unwrap();
         let mut state = SyncState::default();
         state.mirror_snapshots.insert(
             "playlist".into(),
@@ -6646,7 +6646,8 @@ mod tests {
     #[test]
     fn partitioned_history_file_edits_invalidate_the_incremental_stamp() {
         let directory = tempfile::tempdir().unwrap();
-        let store = Store::open(&directory.path().join("library.sqlite")).unwrap();
+        let store =
+            crate::storage_open::open_store(&directory.path().join("library.sqlite")).unwrap();
         let path = directory.path().join("2026-09.m3u8");
         fs::write(&path, b"#EXTM3U\n").unwrap();
         let mut state = SyncState::default();
@@ -6749,7 +6750,7 @@ mod tests {
     #[test]
     fn excluded_mirrors_freeze_collection_favorites_and_history_files_and_state() {
         let dir = tempfile::tempdir().unwrap();
-        let store = Store::open(&dir.path().join("db.sqlite")).unwrap();
+        let store = crate::storage_open::open_store(&dir.path().join("db.sqlite")).unwrap();
         let history =
             crate::playback_history::PlaybackHistory::open(&dir.path().join("history.sqlite"))
                 .unwrap();
@@ -6825,7 +6826,7 @@ mod tests {
     #[test]
     fn excluded_personal_target_blocks_origin_mirror_before_file_or_state_access() {
         let dir = tempfile::tempdir().unwrap();
-        let store = Store::open(&dir.path().join("db.sqlite")).unwrap();
+        let store = crate::storage_open::open_store(&dir.path().join("db.sqlite")).unwrap();
         let music = dir.path().join("Music");
         let settings = Settings {
             music_directory: music.to_string_lossy().into_owned(),
@@ -6907,7 +6908,7 @@ mod tests {
     #[test]
     fn mirror_options_view_detects_legacy_search_fallback_only_on_bound_managed_m3u() {
         let dir = tempfile::tempdir().unwrap();
-        let store = Store::open(&dir.path().join("db.sqlite")).unwrap();
+        let store = crate::storage_open::open_store(&dir.path().join("db.sqlite")).unwrap();
         let music = dir.path().join("Music");
         let settings = Settings {
             music_directory: music.to_string_lossy().into_owned(),
@@ -6976,7 +6977,7 @@ mod tests {
         PathBuf,
         String,
     ) {
-        let store = Store::open(&root.join("db.sqlite")).unwrap();
+        let store = crate::storage_open::open_store(&root.join("db.sqlite")).unwrap();
         let history =
             crate::playback_history::PlaybackHistory::open(&root.join("history.sqlite")).unwrap();
         let track = Track {
@@ -7008,7 +7009,7 @@ mod tests {
     fn section_mirror_relink_fixture(
         root: &Path,
     ) -> (Store, Settings, String, String, PathBuf, String) {
-        let store = Store::open(&root.join("db.sqlite")).unwrap();
+        let store = crate::storage_open::open_store(&root.join("db.sqlite")).unwrap();
         let track = Track {
             id: "fixture:section-relink-track".into(),
             provider: "fixture".into(),
@@ -7339,7 +7340,7 @@ mod tests {
     #[test]
     fn restored_projection_survives_runtime_state_rewrites_and_mirror_sync_stays_paused() {
         let dir = tempfile::tempdir().unwrap();
-        let store = Store::open(&dir.path().join("db.sqlite")).unwrap();
+        let store = crate::storage_open::open_store(&dir.path().join("db.sqlite")).unwrap();
         let original = restored_sync_state();
         store.save_playlist_sync_state(&original).unwrap();
         let projection = original["backupProjection"].clone();
@@ -7385,7 +7386,7 @@ mod tests {
     #[test]
     fn restore_exclusive_permit_rejects_playlist_sync_and_mirror_resume_before_effects() {
         let dir = tempfile::tempdir().unwrap();
-        let store = Store::open(&dir.path().join("db.sqlite")).unwrap();
+        let store = crate::storage_open::open_store(&dir.path().join("db.sqlite")).unwrap();
         let mut settings = store.settings().unwrap();
         settings.music_directory = dir.path().join("Music").to_string_lossy().into_owned();
         let scan = playlist_files::LocalPlaylistScan {
@@ -7408,7 +7409,7 @@ mod tests {
     #[test]
     fn restored_projection_requires_explicit_resume_and_remains_inert_afterward() {
         let dir = tempfile::tempdir().unwrap();
-        let store = Store::open(&dir.path().join("db.sqlite")).unwrap();
+        let store = crate::storage_open::open_store(&dir.path().join("db.sqlite")).unwrap();
         let original = restored_sync_state();
         store.save_playlist_sync_state(&original).unwrap();
         let projection = original["backupProjection"].clone();
@@ -7426,7 +7427,7 @@ mod tests {
     #[test]
     fn reviewed_resume_is_bound_to_current_music_folder_and_keeps_projection_inert() {
         let dir = tempfile::tempdir().unwrap();
-        let store = Store::open(&dir.path().join("db.sqlite")).unwrap();
+        let store = crate::storage_open::open_store(&dir.path().join("db.sqlite")).unwrap();
         let original = restored_sync_state();
         store.save_playlist_sync_state(&original).unwrap();
         let projection = original["backupProjection"].clone();
@@ -7649,7 +7650,7 @@ mod tests {
     #[test]
     fn malformed_restored_projection_fails_closed() {
         let dir = tempfile::tempdir().unwrap();
-        let store = Store::open(&dir.path().join("db.sqlite")).unwrap();
+        let store = crate::storage_open::open_store(&dir.path().join("db.sqlite")).unwrap();
         store
             .save_playlist_sync_state(&serde_json::json!({
                 "writesPaused": true,
@@ -7664,7 +7665,7 @@ mod tests {
     #[test]
     fn virtual_favorites_can_be_shared_as_a_privacy_safe_portable_playlist() {
         let dir = tempfile::tempdir().unwrap();
-        let store = Store::open(&dir.path().join("db.sqlite")).unwrap();
+        let store = crate::storage_open::open_store(&dir.path().join("db.sqlite")).unwrap();
         let track = Track {
             id: "spotify:private-provider-id".into(),
             provider: "spotify".into(),
@@ -7700,7 +7701,7 @@ mod tests {
         let source_dir = dir.path().join("SourcePlaylists");
         fs::create_dir_all(&music).unwrap();
         fs::create_dir_all(&source_dir).unwrap();
-        let store = Store::open(&dir.path().join("db.sqlite")).unwrap();
+        let store = crate::storage_open::open_store(&dir.path().join("db.sqlite")).unwrap();
         let history =
             crate::playback_history::PlaybackHistory::open(&dir.path().join("history.sqlite"))
                 .unwrap();
@@ -7791,7 +7792,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let music = dir.path().join("Music");
         fs::create_dir_all(&music).unwrap();
-        let store = Store::open(&dir.path().join("db.sqlite")).unwrap();
+        let store = crate::storage_open::open_store(&dir.path().join("db.sqlite")).unwrap();
         let track = save_local(
             &store,
             &music.join("song.mp3"),
@@ -7868,7 +7869,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let music = temp.path().join("Music");
         fs::create_dir_all(&music).unwrap();
-        let store = Store::open(&temp.path().join("db.sqlite")).unwrap();
+        let store = crate::storage_open::open_store(&temp.path().join("db.sqlite")).unwrap();
         let track = Track {
             id: "import:folder-track".into(),
             provider: "import".into(),
@@ -7945,7 +7946,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let music = temp.path().join("Music");
         fs::create_dir_all(&music).unwrap();
-        let store = Store::open(&temp.path().join("db.sqlite")).unwrap();
+        let store = crate::storage_open::open_store(&temp.path().join("db.sqlite")).unwrap();
         let track = Track {
             id: "import:section-track".into(),
             provider: "import".into(),
@@ -8015,7 +8016,7 @@ mod tests {
     #[test]
     fn portable_mirror_section_edit_roundtrips_without_losing_occurrence_annotations() {
         let temp = tempfile::tempdir().unwrap();
-        let store = Store::open(&temp.path().join("db.sqlite")).unwrap();
+        let store = crate::storage_open::open_store(&temp.path().join("db.sqlite")).unwrap();
         let audio = temp.path().join("mirror-section-roundtrip.mp3");
         let track = save_local(
             &store,
@@ -8304,7 +8305,7 @@ mod tests {
     #[test]
     fn history_mirror_scope_persists_with_all_history_as_the_default() {
         let dir = tempfile::tempdir().unwrap();
-        let store = Store::open(&dir.path().join("db.sqlite")).unwrap();
+        let store = crate::storage_open::open_store(&dir.path().join("db.sqlite")).unwrap();
         assert_eq!(
             get_history_mirror_options(&store).unwrap().recent_days,
             None
@@ -8451,7 +8452,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let music = directory.path().join("Music");
         fs::create_dir(&music).unwrap();
-        let store = Store::open(&directory.path().join("db.sqlite")).unwrap();
+        let store = crate::storage_open::open_store(&directory.path().join("db.sqlite")).unwrap();
         let settings = Settings {
             music_directory: music.to_string_lossy().into_owned(),
             playlist_mirroring_enabled: false,
@@ -8534,7 +8535,7 @@ mod tests {
         fs::create_dir_all(&music).unwrap();
         fs::create_dir_all(&playlists).unwrap();
         let audio = music.join("song.mp3");
-        let store = Store::open(&dir.path().join("db.sqlite")).unwrap();
+        let store = crate::storage_open::open_store(&dir.path().join("db.sqlite")).unwrap();
         let track = save_local(&store, &audio, "song", "Artist", "Song");
         let source = playlists.join("Set.m3u8");
         fs::write(
@@ -8620,7 +8621,7 @@ mod tests {
         let music = dir.path().join("Music");
         fs::create_dir_all(&music).unwrap();
         let audio = music.join("known.mp3");
-        let store = Store::open(&dir.path().join("db.sqlite")).unwrap();
+        let store = crate::storage_open::open_store(&dir.path().join("db.sqlite")).unwrap();
         let mut known = save_local(&store, &audio, "known", "Known", "Track");
         known.duration_seconds = Some(200.0);
         known.rank = Some(7);
@@ -8735,7 +8736,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let music = dir.path().join("Music");
         fs::create_dir_all(&music).unwrap();
-        let store = Store::open(&dir.path().join("db.sqlite")).unwrap();
+        let store = crate::storage_open::open_store(&dir.path().join("db.sqlite")).unwrap();
         let first = save_local(
             &store,
             &music.join("first.mp3"),
@@ -8828,7 +8829,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let music = dir.path().join("Music");
         fs::create_dir_all(&music).unwrap();
-        let store = Store::open(&dir.path().join("db.sqlite")).unwrap();
+        let store = crate::storage_open::open_store(&dir.path().join("db.sqlite")).unwrap();
         let first = save_local(
             &store,
             &music.join("first.mp3"),
@@ -8929,7 +8930,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let music = dir.path().join("Music");
         fs::create_dir_all(&music).unwrap();
-        let store = Store::open(&dir.path().join("db.sqlite")).unwrap();
+        let store = crate::storage_open::open_store(&dir.path().join("db.sqlite")).unwrap();
         let first = save_local(
             &store,
             &music.join("favorite.mp3"),
@@ -8991,7 +8992,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let music = dir.path().join("Music");
         fs::create_dir_all(&music).unwrap();
-        let store = Store::open(&dir.path().join("db.sqlite")).unwrap();
+        let store = crate::storage_open::open_store(&dir.path().join("db.sqlite")).unwrap();
         let first = save_local(
             &store,
             &music.join("favorite.mp3"),
@@ -9079,7 +9080,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let music = dir.path().join("Music");
         fs::create_dir_all(&music).unwrap();
-        let store = Store::open(&dir.path().join("db.sqlite")).unwrap();
+        let store = crate::storage_open::open_store(&dir.path().join("db.sqlite")).unwrap();
         let app_track = save_local(&store, &music.join("app.mp3"), "app", "App", "Track");
         let mirror_track = save_local(
             &store,
@@ -9134,7 +9135,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let music = dir.path().join("Music");
         fs::create_dir_all(&music).unwrap();
-        let store = Store::open(&dir.path().join("db.sqlite")).unwrap();
+        let store = crate::storage_open::open_store(&dir.path().join("db.sqlite")).unwrap();
         let track = save_local(&store, &music.join("track.mp3"), "track", "Artist", "Track");
         let collection = store.create_collection("Personal set").unwrap();
         store
@@ -9168,7 +9169,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let music = dir.path().join("Music");
         fs::create_dir_all(&music).unwrap();
-        let store = Store::open(&dir.path().join("db.sqlite")).unwrap();
+        let store = crate::storage_open::open_store(&dir.path().join("db.sqlite")).unwrap();
         let entries = (1..=3)
             .map(|position| serde_json::json!({
                 "providerId":"1234567890123456789012","artist":"Artist","title":"Track","position":position
@@ -9223,7 +9224,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let music = dir.path().join("Music");
         fs::create_dir_all(&music).unwrap();
-        let store = Store::open(&dir.path().join("db.sqlite")).unwrap();
+        let store = crate::storage_open::open_store(&dir.path().join("db.sqlite")).unwrap();
         let track = Track {
             id: "spotify:catalog-id".into(),
             provider: "spotify".into(),
@@ -9284,7 +9285,7 @@ mod tests {
             playlist_directories: vec![sources.to_string_lossy().into_owned()],
             ..Settings::default()
         };
-        let store = Store::open(&dir.path().join("db.sqlite")).unwrap();
+        let store = crate::storage_open::open_store(&dir.path().join("db.sqlite")).unwrap();
         let source_path = source.to_string_lossy().into_owned();
         let source_root = sources.to_string_lossy().into_owned();
         let scan = || playlist_files::LocalPlaylistScan {
@@ -9400,7 +9401,7 @@ mod tests {
             playlist_directories: vec![sources.to_string_lossy().into_owned()],
             ..Settings::default()
         };
-        let store = Store::open(&dir.path().join("db.sqlite")).unwrap();
+        let store = crate::storage_open::open_store(&dir.path().join("db.sqlite")).unwrap();
         let hash = format!("{:x}", Sha256::digest(contents.as_bytes()));
         let placeholder = playlist_files::unverified_url_track(url).unwrap();
         store.save_track(&placeholder).unwrap();
@@ -9472,7 +9473,7 @@ mod tests {
             playlist_directories: vec![sources.to_string_lossy().into_owned()],
             ..Settings::default()
         };
-        let store = Store::open(&dir.path().join("db.sqlite")).unwrap();
+        let store = crate::storage_open::open_store(&dir.path().join("db.sqlite")).unwrap();
         let placeholder = playlist_files::unverified_url_track(url).unwrap();
         store.save_track(&placeholder).unwrap();
         let collection = store.create_collection("Excluded source").unwrap();
@@ -9556,7 +9557,7 @@ mod tests {
             "#EXTM3U\n#PLAYLIST:Old generated mirror\nhttps://example.com/track\n",
         )
         .unwrap();
-        let store = Store::open(&dir.path().join("db.sqlite")).unwrap();
+        let store = crate::storage_open::open_store(&dir.path().join("db.sqlite")).unwrap();
         store
             .save_playlist_sync_state(&serde_json::json!({
                 "sources": {},
@@ -9595,7 +9596,7 @@ mod tests {
         let playlist = dir.path().join("Empty.m3u");
         fs::create_dir_all(&music).unwrap();
         fs::write(&playlist, "#EXTM3U\n").unwrap();
-        let store = Store::open(&dir.path().join("db.sqlite")).unwrap();
+        let store = crate::storage_open::open_store(&dir.path().join("db.sqlite")).unwrap();
         let settings = Settings {
             music_directory: music.to_string_lossy().into_owned(),
             ..Settings::default()
@@ -9644,7 +9645,7 @@ mod tests {
             format!("#EXTM3U\n#EXTINF:180,Artist - Song\n{}\n", audio.display()),
         )
         .unwrap();
-        let store = Store::open(&dir.join("db.sqlite")).unwrap();
+        let store = crate::storage_open::open_store(&dir.join("db.sqlite")).unwrap();
         let track = Track {
             id: "local:generated-archive-audio".into(),
             provider: "local".into(),
@@ -9786,7 +9787,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let music = dir.path().join("Music");
         fs::create_dir_all(&music).unwrap();
-        let store = Store::open(&dir.path().join("db.sqlite")).unwrap();
+        let store = crate::storage_open::open_store(&dir.path().join("db.sqlite")).unwrap();
         let local = save_local(&store, &music.join("known.mp3"), "known", "Known", "Track");
         let remote = Track {
             id: "spotify:remote-id".into(),
@@ -9894,7 +9895,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let music = dir.path().join("Music");
         fs::create_dir_all(&music).unwrap();
-        let store = Store::open(&dir.path().join("db.sqlite")).unwrap();
+        let store = crate::storage_open::open_store(&dir.path().join("db.sqlite")).unwrap();
         let collection = store.create_collection("Crème / Brûlée").unwrap();
         let settings = Settings {
             music_directory: music.to_string_lossy().into_owned(),
@@ -9966,7 +9967,8 @@ mod tests {
             let audio_dir = directory.path().join("LibraryAudio");
             fs::create_dir_all(&audio_dir).unwrap();
             let audio_path = audio_dir.join("private-song.mp3");
-            let store = Store::open(&directory.path().join("source.sqlite")).unwrap();
+            let store =
+                crate::storage_open::open_store(&directory.path().join("source.sqlite")).unwrap();
             let mut track = save_local(&store, &audio_path, "share-local", "Artist", "Song");
             track.provenance =
                 serde_json::json!({"candidateUrl":"https://private.example/audio?token=secret"});
@@ -10006,7 +10008,8 @@ mod tests {
         fs::create_dir_all(&downloads).unwrap();
         let audio_path = directory.path().join("LibraryAudio/private-song.mp3");
         fs::create_dir_all(audio_path.parent().unwrap()).unwrap();
-        let store = Store::open(&directory.path().join("source.sqlite")).unwrap();
+        let store =
+            crate::storage_open::open_store(&directory.path().join("source.sqlite")).unwrap();
         let mut track = save_local(&store, &audio_path, "fallback-share", "Artist", "Song");
         track.provenance =
             serde_json::json!({"candidateUrl":"https://private.example/audio?token=secret"});
@@ -10062,7 +10065,8 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let music = directory.path().join("Music");
         fs::create_dir_all(&music).unwrap();
-        let source = Store::open(&directory.path().join("source.sqlite")).unwrap();
+        let source =
+            crate::storage_open::open_store(&directory.path().join("source.sqlite")).unwrap();
         source
             .save_settings(&Settings {
                 music_directory: music.to_string_lossy().into_owned(),
@@ -10144,7 +10148,7 @@ mod tests {
         .into_iter()
         .flat_map(|level| [(&copied_text, level), (&file_text, level)])
         {
-            let recipient = Store::open(
+            let recipient = crate::storage_open::open_store(
                 &directory
                     .path()
                     .join(format!("recipient-{}.sqlite", imported.len())),
@@ -10240,7 +10244,7 @@ mod tests {
     #[test]
     fn portable_import_persists_only_reviewed_bindings_for_create_update_and_merge() {
         let directory = tempfile::tempdir().unwrap();
-        let store = Store::open(&directory.path().join("db.sqlite")).unwrap();
+        let store = crate::storage_open::open_store(&directory.path().join("db.sqlite")).unwrap();
         let mut input = crate::portable_playlist::parse(&portable_review_text()).unwrap();
         input.entries.insert(
             1,
@@ -10459,7 +10463,7 @@ mod tests {
     #[test]
     fn malformed_import_provenance_is_rejected_before_create_or_update_and_rolls_back_storage() {
         let directory = tempfile::tempdir().unwrap();
-        let store = Store::open(&directory.path().join("db.sqlite")).unwrap();
+        let store = crate::storage_open::open_store(&directory.path().join("db.sqlite")).unwrap();
         let text = portable_review_text();
         let input = crate::portable_playlist::parse(&text).unwrap();
         let mut malformed = input.entries[0].track.to_track();
@@ -10583,7 +10587,7 @@ mod tests {
     #[test]
     fn portable_import_update_and_merge_preserve_reviewed_order_hierarchy_and_duplicates() {
         let directory = tempfile::tempdir().unwrap();
-        let store = Store::open(&directory.path().join("db.sqlite")).unwrap();
+        let store = crate::storage_open::open_store(&directory.path().join("db.sqlite")).unwrap();
         let existing = Track {
             id: "fixture:existing".into(),
             provider: "fixture".into(),
@@ -10763,7 +10767,7 @@ mod tests {
     #[test]
     fn portable_import_review_rejects_stale_target_and_provider_policy_is_shared() {
         let directory = tempfile::tempdir().unwrap();
-        let store = Store::open(&directory.path().join("db.sqlite")).unwrap();
+        let store = crate::storage_open::open_store(&directory.path().join("db.sqlite")).unwrap();
         let collection = store.create_collection("Target").unwrap();
         let text = portable_review_text();
         let options = PortablePlaylistImportOptions {

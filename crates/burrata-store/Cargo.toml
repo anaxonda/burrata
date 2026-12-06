@@ -7,10 +7,18 @@ publish = false
 
 [dependencies]
 burrata-core.workspace = true
+base64 = "0.22"
+chrono.workspace = true
+icu_normalizer = { version = "=2.3.0", default-features = false, features = ["compiled_data"] }
+regex = "=1.13.1"
 rusqlite = { version = "0.32", features = ["bundled", "collation", "functions", "backup", "hooks"] }
 serde.workspace = true
 serde_json.workspace = true
+sha2 = "0.10"
+tokio = { version = "1", features = ["sync", "rt"] }
+url = "2"
 uuid = { version = "1", features = ["v4"] }
 
 [dev-dependencies]
 tempfile = "3"
+tokio = { version = "1", features = ["full", "test-util"] }

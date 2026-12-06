@@ -1086,7 +1086,7 @@ mod tests {
             title: "Verification fixture".into(),
             ..Track::default()
         };
-        let store = Arc::new(Store::open(Path::new(":memory:")).unwrap());
+        let store = Arc::new(crate::storage_open::open_store(Path::new(":memory:")).unwrap());
         store
             .save_asset(&LocalAsset {
                 id: "verification-fixture".into(),

@@ -377,7 +377,7 @@ mod tests {
     #[test]
     fn source_preparation_worker_cannot_start_during_restore_staging() {
         let dir = tempfile::tempdir().unwrap();
-        let store = Store::open(&dir.path().join("db.sqlite")).unwrap();
+        let store = crate::storage_open::open_store(&dir.path().join("db.sqlite")).unwrap();
         let _restore = store.try_restore_permit().unwrap();
 
         assert!(acquire_worker_write(&store).is_none());

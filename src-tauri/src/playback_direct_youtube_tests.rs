@@ -13,7 +13,9 @@ fn fixture() -> (
     SourceTrace,
 ) {
     let directory = tempfile::tempdir().unwrap();
-    let store = Arc::new(Store::open(&directory.path().join("direct-wiring.sqlite")).unwrap());
+    let store = Arc::new(
+        crate::storage_open::open_store(&directory.path().join("direct-wiring.sqlite")).unwrap(),
+    );
     let connections = Arc::new(crate::connections::ConnectionManager::new(store.clone()));
     let manager = AcquisitionManager::new_for_playback_test(store, connections);
     let track = Track {
@@ -527,7 +529,9 @@ async fn run_live_direct_foreground(track: Track) {
         "requires explicit direct resolver opt-in"
     );
     let directory = tempfile::tempdir().unwrap();
-    let store = Arc::new(Store::open(&directory.path().join("live-direct.sqlite")).unwrap());
+    let store = Arc::new(
+        crate::storage_open::open_store(&directory.path().join("live-direct.sqlite")).unwrap(),
+    );
     let connections = Arc::new(crate::connections::ConnectionManager::new(store.clone()));
     let manager = AcquisitionManager::new_for_playback_test(store.clone(), connections);
     let ffmpeg = Path::new(env!("CARGO_MANIFEST_DIR"))

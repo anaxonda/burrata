@@ -49,7 +49,7 @@ mod tests {
     #[test]
     fn native_owner_wins_over_stale_competing_browser_data() {
         let dir = tempfile::tempdir().unwrap();
-        let store = Store::open(&dir.path().join("db")).unwrap();
+        let store = crate::storage_open::open_store(&dir.path().join("db")).unwrap();
         let (queue, session) = checkpoint(false);
         store
             .save_playback_checkpoint_and_engine(
@@ -75,7 +75,7 @@ mod tests {
     fn previous_browser_owner_migrates_duplicates_or_an_explicit_empty_queue() {
         for empty in [false, true] {
             let dir = tempfile::tempdir().unwrap();
-            let store = Store::open(&dir.path().join("db")).unwrap();
+            let store = crate::storage_open::open_store(&dir.path().join("db")).unwrap();
             let (stale, stale_session) = checkpoint(!empty);
             store
                 .save_playback_checkpoint_and_engine(
@@ -103,7 +103,7 @@ mod tests {
     fn interrupted_commit_retains_original_session_and_can_retry() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("db");
-        let store = Store::open(&path).unwrap();
+        let store = crate::storage_open::open_store(&path).unwrap();
         let (old, old_session) = checkpoint(true);
         store
             .save_playback_checkpoint_and_engine(

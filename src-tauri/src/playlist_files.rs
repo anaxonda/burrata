@@ -1302,7 +1302,7 @@ mod tests {
         let playlist = root.join("Set.m3u");
         fs::write(&playlist, "#EXTM3U\n#EXTINF:200,Artist - Song\n../song.mp3\n#EXTINF:180,Other Artist - Unknown Track\n../missing.mp3\nhttps://example.com/track\n").unwrap();
         let db = dir.path().join("db.sqlite");
-        let store = Store::open(&db).unwrap();
+        let store = crate::storage_open::open_store(&db).unwrap();
         let track = Track {
             id: "local:1".into(),
             provider: "local".into(),
@@ -1367,7 +1367,7 @@ mod tests {
             "#EXTM3U\n#EXTINF:-1,Artist - Watch\nhttps://www.youtube.com/watch?v=ABCDEF12345\n#EXTINF:-1,Artist - Short URL\nhttps://youtu.be/ZYXWV987654\n#EXTINF:-1,Artist - Shorts\nhttps://youtube.com/shorts/Shorts12345\n#EXTINF:-1,Artist - SoundCloud\nhttps://soundcloud.com/dj/example-track\n#EXTINF:-1,Artist - Wrapped YouTube\nytdl://https://youtu.be/ABCDEF12345\n#EXTINF:-1,Artist - Lookalike\nhttps://youtube.com.attacker.test/watch?v=ABCDEF12345\n#EXTINF:-1,Artist - Arbitrary\nhttps://example.com/music\n",
         )
         .unwrap();
-        let store = Store::open(&dir.path().join("db.sqlite")).unwrap();
+        let store = crate::storage_open::open_store(&dir.path().join("db.sqlite")).unwrap();
         let imported =
             import_local_playlist(&settings(&root), &store, &playlist.to_string_lossy()).unwrap();
         let tracks = store
@@ -1426,7 +1426,7 @@ mod tests {
             format!("#EXTM3U\n# Mercedes Sosa - Alfonsina y el Mar (Audio)\n{url}\n"),
         )
         .unwrap();
-        let store = Store::open(&dir.path().join("db.sqlite")).unwrap();
+        let store = crate::storage_open::open_store(&dir.path().join("db.sqlite")).unwrap();
 
         let imported =
             import_local_playlist(&settings(&root), &store, &playlist.to_string_lossy()).unwrap();
@@ -1464,7 +1464,7 @@ mod tests {
         )
         .unwrap();
         fs::write(&bare, format!("#EXTM3U\n{url}\n")).unwrap();
-        let store = Store::open(&dir.path().join("db.sqlite")).unwrap();
+        let store = crate::storage_open::open_store(&dir.path().join("db.sqlite")).unwrap();
 
         let first =
             import_local_playlist(&settings(&root), &store, &annotated.to_string_lossy()).unwrap();
@@ -1512,7 +1512,7 @@ mod tests {
     #[test]
     fn unchanged_comment_repair_preserves_url_ids_memberships_and_manual_fields() {
         let dir = tempfile::tempdir().unwrap();
-        let store = Store::open(&dir.path().join("db.sqlite")).unwrap();
+        let store = crate::storage_open::open_store(&dir.path().join("db.sqlite")).unwrap();
         let first_url = "https://youtu.be/ABCDEF12345";
         let second_url = "https://youtu.be/ZYXWV987654";
         let text = format!(
@@ -1578,7 +1578,7 @@ mod tests {
         fs::create_dir_all(&root).unwrap();
         let playlist = root.join("Plain.m3u");
         fs::write(&playlist, "#EXTM3U\n/approved/music/Artist - Title (Extended Mix).flac\n/approved/music/unknown-name.flac\n").unwrap();
-        let store = Store::open(&dir.path().join("db.sqlite")).unwrap();
+        let store = crate::storage_open::open_store(&dir.path().join("db.sqlite")).unwrap();
         let result =
             import_local_playlist(&settings(&root), &store, &playlist.to_string_lossy()).unwrap();
         assert_eq!(result.imported_count, 1);
@@ -1601,7 +1601,7 @@ mod tests {
         fs::write(&audio, b"audio").unwrap();
         let playlist = root.join("Repeats.m3u");
         fs::write(&playlist, "#EXTM3U\n../song.mp3\n../song.mp3\n").unwrap();
-        let store = Store::open(&dir.path().join("db.sqlite")).unwrap();
+        let store = crate::storage_open::open_store(&dir.path().join("db.sqlite")).unwrap();
         let track = Track {
             id: "local:repeat".into(),
             provider: "local".into(),

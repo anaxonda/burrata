@@ -122,7 +122,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         _ => return Err(fail("BURRATA_QUAL_CASE must be off, normalized, or analyze-only").into()),
     };
 
-    let store = Arc::new(Store::open(&profile.join("data/burrata.sqlite")).map_err(fail)?);
+    let store = Arc::new(
+        burrata_lib::storage_open::open_store(&profile.join("data/burrata.sqlite"))
+            .map_err(fail)?,
+    );
     let mut assets_by_id = HashMap::new();
     for asset in store
         .list_assets_by_ids(

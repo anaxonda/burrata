@@ -11812,7 +11812,8 @@ mod tests {
     #[test]
     fn dry_run_playlist_additions_preserve_rows_and_dedupe_recordings() {
         let directory = tempfile::tempdir().unwrap();
-        let store = Store::open(&directory.path().join("dry-run.sqlite")).unwrap();
+        let store =
+            crate::storage_open::open_store(&directory.path().join("dry-run.sqlite")).unwrap();
         let playlist = store.create_collection("Existing").unwrap();
         let track = |id: &str| Track {
             id: format!("catalog:{id}"),
@@ -14029,7 +14030,9 @@ mod tests {
         );
 
         let dir = tempfile::tempdir().unwrap();
-        let store = Store::open(&dir.path().join("acquisition-preferences.sqlite")).unwrap();
+        let store =
+            crate::storage_open::open_store(&dir.path().join("acquisition-preferences.sqlite"))
+                .unwrap();
         let mut original = Settings::default();
         original.theme = "midnight".into();
         original.music_directory = "/music/library".into();
@@ -14817,7 +14820,7 @@ mod tests {
         assert_eq!(track.provenance["radioStreamUrl"], station.stream_url);
 
         let dir = tempfile::tempdir().unwrap();
-        let store = Store::open(&dir.path().join("db.sqlite")).unwrap();
+        let store = crate::storage_open::open_store(&dir.path().join("db.sqlite")).unwrap();
         let saved = store.save_track(&track).unwrap();
         assert_eq!(saved.id, "radio:main");
         assert_eq!(saved.provider, "radio");
@@ -15277,7 +15280,8 @@ mod tests {
         };
 
         let dir = tempfile::tempdir().unwrap();
-        let store = Store::open(&dir.path().join("automation-assess.sqlite")).unwrap();
+        let store =
+            crate::storage_open::open_store(&dir.path().join("automation-assess.sqlite")).unwrap();
         let track = Track {
             id: "musicbrainz:11111111-1111-4111-8111-111111111111".into(),
             provider: "musicbrainz".into(),
@@ -15428,7 +15432,8 @@ mod tests {
             "INVALID_ARGUMENT"
         );
         let dir = tempfile::tempdir().unwrap();
-        let store = Store::open(&dir.path().join("automation-test.sqlite")).unwrap();
+        let store =
+            crate::storage_open::open_store(&dir.path().join("automation-test.sqlite")).unwrap();
         assert_eq!(
             required_track(&store, "missing:id").unwrap_err().code,
             "NOT_FOUND"

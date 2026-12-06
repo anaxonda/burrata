@@ -102,7 +102,7 @@ mod tests {
         );
         let assets = root.join("assets");
         std::fs::create_dir_all(&assets).unwrap();
-        let store = crate::Store::open(&data.join("burrata.sqlite")).unwrap();
+        let store = crate::storage_open::open_store(&data.join("burrata.sqlite")).unwrap();
         let mut settings = Settings::default();
         settings.music_directory = assets.to_string_lossy().into_owned();
         store.save_settings(&settings).unwrap();

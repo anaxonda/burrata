@@ -753,7 +753,7 @@ mod tests {
 
     fn store() -> (tempfile::TempDir, Store) {
         let directory = tempfile::tempdir().unwrap();
-        let store = Store::open(&directory.path().join("library.db")).unwrap();
+        let store = crate::storage_open::open_store(&directory.path().join("library.db")).unwrap();
         (directory, store)
     }
 

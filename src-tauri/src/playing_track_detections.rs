@@ -951,7 +951,7 @@ mod tests {
     fn store() -> (tempfile::TempDir, Store) {
         let root = tempdir().unwrap();
         let path = root.path().join("detections.sqlite");
-        let store = Store::open(&path).unwrap();
+        let store = crate::storage_open::open_store(&path).unwrap();
         (root, store)
     }
 

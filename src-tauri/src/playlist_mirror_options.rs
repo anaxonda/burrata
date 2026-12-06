@@ -241,7 +241,7 @@ mod tests {
     #[test]
     fn defaults_preserve_legacy_behavior_for_each_mirror_kind() {
         let dir = tempfile::tempdir().unwrap();
-        let store = Store::open(&dir.path().join("db.sqlite")).unwrap();
+        let store = crate::storage_open::open_store(&dir.path().join("db.sqlite")).unwrap();
         assert_eq!(
             get_playlist_mirror_policy(&store).unwrap(),
             PlaylistMirrorPolicy::default()
@@ -271,7 +271,7 @@ mod tests {
     #[test]
     fn per_playlist_options_roundtrip_and_reset_without_changing_other_playlists() {
         let dir = tempfile::tempdir().unwrap();
-        let store = Store::open(&dir.path().join("db.sqlite")).unwrap();
+        let store = crate::storage_open::open_store(&dir.path().join("db.sqlite")).unwrap();
         let collection = store.create_collection("Road Trip").unwrap();
         let mut settings = store.settings().unwrap();
         settings.playlist_mirroring_enabled = false;

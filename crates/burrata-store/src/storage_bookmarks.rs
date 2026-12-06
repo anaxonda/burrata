@@ -7,8 +7,8 @@
 //! `user_version`.
 use super::*;
 
-pub(crate) const MAX_BOOKMARK_NAME_CHARS: usize = 200;
-pub(crate) const MAX_BOOKMARK_NOTE_CHARS: usize = 4000;
+pub const MAX_BOOKMARK_NAME_CHARS: usize = 200;
+pub const MAX_BOOKMARK_NOTE_CHARS: usize = 4000;
 const MAX_BOOKMARKS_PER_SOURCE: i64 = 500;
 const MAX_TRACK_SNAPSHOT_BYTES: usize = 256 * 1024;
 
@@ -272,7 +272,7 @@ mod tests {
 
     fn store() -> (tempfile::TempDir, Store) {
         let dir = tempfile::tempdir().unwrap();
-        let store = Store::open(&dir.path().join("bookmarks.sqlite")).unwrap();
+        let store = Store::open_for_test(&dir.path().join("bookmarks.sqlite")).unwrap();
         (dir, store)
     }
 

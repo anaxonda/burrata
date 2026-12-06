@@ -3458,7 +3458,8 @@ impl BackupManager {
             &options,
         )?;
         let staged_database = stage_dir.join("burrata.sqlite");
-        let staged_store = Store::open(&staged_database).map_err(|error| error.to_string())?;
+        let staged_store =
+            crate::storage_open::open_store(&staged_database).map_err(|error| error.to_string())?;
         crate::restore_work_policy::pause_all_after_restore(&staged_store, &snapshot_id)?;
         preserve_current_machine_state(&self.store, &staged_store)?;
         let native_playback_engine = true;
@@ -4554,7 +4555,8 @@ mod tests {
     }
 
     fn create_manager(data_dir: &Path) -> BackupManager {
-        let store = Arc::new(Store::open(&data_dir.join("manager.sqlite")).unwrap());
+        let store =
+            Arc::new(crate::storage_open::open_store(&data_dir.join("manager.sqlite")).unwrap());
         let history = Arc::new(
             PlaybackHistory::open_with_barrier(
                 &data_dir.join("manager-history.sqlite"),
@@ -4694,7 +4696,8 @@ mod tests {
     #[test]
     fn replace_preserves_current_machine_state_and_uses_portable_archive_data() {
         let archive_dir = tempfile::tempdir().unwrap();
-        let archive_store = Store::open(&archive_dir.path().join("burrata.sqlite")).unwrap();
+        let archive_store =
+            crate::storage_open::open_store(&archive_dir.path().join("burrata.sqlite")).unwrap();
         let _archive_history =
             PlaybackHistory::open(&archive_dir.path().join("playback-history.sqlite")).unwrap();
         let archived_track = crate::models::Track {
@@ -4738,7 +4741,9 @@ mod tests {
         assert!(!has_connections);
 
         let current_dir = tempfile::tempdir().unwrap();
-        let current = Arc::new(Store::open(&current_dir.path().join("burrata.sqlite")).unwrap());
+        let current = Arc::new(
+            crate::storage_open::open_store(&current_dir.path().join("burrata.sqlite")).unwrap(),
+        );
         let current_history = Arc::new(
             PlaybackHistory::open(&current_dir.path().join("playback-history.sqlite")).unwrap(),
         );
@@ -4838,7 +4843,8 @@ mod tests {
             &options,
         )
         .unwrap();
-        let staged = Store::open(&stage_dir.path().join("burrata.sqlite")).unwrap();
+        let staged =
+            crate::storage_open::open_store(&stage_dir.path().join("burrata.sqlite")).unwrap();
         preserve_current_machine_state(&current, &staged).unwrap();
 
         assert!(staged
@@ -4917,7 +4923,8 @@ mod tests {
     #[test]
     fn staged_merge_preserves_current_machine_state_from_sanitized_snapshot() {
         let incoming_dir = tempfile::tempdir().unwrap();
-        let incoming = Store::open(&incoming_dir.path().join("burrata.sqlite")).unwrap();
+        let incoming =
+            crate::storage_open::open_store(&incoming_dir.path().join("burrata.sqlite")).unwrap();
         let _incoming_history =
             PlaybackHistory::open(&incoming_dir.path().join("playback-history.sqlite")).unwrap();
         let imported_track = crate::models::Track {
@@ -4958,7 +4965,9 @@ mod tests {
         .unwrap();
 
         let current_dir = tempfile::tempdir().unwrap();
-        let current = Arc::new(Store::open(&current_dir.path().join("burrata.sqlite")).unwrap());
+        let current = Arc::new(
+            crate::storage_open::open_store(&current_dir.path().join("burrata.sqlite")).unwrap(),
+        );
         let current_history = Arc::new(
             PlaybackHistory::open_with_barrier(
                 &current_dir.path().join("playback-history.sqlite"),
@@ -5071,12 +5080,12 @@ mod tests {
         )
         .unwrap();
         let staged_database = stage_dir.path().join("burrata.sqlite");
-        let staged = Store::open(&staged_database).unwrap();
+        let staged = crate::storage_open::open_store(&staged_database).unwrap();
         preserve_current_machine_state(&manager.store, &staged).unwrap();
         drop(staged);
         checkpoint_restore_database(&staged_database).unwrap();
 
-        let restored = Store::open(&staged_database).unwrap();
+        let restored = crate::storage_open::open_store(&staged_database).unwrap();
         assert!(restored
             .get_library_track("local:incoming-merge-track")
             .unwrap()

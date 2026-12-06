@@ -15,9 +15,9 @@ MATRIX = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(MATRIX)
 MATRIX.ROOT = next(
     ancestor for ancestor in (Path(__file__).resolve(), *Path(__file__).resolve().parents)
-    if (ancestor / 'src-tauri/src/schema.sql').is_file()
+    if (ancestor / 'crates/burrata-store/src/schema.sql').is_file()
 )
-MATRIX.SCHEMA = MATRIX.ROOT / 'src-tauri/src/schema.sql'
+MATRIX.SCHEMA = MATRIX.ROOT / 'crates/burrata-store/src/schema.sql'
 
 
 class AssetMatrixFixtureTests(unittest.TestCase):

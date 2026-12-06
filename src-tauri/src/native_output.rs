@@ -9105,7 +9105,9 @@ mod tests {
         settings.streaming_fallback_enabled = false;
         settings.streaming_fallback_sources.clear();
         let isolated = tempfile::tempdir().unwrap();
-        let store = Arc::new(crate::Store::open(&isolated.path().join("isolated.sqlite")).unwrap());
+        let store = Arc::new(
+            crate::storage_open::open_store(&isolated.path().join("isolated.sqlite")).unwrap(),
+        );
         store.save_settings(&settings).unwrap();
         store.save_track(&track).unwrap();
         let resources = std::env::var_os("BURRATA_LIVE_RESOURCES")

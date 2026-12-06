@@ -33,7 +33,7 @@ TARGETS = {
     "win32": "x86_64-pc-windows-msvc",
 }
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-SCHEMA = ROOT / "src-tauri" / "src" / "schema.sql"
+SCHEMA = ROOT / "crates" / "burrata-store" / "src" / "schema.sql"
 # Budget 30s for explicit frontend readiness, three awaited playback controls
 # (45s each), the 10s clock-start deadline, final sample and IPC/process slack.
 NATIVE_AUDIO_CHECK_TIMEOUT_SECONDS = 220

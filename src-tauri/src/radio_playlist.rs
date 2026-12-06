@@ -137,7 +137,7 @@ mod tests {
     #[test]
     fn capture_requires_opt_in_creates_station_named_playlist_and_can_disable() {
         let dir = tempfile::tempdir().unwrap();
-        let store = Store::open(&dir.path().join("test.sqlite")).unwrap();
+        let store = crate::storage_open::open_store(&dir.path().join("test.sqlite")).unwrap();
         let station = get_radio_stations_saved(&store).unwrap().remove(0);
         assert!(
             !get_radio_playlist_option(&store, &station.id)
@@ -156,7 +156,7 @@ mod tests {
     #[test]
     fn rejects_deleted_or_downloads_targets_without_enabling() {
         let dir = tempfile::tempdir().unwrap();
-        let store = Store::open(&dir.path().join("test.sqlite")).unwrap();
+        let store = crate::storage_open::open_store(&dir.path().join("test.sqlite")).unwrap();
         let station = get_radio_stations_saved(&store).unwrap().remove(0);
         let target = store.create_collection("Deleted").unwrap();
         store.delete_collection(&target.id).unwrap();
@@ -172,7 +172,7 @@ mod tests {
     #[test]
     fn played_capture_deduplicates_and_disable_stops_new_items() {
         let dir = tempfile::tempdir().unwrap();
-        let store = Store::open(&dir.path().join("test.sqlite")).unwrap();
+        let store = crate::storage_open::open_store(&dir.path().join("test.sqlite")).unwrap();
         let station = get_radio_stations_saved(&store).unwrap().remove(0);
         let mut metadata:RadioTrackMetadata=serde_json::from_value(json!({"stationId":station.id,"artist":"Fixture Artist","title":"Fixture Song","sourceUrl":"","metadataConfidence":"station metadata"})).unwrap();
         assert!(!auto_add_played_radio_track(&store, &station, &metadata).unwrap());

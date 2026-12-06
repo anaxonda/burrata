@@ -294,7 +294,8 @@ mod restore_policy_tests {
     #[test]
     fn legacy_analysis_queue_and_worker_are_paused_until_review() {
         let directory = tempfile::tempdir().unwrap();
-        let store = Store::open(&directory.path().join("burrata.sqlite")).unwrap();
+        let store =
+            crate::storage_open::open_store(&directory.path().join("burrata.sqlite")).unwrap();
         crate::restore_work_policy::pause_all_after_restore(&store, "snapshot-restore-review")
             .unwrap();
         assert!(!automatic_analysis_allowed(&store));

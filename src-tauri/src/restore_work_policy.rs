@@ -416,7 +416,7 @@ mod tests {
         let dir = tempdir().unwrap();
         // Keep the temporary directory alive for the duration of the test.
         let path = dir.keep().join("burrata.sqlite");
-        Store::open(&path).unwrap()
+        crate::storage_open::open_store(&path).unwrap()
     }
 
     #[test]

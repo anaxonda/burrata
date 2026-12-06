@@ -745,7 +745,9 @@ mod tests {
     #[test]
     fn stream_update_event_is_generation_scoped_and_contains_no_url() {
         let directory = tempfile::tempdir().unwrap();
-        let store = Arc::new(Store::open(&directory.path().join("stream-event.sqlite")).unwrap());
+        let store = Arc::new(
+            crate::storage_open::open_store(&directory.path().join("stream-event.sqlite")).unwrap(),
+        );
         let observed = ObservedAnalysis::new(store);
         let events = Arc::new(Mutex::new(Vec::<serde_json::Value>::new()));
         let event_sink = events.clone();
@@ -865,7 +867,9 @@ mod tests {
     #[test]
     fn native_result_is_generation_fenced_and_persisted_by_exact_source_identity() {
         let directory = tempfile::tempdir().unwrap();
-        let store = Arc::new(Store::open(&directory.path().join("library.sqlite")).unwrap());
+        let store = Arc::new(
+            crate::storage_open::open_store(&directory.path().join("library.sqlite")).unwrap(),
+        );
         let observed = ObservedAnalysis::new(store.clone());
         let track = Track {
             id: "fixture:recording-1".into(),
@@ -957,7 +961,9 @@ mod tests {
     #[test]
     fn explicit_webview_capture_rejects_urls_and_drops_discontinuous_pcm() {
         let directory = tempfile::tempdir().unwrap();
-        let store = Arc::new(Store::open(&directory.path().join("library.sqlite")).unwrap());
+        let store = Arc::new(
+            crate::storage_open::open_store(&directory.path().join("library.sqlite")).unwrap(),
+        );
         let observed = ObservedAnalysis::new(store);
         let session = uuid::Uuid::new_v4().to_string();
         assert!(observed
@@ -999,7 +1005,9 @@ mod tests {
     #[test]
     fn expired_webview_sessions_are_pruned_before_capacity_check() {
         let directory = tempfile::tempdir().unwrap();
-        let store = Arc::new(Store::open(&directory.path().join("library.sqlite")).unwrap());
+        let store = Arc::new(
+            crate::storage_open::open_store(&directory.path().join("library.sqlite")).unwrap(),
+        );
         let observed = ObservedAnalysis::new(store);
         let expired_id = uuid::Uuid::new_v4().to_string();
         observed
@@ -1048,7 +1056,9 @@ mod tests {
         };
 
         let directory = tempfile::tempdir().unwrap();
-        let store = Arc::new(Store::open(&directory.path().join("library.sqlite")).unwrap());
+        let store = Arc::new(
+            crate::storage_open::open_store(&directory.path().join("library.sqlite")).unwrap(),
+        );
         let observed = ObservedAnalysis::new(store);
         let track = Track {
             id: "fixture:recording-1".into(),

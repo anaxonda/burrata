@@ -29,7 +29,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 LAUNCHER = ROOT / 'scripts/dev/launch-current.sh'
-SCHEMA = ROOT / 'src-tauri/src/schema.sql'
+SCHEMA = ROOT / 'crates/burrata-store/src/schema.sql'
 MATRIX = ROOT / 'scripts/performance/library_page_matrix.mjs'
 MARKER = 'burrata isolated memory run\n'
 COUNTS = (1000, 5000, 20000, 50000)

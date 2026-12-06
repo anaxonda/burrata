@@ -793,7 +793,8 @@ mod tests {
     fn credential_errors_are_cached_until_refresh_or_provider_update() {
         use std::sync::atomic::Ordering::SeqCst;
         let root = tempfile::tempdir().unwrap();
-        let store = Arc::new(Store::open(&root.path().join("library.sqlite")).unwrap());
+        let store =
+            Arc::new(crate::storage_open::open_store(&root.path().join("library.sqlite")).unwrap());
         let keyring = Arc::new(CountingKeyring::default());
         let mut manager = ConnectionManager::with_keyring(store, keyring.clone());
         keyring.failed.store(true, SeqCst);
@@ -846,7 +847,8 @@ mod tests {
         }
 
         let root = tempfile::tempdir().unwrap();
-        let store = Arc::new(Store::open(&root.path().join("library.sqlite")).unwrap());
+        let store =
+            Arc::new(crate::storage_open::open_store(&root.path().join("library.sqlite")).unwrap());
         let (started, started_rx) = channel();
         let (finish, finish_rx) = channel();
         let keyring = Arc::new(DelayedKeyring {
@@ -873,7 +875,8 @@ mod tests {
     #[tokio::test]
     async fn automation_artist_search_returns_musicbrainz_results_and_keyring_warning() {
         let root = tempfile::tempdir().unwrap();
-        let store = Arc::new(Store::open(&root.path().join("library.sqlite")).unwrap());
+        let store =
+            Arc::new(crate::storage_open::open_store(&root.path().join("library.sqlite")).unwrap());
         store
             .set_provider_cache(
                 "artists.search.musicbrainz",
@@ -914,7 +917,9 @@ mod tests {
     #[test]
     fn factory_reset_scopes_deletion_and_suppresses_unremoved_credentials() {
         let directory = tempfile::tempdir().unwrap();
-        let store = Arc::new(Store::open(&directory.path().join("library.sqlite")).unwrap());
+        let store = Arc::new(
+            crate::storage_open::open_store(&directory.path().join("library.sqlite")).unwrap(),
+        );
         let keyring = Arc::new(MemoryKeyring::default());
         keyring.set("discogs", "recorded-token").unwrap();
         keyring.set("unrelated", "keep").unwrap();
@@ -942,7 +947,9 @@ mod tests {
     #[test]
     fn explicit_session_secret_works_when_keyring_fails_and_suppresses_stale_fallback() {
         let directory = tempfile::tempdir().unwrap();
-        let store = Arc::new(Store::open(&directory.path().join("library.sqlite")).unwrap());
+        let store = Arc::new(
+            crate::storage_open::open_store(&directory.path().join("library.sqlite")).unwrap(),
+        );
         let manager = ConnectionManager::with_keyring(store.clone(), Arc::new(FailingKeyring));
         manager
             .set_credential("slskd", "temporary-secret", true)
@@ -966,7 +973,9 @@ mod tests {
     #[test]
     fn lyrics_translation_secret_uses_keyring_and_status_never_serializes_it() {
         let directory = tempfile::tempdir().unwrap();
-        let store = Arc::new(Store::open(&directory.path().join("library.sqlite")).unwrap());
+        let store = Arc::new(
+            crate::storage_open::open_store(&directory.path().join("library.sqlite")).unwrap(),
+        );
         let keyring = Arc::new(MemoryKeyring::default());
         let manager = ConnectionManager::with_keyring(store.clone(), keyring.clone());
         let mut settings = ConnectionSettings::default();
@@ -1008,7 +1017,9 @@ mod tests {
     #[test]
     fn explicit_context_lookup_uses_existing_ai_config_independent_of_translation_policy() {
         let directory = tempfile::tempdir().unwrap();
-        let store = Arc::new(Store::open(&directory.path().join("library.sqlite")).unwrap());
+        let store = Arc::new(
+            crate::storage_open::open_store(&directory.path().join("library.sqlite")).unwrap(),
+        );
         let keyring = Arc::new(MemoryKeyring::default());
         let manager = ConnectionManager::with_keyring(store, keyring);
         let settings = ConnectionSettings {
@@ -1050,7 +1061,9 @@ mod tests {
     #[test]
     fn context_lookup_availability_requires_endpoint_model_and_credential() {
         let directory = tempfile::tempdir().unwrap();
-        let store = Arc::new(Store::open(&directory.path().join("library.sqlite")).unwrap());
+        let store = Arc::new(
+            crate::storage_open::open_store(&directory.path().join("library.sqlite")).unwrap(),
+        );
         let manager = ConnectionManager::with_keyring(store, Arc::new(MemoryKeyring::default()));
         let mut settings = ConnectionSettings::default();
         settings.lyrics_translation.enabled = false;
@@ -1070,7 +1083,9 @@ mod tests {
     #[test]
     fn google_lyrics_translation_needs_no_key_and_preserves_legacy_provider() {
         let directory = tempfile::tempdir().unwrap();
-        let store = Arc::new(Store::open(&directory.path().join("library.sqlite")).unwrap());
+        let store = Arc::new(
+            crate::storage_open::open_store(&directory.path().join("library.sqlite")).unwrap(),
+        );
         let manager = ConnectionManager::with_keyring(store, Arc::new(MemoryKeyring::default()));
         let mut settings = ConnectionSettings::default();
         settings.lyrics_translation = LyricsTranslationSettings {
@@ -1106,7 +1121,9 @@ mod tests {
     #[test]
     fn explicit_translation_fallback_reads_saved_key_without_changing_free_provider() {
         let directory = tempfile::tempdir().unwrap();
-        let store = Arc::new(Store::open(&directory.path().join("fallback.sqlite")).unwrap());
+        let store = Arc::new(
+            crate::storage_open::open_store(&directory.path().join("fallback.sqlite")).unwrap(),
+        );
         let manager = ConnectionManager::with_keyring(store, Arc::new(MemoryKeyring::default()));
         let mut settings = ConnectionSettings::default();
         settings.lyrics_translation = LyricsTranslationSettings {

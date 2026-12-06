@@ -12,7 +12,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let output = PathBuf::from(args.get(2).ok_or("Pass output.json")?);
     let source = Connection::open_with_flags(input, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     let temp = tempfile::tempdir()?;
-    let store = Arc::new(Store::open(&temp.path().join("qa.sqlite"))?);
+    let store = Arc::new(burrata_lib::storage_open::open_store(
+        &temp.path().join("qa.sqlite"),
+    )?);
     let mut statement = source.prepare("SELECT namespace,key,payload FROM provider_cache WHERE namespace LIKE 'artists.%musicbrainz' OR namespace LIKE 'artists.%discogs'")?;
     for row in statement.query_map([], |row| {
         Ok((

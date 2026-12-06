@@ -2125,7 +2125,7 @@ mod tests {
     #[test]
     fn cached_fingerprint_fast_path_requires_exact_recording_without_conflicting_evidence() {
         let dir = tempfile::tempdir().unwrap();
-        let store = Store::open(&dir.path().join("library.db")).unwrap();
+        let store = crate::storage_open::open_store(&dir.path().join("library.db")).unwrap();
         let recording_id = "00000000-0000-4000-8000-000000000001";
         let other_id = "00000000-0000-4000-8000-000000000002";
         let track = Track {
@@ -2299,7 +2299,7 @@ mod tests {
             "vcodec":"none", "ext":"m4a", "protocol":"https", "format_id":"140",
         });
         let directory = tempfile::tempdir().unwrap();
-        let store = Store::open(&directory.path().join("library.db")).unwrap();
+        let store = crate::storage_open::open_store(&directory.path().join("library.db")).unwrap();
         let trace = super::super::SourceTrace::new(None, None, None);
         let settings = crate::recording_match::FlexibleMatchingOptions::default();
         assert!(crate::youtube_recording_metadata::preferred_album_locator(
@@ -2409,7 +2409,7 @@ mod tests {
             ..Candidate::default()
         };
         let directory = tempfile::tempdir().unwrap();
-        let store = Store::open(&directory.path().join("library.db")).unwrap();
+        let store = crate::storage_open::open_store(&directory.path().join("library.db")).unwrap();
         let trace = super::super::SourceTrace::new(None, None, None);
         let settings = crate::recording_match::FlexibleMatchingOptions::default();
         assert!(evaluate_with_trace_and_options(
@@ -2535,7 +2535,7 @@ mod tests {
             "evidence": proof.evidence,
         });
         let directory = tempfile::tempdir().unwrap();
-        let store = Store::open(&directory.path().join("library.db")).unwrap();
+        let store = crate::storage_open::open_store(&directory.path().join("library.db")).unwrap();
         let mut trace = super::super::SourceTrace::new(None, None, None);
         trace.catalog_duration_enriched = true;
         let caption = "Falla: La vida breve - Transc. Samazeuilh / Act 2: Spanish Dance No. 1";
@@ -2995,7 +2995,7 @@ mod tests {
     fn catalog_candidate_search_gap_is_reusable_for_ready_alias_context() {
         let directory = tempfile::tempdir().unwrap();
         let store =
-            crate::storage::Store::open(&directory.path().join("lookahead.sqlite")).unwrap();
+            crate::storage_open::open_store(&directory.path().join("lookahead.sqlite")).unwrap();
         let track = Track {
             id: "catalog:musicbrainz:recording".into(),
             provider: "catalog".into(),
@@ -3133,7 +3133,7 @@ mod tests {
 
     fn store() -> (tempfile::TempDir, Store) {
         let dir = tempfile::tempdir().unwrap();
-        let s = Store::open(&dir.path().join("test.sqlite")).unwrap();
+        let s = crate::storage_open::open_store(&dir.path().join("test.sqlite")).unwrap();
         (dir, s)
     }
 
@@ -4079,7 +4079,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("fresh-restored-evidence.sqlite");
         let track = request();
-        let fresh_store = Store::open(&path).unwrap();
+        let fresh_store = crate::storage_open::open_store(&path).unwrap();
         let mut fresh = candidate();
         assert!(verify(
             &track,
@@ -4105,7 +4105,7 @@ mod tests {
         );
         drop(fresh_store);
 
-        let reopened = Store::open(&path).unwrap();
+        let reopened = crate::storage_open::open_store(&path).unwrap();
         let mut restored = candidate();
         restore_evidence(&reopened, &track, &mut restored, MatchLevel::Balanced);
         let restored_decision = assessment(
@@ -4511,7 +4511,8 @@ mod retained_locator_tests {
     #[test]
     fn flexible_locator_is_bound_to_all_options() {
         let directory = tempfile::tempdir().unwrap();
-        let store = Store::open(&directory.path().join("locator.sqlite")).unwrap();
+        let store =
+            crate::storage_open::open_store(&directory.path().join("locator.sqlite")).unwrap();
         let track = request();
         let options = crate::recording_match::FlexibleMatchingOptions::default();
         let key = request_fingerprint_with_options(&track, MatchLevel::Flexible, options).unwrap();
@@ -4564,7 +4565,7 @@ mod retained_locator_tests {
     fn locator_roundtrip_survives_restart_without_becoming_a_direct_acceptance() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("locator.sqlite");
-        let store = Store::open(&path).unwrap();
+        let store = crate::storage_open::open_store(&path).unwrap();
         let track = request();
         let key = write(&store, &track, MatchLevel::Balanced);
         let stored = store
@@ -4575,7 +4576,7 @@ mod retained_locator_tests {
         assert_eq!(stored["evaluatorVersion"], VERSION);
         assert_eq!(stored["matchingLevel"], json!(MatchLevel::Balanced));
         drop(store);
-        let reopened = Store::open(&path).unwrap();
+        let reopened = crate::storage_open::open_store(&path).unwrap();
         let source = locator(&reopened, &track, &key, "youtube").unwrap();
         assert_eq!(source.provider_id, "abcdefghijk");
         let mut candidate = remembered_candidate(&track, &source).unwrap();
@@ -4605,7 +4606,8 @@ mod retained_locator_tests {
     #[test]
     fn locator_policy_evaluator_and_request_binding_cannot_be_relabelled() {
         let directory = tempfile::tempdir().unwrap();
-        let store = Store::open(&directory.path().join("locator.sqlite")).unwrap();
+        let store =
+            crate::storage_open::open_store(&directory.path().join("locator.sqlite")).unwrap();
         let track = request();
         let flexible = write(&store, &track, MatchLevel::Flexible);
         let exact = request_fingerprint(&track, MatchLevel::Exact).unwrap();
@@ -4651,7 +4653,8 @@ mod retained_locator_tests {
     #[test]
     fn locator_writer_rejects_invalid_source_and_stale_request_fingerprints() {
         let directory = tempfile::tempdir().unwrap();
-        let store = Store::open(&directory.path().join("locator.sqlite")).unwrap();
+        let store =
+            crate::storage_open::open_store(&directory.path().join("locator.sqlite")).unwrap();
         let track = request();
         let key = request_fingerprint(&track, MatchLevel::Balanced).unwrap();
         let proof = json!({"version":1,"kind":"recording"});
@@ -4766,7 +4769,8 @@ mod retained_locator_tests {
     #[test]
     fn s2_topic_credit_superset_returns_proof_kind_and_records_incomplete_parsing_sources() {
         let directory = tempfile::tempdir().unwrap();
-        let store = Store::open(&directory.path().join("superset.sqlite")).unwrap();
+        let store =
+            crate::storage_open::open_store(&directory.path().join("superset.sqlite")).unwrap();
         let track = Track {
             id: "spotify:bel-ami-proof-fixture".into(),
             provider: "spotify".into(),
@@ -4905,7 +4909,7 @@ mod retained_locator_tests {
     #[test]
     fn s8_orders_accepted_candidates_by_gate_uploader_runtime_and_version_deterministically() {
         let dir = tempfile::tempdir().unwrap();
-        let store = Store::open(&dir.path().join("s8-order.sqlite")).unwrap();
+        let store = crate::storage_open::open_store(&dir.path().join("s8-order.sqlite")).unwrap();
         let request = Track {
             id: "catalog:bel-ami".into(),
             provider: "musicbrainz".into(),
@@ -5219,7 +5223,7 @@ mod retained_locator_tests {
     #[test]
     fn truncated_title_lead_in_shared_evaluator_and_other_uploads() {
         let directory = tempfile::tempdir().unwrap();
-        let store = Store::open(&directory.path().join("library.db")).unwrap();
+        let store = crate::storage_open::open_store(&directory.path().join("library.db")).unwrap();
         let request = marion_request();
         let path = |candidate: &Candidate| {
             evaluate(
@@ -5278,7 +5282,7 @@ mod retained_locator_tests {
     #[test]
     fn truncated_title_lead_needs_full_info_track_and_credits() {
         let directory = tempfile::tempdir().unwrap();
-        let store = Store::open(&directory.path().join("library.db")).unwrap();
+        let store = crate::storage_open::open_store(&directory.path().join("library.db")).unwrap();
         let request = marion_request();
         let flat = marion_flat(MARION_FLAT_TITLE, 252.0);
         let options = crate::recording_match::FlexibleMatchingOptions::default();

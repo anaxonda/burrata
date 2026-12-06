@@ -580,7 +580,9 @@ mod tests {
         let settings: crate::connections::LyricsTranslationSettings =
             serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
         let temp = tempfile::tempdir().unwrap();
-        let store = Arc::new(crate::Store::open(&temp.path().join("context-live.sqlite")).unwrap());
+        let store = Arc::new(
+            crate::storage_open::open_store(&temp.path().join("context-live.sqlite")).unwrap(),
+        );
         let mut connections = crate::connections::ConnectionSettings::default();
         connections.lyrics_translation = settings;
         store

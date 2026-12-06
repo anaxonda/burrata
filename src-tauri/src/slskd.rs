@@ -2762,7 +2762,7 @@ mod tests {
         // Model a restart after submission: the database interrupts the job,
         // but retains the daemon identity so reconciliation never enqueues twice.
         let recovery_db = temporary.path().join("recovery.sqlite");
-        let store = crate::storage::Store::open(&recovery_db).unwrap();
+        let store = crate::storage_open::open_store(&recovery_db).unwrap();
         let mut recovered_source = source.clone();
         let crate::models::CandidateSource::Soulseek {
             transfer_id: stored,
@@ -2799,7 +2799,7 @@ mod tests {
         };
         store.save_job(&job).unwrap();
         drop(store);
-        let store = crate::storage::Store::open(&recovery_db).unwrap();
+        let store = crate::storage_open::open_store(&recovery_db).unwrap();
         let recovered = store.get_job(batch_id).unwrap();
         assert_eq!(recovered.state, "interrupted");
         let recovered_path = wait_for_batch_file(
@@ -2860,7 +2860,7 @@ mod tests {
             source: Some(source),
         };
         let store_path = temporary.path().join("burrata.sqlite");
-        let store = crate::storage::Store::open(&store_path).unwrap();
+        let store = crate::storage_open::open_store(&store_path).unwrap();
         store.save_track(&track).unwrap();
         let asset = crate::media::finalize_download(
             &path,

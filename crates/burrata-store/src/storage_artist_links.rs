@@ -1,11 +1,11 @@
 use super::{err, Result, Store};
-use crate::{artists::ArtistRef, catalog_artist_corroboration::Proof};
+use burrata_core::{artist_ref::ArtistRef, catalog_artist_proof::Proof};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) enum Decision {
+pub enum Decision {
     Link,
     Unlink,
     Clear,
@@ -13,7 +13,7 @@ pub(crate) enum Decision {
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct AutoArtistLinkRecord {
+pub struct AutoArtistLinkRecord {
     pub artist: ArtistRef,
     pub evidence: Proof,
     pub verified_at: u64,
@@ -23,14 +23,14 @@ pub(crate) struct AutoArtistLinkRecord {
 
 #[derive(Default, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct Overrides {
+pub struct Overrides {
     pub links: Vec<ArtistRef>,
     pub unlinks: Vec<ArtistRef>,
     #[serde(default)]
     pub auto_links: Vec<AutoArtistLinkRecord>,
 }
 
-pub(crate) fn read_auto_meta_tx(
+pub fn read_auto_meta_tx(
     conn: &Connection,
     source: &ArtistRef,
     target_provider: &str,
@@ -49,7 +49,7 @@ pub(crate) fn read_auto_meta_tx(
         .transpose()
 }
 
-pub(crate) fn write_auto_meta_tx(
+pub fn write_auto_meta_tx(
     conn: &Connection,
     source: &ArtistRef,
     record: &AutoArtistLinkRecord,
@@ -81,7 +81,7 @@ fn ordered_pair<'a>(
     }
 }
 
-pub(crate) fn validate_pair(source: &ArtistRef, target: &ArtistRef) -> Result<()> {
+pub fn validate_pair(source: &ArtistRef, target: &ArtistRef) -> Result<()> {
     let valid = |artist: &ArtistRef| {
         matches!(
             artist.provider.as_str(),
@@ -104,11 +104,7 @@ pub(crate) fn validate_pair(source: &ArtistRef, target: &ArtistRef) -> Result<()
     Ok(())
 }
 
-pub(crate) fn is_unlinked(
-    conn: &Connection,
-    source: &ArtistRef,
-    target: &ArtistRef,
-) -> Result<bool> {
+pub fn is_unlinked(conn: &Connection, source: &ArtistRef, target: &ArtistRef) -> Result<bool> {
     let (first, second) = ordered_pair(source, target);
     conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM artist_manual_unlinks
@@ -119,7 +115,7 @@ pub(crate) fn is_unlinked(
     .map_err(err)
 }
 
-pub(crate) fn directional_link(
+pub fn directional_link(
     conn: &Connection,
     source: &ArtistRef,
     provider: &str,
@@ -134,11 +130,7 @@ pub(crate) fn directional_link(
     .map_err(err)
 }
 
-pub(crate) fn insert_link(
-    conn: &Connection,
-    source: &ArtistRef,
-    target: &ArtistRef,
-) -> Result<usize> {
+pub fn insert_link(conn: &Connection, source: &ArtistRef, target: &ArtistRef) -> Result<usize> {
     conn.execute(
         "INSERT INTO artist_manual_links(source_provider,source_id,target_provider,target_id)
          VALUES (?1,?2,?3,?4)
@@ -147,11 +139,7 @@ pub(crate) fn insert_link(
     ).map_err(err)
 }
 
-pub(crate) fn insert_unlink(
-    conn: &Connection,
-    source: &ArtistRef,
-    target: &ArtistRef,
-) -> Result<usize> {
+pub fn insert_unlink(conn: &Connection, source: &ArtistRef, target: &ArtistRef) -> Result<usize> {
     let (first, second) = ordered_pair(source, target);
     conn.execute(
         "INSERT INTO artist_manual_unlinks(first_provider,first_id,second_provider,second_id)
@@ -173,7 +161,7 @@ fn delete_link(conn: &Connection, source: &ArtistRef, target: &ArtistRef) -> Res
 }
 
 impl Store {
-    pub(crate) fn artist_overrides(&self, source: &ArtistRef) -> Result<Overrides> {
+    pub fn artist_overrides(&self, source: &ArtistRef) -> Result<Overrides> {
         let conn = self.lock_read_connection()?;
         let read = |sql| -> Result<Vec<ArtistRef>> {
             let mut stmt = conn.prepare(sql).map_err(err)?;
@@ -213,7 +201,7 @@ impl Store {
         })
     }
 
-    pub(crate) fn set_artist_override(
+    pub fn set_artist_override(
         &self,
         source: &ArtistRef,
         target: &ArtistRef,
@@ -248,7 +236,7 @@ impl Store {
         tx.commit().map_err(err)
     }
 
-    pub(crate) fn target_linked_to_different_anchor(
+    pub fn target_linked_to_different_anchor(
         &self,
         anchor: &ArtistRef,
         target: &ArtistRef,
@@ -270,7 +258,7 @@ impl Store {
         Ok(linked_elsewhere)
     }
 
-    pub(crate) fn save_auto_artist_link(
+    pub fn save_auto_artist_link(
         &self,
         source: &ArtistRef,
         target: &ArtistRef,
@@ -321,7 +309,7 @@ impl Store {
         Ok(true)
     }
 
-    pub(crate) fn remove_auto_artist_link(
+    pub fn remove_auto_artist_link(
         &self,
         source: &ArtistRef,
         expected: &AutoArtistLinkRecord,
@@ -354,7 +342,7 @@ mod tests {
     fn fresh_library_starts_at_schema_17() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("library.sqlite");
-        let _store = Store::open(&path).unwrap();
+        let _store = Store::open_for_test(&path).unwrap();
         assert_eq!(schema_version(&path), 17);
     }
 
@@ -362,7 +350,7 @@ mod tests {
     fn schema_16_upgrade_adds_automatic_evidence_column() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("library.sqlite");
-        drop(Store::open(&path).unwrap());
+        drop(Store::open_for_test(&path).unwrap());
         let legacy = Connection::open(&path).unwrap();
         legacy
             .execute_batch(
@@ -372,7 +360,7 @@ mod tests {
             .unwrap();
         drop(legacy);
 
-        let upgraded = Store::open(&path).unwrap();
+        let upgraded = Store::open_for_test(&path).unwrap();
         assert_eq!(schema_version(&path), 17);
         let evidence_columns: i64 = upgraded.lock_read_connection().unwrap()
             .query_row(
@@ -388,7 +376,7 @@ mod tests {
     fn schema_15_upgrade_preserves_library_data_and_reopening_preserves_decisions() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("library.sqlite");
-        drop(Store::open(&path).unwrap());
+        drop(Store::open_for_test(&path).unwrap());
         // The v16 migration only adds these two tables and their index.
         let old = Connection::open(&path).unwrap();
         old.execute_batch(
@@ -404,7 +392,7 @@ mod tests {
         drop(old);
         assert_eq!(schema_version(&path), 15);
 
-        let upgraded = Store::open(&path).unwrap();
+        let upgraded = Store::open_for_test(&path).unwrap();
         assert_eq!(schema_version(&path), 17);
         let conn = Connection::open(&path).unwrap();
         let collection: String = conn
@@ -437,7 +425,7 @@ mod tests {
             .set_artist_override(&a, &b, Decision::Unlink)
             .unwrap();
         drop(upgraded);
-        let reopened = Store::open(&path).unwrap();
+        let reopened = Store::open_for_test(&path).unwrap();
         assert_eq!(schema_version(&path), 17);
         assert_eq!(reopened.artist_overrides(&b).unwrap().unlinks, vec![a]);
     }
@@ -446,7 +434,7 @@ mod tests {
     fn auto_links_persist_respect_unlinks_and_remove_only_auto_on_contradiction() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("library.sqlite");
-        let store = Store::open(&path).unwrap();
+        let store = Store::open_for_test(&path).unwrap();
         let mb1 = ArtistRef {
             provider: "musicbrainz".into(),
             id: "11111111-1111-4111-8111-111111111111".into(),
@@ -480,7 +468,7 @@ mod tests {
         legacy.execute_batch("PRAGMA user_version=15;").unwrap();
         drop(legacy);
 
-        let store = Store::open(&path).unwrap();
+        let store = Store::open_for_test(&path).unwrap();
         assert_eq!(schema_version(&path), 17);
         let overrides = store.artist_overrides(&mb1).unwrap();
         assert_eq!(overrides.auto_links, before);

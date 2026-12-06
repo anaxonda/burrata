@@ -1709,7 +1709,8 @@ mod tests {
     #[test]
     fn invalid_positive_excerpt_cache_is_regenerable_and_never_deletes_user_files() {
         let directory = tempfile::tempdir().unwrap();
-        let store = Store::open(&directory.path().join("library.sqlite")).unwrap();
+        let store =
+            crate::storage_open::open_store(&directory.path().join("library.sqlite")).unwrap();
         let track = Track {
             id: "catalog:cache-recovery".into(),
             provider: "catalog".into(),
@@ -1815,7 +1816,8 @@ mod tests {
     #[test]
     fn pending_excerpt_publication_is_committed_and_acknowledged_on_retry() {
         let directory = tempfile::tempdir().unwrap();
-        let store = Store::open(&directory.path().join("library.sqlite")).unwrap();
+        let store =
+            crate::storage_open::open_store(&directory.path().join("library.sqlite")).unwrap();
         let track = Track {
             id: "catalog:pending-excerpt".into(),
             provider: "catalog".into(),

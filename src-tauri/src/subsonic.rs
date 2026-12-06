@@ -1492,7 +1492,8 @@ mod tests {
         let endpoint = format!("http://{}", listener.local_addr().unwrap());
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let dir = tempfile::tempdir().unwrap();
-        let store = Arc::new(Store::open(&dir.path().join("library.sqlite")).unwrap());
+        let store =
+            Arc::new(crate::storage_open::open_store(&dir.path().join("library.sqlite")).unwrap());
         let config = Configuration {
             endpoint: endpoint.clone(),
             username: "listener".into(),
@@ -1534,7 +1535,7 @@ mod tests {
     #[test]
     fn tracks_from_the_server_can_be_saved_to_a_burrata_playlist() {
         let dir = tempfile::tempdir().unwrap();
-        let store = Store::open(&dir.path().join("library.sqlite")).unwrap();
+        let store = crate::storage_open::open_store(&dir.path().join("library.sqlite")).unwrap();
         let collection = store.create_collection("Saved server tracks").unwrap();
         let track = server_track(
             "subsonic",
@@ -1561,8 +1562,8 @@ mod tests {
     #[test]
     fn replacement_library_keeps_current_device_connection_and_discards_unknown_fields() {
         let dir = tempfile::tempdir().unwrap();
-        let current = Store::open(&dir.path().join("current.sqlite")).unwrap();
-        let staged = Store::open(&dir.path().join("staged.sqlite")).unwrap();
+        let current = crate::storage_open::open_store(&dir.path().join("current.sqlite")).unwrap();
+        let staged = crate::storage_open::open_store(&dir.path().join("staged.sqlite")).unwrap();
         current
             .set_json_preference(
                 PREF,

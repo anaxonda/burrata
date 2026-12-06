@@ -1127,7 +1127,9 @@ mod tests {
 
     fn test_store() -> (tempfile::TempDir, Arc<Store>) {
         let directory = tempfile::tempdir().unwrap();
-        let store = Arc::new(Store::open(&directory.path().join("catalog.db")).unwrap());
+        let store = Arc::new(
+            crate::storage_open::open_store(&directory.path().join("catalog.db")).unwrap(),
+        );
         (directory, store)
     }
 
@@ -1213,7 +1215,9 @@ mod tests {
         assert_eq!(first_calls, 3);
 
         drop(store);
-        let store = Arc::new(Store::open(&directory.path().join("catalog.db")).unwrap());
+        let store = Arc::new(
+            crate::storage_open::open_store(&directory.path().join("catalog.db")).unwrap(),
+        );
         let no_calls = Arc::new(AtomicUsize::new(0));
         let no_call_counter = no_calls.clone();
         let cached = prepare_with_fetch(

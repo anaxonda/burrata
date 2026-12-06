@@ -13837,7 +13837,9 @@ mod tests {
     #[test]
     fn source_ready_notification_goes_through_event_sink() {
         let directory = tempfile::tempdir().unwrap();
-        let store = Arc::new(Store::open(&directory.path().join("events.sqlite")).unwrap());
+        let store = Arc::new(
+            crate::storage_open::open_store(&directory.path().join("events.sqlite")).unwrap(),
+        );
         let connections = Arc::new(crate::connections::ConnectionManager::new(store.clone()));
         let sink = crate::app_context::RecordingEventSink::new();
         let manager = AcquisitionManager::new_for_event_test(sink.clone(), store, connections);
@@ -13989,7 +13991,9 @@ mod tests {
     #[tokio::test]
     async fn restore_barrier_rejects_download_admission_without_persisting_a_job() {
         let directory = tempfile::tempdir().unwrap();
-        let store = Arc::new(Store::open(&directory.path().join("library.sqlite")).unwrap());
+        let store = Arc::new(
+            crate::storage_open::open_store(&directory.path().join("library.sqlite")).unwrap(),
+        );
         let connections = Arc::new(ConnectionManager::new(store.clone()));
         let manager = AcquisitionManager::new_for_playback_test(store.clone(), connections);
         let restore = store.try_restore_permit().unwrap();
@@ -17537,7 +17541,9 @@ mod tests {
     fn download_search_uses_a_validated_cached_scoped_alias_only_as_query_text() {
         use sha2::Digest;
         let directory = tempfile::tempdir().unwrap();
-        let store = Store::open(&directory.path().join("download-alias.sqlite")).unwrap();
+        let store =
+            crate::storage_open::open_store(&directory.path().join("download-alias.sqlite"))
+                .unwrap();
         let track = Track {
             provider: "spotify".into(),
             artist: "Lakis Chalkias".into(),
@@ -20629,7 +20635,8 @@ Remixer: Bugz in the Attic"
     #[test]
     fn chapter_track_identity_is_accepted_by_asset_registration() {
         let directory = tempfile::tempdir().unwrap();
-        let store = Store::open(&directory.path().join("library.sqlite")).unwrap();
+        let store =
+            crate::storage_open::open_store(&directory.path().join("library.sqlite")).unwrap();
         let (id, provider_id) = chapter_track_identity("youtube:parent", "chapter-1");
         let track = Track {
             id: id.clone(),
@@ -20738,7 +20745,9 @@ Remixer: Bugz in the Attic"
     async fn preserved_cross_catalog_source_reuse_requires_exact_identifier_evidence() {
         fn fixture(isrc: &str) -> (tempfile::TempDir, Store, Track, LocalAsset, Candidate) {
             let directory = tempfile::tempdir().unwrap();
-            let store = Store::open(&directory.path().join("source-reuse.sqlite")).unwrap();
+            let store =
+                crate::storage_open::open_store(&directory.path().join("source-reuse.sqlite"))
+                    .unwrap();
             let candidate = Candidate {
                 id: "monochrome:recording-123".into(),
                 provider: "monochrome".into(),
@@ -20842,7 +20851,7 @@ Remixer: Bugz in the Attic"
         missing_identifier.isrc = None;
         missing_identifier.provenance = serde_json::json!({});
         let missing_identifier_directory = tempfile::tempdir().unwrap();
-        let missing_identifier_store = Store::open(
+        let missing_identifier_store = crate::storage_open::open_store(
             &missing_identifier_directory
                 .path()
                 .join("missing-isrc.sqlite"),
@@ -21033,7 +21042,9 @@ Remixer: Bugz in the Attic"
         }
 
         let directory = tempfile::tempdir().unwrap();
-        let store = Store::open(&directory.path().join("album-selection.sqlite")).unwrap();
+        let store =
+            crate::storage_open::open_store(&directory.path().join("album-selection.sqlite"))
+                .unwrap();
         let expected_tracks = vec![
             expected("track-1", "Song One", 1),
             expected("track-2", "Song Two", 2),
@@ -21299,7 +21310,10 @@ Remixer: Bugz in the Attic"
             .collect::<Vec<_>>();
 
         let directory = tempfile::tempdir().unwrap();
-        let store = Store::open(&directory.path().join("bulgaria-album-selection.sqlite")).unwrap();
+        let store = crate::storage_open::open_store(
+            &directory.path().join("bulgaria-album-selection.sqlite"),
+        )
+        .unwrap();
         store
             .set_retained_provider_cache(
                 "artists.profile.musicbrainz",
@@ -22298,7 +22312,9 @@ printf 'BURRATA_FILE "%s"\n' "$destination"
             // The job snapshot below was created under Strict ("balanced").
             settings.matching_level = crate::recording_match::MatchLevel::Balanced;
             std::fs::create_dir(&settings.music_directory).unwrap();
-            let store = Arc::new(Store::open(&directory.path().join("library.sqlite")).unwrap());
+            let store = Arc::new(
+                crate::storage_open::open_store(&directory.path().join("library.sqlite")).unwrap(),
+            );
             store.save_settings(&settings).unwrap();
             let connections = Arc::new(crate::connections::ConnectionManager::new(store.clone()));
             let manager = AcquisitionManager::new_for_playback_test(store.clone(), connections);
@@ -23499,8 +23515,10 @@ echo "$result"
     #[tokio::test]
     async fn cached_access_preserves_redirected_transport_and_fresh_recording_metadata() {
         let directory = tempfile::tempdir().unwrap();
-        let store =
-            Arc::new(Store::open(&directory.path().join("redirect-access.sqlite")).unwrap());
+        let store = Arc::new(
+            crate::storage_open::open_store(&directory.path().join("redirect-access.sqlite"))
+                .unwrap(),
+        );
         let connections = Arc::new(ConnectionManager::new(store.clone()));
         let manager = AcquisitionManager::new_for_playback_test(store, connections);
         let candidate = Candidate {
@@ -24309,7 +24327,10 @@ echo "$result"
             output,
             unrelated
         ));
-        let store = Arc::new(Store::open(&directory.path().join("canonical-warm.sqlite")).unwrap());
+        let store = Arc::new(
+            crate::storage_open::open_store(&directory.path().join("canonical-warm.sqlite"))
+                .unwrap(),
+        );
         let connections = Arc::new(crate::connections::ConnectionManager::new(store.clone()));
         let manager = AcquisitionManager::new_for_playback_test(store, connections);
         let track = Track {
@@ -24667,7 +24688,7 @@ echo "$result"
 
     #[test]
     fn direct_youtube_prefers_current_metadata_and_remembers_only_recent_source_format_misses() {
-        let store = Arc::new(Store::open(Path::new(":memory:")).unwrap());
+        let store = Arc::new(crate::storage_open::open_store(Path::new(":memory:")).unwrap());
         let manager = AcquisitionManager::new_for_playback_test(
             store.clone(),
             Arc::new(ConnectionManager::new(store)),
@@ -25139,7 +25160,10 @@ echo "$result"
         });
         let (_tools, settings) = fake_tool(&format!("printf '%s\n' '{}'", output));
         let directory = tempfile::tempdir().unwrap();
-        let store = Arc::new(Store::open(&directory.path().join("provider-reset.sqlite")).unwrap());
+        let store = Arc::new(
+            crate::storage_open::open_store(&directory.path().join("provider-reset.sqlite"))
+                .unwrap(),
+        );
         let connections = Arc::new(crate::connections::ConnectionManager::new(store.clone()));
         let manager = AcquisitionManager::new_for_playback_test(store, connections);
         let candidate = Candidate {
@@ -25253,7 +25277,9 @@ echo "$result"
         });
         let (_tools, settings) = fake_tool(&format!("printf '%s\n' '{}'", metadata));
         let directory = tempfile::tempdir().unwrap();
-        let store = Arc::new(Store::open(&directory.path().join("fresh-url.sqlite")).unwrap());
+        let store = Arc::new(
+            crate::storage_open::open_store(&directory.path().join("fresh-url.sqlite")).unwrap(),
+        );
         let connections = Arc::new(crate::connections::ConnectionManager::new(store.clone()));
         let manager = AcquisitionManager::new_for_playback_test(store, connections);
         let candidate = Candidate {

@@ -626,7 +626,7 @@ mod tests {
 
     #[test]
     fn provider_mbid_cache_is_bound_to_exact_provider_identity_and_url_proof() {
-        let store = crate::storage::Store::open(std::path::Path::new(":memory:")).unwrap();
+        let store = crate::storage_open::open_store(std::path::Path::new(":memory:")).unwrap();
         let spotify = ArtistRef {
             provider: "spotify".into(),
             id: "0123456789012345678901".into(),
@@ -653,7 +653,7 @@ mod tests {
 
     #[test]
     fn expanded_youtube_music_identity_can_be_cached_after_channel_verification() {
-        let store = crate::storage::Store::open(std::path::Path::new(":memory:")).unwrap();
+        let store = crate::storage_open::open_store(std::path::Path::new(":memory:")).unwrap();
         let youtube_music = ArtistRef {
             provider: "youtube-music".into(),
             id: "UC_x5XG1OV2P6uZZ5FSM9Ttw".into(),
@@ -832,7 +832,7 @@ mod tests {
 
         let (endpoint, hits, server) = spawn_mock_mb_url_server(queue).await;
         let store = std::sync::Arc::new(
-            crate::storage::Store::open(std::path::Path::new(":memory:")).unwrap(),
+            crate::storage_open::open_store(std::path::Path::new(":memory:")).unwrap(),
         );
         let mut service = ArtistService::new(store.clone()).unwrap();
         service.set_musicbrainz_endpoint_for_test(endpoint);

@@ -16,7 +16,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .find_map(|line| line.trim().strip_prefix("API key").map(str::trim))
         .filter(|key| key.len() == 32 && key.bytes().all(|byte| byte.is_ascii_hexdigit()))
         .ok_or("Expected an API key line with a 32-character key")?;
-    let store = Arc::new(Store::open(Path::new(&args[2]))?);
+    let store = Arc::new(burrata_lib::storage_open::open_store(Path::new(&args[2]))?);
     let connections = ConnectionManager::new(store);
     let mut settings = connections.settings()?;
     settings.lastfm_enabled = true;

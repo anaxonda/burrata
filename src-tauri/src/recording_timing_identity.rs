@@ -90,7 +90,9 @@ mod tests {
     #[test]
     fn songrec_timing_identity_requires_title_artist_and_version_agreement() {
         let directory = tempfile::tempdir().unwrap();
-        let store = crate::Store::open(&directory.path().join("timing-identity.sqlite")).unwrap();
+        let store =
+            crate::storage_open::open_store(&directory.path().join("timing-identity.sqlite"))
+                .unwrap();
         let track = Track {
             artist: "Original Artist".into(),
             title: "Song Name".into(),
@@ -143,7 +145,8 @@ mod tests {
     #[test]
     fn songrec_timing_artist_alias_requires_unique_cached_musicbrainz_profile() {
         let directory = tempfile::tempdir().unwrap();
-        let store = crate::Store::open(&directory.path().join("timing-alias.sqlite")).unwrap();
+        let store =
+            crate::storage_open::open_store(&directory.path().join("timing-alias.sqlite")).unwrap();
         let track = Track {
             artist: "Stage Name".into(),
             title: "Song Name".into(),

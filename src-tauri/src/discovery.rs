@@ -2294,7 +2294,8 @@ mod tests {
         let base = format!("http://{}", listener.local_addr().unwrap());
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
 
-        let store = Arc::new(Store::open(std::path::Path::new(":memory:")).unwrap());
+        let store =
+            Arc::new(crate::storage_open::open_store(std::path::Path::new(":memory:")).unwrap());
         let connections = Arc::new(ConnectionManager::new(store.clone()));
         let acquisition = Arc::new(AcquisitionManager::new_for_playback_test(
             store.clone(),
@@ -2438,7 +2439,9 @@ mod tests {
     #[tokio::test]
     async fn youtube_playlist_and_channel_kinds_follow_youtube_transport_readiness() {
         for active_provider in [None, Some("spotify"), Some("youtube")] {
-            let store = Arc::new(Store::open(std::path::Path::new(":memory:")).unwrap());
+            let store = Arc::new(
+                crate::storage_open::open_store(std::path::Path::new(":memory:")).unwrap(),
+            );
             let connections = Arc::new(ConnectionManager::new(store.clone()));
             let acquisition = Arc::new(AcquisitionManager::new_for_playback_test(
                 store.clone(),
@@ -2551,7 +2554,8 @@ mod tests {
         permissions.set_mode(0o755);
         std::fs::set_permissions(&yt_dlp, permissions).unwrap();
 
-        let store = Arc::new(Store::open(std::path::Path::new(":memory:")).unwrap());
+        let store =
+            Arc::new(crate::storage_open::open_store(std::path::Path::new(":memory:")).unwrap());
         let mut settings = store.settings().unwrap();
         settings.yt_dlp_path = yt_dlp.to_string_lossy().into_owned();
         store.save_settings(&settings).unwrap();
@@ -2613,7 +2617,8 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn youtube_catalog_only_failure_remains_an_error() {
-        let store = Arc::new(Store::open(std::path::Path::new(":memory:")).unwrap());
+        let store =
+            Arc::new(crate::storage_open::open_store(std::path::Path::new(":memory:")).unwrap());
         let connections = Arc::new(ConnectionManager::new(store.clone()));
         let acquisition = Arc::new(AcquisitionManager::new_for_playback_test(
             store.clone(),
@@ -2919,7 +2924,8 @@ mod tests {
 
     #[test]
     fn registry_contains_searchable_catalogs_and_library_only() {
-        let store = Arc::new(Store::open(std::path::Path::new(":memory:")).unwrap());
+        let store =
+            Arc::new(crate::storage_open::open_store(std::path::Path::new(":memory:")).unwrap());
         store
             .set_json_preference("connections_session_only", &json!(["discogs"]))
             .unwrap();
@@ -3607,7 +3613,7 @@ mod tests {
 
     #[test]
     fn library_search_finds_imported_remixer_metadata_and_pages_saved_tracks() {
-        let store = Store::open(std::path::Path::new(":memory:")).unwrap();
+        let store = crate::storage_open::open_store(std::path::Path::new(":memory:")).unwrap();
         for index in 0..4 {
             store
                 .save_track(&Track {
@@ -3637,7 +3643,7 @@ mod tests {
     }
     #[test]
     fn library_search_preserves_unicode_case_folding_and_page_order() {
-        let store = Store::open(std::path::Path::new(":memory:")).unwrap();
+        let store = crate::storage_open::open_store(std::path::Path::new(":memory:")).unwrap();
         for (id, title) in [("first", "Björk – Jóga"), ("second", "Other")] {
             store
                 .save_track(&Track {

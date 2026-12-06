@@ -889,7 +889,7 @@ mod tests {
     use super::*;
 
     fn fixture(root: &Path) -> (Store, OrganizeEntry) {
-        let store = Store::open(&root.join("fixture.sqlite")).unwrap();
+        let store = crate::storage_open::open_store(&root.join("fixture.sqlite")).unwrap();
         let source = root.join("Band - Song.flac");
         fs::write(&source, b"registered audio").unwrap();
         let asset: LocalAsset = serde_json::from_value(serde_json::json!({
@@ -928,7 +928,7 @@ mod tests {
             return;
         };
         let root = PathBuf::from(std::env::var_os("BURRATA_F3_FIXTURE_ROOT").unwrap());
-        let store = Store::open(&root.join("fixture.sqlite")).unwrap();
+        let store = crate::storage_open::open_store(&root.join("fixture.sqlite")).unwrap();
         let entry: OrganizeEntry =
             serde_json::from_slice(&fs::read(root.join("fixture.json")).unwrap()).unwrap();
         let _ = apply(
@@ -981,7 +981,7 @@ mod tests {
                 "{mode}: {}",
                 String::from_utf8_lossy(&child.stdout)
             );
-            let store = Store::open(&root.join("fixture.sqlite")).unwrap();
+            let store = crate::storage_open::open_store(&root.join("fixture.sqlite")).unwrap();
             let before = store
                 .get_asset_by_id(&entry.request.asset_id)
                 .unwrap()

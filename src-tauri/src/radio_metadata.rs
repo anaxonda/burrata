@@ -1430,7 +1430,9 @@ mod tests {
 
     fn test_store() -> (tempfile::TempDir, Store) {
         let directory = tempfile::tempdir().unwrap();
-        let store = Store::open(&directory.path().join("radio-metadata.sqlite")).unwrap();
+        let store =
+            crate::storage_open::open_store(&directory.path().join("radio-metadata.sqlite"))
+                .unwrap();
         let mut stations = vec![];
         stations.push(station());
         store
@@ -2070,7 +2072,9 @@ mod tests {
     #[ignore = "explicitly captures a short The North stream excerpt and queries installed SongRec"]
     async fn live_the_north_songrec_fallback_uses_only_the_stream_excerpt() {
         let directory = tempfile::tempdir().unwrap();
-        let store = Store::open(&directory.path().join("radio-recognition.sqlite")).unwrap();
+        let store =
+            crate::storage_open::open_store(&directory.path().join("radio-recognition.sqlite"))
+                .unwrap();
         let north = super::super::get_radio_stations()
             .into_iter()
             .find(|station| station.id == "the-north")

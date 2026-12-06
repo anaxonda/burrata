@@ -944,7 +944,7 @@ mod tests {
     async fn exact_recognition_orchestration_uses_only_two_typed_ids_and_preserves_original() {
         let (original, shazam, apple) = recognized_fixture();
         let dir = tempfile::tempdir().unwrap();
-        let store = Store::open(&dir.path().join("test.sqlite")).unwrap();
+        let store = crate::storage_open::open_store(&dir.path().join("test.sqlite")).unwrap();
         store.save_track(&original).unwrap();
         let saved = store.get_track(&original.id).unwrap();
         let calls = std::sync::Mutex::new(Vec::new());
@@ -1158,7 +1158,7 @@ mod tests {
             (2, "identity"),
         ] {
             let dir = tempfile::tempdir().unwrap();
-            let store = Store::open(&dir.path().join("test.sqlite")).unwrap();
+            let store = crate::storage_open::open_store(&dir.path().join("test.sqlite")).unwrap();
             store.save_track(&original).unwrap();
             let saved = store.get_track(&original.id).unwrap();
             let calls = std::sync::atomic::AtomicUsize::new(0);
@@ -1738,7 +1738,8 @@ mod tests {
     #[tokio::test]
     async fn complete_sole_recording_without_optional_isrc_needs_no_rest_hydration() {
         let dir = tempfile::tempdir().unwrap();
-        let store = Arc::new(Store::open(&dir.path().join("test.sqlite")).unwrap());
+        let store =
+            Arc::new(crate::storage_open::open_store(&dir.path().join("test.sqlite")).unwrap());
         let original = track();
         store.save_track(&original).unwrap();
         let bridge = Arc::new(Fixture {
@@ -1765,7 +1766,8 @@ mod tests {
     #[tokio::test]
     async fn recognized_isrc_locale_bridge_uses_exact_filter_and_empty_control() {
         let dir = tempfile::tempdir().unwrap();
-        let store = Arc::new(Store::open(&dir.path().join("test.sqlite")).unwrap());
+        let store =
+            Arc::new(crate::storage_open::open_store(&dir.path().join("test.sqlite")).unwrap());
         let mut original = track();
         original.artist = "ฌอน".into();
         original.title = "velib'bleu".into();
@@ -1833,7 +1835,8 @@ mod tests {
     #[tokio::test]
     async fn recognized_isrc_bridge_rejects_control_query_account_switch() {
         let dir = tempfile::tempdir().unwrap();
-        let store = Arc::new(Store::open(&dir.path().join("test.sqlite")).unwrap());
+        let store =
+            Arc::new(crate::storage_open::open_store(&dir.path().join("test.sqlite")).unwrap());
         let mut original = track();
         original.artist = "ฌอน".into();
         original.title = "velib'bleu".into();
@@ -1870,7 +1873,8 @@ mod tests {
     #[tokio::test]
     async fn service_retains_proof_and_never_updates_saved_tags() {
         let dir = tempfile::tempdir().unwrap();
-        let store = Arc::new(Store::open(&dir.path().join("test.sqlite")).unwrap());
+        let store =
+            Arc::new(crate::storage_open::open_store(&dir.path().join("test.sqlite")).unwrap());
         let original = track();
         store.save_track(&original).unwrap();
         let bridge = Arc::new(Fixture {
@@ -1922,7 +1926,8 @@ mod tests {
     async fn account_switch_cancel_and_original_deadline_never_publish_proof() {
         for mode in ["switch", "wait", "cancel"] {
             let dir = tempfile::tempdir().unwrap();
-            let store = Arc::new(Store::open(&dir.path().join("test.sqlite")).unwrap());
+            let store =
+                Arc::new(crate::storage_open::open_store(&dir.path().join("test.sqlite")).unwrap());
             let original = track();
             let bridge = Arc::new(Fixture {
                 searches: std::sync::atomic::AtomicUsize::new(0),

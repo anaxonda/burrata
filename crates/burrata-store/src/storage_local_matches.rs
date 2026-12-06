@@ -1,8 +1,10 @@
 //! Read-only reuse of registered files across catalog listings. The recording
 //! graph is never merged: each request is checked against the current policy.
 use super::*;
-use crate::recording_match::{Comparison, MatchAction, MatchLevel, MatchRelationship, MatchStage};
 use burrata_core::ownership_types::{Decision, Evidence, RecordingQuery};
+use burrata_core::recording_match::{
+    Comparison, MatchAction, MatchLevel, MatchRelationship, MatchStage,
+};
 const CANDIDATE_LIMIT: usize = 64;
 const LISTING_LIMIT: usize = 256;
 
@@ -32,7 +34,7 @@ LIMIT ?4
 "#;
 
 pub(super) fn title_key(value: &str) -> Option<String> {
-    let parsed = crate::recording_identity::parse_recording_text(value);
+    let parsed = burrata_core::recording_identity::parse_recording_text(value);
     (!parsed.parsing_incomplete)
         .then_some(parsed.normalized_title_key)
         .flatten()
@@ -138,19 +140,15 @@ fn candidate(asset: &LocalAsset) -> Option<Candidate> {
 }
 
 pub(super) fn accepts(request: &Track, asset: &LocalAsset, settings: &Settings) -> bool {
-    accepts_with_aliases(
-        request,
-        asset,
-        settings,
-        &burrata_store::hooks::NoAliasContext,
-    )
+    accepts_with_aliases(request, asset, settings, &crate::hooks::NoAliasContext)
 }
 
-pub(super) fn accepts_with_aliases(
+#[doc(hidden)]
+pub fn accepts_with_aliases(
     request: &Track,
     asset: &LocalAsset,
     settings: &Settings,
-    aliases: &dyn burrata_store::hooks::ArtistAliasContext,
+    aliases: &dyn crate::hooks::ArtistAliasContext,
 ) -> bool {
     let exact_youtube_music =
         burrata_core::playback_selection::exact_youtube_music_selection(request);
@@ -190,11 +188,11 @@ pub(super) fn accepts_with_aliases(
                 .zip(asset.duration_seconds)
                 .is_some_and(|(expected, actual)| (expected - actual).abs() <= 2.0);
     }
-    let exact_accept = |assessment: crate::recording_match::MatchAssessment| {
+    let exact_accept = |assessment: burrata_core::recording_match::MatchAssessment| {
         assessment.action == MatchAction::Accept
             && assessment.relationship == MatchRelationship::Exact
     };
-    let assessment_accepted = exact_accept(crate::recording_match::assess_with_options(
+    let assessment_accepted = exact_accept(burrata_core::recording_match::assess_with_options(
         request,
         &candidate,
         settings.matching_level,
@@ -205,7 +203,7 @@ pub(super) fn accepts_with_aliases(
             return false;
         };
         exact_accept(
-            crate::recording_match::assess_with_primary_credit_override_and_options(
+            burrata_core::recording_match::assess_with_primary_credit_override_and_options(
                 alias,
                 &candidate,
                 settings.matching_level,
@@ -244,7 +242,7 @@ pub(super) fn effective_file(conn: &Connection, row: &AssetHydrationRow) -> Resu
 }
 
 pub(super) fn find(
-    hooks: &dyn burrata_store::hooks::StoreHooks,
+    hooks: &dyn crate::hooks::StoreHooks,
     conn: &Connection,
     request: &Track,
     settings: &Settings,
@@ -311,7 +309,7 @@ pub(super) fn find(
 }
 
 pub(super) fn selected(
-    hooks: &dyn burrata_store::hooks::StoreHooks,
+    hooks: &dyn crate::hooks::StoreHooks,
     conn: &Connection,
     request: &Track,
     settings: &Settings,
@@ -325,7 +323,7 @@ pub(super) fn selected(
 }
 
 pub(super) fn populate_available(
-    hooks: &dyn burrata_store::hooks::StoreHooks,
+    hooks: &dyn crate::hooks::StoreHooks,
     conn: &Connection,
     settings: &Settings,
 ) -> Result<()> {
@@ -479,7 +477,7 @@ LEFT JOIN settings s ON s.key = ('preferredAsset.' || a.recording_id)
 "#;
 
 impl Store {
-    pub(crate) fn ownership_decisions(&self, queries: &[RecordingQuery]) -> Result<Vec<Decision>> {
+    pub fn ownership_decisions(&self, queries: &[RecordingQuery]) -> Result<Vec<Decision>> {
         if queries.is_empty() {
             return Ok(Vec::new());
         }
@@ -655,7 +653,7 @@ fn ownership_evidence(query: &RecordingQuery, asset: &LocalAsset) -> Option<Evid
     {
         return None;
     }
-    let assessment = crate::recording_match::assess_with_options(
+    let assessment = burrata_core::recording_match::assess_with_options(
         &query.track,
         &candidate,
         MatchLevel::Exact,
@@ -667,7 +665,7 @@ fn ownership_evidence(query: &RecordingQuery, asset: &LocalAsset) -> Option<Evid
         .source_metadata
         .as_ref()
         .and_then(|metadata| metadata["isrc"].as_str())
-        .and_then(crate::recording_identity::normalize_isrc);
+        .and_then(burrata_core::recording_identity::normalize_isrc);
     let compared_isrc = query.track.isrc.as_ref().zip(local_isrc.as_ref());
     let catalog = &local.provenance["catalog"];
     let local_mbid = if catalog["provider"] == "musicbrainz" && catalog["verified"] == true {
@@ -778,7 +776,7 @@ mod ownership_tests {
     #[test]
     fn ownership_batch_checks_cross_provider_identifiers_editions_and_namesakes() {
         let directory = tempfile::tempdir().unwrap();
-        let store = Store::open(&directory.path().join("library.sqlite")).unwrap();
+        let store = Store::open_for_test(&directory.path().join("library.sqlite")).unwrap();
         add_copy(&store, directory.path(), "copy", "download", "flac");
         let decisions = store
             .ownership_decisions(&[
@@ -810,7 +808,7 @@ mod ownership_tests {
     #[test]
     fn ownership_batch_prefers_the_selected_copy_and_counts_only_present_files() {
         let directory = tempfile::tempdir().unwrap();
-        let store = Store::open(&directory.path().join("library.sqlite")).unwrap();
+        let store = Store::open_for_test(&directory.path().join("library.sqlite")).unwrap();
         let flac = add_copy(&store, directory.path(), "flac-copy", "download", "flac");
         let mp3 = add_copy(&store, directory.path(), "mp3-copy", "download", "mp3");
         let queries = [request(180.0, "Example Artist", Some("USABC2412345"))];
@@ -847,7 +845,7 @@ mod ownership_tests {
     #[test]
     fn ownership_batch_keeps_distinct_recordings_ambiguous() {
         let directory = tempfile::tempdir().unwrap();
-        let store = Store::open(&directory.path().join("library.sqlite")).unwrap();
+        let store = Store::open_for_test(&directory.path().join("library.sqlite")).unwrap();
         add_copy(
             &store,
             directory.path(),

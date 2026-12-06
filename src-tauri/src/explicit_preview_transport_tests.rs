@@ -9,7 +9,9 @@ fn explicit_preview_fixture() -> (
     SourceTrace,
 ) {
     let directory = tempfile::tempdir().unwrap();
-    let store = Arc::new(Store::open(&directory.path().join("explicit-preview.sqlite")).unwrap());
+    let store = Arc::new(
+        crate::storage_open::open_store(&directory.path().join("explicit-preview.sqlite")).unwrap(),
+    );
     let connections = Arc::new(crate::connections::ConnectionManager::new(store.clone()));
     let acquisition = AcquisitionManager::new_for_playback_test(store.clone(), connections);
     let track = Track {

@@ -13775,8 +13775,10 @@ mod tests {
                 track.artist.is_empty() && track.album.as_deref().unwrap_or_default().is_empty()
             );
             let directory = tempfile::tempdir().unwrap();
-            let store =
-                Arc::new(Store::open(&directory.path().join("direct-source.sqlite")).unwrap());
+            let store = Arc::new(
+                crate::storage_open::open_store(&directory.path().join("direct-source.sqlite"))
+                    .unwrap(),
+            );
             let mut settings = store.settings().unwrap();
             settings.preferred_streaming_source = "youtube".into();
             settings.streaming_fallback_enabled = false;
@@ -13950,8 +13952,10 @@ mod tests {
             };
             assert!(track.artist.is_empty());
             let directory = tempfile::tempdir().unwrap();
-            let store =
-                Arc::new(Store::open(&directory.path().join("browser-capture.sqlite")).unwrap());
+            let store = Arc::new(
+                crate::storage_open::open_store(&directory.path().join("browser-capture.sqlite"))
+                    .unwrap(),
+            );
             let mut settings = store.settings().unwrap();
             settings.preferred_streaming_source = "youtube".into();
             settings.streaming_fallback_enabled = false;
@@ -14191,7 +14195,9 @@ mod tests {
     #[test]
     fn spotify_request_lookahead_accepts_saved_and_unsaved_rows_and_keeps_guards() {
         let directory = tempfile::tempdir().unwrap();
-        let store = Store::open(&directory.path().join("lookahead-saved.sqlite")).unwrap();
+        let store =
+            crate::storage_open::open_store(&directory.path().join("lookahead-saved.sqlite"))
+                .unwrap();
         let track = retained_travelling_song_request();
         assert!(crate::discogs_release_lexical_aliases::spotify_request(&track).is_some());
         let gate = alias_lookahead_gate();
@@ -15135,7 +15141,9 @@ mod tests {
         ));
 
         let directory = tempfile::tempdir().unwrap();
-        let store = Arc::new(Store::open(&directory.path().join("exact-album.sqlite")).unwrap());
+        let store = Arc::new(
+            crate::storage_open::open_store(&directory.path().join("exact-album.sqlite")).unwrap(),
+        );
         let settings = Settings::default();
         let aliases = crate::artist_credit_aliases::VerifiedPlaybackArtistAliases::default();
         assert!(verify_with_playback_alias_context_traced(
@@ -15554,8 +15562,10 @@ mod tests {
             ..Candidate::default()
         };
         let directory = tempfile::tempdir().unwrap();
-        let store =
-            Arc::new(Store::open(&directory.path().join("playlist-transport.sqlite")).unwrap());
+        let store = Arc::new(
+            crate::storage_open::open_store(&directory.path().join("playlist-transport.sqlite"))
+                .unwrap(),
+        );
         let connections = Arc::new(crate::connections::ConnectionManager::new(store.clone()));
         let manager = AcquisitionManager::new_for_playback_test(store, connections);
         let audio = acquisition::PreviewAudio {
@@ -15678,8 +15688,10 @@ mod tests {
         candidate.duration_seconds = Some(185.0);
         candidate.title = "Gillian Welch - Orphan Girl (Live at Newport)".into();
         let directory = tempfile::tempdir().unwrap();
-        let store =
-            Arc::new(Store::open(&directory.path().join("original-playlist.sqlite")).unwrap());
+        let store = Arc::new(
+            crate::storage_open::open_store(&directory.path().join("original-playlist.sqlite"))
+                .unwrap(),
+        );
         let connections = Arc::new(crate::connections::ConnectionManager::new(store.clone()));
         let manager = AcquisitionManager::new_for_playback_test(store, connections);
         let audio = acquisition::PreviewAudio {
@@ -15836,7 +15848,8 @@ mod tests {
         };
         let directory = tempfile::tempdir().unwrap();
         let store = std::sync::Arc::new(
-            Store::open(&directory.path().join("mapped-direct.sqlite")).unwrap(),
+            crate::storage_open::open_store(&directory.path().join("mapped-direct.sqlite"))
+                .unwrap(),
         );
         let connections =
             std::sync::Arc::new(crate::connections::ConnectionManager::new(store.clone()));
@@ -15955,7 +15968,10 @@ mod tests {
         };
         let directory = tempfile::tempdir().unwrap();
         let store = std::sync::Arc::new(
-            Store::open(&directory.path().join("mapped-direct-failures.sqlite")).unwrap(),
+            crate::storage_open::open_store(
+                &directory.path().join("mapped-direct-failures.sqlite"),
+            )
+            .unwrap(),
         );
         let connections =
             std::sync::Arc::new(crate::connections::ConnectionManager::new(store.clone()));
@@ -16973,7 +16989,8 @@ mod tests {
     #[test]
     fn exact_versioned_topic_is_kept_ahead_of_flat_matches_by_attempt_cap() {
         let directory = tempfile::tempdir().unwrap();
-        let store = Store::open(&directory.path().join("topic-ranking.sqlite")).unwrap();
+        let store = crate::storage_open::open_store(&directory.path().join("topic-ranking.sqlite"))
+            .unwrap();
         let track = Track {
             artist: "Ralmm, Emil Lassaria".into(),
             title: "Baba (Extended Mix)".into(),
@@ -17515,7 +17532,8 @@ mod tests {
     #[test]
     fn diagnostic_gate_reports_title_version_and_safe_shared_rejection_reason() {
         let directory = tempfile::tempdir().unwrap();
-        let store = Store::open(&directory.path().join("library.sqlite")).unwrap();
+        let store =
+            crate::storage_open::open_store(&directory.path().join("library.sqlite")).unwrap();
         let track = Track {
             id: "spotify:kylie-extended-fixture".into(),
             provider: "spotify".into(),
@@ -17789,7 +17807,8 @@ mod tests {
     #[test]
     fn s3_gate_rejects_missing_song_title_video_and_accepts_official_audio_track() {
         let directory = tempfile::tempdir().unwrap();
-        let store = Store::open(&directory.path().join("library.sqlite")).unwrap();
+        let store =
+            crate::storage_open::open_store(&directory.path().join("library.sqlite")).unwrap();
         let track = Track {
             id: "spotify:de-tu-casa-s3-fixture".into(),
             provider: "spotify".into(),
@@ -18000,7 +18019,9 @@ mod tests {
     #[test]
     fn cached_crosswalk_proof_allows_only_its_artist_and_isrc_alias_in_the_resolver_gate() {
         let directory = tempfile::tempdir().unwrap();
-        let store = Store::open(&directory.path().join("cached-crosswalk-gate.sqlite")).unwrap();
+        let store =
+            crate::storage_open::open_store(&directory.path().join("cached-crosswalk-gate.sqlite"))
+                .unwrap();
         let track_id = "bbbbbbbbbbbbbbbbbbbbbb";
         let spotify_a = "aaaaaaaaaaaaaaaaaaaaaa";
         let spotify_b = "cccccccccccccccccccccc";
@@ -18295,7 +18316,9 @@ mod tests {
         let track: Track = serde_json::from_value(fixture["request"].clone()).unwrap();
         let candidate: Candidate = serde_json::from_value(fixture["candidate"].clone()).unwrap();
         let directory = tempfile::tempdir().unwrap();
-        let store = Store::open(&directory.path().join("i-will-search-gate.sqlite")).unwrap();
+        let store =
+            crate::storage_open::open_store(&directory.path().join("i-will-search-gate.sqlite"))
+                .unwrap();
         let gate = policy_matching::evaluate_with_options(
             &track,
             &[],
@@ -18404,7 +18427,9 @@ mod tests {
     fn verified_spotify_alias_reaches_fresh_extractor_playback_proof() {
         use crate::recording_match::MatchLevel;
         let directory = tempfile::tempdir().unwrap();
-        let store = Store::open(&directory.path().join("playback-alias.sqlite")).unwrap();
+        let store =
+            crate::storage_open::open_store(&directory.path().join("playback-alias.sqlite"))
+                .unwrap();
         let track_id = "4tkd3bpIj6ff1PZT3nBCD2";
         let credits = [
             (
@@ -18817,7 +18842,10 @@ mod tests {
     #[tokio::test]
     async fn downloaded_portable_source_uses_local_asset_before_reviewed_online_binding() {
         let directory = tempfile::tempdir().unwrap();
-        let store = Arc::new(Store::open(&directory.path().join("portable-local.sqlite")).unwrap());
+        let store = Arc::new(
+            crate::storage_open::open_store(&directory.path().join("portable-local.sqlite"))
+                .unwrap(),
+        );
         let mut settings = store.settings().unwrap();
         settings.preferred_streaming_source = "youtube".into();
         settings.streaming_fallback_enabled = false;
@@ -18895,7 +18923,8 @@ mod tests {
     #[tokio::test]
     async fn mi_gente_uses_deleted_assets_duration_in_first_identity_check() {
         let directory = tempfile::tempdir().unwrap();
-        let store = Store::open(&directory.path().join("mi-gente.sqlite")).unwrap();
+        let store =
+            crate::storage_open::open_store(&directory.path().join("mi-gente.sqlite")).unwrap();
         let track = Track {
             id: "import:mi-gente".into(),
             provider: "import".into(),
@@ -18978,7 +19007,9 @@ mod tests {
         use std::sync::atomic::Ordering;
 
         let directory = tempfile::tempdir().unwrap();
-        let store = Arc::new(Store::open(&directory.path().join("lamomali.sqlite")).unwrap());
+        let store = Arc::new(
+            crate::storage_open::open_store(&directory.path().join("lamomali.sqlite")).unwrap(),
+        );
         let track = Track {
             id: "catalog:lamomali".into(),
             provider: "catalog".into(),
@@ -19107,7 +19138,8 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn mi_gente_startup_partitions_one_deadline_and_tries_the_saved_locator_once() {
         let directory = tempfile::tempdir().unwrap();
-        let store = Store::open(&directory.path().join("mi-gente.sqlite")).unwrap();
+        let store =
+            crate::storage_open::open_store(&directory.path().join("mi-gente.sqlite")).unwrap();
         let path = directory.path().join("deleted.flac");
         std::fs::write(&path, b"registered audio").unwrap();
         let track = Track {
@@ -19305,7 +19337,8 @@ mod tests {
     #[tokio::test]
     async fn hung_recorded_source_leaves_time_for_verified_fallback() {
         let directory = tempfile::tempdir().unwrap();
-        let store = Store::open(&directory.path().join("s4-fallback.sqlite")).unwrap();
+        let store =
+            crate::storage_open::open_store(&directory.path().join("s4-fallback.sqlite")).unwrap();
         let track = Track {
             id: "import:mi-gente".into(),
             provider: "import".into(),
@@ -19389,7 +19422,8 @@ mod tests {
     #[test]
     fn stale_queued_path_rehydrates_existing_sibling_without_replacing_metadata() {
         let directory = tempfile::tempdir().unwrap();
-        let store = Store::open(&directory.path().join("stale-sibling.sqlite")).unwrap();
+        let store = crate::storage_open::open_store(&directory.path().join("stale-sibling.sqlite"))
+            .unwrap();
         let canonical = Track {
             id: "fixture:stale-sibling".into(),
             provider: "fixture".into(),
@@ -19440,7 +19474,9 @@ mod tests {
         use std::sync::atomic::{AtomicBool, Ordering};
         for hydrate_after_removal in [false, true] {
             let directory = tempfile::tempdir().unwrap();
-            let store = Store::open(&directory.path().join("local-source.sqlite")).unwrap();
+            let store =
+                crate::storage_open::open_store(&directory.path().join("local-source.sqlite"))
+                    .unwrap();
             let track = Track {
                 id: "local:source-audit".into(),
                 provider: "local".into(),
@@ -19487,7 +19523,9 @@ mod tests {
         // A downloaded chapter may retain a pinned remote parent source even
         // when its local copy disappeared. Preserve that existing route.
         let directory = tempfile::tempdir().unwrap();
-        let store = Store::open(&directory.path().join("remote-chapter.sqlite")).unwrap();
+        let store =
+            crate::storage_open::open_store(&directory.path().join("remote-chapter.sqlite"))
+                .unwrap();
         let chapter = Track {
             provider: "local".into(),
             source_url: "local:chapter".into(),
@@ -19513,8 +19551,9 @@ mod tests {
     #[tokio::test]
     async fn soulseek_search_result_requires_download_and_adopts_the_exact_local_asset() {
         let directory = tempfile::tempdir().unwrap();
-        let store =
-            std::sync::Arc::new(Store::open(&directory.path().join("soulseek.sqlite")).unwrap());
+        let store = std::sync::Arc::new(
+            crate::storage_open::open_store(&directory.path().join("soulseek.sqlite")).unwrap(),
+        );
         let connections =
             std::sync::Arc::new(crate::connections::ConnectionManager::new(store.clone()));
         let acquisition = AcquisitionManager::new_for_playback_test(store.clone(), connections);
@@ -19549,7 +19588,9 @@ mod tests {
             Arc,
         };
         let directory = tempfile::tempdir().unwrap();
-        let store = Store::open(&directory.path().join("stale-no-assets.sqlite")).unwrap();
+        let store =
+            crate::storage_open::open_store(&directory.path().join("stale-no-assets.sqlite"))
+                .unwrap();
         let canonical = Track {
             id: "fixture:stale-no-assets".into(),
             provider: "fixture".into(),
@@ -19603,7 +19644,8 @@ mod tests {
     #[test]
     fn stale_path_reconciliation_preserves_chapter_and_explicit_source_pins() {
         let directory = tempfile::tempdir().unwrap();
-        let store = Store::open(&directory.path().join("stale-pinned.sqlite")).unwrap();
+        let store =
+            crate::storage_open::open_store(&directory.path().join("stale-pinned.sqlite")).unwrap();
         let stale_path = directory.path().join("chapter-removed.flac");
         std::fs::write(&stale_path, b"queued chapter source").unwrap();
         let chapter = Track {
@@ -19695,7 +19737,8 @@ mod tests {
     #[tokio::test]
     async fn bypassed_bad_existing_local_file_reaches_remote_preflight_without_deleting_it() {
         let directory = tempfile::tempdir().unwrap();
-        let store = Store::open(&directory.path().join("bad-local.sqlite")).unwrap();
+        let store =
+            crate::storage_open::open_store(&directory.path().join("bad-local.sqlite")).unwrap();
         let path = directory.path().join("bad.wav");
         std::fs::write(&path, b"not an audio file").unwrap();
         let track = Track {
@@ -19725,7 +19768,9 @@ mod tests {
             Arc,
         };
         let directory = tempfile::tempdir().unwrap();
-        let store = Store::open(&directory.path().join("unregistered-explicit.sqlite")).unwrap();
+        let store =
+            crate::storage_open::open_store(&directory.path().join("unregistered-explicit.sqlite"))
+                .unwrap();
         let path = directory.path().join("unregistered-removed.flac");
         std::fs::write(&path, b"queued source").unwrap();
         let incoming = Track {
@@ -19757,7 +19802,7 @@ mod tests {
     async fn closed_false_watch_does_not_cancel_the_actual_resolver() {
         let directory = tempfile::tempdir().unwrap();
         let store = std::sync::Arc::new(
-            Store::open(&directory.path().join("closed-watch.sqlite")).unwrap(),
+            crate::storage_open::open_store(&directory.path().join("closed-watch.sqlite")).unwrap(),
         );
         let connections =
             std::sync::Arc::new(crate::connections::ConnectionManager::new(store.clone()));
@@ -19789,7 +19834,8 @@ mod tests {
     async fn closed_watch_retaining_true_still_cancels_the_actual_resolver() {
         let directory = tempfile::tempdir().unwrap();
         let store = std::sync::Arc::new(
-            Store::open(&directory.path().join("cancelled-watch.sqlite")).unwrap(),
+            crate::storage_open::open_store(&directory.path().join("cancelled-watch.sqlite"))
+                .unwrap(),
         );
         let connections =
             std::sync::Arc::new(crate::connections::ConnectionManager::new(store.clone()));
@@ -19855,7 +19901,8 @@ mod tests {
 
         let directory = tempfile::tempdir().unwrap();
         let store = std::sync::Arc::new(
-            Store::open(&directory.path().join("resolver-small-stack.sqlite")).unwrap(),
+            crate::storage_open::open_store(&directory.path().join("resolver-small-stack.sqlite"))
+                .unwrap(),
         );
         let connections =
             std::sync::Arc::new(crate::connections::ConnectionManager::new(store.clone()));
@@ -20189,7 +20236,7 @@ mod tests {
         fresh.provenance["playbackLastfmMusicBrainzProof"] = json!({"provider":"musicbrainz","verified":true,
             "artistMbid":artist,"recordingMbid":recording,"isrc":"USC4R2218190",
             "isrcAuthority":"musicbrainz-exact-recording", "album":"El Bueno Y El Malo", "durationSeconds":201.0});
-        let store = Store::open(std::path::Path::new(":memory:")).unwrap();
+        let store = crate::storage_open::open_store(std::path::Path::new(":memory:")).unwrap();
         crate::artists::cache_lastfm_recording_proof(
             &store,
             &original,
@@ -20247,7 +20294,7 @@ mod tests {
             "artistIdentity":{"artistRef":{"provider":"spotify","id":spotify_id},
                 "relationshipUrl":"https://open.spotify.com/artist/0123456789012345678901"}
         });
-        let store = Store::open(std::path::Path::new(":memory:")).unwrap();
+        let store = crate::storage_open::open_store(std::path::Path::new(":memory:")).unwrap();
         let proof = &fresh.provenance["playbackLastfmMusicBrainzProof"];
         let forged = refreshed_request_track(&original, &fresh, Some(&store)).unwrap();
         assert!(forged.isrc.is_none());
@@ -21046,8 +21093,10 @@ mod tests {
             ),
         ] {
             let directory = tempfile::tempdir().unwrap();
-            let store =
-                Arc::new(Store::open(&directory.path().join("qualification.sqlite")).unwrap());
+            let store = Arc::new(
+                crate::storage_open::open_store(&directory.path().join("qualification.sqlite"))
+                    .unwrap(),
+            );
             let mut settings = store.settings().unwrap();
             settings.preferred_streaming_source = "monochrome".into();
             settings.streaming_fallback_enabled = true;
@@ -21084,7 +21133,10 @@ mod tests {
         crate::playback_diagnostics::set_enabled(true);
         crate::playback_diagnostics::clear();
         let directory = tempfile::tempdir().unwrap();
-        let store = Arc::new(Store::open(&directory.path().join("qualification.sqlite")).unwrap());
+        let store = Arc::new(
+            crate::storage_open::open_store(&directory.path().join("qualification.sqlite"))
+                .unwrap(),
+        );
         let mut settings = store.settings().unwrap();
         settings.preferred_streaming_source = "youtube".into();
         settings.streaming_fallback_enabled = false;
@@ -21135,7 +21187,10 @@ mod tests {
     async fn live_bandcamp_sketches_import_resolves_without_changing_identity() {
         let directory = tempfile::tempdir().unwrap();
         let store = std::sync::Arc::new(
-            Store::open(&directory.path().join("provider-qualification.sqlite")).unwrap(),
+            crate::storage_open::open_store(
+                &directory.path().join("provider-qualification.sqlite"),
+            )
+            .unwrap(),
         );
         let connections =
             std::sync::Arc::new(crate::connections::ConnectionManager::new(store.clone()));
@@ -21206,7 +21261,8 @@ mod tests {
             true
         ));
         let dir = tempfile::tempdir().unwrap();
-        let store = Store::open(&dir.path().join("bandcamp-matching.sqlite")).unwrap();
+        let store =
+            crate::storage_open::open_store(&dir.path().join("bandcamp-matching.sqlite")).unwrap();
         let mut fresh = linked_candidate_with_bandcamp(&track, true).unwrap();
         assert!(
             policy_matching::verify(
@@ -21447,8 +21503,10 @@ mod tests {
             headers: vec![],
         };
         let directory = tempfile::tempdir().unwrap();
-        let store =
-            Store::open(&directory.path().join("exact-bandcamp-production.sqlite")).unwrap();
+        let store = crate::storage_open::open_store(
+            &directory.path().join("exact-bandcamp-production.sqlite"),
+        )
+        .unwrap();
         store.save_track(&track).unwrap();
         let saved_before = store.get_track(&track.id).unwrap().unwrap();
         let aliases = crate::artist_credit_aliases::VerifiedPlaybackArtistAliases::default();
@@ -21870,7 +21928,8 @@ mod tests {
         )
         .remove(0);
         let dir = tempfile::tempdir().unwrap();
-        let store = Store::open(&dir.path().join("discogs-playback.sqlite")).unwrap();
+        let store =
+            crate::storage_open::open_store(&dir.path().join("discogs-playback.sqlite")).unwrap();
         store
             .set_retained_provider_cache(
                 crate::artist_credit_aliases::DISCOGS_ALIAS_RELEASE_CACHE,
@@ -22388,7 +22447,8 @@ mod tests {
     fn accepted_catalog_proof_is_saved_and_cache_hit_requires_fresh_full_identity() {
         let (track, mut candidate, audio) = matthew_catalog_verification_fixture();
         let directory = tempfile::tempdir().unwrap();
-        let store = Store::open(&directory.path().join("catalog-proof.sqlite")).unwrap();
+        let store = crate::storage_open::open_store(&directory.path().join("catalog-proof.sqlite"))
+            .unwrap();
         store.save_track(&track).unwrap();
         let fingerprint = recording_identity_fingerprint(&track).unwrap();
         let proof = verify_resolved_identity_with_aliases_and_proofs(
@@ -22556,7 +22616,8 @@ mod tests {
             headers: vec![],
         };
         let directory = tempfile::tempdir().unwrap();
-        let store = Store::open(&directory.path().join("topic-cache.sqlite")).unwrap();
+        let store =
+            crate::storage_open::open_store(&directory.path().join("topic-cache.sqlite")).unwrap();
         store.save_track(&track).unwrap();
         let level = crate::recording_match::MatchLevel::Balanced;
         let proof = policy_matching::verify(
@@ -22838,8 +22899,10 @@ mod tests {
         };
         let candidate = remembered_candidate(&track, &mapping).unwrap();
         let directory = tempfile::tempdir().unwrap();
-        let store =
-            Arc::new(Store::open(&directory.path().join("wrong-fresh-credit.sqlite")).unwrap());
+        let store = Arc::new(
+            crate::storage_open::open_store(&directory.path().join("wrong-fresh-credit.sqlite"))
+                .unwrap(),
+        );
         let connections = Arc::new(crate::connections::ConnectionManager::new(store.clone()));
         let acquisition = AcquisitionManager::new_for_playback_test(store.clone(), connections);
         let executable = directory.path().join("fake-yt-dlp");
@@ -23148,7 +23211,9 @@ mod tests {
         );
 
         let directory = tempfile::tempdir().unwrap();
-        let store = Store::open(&directory.path().join("spotify-role-gate.sqlite")).unwrap();
+        let store =
+            crate::storage_open::open_store(&directory.path().join("spotify-role-gate.sqlite"))
+                .unwrap();
         let (gate, diagnostic) = policy_matching::evaluate_with_diagnostics_trace_and_options(
             &track,
             &[],
@@ -23982,7 +24047,7 @@ mod catalog_alias_priority_tests {
     #[test]
     fn explicit_source_and_non_catalog_rows_skip_optional_preparation() {
         let dir = tempfile::tempdir().unwrap();
-        let store = Store::open(&dir.path().join("fixture.sqlite")).unwrap();
+        let store = crate::storage_open::open_store(&dir.path().join("fixture.sqlite")).unwrap();
         let mut track = Track {
             provider: "catalog".into(),
             provenance: json!({"catalogProvider":"discogs"}),
@@ -24006,7 +24071,9 @@ mod catalog_alias_priority_tests {
     #[test]
     fn catalog_alias_preparation_skip_reasons_and_artist_field_flags_are_bounded() {
         let dir = tempfile::tempdir().unwrap();
-        let store = Store::open(&dir.path().join("catalog-prep-reasons.sqlite")).unwrap();
+        let store =
+            crate::storage_open::open_store(&dir.path().join("catalog-prep-reasons.sqlite"))
+                .unwrap();
         let mut track = Track {
             provider: "catalog".into(),
             provenance: json!({"catalogProvider":"musicbrainz"}),
@@ -24093,7 +24160,9 @@ mod catalog_alias_priority_tests {
     #[test]
     fn verified_musicbrainz_credits_do_not_suppress_optional_alias_preparation() {
         let dir = tempfile::tempdir().unwrap();
-        let store = Store::open(&dir.path().join("musicbrainz-alias-prep.sqlite")).unwrap();
+        let store =
+            crate::storage_open::open_store(&dir.path().join("musicbrainz-alias-prep.sqlite"))
+                .unwrap();
         let release_id = "4d654402-6a53-46c5-bf68-26c19e4d0fa9";
         let source_url = format!("https://musicbrainz.org/release/{release_id}");
         let django_id = "650bf385-6f6d-4992-a3b9-779d144920a4";
@@ -24744,7 +24813,8 @@ mod spotify_role_recovery_regression_tests {
         .unwrap();
         let audio = fixture_audio(&candidate);
         let directory = tempfile::tempdir().unwrap();
-        let store = Store::open(&directory.path().join("role-recovery.sqlite")).unwrap();
+        let store = crate::storage_open::open_store(&directory.path().join("role-recovery.sqlite"))
+            .unwrap();
         let aliases = crate::artist_credit_aliases::VerifiedPlaybackArtistAliases::default();
         let verify = |request: &Track, audio: &acquisition::PreviewAudio, trace: &SourceTrace| {
             let mut fresh = candidate.clone();
@@ -24839,7 +24909,8 @@ mod spotify_role_recovery_regression_tests {
             }
             let directory = tempfile::tempdir().unwrap();
             let store = std::sync::Arc::new(
-                Store::open(&directory.path().join("recovery-path.sqlite")).unwrap(),
+                crate::storage_open::open_store(&directory.path().join("recovery-path.sqlite"))
+                    .unwrap(),
             );
             let settings = Settings {
                 matching_level: crate::recording_match::MatchLevel::Balanced,
@@ -25426,7 +25497,7 @@ mod play_anyway_tests {
     #[test]
     fn identity_failure_publishes_offer_and_user_choice_becomes_an_explicit_source() {
         let directory = tempfile::tempdir().unwrap();
-        let store = Store::open(&directory.path().join("library.db")).unwrap();
+        let store = crate::storage_open::open_store(&directory.path().join("library.db")).unwrap();
         let track = request();
         let trace = SourceTrace::new(None, None, None);
         trace.remember_resolved_rejection(
@@ -25691,8 +25762,10 @@ mod play_anyway_tests {
         track.provenance["catalog"]["verified"] = json!(true);
 
         let directory = tempfile::tempdir().unwrap();
-        let store =
-            Arc::new(Store::open(&directory.path().join("alternate-release.sqlite")).unwrap());
+        let store = Arc::new(
+            crate::storage_open::open_store(&directory.path().join("alternate-release.sqlite"))
+                .unwrap(),
+        );
         store
             .set_provider_cache(
                 "playback.musicbrainz-isrc.v1",
@@ -25853,7 +25926,7 @@ mod play_anyway_tests {
 
     #[test]
     fn transient_fingerprint_acceptance_does_not_write_matching_evidence() {
-        let store = Store::open(Path::new(":memory:")).unwrap();
+        let store = crate::storage_open::open_store(Path::new(":memory:")).unwrap();
         let track = request();
         let level = crate::recording_match::MatchLevel::Exact;
         let source_id = "ELgXv4InYgE";
@@ -25893,7 +25966,7 @@ mod play_anyway_tests {
     #[test]
     fn fingerprint_acceptance_upgrades_only_the_same_uncertain_candidate() {
         let directory = tempfile::tempdir().unwrap();
-        let store = Store::open(&directory.path().join("library.db")).unwrap();
+        let store = crate::storage_open::open_store(&directory.path().join("library.db")).unwrap();
         let track = request();
         let rejection = ResolvedRejection {
             resolved: resolved("ELgXv4InYgE"),
@@ -25994,7 +26067,7 @@ mod prepared_search_result_tests {
     #[test]
     fn click_on_a_prepared_search_result_reuses_its_source_once() {
         let directory = tempfile::tempdir().unwrap();
-        let store = Store::open(&directory.path().join("library.db")).unwrap();
+        let store = crate::storage_open::open_store(&directory.path().join("library.db")).unwrap();
         let settings = store_settings_blocking(&store).unwrap();
         let track = search_row("b3dee0fe-7ba2-43ad-b8a4-4d8e3703c681");
         let events = Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
@@ -26170,7 +26243,10 @@ mod prepared_search_result_tests {
             Arc<acquisition::RecoveryAcquisitionFixture>,
         ) {
             let directory = tempfile::tempdir().unwrap();
-            let store = Arc::new(Store::open(&directory.path().join("s8-fixture.sqlite")).unwrap());
+            let store = Arc::new(
+                crate::storage_open::open_store(&directory.path().join("s8-fixture.sqlite"))
+                    .unwrap(),
+            );
             let mut settings = store.settings().unwrap();
             settings.preferred_streaming_source = "youtube".into();
             settings.streaming_fallback_enabled = false;
@@ -26632,7 +26708,10 @@ mod prepared_search_result_tests {
 
             // 1. Valid local asset wins before any stream discovery or extraction.
             let directory = tempfile::tempdir().unwrap();
-            let store = Arc::new(Store::open(&directory.path().join("local-wins.sqlite")).unwrap());
+            let store = Arc::new(
+                crate::storage_open::open_store(&directory.path().join("local-wins.sqlite"))
+                    .unwrap(),
+            );
             let trace = SourceTrace::new(None, None, None);
             let inspect_gate = policy_matching::evaluate_with_trace_and_options(
                 &base_track,
@@ -26760,8 +26839,10 @@ mod prepared_search_result_tests {
 
             // 2. Explicitly chosen weaker source wins over stronger Topic stream candidate.
             let chosen_dir = tempfile::tempdir().unwrap();
-            let chosen_store =
-                Arc::new(Store::open(&chosen_dir.path().join("chosen-wins.sqlite")).unwrap());
+            let chosen_store = Arc::new(
+                crate::storage_open::open_store(&chosen_dir.path().join("chosen-wins.sqlite"))
+                    .unwrap(),
+            );
             let mut chosen_settings = chosen_store.settings().unwrap();
             chosen_settings.preferred_streaming_source = "youtube".into();
             chosen_settings.streaming_fallback_enabled = false;

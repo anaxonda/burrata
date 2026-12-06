@@ -5,5 +5,6 @@ pub mod hooks;
 pub mod playlist_incremental;
 pub mod spotify_mb_crosswalk;
 pub mod startup_phases;
+pub mod storage;
 pub mod track_sort_sql;
 pub mod track_sort_text;

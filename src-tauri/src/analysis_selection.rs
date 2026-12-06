@@ -427,7 +427,8 @@ mod tests {
     #[tokio::test]
     async fn forged_job_and_wrong_asset_cannot_apply_a_measurement() {
         let directory = tempfile::tempdir().unwrap();
-        let store = Store::open(&directory.path().join("library.sqlite")).unwrap();
+        let store =
+            crate::storage_open::open_store(&directory.path().join("library.sqlite")).unwrap();
         let jobs = AnalysisSelectionJobs::default();
         assert!(jobs
             .apply(&store, "forged-job", "asset-a", &missing_only_selection())
@@ -446,7 +447,8 @@ mod tests {
     #[tokio::test]
     async fn apply_rejects_audio_that_changed_after_analysis() {
         let directory = tempfile::tempdir().unwrap();
-        let store = Store::open(&directory.path().join("library.sqlite")).unwrap();
+        let store =
+            crate::storage_open::open_store(&directory.path().join("library.sqlite")).unwrap();
         let mut saved_track = track();
         saved_track.bpm = Some(100.0);
         saved_track.key = Some("C".into());

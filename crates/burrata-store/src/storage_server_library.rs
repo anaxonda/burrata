@@ -76,7 +76,7 @@ pub(super) fn has_visible_catalog(conn: &Connection) -> Result<bool> {
 }
 
 impl Store {
-    pub(crate) fn has_saved_server_track(&self, id: &str) -> Result<bool> {
+    pub fn has_saved_server_track(&self, id: &str) -> Result<bool> {
         self.lock_connection()?
             .query_row(
                 "SELECT EXISTS(
@@ -92,7 +92,7 @@ impl Store {
 
     /// Persist account selection and fence the old projection atomically. A
     /// newly connected catalog is published separately after indexing it.
-    pub(crate) fn save_server_library_connection(
+    pub fn save_server_library_connection(
         &self,
         provider: &str,
         preference: &str,
@@ -111,7 +111,7 @@ impl Store {
         tx.commit().map_err(err)
     }
 
-    pub(crate) fn server_library_catalog_revision(
+    pub fn server_library_catalog_revision(
         &self,
         provider: &str,
         account: &str,
@@ -126,11 +126,7 @@ impl Store {
             .map_err(err)
     }
 
-    pub(crate) fn show_server_library_catalog(
-        &self,
-        provider: &str,
-        account: Option<&str>,
-    ) -> Result<()> {
+    pub fn show_server_library_catalog(&self, provider: &str, account: Option<&str>) -> Result<()> {
         let mut conn = self.lock_connection()?;
         let tx = conn.transaction().map_err(err)?;
         let changed = tx
@@ -147,7 +143,7 @@ impl Store {
         tx.commit().map_err(err)
     }
 
-    pub(crate) fn replace_server_library_catalog(
+    pub fn replace_server_library_catalog(
         &self,
         provider: &str,
         account: &str,
@@ -210,7 +206,7 @@ mod tests {
     #[test]
     fn server_library_browses_tracks_artists_and_albums_without_saving_the_catalog() {
         let dir = tempfile::tempdir().unwrap();
-        let store = Store::open(&dir.path().join("library.sqlite")).unwrap();
+        let store = Store::open_for_test(&dir.path().join("library.sqlite")).unwrap();
         let saved = track("local", "saved", "Saved Song");
         let server = track("subsonic", "account.one", "Server Song");
         let mut browse_only = track("subsonic", "account.two", "Browse Song");

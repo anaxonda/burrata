@@ -1556,7 +1556,7 @@ fn online_backup(source_path: &Path, destination_path: &Path) -> Result<()> {
 }
 
 fn initialize_trusted_library(path: &Path) -> Result<()> {
-    drop(Store::open(path).map_err(err)?);
+    drop(crate::storage_open::open_store(path).map_err(err)?);
     Ok(())
 }
 
@@ -6647,7 +6647,10 @@ mod tests {
     fn reader_table_covers_library_migrations_and_new_settings() {
         // The 0.1.66 release stamped v15 during initialization.
         let mut migrations = std::collections::BTreeSet::from([15]);
-        for source in [include_str!("schema.sql"), include_str!("storage.rs")] {
+        for source in [
+            include_str!("../../crates/burrata-store/src/schema.sql"),
+            include_str!("../../crates/burrata-store/src/storage.rs"),
+        ] {
             for version in source.split("PRAGMA user_version=").skip(1) {
                 if let Some(number) = version
                     .split(';')
@@ -6696,10 +6699,17 @@ mod tests {
                 }
                 SettingsFormat::NativeKey(key) => (
                     key,
-                    concat!(include_str!("storage.rs"), include_str!("library_files.rs")),
+                    concat!(
+                        include_str!("../../crates/burrata-store/src/storage.rs"),
+                        include_str!("library_files.rs")
+                    ),
                     true,
                 ),
-                SettingsFormat::NativePrefix(key) => (key, include_str!("storage.rs"), false),
+                SettingsFormat::NativePrefix(key) => (
+                    key,
+                    include_str!("../../crates/burrata-store/src/storage.rs"),
+                    false,
+                ),
                 SettingsFormat::FrontendKey(key) => (
                     key,
                     concat!(
@@ -6792,7 +6802,7 @@ mod tests {
     fn server_catalog_backup_omits_browse_cache_but_preserves_saved_playlist_items() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("library.sqlite");
-        let store = Store::open(&path).unwrap();
+        let store = crate::storage_open::open_store(&path).unwrap();
         let make_track = |item: &str| crate::models::Track {
             id: format!("subsonic:account.{item}"),
             provider_id: format!("account.{item}"),
@@ -6866,7 +6876,7 @@ mod tests {
         let d = ref_for("discogs", "643508");
         let source = tempfile::tempdir().unwrap();
         let path = source.path().join("burrata.sqlite");
-        let store = Store::open(&path).unwrap();
+        let store = crate::storage_open::open_store(&path).unwrap();
         store.set_artist_override(&a, &b, Decision::Link).unwrap();
         store.set_artist_override(&a, &c, Decision::Unlink).unwrap();
         assert!(store
@@ -6889,7 +6899,7 @@ mod tests {
             let target = tempfile::tempdir().unwrap();
             let db = target.path().join("burrata.sqlite");
             if mode == RestoreMode::Merge {
-                let store = Store::open(&db).unwrap();
+                let store = crate::storage_open::open_store(&db).unwrap();
                 store.set_artist_override(&b, &a, Decision::Unlink).unwrap();
                 store.set_artist_override(&c, &a, Decision::Link).unwrap();
             }
@@ -6907,7 +6917,7 @@ mod tests {
                 },
             )
             .unwrap();
-            let restored = Store::open(&db).unwrap();
+            let restored = crate::storage_open::open_store(&db).unwrap();
             let decisions = restored.artist_overrides(&a).unwrap();
             assert_eq!(decisions.auto_links, automatic);
             if mode == RestoreMode::Replace {
@@ -6945,7 +6955,7 @@ mod tests {
         use serde_json::json;
         let source_dir = tempfile::tempdir().unwrap();
         let source_path = source_dir.path().join("burrata.sqlite");
-        let store = Store::open(&source_path).unwrap();
+        let store = crate::storage_open::open_store(&source_path).unwrap();
         let album: LibraryEntity = serde_json::from_value(json!({
             "kind":"album","name":"Saved album","artist":"Main Artist",
             "provider":"spotify","providerId":"album-one","totalTracks":1
@@ -7006,7 +7016,7 @@ mod tests {
         for mode in [RestoreMode::Merge, RestoreMode::Replace] {
             let target_dir = tempfile::tempdir().unwrap();
             let target_path = target_dir.path().join("burrata.sqlite");
-            drop(Store::open(&target_path).unwrap());
+            drop(crate::storage_open::open_store(&target_path).unwrap());
             let mut target = Connection::open(&target_path).unwrap();
             let tx = target.transaction().unwrap();
             merge_library(
@@ -7024,7 +7034,7 @@ mod tests {
             .unwrap();
             tx.commit().unwrap();
             drop(target);
-            let restored = Store::open(&target_path).unwrap();
+            let restored = crate::storage_open::open_store(&target_path).unwrap();
             {
                 let conn = Connection::open(&target_path).unwrap();
                 let choice:(String,String)=conn.query_row("SELECT catalog_ref,state FROM library_album_reconciliation WHERE local_ref='album:ref:local:fixture'",[],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
@@ -7291,7 +7301,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let (_, _, hash, _) = insert_fixture(directory.path());
         let store = std::sync::Arc::new(
-            crate::storage::Store::open(&directory.path().join("burrata.sqlite")).unwrap(),
+            crate::storage_open::open_store(&directory.path().join("burrata.sqlite")).unwrap(),
         );
         let target = loudness_test_target(&[("asset-1", &hash)]);
         let source_hashes = HashMap::from([("source-a".to_owned(), hash.clone())]);
@@ -7502,7 +7512,8 @@ mod tests {
     fn backup_manual_projection_preserves_runtime_manual_text_without_old_1000_char_cap() {
         let directory = tempfile::tempdir().unwrap();
         insert_fixture(directory.path());
-        let store = crate::storage::Store::open(&directory.path().join("burrata.sqlite")).unwrap();
+        let store =
+            crate::storage_open::open_store(&directory.path().join("burrata.sqlite")).unwrap();
         let mut track = crate::models::Track {
             id: "fixture:long-manual".into(),
             provider: "fixture".into(),
@@ -7572,7 +7583,7 @@ mod tests {
         )
         .unwrap();
         let restored_store =
-            crate::storage::Store::open(&stage.path().join("burrata.sqlite")).unwrap();
+            crate::storage_open::open_store(&stage.path().join("burrata.sqlite")).unwrap();
         let restored_track = restored_store.get_track(&saved.id).unwrap().unwrap();
         assert_eq!(restored_track.artist, artist);
         assert_eq!(restored_track.title, title);
@@ -8571,8 +8582,8 @@ mod tests {
         let real_projection =
             sanitize_preference(&real_preference_key, lyric_choice_fixture(source_url)).unwrap();
         let directory = tempfile::tempdir().unwrap();
-        let store =
-            crate::storage::Store::open(&directory.path().join("lyrics-backup.sqlite")).unwrap();
+        let store = crate::storage_open::open_store(&directory.path().join("lyrics-backup.sqlite"))
+            .unwrap();
         store
             .set_json_preference(&real_preference_key, &real_projection)
             .unwrap();
@@ -9067,7 +9078,7 @@ mod tests {
     fn merge_preview_accepts_first_run_profile_without_application_settings_row() {
         let current = tempfile::tempdir().unwrap();
         let library = current.path().join("burrata.sqlite");
-        drop(Store::open(&library).unwrap());
+        drop(crate::storage_open::open_store(&library).unwrap());
         Connection::open(&library)
             .unwrap()
             .execute("DELETE FROM settings WHERE key='application'", [])
@@ -9201,7 +9212,7 @@ mod tests {
         // /private/var/folders/....
         let data_dir = std::fs::canonicalize(data_dir).unwrap();
         let library = data_dir.join("burrata.sqlite");
-        drop(Store::open(&library).unwrap());
+        drop(crate::storage_open::open_store(&library).unwrap());
         let music = data_dir.join("Music");
         let media = music.join("Artist").join("Album").join("song.flac");
         std::fs::create_dir_all(media.parent().unwrap()).unwrap();
@@ -9540,7 +9551,7 @@ mod tests {
         .unwrap();
         assert!(first.skipped_conflicts >= 1);
         assert_eq!(first.unavailable_assets, 0);
-        let reopened = Store::open(&target_database).unwrap();
+        let reopened = crate::storage_open::open_store(&target_database).unwrap();
         reopened.ensure_downloads_collection().unwrap();
         reopened.backfill_managed_downloads().unwrap();
         let assets = reopened.list_assets().unwrap();
@@ -9578,7 +9589,7 @@ mod tests {
         )
         .unwrap();
         assert!(repeated.already_applied);
-        let reopened_again = Store::open(&target_database).unwrap();
+        let reopened_again = crate::storage_open::open_store(&target_database).unwrap();
         reopened_again.ensure_downloads_collection().unwrap();
         reopened_again.backfill_managed_downloads().unwrap();
         let assets_again = reopened_again.list_assets().unwrap();
@@ -9660,7 +9671,8 @@ mod tests {
         .unwrap();
 
         assert_eq!(summary.unavailable_assets, 0);
-        let restored = Store::open(&stage.path().join("burrata.sqlite")).unwrap();
+        let restored =
+            crate::storage_open::open_store(&stage.path().join("burrata.sqlite")).unwrap();
         let assets = restored.list_assets().unwrap();
         assert_eq!(assets.len(), 1);
         assert!(file_matches_sha256(
@@ -10432,7 +10444,7 @@ mod tests {
         assert!(!metadata_text.contains("signature"));
         assert!(!metadata_text.contains("candidate"));
         let restored_store = std::sync::Arc::new(
-            crate::storage::Store::open(&restore_root.path().join("burrata.sqlite")).unwrap(),
+            crate::storage_open::open_store(&restore_root.path().join("burrata.sqlite")).unwrap(),
         );
         let runtime_hierarchy = crate::playlist_hierarchy::load(&restored_store).unwrap();
         assert_eq!(runtime_hierarchy.folders[0].name, folder_name);
@@ -10547,7 +10559,8 @@ mod tests {
             &legacy_options,
         )
         .unwrap();
-        let legacy_store = Store::open(&legacy_profile.path().join("burrata.sqlite")).unwrap();
+        let legacy_store =
+            crate::storage_open::open_store(&legacy_profile.path().join("burrata.sqlite")).unwrap();
         legacy_store.ensure_downloads_collection().unwrap();
         legacy_store.backfill_managed_downloads().unwrap();
         let legacy_assets = legacy_store.list_assets().unwrap();

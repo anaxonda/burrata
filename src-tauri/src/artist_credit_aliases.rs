@@ -2447,7 +2447,9 @@ mod tests {
         }
 
         let directory = tempdir().unwrap();
-        let store = Store::open(&directory.path().join("flat-credit-alias.sqlite")).unwrap();
+        let store =
+            crate::storage_open::open_store(&directory.path().join("flat-credit-alias.sqlite"))
+                .unwrap();
         let django_id = "650bf385-6f6d-4992-a3b9-779d144920a4";
         let grappelli_id = "bfc03211-a3a2-4700-8fa3-00968c02c5d0";
         profile(&store, django_id, "Django Reinhardt", &[]);
@@ -2894,7 +2896,7 @@ mod tests {
         )
         .remove(0);
         let dir = tempdir().unwrap();
-        let store = Store::open(&dir.path().join("discogs.sqlite")).unwrap();
+        let store = crate::storage_open::open_store(&dir.path().join("discogs.sqlite")).unwrap();
         store
             .set_retained_provider_cache(DISCOGS_ALIAS_RELEASE_CACHE, "38549214", raw)
             .unwrap();
@@ -2986,7 +2988,8 @@ mod tests {
         )
         .remove(0);
         let dir = tempdir().unwrap();
-        let store = Store::open(&dir.path().join("discogs-placeholder.sqlite")).unwrap();
+        let store = crate::storage_open::open_store(&dir.path().join("discogs-placeholder.sqlite"))
+            .unwrap();
         store
             .set_retained_provider_cache(DISCOGS_ALIAS_RELEASE_CACHE, "38549214", &raw)
             .unwrap();
@@ -3012,7 +3015,8 @@ mod tests {
     #[test]
     fn unique_scoped_name_profile_adds_lexical_alias_without_credit_set() {
         let dir = tempdir().unwrap();
-        let store = Store::open(&dir.path().join("scoped-name.sqlite")).unwrap();
+        let store =
+            crate::storage_open::open_store(&dir.path().join("scoped-name.sqlite")).unwrap();
         let mut track = Track::default();
         track.provider = "spotify".into();
         track.artist = "Lakis Chalkias".into();
@@ -3051,7 +3055,7 @@ mod tests {
     fn cached_store(release: &Value, profile: Option<&Value>) -> (tempfile::TempDir, Store) {
         let dir = tempdir().unwrap();
         let path = dir.path().join("cache.sqlite");
-        let store = Store::open(&path).unwrap();
+        let store = crate::storage_open::open_store(&path).unwrap();
         store
             .set_provider_cache(
                 RELEASE_CACHE,
@@ -3376,7 +3380,7 @@ mod tests {
         let (_directory, store) = cached_store(&release, None);
         assert!(cached_verified_artist_alias_tracks(&store, &fixture_track()).is_empty());
         let dir = tempdir().unwrap();
-        let store = Store::open(&dir.path().join("empty.sqlite")).unwrap();
+        let store = crate::storage_open::open_store(&dir.path().join("empty.sqlite")).unwrap();
         assert!(cached_verified_artist_alias_tracks(&store, &fixture_track()).is_empty());
     }
     fn spotify_context_fixture_track() -> Track {
@@ -3439,7 +3443,8 @@ mod tests {
     #[test]
     fn exact_recording_and_ordered_artist_url_relations_enable_scoped_alias() {
         let directory = tempdir().unwrap();
-        let store = Store::open(&directory.path().join("cache.sqlite")).unwrap();
+        let store =
+            crate::storage_open::open_store(&directory.path().join("cache.sqlite")).unwrap();
         let mut track = spotify_artist_credit_track();
         // The recording's trusted ISRC may enrich a row that did not contain
         // one, without mutating the saved row itself.
@@ -3511,7 +3516,8 @@ mod tests {
     #[test]
     fn provider_artist_mappings_are_reusable_and_require_every_unique_credit() {
         let directory = tempdir().unwrap();
-        let store = Store::open(&directory.path().join("artists.sqlite")).unwrap();
+        let store =
+            crate::storage_open::open_store(&directory.path().join("artists.sqlite")).unwrap();
         let source = spotify_artist_credit_track();
         store.save_track(&source).unwrap();
         let (_, profile_a, profile_b) = recording_credit_fixture();
@@ -3552,7 +3558,8 @@ mod tests {
     #[test]
     fn exact_request_scoped_provider_credits_work_without_a_saved_row() {
         let directory = tempdir().unwrap();
-        let store = Store::open(&directory.path().join("artists.sqlite")).unwrap();
+        let store =
+            crate::storage_open::open_store(&directory.path().join("artists.sqlite")).unwrap();
         let fresh_exact = spotify_artist_credit_track();
         let mut source = fresh_exact.clone();
         source.provenance = json!({"artistCredits":[
@@ -3709,7 +3716,8 @@ mod tests {
     #[test]
     fn url_only_canonical_names_require_complete_ordered_credit_set() {
         let directory = tempdir().unwrap();
-        let store = Store::open(&directory.path().join("artists.sqlite")).unwrap();
+        let store =
+            crate::storage_open::open_store(&directory.path().join("artists.sqlite")).unwrap();
         let source = spotify_artist_credit_track();
         store.save_track(&source).unwrap();
         let namespace = "artists.alias-discovery.provider-artist.v1";
@@ -3746,7 +3754,8 @@ mod tests {
     fn verified_spotify_credit_aliases_reach_resolved_recording_assessment() {
         use crate::recording_match::{MatchAction, MatchLevel, MatchStage};
         let directory = tempdir().unwrap();
-        let store = Store::open(&directory.path().join("aliases.sqlite")).unwrap();
+        let store =
+            crate::storage_open::open_store(&directory.path().join("aliases.sqlite")).unwrap();
         let mut track = spotify_artist_credit_track();
         track.artist = "Quantic, Nidia Gongora".into();
         track.title = "Amor en Francia".into();
@@ -3828,7 +3837,8 @@ mod tests {
     #[test]
     fn independent_isrc_fallback_retains_conflict_guard_without_enriching_track() {
         let directory = tempdir().unwrap();
-        let store = Store::open(&directory.path().join("fallback.sqlite")).unwrap();
+        let store =
+            crate::storage_open::open_store(&directory.path().join("fallback.sqlite")).unwrap();
         let mut source = spotify_artist_credit_track();
         source.isrc = None;
         store.save_track(&source).unwrap();
@@ -3859,7 +3869,8 @@ mod tests {
     #[test]
     fn generic_isrc_proof_retains_conflict_guard_and_all_source_fields() {
         let directory = tempdir().unwrap();
-        let store = Store::open(&directory.path().join("generic-guard.sqlite")).unwrap();
+        let store = crate::storage_open::open_store(&directory.path().join("generic-guard.sqlite"))
+            .unwrap();
         let source = Track {
             id: "beatport:123".into(),
             provider: "beatport".into(),
@@ -3903,7 +3914,8 @@ mod tests {
     #[test]
     fn retained_hydration_preserves_original_fields_and_enrichment_proof() {
         let directory = tempdir().unwrap();
-        let store = Store::open(&directory.path().join("hydration.sqlite")).unwrap();
+        let store =
+            crate::storage_open::open_store(&directory.path().join("hydration.sqlite")).unwrap();
         let mut hydrated = spotify_artist_credit_track();
         hydrated.isrc = None;
         let mut original = hydrated.clone();
@@ -3973,7 +3985,8 @@ mod tests {
     #[test]
     fn recording_credit_crosswalk_rejects_incomplete_or_conflicting_source_identity() {
         let directory = tempdir().unwrap();
-        let store = Store::open(&directory.path().join("cache.sqlite")).unwrap();
+        let store =
+            crate::storage_open::open_store(&directory.path().join("cache.sqlite")).unwrap();
         let track = spotify_artist_credit_track();
         store.save_track(&track).unwrap();
         let (recording, profile_a, profile_b) = recording_credit_fixture();
@@ -4074,7 +4087,8 @@ mod tests {
     #[test]
     fn recording_credit_crosswalk_rejects_forged_or_stale_cache_context() {
         let directory = tempdir().unwrap();
-        let store = Store::open(&directory.path().join("cache.sqlite")).unwrap();
+        let store =
+            crate::storage_open::open_store(&directory.path().join("cache.sqlite")).unwrap();
         let track = spotify_artist_credit_track();
         store.save_track(&track).unwrap();
         let (recording, profile_a, profile_b) = recording_credit_fixture();

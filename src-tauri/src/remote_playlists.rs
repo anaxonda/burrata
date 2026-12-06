@@ -8295,7 +8295,8 @@ mod tests {
     #[tokio::test]
     async fn playlist_browse_uses_thirty_and_preserves_cursor_and_occurrences() {
         let dir = tempfile::tempdir().unwrap();
-        let store = Arc::new(Store::open(&dir.path().join("library.sqlite")).unwrap());
+        let store =
+            Arc::new(crate::storage_open::open_store(&dir.path().join("library.sqlite")).unwrap());
         let transport = Arc::new(BrowseFixtureTransport {
             calls: Mutex::new(Vec::new()),
             gapped_album_page: false,
@@ -8334,7 +8335,8 @@ mod tests {
     #[tokio::test]
     async fn album_browse_keeps_duplicate_recordings_as_distinct_global_occurrences() {
         let dir = tempfile::tempdir().unwrap();
-        let store = Arc::new(Store::open(&dir.path().join("library.sqlite")).unwrap());
+        let store =
+            Arc::new(crate::storage_open::open_store(&dir.path().join("library.sqlite")).unwrap());
         let transport = Arc::new(BrowseFixtureTransport {
             calls: Mutex::new(Vec::new()),
             gapped_album_page: false,
@@ -8413,7 +8415,8 @@ mod tests {
     #[tokio::test]
     async fn album_browse_preserves_raw_positions_across_filtered_duplicate_pages() {
         let dir = tempfile::tempdir().unwrap();
-        let store = Arc::new(Store::open(&dir.path().join("library.sqlite")).unwrap());
+        let store =
+            Arc::new(crate::storage_open::open_store(&dir.path().join("library.sqlite")).unwrap());
         let transport = Arc::new(BrowseFixtureTransport {
             calls: Mutex::new(Vec::new()),
             gapped_album_page: true,
@@ -8449,7 +8452,8 @@ mod tests {
     #[tokio::test]
     async fn album_browse_rejects_invalid_explicit_source_positions() {
         let dir = tempfile::tempdir().unwrap();
-        let store = Arc::new(Store::open(&dir.path().join("library.sqlite")).unwrap());
+        let store =
+            Arc::new(crate::storage_open::open_store(&dir.path().join("library.sqlite")).unwrap());
         let transport = Arc::new(BrowseFixtureTransport {
             calls: Mutex::new(Vec::new()),
             gapped_album_page: false,
@@ -8573,7 +8577,8 @@ mod tests {
         Arc<DurationFixtureTransport>,
     ) {
         let dir = tempfile::tempdir().unwrap();
-        let store = Arc::new(Store::open(&dir.path().join("library.sqlite")).unwrap());
+        let store =
+            Arc::new(crate::storage_open::open_store(&dir.path().join("library.sqlite")).unwrap());
         let transport = Arc::new(DurationFixtureTransport {
             status_account: Mutex::new(account.into()),
             search_account: Mutex::new(account.into()),
@@ -8878,7 +8883,8 @@ mod tests {
         String,
     ) {
         let dir = tempfile::tempdir().unwrap();
-        let store = Arc::new(Store::open(&dir.path().join("library.sqlite")).unwrap());
+        let store =
+            Arc::new(crate::storage_open::open_store(&dir.path().join("library.sqlite")).unwrap());
         let collection = store
             .create_collection("YouTube fixture working copy")
             .unwrap();
@@ -9242,7 +9248,8 @@ mod tests {
     #[tokio::test]
     async fn concurrent_youtube_apply_entrypoint_dispatches_exactly_one_mutation() {
         let dir = tempfile::tempdir().unwrap();
-        let store = Arc::new(Store::open(&dir.path().join("library.sqlite")).unwrap());
+        let store =
+            Arc::new(crate::storage_open::open_store(&dir.path().join("library.sqlite")).unwrap());
         let collection = store.create_collection("Concurrent fixture").unwrap();
         let transport = Arc::new(BlockingYouTubeApplyTransport {
             get_playlist_calls: std::sync::atomic::AtomicUsize::new(0),
@@ -9605,7 +9612,8 @@ mod tests {
     #[tokio::test]
     async fn explicit_public_duration_repair_runs_without_account_and_uses_guarded_store_fill() {
         let dir = tempfile::tempdir().unwrap();
-        let store = Arc::new(Store::open(&dir.path().join("library.sqlite")).unwrap());
+        let store =
+            Arc::new(crate::storage_open::open_store(&dir.path().join("library.sqlite")).unwrap());
         let found_id = "0Kvqc2zK0UKPTK6pAgyv1v";
         let absent_id = "1234567890123456789012";
         for id in [found_id, absent_id] {
@@ -9672,7 +9680,8 @@ mod tests {
     #[tokio::test]
     async fn verified_unavailable_track_is_terminal_and_advances_public_cursor() {
         let dir = tempfile::tempdir().unwrap();
-        let store = Arc::new(Store::open(&dir.path().join("library.sqlite")).unwrap());
+        let store =
+            Arc::new(crate::storage_open::open_store(&dir.path().join("library.sqlite")).unwrap());
         let id = "0Kvqc2zK0UKPTK6pAgyv1v";
         store
             .save_track(&Track {
@@ -9729,7 +9738,8 @@ mod tests {
     #[tokio::test]
     async fn changed_embed_schema_stops_without_advancing_public_cursor() {
         let dir = tempfile::tempdir().unwrap();
-        let store = Arc::new(Store::open(&dir.path().join("library.sqlite")).unwrap());
+        let store =
+            Arc::new(crate::storage_open::open_store(&dir.path().join("library.sqlite")).unwrap());
         let id = "0Kvqc2zK0UKPTK6pAgyv1v";
         store
             .save_track(&Track {
@@ -9778,7 +9788,8 @@ mod tests {
     #[tokio::test]
     async fn explicit_public_duration_repair_stops_a_rate_limited_chunk_without_cursor_advance() {
         let dir = tempfile::tempdir().unwrap();
-        let store = Arc::new(Store::open(&dir.path().join("library.sqlite")).unwrap());
+        let store =
+            Arc::new(crate::storage_open::open_store(&dir.path().join("library.sqlite")).unwrap());
         let ids = (0..10)
             .map(|index| format!("{index:022}"))
             .collect::<Vec<_>>();
@@ -9835,7 +9846,8 @@ mod tests {
     #[tokio::test]
     async fn dropping_public_repair_future_releases_its_generation() {
         let dir = tempfile::tempdir().unwrap();
-        let store = Arc::new(Store::open(&dir.path().join("library.sqlite")).unwrap());
+        let store =
+            Arc::new(crate::storage_open::open_store(&dir.path().join("library.sqlite")).unwrap());
         let id = "0Kvqc2zK0UKPTK6pAgyv1v";
         store
             .save_track(&Track {
@@ -9942,7 +9954,8 @@ mod tests {
     #[tokio::test]
     async fn explicit_public_duration_repair_cancels_inflight_read_and_does_not_commit() {
         let dir = tempfile::tempdir().unwrap();
-        let store = Arc::new(Store::open(&dir.path().join("library.sqlite")).unwrap());
+        let store =
+            Arc::new(crate::storage_open::open_store(&dir.path().join("library.sqlite")).unwrap());
         let id = "0Kvqc2zK0UKPTK6pAgyv1v";
         store
             .save_track(&Track {
@@ -10691,7 +10704,8 @@ mod tests {
     #[tokio::test]
     async fn existing_duration_backfill_cancellation_drops_an_in_flight_provider_read() {
         let dir = tempfile::tempdir().unwrap();
-        let store = Arc::new(Store::open(&dir.path().join("library.sqlite")).unwrap());
+        let store =
+            Arc::new(crate::storage_open::open_store(&dir.path().join("library.sqlite")).unwrap());
         let id = "1234567890123456789012";
         store
             .save_track(&Track {
@@ -12694,7 +12708,9 @@ mod spotify_album_hint_crosswalk_tests {
     #[tokio::test]
     async fn album_hint_is_only_a_locator_and_missing_target_invalidation_is_album_scoped() {
         let temp = tempfile::tempdir().unwrap();
-        let store = Arc::new(Store::open(&temp.path().join("hint-crosswalk.sqlite")).unwrap());
+        let store = Arc::new(
+            crate::storage_open::open_store(&temp.path().join("hint-crosswalk.sqlite")).unwrap(),
+        );
         preseed_musicbrainz(&store);
         let transport = Arc::new(HintCrosswalkTransport {
             calls: Mutex::new(Vec::new()),
@@ -12888,7 +12904,9 @@ mod alias_hydration_tests {
     #[test]
     fn retained_expired_alias_hydration_is_not_returned_or_deleted() {
         let directory = tempfile::tempdir().unwrap();
-        let store = Store::open(&directory.path().join("expired-alias-cache.sqlite")).unwrap();
+        let store =
+            crate::storage_open::open_store(&directory.path().join("expired-alias-cache.sqlite"))
+                .unwrap();
         let original = provider_track();
         let payload = json!({
             "version":1,
@@ -12997,7 +13015,9 @@ mod alias_hydration_tests {
     #[tokio::test]
     async fn cached_alias_hydration_does_not_fill_fresh_exact_refresh_slot() {
         let directory = tempfile::tempdir().unwrap();
-        let store = Arc::new(Store::open(&directory.path().join("alias-cache.sqlite")).unwrap());
+        let store = Arc::new(
+            crate::storage_open::open_store(&directory.path().join("alias-cache.sqlite")).unwrap(),
+        );
         let original = provider_track();
         let hydrated = original.clone();
         store.save_track(&original).unwrap();
@@ -13042,7 +13062,9 @@ mod alias_hydration_tests {
     async fn repeated_unsaved_request_revalidates_fresh_get_track_instead_of_using_cached_hydration(
     ) {
         let directory = tempfile::tempdir().unwrap();
-        let store = Arc::new(Store::open(&directory.path().join("alias-cache.sqlite")).unwrap());
+        let store = Arc::new(
+            crate::storage_open::open_store(&directory.path().join("alias-cache.sqlite")).unwrap(),
+        );
         let original = unsaved_structured_request();
         let hydrated = provider_track();
         let key = alias_hydration_key(&original).unwrap();
@@ -13105,7 +13127,9 @@ mod alias_hydration_tests {
     #[tokio::test]
     async fn exact_id_search_fallback_does_not_fill_fresh_exact_refresh_slot() {
         let directory = tempfile::tempdir().unwrap();
-        let store = Arc::new(Store::open(&directory.path().join("alias-search.sqlite")).unwrap());
+        let store = Arc::new(
+            crate::storage_open::open_store(&directory.path().join("alias-search.sqlite")).unwrap(),
+        );
         let original = unsaved_structured_request();
         let transport = Arc::new(AliasHydrationFixtureTransport {
             calls: Mutex::new(Vec::new()),

@@ -29,9 +29,9 @@ pub struct LibraryArtistCredit {
     pub role: String,
 }
 
-pub(crate) const LIBRARY_ARTIST_CREDITS: &str = "libraryArtistCredits";
+pub const LIBRARY_ARTIST_CREDITS: &str = "libraryArtistCredits";
 
-pub(crate) fn normalize_library_artist_credits(
+pub fn normalize_library_artist_credits(
     mut credits: Vec<LibraryArtistCredit>,
 ) -> Result<Vec<LibraryArtistCredit>> {
     if credits.len() > 32 {
@@ -701,7 +701,7 @@ fn album_family_has_supporting_identity(track: &Track) -> bool {
 }
 
 fn album_family_listing_ids(
-    hooks: &dyn burrata_store::hooks::StoreHooks,
+    hooks: &dyn crate::hooks::StoreHooks,
     conn: &Connection,
     listing_id: &str,
 ) -> Result<Vec<String>> {
@@ -954,8 +954,8 @@ impl Store {
                 albums.insert(album.to_owned(), items);
             }
             if albums[album].iter().any(|item| {
-                crate::recording_identity::search_fold(&item.artist)
-                    == crate::recording_identity::search_fold(&track.artist)
+                burrata_core::recording_identity::search_fold(&item.artist)
+                    == burrata_core::recording_identity::search_fold(&track.artist)
                     && self
                         .hooks
                         .recording_member(track, std::slice::from_ref(item))
@@ -966,7 +966,7 @@ impl Store {
         Ok(saved)
     }
 
-    pub(crate) fn link_library_entities(
+    pub fn link_library_entities(
         &self,
         kind: &str,
         left_provider: &str,
@@ -1128,7 +1128,7 @@ fn spotify_catalog_artist_credits(track: &Track) -> Option<&Vec<Value>> {
         && catalog["verified"] == true
         && catalog["providerId"].as_str() == Some(track.provider_id.as_str())
         && catalog["artistCount"].as_u64() == Some(artists.len() as u64)
-        && crate::recording_identity::declared_credit_names(track).is_some())
+        && burrata_core::recording_identity::declared_credit_names(track).is_some())
     .then_some(artists)
 }
 
@@ -1163,7 +1163,7 @@ fn musicbrainz_catalog_artist_credits(track: &Track) -> Option<Vec<(&str, &str)>
         .iter()
         .any(|artist| artist["joinPhrase"].is_string())
     {
-        let declared = crate::recording_identity::declared_credit_names(track)?;
+        let declared = burrata_core::recording_identity::declared_credit_names(track)?;
         return rows
             .iter()
             .map(|(name, _)| *name)
@@ -1205,7 +1205,7 @@ fn legacy_spotify_display_credit(track: &Track) -> bool {
             });
     let matching_playlist = track.provenance["remotePlaylist"] == true
         && string_at(&track.provenance, &["/remoteEntryId"]).is_some()
-        && crate::spotify_catalog_identity::valid_spotify_id(&track.provider_id)
+        && burrata_core::spotify_catalog_identity::valid_spotify_id(&track.provider_id)
         && track.source_url == format!("https://open.spotify.com/track/{}", track.provider_id);
     matching_catalog || matching_capture || matching_playlist
 }
@@ -1275,7 +1275,7 @@ fn artist_combination(track: &Track, entries: &[LibraryEntity]) -> Option<Librar
             .filter(|credit| {
                 credit["role"]
                     .as_str()
-                    .is_none_or(crate::recording_identity::is_performer_credit_role)
+                    .is_none_or(burrata_core::recording_identity::is_performer_credit_role)
             })
             .filter_map(|credit| string_at(credit, &["/name", "/artist/name"]))
             .map(normalized)
@@ -1382,7 +1382,7 @@ pub(super) fn track_entities(track: &Track) -> Vec<LibraryEntity> {
                 if track.provider == "youtube" || p["captureProvider"] == "youtube" {
                     let performer = credit["role"].as_str().map_or(
                         credit["provenance"] == "youtubeMusicStructuredCredits",
-                        crate::recording_identity::is_performer_credit_role,
+                        burrata_core::recording_identity::is_performer_credit_role,
                     );
                     if !performer {
                         continue;
@@ -1496,7 +1496,7 @@ pub static SERVE_PREVIOUS_ENTITIES: std::sync::atomic::AtomicBool =
 /// and the frontend reloads on `library-entities-refreshed`. The first build
 /// still happens here, since there is nothing to show before it.
 pub(super) fn refresh_or_serve_previous(
-    hooks: &dyn burrata_store::hooks::StoreHooks,
+    hooks: &dyn crate::hooks::StoreHooks,
     conn: &Connection,
 ) -> Result<()> {
     refresh_or_serve_previous_with(
@@ -1507,7 +1507,7 @@ pub(super) fn refresh_or_serve_previous(
 }
 
 fn refresh_or_serve_previous_with(
-    hooks: &dyn burrata_store::hooks::StoreHooks,
+    hooks: &dyn crate::hooks::StoreHooks,
     conn: &Connection,
     serve_previous: bool,
 ) -> Result<()> {
@@ -1535,10 +1535,7 @@ pub(super) fn entities_dirty(conn: &Connection) -> Result<bool> {
     .map_err(err)
 }
 
-pub(super) fn refresh(
-    hooks: &dyn burrata_store::hooks::StoreHooks,
-    conn: &Connection,
-) -> Result<()> {
+pub(super) fn refresh(hooks: &dyn crate::hooks::StoreHooks, conn: &Connection) -> Result<()> {
     let dirty: bool = conn
         .query_row(
             "SELECT dirty FROM library_entity_state WHERE id=1",
@@ -2351,7 +2348,7 @@ impl Store {
         )
     }
 
-    pub(crate) fn list_library_entity_tracks_with_scope(
+    pub fn list_library_entity_tracks_with_scope(
         &self,
         id: &str,
         query: &str,
@@ -2611,7 +2608,7 @@ mod tests {
     }
     fn db() -> (tempfile::TempDir, Store) {
         let dir = tempfile::tempdir().unwrap();
-        let store = Store::open(&dir.path().join("library.sqlite")).unwrap();
+        let store = Store::open_for_test(&dir.path().join("library.sqlite")).unwrap();
         (dir, store)
     }
 
@@ -2621,7 +2618,7 @@ mod tests {
         let conn = store.lock_connection().unwrap();
         upsert_track(&conn, &track("first-saved"), true).unwrap();
         // Nothing built yet: the first page builds synchronously even when serving previous.
-        refresh_or_serve_previous_with(&crate::store_hooks::AppStoreHooks, &conn, true).unwrap();
+        refresh_or_serve_previous_with(&crate::hooks::NoopStoreHooks, &conn, true).unwrap();
         assert!(!entities_dirty(&conn).unwrap());
         let built: usize = conn
             .query_row("SELECT COUNT(*) FROM library_entities", [], |row| {
@@ -2633,10 +2630,10 @@ mod tests {
         upsert_track(&conn, &track("second-saved"), true).unwrap();
         assert!(entities_dirty(&conn).unwrap());
         // A built projection is served as-is and stays marked stale for the worker.
-        refresh_or_serve_previous_with(&crate::store_hooks::AppStoreHooks, &conn, true).unwrap();
+        refresh_or_serve_previous_with(&crate::hooks::NoopStoreHooks, &conn, true).unwrap();
         assert!(entities_dirty(&conn).unwrap());
         // Synchronous mode (tests, direct Store users) rebuilds immediately.
-        refresh_or_serve_previous_with(&crate::store_hooks::AppStoreHooks, &conn, false).unwrap();
+        refresh_or_serve_previous_with(&crate::hooks::NoopStoreHooks, &conn, false).unwrap();
         assert!(!entities_dirty(&conn).unwrap());
         drop(conn);
         upsert_track(
@@ -2657,7 +2654,7 @@ mod tests {
         song.duration_seconds = Some(200.0);
         let conn = store.lock_connection().unwrap();
         upsert_track(&conn, &song, true).unwrap();
-        refresh(&crate::store_hooks::AppStoreHooks, &conn).unwrap();
+        refresh(&crate::hooks::NoopStoreHooks, &conn).unwrap();
 
         let entity_count: usize = conn
             .query_row("SELECT COUNT(*) FROM library_entities", [], |row| {
@@ -2928,7 +2925,7 @@ mod tests {
 
         assert_eq!(
             album_family_listing_ids(
-                &crate::store_hooks::AppStoreHooks,
+                &crate::hooks::NoopStoreHooks,
                 &store.lock_connection().unwrap(),
                 &seed.id
             )
@@ -2953,7 +2950,7 @@ mod tests {
             .unwrap();
 
         let ids = album_family_listing_ids(
-            &crate::store_hooks::AppStoreHooks,
+            &crate::hooks::NoopStoreHooks,
             &store.lock_connection().unwrap(),
             &first.id,
         )
@@ -3984,7 +3981,7 @@ mod tests {
     fn manual_artist_override_replaces_stale_credits_and_survives_projection_upgrade() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("library.sqlite");
-        let store = Store::open(&path).unwrap();
+        let store = Store::open_for_test(&path).unwrap();
         let mut edited = track("manual-artist-overrides-credits");
         edited.artist = "Catalog Artist".into();
         edited.provenance = json!({
@@ -4045,7 +4042,7 @@ mod tests {
         }
         drop(store);
 
-        let upgraded = Store::open(&path).unwrap();
+        let upgraded = Store::open_for_test(&path).unwrap();
         let upgraded_artists = upgraded
             .list_library_entities("artist", None, "", 200, 0)
             .unwrap()
@@ -4066,7 +4063,7 @@ mod tests {
         );
         drop(upgraded);
 
-        let reopened = Store::open(&path).unwrap();
+        let reopened = Store::open_for_test(&path).unwrap();
         assert_eq!(
             reopened
                 .list_library_entities("artist", None, "", 200, 0)
@@ -4090,7 +4087,7 @@ mod tests {
         });
 
         {
-            let store = Store::open(&path).unwrap();
+            let store = Store::open_for_test(&path).unwrap();
             store.save_library_tracks(&[old_track.clone()]).unwrap();
             let stale_artist = entity("artist", "01", &old_track, None, None)
                 .validate()
@@ -4116,7 +4113,7 @@ mod tests {
             .unwrap();
         }
 
-        let reopened = Store::open(&path).unwrap();
+        let reopened = Store::open_for_test(&path).unwrap();
         {
             let conn = reopened.lock_connection().unwrap();
             assert_eq!(
@@ -4140,7 +4137,7 @@ mod tests {
         );
         drop(reopened);
 
-        let reopened_again = Store::open(&path).unwrap();
+        let reopened_again = Store::open_for_test(&path).unwrap();
         let conn = reopened_again.lock_connection().unwrap();
         assert_eq!(
             conn.query_row(
@@ -4257,7 +4254,7 @@ mod tests {
         assert_eq!(page.total, 1);
         assert_eq!(page.items[0].track_count, 1);
         drop(store);
-        let reopened = Store::open(&dir.path().join("library.sqlite")).unwrap();
+        let reopened = Store::open_for_test(&dir.path().join("library.sqlite")).unwrap();
         assert!(
             reopened
                 .list_library_entities("artist", None, "", 200, 0)

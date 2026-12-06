@@ -45,7 +45,7 @@ fn cross_provider_asset_insert_delete_restore_invalidates_only_changed_mirror() 
     let dir = tempfile::tempdir().unwrap();
     let music = dir.path().join("Music");
     fs::create_dir_all(&music).unwrap();
-    let store = Store::open(&dir.path().join("library.sqlite")).unwrap();
+    let store = crate::storage_open::open_store(&dir.path().join("library.sqlite")).unwrap();
     let request = provider_track("spotify", "request-b", "Baba - Extended Mix", None);
     store.save_track(&request).unwrap();
     let collection = store

@@ -8441,7 +8441,8 @@ mod tests {
     fn library_url_links_only_merge_matching_entity_kinds_and_exact_editions() {
         use crate::storage::library::LibraryEntity;
         let dir = tempfile::tempdir().unwrap();
-        let store = Arc::new(Store::open(&dir.path().join("library.sqlite")).unwrap());
+        let store =
+            Arc::new(crate::storage_open::open_store(&dir.path().join("library.sqlite")).unwrap());
         let service = ArtistService::new(store.clone()).unwrap();
         let spotify = "aaaaaaaaaaaaaaaaaaaaaa";
         let mbid = "11111111-1111-4111-8111-111111111111";
@@ -8486,7 +8487,8 @@ mod tests {
         let address = listener.local_addr().unwrap();
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let temp = tempfile::tempdir().unwrap();
-        let store = Arc::new(Store::open(&temp.path().join("cache.sqlite")).unwrap());
+        let store =
+            Arc::new(crate::storage_open::open_store(&temp.path().join("cache.sqlite")).unwrap());
         let service = ArtistService::new(store.clone()).unwrap();
         let result = service
             .get_json(
@@ -8705,7 +8707,8 @@ mod tests {
     #[tokio::test]
     async fn biography_entity_resolution_works_without_a_discogs_token() {
         let dir = tempfile::tempdir().unwrap();
-        let store = Arc::new(Store::open(&dir.path().join("library.sqlite")).unwrap());
+        let store =
+            Arc::new(crate::storage_open::open_store(&dir.path().join("library.sqlite")).unwrap());
         let service = ArtistService::new(store.clone()).unwrap();
         store
             .set_provider_cache(
@@ -8780,7 +8783,8 @@ mod tests {
         let address = listener.local_addr().unwrap();
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let temp = tempfile::tempdir().unwrap();
-        let store = Arc::new(Store::open(&temp.path().join("lidarr.sqlite")).unwrap());
+        let store =
+            Arc::new(crate::storage_open::open_store(&temp.path().join("lidarr.sqlite")).unwrap());
         let mut service = ArtistService::new(store).unwrap();
         service.endpoints.lidarr = format!("http://{address}/lidarr/");
         service.endpoints.discogs = format!("http://{address}");
@@ -8843,7 +8847,9 @@ mod tests {
         let address = listener.local_addr().unwrap();
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let temp = tempfile::tempdir().unwrap();
-        let store = Arc::new(Store::open(&temp.path().join("search-routing.sqlite")).unwrap());
+        let store = Arc::new(
+            crate::storage_open::open_store(&temp.path().join("search-routing.sqlite")).unwrap(),
+        );
         let mut service = ArtistService::new(store.clone()).unwrap();
         service.endpoints.musicbrainz = format!("http://{address}/ws/2");
         service.endpoints.lidarr = format!("http://{address}/lidarr/");
@@ -8929,7 +8935,10 @@ mod tests {
         let address = listener.local_addr().unwrap();
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let directory = tempfile::tempdir().unwrap();
-        let store = Arc::new(Store::open(&directory.path().join("discogs-public.sqlite")).unwrap());
+        let store = Arc::new(
+            crate::storage_open::open_store(&directory.path().join("discogs-public.sqlite"))
+                .unwrap(),
+        );
         let mut service = ArtistService::new(store.clone()).unwrap();
         service.endpoints.discogs = format!("http://{address}");
         let (_stop, cancel) = tokio::sync::watch::channel(false);
@@ -9125,8 +9134,10 @@ mod tests {
         let address = listener.local_addr().unwrap();
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let temp = tempfile::tempdir().unwrap();
-        let store =
-            Arc::new(Store::open(&temp.path().join("monochrome-artist-browse.sqlite")).unwrap());
+        let store = Arc::new(
+            crate::storage_open::open_store(&temp.path().join("monochrome-artist-browse.sqlite"))
+                .unwrap(),
+        );
         let mut service = ArtistService::new(store.clone()).unwrap();
         service.endpoints.monochrome = format!("http://{address}");
         let credentials = ArtistCredentials::default();
@@ -9197,7 +9208,9 @@ mod tests {
         let address = listener.local_addr().unwrap();
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let temp = tempfile::tempdir().unwrap();
-        let store = Arc::new(Store::open(&temp.path().join("exact-recording.sqlite")).unwrap());
+        let store = Arc::new(
+            crate::storage_open::open_store(&temp.path().join("exact-recording.sqlite")).unwrap(),
+        );
         let mut service = ArtistService::new(store).unwrap();
         service.endpoints.musicbrainz = format!("http://{address}");
 
@@ -9226,7 +9239,9 @@ mod tests {
 
     fn assert_tracks_round_trip(tracks: &[Track]) {
         let temp = tempfile::tempdir().unwrap();
-        let store = Store::open(&temp.path().join("catalog-track-roundtrip.sqlite")).unwrap();
+        let store =
+            crate::storage_open::open_store(&temp.path().join("catalog-track-roundtrip.sqlite"))
+                .unwrap();
         for track in tracks {
             assert_eq!(
                 track.id,
@@ -9334,7 +9349,8 @@ mod tests {
             }
         });
 
-        let store = Arc::new(Store::open(std::path::Path::new(":memory:")).unwrap());
+        let store =
+            Arc::new(crate::storage_open::open_store(std::path::Path::new(":memory:")).unwrap());
         let mut service = ArtistService::new(store).unwrap();
         service.endpoints.musicbrainz = format!("http://{address}/ws/2");
         let query = "recording:\"Fixture Concerto\"";
@@ -9381,7 +9397,10 @@ mod tests {
             stream.write_all(response.as_bytes()).await.unwrap();
         });
         let temp = tempfile::tempdir().unwrap();
-        let store = Arc::new(Store::open(&temp.path().join("cached-artist-image.sqlite")).unwrap());
+        let store = Arc::new(
+            crate::storage_open::open_store(&temp.path().join("cached-artist-image.sqlite"))
+                .unwrap(),
+        );
         store
             .set_provider_cache(
                 "artists.portrait.artist.v1",
@@ -9413,7 +9432,9 @@ mod tests {
     #[tokio::test]
     async fn artist_artwork_only_uses_exact_linked_cached_portrait_without_discography() {
         let directory = tempfile::tempdir().unwrap();
-        let store = Arc::new(Store::open(&directory.path().join("artwork-only.sqlite")).unwrap());
+        let store = Arc::new(
+            crate::storage_open::open_store(&directory.path().join("artwork-only.sqlite")).unwrap(),
+        );
         let id = "00000000-0000-4000-8000-000000000111";
         store.set_provider_cache("artists.profile.musicbrainz",id,&json!({"id":id,"relations":[{"url":{"resource":"https://www.discogs.com/artist/1234"}}]}),3600).unwrap();
         store
@@ -9483,7 +9504,10 @@ mod tests {
             request_line
         });
         let temp = tempfile::tempdir().unwrap();
-        let store = Arc::new(Store::open(&temp.path().join("album-artist-search.sqlite")).unwrap());
+        let store = Arc::new(
+            crate::storage_open::open_store(&temp.path().join("album-artist-search.sqlite"))
+                .unwrap(),
+        );
         let mut service = ArtistService::new(store).unwrap();
         service.endpoints.musicbrainz = format!("http://{address}/ws/2");
         let page = service
@@ -9546,7 +9570,9 @@ mod tests {
             first
         });
         let temp = tempfile::tempdir().unwrap();
-        let store = Arc::new(Store::open(&temp.path().join("scoped-provider.sqlite")).unwrap());
+        let store = Arc::new(
+            crate::storage_open::open_store(&temp.path().join("scoped-provider.sqlite")).unwrap(),
+        );
         let mut service = ArtistService::new(store).unwrap();
         service.endpoints.discogs = format!("http://{address}");
         service.endpoints.musicbrainz = format!("http://{address}/ws/2");
@@ -9625,7 +9651,9 @@ mod tests {
     #[tokio::test]
     async fn discogs_album_search_hit_loads_tracks_without_an_artist_hint() {
         let temp = tempfile::tempdir().unwrap();
-        let store = Arc::new(Store::open(&temp.path().join("discogs-album.sqlite")).unwrap());
+        let store = Arc::new(
+            crate::storage_open::open_store(&temp.path().join("discogs-album.sqlite")).unwrap(),
+        );
         store
             .set_provider_cache(
                 "artists.release-tracks.discogs-release",
@@ -9667,7 +9695,9 @@ mod tests {
     #[tokio::test]
     async fn discogs_navigation_checks_full_edition_before_accepting_recording() {
         let temp = tempfile::tempdir().unwrap();
-        let store = Arc::new(Store::open(&temp.path().join("navigation.sqlite")).unwrap());
+        let store = Arc::new(
+            crate::storage_open::open_store(&temp.path().join("navigation.sqlite")).unwrap(),
+        );
         let request = Track {
             title: "La Rumba de Tato".into(),
             artist: "Antoine Tato Garcia".into(),
@@ -9740,7 +9770,9 @@ mod tests {
     #[tokio::test]
     async fn artist_release_browse_reuses_group_relations_and_preserves_cached_edition_links() {
         let directory = tempfile::tempdir().unwrap();
-        let store = Arc::new(Store::open(&directory.path().join("group-links.sqlite")).unwrap());
+        let store = Arc::new(
+            crate::storage_open::open_store(&directory.path().join("group-links.sqlite")).unwrap(),
+        );
         let artist = "00000000-0000-4000-8000-000000000111";
         let group = "00000000-0000-4000-8000-000000000112";
         let unlinked = "00000000-0000-4000-8000-000000000113";
@@ -9830,7 +9862,9 @@ mod tests {
             }
         });
         let temp = tempfile::tempdir().unwrap();
-        let store = Arc::new(Store::open(&temp.path().join("browse-fallback.sqlite")).unwrap());
+        let store = Arc::new(
+            crate::storage_open::open_store(&temp.path().join("browse-fallback.sqlite")).unwrap(),
+        );
         let mut service = ArtistService::new(store).unwrap();
         service.endpoints.musicbrainz = format!("http://{address}/ws/2");
         let artist = "00000000-0000-4000-8000-000000000116";
@@ -9935,8 +9969,10 @@ mod tests {
     #[test]
     fn recording_duration_refresh_preserves_existing_known_length() {
         let directory = tempfile::tempdir().unwrap();
-        let store =
-            Store::open(&directory.path().join("artist-recording-duration.sqlite")).unwrap();
+        let store = crate::storage_open::open_store(
+            &directory.path().join("artist-recording-duration.sqlite"),
+        )
+        .unwrap();
         let artist = ArtistRef {
             provider: "musicbrainz".into(),
             id: "00000000-0000-4000-8000-000000000001".into(),
@@ -10121,7 +10157,8 @@ mod tests {
             }
         });
         let temp = tempfile::tempdir().unwrap();
-        let store = Arc::new(Store::open(&temp.path().join("artists.sqlite")).unwrap());
+        let store =
+            Arc::new(crate::storage_open::open_store(&temp.path().join("artists.sqlite")).unwrap());
         let mut service = ArtistService::new(store).unwrap();
         service.endpoints.musicbrainz = format!("http://{address}");
         let url = Url::parse(&format!("http://{address}/artist?fmt=json")).unwrap();
@@ -10270,7 +10307,8 @@ mod tests {
         let result_title = "Suite for Solo Cello No. 1, BWV 1007";
         let query = format!("work:\"bwv 1007\" AND artist:\"{composer}\"");
         let search_key = format!("{:x}", Sha256::digest(query));
-        let store = Arc::new(Store::open(std::path::Path::new(":memory:")).unwrap());
+        let store =
+            Arc::new(crate::storage_open::open_store(std::path::Path::new(":memory:")).unwrap());
         let service = ArtistService::new(store.clone()).unwrap();
         let mut search = json!({"count":2,"works":[{"id":work_id,"title":result_title}]});
         let mut details = json!({"id":work_id,"title":result_title,"relations":[
@@ -10394,7 +10432,8 @@ mod tests {
         let url = "https://open.spotify.com/artist/0123456789012345678901";
         let artist_id = "e9aed5e5-ed35-4244-872e-194862290295";
         let recording_id = "510eaf7a-2c68-4e06-8154-108e88ed0b17";
-        let store = Arc::new(Store::open(std::path::Path::new(":memory:")).unwrap());
+        let store =
+            Arc::new(crate::storage_open::open_store(std::path::Path::new(":memory:")).unwrap());
         let service = ArtistService::new(store.clone()).unwrap();
         // Both exact provider responses are already cached. No HTTP is needed.
         store.set_provider_cache("artists.lastfm-artist.musicbrainz-url.v1", url,
@@ -10479,7 +10518,8 @@ mod tests {
         let youtube_url = youtube_music_catalog::artist_url(&youtube.id);
         let artist_id = "e9aed5e5-ed35-4244-872e-194862290295";
         let spotify_url = lastfm_artist_url(&spotify).unwrap();
-        let store = Arc::new(Store::open(std::path::Path::new(":memory:")).unwrap());
+        let store =
+            Arc::new(crate::storage_open::open_store(std::path::Path::new(":memory:")).unwrap());
         let service = ArtistService::new(store.clone()).unwrap();
         store
             .set_provider_cache(
@@ -10538,7 +10578,8 @@ mod tests {
 
     #[tokio::test]
     async fn lastfm_youtube_song_lead_stays_retrieval_only_after_recording_corroboration() {
-        let store = Arc::new(Store::open(std::path::Path::new(":memory:")).unwrap());
+        let store =
+            Arc::new(crate::storage_open::open_store(std::path::Path::new(":memory:")).unwrap());
         let service = ArtistService::new(store.clone()).unwrap();
         let artist = ArtistRef {
             provider: "spotify".into(),
@@ -10744,7 +10785,9 @@ mod tests {
         });
 
         let temp = tempfile::tempdir().unwrap();
-        let store = Arc::new(Store::open(&temp.path().join("artist-search-404.sqlite")).unwrap());
+        let store = Arc::new(
+            crate::storage_open::open_store(&temp.path().join("artist-search-404.sqlite")).unwrap(),
+        );
         let mut service = ArtistService::new(store).unwrap();
         service.endpoints.musicbrainz = format!("http://{address}/ws/2");
         service.endpoints.discogs = format!("http://{address}");
@@ -10819,8 +10862,10 @@ mod tests {
         let address = listener.local_addr().unwrap();
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let temp = tempfile::tempdir().unwrap();
-        let store =
-            Arc::new(Store::open(&temp.path().join("artist-track-pagination.sqlite")).unwrap());
+        let store = Arc::new(
+            crate::storage_open::open_store(&temp.path().join("artist-track-pagination.sqlite"))
+                .unwrap(),
+        );
         let mut service = ArtistService::new(store).unwrap();
         service.endpoints.musicbrainz = format!("http://{address}/ws/2");
         let artist = ArtistRef {
@@ -10874,8 +10919,10 @@ mod tests {
         let address = listener.local_addr().unwrap();
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let temp = tempfile::tempdir().unwrap();
-        let store =
-            Arc::new(Store::open(&temp.path().join("artist-catalog-search.sqlite")).unwrap());
+        let store = Arc::new(
+            crate::storage_open::open_store(&temp.path().join("artist-catalog-search.sqlite"))
+                .unwrap(),
+        );
         let mut service = ArtistService::new(store).unwrap();
         service.endpoints.musicbrainz = format!("http://{address}/ws/2");
         let page = service
@@ -10932,8 +10979,10 @@ mod tests {
         let address = listener.local_addr().unwrap();
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let temp = tempfile::tempdir().unwrap();
-        let store =
-            Arc::new(Store::open(&temp.path().join("artist-track-filtered-page.sqlite")).unwrap());
+        let store = Arc::new(
+            crate::storage_open::open_store(&temp.path().join("artist-track-filtered-page.sqlite"))
+                .unwrap(),
+        );
         let mut service = ArtistService::new(store).unwrap();
         service.endpoints.musicbrainz = format!("http://{address}/ws/2");
         let artist = ArtistRef {
@@ -10975,7 +11024,9 @@ mod tests {
             let address = listener.local_addr().unwrap();
             let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
             let temp = tempfile::tempdir().unwrap();
-            let store = Arc::new(Store::open(&temp.path().join("invalid-page.sqlite")).unwrap());
+            let store = Arc::new(
+                crate::storage_open::open_store(&temp.path().join("invalid-page.sqlite")).unwrap(),
+            );
             let mut service = ArtistService::new(store).unwrap();
             service.endpoints.musicbrainz = format!("http://{address}/ws/2");
             let artist = ArtistRef {
@@ -11043,7 +11094,9 @@ mod tests {
         });
 
         let temp = tempfile::tempdir().unwrap();
-        let store = Arc::new(Store::open(&temp.path().join("release-pages.sqlite")).unwrap());
+        let store = Arc::new(
+            crate::storage_open::open_store(&temp.path().join("release-pages.sqlite")).unwrap(),
+        );
         let mbid = "00000000-0000-4000-8000-000000000001";
         store
             .save_artist_mapping("musicbrainz", mbid, "discogs:123")
@@ -11458,8 +11511,10 @@ mod tests {
             paths
         });
         let temp = tempfile::tempdir().unwrap();
-        let store =
-            Arc::new(Store::open(&temp.path().join("spotify-mb-crosswalk.sqlite")).unwrap());
+        let store = Arc::new(
+            crate::storage_open::open_store(&temp.path().join("spotify-mb-crosswalk.sqlite"))
+                .unwrap(),
+        );
         let mut service = ArtistService::new(store).unwrap();
         service.endpoints.musicbrainz = format!("http://{address}/ws/2");
         let album: Value =
@@ -11552,7 +11607,9 @@ mod tests {
     #[test]
     fn verified_spotify_unique_index_is_invalidated_by_duplicate_or_missing_target() {
         let temp = tempfile::tempdir().unwrap();
-        let store = Store::open(&temp.path().join("spotify-mb-invalidation.sqlite")).unwrap();
+        let store =
+            crate::storage_open::open_store(&temp.path().join("spotify-mb-invalidation.sqlite"))
+                .unwrap();
         let album: Value =
             serde_json::from_str(include_str!("../fixtures/spotify-album.json")).unwrap();
         let relations = normalize_url_relations(
@@ -11596,7 +11653,10 @@ mod tests {
     #[tokio::test]
     async fn spotify_same_title_track_outside_album_is_rejected_before_catalog_http() {
         let temp = tempfile::tempdir().unwrap();
-        let store = Arc::new(Store::open(&temp.path().join("spotify-mb-negative.sqlite")).unwrap());
+        let store = Arc::new(
+            crate::storage_open::open_store(&temp.path().join("spotify-mb-negative.sqlite"))
+                .unwrap(),
+        );
         let mut service = ArtistService::new(store).unwrap();
         service.endpoints.musicbrainz = "http://127.0.0.1:9/ws/2".into();
         let album: Value =

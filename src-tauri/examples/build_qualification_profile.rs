@@ -103,7 +103,7 @@ fn build() -> Result<(), Box<dyn Error>> {
     }
 
     // All durable rows are created through Burrata's production APIs.
-    let store = Store::open(&data_dir.join("burrata.sqlite"))?;
+    let store = burrata_lib::storage_open::open_store(&data_dir.join("burrata.sqlite"))?;
     let history = PlaybackHistory::open(&data_dir.join("playback-history.sqlite"))
         .map_err(io::Error::other)?;
     let mut tracks = audio

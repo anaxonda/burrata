@@ -315,7 +315,7 @@ mod tests {
     fn unsaved_spotify_lookup_flight_is_owned_by_its_resolution_trace() {
         let directory = tempfile::tempdir().unwrap();
         let store = Arc::new(
-            crate::storage::Store::open(&directory.path().join("flights.sqlite")).unwrap(),
+            crate::storage_open::open_store(&directory.path().join("flights.sqlite")).unwrap(),
         );
         let track = spotify_track_with_artist_identity();
         let first = SourceTrace::new(None, None, None);
@@ -431,7 +431,8 @@ mod tests {
     #[test]
     fn saved_complete_negative_is_available_before_cold_lexical_discovery() {
         let directory = tempfile::tempdir().unwrap();
-        let store = crate::storage::Store::open(&directory.path().join("negative.sqlite")).unwrap();
+        let store =
+            crate::storage_open::open_store(&directory.path().join("negative.sqlite")).unwrap();
         let track = spotify_track_with_artist_identity();
         let key = negative_cache_key(&track, &track).unwrap();
         store

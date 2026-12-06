@@ -792,8 +792,9 @@ mod tests {
         );
         assert_eq!(track.duration_seconds, Some(470.0));
         let directory = tempfile::tempdir().unwrap();
-        let store =
-            std::sync::Arc::new(Store::open(&directory.path().join("store.sqlite")).unwrap());
+        let store = std::sync::Arc::new(
+            crate::storage_open::open_store(&directory.path().join("store.sqlite")).unwrap(),
+        );
         store.cache_track(&track).unwrap();
         let connections =
             std::sync::Arc::new(crate::connections::ConnectionManager::new(store.clone()));

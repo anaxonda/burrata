@@ -75,7 +75,10 @@ async fn fixture_service() -> (
         .with_state(log.clone());
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let directory = tempfile::tempdir().unwrap();
-    let store = Arc::new(Store::open(&directory.path().join("artist-discography.sqlite")).unwrap());
+    let store = Arc::new(
+        crate::storage_open::open_store(&directory.path().join("artist-discography.sqlite"))
+            .unwrap(),
+    );
     let mut service = ArtistService::new(store).unwrap();
     service.endpoints.musicbrainz = format!("http://{address}/ws/2");
     (service, log, server, directory)
@@ -254,8 +257,10 @@ async fn canceling_cache_fill_releases_gate_for_a_fresh_retry() {
         .with_state(state.clone());
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let directory = tempfile::tempdir().unwrap();
-    let store =
-        Arc::new(Store::open(&directory.path().join("artist-canceled-cache.sqlite")).unwrap());
+    let store = Arc::new(
+        crate::storage_open::open_store(&directory.path().join("artist-canceled-cache.sqlite"))
+            .unwrap(),
+    );
     let service = ArtistService::new(store).unwrap();
     let url = Url::parse(&format!("http://{address}/slow-cache-fill")).unwrap();
 
@@ -297,8 +302,10 @@ async fn transient_transport_timeout_retries_once_without_discarding_the_index()
         .with_state(state.clone());
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let directory = tempfile::tempdir().unwrap();
-    let store =
-        Arc::new(Store::open(&directory.path().join("artist-timeout-retry.sqlite")).unwrap());
+    let store = Arc::new(
+        crate::storage_open::open_store(&directory.path().join("artist-timeout-retry.sqlite"))
+            .unwrap(),
+    );
     let mut service = ArtistService::new(store).unwrap();
     service.client = Client::builder()
         .timeout(Duration::from_millis(200))
@@ -335,7 +342,10 @@ async fn transient_transport_timeout_retries_once_without_discarding_the_index()
 #[tokio::test]
 async fn unavailable_new_index_keeps_fresh_cached_editions_and_a_retry_cursor() {
     let directory = tempfile::tempdir().unwrap();
-    let store = Arc::new(Store::open(&directory.path().join("cached-discography.sqlite")).unwrap());
+    let store = Arc::new(
+        crate::storage_open::open_store(&directory.path().join("cached-discography.sqlite"))
+            .unwrap(),
+    );
     store.set_provider_cache("artists.releases.musicbrainz.v2", &format!("{ARTIST_ID}:0"), &json!({
         "release-count":1,"releases":[{"id":GROUP_ONE,"title":"Previously loaded edition","date":"2024"}]
     }), LIST_TTL).unwrap();

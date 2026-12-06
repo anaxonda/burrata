@@ -315,7 +315,7 @@ mod tests {
     #[test]
     fn a_successful_preparation_is_redone_when_its_stream_is_no_longer_held() {
         let directory = tempfile::tempdir().unwrap();
-        let store = crate::storage::Store::open(&directory.path().join("library.db")).unwrap();
+        let store = crate::storage_open::open_store(&directory.path().join("library.db")).unwrap();
         let settings = store.settings().unwrap();
         let track = recording(901);
         assert!(

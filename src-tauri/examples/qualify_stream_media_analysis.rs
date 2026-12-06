@@ -240,7 +240,9 @@ async fn main() -> Result<(), String> {
         ephemeral_profile = Some(temp);
         (database_path, None)
     };
-    let store = Arc::new(Store::open(&database_path).map_err(|error| error.to_string())?);
+    let store = Arc::new(
+        burrata_lib::storage_open::open_store(&database_path).map_err(|error| error.to_string())?,
+    );
     let connections = Arc::new(ConnectionManager::new(store.clone()));
     let acquisition = Arc::new(AcquisitionManager::new_for_diagnostics(
         store.clone(),

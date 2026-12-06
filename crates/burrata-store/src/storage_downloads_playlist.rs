@@ -136,7 +136,7 @@ fn definitely_absent(path: &str) -> bool {
 
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct DownloadPageAvailability {
+pub struct DownloadPageAvailability {
     track_id: String,
     local_availability: &'static str,
     asset_id: String,
@@ -144,7 +144,7 @@ pub(crate) struct DownloadPageAvailability {
 }
 
 impl Store {
-    pub(crate) fn check_downloads_page(
+    pub fn check_downloads_page(
         &self,
         track_ids: &[String],
     ) -> Result<Vec<DownloadPageAvailability>> {
@@ -218,7 +218,7 @@ impl Store {
         Ok(result)
     }
 
-    pub(crate) fn remove_missing_downloads(&self, listing_id: Option<&str>) -> Result<usize> {
+    pub fn remove_missing_downloads(&self, listing_id: Option<&str>) -> Result<usize> {
         self.remove_missing_downloads_observed(listing_id, || ())
     }
 
@@ -305,7 +305,7 @@ mod tests {
     #[test]
     fn downloads_reconciles_both_sides_without_reordering_existing_occurrences() {
         let directory = tempfile::tempdir().unwrap();
-        let store = Store::open(&directory.path().join("test.sqlite")).unwrap();
+        let store = Store::open_for_test(&directory.path().join("test.sqlite")).unwrap();
         store.ensure_downloads_collection().unwrap();
         let a = downloaded(&store, directory.path(), "one");
         let b = downloaded(&store, directory.path(), "two");
@@ -362,7 +362,7 @@ mod tests {
     #[test]
     fn downloads_remove_missing_preserves_the_library_other_copies_and_raced_changes() {
         let directory = tempfile::tempdir().unwrap();
-        let store = Store::open(&directory.path().join("test.sqlite")).unwrap();
+        let store = Store::open_for_test(&directory.path().join("test.sqlite")).unwrap();
         store.ensure_downloads_collection().unwrap();
         let first = downloaded(&store, directory.path(), "first");
         let second = downloaded(&store, directory.path(), "second");

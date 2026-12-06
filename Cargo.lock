@@ -550,11 +550,18 @@ dependencies = [
 name = "burrata-store"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "burrata-core",
+ "chrono",
+ "icu_normalizer",
+ "regex",
  "rusqlite",
  "serde",
  "serde_json",
+ "sha2",
  "tempfile",
+ "tokio",
+ "url",
  "uuid",
 ]
 

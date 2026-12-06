@@ -10,8 +10,9 @@ fn legacy_caption_repair_and_atomic_artist_projection_do_not_guess_boundaries() 
     let tracks: Vec<Track> =
         serde_json::from_value(fixture["tracks"].clone()).expect("fixture tracks deserialize");
     let temp = tempfile::tempdir().expect("temporary library database");
-    let store = Store::open(&PathBuf::from(temp.path()).join("library.sqlite"))
-        .expect("open isolated library");
+    let store =
+        burrata_lib::storage_open::open_store(&PathBuf::from(temp.path()).join("library.sqlite"))
+            .expect("open isolated library");
     store
         .save_library_tracks(&tracks)
         .expect("save fixture tracks into isolated library");

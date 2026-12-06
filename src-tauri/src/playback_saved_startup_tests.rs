@@ -5,7 +5,9 @@ use std::sync::Mutex;
 #[tokio::test]
 async fn stale_saved_mapping_allows_one_fresh_lookup_without_rewriting_the_recording() {
     let workspace = tempfile::tempdir().unwrap();
-    let store = Arc::new(Store::open(&workspace.path().join("saved-startup.sqlite")).unwrap());
+    let store = Arc::new(
+        crate::storage_open::open_store(&workspace.path().join("saved-startup.sqlite")).unwrap(),
+    );
     let connections = Arc::new(crate::connections::ConnectionManager::new(store.clone()));
     let acquisition = AcquisitionManager::new_for_playback_test(store.clone(), connections);
     let track = Track {
@@ -173,7 +175,9 @@ async fn live_bacc_saved_discogs_fixture_versus_fresh_source_lookup() {
     };
     for &mode in modes {
         let workspace = tempfile::tempdir().unwrap();
-        let store = Arc::new(Store::open(&workspace.path().join("live-startup.sqlite")).unwrap());
+        let store = Arc::new(
+            crate::storage_open::open_store(&workspace.path().join("live-startup.sqlite")).unwrap(),
+        );
         store
             .set_json_preference("connections", &json!({"discogsEnabled": public_discogs}))
             .unwrap();

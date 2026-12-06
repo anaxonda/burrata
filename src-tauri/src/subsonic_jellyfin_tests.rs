@@ -120,7 +120,8 @@ fn library_ids(store: &Store, source: Option<&str>) -> Vec<String> {
 #[tokio::test]
 async fn jellyfin_refresh_publishes_scoped_library_and_plays_through_native_relay() {
     let root = tempfile::tempdir().unwrap();
-    let store = Arc::new(Store::open(&root.path().join("library.sqlite")).unwrap());
+    let store =
+        Arc::new(crate::storage_open::open_store(&root.path().join("library.sqlite")).unwrap());
     let album_removed = Arc::new(AtomicBool::new(false));
     let (endpoint, upstream) = serve(jellyfin_upstream(album_removed.clone())).await;
     let protocol = Protocol::Jellyfin;

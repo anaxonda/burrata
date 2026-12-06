@@ -46,7 +46,7 @@ mod tests {
     #[test]
     fn playlist_covers_are_bounded_ordered_distinct_and_handle_empty_playlists() {
         let dir = tempfile::tempdir().unwrap();
-        let store = Store::open(&dir.path().join("library.sqlite")).unwrap();
+        let store = Store::open_for_test(&dir.path().join("library.sqlite")).unwrap();
         let playlist = store.create_collection("Covers").unwrap();
         let empty = store.create_collection("Empty").unwrap();
         let tracks = (0..6)

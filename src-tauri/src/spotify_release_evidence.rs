@@ -650,7 +650,10 @@ mod tests {
             ("disconnected", None),
         ] {
             let dir = tempfile::tempdir().unwrap();
-            let store = Arc::new(Store::open(&dir.path().join("release-evidence.sqlite")).unwrap());
+            let store = Arc::new(
+                crate::storage_open::open_store(&dir.path().join("release-evidence.sqlite"))
+                    .unwrap(),
+            );
             let transport = Arc::new(FixtureTransport {
                 mode,
                 revision: AtomicU64::new(0),
@@ -686,7 +689,9 @@ mod tests {
     #[tokio::test]
     async fn spotify_album_evidence_stops_at_the_original_deadline_or_cancellation() {
         let dir = tempfile::tempdir().unwrap();
-        let store = Arc::new(Store::open(&dir.path().join("release-evidence.sqlite")).unwrap());
+        let store = Arc::new(
+            crate::storage_open::open_store(&dir.path().join("release-evidence.sqlite")).unwrap(),
+        );
         let transport = Arc::new(FixtureTransport {
             mode: "blocked",
             revision: AtomicU64::new(0),

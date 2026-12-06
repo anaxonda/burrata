@@ -274,7 +274,8 @@ mod tests {
     #[test]
     fn bandcamp_playlist_preview_exposes_all_occurrences_without_importing() {
         let directory = tempfile::tempdir().unwrap();
-        let store = Store::open(&directory.path().join("imports.sqlite")).unwrap();
+        let store =
+            crate::storage_open::open_store(&directory.path().join("imports.sqlite")).unwrap();
         let mut playlist = snapshot("Repeated song");
         playlist.provider = "bandcamp".into();
         playlist.source_url = "https://bandcamp.com/listener/playlist/mix".into();
@@ -299,7 +300,8 @@ mod tests {
     #[test]
     fn reviewed_import_is_idempotent_and_rejects_a_stale_base() {
         let directory = tempfile::tempdir().unwrap();
-        let store = Store::open(&directory.path().join("imports.sqlite")).unwrap();
+        let store =
+            crate::storage_open::open_store(&directory.path().join("imports.sqlite")).unwrap();
         let first = preview(&store, snapshot("First")).unwrap();
         assert!(store.list_browser_imports().unwrap().is_empty());
         let id = first["previewId"].as_str().unwrap();

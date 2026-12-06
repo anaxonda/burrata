@@ -12,7 +12,7 @@ fn main() -> Result<(), String> {
     if !database.is_file() {
         return Err("Start Burrata before exporting playlists".into());
     }
-    let store = Store::open(&database)?;
+    let store = burrata_lib::storage_open::open_store(&database)?;
     let exported = playlist_sync::export_mixxx_playlist(&store, &store.settings()?, &id)?;
     println!(
         "{}",

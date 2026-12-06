@@ -10834,7 +10834,9 @@ mod tests {
     #[test]
     fn queue_structure_keeps_unplayable_future_occurrences_until_activation() {
         let directory = tempfile::tempdir().unwrap();
-        let store = Store::open(&directory.path().join("queue-activation.sqlite")).unwrap();
+        let store =
+            crate::storage_open::open_store(&directory.path().join("queue-activation.sqlite"))
+                .unwrap();
         let healthy = Track {
             id: "catalog:healthy".into(),
             provider: "catalog".into(),
@@ -10917,7 +10919,7 @@ mod tests {
         let database = directory.path().join("preloaded-asset.sqlite");
         let path = directory.path().join("registered.wav");
         std::fs::write(&path, b"registered asset bytes").unwrap();
-        let store = Store::open(&database).unwrap();
+        let store = crate::storage_open::open_store(&database).unwrap();
         let track = Track {
             id: "catalog:asset-track".into(),
             provider: "catalog".into(),
@@ -15611,7 +15613,9 @@ mod tests {
         );
 
         let directory = tempfile::tempdir().unwrap();
-        let store = Store::open(&directory.path().join("legacy-chapter.sqlite")).unwrap();
+        let store =
+            crate::storage_open::open_store(&directory.path().join("legacy-chapter.sqlite"))
+                .unwrap();
         for start in [1556.04, 1557.0] {
             chapter.provenance["chapter"]["startSeconds"] = json!(start);
             assert!(validate_activation_track(&store, &chapter, None).is_ok());
@@ -17651,14 +17655,14 @@ mod engine_switch_checkpoint_tests {
     fn native_migration_skips_the_locked_path_for_an_installed_native_session() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("burrata.sqlite");
-        let store = Store::open(&path).unwrap();
+        let store = crate::storage_open::open_store(&path).unwrap();
         store
             .save_playback_checkpoint_and_engine(None, None, Some(&json!("native")))
             .unwrap();
         drop(store);
 
         // A new service reads the marker from the installed database once.
-        let store = Store::open(&path).unwrap();
+        let store = crate::storage_open::open_store(&path).unwrap();
         let pending =
             AtomicBool::new(crate::native_session_migration::needs_legacy_session(&store).unwrap());
         let commands = tokio::sync::Mutex::new(());

@@ -424,7 +424,9 @@ mod tests {
             .map(|index| (index % 251) as u8)
             .collect::<Vec<_>>();
         tokio::fs::write(&audio_path, &source).await.unwrap();
-        let store = Arc::new(Store::open(&directory.path().join("library.sqlite")).unwrap());
+        let store = Arc::new(
+            crate::storage_open::open_store(&directory.path().join("library.sqlite")).unwrap(),
+        );
         let track = Track {
             id: "fixture:recording-1".into(),
             provider: "fixture".into(),

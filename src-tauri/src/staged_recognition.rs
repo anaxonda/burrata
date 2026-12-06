@@ -220,7 +220,7 @@ mod tests {
     use super::*;
     fn store() -> (tempfile::TempDir, Store) {
         let root = tempfile::tempdir().unwrap();
-        let store = Store::open(&root.path().join("staging.sqlite")).unwrap();
+        let store = crate::storage_open::open_store(&root.path().join("staging.sqlite")).unwrap();
         let mut settings = store.settings().unwrap();
         settings.download_audio_verification_enabled = true;
         store.save_settings(&settings).unwrap();

@@ -225,7 +225,8 @@ else:
         );
         std::fs::write(&helper, script).unwrap();
         std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let store = Arc::new(crate::Store::open(&root.join("fixture.sqlite")).unwrap());
+        let store =
+            Arc::new(crate::storage_open::open_store(&root.join("fixture.sqlite")).unwrap());
         let mut settings = store.settings().unwrap();
         settings.preferred_streaming_source = "soundcloud".into();
         settings.streaming_fallback_enabled = false;

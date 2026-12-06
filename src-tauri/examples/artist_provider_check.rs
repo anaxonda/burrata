@@ -31,7 +31,7 @@ async fn main() -> Result<(), String> {
             database.display()
         ));
     }
-    let store = Arc::new(Store::open(&database)?);
+    let store = Arc::new(burrata_lib::storage_open::open_store(&database)?);
     let connections = ConnectionManager::new(store.clone());
     let settings = connections.settings()?;
     if !settings.discogs_enabled {

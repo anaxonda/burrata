@@ -304,7 +304,7 @@ mod tests {
 
     #[test]
     fn first_load_migrates_liked_tracks_and_shortcuts_are_validated_and_persisted() {
-        let store = Store::open(std::path::Path::new(":memory:")).unwrap();
+        let store = crate::storage_open::open_store(std::path::Path::new(":memory:")).unwrap();
         let liked = track("liked-1");
         store.save_track(&liked).unwrap();
         store.set_favorite(&liked, true).unwrap();
@@ -331,7 +331,7 @@ mod tests {
 
     #[test]
     fn favorite_membership_toggles_idempotently_and_deleted_target_remains_safe() {
-        let store = Store::open(std::path::Path::new(":memory:")).unwrap();
+        let store = crate::storage_open::open_store(std::path::Path::new(":memory:")).unwrap();
         let track = track("favorite-2");
         store.save_track(&track).unwrap();
         let id = load(&store).unwrap().favorites_playlist_id;
@@ -355,7 +355,7 @@ mod tests {
 
     #[test]
     fn changing_favorites_resyncs_flags_and_manual_membership_edits() {
-        let store = Store::open(std::path::Path::new(":memory:")).unwrap();
+        let store = crate::storage_open::open_store(std::path::Path::new(":memory:")).unwrap();
         let old_favorite = track("old");
         let new_favorite = track("new");
         store.save_track(&old_favorite).unwrap();
@@ -413,7 +413,7 @@ mod tests {
 
     #[test]
     fn imported_snapshot_collections_cannot_be_favorites_or_shortcuts() {
-        let store = Store::open(std::path::Path::new(":memory:")).unwrap();
+        let store = crate::storage_open::open_store(std::path::Path::new(":memory:")).unwrap();
         let imported = import_browser_playlist(&store);
         assert!(set_favorites_playlist(&store, &imported)
             .unwrap_err()
@@ -423,7 +423,7 @@ mod tests {
 
     #[test]
     fn shortcut_bindings_normalize_and_reject_collisions() {
-        let store = Store::open(std::path::Path::new(":memory:")).unwrap();
+        let store = crate::storage_open::open_store(std::path::Path::new(":memory:")).unwrap();
         let defaults = load(&store).unwrap();
         assert_eq!(
             defaults.shortcut_bindings,

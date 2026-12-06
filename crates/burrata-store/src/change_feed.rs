@@ -258,8 +258,7 @@ mod tests {
     use super::*;
 
     fn init(conn: &Connection) {
-        conn.execute_batch(include_str!("../../../src-tauri/src/schema.sql"))
-            .unwrap();
+        conn.execute_batch(include_str!("schema.sql")).unwrap();
         conn.execute_batch("ALTER TABLE catalog_listings ADD COLUMN in_library INTEGER NOT NULL DEFAULT 0;
             CREATE TABLE playlist_ordered_entries(collection_id TEXT, position INTEGER, listing_id TEXT);
             PRAGMA foreign_keys=ON;").unwrap();

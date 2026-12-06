@@ -1119,7 +1119,7 @@ pub(crate) mod tests {
     async fn reuses_only_current_verified_disc_evidence_after_store_reopen() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("library.db");
-        let store = Store::open(&path).unwrap();
+        let store = crate::storage_open::open_store(&path).unwrap();
         let (track, bodies) = fixture();
         let track = store.save_track(&track).unwrap();
         let (_sender, cancel) = watch::channel(false);
@@ -1137,7 +1137,7 @@ pub(crate) mod tests {
             .unwrap();
         drop(store);
 
-        let store = Store::open(&path).unwrap();
+        let store = crate::storage_open::open_store(&path).unwrap();
         let warm =
             prepare_playback_with_lookup(&store, &track, cancel.clone(), deadline(), async {
                 Err("Warm replay must not fetch the catalog".into())

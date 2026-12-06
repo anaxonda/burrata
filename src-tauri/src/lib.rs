@@ -156,7 +156,10 @@ mod spotify_catalog_identity;
 pub(crate) use burrata_store::spotify_mb_crosswalk;
 mod staged_recognition;
 pub(crate) use burrata_store::startup_phases;
-pub mod storage;
+pub use burrata_store::storage;
+#[cfg(test)]
+mod storage_app_tests;
+pub mod storage_open;
 mod store_hooks;
 pub mod stream_analysis;
 mod subsonic;
@@ -6476,7 +6479,9 @@ mod playback_metadata_tests {
     #[tokio::test]
     async fn artist_command_keeps_first_match_and_does_not_skip_following_pages() {
         let dir = tempfile::tempdir().unwrap();
-        let store = Arc::new(Store::open(&dir.path().join("artist-pages.sqlite")).unwrap());
+        let store = Arc::new(
+            crate::storage_open::open_store(&dir.path().join("artist-pages.sqlite")).unwrap(),
+        );
         for (page, name, id) in [
             (1, "Gillian Welch", "2ff49515-1701-4bac-a53a-04345893f3f3"),
             (2, "Gillian Philip", "aab1e845-ba00-41f0-a717-46fd4ba24498"),
@@ -7132,7 +7137,8 @@ mod detection_snapshot_tests {
     #[test]
     fn saved_detection_identity_prefers_persisted_audio_candidate() {
         let dir = tempfile::tempdir().unwrap();
-        let store = Store::open(&dir.path().join("saved-detection.sqlite")).unwrap();
+        let store =
+            crate::storage_open::open_store(&dir.path().join("saved-detection.sqlite")).unwrap();
         let track = models::Track {
             id: "library:mix".into(),
             provider: "bandcamp".into(),
@@ -7157,7 +7163,8 @@ mod detection_snapshot_tests {
     #[test]
     fn saved_detection_identity_rejects_unstable_catalog_identity() {
         let dir = tempfile::tempdir().unwrap();
-        let store = Store::open(&dir.path().join("saved-detection.sqlite")).unwrap();
+        let store =
+            crate::storage_open::open_store(&dir.path().join("saved-detection.sqlite")).unwrap();
         let track = models::Track {
             id: "catalog:unresolved".into(),
             provider: "catalog".into(),
@@ -7503,7 +7510,7 @@ mod track_bookmark_key_tests {
     #[test]
     fn tracks_without_a_detection_source_are_bookmarked_by_recording() {
         let dir = tempfile::tempdir().unwrap();
-        let store = crate::Store::open(&dir.path().join("library.sqlite")).unwrap();
+        let store = crate::storage_open::open_store(&dir.path().join("library.sqlite")).unwrap();
         // An imported row without a provider ID has no detection source.
         let track = crate::models::Track {
             id: "import:partita-no-1".into(),
@@ -11092,7 +11099,7 @@ pub fn run() {
 
             startup_mark("store.open.begin");
             let store =
-                Arc::new(Store::open_observed(&dir.join("burrata.sqlite"), startup_phases::mark).map_err(std::io::Error::other)?);
+                Arc::new(crate::storage_open::open_store_observed(&dir.join("burrata.sqlite"), startup_phases::mark).map_err(std::io::Error::other)?);
             if let factory_reset::Startup::ApplyCredentials { quarantine } = reset_at_startup {
                 let mut warnings = connections::reset_profile_credentials(&store, default_profile)
                     .map_err(std::io::Error::other)?;
@@ -11539,7 +11546,7 @@ pub fn run() {
                         }
                         if rebuild_store.is_none() {
                             let path = rebuild_database.clone();
-                            rebuild_store = tokio::task::spawn_blocking(move || Store::open(&path).map(Arc::new))
+                            rebuild_store = tokio::task::spawn_blocking(move || crate::storage_open::open_store(&path).map(Arc::new))
                                 .await
                                 .ok()
                                 .and_then(|opened| opened.ok());

@@ -2188,7 +2188,7 @@ mod tests {
         let audio = dir.join("selected.flac");
         std::fs::write(&audio, b"synthetic audio identity fixture").unwrap();
         std::fs::write(audio.with_extension("lrc"), "[00:01] Synthetic lyric line").unwrap();
-        let store = crate::Store::open(&dir.join("test.sqlite")).unwrap();
+        let store = crate::storage_open::open_store(&dir.join("test.sqlite")).unwrap();
         let req = request();
         let track = Track {
             id: "local:fixture".into(),

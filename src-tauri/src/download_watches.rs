@@ -600,7 +600,7 @@ mod tests {
     async fn requests_persist_policy_and_cancel_without_a_transfer_slot() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("watches.sqlite");
-        let store = Arc::new(Store::open(&path).unwrap());
+        let store = Arc::new(crate::storage_open::open_store(&path).unwrap());
         let manager = AcquisitionManager::new_for_playback_test(
             store.clone(),
             Arc::new(ConnectionManager::new(store.clone())),
@@ -656,7 +656,8 @@ mod tests {
     #[tokio::test]
     async fn opt_in_and_whole_recording_validation_do_not_create_phantom_jobs() {
         let dir = tempfile::tempdir().unwrap();
-        let store = Arc::new(Store::open(&dir.path().join("invalid.sqlite")).unwrap());
+        let store =
+            Arc::new(crate::storage_open::open_store(&dir.path().join("invalid.sqlite")).unwrap());
         let manager = AcquisitionManager::new_for_playback_test(
             store.clone(),
             Arc::new(ConnectionManager::new(store.clone())),

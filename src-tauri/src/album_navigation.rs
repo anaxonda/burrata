@@ -872,7 +872,7 @@ mod tests {
             ..track()
         };
         let dir = tempfile::tempdir().unwrap();
-        let store = crate::storage::Store::open(&dir.path().join("library.db")).unwrap();
+        let store = crate::storage_open::open_store(&dir.path().join("library.db")).unwrap();
         cache_resolution(
             &store,
             &cache_key(&track),
@@ -1150,7 +1150,7 @@ mod tests {
         use serde_json::json;
         let temp = tempfile::tempdir().unwrap();
         let store = std::sync::Arc::new(
-            crate::storage::Store::open(&temp.path().join("album.sqlite")).unwrap(),
+            crate::storage_open::open_store(&temp.path().join("album.sqlite")).unwrap(),
         );
         let artists = crate::artists::ArtistService::new(store.clone()).unwrap();
         let credentials = crate::artists::ArtistCredentials::default();
@@ -1235,7 +1235,7 @@ mod tests {
         use serde_json::json;
         let temp = tempfile::tempdir().unwrap();
         let store = std::sync::Arc::new(
-            crate::storage::Store::open(&temp.path().join("fallback.sqlite")).unwrap(),
+            crate::storage_open::open_store(&temp.path().join("fallback.sqlite")).unwrap(),
         );
         let artists = crate::artists::ArtistService::new(store.clone()).unwrap();
         let credentials = crate::artists::ArtistCredentials::default();

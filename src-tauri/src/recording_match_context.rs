@@ -353,7 +353,9 @@ mod tests {
     #[test]
     fn verified_artist_credit_alias_cache_is_scoped_to_full_track_input() {
         let directory = tempfile::tempdir().unwrap();
-        let store = Store::open(&directory.path().join("credit-alias-context.sqlite")).unwrap();
+        let store =
+            crate::storage_open::open_store(&directory.path().join("credit-alias-context.sqlite"))
+                .unwrap();
         let artist_id = "80fb9c75-af15-4a6b-9528-715f9ef4ebea";
         let release_id = "1f602996-f661-3611-b25a-93c3337fd76e";
         store
@@ -416,7 +418,10 @@ mod tests {
         use crate::{models::CandidateSource, recording_match::MatchStage};
 
         let directory = tempfile::tempdir().unwrap();
-        let store = Store::open(&directory.path().join("folder-credit-fast-path.sqlite")).unwrap();
+        let store = crate::storage_open::open_store(
+            &directory.path().join("folder-credit-fast-path.sqlite"),
+        )
+        .unwrap();
         let artist_id = "80fb9c75-af15-4a6b-9528-715f9ef4ebea";
         let release_id = "1f602996-f661-3611-b25a-93c3337fd76e";
         store
@@ -636,7 +641,8 @@ mod tests {
     #[test]
     fn exact_isrc_and_runtime_allow_scoped_alias_check_under_unknown_title_gloss() {
         let directory = tempfile::tempdir().unwrap();
-        let store = Store::open(&directory.path().join("alias-gloss.sqlite")).unwrap();
+        let store =
+            crate::storage_open::open_store(&directory.path().join("alias-gloss.sqlite")).unwrap();
         let artist_id = "612d1573-bdea-4657-bfc9-f78593c9ab09";
         store
             .set_retained_provider_cache(
@@ -717,7 +723,9 @@ mod tests {
     #[test]
     fn verified_alias_covers_requested_credit_while_open_ensemble_credit_stays_uncertain() {
         let directory = tempfile::tempdir().unwrap();
-        let store = Store::open(&directory.path().join("open-credit-alias.sqlite")).unwrap();
+        let store =
+            crate::storage_open::open_store(&directory.path().join("open-credit-alias.sqlite"))
+                .unwrap();
         let artist_id = "612d1573-bdea-4657-bfc9-f78593c9ab09";
         store
             .set_retained_provider_cache(
@@ -900,7 +908,9 @@ mod tests {
     #[test]
     fn soulseek_caption_uses_cached_mb_artist_id_name_variant_without_article_heuristic() {
         let directory = tempfile::tempdir().unwrap();
-        let store = Store::open(&directory.path().join("mb-folder-credit.sqlite")).unwrap();
+        let store =
+            crate::storage_open::open_store(&directory.path().join("mb-folder-credit.sqlite"))
+                .unwrap();
         let release_id = "4f7f6950-29cc-448d-a25b-445e383612f1";
         let artist_id = "80fb9c75-af15-4a6b-9528-715f9ef4ebea";
         let source_url = format!("https://musicbrainz.org/release/{release_id}");
@@ -1061,7 +1071,9 @@ mod tests {
     #[test]
     fn exact_recording_release_runtime_is_probable_and_keeps_original_durations() {
         let directory = tempfile::tempdir().unwrap();
-        let store = Store::open(&directory.path().join("release-runtime.sqlite")).unwrap();
+        let store =
+            crate::storage_open::open_store(&directory.path().join("release-runtime.sqlite"))
+                .unwrap();
         let requested = Track {
             provider: "spotify".into(),
             provider_id: "spotify:source".into(),
@@ -1181,7 +1193,9 @@ mod tests {
     #[test]
     fn exact_occurrence_scopes_transliterated_title_and_unclassified_gloss() {
         let directory = tempfile::tempdir().unwrap();
-        let store = Store::open(&directory.path().join("occurrence-title.sqlite")).unwrap();
+        let store =
+            crate::storage_open::open_store(&directory.path().join("occurrence-title.sqlite"))
+                .unwrap();
         let requested = Track {
             provider: "catalog".into(),
             provider_id: "musicbrainz:request".into(),
@@ -1324,7 +1338,9 @@ mod tests {
     #[test]
     fn recording_scoped_credit_variant_resolves_without_runtime_change() {
         let directory = tempfile::tempdir().unwrap();
-        let store = Store::open(&directory.path().join("release-credit.sqlite")).unwrap();
+        let store =
+            crate::storage_open::open_store(&directory.path().join("release-credit.sqlite"))
+                .unwrap();
         let requested = Track {
             provider: "musicbrainz".into(),
             provider_id: "musicbrainz:recording".into(),
@@ -1397,7 +1413,9 @@ mod tests {
         use crate::recording_match::{AlternativeKind, MatchAction, MatchLevel, MatchStage};
 
         let directory = tempfile::tempdir().unwrap();
-        let store = Store::open(&directory.path().join("mb-credit-set-context.sqlite")).unwrap();
+        let store =
+            crate::storage_open::open_store(&directory.path().join("mb-credit-set-context.sqlite"))
+                .unwrap();
         let django_id = "650bf385-6f6d-4992-a3b9-779d144920a4";
         let grappelli_id = "bfc03211-a3a2-4700-8fa3-00968c02c5d0";
         store
