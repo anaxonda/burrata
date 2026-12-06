@@ -23,6 +23,10 @@ use burrata_service::{
         artist_arg, cursor_arg, optional_str_arg, optional_u32_arg, release_arg,
         require_no_arguments, str_arg, string_array, usize_arg,
     },
+    support::{
+        acquisition_preferences, assess_download_source_with_saved_settings, dry_run_requested,
+        planned_change, safe_job,
+    },
     tracks::{
         bounded_query_track_page, project_query_track, query_track_availability,
         query_track_fields, required_track, safe_track, strip_file_fields,
@@ -7653,91 +7657,6 @@ impl AutomationService {
                     .ok_or_else(|| ToolError::bad("volume must be from 0 to 1"))?;
                 self.playback("volume", vec![], None, None, Some(n)).await?
             }
-            "search_audio_sources" => {
-                let providers = string_array(&a, "providers", 10)?;
-                if let Some(track_id) = a.get("trackId").and_then(Value::as_str) {
-                    let track = required_track(&self.store, track_id)?;
-                    let candidates = crate::acquisition::find_candidates(
-                        &track,
-                        &providers,
-                        &self.store.settings().map_err(ToolError::failed)?,
-                    )
-                    .await
-                    .map_err(ToolError::failed)?;
-                    json!({"items":candidates})
-                } else {
-                    let mut tracks = self
-                        .acquisition
-                        .search_audio_tracks(
-                            &str_arg(&a, "query", 500)?,
-                            &providers,
-                            &self.store.settings().map_err(ToolError::failed)?,
-                        )
-                        .await
-                        .map_err(ToolError::failed)?;
-                    let mut warnings = Vec::new();
-                    for track in &mut tracks {
-                        match self.store.cache_track(track) {
-                            Ok(saved) => *track = saved,
-                            Err(e) => warnings.push(e),
-                        }
-                    }
-                    tracks.truncate(100);
-                    json!({"items":tracks.into_iter().map(safe_track).collect::<Vec<_>>(),"warnings":warnings})
-                }
-            }
-            "inspect_audio_source" => {
-                let track = required_track(&self.store, &str_arg(&a, "trackId", 300)?)?;
-                let candidate: Candidate = serde_json::from_value(
-                    a.get("candidate")
-                        .cloned()
-                        .ok_or_else(|| ToolError::bad("An explicit candidate is required"))?,
-                )
-                .map_err(|e| ToolError::bad(e.to_string()))?;
-                let inspected = self
-                    .acquisition
-                    .inspect_formats(
-                        &track,
-                        &candidate,
-                        &self.store.settings().map_err(ToolError::failed)?,
-                    )
-                    .await
-                    .map_err(ToolError::failed)?;
-                json!({"candidate":inspected})
-            }
-            "assess_download_source" => {
-                let track_id = str_arg(&a, "trackId", 300)?;
-                let candidate: Candidate = serde_json::from_value(
-                    a.get("candidate")
-                        .cloned()
-                        .ok_or_else(|| ToolError::bad("An explicit candidate is required"))?,
-                )
-                .map_err(|e| ToolError::bad(e.to_string()))?;
-                json!(assess_download_source_with_saved_settings(
-                    &self.store,
-                    &track_id,
-                    &candidate,
-                )?)
-            }
-            "browse_soulseek_directory" => {
-                let (_cancel, receiver) = tokio::sync::watch::channel(false);
-                let browse = self
-                    .acquisition
-                    .browse_soulseek_directory(
-                        &str_arg(&a, "username", 128)?,
-                        &str_arg(&a, "directory", 2048)?,
-                        receiver,
-                    )
-                    .await
-                    .map_err(ToolError::failed)?;
-                // Browsed peer rows remain catalog cache entries, not Library
-                // membership. This makes returned IDs usable by the explicit
-                // download tool without silently adding them to the Library.
-                for track in &browse.tracks {
-                    self.store.cache_track(track).map_err(ToolError::failed)?;
-                }
-                json!(browse)
-            }
             "get_playback_diagnostics_status" => json!(crate::playback_diagnostics::status()),
             "get_playback_diagnostics_report" => {
                 playback_diagnostics_report(&a, crate::playback_diagnostics::export)?
@@ -7860,11 +7779,6 @@ impl AutomationService {
                     .map_err(ToolError::failed)?;
                 serde_json::to_value(page).map_err(|error| ToolError::failed(error.to_string()))?
             }
-            "get_acquisition_preferences" => {
-                require_no_arguments(&a, name)?;
-                let settings = self.store.settings().map_err(ToolError::failed)?;
-                acquisition_preferences(&settings)
-            }
             "set_live_bpm_enabled" => {
                 let enabled = a
                     .get("enabled")
@@ -7914,21 +7828,6 @@ impl AutomationService {
                     .map_err(ToolError::failed)?;
                 crate::playback_diagnostics::set_enabled(enabled);
                 json!(crate::playback_diagnostics::status())
-            }
-            "start_slskd_search" => {
-                json!({"searchId":self.acquisition.start_slskd_search(&str_arg(&a,"query",500)?).await.map_err(ToolError::failed)?})
-            }
-            "get_slskd_search" => json!(self
-                .acquisition
-                .poll_slskd_search(&str_arg(&a, "searchId", 300)?)
-                .await
-                .map_err(ToolError::failed)?),
-            "cancel_slskd_search" => {
-                self.acquisition
-                    .cancel_slskd_search(&str_arg(&a, "searchId", 300)?)
-                    .await
-                    .map_err(ToolError::failed)?;
-                json!({"cancelled":true})
             }
             "download_candidate" => {
                 let track_id = str_arg(&a, "trackId", 300)?;
@@ -8014,59 +7913,6 @@ impl AutomationService {
                         .map_err(ToolError::failed)?;
                 }
                 json!({"job":safe_job(job),"reused":false})
-            }
-            "download_jobs" => {
-                let offset = usize_arg(&a, "offset", 100000)?.unwrap_or(0);
-                let limit = usize_arg(&a, "limit", MAX_PAGE)?.unwrap_or(25).max(1);
-                let all = self.store.list_jobs().map_err(ToolError::failed)?;
-                let total = all.len();
-                json!({"items":all.into_iter().skip(offset).take(limit).map(safe_job).collect::<Vec<_>>(),"offset":offset,"limit":limit,"total":total,"hasMore":offset.saturating_add(limit)<total})
-            }
-            "retry_download" => {
-                let job_id = str_arg(&a, "jobId", 300)?;
-                if dry_run_requested(&a)? {
-                    let job = self.store.get_job(&job_id).map_err(ToolError::failed)?;
-                    if !matches!(job.state.as_str(), "failed" | "cancelled" | "interrupted") {
-                        return Err(ToolError::failed(
-                            "Only failed, cancelled or interrupted jobs can be retried",
-                        ));
-                    }
-                    return Ok(planned_change(
-                        "retry_download",
-                        json!({
-                            "jobId":job.id, "previousState":job.state, "state":"queued", "progress":0,
-                            "providerValidationOnApply":true
-                        }),
-                    ));
-                }
-                let job = self
-                    .acquisition
-                    .retry(&job_id, self.store.settings().map_err(ToolError::failed)?)
-                    .await
-                    .map_err(ToolError::failed)?;
-                json!({"job":safe_job(job)})
-            }
-            "cancel_download" => {
-                self.acquisition
-                    .cancel(&str_arg(&a, "jobId", 300)?)
-                    .await
-                    .map_err(ToolError::failed)?;
-                json!({"cancelled":true})
-            }
-            "analyze_library" => {
-                let ids = a
-                    .get("assetIds")
-                    .map(|_| string_array(&a, "assetIds", 1000))
-                    .transpose()?;
-                let force = a.get("force").and_then(Value::as_bool).unwrap_or(false);
-                json!({"queued":self.analysis.queue(ids,force).map_err(ToolError::failed)?})
-            }
-            "analysis_status" => {
-                let offset = usize_arg(&a, "offset", 100000)?.unwrap_or(0);
-                let limit = usize_arg(&a, "limit", MAX_PAGE)?.unwrap_or(25).max(1);
-                let all = self.analysis.status().map_err(ToolError::failed)?;
-                let total = all.len();
-                json!({"items":all.into_iter().skip(offset).take(limit).collect::<Vec<_>>(),"offset":offset,"limit":limit,"total":total,"hasMore":offset.saturating_add(limit)<total})
             }
             "export_mixxx_playlist" => {
                 let collection_id = str_arg(&a, "playlistId", 300)?;
@@ -8788,25 +8634,6 @@ fn public_duration_repair_error(error: &str) -> ToolError {
     }
 }
 
-fn acquisition_preferences(settings: &Settings) -> Value {
-    json!({
-        "liveBpmEnabled": settings.live_bpm_enabled,
-        "downloadLayout": settings.download_layout,
-    })
-}
-
-fn dry_run_requested(arguments: &Value) -> Result<bool, ToolError> {
-    arguments.get("dryRun").map_or(Ok(false), |value| {
-        value
-            .as_bool()
-            .ok_or_else(|| ToolError::bad("dryRun must be a boolean"))
-    })
-}
-
-fn planned_change(operation: &str, plan: Value) -> Value {
-    json!({"dryRun":true,"operation":operation,"planned":plan})
-}
-
 fn playlist_dry_run_additions(
     store: &Store,
     playlist_id: &str,
@@ -9463,16 +9290,6 @@ fn catalog_identity_summary(prepared: Option<&Track>, elapsed_ms: u128) -> Value
     })
 }
 
-fn assess_download_source_with_saved_settings(
-    store: &Store,
-    track_id: &str,
-    candidate: &Candidate,
-) -> Result<crate::recording_match::MatchAssessment, ToolError> {
-    let track = required_track(store, track_id)?;
-    crate::download_verification::assess_with_saved_matching_settings(store, &track, candidate)
-        .map_err(ToolError::failed)
-}
-
 fn query_track_scope(scope: AutomationCredentialScope, arguments: &Value) -> Result<(), ToolError> {
     let fields = query_track_fields(arguments)?;
     if scope == AutomationCredentialScope::ReadOnly
@@ -9488,21 +9305,6 @@ fn query_track_scope(scope: AutomationCredentialScope, arguments: &Value) -> Res
     Ok(())
 }
 
-fn safe_job(job: DownloadJob) -> Value {
-    let mut value = serde_json::to_value(job).unwrap_or_else(|_| json!({}));
-    if let Some(object) = value.as_object_mut() {
-        object.remove("outputPath");
-        if let Some(track) = object.get_mut("track") {
-            if let Some(track) = track.as_object_mut() {
-                track.remove("localPath");
-                if let Some(p) = track.get_mut("provenance") {
-                    strip_file_fields(p);
-                }
-            }
-        }
-    }
-    value
-}
 fn strip_native_playback_fields(value: &mut Value) {
     strip_file_fields(value);
     strip_private_playback_urls(value);

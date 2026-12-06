@@ -18,6 +18,7 @@ mod error;
 pub mod handlers;
 mod registry;
 mod spec;
+pub mod support;
 pub mod tracks;
 
 pub use ctx::ServiceCtx;
