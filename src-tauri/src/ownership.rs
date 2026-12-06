@@ -2,14 +2,9 @@
 use crate::{models::Track, AppState, Result};
 use serde::{Deserialize, Serialize};
 
-const MAX_ITEMS: usize = 500;
+pub(crate) use burrata_core::ownership_types::{Decision, Evidence, ProviderRef, RecordingQuery};
 
-#[derive(Clone, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct ProviderRef {
-    pub provider: String,
-    pub id: String,
-}
+const MAX_ITEMS: usize = 500;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -40,37 +35,6 @@ pub(crate) enum OwnershipItem {
         provider_ref: Option<ProviderRef>,
         tracks: Vec<OwnershipTrack>,
     },
-}
-
-pub(crate) struct RecordingQuery {
-    pub track: Track,
-    pub recording_mbids: Vec<String>,
-    pub provider_refs: Vec<ProviderRef>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) enum Evidence {
-    Isrc,
-    Mbid,
-    VerifiedAlias,
-    ExactPolicy,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-#[serde(
-    tag = "status",
-    rename_all = "camelCase",
-    rename_all_fields = "camelCase"
-)]
-pub(crate) enum Decision {
-    Owned {
-        evidence: Evidence,
-        local_asset_id: String,
-        copies: usize,
-    },
-    NotOwned,
-    Ambiguous,
 }
 
 #[derive(Serialize)]

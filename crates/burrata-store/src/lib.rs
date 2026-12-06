@@ -1,6 +1,7 @@
 //! Tauri-free persistence layer for Burrata. Depends only on `burrata-core`.
 
 pub mod change_feed;
+pub mod playlist_incremental;
 pub mod spotify_mb_crosswalk;
 pub mod startup_phases;
 pub mod track_sort_sql;

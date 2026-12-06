@@ -1,7 +1,7 @@
-use crate::browser_bridge::{
+use crate::models::*;
+use burrata_core::browser_import::{
     snapshot_complete, snapshot_warnings, BrowserImportResult, BrowserSnapshot,
 };
-use crate::models::*;
 use icu_normalizer::ComposingNormalizerBorrowed;
 use rusqlite::{
     functions::FunctionFlags, params, Connection, OpenFlags, OptionalExtension, Transaction,
@@ -2137,7 +2137,8 @@ impl Store {
     pub fn save_settings(&self, settings: &Settings) -> Result<()> {
         settings.validate_playback_startup_timeout()?;
         settings.validate_playback_preferences()?;
-        crate::playlist_sync::validate_dj_xml_target_root(&settings.dj_xml_target_music_root)?;
+        burrata_core::dj_target_root::target_root(&settings.dj_xml_target_music_root)
+            .map(|_| ())?;
         let mut settings = settings.clone();
         if settings.download_layout == crate::models::DownloadLayout::ArtistAlbum {
             settings.download_layout = crate::models::DownloadLayout::LidarrJellyfin;
@@ -6611,7 +6612,7 @@ impl Store {
             return Err("The source changed after this preview; prepare a fresh preview".into());
         }
         let changes =
-            crate::collection_imports::changes(old.as_ref(), &saved, snapshot_complete(snapshot));
+            burrata_core::chart_changes::changes(old.as_ref(), &saved, snapshot_complete(snapshot));
         let collection_id: Option<String> = tx
             .query_row(
                 "SELECT collection_id FROM browser_sources WHERE source_url=?1",
@@ -6737,7 +6738,7 @@ impl Store {
             .into_iter()
             .map(|t| hydrate(&conn, t))
             .collect::<Result<_>>()?;
-        chart.tracks = crate::browser_bridge::expand_playlist_occurrences(chart.tracks);
+        chart.tracks = burrata_core::browser_import::expand_playlist_occurrences(chart.tracks);
         Ok(chart)
     }
     pub fn list_snapshots(&self, provider: &str, url: &str) -> Result<Vec<Chart>> {

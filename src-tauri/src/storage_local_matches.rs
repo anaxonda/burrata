@@ -1,8 +1,8 @@
 //! Read-only reuse of registered files across catalog listings. The recording
 //! graph is never merged: each request is checked against the current policy.
 use super::*;
-use crate::ownership::{Decision, Evidence, RecordingQuery};
 use crate::recording_match::{Comparison, MatchAction, MatchLevel, MatchRelationship, MatchStage};
+use burrata_core::ownership_types::{Decision, Evidence, RecordingQuery};
 const CANDIDATE_LIMIT: usize = 64;
 const LISTING_LIMIT: usize = 256;
 
