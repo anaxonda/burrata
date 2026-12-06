@@ -11264,7 +11264,7 @@ pub fn run() {
             let token = format!("{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple());
             let automation = automation::AutomationService::new(app.handle().clone(), Arc::new(app_context::TauriEventSink::new(app.handle().clone())), store.clone(), acquisition.clone(), artists.clone(), connections.clone(), analysis.clone(), history.clone(), dir.clone());
             automation.set_autotag_manager(autotag.clone());
-            let playback = playback::PlaybackService::new(app.handle().clone(), store.clone(), acquisition.clone(), history.clone()).map_err(std::io::Error::other)?;
+            let playback = playback::PlaybackService::new(app.handle().clone(), Arc::new(app_context::TauriEventSink::new(app.handle().clone())), store.clone(), acquisition.clone(), history.clone()).map_err(std::io::Error::other)?;
             let backup_manager = Arc::new(backup_manager::BackupManager::with_playback_and_staging(
                 dir.clone(),
                 store.clone(),

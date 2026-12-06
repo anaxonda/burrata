@@ -143,4 +143,20 @@ mod tests {
             ]
         );
     }
+
+    #[test]
+    fn playback_events_pass_payload_through_unchanged() {
+        let sink = RecordingEventSink::new();
+        let position = json!({"generation":1,"revision":2,"position":3.5,"duration":200.0,"buffering":false,"chapter":null});
+        sink.emit_json("native-playback-position", position.clone());
+        let state = json!({"engine":"native","status":"playing"});
+        assert!(sink
+            .try_emit_json("native-playback-state", state.clone())
+            .is_ok());
+        sink.emit_json("stream-analysis-updated", json!({"id":"r"}));
+        let events = sink.events();
+        assert_eq!(events[0], ("native-playback-position".to_owned(), position));
+        assert_eq!(events[1], ("native-playback-state".to_owned(), state));
+        assert_eq!(events[2].0, "stream-analysis-updated");
+    }
 }

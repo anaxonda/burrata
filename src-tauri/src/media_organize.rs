@@ -598,9 +598,21 @@ pub(crate) async fn start_organize_downloads(
     let store = state.store.clone();
     let automation = state.automation.clone();
     let id = progress.id;
+    let events: Arc<dyn crate::app_context::EventSink> =
+        Arc::new(crate::app_context::TauriEventSink::new(app.clone()));
     tauri::async_runtime::spawn(async move {
-        if let Err(error) =
-            run_batch(&app, store, automation, &jobs, &cancel, id, selection, undo).await
+        if let Err(error) = run_batch(
+            &app,
+            events.as_ref(),
+            store,
+            automation,
+            &jobs,
+            &cancel,
+            id,
+            selection,
+            undo,
+        )
+        .await
         {
             jobs.update(|progress| progress.issues.push(error));
         }
@@ -718,8 +730,17 @@ fn batch_plan(
     Ok((root, entries, skipped))
 }
 
+fn emit_asset_facts_updated(events: &dyn crate::app_context::EventSink, asset_id: &impl Serialize) {
+    crate::app_context::emit(events, "asset-facts-updated", asset_id);
+}
+
+fn emit_sort_availability_updated(events: &dyn crate::app_context::EventSink) {
+    crate::app_context::emit(events, "sort-availability-updated", &());
+}
+
 async fn run_batch(
     app: &tauri::AppHandle,
+    events: &dyn crate::app_context::EventSink,
     store: Arc<Store>,
     automation: Arc<crate::automation::AutomationService>,
     jobs: &OrganizeJobs,
@@ -728,7 +749,7 @@ async fn run_batch(
     selection: Option<Vec<DownloadMoveRequest>>,
     undo: bool,
 ) -> Result<(), String> {
-    use tauri::{Emitter, Manager};
+    use tauri::Manager;
     let _batch_permit = store.try_library_write()?;
     let planner_store = store.clone();
     let planner_automation = automation.clone();
@@ -808,7 +829,7 @@ async fn run_batch(
                 let _ = app
                     .asset_protocol_scope()
                     .allow_file(&entry.request.destination_path);
-                let _ = app.emit("asset-facts-updated", &asset_id);
+                emit_asset_facts_updated(events, &asset_id);
                 jobs.update(|progress| {
                     progress.moved += 1;
                     if let MoveResult::CleanupPending(error) = result {
@@ -849,12 +870,32 @@ async fn run_batch(
             }
         });
     }
-    let _ = app.emit("sort-availability-updated", ());
+    emit_sort_availability_updated(events);
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn organize_events_go_through_sink() {
+        let sink = crate::app_context::RecordingEventSink::new();
+        super::emit_asset_facts_updated(sink.as_ref(), &"asset-1");
+        super::emit_sort_availability_updated(sink.as_ref());
+        assert_eq!(
+            sink.events(),
+            vec![
+                (
+                    "asset-facts-updated".to_owned(),
+                    serde_json::json!("asset-1")
+                ),
+                (
+                    "sort-availability-updated".to_owned(),
+                    serde_json::Value::Null
+                ),
+            ]
+        );
+    }
+
     use super::*;
 
     fn fixture(root: &Path) -> (Store, OrganizeEntry) {

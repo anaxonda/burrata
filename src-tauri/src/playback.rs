@@ -25,7 +25,7 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use tauri::{Emitter, Manager};
+use tauri::Manager;
 use tokio::sync::{mpsc, watch};
 
 const SESSION_KEY: &str = "nativePlaybackSession.v1";
@@ -1956,6 +1956,7 @@ fn persist_playback_state<E>(
 
 struct Inner {
     app: tauri::AppHandle,
+    events: Arc<dyn crate::app_context::EventSink>,
     store: Arc<Store>,
     acquisition: Arc<AcquisitionManager>,
     history: Arc<PlaybackHistory>,
@@ -2419,6 +2420,7 @@ async fn migrate_only_if_pending(
 impl PlaybackService {
     pub fn new(
         app: tauri::AppHandle,
+        event_sink: Arc<dyn crate::app_context::EventSink>,
         store: Arc<Store>,
         acquisition: Arc<AcquisitionManager>,
         history: Arc<PlaybackHistory>,
@@ -2453,13 +2455,14 @@ impl PlaybackService {
         }
         let observed_analysis = crate::observed_analysis::ObservedAnalysis::new(store.clone());
         let (persistence_requested, mut persistence_requests) = watch::channel(0u64);
-        let analysis_event_app = app.clone();
+        let analysis_events = event_sink.clone();
         observed_analysis.set_event_sink(Arc::new(move |payload| {
-            let _ = analysis_event_app.emit("stream-analysis-updated", payload);
+            analysis_events.emit_json("stream-analysis-updated", payload);
         }));
         let service = Arc::new(Self {
             inner: Arc::new(Inner {
                 app,
+                events: event_sink,
                 observed_analysis,
                 store,
                 acquisition,
@@ -4029,7 +4032,13 @@ impl PlaybackService {
         }
         self.inner.updates.send_replace(lite);
         if self.native_enabled() {
-            if self.inner.app.emit("native-playback-state", full).is_ok() && include_queue {
+            if self
+                .inner
+                .events
+                .try_emit_json("native-playback-state", full)
+                .is_ok()
+                && include_queue
+            {
                 let mut s = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
                 if s.queue_revision == queue_revision {
                     s.published_queue_revision = Some(queue_revision);
@@ -6384,7 +6393,7 @@ impl PlaybackService {
                     }
                     (s.position, s.duration, s.revision, save, s.chapter())
                 };
-                let _=self.inner.app.emit("native-playback-position",json!({"generation":generation,"revision":revision,"position":position,"duration":duration,"buffering":false,"chapter":lite}));
+                self.inner.events.emit_json("native-playback-position",json!({"generation":generation,"revision":revision,"position":position,"duration":duration,"buffering":false,"chapter":lite}));
                 self.inner.updates.send_modify(|snapshot| {
                     if snapshot["generation"].as_u64() == Some(generation) {
                         snapshot["position"] = json!(position);

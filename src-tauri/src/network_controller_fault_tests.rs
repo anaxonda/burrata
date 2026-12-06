@@ -76,6 +76,9 @@ async fn network_faults_use_controller_recovery_and_preserve_user_intent() {
         );
         let service = PlaybackService::new(
             app.handle().clone(),
+            Arc::new(crate::app_context::TauriEventSink::new(
+                app.handle().clone(),
+            )),
             fixture.store.clone(),
             Arc::new(fixture.acquisition.clone()),
             history,
