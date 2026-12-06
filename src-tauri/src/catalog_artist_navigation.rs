@@ -751,6 +751,7 @@ pub(crate) async fn resolve(
 }
 
 /// Read-only preview tool for evaluating linking rules across presets without writing any links.
+#[allow(dead_code)]
 pub(crate) async fn preview_artist_links(
     state: &AppState,
     anchor: ArtistRef,
@@ -763,6 +764,27 @@ pub(crate) async fn preview_artist_links(
         PROVIDERS,
     )
     .await
+}
+
+/// Same as [`preview_artist_links`] for callers that hold the services rather
+/// than the whole `AppState` (so no state guard is held across the await).
+pub(crate) async fn preview_artist_links_with(
+    store: &crate::storage::Store,
+    artists: &crate::artists::ArtistService,
+    connections: &std::sync::Arc<crate::connections::ConnectionManager>,
+    remote_playlists: &crate::remote_playlists::RemotePlaylistService,
+    discovery: &crate::discovery::DiscoveryService,
+    anchor: ArtistRef,
+    custom_settings: Option<ArtistLinkingSettings>,
+) -> Result<ArtistLinkPreview, String> {
+    let sources = NavigationSources {
+        store,
+        artists,
+        connections,
+        remote_playlists: Some(remote_playlists),
+        discovery: Some(discovery),
+    };
+    preview_from_sources(&sources, anchor, custom_settings, PROVIDERS).await
 }
 
 async fn preview_from_sources(

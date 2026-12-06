@@ -4119,7 +4119,9 @@ impl Drop for PendingAutomationAudit<'_> {
 }
 
 pub struct AutomationService {
+    /// Window-bound work only (webview lookup, artwork probe, UI capture).
     app: tauri::AppHandle,
+    ctx: Arc<dyn crate::app_context::AppContext>,
     events: Arc<dyn crate::app_context::EventSink>,
     store: Arc<Store>,
     acquisition: Arc<AcquisitionManager>,
@@ -4184,9 +4186,14 @@ impl AutomationService {
         crate::app_context::try_emit(self.events.as_ref(), event, payload)
     }
 
+    /// Run `f` against the managed app state, if it is registered yet.
+    fn state_with<R>(&self, f: impl FnOnce(&crate::AppState) -> R) -> Option<R> {
+        crate::app_context::with_app_state(self.ctx.as_ref(), f)
+    }
+
     pub fn new(
         app: tauri::AppHandle,
-        events: Arc<dyn crate::app_context::EventSink>,
+        ctx: Arc<dyn crate::app_context::AppContext>,
         store: Arc<Store>,
         acquisition: Arc<AcquisitionManager>,
         artists: Arc<ArtistService>,
@@ -4195,8 +4202,10 @@ impl AutomationService {
         history: Arc<PlaybackHistory>,
         data_dir: PathBuf,
     ) -> Arc<Self> {
+        let events = ctx.events();
         let service = Arc::new(Self {
             app,
+            ctx,
             events,
             store,
             acquisition,
@@ -4385,7 +4394,7 @@ impl AutomationService {
                 }
             }
         }
-        if let Some(app_state) = self.app.try_state::<crate::AppState>() {
+        self.state_with(|app_state| {
             let managed = app_state.managed_provider_session.status();
             if let Some(object) = status.as_object_mut() {
                 object.insert(
@@ -4396,15 +4405,12 @@ impl AutomationService {
                     object.insert("diagnostics".into(), json!({"storeConnectionWait":metrics}));
                 }
             }
-        }
+        });
         status
     }
     fn status_summary(&self) -> Result<Value, ToolError> {
         let state = self.playback_tracking_snapshot();
-        let accounts = self
-            .app
-            .try_state::<crate::AppState>()
-            .map(|app| app.managed_provider_session.status());
+        let accounts = self.state_with(|app| app.managed_provider_session.status());
         let (downloads, analyses) = self.store.with_backup_connection(|connection| {
             let downloads = connection.query_row(
                 "SELECT COUNT(*) FROM download_jobs WHERE state NOT IN ('completed','failed','interrupted','cancelled')",
@@ -4627,16 +4633,15 @@ impl AutomationService {
         } else {
             sanitize_playback_layout(report).map(|mut report| {
             let snapshot = self.playback_snapshot_page(0, 1);
-            let own_directory = self.app.path().app_data_dir().ok().map(|path| path.join("artwork"));
+            let own_directory = self.ctx.app_data_dir().ok().map(|path| path.join("artwork"));
             let cached_path = snapshot["track"]["artworkFilePath"].as_str().map(std::path::Path::new);
             let in_own_directory = cached_path.zip(own_directory.as_ref()).is_some_and(|(path, directory)| path.parent() == Some(directory.as_path()));
-            let scope = self.app.asset_protocol_scope();
             report["nativeArtwork"] = json!({
                 "cachedPathPresent":cached_path.is_some(),
                 "cachedPathInOwnDirectory":in_own_directory,
                 "cachedFileExists":in_own_directory && cached_path.is_some_and(std::path::Path::is_file),
-                "cachedFileGranted":in_own_directory && cached_path.is_some_and(|path|scope.is_allowed(path)),
-                "cacheDirectoryGranted":own_directory.is_some_and(|path|scope.is_allowed(path.join("scope-check.jpg")))
+                "cachedFileGranted":in_own_directory && cached_path.is_some_and(|path|self.ctx.asset_file_allowed(path)),
+                "cacheDirectoryGranted":own_directory.is_some_and(|path|self.ctx.asset_file_allowed(&path.join("scope-check.jpg")))
             });
             report
             })
@@ -4838,8 +4843,7 @@ impl AutomationService {
     async fn interact_queue_ui(&self, arguments: &Value) -> Result<Value, ToolError> {
         let action = parse_queue_ui_action(arguments)?;
         let data = self
-            .app
-            .path()
+            .ctx
             .app_data_dir()
             .map_err(|_| ToolError::failed("App data is unavailable"))?;
         if !queue_ui_profile_allowed(&data) {
@@ -6002,9 +6006,8 @@ impl AutomationService {
 
     async fn capabilities(&self) -> Result<Value, ToolError> {
         let managed = self
-            .app
-            .try_state::<crate::AppState>()
-            .is_some_and(|app| app.managed_provider_session.status().enabled);
+            .state_with(|app| app.managed_provider_session.status().enabled)
+            .unwrap_or(false);
         let soulseek = self
             .connections
             .settings()
@@ -6056,11 +6059,10 @@ impl AutomationService {
             .map_err(|e| ToolError::failed(e.to_string()))?,
             "request_browser_import" => {
                 let url = str_arg(&a, "url", 4096)?;
-                let state = self
-                    .app
-                    .try_state::<crate::AppState>()
+                let browser = self
+                    .state_with(|state| state.browser.clone())
                     .ok_or_else(|| ToolError::failed("Browser companion unavailable"))?;
-                json!({"requestId":state.browser.request_import(&url).map_err(ToolError::failed)?,"status":"queued","browserStatus":state.browser.status()})
+                json!({"requestId":browser.request_import(&url).map_err(ToolError::failed)?,"status":"queued","browserStatus":browser.status()})
             }
             "preview_collection_import" => {
                 let url = str_arg(&a, "url", 4096)?;
@@ -6145,19 +6147,15 @@ impl AutomationService {
 
             "preview_verification_playlist_intent" => {
                 let request = parse_verification_intent_approval(&a, false)?;
-                self.app
-                    .try_state::<crate::AppState>()
+                self.state_with(|state| state.managed_provider_session.clone())
                     .ok_or_else(|| ToolError::failed("Provider session unavailable"))?
-                    .managed_provider_session
                     .preview_verification_playlist_intent(&request.provider)
                     .map_err(ToolError::failed)?
             }
             "apply_verification_playlist_intent" => {
                 let request = parse_verification_intent_approval(&a, true)?;
-                self.app
-                    .try_state::<crate::AppState>()
+                self.state_with(|state| state.managed_provider_session.clone())
                     .ok_or_else(|| ToolError::failed("Provider session unavailable"))?
-                    .managed_provider_session
                     .apply_verification_playlist_intent(
                         &request.provider,
                         request.intent_id.as_deref().unwrap(),
@@ -6172,12 +6170,10 @@ impl AutomationService {
                     .get("provider")
                     .and_then(Value::as_str)
                     .ok_or_else(|| ToolError::failed("Choose Spotify or YouTube"))?;
-                let app_state = self
-                    .app
-                    .try_state::<crate::AppState>()
+                let session = self
+                    .state_with(|state| state.managed_provider_session.clone())
                     .ok_or_else(|| ToolError::failed("Provider session is unavailable"))?;
-                app_state
-                    .managed_provider_session
+                session
                     .create_verification_playlist(provider)
                     .await
                     .map_err(ToolError::failed)?
@@ -6189,11 +6185,10 @@ impl AutomationService {
             | "return_youtube_login_to_music"
             | "start_managed_provider_background"
             | "stop_managed_provider_session" => {
-                let app_state = self
-                    .app
-                    .try_state::<crate::AppState>()
+                let session = self
+                    .state_with(|state| state.managed_provider_session.clone())
                     .ok_or_else(|| ToolError::failed("Provider session is unavailable"))?;
-                let session = &app_state.managed_provider_session;
+                let session = &session;
                 let status = match name {
                     "get_managed_provider_session_status" => session.status(),
                     "start_managed_provider_background" => {
@@ -6323,11 +6318,9 @@ impl AutomationService {
                     ));
                 }
                 let state = self
-                    .app
-                    .try_state::<crate::AppState>()
+                    .state_with(|state| state.provider_reads.clone())
                     .ok_or_else(|| ToolError::failed("Provider read registry is unavailable"))?;
                 let guard = state
-                    .provider_reads
                     .begin(Uuid::new_v4().to_string())
                     .map_err(|_| ToolError::failed("Recording verification is unavailable"))?;
                 let started = std::time::Instant::now();
@@ -6359,11 +6352,9 @@ impl AutomationService {
                 // cache proof, but this diagnostic never writes tags or playback state.
                 let track = required_track(&self.store, &track_id)?;
                 let app_state = self
-                    .app
-                    .try_state::<crate::AppState>()
+                    .state_with(|state| state.provider_reads.clone())
                     .ok_or_else(|| ToolError::failed("Remote read registry is unavailable"))?;
                 let guard = app_state
-                    .provider_reads
                     .begin(Uuid::new_v4().to_string())
                     .map_err(|_| ToolError::failed("Catalog identity read is unavailable"))?;
                 let started = std::time::Instant::now();
@@ -6429,15 +6420,11 @@ impl AutomationService {
                     return Err(ToolError::bad("requestId must be a UUID"));
                 }
                 let app_state = self
-                    .app
-                    .try_state::<crate::AppState>()
+                    .state_with(|state| state.provider_reads.clone())
                     .ok_or_else(|| ToolError::failed("Remote read registry is unavailable"))?;
                 let remote = self.remote_service()?;
                 let artists = self.artists.clone();
-                let guard = app_state
-                    .provider_reads
-                    .begin(request_id)
-                    .map_err(ToolError::failed)?;
+                let guard = app_state.begin(request_id).map_err(ToolError::failed)?;
                 let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
                 if let Some(recording_id) = musicbrainz_recording_id_hint.as_deref() {
                     let status = remote
@@ -6486,11 +6473,9 @@ impl AutomationService {
                 let artist_id = spotify_id_arg(&a, "artistId")?;
                 let cursor = numeric_spotify_cursor_arg(&a)?;
                 let state = self
-                    .app
-                    .try_state::<crate::AppState>()
+                    .state_with(|state| state.provider_reads.clone())
                     .ok_or_else(|| ToolError::failed("Remote read registry is unavailable"))?;
                 let page = state
-                    .provider_reads
                     .run(Some(Uuid::new_v4().to_string()), || async {
                         service
                             .browse_artist_tracks(&artist_id, cursor.as_deref())
@@ -6528,13 +6513,11 @@ impl AutomationService {
                     ),
                 };
                 let state = self
-                    .app
-                    .try_state::<crate::AppState>()
+                    .state_with(|state| state.provider_reads.clone())
                     .ok_or_else(|| ToolError::failed("Remote read registry is unavailable"))?;
                 let page = state
-                    .provider_reads
                     .run(Some(Uuid::new_v4().to_string()), || async {
-                        let settings = state.store.settings()?;
+                        let settings = self.store.settings()?;
                         crate::youtube_channel::browse_youtube_channel_videos(
                             &owner_id,
                             cursor.as_deref(),
@@ -6579,11 +6562,9 @@ impl AutomationService {
                 }
                 let service = self.remote_service()?;
                 let state = self
-                    .app
-                    .try_state::<crate::AppState>()
+                    .state_with(|state| state.provider_reads.clone())
                     .ok_or_else(|| ToolError::failed("Remote read registry is unavailable"))?;
                 let result = state
-                    .provider_reads
                     .run(Some(Uuid::new_v4().to_string()), || async {
                         service.inspect_spotify_profile_page(&request).await
                     })
@@ -6601,11 +6582,9 @@ impl AutomationService {
                 request.validate().map_err(ToolError::bad)?;
                 let service = self.remote_service()?;
                 let state = self
-                    .app
-                    .try_state::<crate::AppState>()
+                    .state_with(|state| state.provider_reads.clone())
                     .ok_or_else(|| ToolError::failed("Remote read registry is unavailable"))?;
                 let result = state
-                    .provider_reads
                     .run(Some(Uuid::new_v4().to_string()), || async {
                         service.inspect_spotify_artist_page(&request).await
                     })
@@ -6623,11 +6602,9 @@ impl AutomationService {
                 }
                 let service = self.remote_service()?;
                 let state = self
-                    .app
-                    .try_state::<crate::AppState>()
+                    .state_with(|state| state.provider_reads.clone())
                     .ok_or_else(|| ToolError::failed("Remote read registry is unavailable"))?;
                 let result = state
-                    .provider_reads
                     .run(Some(Uuid::new_v4().to_string()), || async {
                         service.inspect_youtube_library_page().await
                     })
@@ -6644,13 +6621,11 @@ impl AutomationService {
                 request.validate().map_err(ToolError::bad)?;
                 let service = self.remote_service()?;
                 let state = self
-                    .app
-                    .try_state::<crate::AppState>()
+                    .state_with(|state| state.provider_reads.clone())
                     .ok_or_else(|| ToolError::failed("Remote read registry is unavailable"))?;
                 // A distinct guard prevents this diagnostic read from sharing cancellation
                 // state with UI navigation or any other provider read.
                 let result = state
-                    .provider_reads
                     .run(Some(Uuid::new_v4().to_string()), || async {
                         service
                             .inspect_youtube_playlist_page(
@@ -7613,13 +7588,18 @@ impl AutomationService {
                     .map(serde_json::from_value)
                     .transpose()
                     .map_err(|error| ToolError::bad(error.to_string()))?;
-                let state = self
-                    .app
-                    .try_state::<crate::AppState>()
+                let (remote_playlists, discovery) = self
+                    .state_with(|state| (state.remote_playlists.clone(), state.discovery.clone()))
                     .ok_or_else(|| ToolError::failed("Artist link preview is unavailable"))?;
                 serde_json::to_value(
-                    crate::catalog_artist_navigation::preview_artist_links(
-                        &state, artist, settings,
+                    crate::catalog_artist_navigation::preview_artist_links_with(
+                        &self.store,
+                        &self.artists,
+                        &self.connections,
+                        &remote_playlists,
+                        &discovery,
+                        artist,
+                        settings,
                     )
                     .await
                     .map_err(ToolError::failed)?,
@@ -7851,13 +7831,13 @@ impl AutomationService {
             }
             "identify_playing_track" => {
                 let capture_id = parse_identification_capture_id(&a, false)?;
-                let state = self
-                    .app
-                    .try_state::<crate::AppState>()
+                let playback = self
+                    .state_with(|state| state.playback.clone())
                     .ok_or_else(|| ToolError::failed("Playback identification is unavailable"))?;
-                if state.playback.native_enabled() {
+                if playback.native_enabled() {
                     serde_json::to_value(
-                        crate::identify_playing_track(state, capture_id)
+                        playback
+                            .identify_playing_track_for(capture_id)
                             .await
                             .map_err(ToolError::failed)?,
                     )
@@ -7869,20 +7849,20 @@ impl AutomationService {
             "cancel_playing_track_identification" => {
                 let capture_id = parse_identification_capture_id(&a, true)?
                     .ok_or_else(|| ToolError::bad("captureId is required"))?;
-                let state = self
-                    .app
-                    .try_state::<crate::AppState>()
-                    .ok_or_else(|| ToolError::failed("Playback identification is unavailable"))?;
                 // These are explicit ID-scoped calls to the native and
                 // WebView registries plus the owned WebView UI request. Calling
                 // both registries records a bounded pre-cancel tombstone if
                 // identify has not reached its backend yet. No arbitrary
                 // command name or invoke payload is accepted.
-                let backend_cancelled = cancel_identification_registries(
-                    &capture_id,
-                    |id| state.playback.cancel_playing_track_identification(id),
-                    |id| state.webview_identification.cancel_pcm_capture(id),
-                );
+                let backend_cancelled = self
+                    .state_with(|state| {
+                        cancel_identification_registries(
+                            &capture_id,
+                            |id| state.playback.cancel_playing_track_identification(id),
+                            |id| state.webview_identification.cancel_pcm_capture(id),
+                        )
+                    })
+                    .ok_or_else(|| ToolError::failed("Playback identification is unavailable"))?;
                 let ui_cancelled = self.cancel_identify_request(&capture_id);
                 json!({"cancelled":backend_cancelled || ui_cancelled})
             }

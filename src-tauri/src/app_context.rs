@@ -50,6 +50,8 @@ pub trait AppContext: Send + Sync + 'static {
     fn restart(&self);
     /// Grant the webview asset protocol read access to `path`.
     fn allow_asset_file(&self, path: &Path) -> Result<(), String>;
+    /// Whether the webview asset protocol may currently read `path`.
+    fn asset_file_allowed(&self, path: &Path) -> bool;
     /// Run `f` against the managed [`crate::AppState`] if it is registered yet.
     /// Returns false when state is not available (before setup completes).
     /// Prefer the [`with_app_state`] helper, which returns `f`'s result.
@@ -124,6 +126,10 @@ impl AppContext for TauriAppContext {
             .map_err(|e| e.to_string())
     }
 
+    fn asset_file_allowed(&self, path: &Path) -> bool {
+        self.app.asset_protocol_scope().is_allowed(path)
+    }
+
     fn visit_app_state(&self, f: &mut dyn FnMut(&crate::AppState)) -> bool {
         match self.app.try_state::<crate::AppState>() {
             Some(state) => {
@@ -179,6 +185,9 @@ mod tests {
         fn restart(&self) {}
         fn allow_asset_file(&self, _: &Path) -> Result<(), String> {
             Ok(())
+        }
+        fn asset_file_allowed(&self, _: &Path) -> bool {
+            false
         }
         fn visit_app_state(&self, _: &mut dyn FnMut(&crate::AppState)) -> bool {
             false
