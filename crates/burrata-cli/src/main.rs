@@ -208,9 +208,45 @@ fn interpret_call(status: u16, body: &Value) -> Result<Value, String> {
     }
 }
 
+// ---------- Errors ----------
+
+/// Exit codes: 0 ok, 2 usage, 3 app unreachable, 4 tool error.
+#[derive(Debug, PartialEq)]
+enum CliError {
+    Usage(String),
+    Unreachable(String),
+    Tool(String),
+}
+
+impl CliError {
+    fn code(&self) -> i32 {
+        match self {
+            CliError::Usage(_) => 2,
+            CliError::Unreachable(_) => 3,
+            CliError::Tool(_) => 4,
+        }
+    }
+    fn message(&self) -> &str {
+        match self {
+            CliError::Usage(m) | CliError::Unreachable(m) | CliError::Tool(m) => m,
+        }
+    }
+}
+
+impl From<String> for CliError {
+    fn from(s: String) -> Self {
+        CliError::Usage(s)
+    }
+}
+impl From<&str> for CliError {
+    fn from(s: &str) -> Self {
+        CliError::Usage(s.to_string())
+    }
+}
+
 // ---------- Requests ----------
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, PartialEq, Clone)]
 struct Call {
     tool: String,
     args: Value,
@@ -247,54 +283,383 @@ fn build_generic(tool: &str, json_arg: Option<&str>, kvs: &[String]) -> Result<C
     })
 }
 
+#[derive(Debug, PartialEq, Clone, Copy)]
+enum Format {
+    Json,
+    Compact,
+    Table,
+}
+
+fn parse_format(v: &str) -> Result<Format, String> {
+    match v {
+        "json" => Ok(Format::Json),
+        "compact" => Ok(Format::Compact),
+        "table" => Ok(Format::Table),
+        _ => Err("--format must be json, compact or table".into()),
+    }
+}
+
+/// How a result is turned into rows.
+#[derive(Debug, PartialEq, Clone, Copy)]
+enum Shape {
+    Tracks,
+    History,
+    Playlists,
+    Stations,
+    Jobs,
+    ArtistSearch,
+    Releases,
+    Collabs,
+    Entities,
+    Discover,
+    Record,
+}
+
+impl Shape {
+    fn default_fields(self) -> &'static [&'static str] {
+        match self {
+            Shape::Tracks => &["id", "artist", "title", "album", "durationSeconds"],
+            Shape::History => &["playedAt", "track.artist", "track.title", "provider"],
+            Shape::Playlists => &[
+                "playlist.id",
+                "playlist.name",
+                "playlist.trackCount",
+                "sourceProvider",
+            ],
+            Shape::Stations => &["id", "name", "provider", "country", "codec"],
+            Shape::Jobs => &["id", "state", "progress", "track.artist", "track.title"],
+            Shape::ArtistSearch => &["ref", "name", "artistType", "country", "disambiguation"],
+            Shape::Releases => &["ref", "title", "year", "primaryType", "trackCount", "label"],
+            Shape::Collabs => &["date", "credits", "description"],
+            Shape::Entities => &["id", "kind", "name", "artist", "trackCount"],
+            Shape::Discover => &["sourceId", "kind", "id", "title", "subtitle"],
+            Shape::Record => &[],
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Clone)]
+struct Query {
+    call: Call,
+    shape: Shape,
+    /// The tool pages itself via offset/limit; otherwise results are sliced locally.
+    server_paged: bool,
+    /// Key to unwrap from the result before rendering.
+    unwrap: Option<&'static str>,
+    mutating: bool,
+}
+
+#[derive(Debug, PartialEq, Clone)]
+enum ArtistTarget {
+    Name(String),
+    Ref { provider: String, id: String },
+}
+
+#[derive(Debug, PartialEq, Clone, Copy)]
+enum Section {
+    Overview,
+    Discography,
+    Tracks,
+    Collaborations,
+    History,
+}
+
+#[derive(Debug, PartialEq, Clone)]
+struct ArtistReq {
+    target: ArtistTarget,
+    section: Section,
+    cursor: Option<String>,
+    release_type: Option<String>,
+}
+
+#[derive(Debug, PartialEq, Clone)]
+struct ReleaseReq {
+    artist: ArtistTarget,
+    provider: String,
+    id: String,
+    editions: bool,
+    cursor: Option<String>,
+}
+
 #[derive(Debug, PartialEq)]
 enum Action {
+    Help,
     Tools,
-    Call(Call),
     Now,
+    Call(Call),
+    Query(Query),
+    Artist(ArtistReq),
+    Release(ReleaseReq),
+}
+
+#[derive(Debug)]
+struct Globals {
+    raw: bool,
+    read_only: bool,
+    data_dir: Option<PathBuf>,
+    format: Format,
+    fields: Option<Vec<String>>,
+    limit: Option<u64>,
+    offset: Option<u64>,
 }
 
 struct Parsed {
     action: Action,
-    raw: bool,
-    read_only: bool,
-    data_dir: Option<PathBuf>,
+    g: Globals,
 }
 
-const USAGE: &str = "usage: burrata-cli [--read-only] [--raw] [--data-dir DIR] <command>
-commands:
+const USAGE: &str = "usage: burrata-cli [global options] <command> [args]
+global options:
+  --format json|compact|table   output format (default compact: one line per item)
+  --fields a,b,c                columns/fields to show (dotted paths, e.g. track.title)
+  --limit N  --offset N         page size and start (default limit 25)
+  --raw                         print the untouched tool result as one JSON line
+  --read-only                   use the read-scoped credential; refuse mutating commands
+  --data-dir DIR                discovery directory (or BURRATA_DATA_DIR)
+data commands (read-only):
+  library [QUERY] [--view library|favorites|shortlist|collections] [--collection ID]
+          [--sort FIELD[:asc|desc]] [--availability all|local|not-local|missing]
+          [--provider P] [--min-duration S] [--max-duration S] [--kind artist|album]
+  artist <name|provider:id> [--section overview|discography|tracks|collaborations|history]
+          [--cursor C] [--type album|ep|single|...]
+  album|release <provider:id> --artist <name|ref> [--editions] [--cursor C]
+  album|release <title>       saved library albums matching a title
+  playlists | playlist <id> [--snapshot ID]
+  history [QUERY] [--artist NAME] [--provider P] [--station ID] [--from DATE] [--to DATE]
+          [--sort newest|oldest|FIELD[:dir]] [--availability all|downloaded|not-downloaded]
+          [--min-duration S] [--max-duration S]
+  radio | radio search <q> [--country C] [--tag T] | radio info <id>
+  downloads                   download jobs
+  search <q> [--source a,b] [--kind artist,album,...] [--cursor C] [--page N]
+  queue | track <id> | status | now
+mutating commands (refused with --read-only):
+  play | pause | next | prev | volume <0-100> | radio play <id>
+other:
   tools                       list automation tools
   call <tool> [--json JSON] [--arg key=value ...]
-  status | now | play | pause | next | prev
-  queue [--limit N] | search <query> | history [--artist NAME] [--limit N]
-  volume <0-100>";
+  help
+exit codes: 0 ok, 2 usage, 3 app not running/unreachable, 4 tool error";
 
-fn parse_limit(v: &str) -> Result<u64, String> {
-    v.parse::<u64>()
-        .ok()
-        .filter(|n| *n >= 1)
-        .ok_or_else(|| "--limit must be a positive integer".to_string())
+const DEFAULT_LIMIT: u64 = 25;
+
+fn parse_num(flag: &str, v: &str, min: u64) -> Result<u64, String> {
+    v.parse::<u64>().ok().filter(|n| *n >= min).ok_or_else(|| {
+        if min >= 1 {
+            format!("{flag} must be a positive integer")
+        } else {
+            format!("{flag} must be a non-negative integer")
+        }
+    })
+}
+
+#[derive(Debug, Default)]
+struct Opts {
+    pos: Vec<String>,
+    vals: std::collections::HashMap<String, String>,
+    flags: std::collections::HashSet<String>,
+}
+
+impl Opts {
+    fn val(&self, k: &str) -> Option<&str> {
+        self.vals.get(k).map(|s| s.as_str())
+    }
+    fn has(&self, k: &str) -> bool {
+        self.flags.contains(k)
+    }
+    fn pos_text(&self) -> Option<String> {
+        let t = self.pos.join(" ");
+        (!t.trim().is_empty()).then_some(t)
+    }
+}
+
+fn parse_opts(rest: &[String], valued: &[&str], bools: &[&str]) -> Result<Opts, String> {
+    let mut o = Opts::default();
+    let mut i = 0;
+    while i < rest.len() {
+        let a = rest[i].as_str();
+        if valued.contains(&a) {
+            let v = rest
+                .get(i + 1)
+                .ok_or_else(|| format!("{a} needs a value"))?;
+            o.vals.insert(a.to_string(), v.clone());
+            i += 2;
+        } else if bools.contains(&a) {
+            o.flags.insert(a.to_string());
+            i += 1;
+        } else if a.starts_with("--") {
+            return Err(format!("unknown option: {a}"));
+        } else {
+            o.pos.push(rest[i].clone());
+            i += 1;
+        }
+    }
+    Ok(o)
+}
+
+fn page_args(g: &Globals, default: u64, max: u64) -> Map<String, Value> {
+    let mut m = Map::new();
+    m.insert(
+        "limit".into(),
+        json!(g.limit.unwrap_or(default).clamp(1, max)),
+    );
+    if let Some(o) = g.offset.filter(|o| *o > 0) {
+        m.insert("offset".into(), json!(o));
+    }
+    m
+}
+
+fn query(
+    tool: &str,
+    args: Map<String, Value>,
+    shape: Shape,
+    server_paged: bool,
+    unwrap: Option<&'static str>,
+) -> Action {
+    Action::Query(Query {
+        call: Call {
+            tool: tool.into(),
+            args: Value::Object(args),
+        },
+        shape,
+        server_paged,
+        unwrap,
+        mutating: false,
+    })
+}
+
+fn mutating(tool: &str, args: Value) -> Action {
+    Action::Query(Query {
+        call: Call {
+            tool: tool.into(),
+            args,
+        },
+        shape: Shape::Record,
+        server_paged: true,
+        unwrap: None,
+        mutating: true,
+    })
+}
+
+const ARTIST_PROVIDERS: &[&str] = &["musicbrainz", "discogs", "youtube-music", "bandcamp"];
+
+/// `provider:id` for a known catalog provider, otherwise a free-text name.
+fn parse_artist_target(s: &str) -> ArtistTarget {
+    if let Some((p, id)) = s.split_once(':') {
+        if ARTIST_PROVIDERS.contains(&p) && !id.is_empty() {
+            return ArtistTarget::Ref {
+                provider: p.into(),
+                id: id.into(),
+            };
+        }
+    }
+    ArtistTarget::Name(s.to_string())
+}
+
+fn parse_section(v: &str) -> Result<Section, String> {
+    Ok(match v {
+        "overview" => Section::Overview,
+        "discography" => Section::Discography,
+        "tracks" => Section::Tracks,
+        "collaborations" => Section::Collaborations,
+        "history" => Section::History,
+        _ => {
+            return Err(
+                "--section must be overview, discography, tracks, collaborations or history".into(),
+            )
+        }
+    })
+}
+
+/// Split `field[:asc|desc]` into the sort field and optional direction.
+fn parse_sort(v: &str) -> Result<(String, Option<&'static str>), String> {
+    match v.split_once(':') {
+        None => Ok((v.to_string(), None)),
+        Some((f, "asc")) if !f.is_empty() => Ok((f.to_string(), Some("asc"))),
+        Some((f, "desc")) if !f.is_empty() => Ok((f.to_string(), Some("desc"))),
+        _ => Err("--sort expects FIELD or FIELD:asc|desc".into()),
+    }
+}
+
+fn insert_opt(m: &mut Map<String, Value>, key: &str, v: Option<&str>) {
+    if let Some(v) = v {
+        m.insert(key.into(), json!(v));
+    }
+}
+
+fn insert_num(
+    m: &mut Map<String, Value>,
+    key: &str,
+    flag: &str,
+    v: Option<&str>,
+) -> Result<(), String> {
+    if let Some(v) = v {
+        m.insert(key.into(), json!(parse_num(flag, v, 0)?));
+    }
+    Ok(())
 }
 
 fn parse_args(args: &[String], env_data_dir: Option<String>) -> Result<Parsed, String> {
-    let (mut raw, mut read_only) = (false, false);
-    let mut data_dir = env_data_dir.filter(|s| !s.is_empty()).map(PathBuf::from);
+    let mut g = Globals {
+        raw: false,
+        read_only: false,
+        data_dir: env_data_dir.filter(|s| !s.is_empty()).map(PathBuf::from),
+        format: Format::Compact,
+        fields: None,
+        limit: None,
+        offset: None,
+    };
     let mut rest: Vec<String> = Vec::new();
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
-            "--raw" => raw = true,
-            "--read-only" => read_only = true,
+            "--raw" => g.raw = true,
+            "--read-only" => g.read_only = true,
             "--data-dir" => {
-                data_dir = Some(PathBuf::from(it.next().ok_or("--data-dir needs a value")?))
+                g.data_dir = Some(PathBuf::from(it.next().ok_or("--data-dir needs a value")?))
+            }
+            "--format" => g.format = parse_format(it.next().ok_or("--format needs a value")?)?,
+            "--fields" => {
+                let v = it.next().ok_or("--fields needs a value")?;
+                let f: Vec<String> = v
+                    .split(',')
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                if f.is_empty() {
+                    return Err("--fields needs at least one field".into());
+                }
+                g.fields = Some(f);
+            }
+            "--limit" => {
+                g.limit = Some(parse_num(
+                    "--limit",
+                    it.next().ok_or("--limit needs a value")?,
+                    1,
+                )?)
+            }
+            "--offset" => {
+                g.offset = Some(parse_num(
+                    "--offset",
+                    it.next().ok_or("--offset needs a value")?,
+                    0,
+                )?)
             }
             _ => rest.push(a.clone()),
         }
     }
     let mut r = rest.into_iter();
-    let cmd = r.next().ok_or(USAGE)?;
+    let cmd = match r.next() {
+        Some(c) => c,
+        None => return Err(USAGE.into()),
+    };
     let rest: Vec<String> = r.collect();
-    let action = match cmd.as_str() {
+    let action = parse_command(&cmd, &rest, &g)?;
+    Ok(Parsed { action, g })
+}
+
+fn parse_command(cmd: &str, rest: &[String], g: &Globals) -> Result<Action, String> {
+    Ok(match cmd {
+        "help" | "--help" | "-h" => Action::Help,
         "tools" => Action::Tools,
         "now" => Action::Now,
         "call" => {
@@ -316,87 +681,806 @@ fn parse_args(args: &[String], env_data_dir: Option<String>) -> Result<Parsed, S
             }
             Action::Call(build_generic(&tool, json_arg.as_deref(), &kvs)?)
         }
-        "status" => Action::Call(Call {
-            tool: "get_app_status".into(),
-            args: json!({"detail":"summary"}),
-        }),
-        "play" => simple("resume_playback"),
-        "pause" => simple("pause_playback"),
-        "next" => simple("next_track"),
-        "prev" => simple("previous_track"),
-        "queue" => {
-            let limit = flag_value(&rest, "--limit")?
-                .map(|v| parse_limit(&v))
-                .transpose()?;
-            Action::Call(Call {
-                tool: "playback_state".into(),
-                args: json!({"limit": limit.unwrap_or(50).min(200)}),
-            })
-        }
-        "search" => {
-            let q = rest.join(" ");
-            if q.trim().is_empty() {
-                return Err("search needs a query".into());
-            }
-            Action::Call(Call {
-                tool: "search_library".into(),
-                args: json!({"query": q}),
-            })
-        }
-        "history" => {
-            let artist = flag_value(&rest, "--artist")?;
-            let limit = flag_value(&rest, "--limit")?
-                .map(|v| parse_limit(&v))
-                .transpose()?;
-            let mut args = json!({"limit": limit.unwrap_or(25).min(100)});
-            if let Some(a) = artist {
-                args["query"] = json!(a);
-            }
-            Action::Call(Call {
-                tool: "list_playback_history".into(),
-                args,
-            })
-        }
+        "status" => query(
+            "get_app_status",
+            json!({"detail":"summary"})
+                .as_object()
+                .cloned()
+                .unwrap_or_default(),
+            Shape::Record,
+            true,
+            None,
+        ),
+        "play" => mutating("resume_playback", json!({})),
+        "pause" => mutating("pause_playback", json!({})),
+        "next" => mutating("next_track", json!({})),
+        "prev" => mutating("previous_track", json!({})),
         "volume" => {
             let n: f64 = rest
                 .first()
                 .and_then(|v| v.parse().ok())
                 .filter(|n: &f64| n.is_finite() && (0.0..=100.0).contains(n))
                 .ok_or("volume needs a number from 0 to 100")?;
-            Action::Call(Call {
-                tool: "set_volume".into(),
-                args: json!({"volume": n / 100.0}),
+            mutating("set_volume", json!({"volume": n / 100.0}))
+        }
+        "queue" => {
+            let o = parse_opts(rest, &[], &[])?;
+            if !o.pos.is_empty() {
+                return Err("queue takes no arguments".into());
+            }
+            query(
+                "playback_state",
+                page_args(g, 50, 200),
+                Shape::Tracks,
+                true,
+                None,
+            )
+        }
+        "track" => {
+            let o = parse_opts(rest, &[], &[])?;
+            let id = o.pos.first().ok_or("track needs a track id")?;
+            query(
+                "get_track",
+                json!({"trackId": id})
+                    .as_object()
+                    .cloned()
+                    .unwrap_or_default(),
+                Shape::Record,
+                true,
+                Some("track"),
+            )
+        }
+        "library" => {
+            let o = parse_opts(
+                rest,
+                &[
+                    "--view",
+                    "--collection",
+                    "--sort",
+                    "--availability",
+                    "--provider",
+                    "--min-duration",
+                    "--max-duration",
+                    "--kind",
+                    "--query",
+                ],
+                &[],
+            )?;
+            let text = o
+                .val("--query")
+                .map(str::to_string)
+                .or_else(|| o.pos_text());
+            if let Some(kind) = o.val("--kind") {
+                if !matches!(kind, "artist" | "album") {
+                    return Err("--kind must be artist or album".into());
+                }
+                let mut m = page_args(g, DEFAULT_LIMIT, 200);
+                m.insert("kind".into(), json!(kind));
+                insert_opt(&mut m, "query", text.as_deref());
+                return Ok(query(
+                    "list_library_entities",
+                    m,
+                    Shape::Entities,
+                    true,
+                    None,
+                ));
+            }
+            let mut m = page_args(g, DEFAULT_LIMIT, 200);
+            m.insert("view".into(), json!(o.val("--view").unwrap_or("library")));
+            insert_opt(&mut m, "collectionId", o.val("--collection"));
+            insert_opt(&mut m, "query", text.as_deref());
+            if let Some(s) = o.val("--sort") {
+                let (field, dir) = parse_sort(s)?;
+                m.insert("sortField".into(), json!(field));
+                if let Some(d) = dir {
+                    m.insert("direction".into(), json!(d));
+                }
+            }
+            insert_opt(&mut m, "availability", o.val("--availability"));
+            insert_opt(&mut m, "provider", o.val("--provider"));
+            insert_num(
+                &mut m,
+                "minDurationSeconds",
+                "--min-duration",
+                o.val("--min-duration"),
+            )?;
+            insert_num(
+                &mut m,
+                "maxDurationSeconds",
+                "--max-duration",
+                o.val("--max-duration"),
+            )?;
+            query("query_tracks", m, Shape::Tracks, true, None)
+        }
+        "history" => {
+            let o = parse_opts(
+                rest,
+                &[
+                    "--artist",
+                    "--query",
+                    "--provider",
+                    "--station",
+                    "--from",
+                    "--to",
+                    "--sort",
+                    "--availability",
+                    "--min-duration",
+                    "--max-duration",
+                ],
+                &[],
+            )?;
+            let texts: Vec<String> = [o.val("--artist"), o.val("--query")]
+                .into_iter()
+                .flatten()
+                .map(str::to_string)
+                .chain(o.pos_text())
+                .collect();
+            if texts.len() > 1 {
+                return Err("give only one of QUERY, --query or --artist".into());
+            }
+            let mut m = page_args(g, DEFAULT_LIMIT, 100);
+            insert_opt(&mut m, "query", texts.first().map(|s| s.as_str()));
+            insert_opt(&mut m, "provider", o.val("--provider"));
+            insert_opt(&mut m, "stationId", o.val("--station"));
+            insert_opt(&mut m, "from", o.val("--from"));
+            insert_opt(&mut m, "to", o.val("--to"));
+            insert_opt(&mut m, "availability", o.val("--availability"));
+            if let Some(s) = o.val("--sort") {
+                if matches!(s, "newest" | "oldest") {
+                    m.insert("sort".into(), json!(s));
+                } else {
+                    let (field, dir) = parse_sort(s)?;
+                    m.insert("sortField".into(), json!(field));
+                    if let Some(d) = dir {
+                        m.insert("direction".into(), json!(d));
+                    }
+                }
+            }
+            insert_num(
+                &mut m,
+                "minDurationSeconds",
+                "--min-duration",
+                o.val("--min-duration"),
+            )?;
+            insert_num(
+                &mut m,
+                "maxDurationSeconds",
+                "--max-duration",
+                o.val("--max-duration"),
+            )?;
+            query("list_playback_history", m, Shape::History, true, None)
+        }
+        "playlists" => {
+            parse_opts(rest, &[], &[])?;
+            query(
+                "list_playlists",
+                page_args(g, DEFAULT_LIMIT, 100),
+                Shape::Playlists,
+                true,
+                None,
+            )
+        }
+        "playlist" => {
+            let o = parse_opts(rest, &["--snapshot"], &[])?;
+            let id = o.pos.first().ok_or("playlist needs a playlist id")?;
+            let mut m = page_args(g, DEFAULT_LIMIT, 100);
+            m.insert("playlistId".into(), json!(id));
+            insert_opt(&mut m, "snapshotId", o.val("--snapshot"));
+            query("get_playlist", m, Shape::Tracks, true, None)
+        }
+        "downloads" => {
+            parse_opts(rest, &[], &[])?;
+            query(
+                "download_jobs",
+                page_args(g, DEFAULT_LIMIT, 100),
+                Shape::Jobs,
+                true,
+                None,
+            )
+        }
+        "radio" => parse_radio(rest, g)?,
+        "search" => {
+            let o = parse_opts(rest, &["--source", "--kind", "--cursor", "--page"], &[])?;
+            let q = o.pos_text().ok_or("search needs a query")?;
+            let sources: Vec<String> = o
+                .val("--source")
+                .map(|s| {
+                    s.split(',')
+                        .map(|x| x.trim().to_string())
+                        .filter(|x| !x.is_empty())
+                        .collect()
+                })
+                .unwrap_or_default();
+            let kinds: Vec<String> = o
+                .val("--kind")
+                .map(|s| {
+                    s.split(',')
+                        .map(|x| x.trim().to_string())
+                        .filter(|x| !x.is_empty())
+                        .collect()
+                })
+                .unwrap_or_default();
+            let artists_only = sources.is_empty() && kinds == ["artist"];
+            if artists_only {
+                let mut m = Map::new();
+                m.insert("query".into(), json!(q));
+                if let Some(p) = o.val("--page") {
+                    m.insert("page".into(), json!(parse_num("--page", p, 1)?));
+                }
+                query("search_artists", m, Shape::ArtistSearch, false, None)
+            } else if sources.is_empty() && kinds.is_empty() {
+                let mut m = page_args(g, DEFAULT_LIMIT, 100);
+                m.insert("query".into(), json!(q));
+                query("search_library", m, Shape::Tracks, true, None)
+            } else {
+                if g.offset.is_some() {
+                    return Err(
+                        "--offset is not supported with --source/--kind; use --cursor".into(),
+                    );
+                }
+                let mut m = Map::new();
+                m.insert("query".into(), json!(q));
+                if !sources.is_empty() {
+                    m.insert("sourceIds".into(), json!(sources));
+                }
+                if !kinds.is_empty() {
+                    m.insert("kinds".into(), json!(kinds));
+                }
+                m.insert(
+                    "limit".into(),
+                    json!(g.limit.unwrap_or(DEFAULT_LIMIT).clamp(1, 100)),
+                );
+                insert_opt(&mut m, "cursor", o.val("--cursor"));
+                query("discover_music", m, Shape::Discover, true, None)
+            }
+        }
+        "artist" => {
+            let o = parse_opts(rest, &["--section", "--cursor", "--type"], &[])?;
+            let who = o.pos_text().ok_or("artist needs a name or provider:id")?;
+            let section = match o.val("--section") {
+                Some(s) => parse_section(s)?,
+                None => Section::Overview,
+            };
+            Action::Artist(ArtistReq {
+                target: parse_artist_target(&who),
+                section,
+                cursor: o.val("--cursor").map(str::to_string),
+                release_type: o.val("--type").map(|s| s.to_ascii_lowercase()),
             })
         }
+        "album" | "release" => {
+            let o = parse_opts(rest, &["--artist", "--cursor"], &["--editions"])?;
+            let who = o
+                .pos_text()
+                .ok_or("album/release needs a title or provider:id")?;
+            match parse_artist_target(&who) {
+                ArtistTarget::Ref { provider, id } => {
+                    let artist = o
+                        .val("--artist")
+                        .ok_or("a release ref needs --artist <name|provider:id>")?;
+                    Action::Release(ReleaseReq {
+                        artist: parse_artist_target(artist),
+                        provider,
+                        id,
+                        editions: o.has("--editions"),
+                        cursor: o.val("--cursor").map(str::to_string),
+                    })
+                }
+                ArtistTarget::Name(title) => {
+                    let mut m = page_args(g, DEFAULT_LIMIT, 200);
+                    m.insert("kind".into(), json!("album"));
+                    m.insert("query".into(), json!(title));
+                    query("list_library_entities", m, Shape::Entities, true, None)
+                }
+            }
+        }
         other => return Err(format!("unknown command: {other}\n{USAGE}")),
-    };
-    Ok(Parsed {
-        action,
-        raw,
-        read_only,
-        data_dir,
     })
 }
 
-fn simple(tool: &str) -> Action {
-    Action::Call(Call {
-        tool: tool.into(),
-        args: json!({}),
+fn parse_radio(rest: &[String], g: &Globals) -> Result<Action, String> {
+    let sub = rest.first().map(|s| s.as_str());
+    let tail = if rest.is_empty() { rest } else { &rest[1..] };
+    Ok(match sub {
+        None | Some("list") => {
+            parse_opts(tail, &[], &[])?;
+            query(
+                "list_radio_stations",
+                Map::new(),
+                Shape::Stations,
+                false,
+                None,
+            )
+        }
+        Some("search") => {
+            let o = parse_opts(tail, &["--country", "--tag"], &[])?;
+            let mut m = Map::new();
+            insert_opt(&mut m, "query", o.pos_text().as_deref());
+            insert_opt(&mut m, "country", o.val("--country"));
+            insert_opt(&mut m, "tag", o.val("--tag"));
+            if m.is_empty() {
+                return Err("radio search needs a query, --country or --tag".into());
+            }
+            m.insert(
+                "limit".into(),
+                json!(g.limit.unwrap_or(DEFAULT_LIMIT).clamp(1, 50)),
+            );
+            query("search_radio_stations", m, Shape::Stations, false, None)
+        }
+        Some("info") | Some("play") => {
+            let o = parse_opts(tail, &[], &[])?;
+            let id = o.pos.first().ok_or("radio info/play needs a station id")?;
+            if sub == Some("play") {
+                mutating("play_radio_station", json!({"stationId": id}))
+            } else {
+                query(
+                    "get_station_details",
+                    json!({"stationId": id})
+                        .as_object()
+                        .cloned()
+                        .unwrap_or_default(),
+                    Shape::Record,
+                    true,
+                    None,
+                )
+            }
+        }
+        Some(other) => return Err(format!("unknown radio subcommand: {other}")),
     })
 }
 
-fn flag_value(rest: &[String], flag: &str) -> Result<Option<String>, String> {
-    match rest.iter().position(|a| a == flag) {
-        Some(i) => rest
-            .get(i + 1)
-            .cloned()
-            .map(Some)
-            .ok_or_else(|| format!("{flag} needs a value")),
-        None => Ok(None),
+/// Tools that change app state; refused client-side under `--read-only`.
+fn is_mutating(action: &Action) -> bool {
+    const READ_PREFIXES: &[&str] = &[
+        "get_",
+        "list_",
+        "search_",
+        "query_",
+        "inspect_",
+        "poll_",
+        "resolve_",
+        "discover_",
+        "browse_",
+        "preview_",
+        "explain_",
+        "assess_",
+        "wait_for",
+        "capture_",
+        "check_",
+        "library_stats",
+        "download_jobs",
+        "analysis_status",
+        "playback_state",
+    ];
+    match action {
+        Action::Query(q) => q.mutating,
+        Action::Call(c) => !READ_PREFIXES.iter().any(|p| c.tool.starts_with(p)),
+        _ => false,
     }
 }
 
-// ---------- Output ----------
+// ---------- Result shaping ----------
+
+#[derive(Debug, Default, PartialEq)]
+struct Meta {
+    total: Option<u64>,
+    has_more: bool,
+    next_cursor: Option<String>,
+    offset: u64,
+}
+
+#[derive(Debug)]
+struct Block {
+    shape: Shape,
+    items: Vec<Value>,
+    meta: Meta,
+    header: Option<String>,
+}
+
+/// Add a derived `ref` ("provider:id") for artist/release style entries.
+fn enrich(mut item: Value) -> Value {
+    if item.get("ref").is_none() {
+        let r = ["release", "artist"].iter().find_map(|k| {
+            let o = item.get(*k)?.as_object()?;
+            Some(format!(
+                "{}:{}",
+                o.get("provider")?.as_str()?,
+                o.get("id")?.as_str()?
+            ))
+        });
+        if let (Some(r), Some(obj)) = (r, item.as_object_mut()) {
+            obj.insert("ref".into(), json!(r));
+        }
+    }
+    item
+}
+
+fn extract_items(shape: Shape, v: &Value) -> Vec<Value> {
+    if shape == Shape::Record {
+        return vec![v.clone()];
+    }
+    let list: Vec<Value> = if shape == Shape::Discover {
+        v["pages"]
+            .as_array()
+            .map(|pages| {
+                pages
+                    .iter()
+                    .flat_map(|p| {
+                        let src = p["sourceId"].clone();
+                        p["results"]
+                            .as_array()
+                            .cloned()
+                            .unwrap_or_default()
+                            .into_iter()
+                            .map(move |mut r| {
+                                if let Some(o) = r.as_object_mut() {
+                                    o.entry("sourceId").or_insert_with(|| src.clone());
+                                }
+                                r
+                            })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    } else {
+        ["items", "tracks", "stations", "results", "queue"]
+            .iter()
+            .find_map(|k| v.get(*k).and_then(|x| x.as_array()))
+            .cloned()
+            .unwrap_or_default()
+    };
+    list.into_iter().map(enrich).collect()
+}
+
+fn extract_meta(v: &Value) -> Meta {
+    let num = |ks: &[&str]| ks.iter().find_map(|k| v.get(*k).and_then(|x| x.as_u64()));
+    Meta {
+        total: num(&["total", "queueTotal"]),
+        has_more: ["hasMore", "queueHasMore"]
+            .iter()
+            .find_map(|k| v.get(*k).and_then(|x| x.as_bool()))
+            .unwrap_or(false),
+        next_cursor: v
+            .get("nextCursor")
+            .and_then(|c| c.as_str())
+            .map(str::to_string),
+        offset: num(&["offset", "queueOffset"]).unwrap_or(0),
+    }
+}
+
+fn header_of(tool: &str, v: &Value) -> Option<String> {
+    if tool == "get_playlist" {
+        let name = v.pointer("/playlist/name")?.as_str()?;
+        let id = v
+            .pointer("/playlist/id")
+            .and_then(|x| x.as_str())
+            .unwrap_or("");
+        return Some(format!("playlist {name} ({id})"));
+    }
+    None
+}
+
+/// Apply a local offset/limit window to a fully fetched list.
+fn slice_items(items: Vec<Value>, offset: u64, limit: Option<u64>) -> (Vec<Value>, Meta) {
+    let total = items.len() as u64;
+    let start = offset.min(total) as usize;
+    let end = match limit {
+        Some(l) => (start as u64 + l).min(total) as usize,
+        None => total as usize,
+    };
+    let out: Vec<Value> = items[start..end].to_vec();
+    (
+        out,
+        Meta {
+            total: Some(total),
+            has_more: (end as u64) < total,
+            next_cursor: None,
+            offset: start as u64,
+        },
+    )
+}
+
+fn make_block(q: &Query, result: &Value, g: &Globals) -> Block {
+    let v = match q.unwrap {
+        Some(k) => result.get(k).cloned().unwrap_or(Value::Null),
+        None => result.clone(),
+    };
+    let header = header_of(&q.call.tool, &v);
+    let items = extract_items(q.shape, &v);
+    if q.server_paged || q.shape == Shape::Record {
+        let meta = extract_meta(&v);
+        Block {
+            shape: q.shape,
+            items,
+            meta,
+            header,
+        }
+    } else {
+        let mut meta_src = extract_meta(&v);
+        let (items, mut meta) = slice_items(items, g.offset.unwrap_or(0), g.limit);
+        meta.next_cursor = meta_src.next_cursor.take();
+        Block {
+            shape: q.shape,
+            items,
+            meta,
+            header,
+        }
+    }
+}
+
+// ---------- Rendering ----------
+
+fn path_get<'a>(v: &'a Value, path: &str) -> Option<&'a Value> {
+    let mut cur = v;
+    for seg in path.split('.') {
+        cur = match cur {
+            Value::Array(a) => a.get(seg.parse::<usize>().ok()?)?,
+            _ => cur.get(seg)?,
+        };
+    }
+    Some(cur)
+}
+
+fn fmt_clock(secs: f64) -> String {
+    let t = secs.max(0.0).round() as u64;
+    if t >= 3600 {
+        format!("{}:{:02}:{:02}", t / 3600, t % 3600 / 60, t % 60)
+    } else {
+        format!("{}:{:02}", t / 60, t % 60)
+    }
+}
+
+fn truncate(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        s.to_string()
+    } else {
+        let mut t: String = s.chars().take(max.saturating_sub(1)).collect();
+        t.push('…');
+        t
+    }
+}
+
+fn scalar_text(v: &Value) -> String {
+    match v {
+        Value::Null => "-".into(),
+        Value::String(s) => s.replace(['\n', '\r', '\t'], " "),
+        Value::Bool(b) => b.to_string(),
+        Value::Number(n) => match n.as_f64() {
+            Some(f) if n.is_f64() => format!("{f}"),
+            _ => n.to_string(),
+        },
+        Value::Array(a) => {
+            if a.is_empty() {
+                return "-".into();
+            }
+            a.iter()
+                .map(|x| match x.get("name").and_then(|n| n.as_str()) {
+                    Some(n) => n.to_string(),
+                    None => scalar_text(x),
+                })
+                .collect::<Vec<_>>()
+                .join(", ")
+        }
+        Value::Object(_) => v.to_string(),
+    }
+}
+
+/// Display text for one field of an item; durations render as m:ss.
+fn field_text(item: &Value, field: &str, max: usize) -> String {
+    let v = path_get(item, field).unwrap_or(&Value::Null);
+    let last = field.rsplit('.').next().unwrap_or(field);
+    if let (true, Some(f)) = (
+        matches!(last, "durationSeconds" | "duration" | "position"),
+        v.as_f64(),
+    ) {
+        return fmt_clock(f);
+    }
+    truncate(&scalar_text(v), max)
+}
+
+/// Bulky keys left out of default record output (still available via --fields/json).
+const NOISY_KEYS: &[&str] = &["provenance", "artworkUrl", "previewUrl"];
+
+fn record_fields(item: &Value, wanted: Option<&[String]>) -> Vec<String> {
+    match wanted {
+        Some(f) => f.to_vec(),
+        None => item
+            .as_object()
+            .map(|o| {
+                o.iter()
+                    .filter(|(k, v)| !v.is_null() && !NOISY_KEYS.contains(&k.as_str()))
+                    .map(|(k, _)| k.clone())
+                    .collect()
+            })
+            .unwrap_or_default(),
+    }
+}
+
+fn block_fields(b: &Block, wanted: Option<&[String]>) -> Vec<String> {
+    match wanted {
+        Some(f) => f.to_vec(),
+        None => b
+            .shape
+            .default_fields()
+            .iter()
+            .map(|s| s.to_string())
+            .collect(),
+    }
+}
+
+fn footer(meta: &Meta, shown: usize) -> Option<String> {
+    let more = if meta.has_more {
+        Some(format!("more: --offset {}", meta.offset + shown as u64))
+    } else {
+        meta.next_cursor
+            .as_ref()
+            .map(|c| format!("more: --cursor {c}"))
+    };
+    let count = match (meta.total, &meta.next_cursor) {
+        (Some(t), Some(_)) => format!("showing {shown} of {t}+"),
+        (Some(t), None) => format!("showing {shown} of {t}"),
+        (None, _) => format!("showing {shown}"),
+    };
+    if more.is_none() && meta.total.is_none_or(|t| t == shown as u64) {
+        return None;
+    }
+    Some(match more {
+        Some(m) => format!("# {count}; {m}"),
+        None => format!("# {count}"),
+    })
+}
+
+fn render_table(header: &[String], rows: &[Vec<String>]) -> String {
+    let n = header.len();
+    let mut widths: Vec<usize> = header.iter().map(|h| h.chars().count()).collect();
+    for r in rows {
+        for (i, c) in r.iter().enumerate().take(n) {
+            widths[i] = widths[i].max(c.chars().count());
+        }
+    }
+    let line = |cells: &[String]| {
+        let mut s = String::new();
+        for (i, c) in cells.iter().enumerate() {
+            if i > 0 {
+                s.push_str("  ");
+            }
+            if i + 1 == cells.len() {
+                s.push_str(c);
+            } else {
+                s.push_str(c);
+                s.push_str(&" ".repeat(widths[i].saturating_sub(c.chars().count())));
+            }
+        }
+        s
+    };
+    let mut out = vec![line(
+        &header.iter().map(|h| h.to_uppercase()).collect::<Vec<_>>(),
+    )];
+    out.extend(rows.iter().map(|r| line(r)));
+    out.join("\n")
+}
+
+fn project(item: &Value, fields: &[String]) -> Value {
+    let mut m = Map::new();
+    for f in fields {
+        m.insert(f.clone(), path_get(item, f).cloned().unwrap_or(Value::Null));
+    }
+    Value::Object(m)
+}
+
+fn render_block(b: &Block, fmt: Format, wanted: Option<&[String]>) -> String {
+    let mut lines: Vec<String> = Vec::new();
+    if let Some(h) = &b.header {
+        if fmt != Format::Json {
+            lines.push(format!("# {h}"));
+        }
+    }
+    match (fmt, b.shape) {
+        (Format::Json, Shape::Record) => {
+            let item = b.items.first().cloned().unwrap_or(Value::Null);
+            let v = match wanted {
+                Some(f) => project(&item, f),
+                None => item,
+            };
+            return serde_json::to_string_pretty(&v).unwrap_or_default();
+        }
+        (Format::Json, _) => {
+            let items: Vec<Value> = match wanted {
+                Some(f) => b.items.iter().map(|i| project(i, f)).collect(),
+                None => b.items.clone(),
+            };
+            let mut o = Map::new();
+            o.insert("items".into(), Value::Array(items));
+            if let Some(t) = b.meta.total {
+                o.insert("total".into(), json!(t));
+            }
+            o.insert("offset".into(), json!(b.meta.offset));
+            o.insert("hasMore".into(), json!(b.meta.has_more));
+            if let Some(c) = &b.meta.next_cursor {
+                o.insert("nextCursor".into(), json!(c));
+            }
+            if let Some(h) = &b.header {
+                o.insert("header".into(), json!(h));
+            }
+            return serde_json::to_string_pretty(&Value::Object(o)).unwrap_or_default();
+        }
+        (_, Shape::Record) => {
+            let item = b.items.first().cloned().unwrap_or(Value::Null);
+            let fields = record_fields(&item, wanted);
+            let max = if fmt == Format::Table { 60 } else { 200 };
+            if fmt == Format::Table {
+                let rows: Vec<Vec<String>> = fields
+                    .iter()
+                    .map(|f| vec![f.clone(), field_text(&item, f, max)])
+                    .collect();
+                lines.push(render_table(&["field".into(), "value".into()], &rows));
+            } else {
+                for f in &fields {
+                    lines.push(format!("{f}: {}", field_text(&item, f, max)));
+                }
+            }
+        }
+        (Format::Compact, _) => {
+            let fields = block_fields(b, wanted);
+            for it in &b.items {
+                let cells: Vec<String> = fields.iter().map(|f| field_text(it, f, 120)).collect();
+                lines.push(cells.join("\t"));
+            }
+            lines.extend(footer(&b.meta, b.items.len()));
+        }
+        (Format::Table, _) => {
+            let fields = block_fields(b, wanted);
+            let rows: Vec<Vec<String>> = b
+                .items
+                .iter()
+                .map(|it| fields.iter().map(|f| field_text(it, f, 40)).collect())
+                .collect();
+            lines.push(render_table(&fields, &rows));
+            lines.extend(footer(&b.meta, b.items.len()));
+        }
+    }
+    lines.join("\n")
+}
+
+fn render_blocks(blocks: &[Block], fmt: Format, wanted: Option<&[String]>) -> String {
+    if fmt == Format::Json {
+        return blocks
+            .first()
+            .map(|b| render_block(b, fmt, wanted))
+            .unwrap_or_default();
+    }
+    blocks
+        .iter()
+        .map(|b| render_block(b, fmt, wanted))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Locate a release in a discography page by provider and id.
+fn find_release<'a>(items: &'a [Value], provider: &str, id: &str) -> Option<&'a Value> {
+    items.iter().find(|i| {
+        i.pointer("/release/provider").and_then(|v| v.as_str()) == Some(provider)
+            && i.pointer("/release/id").and_then(|v| v.as_str()) == Some(id)
+    })
+}
+
+fn filter_release_type(items: Vec<Value>, ty: Option<&str>) -> Vec<Value> {
+    match ty {
+        None => items,
+        Some(t) => items
+            .into_iter()
+            .filter(|i| {
+                i["primaryType"]
+                    .as_str()
+                    .is_some_and(|p| p.eq_ignore_ascii_case(t))
+                    || i["secondaryTypes"].as_array().is_some_and(|a| {
+                        a.iter()
+                            .any(|s| s.as_str().is_some_and(|s| s.eq_ignore_ascii_case(t)))
+                    })
+            })
+            .collect(),
+    }
+}
 
 fn compact_now(state: &Value) -> Value {
     let t = &state["track"];
@@ -418,31 +1502,330 @@ fn print_value(v: &Value, raw: bool) {
     println!("{s}");
 }
 
-fn call_tool(ep: &Endpoint, token: &str, call: &Call) -> Result<Value, String> {
+// ---------- Execution ----------
+
+fn call_tool(ep: &Endpoint, token: &str, call: &Call) -> Result<Value, CliError> {
     let body = json!({"name": call.tool, "arguments": call.args});
-    let (status, resp) = http(ep, token, "POST", "/call", Some(&body))?;
-    interpret_call(status, &resp)
+    let (status, resp) =
+        http(ep, token, "POST", "/call", Some(&body)).map_err(CliError::Unreachable)?;
+    interpret_call(status, &resp).map_err(CliError::Tool)
 }
 
-fn run() -> Result<(), String> {
+fn tool_call(tool: &str, args: Value) -> Call {
+    Call {
+        tool: tool.into(),
+        args,
+    }
+}
+
+fn artist_json(provider: &str, id: &str) -> Value {
+    json!({"provider": provider, "id": id})
+}
+
+/// Resolve a name or ref to (provider, id, display name when known).
+fn resolve_artist(
+    ep: &Endpoint,
+    token: &str,
+    target: &ArtistTarget,
+) -> Result<(String, String, Option<String>), CliError> {
+    match target {
+        ArtistTarget::Ref { provider, id } => Ok((provider.clone(), id.clone(), None)),
+        ArtistTarget::Name(n) => {
+            let r = call_tool(ep, token, &tool_call("search_artists", json!({"query": n})))?;
+            let first = r["results"]
+                .as_array()
+                .and_then(|a| a.first())
+                .ok_or_else(|| CliError::Tool(format!("no artist found for \"{n}\"")))?;
+            let provider = first["artist"]["provider"].as_str().unwrap_or_default();
+            let id = first["artist"]["id"].as_str().unwrap_or_default();
+            if provider.is_empty() || id.is_empty() {
+                return Err(CliError::Tool("artist search returned no reference".into()));
+            }
+            Ok((
+                provider.into(),
+                id.into(),
+                first["name"].as_str().map(str::to_string),
+            ))
+        }
+    }
+}
+
+fn run_artist(
+    ep: &Endpoint,
+    token: &str,
+    req: &ArtistReq,
+    g: &Globals,
+) -> Result<(Vec<Block>, Value), CliError> {
+    let (provider, id, mut name) = resolve_artist(ep, token, &req.target)?;
+    let aref = artist_json(&provider, &id);
+    let mut args = json!({"artist": aref});
+    if let Some(c) = &req.cursor {
+        args["cursor"] = json!(c);
+    }
+    let head = |name: &Option<String>| {
+        Some(format!(
+            "artist {} ({provider}:{id})",
+            name.as_deref().unwrap_or("?")
+        ))
+    };
+    let client_q = |shape: Shape, r: &Value, items: Vec<Value>, header: Option<String>| {
+        let (items, mut meta) = slice_items(
+            items,
+            g.offset.unwrap_or(0),
+            Some(g.limit.unwrap_or(DEFAULT_LIMIT)),
+        );
+        meta.next_cursor = r["nextCursor"].as_str().map(str::to_string);
+        Block {
+            shape,
+            items,
+            meta,
+            header,
+        }
+    };
+    match req.section {
+        Section::Overview => {
+            let r = call_tool(
+                ep,
+                token,
+                &tool_call("get_artist_profile", json!({"artist": aref})),
+            )?;
+            name = name.or_else(|| {
+                r.pointer("/artist/name")
+                    .and_then(|n| n.as_str())
+                    .map(str::to_string)
+            });
+            let mut flat = r.clone();
+            if let (Some(a), Some(o)) = (r["artist"].as_object(), flat.as_object_mut()) {
+                for k in [
+                    "name",
+                    "artistType",
+                    "country",
+                    "beginDate",
+                    "endDate",
+                    "disambiguation",
+                ] {
+                    if let Some(v) = a.get(k) {
+                        o.insert(k.into(), v.clone());
+                    }
+                }
+                o.insert("ref".into(), json!(format!("{provider}:{id}")));
+                o.remove("artist");
+                for k in [
+                    "topTracks",
+                    "images",
+                    "links",
+                    "biographies",
+                    "sourceCoverage",
+                    "releases",
+                    "warnings",
+                    "imageUrl",
+                    "biographySource",
+                    "discogsAvailable",
+                    "lastfmAvailable",
+                ] {
+                    o.remove(k);
+                }
+            }
+            let top = extract_items(Shape::Tracks, &json!({"items": r["topTracks"]}));
+            let mut blocks = vec![Block {
+                shape: Shape::Record,
+                items: vec![flat],
+                meta: Meta::default(),
+                header: head(&name),
+            }];
+            if !top.is_empty() {
+                let (items, meta) =
+                    slice_items(top, g.offset.unwrap_or(0), Some(g.limit.unwrap_or(10)));
+                blocks.push(Block {
+                    shape: Shape::Tracks,
+                    items,
+                    meta,
+                    header: Some("top tracks".into()),
+                });
+            }
+            Ok((blocks, r))
+        }
+        Section::Discography => {
+            let r = call_tool(ep, token, &tool_call("get_artist_discography", args))?;
+            let items = filter_release_type(
+                extract_items(Shape::Releases, &r),
+                req.release_type.as_deref(),
+            );
+            Ok((vec![client_q(Shape::Releases, &r, items, head(&name))], r))
+        }
+        Section::Tracks => {
+            let r = call_tool(ep, token, &tool_call("get_artist_tracks", args))?;
+            let items = extract_items(Shape::Tracks, &r);
+            Ok((vec![client_q(Shape::Tracks, &r, items, head(&name))], r))
+        }
+        Section::Collaborations => {
+            let r = call_tool(ep, token, &tool_call("get_artist_collaborations", args))?;
+            let items = extract_items(Shape::Collabs, &r);
+            Ok((vec![client_q(Shape::Collabs, &r, items, head(&name))], r))
+        }
+        Section::History => {
+            if name.is_none() {
+                let p = call_tool(
+                    ep,
+                    token,
+                    &tool_call("get_artist_profile", json!({"artist": aref})),
+                )?;
+                name = p
+                    .pointer("/artist/name")
+                    .and_then(|n| n.as_str())
+                    .map(str::to_string);
+            }
+            let n = name
+                .clone()
+                .ok_or_else(|| CliError::Tool("artist name unavailable".into()))?;
+            let mut a = page_args(g, DEFAULT_LIMIT, 100);
+            a.insert("query".into(), json!(n));
+            let r = call_tool(
+                ep,
+                token,
+                &tool_call("list_playback_history", Value::Object(a)),
+            )?;
+            let items = extract_items(Shape::History, &r);
+            Ok((
+                vec![Block {
+                    shape: Shape::History,
+                    items,
+                    meta: extract_meta(&r),
+                    header: head(&name),
+                }],
+                r,
+            ))
+        }
+    }
+}
+
+fn run_release(
+    ep: &Endpoint,
+    token: &str,
+    req: &ReleaseReq,
+    g: &Globals,
+) -> Result<(Vec<Block>, Value), CliError> {
+    let (provider, id, name) = resolve_artist(ep, token, &req.artist)?;
+    let aref = artist_json(&provider, &id);
+    let mut cursor: Option<String> = None;
+    let mut found: Option<Value> = None;
+    for _ in 0..40 {
+        let mut a = json!({"artist": aref});
+        if let Some(c) = &cursor {
+            a["cursor"] = json!(c);
+        }
+        let r = call_tool(ep, token, &tool_call("get_artist_discography", a))?;
+        let items = r["items"].as_array().cloned().unwrap_or_default();
+        if let Some(f) = find_release(&items, &req.provider, &req.id) {
+            found = Some(f.clone());
+            break;
+        }
+        match r["nextCursor"].as_str() {
+            Some(c) => cursor = Some(c.to_string()),
+            None => break,
+        }
+    }
+    let release = found.ok_or_else(|| {
+        CliError::Tool(format!(
+            "release {}:{} not found in the discography of {}",
+            req.provider,
+            req.id,
+            name.as_deref().unwrap_or(&id)
+        ))
+    })?;
+    let header = Some(format!(
+        "release {} ({}:{})",
+        release["title"].as_str().unwrap_or("?"),
+        req.provider,
+        req.id
+    ));
+    if req.editions {
+        let mut a = json!({"release": release, "artist": aref});
+        if let Some(c) = &req.cursor {
+            a["cursor"] = json!(c);
+        }
+        let r = call_tool(ep, token, &tool_call("get_release_editions", a))?;
+        let items = extract_items(Shape::Releases, &r);
+        let (items, mut meta) =
+            slice_items(items, g.offset.unwrap_or(0), Some(g.limit.unwrap_or(100)));
+        meta.next_cursor = r["nextCursor"].as_str().map(str::to_string);
+        Ok((
+            vec![Block {
+                shape: Shape::Releases,
+                items,
+                meta,
+                header,
+            }],
+            r,
+        ))
+    } else {
+        let r = call_tool(
+            ep,
+            token,
+            &tool_call(
+                "get_release_tracks",
+                json!({"release": release, "artist": aref}),
+            ),
+        )?;
+        let items = extract_items(Shape::Tracks, &r);
+        let (items, meta) = slice_items(items, g.offset.unwrap_or(0), g.limit);
+        Ok((
+            vec![Block {
+                shape: Shape::Tracks,
+                items,
+                meta,
+                header,
+            }],
+            r,
+        ))
+    }
+}
+
+fn output(blocks: &[Block], raw_value: &Value, g: &Globals) {
+    if g.raw {
+        print_value(raw_value, true);
+    } else {
+        let s = render_blocks(blocks, g.format, g.fields.as_deref());
+        println!("{s}");
+    }
+}
+
+fn run() -> Result<(), CliError> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let p = parse_args(&args, std::env::var("BURRATA_DATA_DIR").ok())?;
-    let dir = p
+    let g = p.g;
+    match &p.action {
+        Action::Help => {
+            println!("{USAGE}");
+            return Ok(());
+        }
+        a if g.read_only && is_mutating(a) => {
+            return Err(CliError::Usage(
+                "refused: this command changes app state and --read-only was given".into(),
+            ))
+        }
+        _ => {}
+    }
+    let dir = g
         .data_dir
         .clone()
         .or_else(default_data_dir)
         .ok_or("cannot determine data directory; use --data-dir")?;
-    let (ep, token) = resolve_endpoint(&dir, p.read_only)?;
+    let (ep, token) = resolve_endpoint(&dir, g.read_only).map_err(CliError::Unreachable)?;
     match p.action {
+        Action::Help => {}
         Action::Tools => {
-            let (status, resp) = http(&ep, &token, "GET", "/tools", None)?;
+            let (status, resp) =
+                http(&ep, &token, "GET", "/tools", None).map_err(CliError::Unreachable)?;
             if status == 401 {
-                return Err("unauthorized: the automation credentials were rejected".into());
+                return Err(CliError::Tool(
+                    "unauthorized: the automation credentials were rejected".into(),
+                ));
             }
             let tools = resp["tools"]
                 .as_array()
-                .ok_or("unexpected tools response")?;
-            if p.raw {
+                .ok_or_else(|| CliError::Tool("unexpected tools response".into()))?;
+            if g.raw {
                 print_value(&Value::Array(tools.clone()), true);
             } else {
                 for t in tools {
@@ -454,45 +1837,64 @@ fn run() -> Result<(), String> {
         }
         Action::Now => {
             // playback_state needs control scope; a read-only credential falls back to status.
-            let call = if p.read_only {
-                Call {
-                    tool: "get_app_status".into(),
-                    args: json!({"detail":"summary"}),
-                }
+            let call = if g.read_only {
+                tool_call("get_app_status", json!({"detail":"summary"}))
             } else {
-                Call {
-                    tool: "playback_state".into(),
-                    args: json!({"limit": 1}),
-                }
+                tool_call("playback_state", json!({"limit": 1}))
             };
             let r = call_tool(&ep, &token, &call)?;
-            let out = if p.read_only { r } else { compact_now(&r) };
-            print_value(&out, p.raw);
+            let out = if g.read_only { r } else { compact_now(&r) };
+            print_value(&out, g.raw);
         }
         Action::Call(call) => {
             if matches!(call.tool.as_str(), "next_track" | "previous_track") {
-                let (_, resp) = http(&ep, &token, "GET", "/tools", None)?;
-                let known = resp["tools"]
-                    .as_array()
-                    .is_some_and(|t| t.iter().any(|x| x["name"] == call.tool));
-                if !known {
-                    return Err(format!(
-                        "this Burrata build exposes no automation tool for that action ({})",
-                        call.tool
-                    ));
-                }
+                check_tool_known(&ep, &token, &call.tool)?;
             }
             let r = call_tool(&ep, &token, &call)?;
-            print_value(&r, p.raw);
+            print_value(&r, g.raw);
+        }
+        Action::Query(q) => {
+            if matches!(q.call.tool.as_str(), "next_track" | "previous_track") {
+                check_tool_known(&ep, &token, &q.call.tool)?;
+            }
+            let r = call_tool(&ep, &token, &q.call)?;
+            if q.mutating {
+                print_value(&r, g.raw);
+            } else {
+                let block = make_block(&q, &r, &g);
+                output(&[block], &r, &g);
+            }
+        }
+        Action::Artist(req) => {
+            let (blocks, r) = run_artist(&ep, &token, &req, &g)?;
+            output(&blocks, &r, &g);
+        }
+        Action::Release(req) => {
+            let (blocks, r) = run_release(&ep, &token, &req, &g)?;
+            output(&blocks, &r, &g);
         }
     }
     Ok(())
 }
 
+fn check_tool_known(ep: &Endpoint, token: &str, tool: &str) -> Result<(), CliError> {
+    let (_, resp) = http(ep, token, "GET", "/tools", None).map_err(CliError::Unreachable)?;
+    let known = resp["tools"]
+        .as_array()
+        .is_some_and(|t| t.iter().any(|x| x["name"] == tool));
+    if known {
+        Ok(())
+    } else {
+        Err(CliError::Tool(format!(
+            "this Burrata build exposes no automation tool for that action ({tool})"
+        )))
+    }
+}
+
 fn main() {
     if let Err(e) = run() {
-        eprintln!("burrata-cli: {e}");
-        std::process::exit(1);
+        eprintln!("burrata-cli: {}", e.message());
+        std::process::exit(e.code());
     }
 }
 
@@ -506,8 +1908,12 @@ mod tests {
     fn call_of(v: &[&str]) -> Call {
         match parse_args(&s(v), None).unwrap().action {
             Action::Call(c) => c,
+            Action::Query(q) => q.call,
             _ => panic!("not a call"),
         }
+    }
+    fn action_of(v: &[&str]) -> Action {
+        parse_args(&s(v), None).unwrap().action
     }
 
     #[test]
@@ -550,7 +1956,7 @@ mod tests {
         );
         assert_eq!(
             call_of(&["search", "pink", "floyd"]).args,
-            json!({"query":"pink floyd"})
+            json!({"query":"pink floyd","limit":25})
         );
         let h = call_of(&["history", "--artist", "Can", "--limit", "3"]);
         assert_eq!(h.tool, "list_playback_history");
@@ -567,10 +1973,10 @@ mod tests {
             Some("/env".into()),
         )
         .unwrap();
-        assert!(p.read_only && p.raw);
-        assert_eq!(p.data_dir, Some(PathBuf::from("/x")));
+        assert!(p.g.read_only && p.g.raw);
+        assert_eq!(p.g.data_dir, Some(PathBuf::from("/x")));
         let p = parse_args(&s(&["tools"]), Some("/env".into())).unwrap();
-        assert_eq!(p.data_dir, Some(PathBuf::from("/env")));
+        assert_eq!(p.g.data_dir, Some(PathBuf::from("/env")));
     }
 
     #[test]
@@ -620,6 +2026,386 @@ mod tests {
         assert_eq!(parse_http_response(r).unwrap(), (200, json!({"a":1})));
         let c = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\n{\"a\r\n4\r\n\":1}\r\n0\r\n\r\n";
         assert_eq!(parse_http_response(c).unwrap(), (200, json!({"a":1})));
+    }
+
+    #[test]
+    fn global_format_fields_paging_anywhere() {
+        let p = parse_args(
+            &s(&[
+                "library",
+                "--format",
+                "table",
+                "--fields",
+                "id, title",
+                "--limit",
+                "5",
+                "--offset",
+                "10",
+                "jazz",
+            ]),
+            None,
+        )
+        .unwrap();
+        assert_eq!(p.g.format, Format::Table);
+        assert_eq!(
+            p.g.fields,
+            Some(vec!["id".to_string(), "title".to_string()])
+        );
+        let c = call_of(&["library", "jazz", "--limit", "5", "--offset", "10"]);
+        assert_eq!(c.tool, "query_tracks");
+        assert_eq!(
+            c.args,
+            json!({"view":"library","query":"jazz","limit":5,"offset":10})
+        );
+        assert!(parse_args(&s(&["library", "--format", "xml"]), None).is_err());
+        assert!(parse_args(&s(&["library", "--offset", "x"]), None).is_err());
+        assert!(parse_args(&s(&["library", "--fields", ","]), None).is_err());
+        // limits are clamped to the tool maximum
+        assert_eq!(call_of(&["history", "--limit", "999"]).args["limit"], 100);
+    }
+
+    #[test]
+    fn library_filters_and_sort() {
+        let c = call_of(&[
+            "library",
+            "--view",
+            "favorites",
+            "--sort",
+            "title:desc",
+            "--availability",
+            "local",
+            "--provider",
+            "youtube",
+            "--min-duration",
+            "60",
+            "--max-duration",
+            "300",
+        ]);
+        assert_eq!(c.tool, "query_tracks");
+        assert_eq!(c.args["view"], "favorites");
+        assert_eq!(c.args["sortField"], "title");
+        assert_eq!(c.args["direction"], "desc");
+        assert_eq!(c.args["availability"], "local");
+        assert_eq!(c.args["minDurationSeconds"], 60);
+        assert_eq!(c.args["maxDurationSeconds"], 300);
+        assert!(parse_args(&s(&["library", "--sort", "title:up"]), None).is_err());
+        assert!(parse_args(&s(&["library", "--bogus", "1"]), None).is_err());
+        let e = call_of(&["library", "--kind", "album", "gold"]);
+        assert_eq!(e.tool, "list_library_entities");
+        assert_eq!(e.args["kind"], "album");
+        assert_eq!(e.args["query"], "gold");
+        assert!(parse_args(&s(&["library", "--kind", "song"]), None).is_err());
+    }
+
+    #[test]
+    fn history_filters() {
+        let c = call_of(&[
+            "history",
+            "--provider",
+            "radio",
+            "--station",
+            "main",
+            "--from",
+            "2026-01-01",
+            "--to",
+            "2026-02-01",
+            "--sort",
+            "oldest",
+        ]);
+        assert_eq!(c.args["provider"], "radio");
+        assert_eq!(c.args["stationId"], "main");
+        assert_eq!(c.args["from"], "2026-01-01");
+        assert_eq!(c.args["sort"], "oldest");
+        let c = call_of(&["history", "--sort", "plays:desc"]);
+        assert_eq!(c.args["sortField"], "plays");
+        assert!(parse_args(&s(&["history", "--artist", "A", "B"]), None).is_err());
+    }
+
+    #[test]
+    fn other_data_commands_map_to_tools() {
+        assert_eq!(call_of(&["playlists"]).tool, "list_playlists");
+        let p = call_of(&["playlist", "abc", "--snapshot", "s1"]);
+        assert_eq!(p.tool, "get_playlist");
+        assert_eq!(p.args["playlistId"], "abc");
+        assert_eq!(p.args["snapshotId"], "s1");
+        assert_eq!(call_of(&["downloads"]).tool, "download_jobs");
+        assert_eq!(call_of(&["track", "t1"]).args, json!({"trackId":"t1"}));
+        assert_eq!(call_of(&["radio"]).tool, "list_radio_stations");
+        let r = call_of(&["radio", "search", "jazz", "--country", "France"]);
+        assert_eq!(r.tool, "search_radio_stations");
+        assert_eq!(r.args["country"], "France");
+        assert_eq!(
+            call_of(&["radio", "info", "main"]).tool,
+            "get_station_details"
+        );
+        assert_eq!(
+            call_of(&["radio", "play", "main"]).tool,
+            "play_radio_station"
+        );
+        assert!(parse_args(&s(&["radio", "search"]), None).is_err());
+        assert!(parse_args(&s(&["track"]), None).is_err());
+    }
+
+    #[test]
+    fn search_routes_by_source_and_kind() {
+        assert_eq!(call_of(&["search", "x"]).tool, "search_library");
+        assert_eq!(
+            call_of(&["search", "x", "--kind", "artist"]).tool,
+            "search_artists"
+        );
+        let d = call_of(&[
+            "search",
+            "x",
+            "--source",
+            "musicbrainz,youtube",
+            "--limit",
+            "7",
+        ]);
+        assert_eq!(d.tool, "discover_music");
+        assert_eq!(d.args["sourceIds"], json!(["musicbrainz", "youtube"]));
+        assert_eq!(d.args["limit"], 7);
+        assert!(parse_args(
+            &s(&["search", "x", "--source", "youtube", "--offset", "3"]),
+            None
+        )
+        .is_err());
+        assert!(parse_args(&s(&["search"]), None).is_err());
+    }
+
+    #[test]
+    fn artist_and_release_requests() {
+        match action_of(&[
+            "artist",
+            "Ry",
+            "Cooder",
+            "--section",
+            "discography",
+            "--type",
+            "Album",
+        ]) {
+            Action::Artist(a) => {
+                assert_eq!(a.target, ArtistTarget::Name("Ry Cooder".into()));
+                assert_eq!(a.section, Section::Discography);
+                assert_eq!(a.release_type.as_deref(), Some("album"));
+            }
+            _ => panic!(),
+        }
+        match action_of(&["artist", "musicbrainz:abc-1"]) {
+            Action::Artist(a) => {
+                assert_eq!(
+                    a.target,
+                    ArtistTarget::Ref {
+                        provider: "musicbrainz".into(),
+                        id: "abc-1".into()
+                    }
+                );
+                assert_eq!(a.section, Section::Overview);
+            }
+            _ => panic!(),
+        }
+        // not a known provider prefix: treated as a name
+        assert_eq!(
+            parse_artist_target("AC:DC"),
+            ArtistTarget::Name("AC:DC".into())
+        );
+        assert!(parse_args(&s(&["artist", "x", "--section", "nope"]), None).is_err());
+        match action_of(&["release", "musicbrainz:r1", "--artist", "Can", "--editions"]) {
+            Action::Release(r) => {
+                assert!(r.editions);
+                assert_eq!((r.provider.as_str(), r.id.as_str()), ("musicbrainz", "r1"));
+            }
+            _ => panic!(),
+        }
+        assert!(parse_args(&s(&["release", "musicbrainz:r1"]), None).is_err());
+        assert_eq!(
+            call_of(&["album", "Tago", "Mago"]).tool,
+            "list_library_entities"
+        );
+    }
+
+    #[test]
+    fn read_only_refuses_mutations() {
+        for a in [
+            action_of(&["play"]),
+            action_of(&["pause"]),
+            action_of(&["next"]),
+            action_of(&["volume", "10"]),
+            action_of(&["radio", "play", "main"]),
+            action_of(&["call", "queue_tracks"]),
+        ] {
+            assert!(is_mutating(&a), "{a:?}");
+        }
+        for a in [
+            action_of(&["library"]),
+            action_of(&["artist", "x"]),
+            action_of(&["queue"]),
+            action_of(&["call", "get_track"]),
+            action_of(&["radio", "info", "x"]),
+        ] {
+            assert!(!is_mutating(&a), "{a:?}");
+        }
+    }
+
+    #[test]
+    fn exit_codes_are_stable() {
+        assert_eq!(CliError::Usage("x".into()).code(), 2);
+        assert_eq!(CliError::Unreachable("x".into()).code(), 3);
+        assert_eq!(CliError::Tool("x".into()).code(), 4);
+        assert!(matches!(CliError::from("bad"), CliError::Usage(_)));
+    }
+
+    fn sample_tracks() -> Value {
+        json!({"items":[
+            {"id":"a","artist":"Can","title":"Halleluhwah","album":null,"durationSeconds":1090.0},
+            {"id":"b","artist":"Neu!","title":"Hallogallo","album":"Neu!","durationSeconds":611.5}
+        ],"total":10,"hasMore":true,"offset":0})
+    }
+
+    fn tracks_block() -> Block {
+        let v = sample_tracks();
+        Block {
+            shape: Shape::Tracks,
+            items: extract_items(Shape::Tracks, &v),
+            meta: extract_meta(&v),
+            header: None,
+        }
+    }
+
+    #[test]
+    fn compact_one_line_per_item_with_footer() {
+        let out = render_block(&tracks_block(), Format::Compact, None);
+        let lines: Vec<&str> = out.lines().collect();
+        assert_eq!(lines[0], "a\tCan\tHalleluhwah\t-\t18:10");
+        assert_eq!(lines[1], "b\tNeu!\tHallogallo\tNeu!\t10:12");
+        assert_eq!(lines[2], "# showing 2 of 10; more: --offset 2");
+    }
+
+    #[test]
+    fn fields_select_and_dotted_paths() {
+        let b = Block {
+            shape: Shape::History,
+            items: vec![json!({"playedAt":"t","track":{"title":"T","artist":"A"},"provider":"p"})],
+            meta: Meta::default(),
+            header: None,
+        };
+        let f = vec!["track.title".to_string(), "provider".to_string()];
+        assert_eq!(render_block(&b, Format::Compact, Some(&f)), "T\tp");
+        let j = render_block(&b, Format::Json, Some(&f));
+        let v: Value = serde_json::from_str(&j).unwrap();
+        assert_eq!(v["items"][0], json!({"track.title":"T","provider":"p"}));
+        assert_eq!(path_get(&json!({"a":[{"b":1}]}), "a.0.b"), Some(&json!(1)));
+        assert_eq!(path_get(&json!({"a":1}), "a.b"), None);
+    }
+
+    #[test]
+    fn table_aligns_columns() {
+        let f = vec!["id".to_string(), "title".to_string()];
+        let out = render_block(&tracks_block(), Format::Table, Some(&f));
+        let lines: Vec<&str> = out.lines().collect();
+        assert_eq!(lines[0], "ID  TITLE");
+        assert_eq!(lines[1], "a   Halleluhwah");
+        assert_eq!(lines[2], "b   Hallogallo");
+    }
+
+    #[test]
+    fn record_output_and_json() {
+        let b = Block {
+            shape: Shape::Record,
+            items: vec![json!({"name":"X","n":3,"gone":null,"provenance":{"a":1}})],
+            meta: Meta::default(),
+            header: Some("h".into()),
+        };
+        let out = render_block(&b, Format::Compact, None);
+        assert_eq!(out, "# h\nn: 3\nname: X");
+        let j: Value = serde_json::from_str(&render_block(&b, Format::Json, None)).unwrap();
+        assert_eq!(j["name"], "X");
+    }
+
+    #[test]
+    fn slicing_and_footer() {
+        let items: Vec<Value> = (0..5).map(|i| json!({"i":i})).collect();
+        let (out, meta) = slice_items(items.clone(), 1, Some(2));
+        assert_eq!(out, vec![json!({"i":1}), json!({"i":2})]);
+        assert_eq!((meta.total, meta.has_more, meta.offset), (Some(5), true, 1));
+        assert_eq!(
+            footer(&meta, 2).unwrap(),
+            "# showing 2 of 5; more: --offset 3"
+        );
+        let (all, meta) = slice_items(items, 0, None);
+        assert_eq!(all.len(), 5);
+        assert_eq!(footer(&meta, 5), None);
+        let m = Meta {
+            total: Some(9),
+            has_more: false,
+            next_cursor: Some("c1".into()),
+            offset: 0,
+        };
+        assert_eq!(
+            footer(&m, 9).unwrap(),
+            "# showing 9 of 9+; more: --cursor c1"
+        );
+    }
+
+    #[test]
+    fn extraction_shapes() {
+        let search = json!({"results":[{"artist":{"provider":"musicbrainz","id":"x"},"name":"N"}]});
+        let items = extract_items(Shape::ArtistSearch, &search);
+        assert_eq!(items[0]["ref"], "musicbrainz:x");
+        let disc = json!({"pages":[{"sourceId":"mb","results":[{"id":"1"}]},{"sourceId":"yt","results":[{"id":"2"}]}]});
+        let items = extract_items(Shape::Discover, &disc);
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[1]["sourceId"], "yt");
+        let q = json!({"queue":[{"id":"q"}],"queueTotal":30,"queueHasMore":true,"queueOffset":3});
+        assert_eq!(extract_items(Shape::Tracks, &q).len(), 1);
+        let m = extract_meta(&q);
+        assert_eq!((m.total, m.has_more, m.offset), (Some(30), true, 3));
+    }
+
+    #[test]
+    fn release_lookup_and_type_filter() {
+        let items = vec![
+            json!({"release":{"provider":"musicbrainz","id":"r1"},"primaryType":"Album","secondaryTypes":["Live"]}),
+            json!({"release":{"provider":"musicbrainz","id":"r2"},"primaryType":"EP","secondaryTypes":[]}),
+        ];
+        assert_eq!(
+            find_release(&items, "musicbrainz", "r2").unwrap()["primaryType"],
+            "EP"
+        );
+        assert!(find_release(&items, "discogs", "r2").is_none());
+        assert_eq!(filter_release_type(items.clone(), Some("ep")).len(), 1);
+        assert_eq!(filter_release_type(items.clone(), Some("live")).len(), 1);
+        assert_eq!(filter_release_type(items, None).len(), 2);
+    }
+
+    #[test]
+    fn value_text_helpers() {
+        assert_eq!(scalar_text(&json!(167.0)), "167");
+        assert_eq!(scalar_text(&json!(null)), "-");
+        assert_eq!(scalar_text(&json!("a\tb\nc")), "a b c");
+        assert_eq!(scalar_text(&json!([{"name":"A"},{"name":"B"}])), "A, B");
+        assert_eq!(fmt_clock(3725.0), "1:02:05");
+        assert_eq!(truncate("abcdef", 4), "abc…");
+        assert_eq!(truncate("abc", 4), "abc");
+    }
+
+    #[test]
+    fn help_and_usage() {
+        assert!(matches!(action_of(&["help"]), Action::Help));
+        assert!(parse_args(&s(&[]), None).is_err());
+        for c in [
+            "library",
+            "artist",
+            "album",
+            "playlists",
+            "history",
+            "radio",
+            "downloads",
+            "search",
+            "queue",
+            "track",
+        ] {
+            assert!(USAGE.contains(c), "{c}");
+        }
     }
 
     #[test]
