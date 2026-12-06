@@ -2704,46 +2704,6 @@ mod tests {
     }
 
     #[test]
-    fn public_catalog_album_can_mark_a_saved_spotify_recording_without_authentication() {
-        let (_dir, store) = db();
-        let mut saved = track("spotify-recording");
-        saved.provider = "spotify".into();
-        saved.provider_id = "10kPtnOQEYspBU9WDLy0mY".into();
-        saved.id = format!("spotify:{}", saved.provider_id);
-        saved.source_url = format!("https://open.spotify.com/track/{}", saved.provider_id);
-        saved.duration_seconds = Some(161.0);
-        saved.title = "Mac 11 On the Dresser".into();
-        store.save_library_tracks(&[saved.clone()]).unwrap();
-        let mut catalog = saved.clone();
-        catalog.id = "catalog:musicbrainz:recording".into();
-        catalog.provider = "catalog".into();
-        catalog.provider_id = "recording".into();
-        catalog.duration_seconds = Some(161.5);
-        assert_eq!(
-            store.library_track_membership(&[catalog.clone()]).unwrap(),
-            vec![catalog.id.clone()]
-        );
-        for field in ["artist", "duration", "version", "isrc", "album"] {
-            let mut wrong = catalog.clone();
-            match field {
-                "artist" => wrong.artist = "A different performer".into(),
-                "duration" => wrong.duration_seconds = Some(190.0),
-                "version" => wrong.version = Some("live".into()),
-                "isrc" => {
-                    wrong.isrc = Some("USAAA2600001".into());
-                    saved.isrc = Some("USAAA2600002".into());
-                    store.save_library_tracks(&[saved.clone()]).unwrap();
-                }
-                _ => wrong.album = Some("Another album".into()),
-            }
-            assert!(
-                store.library_track_membership(&[wrong]).unwrap().is_empty(),
-                "{field}"
-            );
-        }
-    }
-
-    #[test]
     fn membership_reads_are_bounded_and_do_not_save_catalog_tracks() {
         let (_dir, store) = db();
         let catalog = track("not-saved");
@@ -3549,66 +3509,6 @@ mod tests {
         let entries = track_entities(&solo);
         assert!(entries.iter().any(|entry| entry.name == "Brian Eno"));
         assert!(artist_combination(&solo, &entries).is_none());
-    }
-
-    #[test]
-    fn legacy_spotify_playlist_recovers_collaboration_without_using_the_first_id_for_the_group() {
-        let (_dir, store) = db();
-        let band_id = "AAAAAAAAAAAAAAAAAAAAAA";
-        let guest_id = "BBBBBBBBBBBBBBBBBBBBBB";
-        let track_id = "CCCCCCCCCCCCCCCCCCCCCC";
-        let band = "Earth, Wind & Fire";
-        let display = "Earth, Wind & Fire, Guest";
-        let mut structured = track("structured-band-with-guest");
-        structured.provider = "spotify".into();
-        structured.id = format!("spotify:{}", structured.provider_id);
-        structured.artist = display.into();
-        structured.provenance = json!({"artistCredits":[
-            {"provider":"spotify","providerId":band_id,"name":band,"role":"artist","provenance":"remoteProviderStructuredCredits"},
-            {"provider":"spotify","providerId":guest_id,"name":"Guest","role":"artist","provenance":"remoteProviderStructuredCredits"},
-        ]});
-        let mut legacy = track("legacy-spotify-playlist");
-        legacy.id = format!("spotify:{track_id}");
-        legacy.provider = "spotify".into();
-        legacy.provider_id = track_id.into();
-        legacy.source_url = format!("https://open.spotify.com/track/{track_id}");
-        legacy.artist = "Earth, Wind & Fire,Guest".into();
-        legacy.provenance =
-            json!({"artistId":band_id,"remotePlaylist":true,"remoteEntryId":"legacy"});
-        store
-            .save_library_tracks(&[legacy.clone(), structured])
-            .unwrap();
-
-        let artists = store
-            .list_library_entities("artist", None, "", 20, 0)
-            .unwrap();
-        assert_eq!(artists.total, 2);
-        assert_eq!(artists.items[0].name, band);
-        assert_eq!(artists.items[0].provider_id.as_deref(), Some(band_id));
-        assert_eq!(artists.items[0].track_count, 2);
-        assert_eq!(artists.items[1].name, "Guest");
-        assert_eq!(artists.items[1].track_count, 2);
-        let groups = store
-            .list_library_entities_filtered(
-                "artist",
-                None,
-                "guest",
-                None,
-                None,
-                "name",
-                false,
-                20,
-                0,
-                ArtistGrouping::Credited,
-            )
-            .unwrap();
-        assert_eq!(groups.total, 1);
-        assert_eq!(groups.items[0].name, display);
-        assert_eq!(groups.items[0].track_count, 2);
-        assert_eq!(
-            store.get_track(&legacy.id).unwrap().unwrap().artist,
-            legacy.artist
-        );
     }
 
     #[test]

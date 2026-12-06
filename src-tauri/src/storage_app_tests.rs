@@ -526,6 +526,7 @@ mod storage_tests {
     use crate::storage_open::open_store;
     use burrata_core::browser_import::{BrowserImportResult, BrowserSnapshot};
     use burrata_store::storage::*;
+    use rusqlite::params;
     use rusqlite::Connection;
     use std::path::Path;
     use std::sync::Arc;
@@ -1243,6 +1244,328 @@ mod storage_tests {
                 .tracks
                 .len(),
             2
+        );
+    }
+
+    #[tokio::test]
+    async fn f4_one_time_repair_fills_soulseek_rows_from_file_or_stored_asset_tags() {
+        let (dir, store) = db();
+
+        // 1. Existing file on disk -> fill missing artist & album from embedded audio tags,
+        //    while respecting manual edits and keeping source identity.
+        let file_path = dir.path().join("repaired.flac");
+        let recording_mbid = "33333333-3333-4333-8333-333333333333";
+        let generated = tokio::process::Command::new("ffmpeg")
+            .args([
+                "-nostdin",
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:duration=1",
+                "-c:a",
+                "flac",
+                "-metadata",
+                "artist=File Artist",
+                "-metadata",
+                "album=File Album",
+                "-metadata",
+                "album_artist=File Album Artist",
+                "-metadata",
+                "track=4/10",
+                "-metadata",
+                "date=2019",
+                "-metadata",
+                &format!("MUSICBRAINZ_TRACKID={recording_mbid}"),
+                "-y",
+            ])
+            .arg(&file_path)
+            .output()
+            .await
+            .unwrap();
+        assert!(generated.status.success());
+
+        let file_track = Track {
+            id: "slskd:repair-from-file".into(),
+            provider: "slskd".into(),
+            provider_id: "repair-from-file".into(),
+            source_url: "slskd://peer/repair.flac".into(),
+            title: "Track One".into(),
+            provenance: serde_json::json!({
+                "sourceKind": "soulseekFolder",
+                "manualFields": { "albumArtist": true }
+            }),
+            album_artist: Some("Manual AA".into()),
+            ..Track::default()
+        };
+        store.save_track(&file_track).unwrap();
+        let file_asset = asset(
+            "asset-repair-file",
+            &file_track,
+            &file_path,
+            "hash-repair-file",
+        );
+        store.save_asset(&file_asset).unwrap();
+
+        // 2. Missing file on disk -> fill missing artist & album from the asset record's stored tags.
+        let missing_path = dir.path().join("missing-on-disk.flac");
+        let missing_listing_track = Track {
+            id: "slskd:repair-from-asset".into(),
+            provider: "slskd".into(),
+            provider_id: "repair-from-asset".into(),
+            source_url: "slskd://peer/missing.flac".into(),
+            title: "Track Two".into(),
+            ..Track::default()
+        };
+        store.save_track(&missing_listing_track).unwrap();
+        let mut stored_asset_track = missing_listing_track.clone();
+        stored_asset_track.artist = "Stored Asset Artist".into();
+        stored_asset_track.album = Some("Stored Asset Album".into());
+        stored_asset_track.track_number = Some(5);
+        let missing_asset = LocalAsset {
+            id: "asset-repair-stored".into(),
+            recording_id: missing_listing_track.id.clone(),
+            path: missing_path.to_string_lossy().into_owned(),
+            hash: "hash-repair-stored".into(),
+            source_codec: "flac".into(),
+            final_codec: "flac".into(),
+            source_bitrate: None,
+            final_bitrate: None,
+            sample_rate: Some(44_100),
+            channels: Some(2),
+            bit_depth: Some(16),
+            duration_seconds: Some(180.0),
+            size_bytes: Some(2048),
+            bitrate_origin: None,
+            processing: "fixture".into(),
+            track: stored_asset_track,
+        };
+        store.save_asset(&missing_asset).unwrap();
+
+        // 1. Opening Store::open MUST NOT run the repair or read embedded disk tags.
+        drop(store);
+        let reopen_db_path = dir.path().join("legacy-soulseek.sqlite");
+        {
+            let seeded_store = open_store(&reopen_db_path).unwrap();
+            seeded_store.save_track(&file_track).unwrap();
+            seeded_store.save_asset(&file_asset).unwrap();
+            seeded_store.save_track(&missing_listing_track).unwrap();
+            seeded_store.save_asset(&missing_asset).unwrap();
+            let conn = seeded_store.lock_connection().unwrap();
+            conn.execute(
+                "DELETE FROM settings WHERE key IN (?1, ?2)",
+                params![SOULSEEK_REPAIR_MARKER, SOULSEEK_REPAIR_CURSOR_KEY],
+            )
+            .unwrap();
+        }
+        let reopened = open_store(&reopen_db_path).unwrap();
+        // Store::open left the rows un-repaired and did not set the completion marker.
+        assert!(reopened
+            .get_track(&file_track.id)
+            .unwrap()
+            .unwrap()
+            .artist
+            .is_empty());
+        assert!(reopened
+            .get_track(&missing_listing_track.id)
+            .unwrap()
+            .unwrap()
+            .artist
+            .is_empty());
+
+        // 2. First job run hits the time budget after processing 1 row -> resumable cursor saved, marker still unset!
+        let elapsed_ms = std::cell::Cell::new(0u64);
+        let first_pass = reopened
+            .repair_soulseek_missing_metadata_with_budget(
+                1,
+                std::time::Duration::from_millis(100),
+                || {
+                    let current = elapsed_ms.get();
+                    elapsed_ms.set(current + 100);
+                    std::time::Duration::from_millis(current)
+                },
+            )
+            .unwrap();
+        assert!(!first_pass.completed);
+        assert!(first_pass.budget_exhausted);
+        assert_eq!(first_pass.scanned_count, 1);
+        assert_eq!(first_pass.repaired_count, 1);
+
+        // Second row was NOT repaired yet; first row WAS repaired from disk tags.
+        let after_first = reopened.get_track(&file_track.id).unwrap().unwrap();
+        assert_eq!(after_first.artist, "File Artist");
+        assert!(reopened
+            .get_track(&missing_listing_track.id)
+            .unwrap()
+            .unwrap()
+            .artist
+            .is_empty());
+
+        // 3. Resumed job finishes the remaining row (missing file -> stored asset tags fallback) and sets marker!
+        let second_pass = reopened.repair_soulseek_missing_metadata_job().unwrap();
+        assert!(second_pass.completed);
+        assert!(!second_pass.budget_exhausted);
+        assert_eq!(second_pass.scanned_count, 1);
+        assert_eq!(second_pass.repaired_count, 1);
+        assert_eq!(second_pass.stored_fallback_count, 1);
+
+        // 4. Subsequent run is an immediate no-op.
+        let third_pass = reopened.repair_soulseek_missing_metadata_job().unwrap();
+        assert!(third_pass.completed);
+        assert_eq!(third_pass.scanned_count, 0);
+        assert_eq!(third_pass.repaired_count, 0);
+
+        let repaired_file = reopened.get_track(&file_track.id).unwrap().unwrap();
+        assert_eq!(repaired_file.artist, "File Artist");
+        assert_eq!(repaired_file.album.as_deref(), Some("File Album"));
+        assert_eq!(repaired_file.album_artist.as_deref(), Some("Manual AA"));
+        assert_eq!(repaired_file.track_number, Some(4));
+        assert_eq!(repaired_file.release_date.as_deref(), Some("2019"));
+        assert_eq!(
+            repaired_file.provenance["recordingId"].as_str(),
+            Some(recording_mbid)
+        );
+        assert_eq!(repaired_file.id, "slskd:repair-from-file");
+        assert_eq!(repaired_file.provider, "slskd");
+
+        let repaired_missing = reopened
+            .get_track(&missing_listing_track.id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(repaired_missing.artist, "Stored Asset Artist");
+        assert_eq!(
+            repaired_missing.album.as_deref(),
+            Some("Stored Asset Album")
+        );
+        assert_eq!(repaired_missing.track_number, Some(5));
+        assert_eq!(repaired_missing.duration_seconds, Some(180.0));
+    }
+}
+
+mod library_tests {
+    use crate::models::*;
+    use crate::storage_open::open_store;
+    use burrata_store::storage::library::*;
+    use burrata_store::storage::*;
+    use serde_json::json;
+
+    fn track(id: &str) -> Track {
+        Track {
+            id: format!("fixture:{id}"),
+            provider: "fixture".into(),
+            provider_id: id.into(),
+            title: id.into(),
+            artist: "Main Artist".into(),
+            album: Some("Album".into()),
+            album_artist: Some("Main Artist".into()),
+            ..Default::default()
+        }
+    }
+
+    fn db() -> (tempfile::TempDir, Store) {
+        let d = tempfile::tempdir().unwrap();
+        let s = open_store(&d.path().join("library.sqlite")).unwrap();
+        (d, s)
+    }
+
+    #[test]
+    fn public_catalog_album_can_mark_a_saved_spotify_recording_without_authentication() {
+        let (_dir, store) = db();
+        let mut saved = track("spotify-recording");
+        saved.provider = "spotify".into();
+        saved.provider_id = "10kPtnOQEYspBU9WDLy0mY".into();
+        saved.id = format!("spotify:{}", saved.provider_id);
+        saved.source_url = format!("https://open.spotify.com/track/{}", saved.provider_id);
+        saved.duration_seconds = Some(161.0);
+        saved.title = "Mac 11 On the Dresser".into();
+        store.save_library_tracks(&[saved.clone()]).unwrap();
+        let mut catalog = saved.clone();
+        catalog.id = "catalog:musicbrainz:recording".into();
+        catalog.provider = "catalog".into();
+        catalog.provider_id = "recording".into();
+        catalog.duration_seconds = Some(161.5);
+        assert_eq!(
+            store.library_track_membership(&[catalog.clone()]).unwrap(),
+            vec![catalog.id.clone()]
+        );
+        for field in ["artist", "duration", "version", "isrc", "album"] {
+            let mut wrong = catalog.clone();
+            match field {
+                "artist" => wrong.artist = "A different performer".into(),
+                "duration" => wrong.duration_seconds = Some(190.0),
+                "version" => wrong.version = Some("live".into()),
+                "isrc" => {
+                    wrong.isrc = Some("USAAA2600001".into());
+                    saved.isrc = Some("USAAA2600002".into());
+                    store.save_library_tracks(&[saved.clone()]).unwrap();
+                }
+                _ => wrong.album = Some("Another album".into()),
+            }
+            assert!(
+                store.library_track_membership(&[wrong]).unwrap().is_empty(),
+                "{field}"
+            );
+        }
+    }
+
+    #[test]
+    fn legacy_spotify_playlist_recovers_collaboration_without_using_the_first_id_for_the_group() {
+        let (_dir, store) = db();
+        let band_id = "AAAAAAAAAAAAAAAAAAAAAA";
+        let guest_id = "BBBBBBBBBBBBBBBBBBBBBB";
+        let track_id = "CCCCCCCCCCCCCCCCCCCCCC";
+        let band = "Earth, Wind & Fire";
+        let display = "Earth, Wind & Fire, Guest";
+        let mut structured = track("structured-band-with-guest");
+        structured.provider = "spotify".into();
+        structured.id = format!("spotify:{}", structured.provider_id);
+        structured.artist = display.into();
+        structured.provenance = json!({"artistCredits":[
+            {"provider":"spotify","providerId":band_id,"name":band,"role":"artist","provenance":"remoteProviderStructuredCredits"},
+            {"provider":"spotify","providerId":guest_id,"name":"Guest","role":"artist","provenance":"remoteProviderStructuredCredits"},
+        ]});
+        let mut legacy = track("legacy-spotify-playlist");
+        legacy.id = format!("spotify:{track_id}");
+        legacy.provider = "spotify".into();
+        legacy.provider_id = track_id.into();
+        legacy.source_url = format!("https://open.spotify.com/track/{track_id}");
+        legacy.artist = "Earth, Wind & Fire,Guest".into();
+        legacy.provenance =
+            json!({"artistId":band_id,"remotePlaylist":true,"remoteEntryId":"legacy"});
+        store
+            .save_library_tracks(&[legacy.clone(), structured])
+            .unwrap();
+
+        let artists = store
+            .list_library_entities("artist", None, "", 20, 0)
+            .unwrap();
+        assert_eq!(artists.total, 2);
+        assert_eq!(artists.items[0].name, band);
+        assert_eq!(artists.items[0].provider_id.as_deref(), Some(band_id));
+        assert_eq!(artists.items[0].track_count, 2);
+        assert_eq!(artists.items[1].name, "Guest");
+        assert_eq!(artists.items[1].track_count, 2);
+        let groups = store
+            .list_library_entities_filtered(
+                "artist",
+                None,
+                "guest",
+                None,
+                None,
+                "name",
+                false,
+                20,
+                0,
+                ArtistGrouping::Credited,
+            )
+            .unwrap();
+        assert_eq!(groups.total, 1);
+        assert_eq!(groups.items[0].name, display);
+        assert_eq!(groups.items[0].track_count, 2);
+        assert_eq!(
+            store.get_track(&legacy.id).unwrap().unwrap().artist,
+            legacy.artist
         );
     }
 }
