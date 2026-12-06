@@ -479,6 +479,7 @@ dependencies = [
  "burrata-core",
  "burrata-engine",
  "burrata-providers",
+ "burrata-service",
  "burrata-store",
  "cairo-rs",
  "cc",
@@ -622,6 +623,7 @@ dependencies = [
 name = "burrata-service"
 version = "0.1.0"
 dependencies = [
+ "serde",
  "serde_json",
 ]
 

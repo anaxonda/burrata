@@ -10,4 +10,5 @@ description = "Tauri-free command registry: one description of every automation/
 # S0/S1 only describe commands (metadata), so the crate needs neither the
 # lower crates nor any runtime; handlers join in later slices (S3).
 [dependencies]
+serde.workspace = true
 serde_json.workspace = true

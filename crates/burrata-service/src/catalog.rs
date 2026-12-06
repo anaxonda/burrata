@@ -1,0 +1,192 @@
+//! Metadata of the built-in automation tools (S1).
+//!
+//! `data/commands.json` is the single source for each tool's name,
+//! description, scope, effects, MCP timeout and input schema, in the order
+//! `/automation/tools` lists them. The app's `tool_definitions()` and
+//! `tool_scope()` read from here; handlers stay in `AutomationService::execute`.
+//!
+//! The data file is hand-maintained JSON (one entry per line) while schemas
+//! are hand-written; after S3 typed args can generate the schemas instead.
+
+use std::sync::OnceLock;
+
+use serde::Deserialize;
+use serde_json::Value;
+
+use crate::{CommandSpec, Effect, Effects, Registry, Scope, Surfaces};
+
+const COMMANDS_JSON: &str = include_str!("../data/commands.json");
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Entry {
+    name: String,
+    description: String,
+    scope: String,
+    effects: Vec<String>,
+    #[serde(default)]
+    timeout_ms: Option<u32>,
+    #[serde(default)]
+    idempotent: bool,
+    input_schema: Value,
+}
+
+impl Entry {
+    fn into_spec(self) -> Result<CommandSpec, String> {
+        let scope = Scope::parse(&self.scope)
+            .ok_or_else(|| format!("{}: unknown scope {:?}", self.name, self.scope))?;
+        let mut effects = Vec::new();
+        for name in &self.effects {
+            effects.push(
+                Effect::parse(name)
+                    .ok_or_else(|| format!("{}: unknown effect {name:?}", self.name))?,
+            );
+        }
+        let mut spec = CommandSpec::new(self.name, self.description, scope);
+        spec.effects = Effects::of(&effects);
+        spec.surfaces = Surfaces::AUTOMATION;
+        spec.input_schema = self.input_schema;
+        spec.idempotent = self.idempotent;
+        if let Some(timeout_ms) = self.timeout_ms {
+            spec.timeout_ms = timeout_ms;
+        }
+        Ok(spec)
+    }
+}
+
+/// Parse the bundled catalog into a fresh registry.
+pub fn load() -> Result<Registry, String> {
+    let entries: Vec<Entry> =
+        serde_json::from_str(COMMANDS_JSON).map_err(|error| error.to_string())?;
+    let mut registry = Registry::new();
+    for entry in entries {
+        registry
+            .register(entry.into_spec()?)
+            .map_err(|error| error.to_string())?;
+    }
+    Ok(registry)
+}
+
+/// The process-wide registry of built-in tools. The bundled data is validated
+/// by tests, so a parse failure is a build defect.
+pub fn registry() -> &'static Registry {
+    static REGISTRY: OnceLock<Registry> = OnceLock::new();
+    REGISTRY.get_or_init(|| load().expect("bundled burrata-service catalog is valid"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn bundled_catalog_loads_with_unique_names() {
+        let registry = load().unwrap();
+        assert_eq!(registry.len(), 157);
+        assert!(std::ptr::eq(registry_ref(), registry_ref()));
+    }
+
+    fn registry_ref() -> &'static Registry {
+        registry()
+    }
+
+    #[test]
+    fn scope_counts_are_pinned() {
+        let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+        for spec in registry().list() {
+            *counts.entry(spec.scope.as_str()).or_default() += 1;
+        }
+        assert_eq!(counts["read"], 83);
+        assert_eq!(counts["control"], 51);
+        assert_eq!(counts["manage"], 23);
+    }
+
+    /// Same golden snapshot the app test uses (generated from the
+    /// pre-registry `tool_definitions()`): the registry must reproduce it
+    /// byte for byte.
+    #[test]
+    fn tool_definitions_are_byte_identical_to_the_golden_snapshot() {
+        let golden = include_str!("../../../src-tauri/tests/fixtures/automation_tools.golden.json");
+        let actual = serde_json::to_string(
+            &registry()
+                .list()
+                .iter()
+                .map(CommandSpec::tool_definition)
+                .collect::<Vec<_>>(),
+        )
+        .unwrap();
+        assert!(actual == golden, "registry output differs from the golden");
+    }
+
+    #[test]
+    fn schemas_are_objects() {
+        for spec in registry().list() {
+            assert_eq!(spec.input_schema["type"], "object", "{}", spec.name);
+        }
+    }
+
+    /// Backlog item 36: these read tools write to the track cache.
+    #[test]
+    fn cache_writing_read_tools_declare_it() {
+        for name in [
+            "get_artist_tracks",
+            "get_artist_profile",
+            "get_song_radio",
+            "search_tracks",
+            "discover_music",
+            "inspect_source_chapters",
+            "search_audio_sources",
+            "browse_soulseek_directory",
+            "get_release_tracks",
+        ] {
+            let spec = registry().lookup(name).unwrap();
+            assert_eq!(spec.scope, Scope::Read, "{name}");
+            assert!(spec.effects.contains(Effect::CacheWrite), "{name}");
+        }
+    }
+
+    #[test]
+    fn read_tools_never_declare_user_data_writes() {
+        for spec in registry().list().iter().filter(|s| s.scope == Scope::Read) {
+            for forbidden in [
+                Effect::LibraryWrite,
+                Effect::Playback,
+                Effect::Settings,
+                Effect::Destructive,
+                Effect::Downloads,
+            ] {
+                assert!(
+                    !spec.effects.contains(forbidden),
+                    "{} is read-scoped but declares {}",
+                    spec.name,
+                    forbidden.as_str()
+                );
+            }
+        }
+    }
+
+    /// Per-tool timeouts the MCP bridge hardcodes in `mcp/server.js`.
+    #[test]
+    fn timeouts_match_the_mcp_bridge() {
+        let overrides: BTreeMap<&str, u32> = registry()
+            .list()
+            .iter()
+            .filter(|spec| spec.timeout_ms != crate::DEFAULT_TIMEOUT_MS)
+            .map(|spec| (spec.name.as_str(), spec.timeout_ms))
+            .collect();
+        assert_eq!(
+            overrides,
+            BTreeMap::from([
+                ("create_verification_playlist", 110_000),
+                ("preview_collection_import", 120_000),
+                ("repair_spotify_durations_public", 75_000),
+                ("retry_import_failures", 120_000),
+            ])
+        );
+        let server = include_str!("../../../mcp/server.js");
+        assert!(server.contains("CALL_TIMEOUT_MS = 65_000"));
+        assert!(server.contains("PUBLIC_DURATION_REPAIR_TIMEOUT_MS = 75_000"));
+        assert!(server.contains("toolName === 'create_verification_playlist') return 110_000"));
+        assert!(server.contains("['preview_collection_import','retry_import_failures'].includes(toolName)) return 120_000"));
+    }
+}

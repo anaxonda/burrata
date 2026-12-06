@@ -9491,165 +9491,9 @@ fn sanitize_webview_stereo_diagnostic(raw: &Value) -> Result<Value, String> {
 }
 
 fn tool_scope(name: &str) -> Option<&'static str> {
-    Some(match name {
-        "list_browser_imports" => "read",
-        "preview_collection_import"
-        | "preview_browser_snapshot"
-        | "request_browser_import"
-        | "retry_import_failures"
-        | "enrich_import_track"
-        | "set_import_playback_mode" => "control",
-        "apply_collection_import" => "manage",
-        "get_automation_audit"
-        | "get_changes"
-        | "search_library"
-        | "list_tracks_page"
-        | "query_tracks"
-        | "get_track"
-        | "resolve_any"
-        | "library_stats"
-        | "list_playlists"
-        | "get_playlist"
-        | "search_tracks"
-        | "search_artists"
-        | "get_artist_discography"
-        | "get_release_editions"
-        | "get_release_tracks"
-        | "get_artist_tracks"
-        | "get_artist_collaborations"
-        | "preview_artist_links"
-        | "get_artist_profile"
-        | "get_song_radio"
-        | "list_radio_stations"
-        | "get_radio_playlist_option"
-        | "list_radio_playlist_targets"
-        | "search_radio_stations"
-        | "get_station_details"
-        | "get_app_status"
-        | "wait_for"
-        | "get_capabilities"
-        | "get_managed_provider_session_status"
-        | "discover_music"
-        | "poll_music_search"
-        | "inspect_source_chapters"
-        | "get_autotag_status"
-        | "search_audio_sources"
-        | "inspect_audio_source"
-        | "assess_download_source"
-        | "get_playback_diagnostics_status"
-        | "get_playback_diagnostics_report"
-        | "explain_playback_failure"
-        | "list_recent_failures"
-        | "get_acquisition_preferences"
-        | "get_youtube_support_status"
-        | "check_youtube_support_update"
-        | "list_library_entities"
-        | "browse_soulseek_directory"
-        | "download_jobs"
-        | "analysis_status"
-        | "search_playback_history"
-        | "list_playback_history"
-        | "get_playback_history_entry"
-        | "list_remote_playlists"
-        | "get_remote_playlist"
-        | "inspect_spotify_artist_page"
-        | "inspect_spotify_profile_page"
-        | "inspect_youtube_library_page"
-        | "inspect_youtube_playlist_page"
-        | "browse_youtube_channel_videos"
-        | "get_remote_track"
-        | "prepare_spotify_recording_crosswalk"
-        | "prepare_playback_catalog_identity"
-        | "prepare_bandcamp_playback_source"
-        | "browse_remote_artist_tracks"
-        | "get_remote_artist"
-        | "get_remote_album_tracks"
-        | "public_spotify_duration_repair_running"
-        | "search_remote_playlist_writeback_candidates"
-        | "get_playlist_sync_preview"
-        | "list_track_files"
-        | "get_remote_playlist_import_job"
-        | "playback_state"
-        | "capture_main_ui"
-        | "inspect_playback_layout"
-        | "inspect_native_output"
-        | "get_live_bpm"
-        | "get_slskd_search"
-        | "start_slskd_search"
-        | "cancel_slskd_search"
-        | "inspect_search_ui"
-        | "inspect_search_cards"
-        | "get_catalog_release_download_status"
-        | "get_local_playlist_download_status" => "read",
-        "play_tracks"
-        | "play_tracks_queued"
-        | "get_playback_operation"
-        | "cancel_playback_operation"
-        | "identify_playing_track"
-        | "cancel_playing_track_identification"
-        | "search_ui"
-        | "set_search_continuation"
-        | "play_search_result"
-        | "open_search_card"
-        | "interact_queue_ui"
-        | "set_player_panel"
-        | "navigate_ui"
-        | "resize_app_window"
-        | "repair_spotify_durations_public"
-        | "cancel_public_spotify_duration_repair"
-        | "start_managed_provider_login"
-        | "confirm_managed_provider_account"
-        | "return_youtube_login_to_music"
-        | "start_managed_provider_background"
-        | "stop_managed_provider_session"
-        | "pause_playback"
-        | "resume_playback"
-        | "queue_tracks"
-        | "restore_queue"
-        | "snapshot_queue"
-        | "restore_queue_snapshot"
-        | "seek_playback"
-        | "set_volume"
-        | "create_playlist"
-        | "add_tracks_to_playlist" => "control",
-        "create_verification_playlist" | "preview_verification_playlist_intent" => "control",
-        "apply_verification_playlist_intent" => "manage",
-        "set_preferred_track_file" => "control",
-        "choose_play_anyway_source"
-        | "clear_user_chosen_playback_source"
-        | "set_playlist_enrichment_enabled" => "manage",
-        "get_playlist_enrichment_status" => "read",
-        "play_chapter" => "control",
-        "play_radio_station" => "control",
-        "add_radio_station"
-        | "add_custom_radio_station"
-        | "edit_radio_station_url"
-        | "set_radio_playlist_option"
-        | "remove_radio_station"
-        | "rename_radio_station" => "control",
-        "download_candidate"
-        | "download_loaded_catalog_release_album"
-        | "download_loaded_local_playlist"
-        | "retry_download"
-        | "set_playback_diagnostics_enabled"
-        | "set_live_bpm_enabled"
-        | "update_youtube_support"
-        | "create_track_bookmark"
-        | "set_download_layout"
-        | "clear_playback_diagnostics"
-        | "cancel_download"
-        | "analyze_library"
-        | "retry_autotag"
-        | "repair_download_source_tags"
-        | "review_autotag_candidate"
-        | "apply_autotag_review"
-        | "export_mixxx_playlist" => "manage",
-        "import_remote_playlists" | "refresh_remote_playlist" | "cancel_remote_playlist_import" => {
-            "control"
-        }
-        "apply_playlist_sync_preview" => "manage",
-        _ => return None,
-    })
+    burrata_service::catalog::registry()
+        .lookup(name)
+        .map(|spec| spec.scope.as_str())
 }
 fn queue_mode(arguments: &Value) -> Result<Option<String>, ToolError> {
     arguments
@@ -9944,45 +9788,6 @@ fn release_arg(a: &Value) -> Result<ArtistReleaseRef, ToolError> {
         ));
     }
     Ok(release)
-}
-fn artist_ref_schema() -> Value {
-    json!({
-        "type":"object",
-        "properties":{
-            "provider":{"type":"string","enum":["musicbrainz","discogs","youtube-music","bandcamp"]},
-            "id":{"type":"string"}
-        },
-        "required":["provider","id"],
-        "additionalProperties":false
-    })
-}
-fn release_ref_schema() -> Value {
-    json!({
-        "type":"object",
-        "properties":{
-            "release":artist_ref_schema(),
-            "title":{"type":"string"},
-            "year":{"type":["integer","null"]},
-            "releaseDate":{"type":["string","null"]},
-            "country":{"type":["string","null"]},
-            "label":{"type":["string","null"]},
-            "catalogNumber":{"type":["string","null"]},
-            "format":{"type":["string","null"]},
-            "primaryType":{"type":["string","null"]},
-            "trackCount":{"type":["integer","null"]},
-            "tracks":{"type":"array","items":{"type":"object","properties":{
-                "position":{"type":["string","null"]},"title":{"type":"string"},"sourceUrl":{"type":"string"}
-            },"required":["position","title","sourceUrl"],"additionalProperties":false}},
-            "sourceUrl":{"type":"string"},
-            "credits":{"type":"array","items":{"type":"object","properties":{
-                "name":{"type":"string"},"artist":{"anyOf":[artist_ref_schema(),{"type":"null"}]},
-                "role":{"type":"string"},"creditedAs":{"type":["string","null"]},
-                "joinPhrase":{"type":["string","null"]},"sourceUrl":{"type":"string"}
-            },"required":["name","artist","role","creditedAs","joinPhrase","sourceUrl"],"additionalProperties":false}}
-        },
-        "required":["release","title","year","releaseDate","country","label","catalogNumber","format","primaryType","trackCount","tracks","sourceUrl","credits"],
-        "additionalProperties":false
-    })
 }
 fn cursor_arg(a: &Value) -> Result<Option<&str>, ToolError> {
     a.get("cursor")
@@ -10927,223 +10732,92 @@ async fn call_tool(
     };
     (StatusCode::OK, Json(response))
 }
-fn catalog_identity_schema(is_release: bool) -> Value {
-    let bandcamp_id = if is_release {
-        json!({"pattern":"^(album|track):[1-9][0-9]{0,19}$","maxLength":26})
-    } else {
-        json!({"pattern":"^https://[a-z0-9-]{1,63}[.]bandcamp[.]com$","maxLength":84})
-    };
-    let max_id_length = if is_release { 36 } else { 84 };
-    json!({"type":"object","properties":{"provider":{"type":"string","enum":["musicbrainz","discogs","bandcamp"]},"id":{"type":"string","minLength":1,"maxLength":max_id_length}},"required":["provider","id"],"additionalProperties":false,"oneOf":[
-        {"properties":{"provider":{"const":"musicbrainz"},"id":{"pattern":"^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$","maxLength":36}}},
-        {"properties":{"provider":{"const":"discogs"},"id":{"pattern":"^[1-9][0-9]{0,19}$","maxLength":20}}},
-        {"properties":{"provider":{"const":"bandcamp"},"id":bandcamp_id}}
-    ]})
-}
-
 fn insert_automation_matching_level(status: &mut Value, settings: &Settings) {
     if let Ok(matching_level) = serde_json::to_value(settings.matching_level) {
         status["matchingLevel"] = matching_level;
     }
 }
 
+/// Every automation tool as `/automation/tools` publishes it, in registry
+/// order. The metadata lives in `burrata-service` (`data/commands.json`).
 fn tool_definitions() -> Vec<Value> {
-    [
- ("list_browser_imports","List dated browser/direct import receipts, changes and failed album pages", "read"),
- ("preview_collection_import","Read a supported public source and preview changes without importing. Bandcamp Discover requires up to 20 exact albumUrls captured from rendered cards. Use request_browser_import for browser-only pages.", "control"),
- ("preview_browser_snapshot","Validate and preview a captured public metadata snapshot without importing", "control"),
- ("apply_collection_import","Apply an unexpired reviewed import preview once; stale previews are rejected", "manage"),
- ("request_browser_import","Queue a supported source for the connected browser companion; provider verification remains interactive", "control"),
- ("retry_import_failures","Retry only failed Bandcamp album pages and return a new import preview", "control"),
- ("enrich_import_track","Fill missing artwork and public album/artist metadata from a saved track's linked Bandcamp page; preserves edits", "control"),
- ("set_import_playback_mode","Choose preferred-provider lookup or the exact linked source for a saved track", "control"),
- ("get_managed_provider_session_status","Get redacted provider session and credential-storage status", "read"),
- ("search_ui","Run a search in the visible app and return sanitized source counts", "control"),
- ("inspect_search_ui","Read bounded currently loaded playable rows from the visible search UI", "read"),
- ("inspect_search_cards","Read loaded playlist and channel handles and inspect merged Search group membership", "read"),
- ("open_search_card","Open a currently displayed playlist or channel card by its expiring UI token", "control"),
- ("set_search_continuation","Set the visible search continuation preference for loaded results", "control"),
- ("play_search_result","Play one exact currently loaded search occurrence by its expiring UI token", "control"),
- ("interact_queue_ui","Dispatch finite synthetic queue DOM events in a marked isolated paused native profile; not a trusted OS gesture", "control"),
- ("set_player_panel","Open full-screen Now Playing, artist/credits or lyrics, the playback queue, track information panel, or close the player panel", "control"),
- ("navigate_ui","Navigate to a finite view, a Library tab (tracks, artists, albums, composers, bookmarks), a Library composer page (composerKey or composerName) or work page (workKey), one settings category, a settings-search target (settingsTarget: opens collapsed sections and focuses it), the Playback startup timeout control, exact Spotify artist/profile/playlist, a saved local playlist, a validated MusicBrainz, Discogs, or YouTube Music catalog artist and section (overview, discography, tracks, collaborations, local or history; discography accepts type, source, shared and sort filters) or exact catalog release, or Back/Forward. settingsCategory is allowed only with view=settings; settingsControl is allowed only for playbackStartupTimeout under Playback settings. Composer and work pages return classicalPage with the composer key and its work keys", "control"),
- ("download_loaded_catalog_release_album","Download the currently loaded exact catalog release through the app’s album download action. Requires a caller UUID and the loaded release revision returned by navigate_ui; retrying the same UUID is idempotent. Optional sourceProviderId overrides the primary source for this operation without changing saved settings; configured fallbacks still apply. This queues local downloads only.","manage"),
- ("get_catalog_release_download_status","Poll catalog release selection/enqueue progress by caller UUID. processedCount (legacy completedCount) counts processed tracks, not successful downloads; inspect queued job IDs with download_jobs for acquisition outcomes. Polling never starts a second batch.","read"),
- ("download_loaded_local_playlist","Download the currently loaded saved local playlist through the app’s existing playlist batch action. Requires a caller UUID and collection revision returned by navigate_ui; retrying the same UUID is idempotent. Uses saved source and fallback preferences; queues local downloads only.","manage"),
- ("get_local_playlist_download_status","Poll playlist selection/enqueue progress by caller UUID. Polling never starts a second batch.","read"),
- ("start_managed_provider_login","Open the isolated provider sign-in window; login remains interactive", "control"),
- ("preview_verification_playlist_intent","Prepare an exact new private empty UUID-title intent locally; requires explicit review and never creates remotely", "control"),("apply_verification_playlist_intent","Create a separately explicitly approved private empty intent exactly once; never retry unknown outcomes", "manage"),("create_verification_playlist","Create exactly one private empty Burrata verification playlist for the confirmed account; never automatically retry an unknown result", "control"),
- ("confirm_managed_provider_account","Verify the account in the owned login window and enable provider access", "control"),
- ("return_youtube_login_to_music","After completing Google sign-in, return the owned YouTube window to Music; requires the Google sign-in origin and a valid YouTube authentication cookie", "control"),
- ("start_managed_provider_background","Enable the confirmed provider session without reopening login", "control"),
- ("stop_managed_provider_session","Stop provider jobs and close the owned login window", "control"),
- ("get_automation_audit","Read recent automation control and manage outcomes without arguments", "read"),
- ("search_library","Search local library", "read"),("list_tracks_page","Read one filtered and sorted page from a saved library view", "read"),("query_tracks","Query a saved library view with a compact field projection, sorting and local ownership filters", "read"),("get_track","Get a library track", "read"),("library_stats","Get library counts", "read"),("list_playlists","List playlists and browser snapshot versions", "read"),("get_playlist","Get playlist tracks and browser versions", "read"),("search_tracks","Search catalog providers", "read"),("search_artists","Search artists", "read"),("get_artist_discography","Get paginated artist discography", "read"),("get_release_editions","Get editions of an artist release", "read"),("get_release_tracks","Get ordered tracks for an artist release", "read"),("get_artist_tracks","Get paginated recordings for an artist", "read"),("get_artist_collaborations","Get paginated artist relationships", "read"),("get_artist_profile","Get public artist profile and saved top tracks", "read"),("wait_for","Wait for an observed playback, operation, download, or analysis condition without changing app state","read"),("get_capabilities","Get agent protocol versions, read-safe feature availability, and tool scopes","read"),("get_app_status","Get application and playback status. Use detail=summary for a compact response.", "read"),("capture_main_ui","Capture only the main Burrata UI as a bounded PNG, without desktop capture or focus changes", "read"),("inspect_playback_layout","Inspect visible player UI geometry and report layout overlaps; read-only, returns no playback metadata", "read"),("inspect_native_output","Inspect consumed PCM statistics for the explicitly enabled synthetic installed-artifact fixture", "read"),("get_live_bpm","Read the opt-in approximate tempo estimate from the latest native playback PCM window; returns null when disabled or unavailable and never edits track metadata", "read"),("resize_app_window","Resize the main application in logical pixels", "control"),("get_song_radio","Get bounded YouTube autoplay Mix recommendations for a track; does not alter playback", "read"),("search_playback_history","Search recent playback history", "read"),("list_playback_history","List recent playback history", "read"),("get_playback_history_entry","Get a playback history entry by session ID", "read"),
- ("get_changes","Read committed library, playlist and settings changes since a revision", "read"),
- ("resolve_any","Resolve a supported provider URL or typed ID to an entity reference", "read"),
- ("preview_artist_links","Evaluate artist link evidence across presets without storing links","read"),
- ("discover_music","Search selected music sources with independent result pages", "read"),("poll_music_search","Poll a Soulseek discovery search", "read"),("inspect_source_chapters","Inspect source chapters and register stable chapter tracks", "read"),("get_autotag_status","Get paginated autotag review jobs", "read"),("retry_autotag","Retry an autotag job", "manage"),("repair_download_source_tags","Fill missing tags from the exact completed download source; local-only, no recognition or catalog lookup, identity remains unverified", "manage"),("review_autotag_candidate","Select a catalog candidate for autotag review", "manage"),("apply_autotag_review","Apply approved autotag fields", "manage"),("play_chapter","Play a registered chapter track", "control"),
- ("inspect_spotify_artist_page","Inspect fixed Spotify artist-list guard counts and enums without content or identifiers", "read"),
- ("inspect_spotify_profile_page","Inspect one bounded Spotify profile page or full-profile summary; returns ordered playlist-ID hashes and counts only", "read"),
- ("inspect_youtube_library_page","Inspect fixed own YouTube library response counts and flags without exposing content or identifiers", "read"),
- ("inspect_youtube_playlist_page","Inspect fixed YouTube playlist response counts and flags without exposing content or identifiers", "read"),
- ("browse_remote_artist_tracks","Read one bounded Spotify artist track page without importing", "read"),
- ("browse_youtube_channel_videos","Read one bounded page of public uploads from a YouTube channel", "read"),
- ("list_remote_playlists","List available Spotify or YouTube playlists", "read"),("get_remote_playlist","Browse remote playlist tracks without importing into the library", "read"),("get_remote_track","Read one exact Spotify track by catalog ID without importing it", "read"),("prepare_bandcamp_playback_source","Verify and cache a public Bandcamp source for one saved track; bounded to 45 seconds, no saved tags or queue changes", "read"),("prepare_playback_catalog_identity","Prepare independent Spotify catalog duration for one saved track within four seconds; returns only enrichment status, duration, ISRC-known and elapsed time. Cache-only, no saved tags or queue changes", "read"),("prepare_spotify_recording_crosswalk","Verify an exact Spotify track against a linked MusicBrainz release, or verify complete artist-ID credits against an explicitly selected MusicBrainz recording; read-only, cached for playback identity, no tag changes", "read"),("get_remote_artist","Read a Spotify artist and one page of releases", "read"),("get_remote_album_tracks","Read a Spotify album and one page of tracks", "read"),("repair_spotify_durations_public","Fill missing Spotify durations from public metadata for up to 300 local tracks in 60 seconds; no account or playlist writeback", "control"),("cancel_public_spotify_duration_repair","Cancel the active public Spotify duration repair", "control"),("public_spotify_duration_repair_running","Check whether public Spotify duration repair is running", "read"),("import_remote_playlists","Import selected remote playlists into the library", "control"),("get_remote_playlist_import_job","Get status for a remote playlist import", "read"),("cancel_remote_playlist_import","Cancel an active remote playlist import", "control"),("refresh_remote_playlist","Refresh an imported remote playlist", "control"),("search_remote_playlist_writeback_candidates","Search provider candidates for one local playlist track; returns expiring review tokens without writing provider data", "read"),("get_playlist_sync_preview","Preview pending remote playlist changes with optional explicitly reviewed candidate tokens", "read"),("apply_playlist_sync_preview","Apply a reviewed remote playlist sync preview", "manage"),("list_track_files","List local files linked to a track", "read"),("set_preferred_track_file","Choose the preferred local file for a track", "control"),("choose_play_anyway_source","Play anyway: persist the user-chosen (unverified) source currently offered in playback_state lastSourceFailure.playAnyway for this recording. candidateId must equal playAnyway.candidateId; later plays of the track use that exact source", "manage"),("clear_user_chosen_playback_source","Forget a Play anyway choice for one recording so playback searches and verifies sources again", "manage"),("get_playlist_enrichment_status","Progress of the background enrichment of tracks in user-created playlists (duration, ISRC, album, credits from exact public catalog matches): enabled, paused, running, playlists, tracks, done, remaining, skipped", "read"),("set_playlist_enrichment_enabled","Turn the background playlist track enrichment on or off (Settings → Library → Advanced)", "manage"),
- ("get_radio_playlist_option","Read a station's opt-in local playlist capture setting", "read"),("list_radio_playlist_targets","List active local playlist targets for radio capture", "read"),("set_radio_playlist_option","Explicitly enable or disable capture of newly heard identified songs into a local playlist; never adds past history", "control"),
- ("list_radio_stations","List built-in and saved radio stations", "read"),("search_radio_stations","Search radio stations by name, country, or tag", "read"),("get_station_details","Get details and available current metadata for a station", "read"),("add_radio_station","Save a selected Radio Browser search result", "control"),("add_custom_radio_station","Save a station from a stream URL", "control"),("edit_radio_station_url","Edit a station stream URL while preserving its stable station ID", "control"),("remove_radio_station","Remove a saved station or hide a built-in station", "control"),("rename_radio_station","Rename a saved or built-in station", "control"),("play_radio_station","Play a saved or built-in radio station", "control"),
- ("identify_playing_track","Identify current audio on explicit request; returns a separate result without editing tags", "control"),
- ("cancel_playing_track_identification","Cancel one native or WebView audio identification request by its captureId UUID", "control"),
- ("play_tracks_queued","Accept an exact playback queue without waiting for sound; caller UUID permits receipt recovery", "control"),("get_playback_operation","Get queued playback operation status by caller UUID", "control"),("cancel_playback_operation","Cancel only the named playback operation; supports pre-cancel", "control"),
- ("playback_state","Get player state", "control"),("play_tracks","Play specific track IDs and wait for playback to start. Use play_tracks_queued for an immediate queue acceptance receipt and operation ID.", "control"),("pause_playback","Pause playback", "control"),("resume_playback","Resume playback", "control"),("queue_tracks","Queue specific track IDs. They are user-queued (Next up) by default: mode append adds them after the last Next up track, next puts them first in Next up, replace replaces the whole queue (offering queueUndo when enough tracks are dropped). origin context instead continues the current context: append adds at the end of the whole queue", "control"),("restore_queue","Undo a queue replacement: restore the discarded queue, its order, Next up tracks, current track and position from playback_state queueUndo.token (single use, expires)", "control"),("snapshot_queue","Save the whole player queue (including non-library entries such as YouTube autoplay, Next up marks, current index, position, paused, shuffle and repeat) server-side. Returns snapshotId and a summary, not the queue. The last 5 are kept in memory", "control"),("restore_queue_snapshot","Replace the queue with a snapshot from snapshot_queue, restoring entries, index, position, Next up, shuffle and repeat. resume overrides the saved paused state. Reusable; the replaced queue gets a normal queueUndo", "control"),("seek_playback","Seek in seconds", "control"),("set_volume","Set volume from 0 to 1", "control"),("create_playlist","Create a playlist", "control"),("add_tracks_to_playlist","Append track IDs to a playlist", "control"),
- ("search_audio_sources","Search audio sources for a track or query", "read"),("inspect_audio_source","Inspect formats and chapters for an explicit source candidate", "read"),("assess_download_source","Assess an explicit source against a saved track using shared recording match policy; read-only", "read"),("browse_soulseek_directory","List exact audio files in a Soulseek peer directory; source-reported metadata", "read"),("get_playback_diagnostics_status","Read bounded playback diagnostic logging status", "read"),("explain_playback_failure","Explain an exact recorded playback operation (including preparation:<kind>:<uuid>) or recent queue failure entry without changing playback", "read"),("list_recent_failures","List recent failed plays and background preparations (track, operation ID, failure category, one-line reason, time) from a bounded persistent log that survives restarts", "read"),("get_playback_diagnostics_report","Read sanitized playback diagnostics. Supply operationId or a limit for a bounded page of recent events. Empty arguments export the full report.", "read"),("get_acquisition_preferences","Read only the live BPM toggle and download folder layout", "read"),("set_live_bpm_enabled","Set whether live BPM analysis is enabled", "manage"),("get_youtube_support_status","Read the installed yt-dlp version and YouTube support state", "read"),("check_youtube_support_update","Check for a newer yt-dlp on the recommended, stable or nightly channel", "read"),("update_youtube_support","Install a newer yt-dlp like the Troubleshooting update button; refuses while downloads are active", "manage"),("list_library_entities","Read one page of saved library artists or albums", "read"),("create_track_bookmark","Add a named seek-bar bookmark to a saved track at a position", "manage"),("set_download_layout","Set the download folder layout", "manage"),("set_playback_diagnostics_enabled","Enable or disable opt-in playback diagnostic logging", "manage"),("clear_playback_diagnostics","Clear captured playback diagnostic events", "manage"),("start_slskd_search","Start a Soulseek search", "read"),("get_slskd_search","Poll a Soulseek search", "read"),("cancel_slskd_search","Cancel a Soulseek search", "read"),("download_candidate","Download one explicitly selected candidate", "manage"),("download_jobs","List download jobs", "read"),("retry_download","Retry a failed download", "manage"),("cancel_download","Cancel a download", "manage"),("analyze_library","Queue library analysis", "manage"),("analysis_status","Get analysis status", "read"),("export_mixxx_playlist","Export playlist for Mixxx", "manage")].into_iter().filter(|(name,_,_)| *name != "capture_webview_stereo_diagnostic" || webview_stereo_diagnostic_environment_enabled()).map(|(name,description,_scope)|{
- let scope=tool_scope(name).unwrap_or("read");
- let (properties,required)=match name{
- "preview_verification_playlist_intent"=>(json!({"provider":{"type":"string","enum":["spotify","youtube"]}}),json!(["provider"])),
- "apply_verification_playlist_intent"=>(json!({"provider":{"type":"string","enum":["spotify","youtube"]},"intentId":{"type":"string","pattern":"^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$","minLength":36,"maxLength":36},"reviewToken":{"type":"string","pattern":"^[0-9a-f]{64}$","minLength":64,"maxLength":64},"contractHash":{"type":"string","pattern":"^[0-9a-f]{64}$","minLength":64,"maxLength":64}}),json!(["provider","intentId","reviewToken","contractHash"])),
- "create_verification_playlist"|"start_managed_provider_login"|"confirm_managed_provider_account"=>(json!({"provider":{"type":"string","enum":["spotify","youtube"]}}),json!(["provider"])),
- "list_radio_stations"=>(json!({}),json!([])),
- "list_radio_playlist_targets"=>(json!({}),json!([])),
- "get_radio_playlist_option"=>(json!({"stationId":{"type":"string","minLength":1,"maxLength":120}}),json!(["stationId"])),
- "set_radio_playlist_option"=>(json!({"stationId":{"type":"string","minLength":1,"maxLength":120},"enabled":{"type":"boolean"},"collectionId":{"type":"string","maxLength":120,"description":"Optional local playlist ID; empty text explicitly creates a new station-named playlist when enabling. Omit to reuse the previous target, or create one on first enable."}}),json!(["stationId","enabled"])),
- "list_browser_imports"=>(json!({}),json!([])),
- "preview_collection_import"=>(json!({"url":{"type":"string","maxLength":4096},"albumUrls":{"type":"array","minItems":1,"maxItems":20,"items":{"type":"string","maxLength":4096}}}),json!(["url"])),
- "preview_browser_snapshot"=>(json!({"snapshot":{"type":"object"}}),json!(["snapshot"])),
- "apply_collection_import"=>(json!({"previewId":{"type":"string","format":"uuid"}}),json!(["previewId"])),
- "request_browser_import"=>(json!({"url":{"type":"string","maxLength":4096}}),json!(["url"])),
- "retry_import_failures"=>(json!({"importId":{"type":"string","format":"uuid"}}),json!(["importId"])),
- "enrich_import_track"=>(json!({"trackId":{"type":"string","maxLength":256}}),json!(["trackId"])),
- "set_import_playback_mode"=>(json!({"trackId":{"type":"string","maxLength":256},"mode":{"type":"string","enum":["lookup","source"]}}),json!(["trackId","mode"])),
- "search_radio_stations"=>(json!({"query":{"type":"string","maxLength":120},"country":{"type":"string","maxLength":80},"tag":{"type":"string","maxLength":80},"limit":{"type":"integer","minimum":1,"maximum":50}}),json!([])),
- "get_station_details"|"play_radio_station"=>(json!({"stationId":{"type":"string","maxLength":120}}),json!(["stationId"])),
- "add_radio_station"=>(json!({"station":{"type":"object","description":"A structured Radio Browser station result returned by search_radio_stations"}}),json!(["station"])),
- "add_custom_radio_station"=>(json!({"name":{"type":"string","minLength":1,"maxLength":160},"url":{"type":"string","format":"uri","maxLength":2048}}),json!(["name","url"])),
- "edit_radio_station_url"=>(json!({"stationId":{"type":"string","minLength":1,"maxLength":120},"url":{"type":"string","format":"uri","minLength":1,"maxLength":2048}}),json!(["stationId","url"])),
- "remove_radio_station"=>(json!({"stationId":{"type":"string","maxLength":120}}),json!(["stationId"])),
- "rename_radio_station"=>(json!({"stationId":{"type":"string","maxLength":120},"name":{"type":"string","minLength":1,"maxLength":160}}),json!(["stationId","name"])),
- "get_song_radio"=>(json!({"trackId":{"type":"string"},"candidate":{"type":"object"},"limit":{"type":"integer","minimum":1,"maximum":50}}),json!(["trackId","candidate"])),
- "discover_music"=>(json!({"query":{"type":"string","maxLength":500},"sourceIds":{"type":"array","maxItems":20,"items":{"type":"string","enum":DISCOVERY_SOURCE_IDS}},"kinds":{"type":"array","maxItems":10,"items":{"type":"string","enum":["artist","album","track","video","set","file","playlist","profile","channel"]}},"cursor":{"type":"string","maxLength":crate::discovery::MAX_DISCOVERY_CURSOR_LENGTH},"limit":{"type":"integer","minimum":1,"maximum":100},"isrc":{"type":"string","maxLength":32}}),json!(["query"])),
- "inspect_spotify_artist_page"=>(json!({"artistId":{"type":"string","pattern":"^[A-Za-z0-9]{22}$"},"cursor":{"type":"string","pattern":"^(?:0|[1-9][0-9]{0,5})$","maxLength":6}}),json!(["artistId"])),
- "inspect_spotify_profile_page"=>(json!({"ownerId":{"type":"string","minLength":1,"maxLength":2048,"description":"An official Spotify user-profile URL or legacy profile ID"},"mode":{"type":"string","enum":["paged","summary"],"default":"paged"},"offset":{"type":"integer","minimum":0,"maximum":10000000,"default":0},"limit":{"type":"integer","minimum":1,"maximum":30,"default":30},"playlistLimit":{"type":"integer","minimum":1,"maximum":200,"default":200,"description":"Summary mode only"}}),json!(["ownerId"])),
- "inspect_youtube_library_page"=>(json!({}),json!([])),
- "inspect_youtube_playlist_page"=>(json!({"playlistId":{"type":"string","pattern":"^(?:LM|SE|LL|WL|[A-Za-z0-9_-]{10,80})$","maxLength":80},"cursor":{"type":"string","minLength":1,"maxLength":2048}}),json!(["playlistId"])),
- "get_remote_playlist"=>(json!({"provider":{"type":"string","enum":["spotify","youtube"]},"playlistId":{"type":"string","maxLength":2048},"cursor":{"type":"string","maxLength":2048}}),json!(["provider","playlistId"])),
- "get_remote_track"=>(json!({"provider":{"type":"string","enum":["spotify"]},"trackId":{"type":"string","pattern":"^[A-Za-z0-9]{22}$"}}),json!(["provider","trackId"])),
- "browse_youtube_channel_videos"=>(json!({"ownerId":{"type":"string","minLength":1,"maxLength":2048,"description":"A YouTube UC channel ID or HTTPS channel URL, including an @handle videos URL"},"cursor":{"type":["string","null"],"maxLength":1024},"limit":{"type":"integer","minimum":1,"maximum":50}}),json!(["ownerId"])),
- "prepare_playback_catalog_identity"|"prepare_bandcamp_playback_source"=>(json!({"trackId":{"type":"string","minLength":1,"maxLength":256,"description":"Exact existing saved-track ID; no supplied metadata or URL"}}),json!(["trackId"])),
- "prepare_spotify_recording_crosswalk"=>(json!({"trackId":{"type":"string","pattern":"^[A-Za-z0-9]{22}$"},"albumIdHint":{"type":"string","pattern":"^[A-Za-z0-9]{22}$","description":"Optional candidate album locator. The complete album read must independently contain the requested track exactly once."},"musicBrainzRecordingIdHint":{"type":"string","pattern":"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$","description":"Optional locator for a user-selected MusicBrainz recording. Exact stored Spotify metadata, ordered artist IDs, duration, ISRC and artist URL relations must independently match."},"requestId":{"type":"string","format":"uuid","pattern":"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"}}),json!(["trackId","requestId"])),
- "browse_remote_artist_tracks"|"get_remote_artist"=>(json!({"artistId":{"type":"string","pattern":"^[A-Za-z0-9]{22}$"},"cursor":{"type":["string","null"],"pattern":"^[0-9]{1,6}$","maxLength":6}}),json!(["artistId"])),
- "get_remote_album_tracks"=>(json!({"albumId":{"type":"string","pattern":"^[A-Za-z0-9]{22}$"},"cursor":{"type":["string","null"],"pattern":"^[0-9]{1,6}$","maxLength":6}}),json!(["albumId"])),
- "list_remote_playlists"=>(json!({"provider":{"type":"string","enum":["spotify","youtube"]},"ownerId":{"type":"string","maxLength":256},"cursor":{"type":"string","maxLength":512}}),json!(["provider"])),
- "import_remote_playlists"=>(json!({"provider":{"type":"string","enum":["spotify","youtube"]},"playlistIds":{"type":"array","minItems":1,"maxItems":20,"items":{"type":"string","maxLength":256}}}),json!(["provider","playlistIds"])),
- "get_remote_playlist_import_job"|"cancel_remote_playlist_import"=>(json!({"jobId":{"type":"string","minLength":1,"maxLength":256}}),json!(["jobId"])),
- "refresh_remote_playlist"=>(json!({"bindingId":{"type":"string","minLength":1,"maxLength":256}}),json!(["bindingId"])),
- "search_remote_playlist_writeback_candidates"=>(json!({"bindingId":{"type":"string","minLength":1,"maxLength":256},"localTrackId":{"type":"string","minLength":1,"maxLength":300}}),json!(["bindingId","localTrackId"])),
- "get_playlist_sync_preview"=>(json!({"bindingId":{"type":"string","minLength":1,"maxLength":256},"reviewedMatches":{"type":"array","maxItems":1000,"items":{"type":"object","properties":{"localTrackId":{"type":"string","minLength":1,"maxLength":300},"candidateToken":{"type":"string","minLength":36,"maxLength":36,"pattern":"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"}},"required":["localTrackId","candidateToken"],"additionalProperties":false}}}),json!(["bindingId"])),
- "apply_playlist_sync_preview"=>(json!({"previewId":{"type":"string","minLength":1,"maxLength":256},"changes":{"type":"object","description":"Optional reviewed change set returned by get_playlist_sync_preview; edits are checked against the saved preview."}}),json!(["previewId"])),
- "list_track_files"=>(json!({"trackId":{"type":"string","minLength":1,"maxLength":300}}),json!(["trackId"])),
- "set_preferred_track_file"=>(json!({"trackId":{"type":"string","minLength":1,"maxLength":300},"assetId":{"type":"string","minLength":1,"maxLength":300}}),json!(["trackId","assetId"])),
- "choose_play_anyway_source"=>(json!({"trackId":{"type":"string","minLength":1,"maxLength":300},"candidateId":{"type":"string","minLength":1,"maxLength":120,"pattern":"^youtube:[A-Za-z0-9_-]{11}$"}}),json!(["trackId","candidateId"])),
- "clear_user_chosen_playback_source"=>(json!({"trackId":{"type":"string","minLength":1,"maxLength":300}}),json!(["trackId"])),
- "get_playlist_enrichment_status"=>(json!({}),json!([])),
- "set_playlist_enrichment_enabled"=>(json!({"enabled":{"type":"boolean"}}),json!(["enabled"])),
- "poll_music_search"=>(json!({"searchId":{"type":"string","maxLength":300}}),json!(["searchId"])),"inspect_source_chapters"=>(json!({"trackId":{"type":"string"},"candidate":{"type":"object"}}),json!(["trackId","candidate"])),"get_autotag_status"=>(json!({"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":100}}),json!([])),"retry_autotag"=>(json!({"assetId":{"type":"string"}}),json!(["assetId"])),"repair_download_source_tags"=>(json!({"assetId":{"type":"string","minLength":1,"maxLength":300}}),json!(["assetId"])),"review_autotag_candidate"=>(json!({"assetId":{"type":"string"},"providerId":{"type":"string"}}),json!(["assetId","providerId"])),"apply_autotag_review"=>(json!({"assetId":{"type":"string"},"fieldKeys":{"type":"array","minItems":1,"maxItems":3,"items":{"type":"string","enum":["artist","title","recordingDate"]}}}),json!(["assetId","fieldKeys"])),"play_chapter"=>(json!({"trackId":{"type":"string"}}),json!(["trackId"])),
- "search_ui"=>(json!({"query":{"type":"string","minLength":1,"maxLength":500},"sourceId":{"type":"string","enum":SEARCH_UI_SOURCE_IDS},"kind":{"type":"string","enum":SEARCH_UI_KINDS}}),json!(["query","sourceId","kind"])),
- "inspect_search_ui"|"inspect_search_cards"=>(json!({"offset":{"type":"integer","minimum":0,"maximum":1000000},"limit":{"type":"integer","minimum":1,"maximum":200}}),json!([])),
- "open_search_card"=>(json!({"revision":{"type":"string","format":"uuid","minLength":36,"maxLength":36},"cardToken":{"type":"string","format":"uuid","minLength":36,"maxLength":36}}),json!(["revision","cardToken"])),
- "set_search_continuation"=>(json!({"revision":{"type":"string","format":"uuid","minLength":36,"maxLength":36},"enabled":{"type":"boolean"}}),json!(["revision","enabled"])),
- "play_search_result"=>(json!({"revision":{"type":"string","format":"uuid","minLength":36,"maxLength":36},"occurrenceToken":{"type":"string","format":"uuid","minLength":36,"maxLength":36}}),json!(["revision","occurrenceToken"])),
- "set_player_panel"=>(json!({"panel":{"type":"string","enum":["queue","info","now-playing","now-playing-details","lyrics","closed"]}}),json!(["panel"])),
- "identify_playing_track"=>(json!({"captureId":{"type":"string","minLength":36,"maxLength":36,"pattern":"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$","description":"Optional caller-generated UUID; pass the same value to cancel_playing_track_identification. Omit it for legacy uncancellable calls."}}),json!([])),
- "cancel_playing_track_identification"=>(json!({"captureId":{"type":"string","minLength":36,"maxLength":36,"pattern":"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"}}),json!(["captureId"])),
- "navigate_ui"=>(json!({"catalogArtist":{"type":"object","properties":{"provider":{"type":"string","enum":["musicbrainz","discogs","youtube-music","bandcamp"]},"id":{"type":"string","minLength":1,"maxLength":128}},"required":["provider","id"],"additionalProperties":false,"oneOf":[{"properties":{"provider":{"const":"musicbrainz"},"id":{"pattern":"^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$"}}},{"properties":{"provider":{"const":"discogs"},"id":{"pattern":"^[1-9][0-9]{0,19}$","maxLength":20}}},{"properties":{"provider":{"const":"youtube-music"},"id":{"pattern":"^UC[A-Za-z0-9_-]{22}$"}}},{"properties":{"provider":{"const":"bandcamp"},"id":{"pattern":"^https://[a-z0-9-]+[.]bandcamp[.]com/?$"}}}]},"catalogRelease":{"type":"object","properties":{"provider":{"type":"string","enum":["musicbrainz","discogs"]},"id":{"type":"string","minLength":1,"maxLength":36}},"required":["provider","id"],"additionalProperties":false},"catalogArtistSection":{"type":"string","enum":["overview","releases","tracks"],"description":"Optional catalog artist section; requires catalogArtist, defaults to overview"},"view":{"type":"string","enum":["library","favorites","history","downloads","settings","radio"]},"settingsCategory":{"type":"string","enum":UI_SETTINGS_CATEGORIES,"description":"Optional existing category; accepted only with view=settings"},"settingsControl":{"type":"string","enum":["playbackStartupTimeout"],"description":"Optional fixed control; requires view=settings and settingsCategory=playback"},"spotifyArtistId":{"type":"string","pattern":"^[A-Za-z0-9]{22}$"},"spotifyProfileId":{"type":"string","minLength":1,"maxLength":256,"description":"Canonical Spotify user ID only; no URL, whitespace, separators or query"},"spotifyPlaylistId":{"type":"string","pattern":"^[A-Za-z0-9]{22}$","minLength":22,"maxLength":22},"historyDirection":{"type":"string","enum":["back","forward"]}}),json!([])),
- "download_loaded_catalog_release_album"=>(json!({"operationId":{"type":"string","format":"uuid","minLength":36,"maxLength":36},"catalogArtist":{"type":"object","properties":{"provider":{"type":"string","enum":["musicbrainz","discogs"]},"id":{"type":"string","minLength":1,"maxLength":36}},"required":["provider","id"],"additionalProperties":false},"catalogRelease":{"type":"object","properties":{"provider":{"type":"string","enum":["musicbrainz","discogs"]},"id":{"type":"string","minLength":1,"maxLength":36}},"required":["provider","id"],"additionalProperties":false},"sourceProviderId":{"type":"string","enum":crate::source_fallback::DOWNLOAD_SOURCE_PROVIDERS},"releaseRevision":{"type":"string","pattern":"^[1-9][0-9]{0,2}:[0-9a-f]{8}$","minLength":10,"maxLength":12}}),json!(["operationId","catalogArtist","catalogRelease","releaseRevision"])),
- "download_loaded_local_playlist"=>(json!({"operationId":{"type":"string","format":"uuid","minLength":36,"maxLength":36},"collectionId":{"type":"string","minLength":1,"maxLength":300},"collectionRevision":{"type":"string","pattern":"^(?:[1-9][0-9]{0,2}):[0-9a-f]{8}$","minLength":10,"maxLength":12}}),json!(["operationId","collectionId","collectionRevision"])),
- "get_local_playlist_download_status"=>(json!({"operationId":{"type":"string","format":"uuid","minLength":36,"maxLength":36}}),json!(["operationId"])),
- "get_catalog_release_download_status"=>(json!({"operationId":{"type":"string","format":"uuid","minLength":36,"maxLength":36}}),json!(["operationId"])),
- "repair_spotify_durations_public"|"cancel_public_spotify_duration_repair"|"public_spotify_duration_repair_running"=>(json!({}),json!([])),
- "get_automation_audit"=>(json!({"limit":{"type":"integer","minimum":1,"maximum":1000,"default":100}}),json!([])),
- "get_changes"=>(json!({"sinceRevision":{"type":"integer","minimum":0,"maximum":9007199254740991u64},"limit":{"type":"integer","minimum":1,"maximum":500,"default":100}}),json!(["sinceRevision"])),
- "search_library"=>(json!({"query":{"type":"string"},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":100}}),json!(["query"])),
- "list_tracks_page"|"query_tracks"=>(json!({"view":{"type":"string","enum":["library","favorites","shortlist","collections"]},"collectionId":{"type":"string","maxLength":256},"query":{"type":"string","maxLength":500},"sortField":{"type":"string","enum":["sourceOrder","rank","title","artist","album","duration","durationSeconds","releaseDate","dateAdded","bpm","key","plays","views"]},"direction":{"type":"string","enum":["asc","desc"]},"minDurationSeconds":{"type":"integer","minimum":0,"maximum":4294967295u64},"maxDurationSeconds":{"type":"integer","minimum":0,"maximum":4294967295u64},"availability":{"type":"string","enum":["all","local","not-local","missing"]},"provider":{"type":"string","maxLength":80},"offset":{"type":"integer","minimum":0,"maximum":1000000},"limit":{"type":"integer","minimum":1,"maximum":200}}),json!(["view"])),
- "search_playback_history"|"list_playback_history"=>(json!({"availability":{"type":"string","enum":["all","downloaded","not-downloaded"]},"query":{"type":"string","maxLength":300},"provider":{"type":"string","maxLength":120,"description":"Exact playback provider filter. Use radio for radio songs or non-radio to exclude them."},"stationId":{"type":"string","maxLength":120,"description":"Filter radio playback history to one station"},"from":{"type":"string","maxLength":64,"description":"Inclusive lower bound as YYYY-MM-DD or RFC3339"},"to":{"type":"string","maxLength":64,"description":"Inclusive upper bound as YYYY-MM-DD or RFC3339"},"sort":{"type":"string","enum":["newest","oldest"]},"sortField":{"type":"string","enum":["title","artist","album","duration","releaseDate","dateAdded","sourceOrder","bpm","key","plays","views"]},"direction":{"type":"string","enum":["asc","desc"]},"minDurationSeconds":{"type":"number","minimum":0},"maxDurationSeconds":{"type":"number","minimum":0},"offset":{"type":"integer","minimum":0,"maximum":1000000},"limit":{"type":"integer","minimum":1,"maximum":100}}),json!([])),
- "get_playback_history_entry"=>(json!({"sessionId":{"type":"string","minLength":1,"maxLength":300}}),json!(["sessionId"])),
- "resolve_any"=>(json!({"text":{"type":"string","minLength":1,"maxLength":2048},"url":{"type":"string","minLength":1,"maxLength":2048}}),json!([])),
- "get_track"=>(json!({"trackId":{"type":"string"}}),json!(["trackId"])),"list_playlists"=>(json!({"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":100}}),json!([])),"get_playlist"=>(json!({"playlistId":{"type":"string"},"snapshotId":{"type":"string"},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":100}}),json!(["playlistId"])),
- "search_tracks"=>(json!({"query":{"type":"string"},"providers":{"type":"array","items":{"type":"string","enum":["library","musicbrainz","youtube","soundcloud","bandcamp","soulseek","monochrome"]}}}),json!(["query"])),
- "preview_artist_links"=>(json!({"artist":{"type":"object","properties":{"provider":{"type":"string","enum":["musicbrainz","discogs","youtube-music","bandcamp","spotify","monochrome"]},"id":{"type":"string"}},"required":["provider","id"],"additionalProperties":false},"settings":{"type":"object","properties":{"preset":{"type":"string","enum":["strict","balanced","relaxed"]},"minSharedReleases":{"type":"integer","minimum":0,"maximum":3},"minSharedTracks":{"type":"integer","minimum":0,"maximum":5},"allowUniqueName":{"type":"boolean"},"distinctiveMinWords":{"type":"integer","minimum":1,"maximum":6},"distinctiveMinLetters":{"type":"integer","minimum":1,"maximum":20},"autoUnlinkOnContradiction":{"type":"boolean"}},"additionalProperties":false}}),json!(["artist"])),
- "search_artists"=>(json!({"query":{"type":"string"},"page":{"type":"integer","minimum":1,"maximum":200}}),json!(["query"])),"get_artist_discography"|"get_artist_tracks"|"get_artist_collaborations"=>(json!({"artist":{"type":"object","properties":{"provider":{"type":"string","enum":["musicbrainz","discogs","youtube-music","bandcamp"]},"id":{"type":"string"}},"required":["provider","id"],"additionalProperties":false},"cursor":{"type":"string"}}),json!(["artist"])),"get_artist_profile"=>(json!({"artist":{"type":"object","properties":{"provider":{"type":"string","enum":["musicbrainz","discogs","youtube-music","bandcamp"]},"id":{"type":"string"}},"required":["provider","id"],"additionalProperties":false}}),json!(["artist"])),"get_release_tracks"=>(json!({"release":release_ref_schema(),"artist":artist_ref_schema()}),json!(["release","artist"])),"get_release_editions"=>(json!({"release":release_ref_schema(),"artist":artist_ref_schema(),"cursor":{"type":"string"}}),json!(["release","artist"])),
- "playback_state"=>(json!({"offset":{"type":"integer","minimum":0,"maximum":1000000},"limit":{"type":"integer","minimum":1,"maximum":200}}),json!([])),
- "inspect_native_output"|"get_live_bpm"|"get_acquisition_preferences"=>(json!({}),json!([])),
- "get_app_status"=>(json!({"detail":{"type":"string","enum":["summary","full"],"default":"full"}}),json!([])),
- "list_recent_failures"=>(json!({"limit":{"type":"integer","minimum":1,"maximum":200,"default":25}}),json!([])),
- "pause_playback"|"resume_playback"=>(json!({"detail":{"type":"string","enum":["summary","full"],"default":"summary","description":"summary returns status, position, track and queue counts; full returns the whole player state including the queue"}}),json!([])),
- "explain_playback_failure"=>(json!({"operationId":{"type":"string","minLength":1,"maxLength":128,"pattern":"^[A-Za-z0-9_:-]+$"},"historyEntryId":{"type":"string","minLength":1,"maxLength":128,"pattern":"^[A-Za-z0-9_-]+$","description":"Exact recent failed queue occurrence ID"}}),json!([])),
- "wait_for"=>(json!({"condition":{"oneOf":[
-     {"type":"object","properties":{"type":{"const":"playbackState"},"state":{"enum":["playing","paused","stopped"]}},"required":["type","state"],"additionalProperties":false},
-     {"type":"object","properties":{"type":{"const":"operationTerminal"},"operationId":{"type":"string","format":"uuid"}},"required":["type","operationId"],"additionalProperties":false},
-     {"type":"object","properties":{"type":{"const":"downloadJob"},"jobId":{"type":"string","format":"uuid"}},"required":["type","jobId"],"additionalProperties":false},
-     {"type":"object","properties":{"type":{"const":"analysisIdle"}},"required":["type"],"additionalProperties":false}
- ]},"timeoutMs":{"type":"integer","minimum":0,"maximum":60000}}),json!(["condition","timeoutMs"])),
- "get_playback_diagnostics_report"=>(json!({"operationId":{"type":"string","minLength":1,"maxLength":128,"pattern":"^[A-Za-z0-9_-]+$"},"limit":{"type":"integer","minimum":1,"maximum":100},"offset":{"type":"integer","minimum":0,"maximum":2000,"description":"Offset from the newest event in the current buffer"},"includeDetails":{"type":"boolean"}}),json!([])),
- "set_live_bpm_enabled"=>(json!({"enabled":{"type":"boolean"}}),json!(["enabled"])),
- "get_youtube_support_status"=>(json!({}),json!([])),
- "create_track_bookmark"=>(json!({"trackId":{"type":"string","minLength":1,"maxLength":300},"positionSeconds":{"type":"number","minimum":0},"name":{"type":"string","maxLength":120}}),json!(["trackId","positionSeconds"])),
- "check_youtube_support_update"|"update_youtube_support"=>(json!({"channel":{"type":"string","enum":["recommended","stable","nightly"]}}),json!([])),
- "list_library_entities"=>(json!({"kind":{"type":"string","enum":["artist","album"]},"query":{"type":"string","maxLength":300},"limit":{"type":"integer","minimum":1,"maximum":200},"offset":{"type":"integer","minimum":0,"maximum":1000000}}),json!(["kind"])),
- "set_download_layout"=>(json!({"layout":{"type":"string","enum":["flat","artistAlbum","playlist","lidarrJellyfin"]}}),json!(["layout"])),
- "resize_app_window"=>(json!({"width":{"type":"integer","minimum":320,"maximum":7680},"height":{"type":"integer","minimum":240,"maximum":4320},"restoreMaximized":{"type":"boolean","description":"Whether to maximize the window after resizing; omitted preserves its prior maximized state."}}),json!(["width","height"])),
- "play_tracks_queued"=>(json!({"trackIds":{"type":"array","minItems":1,"maxItems":500,"items":{"type":"string"}},"operationId":{"type":"string","format":"uuid","minLength":36,"maxLength":36}}),json!(["trackIds","operationId"])),
- "get_playback_operation"|"cancel_playback_operation"=>(json!({"operationId":{"type":"string","format":"uuid","minLength":36,"maxLength":36}}),json!(["operationId"])),
- "play_tracks"=>(json!({"trackIds":{"type":"array","minItems":1,"maxItems":500,"items":{"type":"string"}}}),json!(["trackIds"])),"queue_tracks"=>(json!({"trackIds":{"type":"array","minItems":1,"maxItems":500,"items":{"type":"string"}},"mode":{"type":"string","enum":["append","replace","next"]},"origin":{"type":"string","enum":["userQueued","context"],"description":"userQueued (default): the user's own Next up additions. context: part of the current context queue"}}),json!(["trackIds"])),"restore_queue"=>(json!({"token":{"type":"string","minLength":1,"maxLength":64,"pattern":"^[A-Za-z0-9-]+$","description":"playback_state queueUndo.token"}}),json!(["token"])),"snapshot_queue"=>(json!({}),json!([])),"restore_queue_snapshot"=>(json!({"snapshotId":{"type":"string","minLength":1,"maxLength":64,"pattern":"^[A-Za-z0-9-]+$","description":"snapshotId returned by snapshot_queue"},"resume":{"type":"boolean","description":"true plays, false stays paused; default is the snapshot's state"}}),json!(["snapshotId"])),"seek_playback"=>(json!({"position":{"type":"number","minimum":0}}),json!(["position"])),"set_volume"=>(json!({"volume":{"type":"number","minimum":0,"maximum":1}}),json!(["volume"])),
- "create_playlist"=>(json!({"name":{"type":"string"},"idempotencyKey":{"type":"string"}}),json!(["name"])),"add_tracks_to_playlist"=>(json!({"playlistId":{"type":"string"},"trackIds":{"type":"array","items":{"type":"string"}},"idempotencyKey":{"type":"string"}}),json!(["playlistId","trackIds"])),
- "search_audio_sources"=>(json!({"trackId":{"type":"string"},"query":{"type":"string"},"providers":{"type":"array","items":{"type":"string","enum":["youtube","soundcloud","monochrome","bandcamp"]}}}),json!(["providers"])),"inspect_audio_source"=>(json!({"trackId":{"type":"string"},"candidate":{"type":"object"}}),json!(["trackId","candidate"])),"assess_download_source"=>(json!({"trackId":{"type":"string","minLength":1,"maxLength":300},"candidate":{"type":"object","description":"Explicit provider candidate; track identity is loaded from the saved library entry"}}),json!(["trackId","candidate"])),"browse_soulseek_directory"=>(json!({"username":{"type":"string","minLength":1,"maxLength":128},"directory":{"type":"string","minLength":1,"maxLength":2048}}),json!(["username","directory"])),"set_playback_diagnostics_enabled"=>(json!({"enabled":{"type":"boolean"}}),json!(["enabled"])),"start_slskd_search"=>(json!({"query":{"type":"string"}}),json!(["query"])),"get_slskd_search"|"cancel_slskd_search"=>(json!({"searchId":{"type":"string"}}),json!(["searchId"])),"download_candidate"=>(json!({"trackId":{"type":"string"},"candidate":{"type":"object"},"formatId":{"type":"string"},"outputProfile":{"type":"string","enum":["source","mp3"]},"chapterIds":{"type":"array","items":{"type":"string"}},"playlistContext":{"type":"object","properties":{"id":{"type":"string","minLength":1,"maxLength":300},"name":{"type":"string","minLength":1,"maxLength":160}},"required":["id","name"],"additionalProperties":false},"disposition":{"type":"object","properties":{"mode":{"type":"string","enum":["keep","replace"]},"targetAssetId":{"type":"string"},"expectedHash":{"type":"string"}},"required":["mode"],"additionalProperties":false},"idempotencyKey":{"type":"string"}}),json!(["trackId","candidate"])),
- "retry_download"|"cancel_download"=>(json!({"jobId":{"type":"string"}}),json!(["jobId"])),"download_jobs"|"analysis_status"=>(json!({"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":100}}),json!([])),"export_mixxx_playlist"=>(json!({"playlistId":{"type":"string"}}),json!(["playlistId"])),"analyze_library"=>(json!({"assetIds":{"type":"array","items":{"type":"string"}},"force":{"type":"boolean"}}),json!([])),_ => (json!({}),json!([]))};
- let mut input_schema=json!({"type":"object","properties":properties,"required":required,"additionalProperties":false});
- if name=="query_tracks" {
-    input_schema["required"]=json!([]);
-    input_schema["properties"]["view"]["default"]=json!("library");
-    input_schema["properties"]["fields"]=json!({"type":"array","minItems":1,"maxItems":QUERY_TRACK_FIELDS.len(),"uniqueItems":true,"items":{"type":"string","enum":QUERY_TRACK_FIELDS}});
-    input_schema["properties"]["cursor"]=json!({"type":"integer","minimum":0,"maximum":1000000,"description":"Resume at nextCursor instead of specifying offset"});
-    input_schema["properties"]["fields"]["description"]=json!("localPath and provenance require full automation credentials and are excluded by default.");
-    input_schema["properties"]["owned"]=json!({"type":"boolean","description":"Whether the listing has a playable local copy, under the library matching policy"});
- }
- if name=="resolve_any" { input_schema["oneOf"]=json!([{"required":["text"]},{"required":["url"]}]); }
- if name=="explain_playback_failure" { input_schema["oneOf"]=json!([{"required":["operationId"]},{"required":["historyEntryId"]}]); }
- if matches!(name, "set_download_layout" | "add_tracks_to_playlist" | "create_playlist" | "retry_download") {
-    input_schema["properties"]["dryRun"]=json!({"type":"boolean","default":false,"description":"Return the planned change without applying it"});
- }
-
- if name=="search_radio_stations" { input_schema["properties"]["query"]["maxLength"]=json!(100); input_schema["anyOf"]=json!([{"required":["query"]},{"required":["country"]},{"required":["tag"]}]); }
- if name=="interact_queue_ui" { let index=json!({"type":"integer","minimum":0,"maximum":199});input_schema=json!({"type":"object","oneOf":[
- {"type":"object","properties":{"action":{"const":"select"},"index":index,"modifier":{"enum":["none","ctrl","shift"]}},"required":["action","index","modifier"],"additionalProperties":false},
- {"type":"object","properties":{"action":{"const":"arrow"},"index":index,"direction":{"enum":["up","down"]}},"required":["action","index","direction"],"additionalProperties":false},
- {"type":"object","properties":{"action":{"const":"drag"},"from":index,"to":index},"required":["action","from","to"],"additionalProperties":false}]}); }
- if name=="navigate_ui" { input_schema["properties"]["collectionId"]=json!({"type":"string","minLength":1,"maxLength":300,"description":"Exact saved local playlist ID"}); input_schema["oneOf"]=json!([{"required":["view"]},{"required":["collectionId"]},{"required":["catalogArtist","catalogRelease"],"not":{"required":["catalogArtistSection"]}},{"required":["spotifyArtistId"]},{"required":["spotifyProfileId"]},{"required":["spotifyPlaylistId"]},{"required":["historyDirection"]},{"required":["catalogArtist"],"not":{"required":["catalogRelease"]}}]); input_schema["if"]=json!({"required":["settingsCategory"]}); input_schema["then"]=json!({"required":["view"],"properties":{"view":{"const":"settings"}}}); input_schema["allOf"]=json!([{"if":{"required":["settingsControl"]},"then":{"required":["view","settingsCategory"],"properties":{"view":{"const":"settings"},"settingsCategory":{"const":"playback"}}}},{"if":{"required":["catalogArtistSection"]},"then":{"required":["catalogArtist"]}}]); }
- if name=="navigate_ui" { input_schema["properties"]["catalogRelease"]=catalog_identity_schema(true); }
- if name=="navigate_ui" {
-    input_schema["properties"]["section"]=json!({"type":"string","enum":["overview","discography","tracks","collaborations","local","history"],"description":"Optional artist-page section to open with catalogArtist (not with catalogArtistSection or catalogRelease); defaults to overview"});
-    input_schema["properties"]["discography"]=json!({"type":"object","properties":{"type":{"type":"string","enum":["albums","eps","singles","all"]},"source":{"type":"string","pattern":"^[a-z0-9-]{1,64}$","description":"Provider id shown in the Discography source select, or all for every source"},"shared":{"type":"boolean","description":"Shared discography toggle; true means all sources, so it cannot be combined with a single-provider source"},"sort":{"type":"string","enum":["newest","oldest","title"]}},"additionalProperties":false,"description":"Optional Discography filters applied after the Discography section opens; with catalogArtist only. Implies section=discography"});
-    input_schema["allOf"].as_array_mut().unwrap().push(json!({"if":{"anyOf":[{"required":["section"]},{"required":["discography"]}]},"then":{"required":["catalogArtist"],"not":{"anyOf":[{"required":["catalogRelease"]},{"required":["catalogArtistSection"]}]}}}));
-    input_schema["properties"]["libraryTab"]=json!({"type":"string","enum":["tracks","artists","albums","composers","works","bookmarks"],"description":"Open a Library tab; requires view=library. composers and works name the same Composers tab"});
-    input_schema["allOf"].as_array_mut().unwrap().push(json!({"if":{"required":["libraryTab"]},"then":{"required":["view"],"properties":{"view":{"const":"library"}}}}));
-    input_schema["properties"]["composerKey"]=json!({"type":"string","minLength":1,"maxLength":300,"description":"Open this composer's page in Library → Composers (a key from an earlier navigate_ui classicalPage)"});
-    input_schema["properties"]["composerName"]=json!({"type":"string","minLength":1,"maxLength":300,"description":"Open the Library → Composers page of the composer with this name or credited spelling (case and accents ignored)"});
-    input_schema["properties"]["workKey"]=json!({"type":"string","minLength":1,"maxLength":300,"description":"Open this work's page in Library → Composers (a key from classicalPage.works)"});
-    input_schema["properties"]["settingsTarget"]=json!({"type":"string","enum":UI_SETTINGS_SEARCH_TARGETS.iter().map(|(target, _)| *target).collect::<Vec<_>>(),"description":"Open Settings at this settings-search result: selects its category, opens any collapsed section containing it, scrolls to and focuses it. Optional view must be settings"});
-    input_schema["oneOf"].as_array_mut().unwrap().push(json!({"required":["settingsTarget"],"not":{"required":["view"]}}));
-    for key in ["composerKey","composerName","workKey"] { input_schema["oneOf"].as_array_mut().unwrap().push(json!({"required":[key],"not":{"required":["view"]}})); }
-    input_schema["allOf"].as_array_mut().unwrap().push(json!({"if":{"required":["settingsTarget"]},"then":{"not":{"anyOf":[{"required":["settingsControl"]},{"required":["libraryTab"]}]},"properties":{"view":{"const":"settings"}}}}));
-    input_schema["allOf"].as_array_mut().unwrap().push(json!({"if":{"anyOf":[{"required":["composerKey"]},{"required":["composerName"]},{"required":["workKey"]}]},"then":{"properties":{"view":{"const":"library"},"libraryTab":{"enum":["composers","works"]}}}}));
- }
- if name=="download_loaded_catalog_release_album" { input_schema["properties"]["catalogArtist"]=catalog_identity_schema(false);input_schema["properties"]["catalogRelease"]=catalog_identity_schema(true); }
- json!({"name":name,"description":description,"scope":scope,"inputSchema":input_schema})
- }).collect()
+    burrata_service::catalog::registry()
+        .list()
+        .iter()
+        .map(burrata_service::CommandSpec::tool_definition)
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `/automation/tools` is served from the burrata-service registry. The
+    /// fixture was generated from the pre-registry `tool_definitions()`
+    /// (S1); this keeps the published JSON byte-for-byte identical. An
+    /// intentional schema change must update the fixture in the same commit.
+    #[test]
+    fn tool_definitions_match_the_pre_registry_golden_snapshot() {
+        let actual = serde_json::to_string(&Value::Array(tool_definitions())).unwrap();
+        let golden = include_str!("../tests/fixtures/automation_tools.golden.json");
+        assert_eq!(actual.len(), golden.len(), "published tool list length");
+        assert!(
+            actual == golden,
+            "tool list differs from tests/fixtures/automation_tools.golden.json"
+        );
+        let golden: Vec<Value> = serde_json::from_str(golden).unwrap();
+        for tool in &golden {
+            let name = tool["name"].as_str().unwrap();
+            assert_eq!(tool_scope(name), tool["scope"].as_str(), "{name}");
+        }
+        assert_eq!(tool_scope("no_such_tool"), None);
+    }
+
+    /// The registry bakes in values that used to be computed from app
+    /// constants; fail if the constants move without the catalog.
+    #[test]
+    fn registry_schemas_track_app_constants() {
+        let tools = tool_definitions();
+        let schema = |name: &str| {
+            tools
+                .iter()
+                .find(|tool| tool["name"] == name)
+                .unwrap_or_else(|| panic!("missing {name}"))["inputSchema"]["properties"]
+                .clone()
+        };
+        let discover = schema("discover_music");
+        assert_eq!(
+            discover["sourceIds"]["items"]["enum"],
+            json!(DISCOVERY_SOURCE_IDS)
+        );
+        assert_eq!(
+            discover["cursor"]["maxLength"],
+            json!(crate::discovery::MAX_DISCOVERY_CURSOR_LENGTH)
+        );
+        let search_ui = schema("search_ui");
+        assert_eq!(search_ui["sourceId"]["enum"], json!(SEARCH_UI_SOURCE_IDS));
+        assert_eq!(search_ui["kind"]["enum"], json!(SEARCH_UI_KINDS));
+        let navigate = schema("navigate_ui");
+        assert_eq!(
+            navigate["settingsCategory"]["enum"],
+            json!(UI_SETTINGS_CATEGORIES)
+        );
+        assert_eq!(
+            navigate["settingsTarget"]["enum"],
+            json!(UI_SETTINGS_SEARCH_TARGETS
+                .iter()
+                .map(|(target, _)| *target)
+                .collect::<Vec<_>>())
+        );
+        assert_eq!(
+            schema("download_loaded_catalog_release_album")["sourceProviderId"]["enum"],
+            json!(crate::source_fallback::DOWNLOAD_SOURCE_PROVIDERS)
+        );
+        assert_eq!(
+            schema("query_tracks")["fields"]["maxItems"],
+            json!(QUERY_TRACK_FIELDS.len())
+        );
+    }
 
     #[test]
     fn ui_navigation_guard_emits_cancelled_event_through_sink() {

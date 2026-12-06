@@ -16,6 +16,7 @@ burrata-core = { path = "crates/burrata-core" }
 burrata-store = { path = "crates/burrata-store" }
 burrata-providers = { path = "crates/burrata-providers" }
 burrata-engine = { path = "crates/burrata-engine" }
+burrata-service = { path = "crates/burrata-service" }
 burrata-keyfinder-sys = { path = "crates/burrata-keyfinder-sys" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

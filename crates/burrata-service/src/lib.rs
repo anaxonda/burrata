@@ -3,9 +3,10 @@
 //!
 //! S0 provides the vocabulary ([`CommandSpec`], [`Scope`], [`Effects`],
 //! [`CommandError`]) and the [`Registry`]. S1 fills it with the metadata of
-//! the existing automation tools. There is no dispatch yet:
+//! the existing automation tools ([`catalog`]). There is no dispatch yet:
 //! handlers still live in the app's `AutomationService::execute`.
 
+pub mod catalog;
 mod effects;
 mod error;
 mod registry;
