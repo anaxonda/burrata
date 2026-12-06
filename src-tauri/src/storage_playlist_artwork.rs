@@ -6,7 +6,7 @@ impl Store {
         if ids.len() > 200 {
             return Err("At most 200 playlists may be queried at once".into());
         }
-        let conn = self.lock_connection()?;
+        let conn = self.lock_read_connection()?;
         let mut ordered = conn.prepare("SELECT json_extract(CASE WHEN r.manual_metadata='{}' THEN l.metadata ELSE json_patch(l.metadata,r.manual_metadata) END,'$.artworkUrl') FROM playlist_ordered_entries e JOIN catalog_listings l ON l.id=e.listing_id JOIN recordings r ON r.id=l.recording_id JOIN collections c ON c.id=e.collection_id AND c.deleted_at IS NULL WHERE e.collection_id=?1 ORDER BY e.position LIMIT 32").map_err(err)?;
         let mut legacy = conn.prepare("SELECT json_extract(CASE WHEN r.manual_metadata='{}' THEN l.metadata ELSE json_patch(l.metadata,r.manual_metadata) END,'$.artworkUrl') FROM collection_members m JOIN catalog_listings l ON l.id=l.recording_id AND l.recording_id=m.recording_id JOIN recordings r ON r.id=l.recording_id JOIN collections c ON c.id=m.collection_id AND c.deleted_at IS NULL WHERE m.collection_id=?1 ORDER BY m.position,l.id LIMIT 32").map_err(err)?;
         let mut result = HashMap::new();
