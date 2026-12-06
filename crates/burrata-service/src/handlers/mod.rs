@@ -4,12 +4,16 @@
 use crate::{BoxFuture, CommandError, ServiceCtx};
 use serde_json::Value;
 
+mod history;
 mod library;
 
 type Call =
     for<'a> fn(&'a ServiceCtx, &'a str, Value) -> BoxFuture<'a, Result<Value, CommandError>>;
 
-const GROUPS: &[(&[&str], Call)] = &[(library::NAMES, library::call)];
+const GROUPS: &[(&[&str], Call)] = &[
+    (library::NAMES, library::call),
+    (history::NAMES, history::call),
+];
 
 /// Whether `name` has been migrated to a service handler.
 pub fn handles(name: &str) -> bool {
