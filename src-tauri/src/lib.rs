@@ -212,7 +212,7 @@ pub mod webview_identification;
 pub mod webview_live_bpm;
 pub mod webview_radio_pcm;
 pub use burrata_providers::youtube_autoplay_metadata;
-pub mod youtube_channel;
+pub use burrata_providers::youtube_channel;
 pub(crate) use burrata_providers::youtube_direct_experiment;
 #[cfg(test)]
 mod compilation_excerpt_split_tests;

@@ -64,6 +64,7 @@ pub mod media;
 pub mod media_context_lookup;
 pub mod radio;
 pub mod youtube_autoplay_metadata;
+pub mod youtube_channel;
 
 pub mod acoustid_verification;
 pub mod acquisition;

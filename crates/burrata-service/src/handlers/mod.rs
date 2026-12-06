@@ -12,6 +12,7 @@ mod library;
 mod playback;
 mod playlists;
 mod radio;
+mod remote;
 mod settings;
 
 type Call =
@@ -27,6 +28,7 @@ const GROUPS: &[(&[&str], Call)] = &[
     (radio::NAMES, radio::call),
     (settings::NAMES, settings::call),
     (playback::NAMES, playback::call),
+    (remote::NAMES, remote::call),
 ];
 
 /// Whether `name` has been migrated to a service handler.
@@ -92,40 +94,11 @@ pub const APP_SIDE_NAMES: &[&str] = &[
     "get_song_radio",
     "resolve_any",
     "preview_artist_links",
-    "poll_music_search",
-    "inspect_source_chapters",
     "get_autotag_status",
     "retry_autotag",
     "repair_download_source_tags",
     "review_autotag_candidate",
     "apply_autotag_review",
-    "inspect_spotify_artist_page",
-    "inspect_spotify_profile_page",
-    "inspect_youtube_library_page",
-    "inspect_youtube_playlist_page",
-    "browse_remote_artist_tracks",
-    "browse_youtube_channel_videos",
-    "list_remote_playlists",
-    "get_remote_playlist",
-    "get_remote_track",
-    "prepare_bandcamp_playback_source",
-    "prepare_playback_catalog_identity",
-    "prepare_spotify_recording_crosswalk",
-    "get_remote_artist",
-    "get_remote_album_tracks",
-    "repair_spotify_durations_public",
-    "cancel_public_spotify_duration_repair",
-    "public_spotify_duration_repair_running",
-    "import_remote_playlists",
-    "get_remote_playlist_import_job",
-    "cancel_remote_playlist_import",
-    "refresh_remote_playlist",
-    "search_remote_playlist_writeback_candidates",
-    "get_playlist_sync_preview",
-    "apply_playlist_sync_preview",
-    "set_preferred_track_file",
-    "choose_play_anyway_source",
-    "clear_user_chosen_playback_source",
     "get_playlist_enrichment_status",
     "set_playlist_enrichment_enabled",
     "identify_playing_track",

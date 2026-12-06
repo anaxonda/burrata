@@ -3,7 +3,7 @@
 //! player fallback, queued receipts, queue undo) goes through the app's
 //! `PlaybackFrontend`.
 use crate::{
-    args::{require_no_arguments, str_arg, string_array, usize_arg},
+    args::{require_no_arguments, str_arg, string_array},
     support::radio_station_track,
     tracks::required_track,
     BoxFuture, CommandError, ErrorCode, PlaybackFrontend, ServiceCtx,
