@@ -30,6 +30,13 @@ pub fn emit<T: Serialize>(sink: &dyn EventSink, event: &str, payload: &T) {
     }
 }
 
+/// Like [`emit`] but takes the payload by value and reports serialization or
+/// delivery failure.
+pub fn try_emit<T: Serialize>(sink: &dyn EventSink, event: &str, payload: T) -> Result<(), String> {
+    let value = serde_json::to_value(payload).map_err(|e| e.to_string())?;
+    sink.try_emit_json(event, value)
+}
+
 /// What non-UI services need from the application host.
 #[allow(dead_code)]
 pub trait AppContext: Send + Sync + 'static {

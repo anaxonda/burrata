@@ -2898,7 +2898,7 @@ impl Drop for PendingQueueUiGuard<'_> {
                 *active = None;
             }
         }
-        let _ = self.service.app.emit(
+        let _ = self.service.emit_event(
             "automation-queue-ui-cancelled",
             json!({"requestId":self.id}),
         );
@@ -3024,7 +3024,7 @@ impl Drop for QueuedPlaybackPrepareGuard<'_> {
             .map(|mut r| r.expire(&self.operation_id, &self.transport))
             .unwrap_or(false);
         if expired {
-            let _ = self.service.app.emit(
+            let _ = self.service.emit_event(
                 "automation-queued-playback-cancelled",
                 json!({"operationId":self.operation_id,"requestId":self.transport}),
             );
@@ -3053,7 +3053,7 @@ impl Drop for PendingPlaybackGuard<'_> {
 }
 
 struct PendingIdentifyGuard<'a> {
-    app: &'a tauri::AppHandle,
+    events: &'a dyn crate::app_context::EventSink,
     pending: &'a Mutex<HashMap<String, oneshot::Sender<Result<Value, String>>>>,
     active: &'a Mutex<Option<String>>,
     id: String,
@@ -3078,7 +3078,8 @@ impl Drop for PendingIdentifyGuard<'_> {
             }
         }
         if !self.resolved && was_pending {
-            let _ = self.app.emit(
+            let _ = crate::app_context::try_emit(
+                self.events,
                 "automation-identify-cancelled",
                 json!({"captureId":self.id}),
             );
@@ -3481,7 +3482,7 @@ fn sanitize_search_control_result(action: &str, result: &Value) -> Result<Value,
 }
 
 struct PendingSearchControlGuard<'a> {
-    app: &'a tauri::AppHandle,
+    events: &'a dyn crate::app_context::EventSink,
     pending: &'a Mutex<HashMap<String, PendingSearchControl>>,
     active: &'a Mutex<Option<String>>,
     id: String,
@@ -3499,7 +3500,8 @@ impl Drop for PendingSearchControlGuard<'_> {
             }
         }
         if !self.resolved {
-            let _ = self.app.emit(
+            let _ = crate::app_context::try_emit(
+                self.events,
                 "automation-search-controls-cancelled",
                 json!({"requestId":self.id}),
             );
@@ -3508,7 +3510,7 @@ impl Drop for PendingSearchControlGuard<'_> {
 }
 
 struct PendingSearchUiGuard<'a> {
-    app: Option<&'a tauri::AppHandle>,
+    events: Option<&'a dyn crate::app_context::EventSink>,
     pending: &'a Mutex<HashMap<String, PendingSearchUi>>,
     active: &'a Mutex<Option<String>>,
     id: String,
@@ -3532,8 +3534,9 @@ impl Drop for PendingSearchUiGuard<'_> {
             }
         }
         if !self.resolved {
-            if let Some(app) = self.app {
-                let _ = app.emit(
+            if let Some(events) = self.events {
+                let _ = crate::app_context::try_emit(
+                    events,
                     "automation-search-ui-cancelled",
                     json!({"requestId":self.id}),
                 );
@@ -3552,7 +3555,7 @@ struct PendingUiNavigation {
 }
 
 struct PendingUiNavigationGuard<'a> {
-    app: &'a tauri::AppHandle,
+    events: &'a dyn crate::app_context::EventSink,
     pending: &'a Mutex<HashMap<String, PendingUiNavigation>>,
     active: &'a Mutex<Option<String>>,
     id: String,
@@ -3574,7 +3577,8 @@ impl Drop for PendingUiNavigationGuard<'_> {
             }
         }
         if !self.resolved {
-            let _ = self.app.emit(
+            let _ = crate::app_context::try_emit(
+                self.events,
                 "automation-ui-navigation-cancelled",
                 json!({"requestId":self.id}),
             );
@@ -4116,6 +4120,7 @@ impl Drop for PendingAutomationAudit<'_> {
 
 pub struct AutomationService {
     app: tauri::AppHandle,
+    events: Arc<dyn crate::app_context::EventSink>,
     store: Arc<Store>,
     acquisition: Arc<AcquisitionManager>,
     artists: Arc<ArtistService>,
@@ -4174,8 +4179,14 @@ fn sanitize_startup_timings(value: &Value) -> Option<Value> {
 }
 
 impl AutomationService {
+    /// Deliver a UI event through the service's `EventSink`.
+    fn emit_event<T: serde::Serialize>(&self, event: &str, payload: T) -> Result<(), String> {
+        crate::app_context::try_emit(self.events.as_ref(), event, payload)
+    }
+
     pub fn new(
         app: tauri::AppHandle,
+        events: Arc<dyn crate::app_context::EventSink>,
         store: Arc<Store>,
         acquisition: Arc<AcquisitionManager>,
         artists: Arc<ArtistService>,
@@ -4186,6 +4197,7 @@ impl AutomationService {
     ) -> Arc<Self> {
         let service = Arc::new(Self {
             app,
+            events,
             store,
             acquisition,
             artists,
@@ -4715,7 +4727,10 @@ impl AutomationService {
         drop(operations);
         let mut event = operation["request"].clone();
         event["operationId"] = json!(id);
-        if self.app.emit("automation-release-download", event).is_err() {
+        if self
+            .emit_event("automation-release-download", event)
+            .is_err()
+        {
             if let Ok(mut operations) = self.release_download_operations.lock() {
                 if let Some(operation) = operations.get_mut(&id) {
                     operation["status"] = json!("failed");
@@ -4743,8 +4758,7 @@ impl AutomationService {
         let mut event = operation["request"].clone();
         event["operationId"] = json!(id);
         if self
-            .app
-            .emit("automation-local-playlist-download", event)
+            .emit_event("automation-local-playlist-download", event)
             .is_err()
         {
             if let Ok(mut operations) = self.release_download_operations.lock() {
@@ -4779,7 +4793,7 @@ impl AutomationService {
             .map_err(|_| ToolError::failed("Player layout inspection is unavailable"))?
             .insert(id.clone(), tx);
         let _pending_guard = PendingPlaybackGuard::new(self, id.clone());
-        if let Err(error) = self.app.emit(
+        if let Err(error) = self.emit_event(
             "automation-inspect-playback-layout",
             json!({"requestId":id}),
         ) {
@@ -4874,7 +4888,7 @@ impl AutomationService {
             .lock()
             .map_err(|_| ToolError::failed("Queue UI response unavailable"))?
             .insert(id.clone(), tx);
-        self.app.emit("automation-queue-ui",json!({"requestId":id,"action":action,"context":{"generation":before["generation"],"queueRevision":before["queueRevision"],"entryId":before["entryId"],"trackId":before["trackId"],"rowCount":before["queueTotal"]}})).map_err(|_|ToolError::failed("Queue UI dispatch unavailable"))?;
+        self.emit_event("automation-queue-ui",json!({"requestId":id,"action":action,"context":{"generation":before["generation"],"queueRevision":before["queueRevision"],"entryId":before["entryId"],"trackId":before["trackId"],"rowCount":before["queueTotal"]}})).map_err(|_|ToolError::failed("Queue UI dispatch unavailable"))?;
         let result = match tokio::time::timeout(Duration::from_secs(5), rx).await {
             Ok(Ok(Ok(result))) => result,
             Ok(Ok(Err(_))) => return Err(ToolError::failed("Queue UI completion invalid")),
@@ -4947,12 +4961,11 @@ impl AutomationService {
             active: &self.player_panel_active,
             id: id.clone(),
         };
-        self.app
-            .emit(
-                "automation-player-panel",
-                json!({"requestId":id,"panel":panel.as_str()}),
-            )
-            .map_err(|error| ToolError::failed(error.to_string()))?;
+        self.emit_event(
+            "automation-player-panel",
+            json!({"requestId":id,"panel":panel.as_str()}),
+        )
+        .map_err(|error| ToolError::failed(error.to_string()))?;
         match tokio::time::timeout(Duration::from_secs(5), rx).await {
             Ok(Ok(Ok(result))) => Ok(result),
             Ok(Ok(Err(_))) => Err(ToolError::failed("Player panel response was invalid")),
@@ -5090,18 +5103,17 @@ impl AutomationService {
             *active = Some(id.clone());
         }
         let mut guard = PendingUiNavigationGuard {
-            app: &self.app,
+            events: self.events.as_ref(),
             pending: &self.ui_navigation_pending,
             active: &self.ui_navigation_active,
             id: id.clone(),
             resolved: false,
         };
-        self.app
-            .emit(
-                "automation-ui-navigation",
-                json!({"requestId":id,"target":target.payload()}),
-            )
-            .map_err(|_| ToolError::failed("Could not deliver UI navigation request"))?;
+        self.emit_event(
+            "automation-ui-navigation",
+            json!({"requestId":id,"target":target.payload()}),
+        )
+        .map_err(|_| ToolError::failed("Could not deliver UI navigation request"))?;
         match tokio::time::timeout(Duration::from_secs(15), rx).await {
             Ok(Ok(Ok(result))) => {
                 guard.disarm();
@@ -5212,7 +5224,7 @@ impl AutomationService {
             *active = Some(id.clone());
         }
         let mut guard = PendingSearchControlGuard {
-            app: &self.app,
+            events: self.events.as_ref(),
             pending: &self.search_control_pending,
             active: &self.search_control_active,
             id: id.clone(),
@@ -5220,8 +5232,7 @@ impl AutomationService {
         };
         payload["requestId"] = json!(id);
         payload["expiresAtMs"] = json!(expires_at_ms);
-        self.app
-            .emit("automation-search-controls", payload)
+        self.emit_event("automation-search-controls", payload)
             .map_err(|_| ToolError::failed("Could not deliver search UI control"))?;
         match tokio::time::timeout(Duration::from_secs(5), rx).await {
             Ok(Ok(Ok(result))) => {
@@ -5270,15 +5281,13 @@ impl AutomationService {
             *active = Some(id.clone());
         }
         let mut guard = PendingSearchUiGuard {
-            app: Some(&self.app),
+            events: Some(self.events.as_ref()),
             pending: &self.search_ui_pending,
             active: &self.search_ui_active,
             id: id.clone(),
             resolved: false,
         };
-        if self
-            .app
-            .emit(
+        if self.emit_event(
             "automation-search-ui",
             json!({"requestId":id,"query":request.query,"sourceId":request.source_id,"kind":request.kind}),
             )
@@ -5327,9 +5336,7 @@ impl AutomationService {
         if !active {
             return false;
         }
-        let _ = self
-            .app
-            .emit("automation-identify-cancelled", json!({"captureId":id}));
+        let _ = self.emit_event("automation-identify-cancelled", json!({"captureId":id}));
         let completed = complete_identify_pending(
             &self.identify_pending,
             id,
@@ -5374,7 +5381,7 @@ impl AutomationService {
             *active = Some(id.clone());
         }
         let mut guard = PendingIdentifyGuard {
-            app: &self.app,
+            events: self.events.as_ref(),
             pending: &self.identify_pending,
             active: &self.identify_active,
             id: id.clone(),
@@ -5407,7 +5414,7 @@ impl AutomationService {
             .and_then(Value::as_u64)
             .ok_or_else(|| ToolError::failed("Current playback seek state is unavailable"))?;
         let chapter_id = snapshot.get("chapterId").and_then(Value::as_str);
-        self.app.emit("automation-identify-playing-audio", json!({"captureId":id,"trackId":track_id,"sessionId":session_id,"generation":generation,"seekSerial":seek_serial,"chapterId":chapter_id})).map_err(|_| ToolError::failed("Could not deliver audio identification request to the player UI"))?;
+        self.emit_event("automation-identify-playing-audio", json!({"captureId":id,"trackId":track_id,"sessionId":session_id,"generation":generation,"seekSerial":seek_serial,"chapterId":chapter_id})).map_err(|_| ToolError::failed("Could not deliver audio identification request to the player UI"))?;
         match tokio::time::timeout(Duration::from_secs(60), rx).await {
             Ok(Ok(Ok(result))) => {
                 let current = self.playback_tracking_snapshot();
@@ -5538,7 +5545,7 @@ impl AutomationService {
             .cancel(id)
             .map_err(ToolError::failed)?;
         if changed {
-            let _ = self.app.emit(
+            let _ = self.emit_event(
                 "automation-queued-playback-cancelled",
                 json!({"operationId":id}),
             );
@@ -5625,7 +5632,7 @@ impl AutomationService {
         // A new preparation retires older preparing rows; wake their bounded waiters.
         self.queued_notify.notify_waiters();
         for (operation, request) in superseded {
-            let _ = self.app.emit(
+            let _ = self.emit_event(
                 "automation-queued-playback-cancelled",
                 json!({"operationId":operation,"requestId":request}),
             );
@@ -5780,7 +5787,7 @@ impl AutomationService {
                     tokio::select! { result=updates.changed()=>{if result.is_err(){return}}, _=notified=>{} }
                 }
             });
-        } else if let Err(e) = self.app.emit(
+        } else if let Err(e) = self.emit_event(
             "automation-queued-playback",
             json!({"operationId":id,"requestId":transport,"trackIds":ids}),
         ) {
@@ -5807,7 +5814,7 @@ impl AutomationService {
                     .map(|mut r| r.expire(&id, &transport))
                     .unwrap_or(false);
                 if expired {
-                    let _ = self.app.emit(
+                    let _ = self.emit_event(
                         "automation-queued-playback-cancelled",
                         json!({"operationId":id,"requestId":transport}),
                     );
@@ -5904,12 +5911,12 @@ impl AutomationService {
             .map_err(|_| ToolError::failed("Playback queue unavailable"))?
             .insert(id.clone(), tx);
         let _pending_guard = PendingPlaybackGuard::new(self, id.clone());
-        if let Err(error) = self.app.emit(
+        if let Err(error) = self.emit_event(
             "automation-playback",
             json!({"requestId":id,"action":action,"trackIds":track_ids,"mode":mode,"position":position,"volume":volume}),
         ) {
             self.remove_pending_playback(&id);
-            let _ = self.app.emit("automation-playback-cancelled", json!({"requestId":id}));
+            let _ = self.emit_event("automation-playback-cancelled", json!({"requestId":id}));
             return Err(ToolError::failed(error.to_string()));
         }
         match tokio::time::timeout(Duration::from_secs(45), rx).await {
@@ -5921,9 +5928,7 @@ impl AutomationService {
             }
             Err(_) => {
                 self.remove_pending_playback(&id);
-                let _ = self
-                    .app
-                    .emit("automation-playback-cancelled", json!({"requestId":id}));
+                let _ = self.emit_event("automation-playback-cancelled", json!({"requestId":id}));
                 Err(ToolError {
                     code: "TIMEOUT",
                     message: "Player did not respond in time".into(),
@@ -6097,7 +6102,7 @@ impl AutomationService {
                 let id = str_arg(&a, "previewId", 36)?;
                 let result = crate::collection_imports::apply(&self.store, &id)
                     .map_err(ToolError::failed)?;
-                let _ = self.app.emit("browser-imported", &result);
+                let _ = self.emit_event("browser-imported", &result);
                 serde_json::to_value(result).map_err(|e| ToolError::failed(e.to_string()))?
             }
             "retry_import_failures" => {
@@ -6111,9 +6116,7 @@ impl AutomationService {
                 let result = crate::collection_imports::enrich(&self.store, &id)
                     .await
                     .map_err(ToolError::failed)?;
-                let _ = self
-                    .app
-                    .emit("automation-library-changed", json!({"trackId":id}));
+                let _ = self.emit_event("automation-library-changed", json!({"trackId":id}));
                 result
             }
             "set_import_playback_mode" => {
@@ -7050,9 +7053,7 @@ impl AutomationService {
                 let _guard = self.mutations.lock().await;
                 let stations = crate::radio::add_radio_station(station, &self.store)
                     .map_err(ToolError::failed)?;
-                let _ = self
-                    .app
-                    .emit("radio-stations-changed", json!({"stations":stations}));
+                let _ = self.emit_event("radio-stations-changed", json!({"stations":stations}));
                 json!({"stations":stations})
             }
             "add_custom_radio_station" => {
@@ -7062,9 +7063,7 @@ impl AutomationService {
                 let stations = crate::radio::add_custom_radio_station(name, url, &self.store)
                     .await
                     .map_err(ToolError::failed)?;
-                let _ = self
-                    .app
-                    .emit("radio-stations-changed", json!({"stations":stations}));
+                let _ = self.emit_event("radio-stations-changed", json!({"stations":stations}));
                 json!({"stations":stations})
             }
             "edit_radio_station_url" => {
@@ -7074,9 +7073,7 @@ impl AutomationService {
                 let stations = crate::radio::edit_radio_station_url(station_id, url, &self.store)
                     .await
                     .map_err(ToolError::failed)?;
-                let _ = self
-                    .app
-                    .emit("radio-stations-changed", json!({"stations":stations}));
+                let _ = self.emit_event("radio-stations-changed", json!({"stations":stations}));
                 json!({"stations":stations})
             }
             "remove_radio_station" => {
@@ -7084,9 +7081,7 @@ impl AutomationService {
                 let _guard = self.mutations.lock().await;
                 let stations = crate::radio::remove_radio_station(station_id, &self.store)
                     .map_err(ToolError::failed)?;
-                let _ = self
-                    .app
-                    .emit("radio-stations-changed", json!({"stations":stations}));
+                let _ = self.emit_event("radio-stations-changed", json!({"stations":stations}));
                 json!({"stations":stations})
             }
             "rename_radio_station" => {
@@ -7095,9 +7090,7 @@ impl AutomationService {
                 let _guard = self.mutations.lock().await;
                 let stations = crate::radio::rename_radio_station(station_id, name, &self.store)
                     .map_err(ToolError::failed)?;
-                let _ = self
-                    .app
-                    .emit("radio-stations-changed", json!({"stations":stations}));
+                let _ = self.emit_event("radio-stations-changed", json!({"stations":stations}));
                 json!({"stations":stations})
             }
             "play_radio_station" => {
@@ -8200,7 +8193,7 @@ impl AutomationService {
                     }
                 }
                 .map_err(ToolError::failed)?;
-                let _ = self.app.emit("youtube-support-changed", ());
+                let _ = self.emit_event("youtube-support-changed", ());
                 serde_json::to_value(status)
                     .map_err(|error| ToolError::failed(error.to_string()))?
             }
@@ -8252,9 +8245,7 @@ impl AutomationService {
                     .ok_or_else(|| ToolError::bad("enabled must be a boolean"))?;
                 let preferences = update_acquisition_preferences(&self.store, Some(enabled), None)
                     .map_err(ToolError::failed)?;
-                let _ = self
-                    .app
-                    .emit("acquisition-preferences-changed", preferences.clone());
+                let _ = self.emit_event("acquisition-preferences-changed", preferences.clone());
                 preferences
             }
             "set_download_layout" => {
@@ -8281,9 +8272,7 @@ impl AutomationService {
                 }
                 let preferences = update_acquisition_preferences(&self.store, None, Some(layout))
                     .map_err(ToolError::failed)?;
-                let _ = self
-                    .app
-                    .emit("acquisition-preferences-changed", preferences.clone());
+                let _ = self.emit_event("acquisition-preferences-changed", preferences.clone());
                 preferences
             }
             "set_playback_diagnostics_enabled" => {
@@ -8477,7 +8466,7 @@ impl AutomationService {
             .map_err(ToolError::failed)
     }
     fn notify_library(&self) {
-        let _ = self.app.emit(
+        let _ = self.emit_event(
             "automation-library-changed",
             json!({"at":chrono::Utc::now().to_rfc3339()}),
         );
@@ -11195,6 +11184,79 @@ mod tests {
     use super::*;
 
     #[test]
+    fn ui_navigation_guard_emits_cancelled_event_through_sink() {
+        let sink = crate::app_context::RecordingEventSink::new();
+        let pending = Mutex::new(HashMap::new());
+        let active = Mutex::new(Some("nav-1".to_owned()));
+        drop(PendingUiNavigationGuard {
+            events: sink.as_ref(),
+            pending: &pending,
+            active: &active,
+            id: "nav-1".to_owned(),
+            resolved: false,
+        });
+        assert_eq!(
+            sink.events(),
+            vec![(
+                "automation-ui-navigation-cancelled".to_owned(),
+                json!({"requestId":"nav-1"})
+            )]
+        );
+        assert!(active.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn resolved_search_ui_guard_emits_nothing_and_unresolved_emits_cancel() {
+        let sink = crate::app_context::RecordingEventSink::new();
+        let pending = Mutex::new(HashMap::new());
+        let active = Mutex::new(None);
+        drop(PendingSearchUiGuard {
+            events: Some(sink.as_ref()),
+            pending: &pending,
+            active: &active,
+            id: "s1".to_owned(),
+            resolved: true,
+        });
+        assert!(sink.events().is_empty());
+        drop(PendingSearchUiGuard {
+            events: Some(sink.as_ref()),
+            pending: &pending,
+            active: &active,
+            id: "s2".to_owned(),
+            resolved: false,
+        });
+        assert_eq!(
+            sink.events(),
+            vec![(
+                "automation-search-ui-cancelled".to_owned(),
+                json!({"requestId":"s2"})
+            )]
+        );
+    }
+
+    #[test]
+    fn try_emit_serializes_unit_and_reports_payload() {
+        let sink = crate::app_context::RecordingEventSink::new();
+        crate::app_context::try_emit(sink.as_ref(), "youtube-support-changed", ()).unwrap();
+        crate::app_context::try_emit(
+            sink.as_ref(),
+            "automation-library-changed",
+            json!({"trackId":"t"}),
+        )
+        .unwrap();
+        assert_eq!(
+            sink.events(),
+            vec![
+                ("youtube-support-changed".to_owned(), Value::Null),
+                (
+                    "automation-library-changed".to_owned(),
+                    json!({"trackId":"t"})
+                )
+            ]
+        );
+    }
+
+    #[test]
     fn playback_diagnostics_pages_filter_exact_operation_ids_and_keep_full_exports() {
         let fixture = || {
             serde_json::from_value(json!({
@@ -12590,7 +12652,7 @@ mod tests {
         );
         {
             let _guard = PendingSearchUiGuard {
-                app: None,
+                events: None,
                 pending: &pending,
                 active: &active,
                 id: "request".to_owned(),
