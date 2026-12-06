@@ -432,7 +432,7 @@ data commands (read-only):
   downloads                   download jobs
   search <q> [--source a,b] [--kind artist,album,...] [--cursor C] [--page N]
   queue | track <id> | status | now
-mutating commands (refused with --read-only):
+mutating or library-caching commands (refused with --read-only; release, artist overview/tracks, search --source write tracks to the library cache):
   play | pause | next | prev | volume <0-100> | radio play <id>
 other:
   tools                       list automation tools
@@ -1029,32 +1029,58 @@ fn parse_radio(rest: &[String], g: &Globals) -> Result<Action, String> {
     })
 }
 
+/// Read-scoped tools that still write tracks into the library cache (found via
+/// `cache_track` in automation.rs): refused under `--read-only` even though the
+/// server allows them with a read credential. None has a non-caching option.
+const CACHING_TOOLS: &[&str] = &[
+    "get_release_tracks",
+    "get_artist_tracks",
+    "get_artist_profile",
+    "get_song_radio",
+    "search_tracks",
+    "discover_music",
+    "inspect_source_chapters",
+    "search_audio_sources",
+    "browse_soulseek_directory",
+];
+
+/// Exact allowlist of tools `call` may run under `--read-only`; anything else is refused.
+const PURE_READ_TOOLS: &[&str] = &[
+    "get_app_status",
+    "get_capabilities",
+    "get_track",
+    "get_playlist",
+    "get_artist_discography",
+    "get_artist_collaborations",
+    "get_release_editions",
+    "get_station_details",
+    "get_playback_history_entry",
+    "get_acquisition_preferences",
+    "list_playlists",
+    "list_playback_history",
+    "list_radio_stations",
+    "list_tracks_page",
+    "list_library_entities",
+    "search_library",
+    "search_artists",
+    "search_playback_history",
+    "search_radio_stations",
+    "query_tracks",
+    "library_stats",
+    "download_jobs",
+    "analysis_status",
+    "playback_state",
+    "wait_for",
+];
+
 /// Tools that change app state; refused client-side under `--read-only`.
 fn is_mutating(action: &Action) -> bool {
-    const READ_PREFIXES: &[&str] = &[
-        "get_",
-        "list_",
-        "search_",
-        "query_",
-        "inspect_",
-        "poll_",
-        "resolve_",
-        "discover_",
-        "browse_",
-        "preview_",
-        "explain_",
-        "assess_",
-        "wait_for",
-        "capture_",
-        "check_",
-        "library_stats",
-        "download_jobs",
-        "analysis_status",
-        "playback_state",
-    ];
     match action {
-        Action::Query(q) => q.mutating,
-        Action::Call(c) => !READ_PREFIXES.iter().any(|p| c.tool.starts_with(p)),
+        Action::Query(q) => q.mutating || CACHING_TOOLS.contains(&q.call.tool.as_str()),
+        Action::Call(c) => !PURE_READ_TOOLS.contains(&c.tool.as_str()),
+        // release tracks and artist profile/recordings write tracks into the library cache
+        Action::Release(_) => true,
+        Action::Artist(a) => matches!(a.section, Section::Overview | Section::Tracks),
         _ => false,
     }
 }
@@ -1368,11 +1394,13 @@ fn project(item: &Value, fields: &[String]) -> Value {
     Value::Object(m)
 }
 
-fn render_block(b: &Block, fmt: Format, wanted: Option<&[String]>) -> String {
+/// Render one block: (stdout body, notes for stderr such as headers and paging footers).
+fn render_parts(b: &Block, fmt: Format, wanted: Option<&[String]>) -> (String, Vec<String>) {
     let mut lines: Vec<String> = Vec::new();
+    let mut notes: Vec<String> = Vec::new();
     if let Some(h) = &b.header {
         if fmt != Format::Json {
-            lines.push(format!("# {h}"));
+            notes.push(format!("# {h}"));
         }
     }
     match (fmt, b.shape) {
@@ -1382,7 +1410,7 @@ fn render_block(b: &Block, fmt: Format, wanted: Option<&[String]>) -> String {
                 Some(f) => project(&item, f),
                 None => item,
             };
-            return serde_json::to_string_pretty(&v).unwrap_or_default();
+            return (serde_json::to_string_pretty(&v).unwrap_or_default(), notes);
         }
         (Format::Json, _) => {
             let items: Vec<Value> = match wanted {
@@ -1402,7 +1430,10 @@ fn render_block(b: &Block, fmt: Format, wanted: Option<&[String]>) -> String {
             if let Some(h) = &b.header {
                 o.insert("header".into(), json!(h));
             }
-            return serde_json::to_string_pretty(&Value::Object(o)).unwrap_or_default();
+            return (
+                serde_json::to_string_pretty(&Value::Object(o)).unwrap_or_default(),
+                notes,
+            );
         }
         (_, Shape::Record) => {
             let item = b.items.first().cloned().unwrap_or(Value::Null);
@@ -1426,7 +1457,7 @@ fn render_block(b: &Block, fmt: Format, wanted: Option<&[String]>) -> String {
                 let cells: Vec<String> = fields.iter().map(|f| field_text(it, f, 120)).collect();
                 lines.push(cells.join("\t"));
             }
-            lines.extend(footer(&b.meta, b.items.len()));
+            notes.extend(footer(&b.meta, b.items.len()));
         }
         (Format::Table, _) => {
             let fields = block_fields(b, wanted);
@@ -1436,24 +1467,31 @@ fn render_block(b: &Block, fmt: Format, wanted: Option<&[String]>) -> String {
                 .map(|it| fields.iter().map(|f| field_text(it, f, 40)).collect())
                 .collect();
             lines.push(render_table(&fields, &rows));
-            lines.extend(footer(&b.meta, b.items.len()));
+            notes.extend(footer(&b.meta, b.items.len()));
         }
     }
-    lines.join("\n")
+    (lines.join("\n"), notes)
 }
 
-fn render_blocks(blocks: &[Block], fmt: Format, wanted: Option<&[String]>) -> String {
-    if fmt == Format::Json {
-        return blocks
-            .first()
-            .map(|b| render_block(b, fmt, wanted))
-            .unwrap_or_default();
+#[cfg(test)]
+fn render_block(b: &Block, fmt: Format, wanted: Option<&[String]>) -> String {
+    render_parts(b, fmt, wanted).0
+}
+
+fn render_blocks(
+    blocks: &[Block],
+    fmt: Format,
+    wanted: Option<&[String]>,
+) -> (String, Vec<String>) {
+    let take = if fmt == Format::Json { 1 } else { blocks.len() };
+    let mut bodies = Vec::new();
+    let mut notes = Vec::new();
+    for b in blocks.iter().take(take) {
+        let (body, n) = render_parts(b, fmt, wanted);
+        bodies.push(body);
+        notes.extend(n);
     }
-    blocks
-        .iter()
-        .map(|b| render_block(b, fmt, wanted))
-        .collect::<Vec<_>>()
-        .join("\n")
+    (bodies.join("\n"), notes)
 }
 
 /// Locate a release in a discography page by provider and id.
@@ -1785,8 +1823,11 @@ fn output(blocks: &[Block], raw_value: &Value, g: &Globals) {
     if g.raw {
         print_value(raw_value, true);
     } else {
-        let s = render_blocks(blocks, g.format, g.fields.as_deref());
-        println!("{s}");
+        let (body, notes) = render_blocks(blocks, g.format, g.fields.as_deref());
+        for n in notes {
+            eprintln!("{n}");
+        }
+        println!("{body}");
     }
 }
 
@@ -2232,12 +2273,17 @@ mod tests {
             action_of(&["volume", "10"]),
             action_of(&["radio", "play", "main"]),
             action_of(&["call", "queue_tracks"]),
+            action_of(&["call", "get_release_tracks"]),
+            action_of(&["release", "musicbrainz:r1", "--artist", "Can"]),
+            action_of(&["artist", "x"]),
+            action_of(&["artist", "x", "--section", "tracks"]),
+            action_of(&["search", "x", "--source", "youtube"]),
         ] {
             assert!(is_mutating(&a), "{a:?}");
         }
         for a in [
             action_of(&["library"]),
-            action_of(&["artist", "x"]),
+            action_of(&["artist", "x", "--section", "discography"]),
             action_of(&["queue"]),
             action_of(&["call", "get_track"]),
             action_of(&["radio", "info", "x"]),
@@ -2273,11 +2319,15 @@ mod tests {
 
     #[test]
     fn compact_one_line_per_item_with_footer() {
-        let out = render_block(&tracks_block(), Format::Compact, None);
+        let (out, notes) = render_parts(&tracks_block(), Format::Compact, None);
+        assert_eq!(
+            notes,
+            vec!["# showing 2 of 10; more: --offset 2".to_string()]
+        );
         let lines: Vec<&str> = out.lines().collect();
         assert_eq!(lines[0], "a\tCan\tHalleluhwah\t-\t18:10");
         assert_eq!(lines[1], "b\tNeu!\tHallogallo\tNeu!\t10:12");
-        assert_eq!(lines[2], "# showing 2 of 10; more: --offset 2");
+        assert_eq!(lines.len(), 2);
     }
 
     #[test]
@@ -2316,7 +2366,11 @@ mod tests {
             header: Some("h".into()),
         };
         let out = render_block(&b, Format::Compact, None);
-        assert_eq!(out, "# h\nn: 3\nname: X");
+        assert_eq!(out, "n: 3\nname: X");
+        assert_eq!(
+            render_parts(&b, Format::Compact, None).1,
+            vec!["# h".to_string()]
+        );
         let j: Value = serde_json::from_str(&render_block(&b, Format::Json, None)).unwrap();
         assert_eq!(j["name"], "X");
     }
