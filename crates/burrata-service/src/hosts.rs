@@ -73,3 +73,38 @@ pub trait PlaylistEnrichmentHost: Send + Sync {
         enabled: bool,
     ) -> Result<Value, String>;
 }
+
+/// Reviewable collection imports (preview, apply, retry, enrich). The app owns
+/// the snapshot types and adapters (browser bridge, playlist sync/hierarchy).
+pub trait CollectionImportHost: Send + Sync {
+    /// Read a collection page (or, with `album_urls`, a Bandcamp Discover
+    /// capture) and store a reviewable preview.
+    fn preview_url<'a>(
+        &'a self,
+        store: &'a burrata_store::storage::Store,
+        connections: &'a burrata_providers::connections::ConnectionManager,
+        url: &'a str,
+        album_urls: Option<Vec<String>>,
+    ) -> BoxFuture<'a, Result<Value, String>>;
+    /// Parses the raw snapshot; a malformed snapshot is an invalid argument.
+    fn preview_snapshot(
+        &self,
+        store: &burrata_store::storage::Store,
+        raw: Value,
+    ) -> Result<Value, crate::CommandError>;
+    fn apply(
+        &self,
+        store: &burrata_store::storage::Store,
+        preview_id: &str,
+    ) -> Result<Value, String>;
+    fn retry<'a>(
+        &'a self,
+        store: &'a burrata_store::storage::Store,
+        import_id: &'a str,
+    ) -> BoxFuture<'a, Result<Value, String>>;
+    fn enrich<'a>(
+        &'a self,
+        store: &'a burrata_store::storage::Store,
+        track_id: &'a str,
+    ) -> BoxFuture<'a, Result<Value, String>>;
+}

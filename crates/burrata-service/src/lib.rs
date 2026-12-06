@@ -32,7 +32,8 @@ pub use effects::{Effect, Effects};
 pub use error::{CommandError, ErrorCode};
 pub use frontend::PlaybackFrontend;
 pub use hosts::{
-    AutoTagHost, BrowserHost, PlaylistEnrichmentHost, ProviderSessionHost, YouTubeSupportHost,
+    AutoTagHost, BrowserHost, CollectionImportHost, PlaylistEnrichmentHost, ProviderSessionHost,
+    YouTubeSupportHost,
 };
 pub use registry::{Registry, RegistryError};
 pub use spec::{CommandSpec, Scope, Surfaces, DEFAULT_TIMEOUT_MS};

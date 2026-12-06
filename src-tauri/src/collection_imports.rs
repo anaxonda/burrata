@@ -317,3 +317,56 @@ mod tests {
             .contains("changed"));
     }
 }
+
+/// Service-layer view of the import operations (automation tools).
+pub(crate) struct ServiceHost;
+impl burrata_service::CollectionImportHost for ServiceHost {
+    fn preview_url<'a>(
+        &'a self,
+        store: &'a Store,
+        connections: &'a crate::connections::ConnectionManager,
+        url: &'a str,
+        album_urls: Option<Vec<String>>,
+    ) -> burrata_service::BoxFuture<'a, Result<Value, String>> {
+        Box::pin(async move {
+            let snapshot = if let Some(urls) = album_urls {
+                crate::collection_sources::import_bandcamp_album_collection(
+                    url,
+                    "Bandcamp Discover",
+                    urls,
+                )
+                .await?
+            } else {
+                crate::read_collection_snapshot(url, connections).await?
+            };
+            preview(store, snapshot)
+        })
+    }
+    fn preview_snapshot(
+        &self,
+        store: &Store,
+        raw: Value,
+    ) -> Result<Value, burrata_service::CommandError> {
+        let snapshot = serde_json::from_value(raw)
+            .map_err(|e| burrata_service::CommandError::invalid_argument(e.to_string()))?;
+        preview(store, snapshot).map_err(burrata_service::CommandError::failed)
+    }
+    fn apply(&self, store: &Store, preview_id: &str) -> Result<Value, String> {
+        let result = apply(store, preview_id)?;
+        serde_json::to_value(result).map_err(|e| e.to_string())
+    }
+    fn retry<'a>(
+        &'a self,
+        store: &'a Store,
+        import_id: &'a str,
+    ) -> burrata_service::BoxFuture<'a, Result<Value, String>> {
+        Box::pin(retry(store, import_id))
+    }
+    fn enrich<'a>(
+        &'a self,
+        store: &'a Store,
+        track_id: &'a str,
+    ) -> burrata_service::BoxFuture<'a, Result<Value, String>> {
+        Box::pin(enrich(store, track_id))
+    }
+}

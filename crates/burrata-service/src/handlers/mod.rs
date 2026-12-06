@@ -10,6 +10,7 @@ mod discovery;
 mod downloads;
 mod enrichment;
 mod history;
+mod imports;
 mod library;
 mod playback;
 mod playlists;
@@ -35,6 +36,7 @@ const GROUPS: &[(&[&str], Call)] = &[
     (provider_host::NAMES, provider_host::call),
     (diagnostics::NAMES, diagnostics::call),
     (enrichment::NAMES, enrichment::call),
+    (imports::NAMES, imports::call),
 ];
 
 /// Whether `name` has been migrated to a service handler.
@@ -61,11 +63,6 @@ pub async fn call(ctx: &ServiceCtx, name: &str, arguments: Value) -> Result<Valu
 /// Tools still implemented by the app's `AutomationService::execute`. Shrinks
 /// as groups migrate; the test below keeps it equal to registry minus migrated.
 pub const APP_SIDE_NAMES: &[&str] = &[
-    "preview_collection_import",
-    "preview_browser_snapshot",
-    "apply_collection_import",
-    "retry_import_failures",
-    "enrich_import_track",
     "search_ui",
     "inspect_search_ui",
     "inspect_search_cards",

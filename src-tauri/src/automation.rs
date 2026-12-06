@@ -4433,6 +4433,7 @@ impl AutomationService {
             browser: self
                 .state_with(|state| state.browser.clone() as Arc<dyn burrata_service::BrowserHost>),
             playlist_enrichment: Some(Arc::new(crate::playlist_enrichment::ServiceHost)),
+            collection_imports: Some(Arc::new(crate::collection_imports::ServiceHost)),
             youtube_support: crate::youtube_support::global().map(|_| {
                 Arc::new(crate::youtube_support::GlobalYouTubeSupport)
                     as Arc<dyn burrata_service::YouTubeSupportHost>
@@ -6285,64 +6286,6 @@ impl AutomationService {
                 .map_err(ToolError::from);
         }
         let result = match name {
-            "preview_collection_import" => {
-                let url = str_arg(&a, "url", 4096)?;
-                let snapshot = if let Some(values) = a.get("albumUrls") {
-                    let urls: Vec<String> =
-                        serde_json::from_value(values.clone()).map_err(|_| {
-                            ToolError::bad(
-                                "albumUrls must be public album-page URLs captured from Discover",
-                            )
-                        })?;
-                    crate::collection_sources::import_bandcamp_album_collection(
-                        &url,
-                        "Bandcamp Discover",
-                        urls,
-                    )
-                    .await
-                    .map_err(ToolError::failed)?
-                } else {
-                    crate::read_collection_snapshot(&url, &self.connections)
-                        .await
-                        .map_err(ToolError::failed)?
-                };
-                crate::collection_imports::preview(&self.store, snapshot)
-                    .map_err(ToolError::failed)?
-            }
-            "preview_browser_snapshot" => {
-                let raw = a
-                    .get("snapshot")
-                    .ok_or_else(|| ToolError::bad("snapshot is required"))?;
-                if raw.to_string().len() > 1024 * 1024 {
-                    return Err(ToolError::bad("Snapshot exceeds 1 MB"));
-                }
-                let snapshot = serde_json::from_value(raw.clone())
-                    .map_err(|e| ToolError::bad(e.to_string()))?;
-                crate::collection_imports::preview(&self.store, snapshot)
-                    .map_err(ToolError::failed)?
-            }
-            "apply_collection_import" => {
-                let id = str_arg(&a, "previewId", 36)?;
-                let result = crate::collection_imports::apply(&self.store, &id)
-                    .map_err(ToolError::failed)?;
-                let _ = self.emit_event("browser-imported", &result);
-                serde_json::to_value(result).map_err(|e| ToolError::failed(e.to_string()))?
-            }
-            "retry_import_failures" => {
-                let id = str_arg(&a, "importId", 36)?;
-                crate::collection_imports::retry(&self.store, &id)
-                    .await
-                    .map_err(ToolError::failed)?
-            }
-            "enrich_import_track" => {
-                let id = str_arg(&a, "trackId", 256)?;
-                let result = crate::collection_imports::enrich(&self.store, &id)
-                    .await
-                    .map_err(ToolError::failed)?;
-                let _ = self.emit_event("automation-library-changed", json!({"trackId":id}));
-                result
-            }
-
             "get_automation_audit" => {
                 let limit = usize_arg(&a, "limit", AUTOMATION_AUDIT_CAPACITY)?.unwrap_or(100);
                 if limit == 0 {
