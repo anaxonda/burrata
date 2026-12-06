@@ -500,7 +500,10 @@ mod tests {
         samples
     }
 
-    fn legacy_estimate(samples: &[f32], rate: usize) -> Option<crate::media::BpmAnalysis> {
+    fn legacy_estimate(
+        samples: &[f32],
+        rate: usize,
+    ) -> Option<burrata_providers::media::BpmAnalysis> {
         let mut previous = 0.;
         let envelope: Vec<_> = samples
             .chunks_exact(rate / 100)
@@ -513,7 +516,7 @@ mod tests {
                 onset
             })
             .collect();
-        crate::media::estimate_bpm(&envelope)
+        burrata_providers::media::estimate_bpm(&envelope)
     }
 
     #[test]

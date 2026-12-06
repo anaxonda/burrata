@@ -9,14 +9,14 @@ use std::num::{NonZeroU16, NonZeroU32};
 
 type Converted<I> = ChannelCountConverter<SampleRateConverter<FormatRun<I>>>;
 
-pub(super) struct ContinuousSourceIterator<I: Source> {
+pub struct ContinuousSourceIterator<I: Source> {
     inner: Option<Converted<I>>,
     channels: NonZeroU16,
     rate: NonZeroU32,
 }
 
 impl<I: Source> ContinuousSourceIterator<I> {
-    pub(super) fn new(input: I, channels: NonZeroU16, rate: NonZeroU32) -> Self {
+    pub fn new(input: I, channels: NonZeroU16, rate: NonZeroU32) -> Self {
         Self {
             inner: Some(Self::convert(input, None, channels, rate)),
             channels,

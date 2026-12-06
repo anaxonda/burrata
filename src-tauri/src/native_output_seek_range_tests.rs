@@ -240,7 +240,7 @@ fn cached_rodio_seek_same_range_body_gap_starves_then_recovers() {
             44100,
             2,
             events.clone(),
-            crate::pcm_tap::PcmTap::new(),
+            crate::test_pcm_tap(),
             session.clone(),
             false,
         );
@@ -312,7 +312,7 @@ fn cached_rodio_seek_same_range_body_gap_starves_then_recovers() {
             44100,
             2,
             events,
-            crate::pcm_tap::PcmTap::new(),
+            crate::test_pcm_tap(),
             session.clone(),
             false,
         );

@@ -612,11 +612,12 @@ mod tests {
             if body.len() == 10 {
                 assert_eq!(result.unwrap(), body.as_bytes());
             } else {
-                let failure = crate::playback_failure::classify(&result.unwrap_err().to_string());
+                let failure =
+                    burrata_core::playback_failure::classify(&result.unwrap_err().to_string());
                 assert!(failure.retryable);
                 assert_eq!(
                     failure.stage,
-                    crate::playback_failure::FailureStage::Transport
+                    burrata_core::playback_failure::FailureStage::Transport
                 );
             }
             worker.join().unwrap();
@@ -642,7 +643,7 @@ mod tests {
                 .expect("preflight length must survive the media response")
                 .to_string();
             assert!(error.contains("length changed since source verification"));
-            assert!(crate::playback_failure::classify(&error).retryable);
+            assert!(burrata_core::playback_failure::classify(&error).retryable);
             worker.join().unwrap();
         }
     }
@@ -669,15 +670,15 @@ mod tests {
             collect(client.get(&url).await.unwrap()).await.unwrap();
             let response = client.get_range(&url, 4, None).await.unwrap();
             let error = collect(response).await.unwrap_err().to_string();
-            let classified = crate::playback_failure::classify(&error);
+            let classified = burrata_core::playback_failure::classify(&error);
             assert!(classified.retryable);
             assert_eq!(
                 classified.stage,
-                crate::playback_failure::FailureStage::Transport
+                burrata_core::playback_failure::FailureStage::Transport
             );
             assert_eq!(
                 classified.scope,
-                crate::playback_failure::FailureScope::Source
+                burrata_core::playback_failure::FailureScope::Source
             );
             worker.join().unwrap();
         }
@@ -735,15 +736,15 @@ mod tests {
             let (url, _, worker) = fixture(vec![response]);
             let error = client().get(&url).await.err().unwrap().to_string();
             assert!(!error.contains("127.0.0.1"));
-            let classified = crate::playback_failure::classify(&error);
+            let classified = burrata_core::playback_failure::classify(&error);
             assert!(classified.retryable, "{error}");
             assert_eq!(
                 classified.stage,
-                crate::playback_failure::FailureStage::Transport
+                burrata_core::playback_failure::FailureStage::Transport
             );
             assert_eq!(
                 classified.scope,
-                crate::playback_failure::FailureScope::Source
+                burrata_core::playback_failure::FailureScope::Source
             );
             worker.join().unwrap();
         }
@@ -763,10 +764,12 @@ mod tests {
             };
             assert!(error.contains(&format!("HTTP {status}")));
             assert!(!error.contains("secret") && !error.contains(url.as_str()));
-            let failure = crate::playback_failure::classify(&error);
+            let failure = burrata_core::playback_failure::classify(&error);
             assert_eq!(failure.http_status, Some(status));
             assert!(failure.retryable, "{status}");
-            assert!(!crate::playback_failure::should_skip_recording(&failure));
+            assert!(!burrata_core::playback_failure::should_skip_recording(
+                &failure
+            ));
             worker.join().unwrap();
         }
     }

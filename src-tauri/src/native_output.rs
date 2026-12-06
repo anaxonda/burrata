@@ -1,18 +1,11 @@
 //! Native desktop audio output. The device stream is created and controlled on one
 //! dedicated thread because CPAL streams are intentionally not `Send` on all hosts.
 
-#[path = "native_resample.rs"]
-mod continuous_resample;
-#[path = "decoder_worker.rs"]
-mod decoder_worker;
-#[path = "native_crossfade.rs"]
-mod native_crossfade;
-#[path = "native_http.rs"]
-mod native_http;
-#[path = "output_progress.rs"]
-mod output_progress;
-#[path = "native_storage_fault.rs"]
-pub(crate) mod storage_fault;
+pub(crate) use burrata_engine::native_storage_fault as storage_fault;
+use burrata_engine::{
+    decoder_worker, native_crossfade, native_http, native_resample as continuous_resample,
+    output_progress,
+};
 
 use crate::playback_policy::{chapter_ended_early, recording_ended_early, INCOMPLETE_HTTP_AUDIO};
 use rodio::{DeviceSinkBuilder, Player, Source};
@@ -526,6 +519,8 @@ pub struct NativeOutput {
 impl NativeOutput {
     pub fn new(events: UnboundedSender<OutputEvent>) -> Result<Self, String> {
         let (tx, rx) = std_mpsc::channel();
+        #[cfg(test)]
+        crate::install_test_runtime();
         let tap = crate::pcm_tap::PcmTap::new();
         let worker_tap = tap.clone();
         let progress = Arc::new(output_progress::LatestProgress::default());
@@ -4782,7 +4777,7 @@ mod tests {
             started: false,
             activated: false,
             cancelled: Arc::new(AtomicBool::new(false)),
-            tap_writer: crate::pcm_tap::PcmTap::new().writer(1, sample_rate, channels),
+            tap_writer: crate::test_pcm_tap().writer(1, sample_rate, channels),
             events,
             duration_bits: Arc::new(AtomicU64::new(f64::NAN.to_bits())),
             decoder_diagnostics: Arc::new(std::sync::Mutex::new(None)),
@@ -5463,7 +5458,7 @@ mod tests {
             started: false,
             activated: false,
             cancelled: Arc::new(AtomicBool::new(false)),
-            tap_writer: crate::pcm_tap::PcmTap::new().writer(2, 48_000, 1),
+            tap_writer: crate::test_pcm_tap().writer(2, 48_000, 1),
             events,
             duration_bits: Arc::new(AtomicU64::new(f64::NAN.to_bits())),
             decoder_diagnostics: Arc::new(std::sync::Mutex::new(None)),
@@ -6083,7 +6078,7 @@ mod tests {
                 44_100,
                 2,
                 events,
-                crate::pcm_tap::PcmTap::new(),
+                crate::test_pcm_tap(),
                 session.clone(),
                 true,
             );
@@ -6294,7 +6289,7 @@ mod tests {
                 44_100,
                 2,
                 events,
-                crate::pcm_tap::PcmTap::new(),
+                crate::test_pcm_tap(),
                 session.clone(),
                 false,
             );
@@ -6722,7 +6717,7 @@ mod tests {
             started: true,
             activated: true,
             cancelled: Arc::new(AtomicBool::new(false)),
-            tap_writer: crate::pcm_tap::PcmTap::new().writer(1, 48_000, 2),
+            tap_writer: crate::test_pcm_tap().writer(1, 48_000, 2),
             events,
             duration_bits: Arc::new(AtomicU64::new(f64::NAN.to_bits())),
             decoder_diagnostics: Arc::new(std::sync::Mutex::new(None)),
@@ -8320,7 +8315,7 @@ mod tests {
             48_000,
             2,
             events,
-            crate::pcm_tap::PcmTap::new(),
+            crate::test_pcm_tap(),
             Arc::new(DecoderSession::default()),
             true,
         );
@@ -8623,7 +8618,7 @@ mod tests {
             48_000,
             2,
             events,
-            crate::pcm_tap::PcmTap::new(),
+            crate::test_pcm_tap(),
             Arc::new(DecoderSession::default()),
             true,
         );

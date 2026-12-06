@@ -1,5 +1,5 @@
 //! Keep codec panics inside the decoder's ordinary failure/recovery boundary.
-pub(super) fn run(task: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+pub fn run(task: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(task))
         .unwrap_or_else(|_| Err("Audio decoder stopped unexpectedly".into()))
 }

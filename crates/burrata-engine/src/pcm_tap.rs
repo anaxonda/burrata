@@ -1352,7 +1352,7 @@ mod tests {
         ));
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn preload_subscriber_survives_generation_switch_until_verified_end() {
         let (sender, mut receiver) = mpsc::channel(8);
         let subscribers = Arc::new(Mutex::new(HashMap::from([(
@@ -1473,7 +1473,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn capture_wav_checks_generation_and_three_second_minimum() {
         let tap = PcmTap::new();
         let mut writer = tap.writer(7, 100, 1);
@@ -1607,7 +1607,7 @@ mod tests {
         assert!((start - 17.0).abs() < 1e-9);
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn capture_pcm_returns_only_the_requested_latest_generation_window() {
         let tap = PcmTap::new();
         let mut writer = tap.writer(17, 100, 2);
@@ -1641,7 +1641,7 @@ mod tests {
         assert!(capture_snapshot(12.0, 100, 1, &ring, None).is_err());
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn capture_wav_has_valid_header_and_caps_ring_to_twelve_seconds() {
         let tap = PcmTap::new();
         let mut writer = tap.writer(8, 100, 1);

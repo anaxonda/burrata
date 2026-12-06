@@ -73,7 +73,7 @@ pub use burrata_providers::lidarr_metadata;
 #[cfg(target_os = "linux")]
 pub mod linux_webview_output;
 pub(crate) mod live_analysis_gate;
-pub mod live_bpm;
+pub use burrata_engine::live_bpm;
 pub mod live_key;
 pub mod local_audio;
 pub use burrata_providers::local_lyrics;
@@ -110,7 +110,20 @@ mod opus_decoder_capability;
 #[cfg(feature = "experimental-opus")]
 mod opus_experiment;
 mod ownership;
-pub mod pcm_tap;
+pub use burrata_engine::pcm_tap;
+
+/// Unit tests have no Tauri setup: install the same Tauri runtime handle the
+/// app installs at startup (idempotent) so engine spawns run off the test thread.
+#[cfg(test)]
+pub(crate) fn install_test_runtime() {
+    burrata_core::rt::set_handle(tauri::async_runtime::handle().inner().clone());
+}
+
+#[cfg(test)]
+pub(crate) fn test_pcm_tap() -> std::sync::Arc<pcm_tap::PcmTap> {
+    install_test_runtime();
+    pcm_tap::PcmTap::new()
+}
 pub mod playback;
 pub use burrata_providers::playback_diagnostics;
 pub use burrata_providers::playback_diagnostics_context;

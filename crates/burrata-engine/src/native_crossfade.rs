@@ -2,14 +2,14 @@
 //! queue and output ownership must be established before applying it.
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct FadeGains {
-    pub(crate) outgoing: f32,
-    pub(crate) incoming: f32,
+pub struct FadeGains {
+    pub outgoing: f32,
+    pub incoming: f32,
 }
 
 /// Limit the overlap to half of each verified whole-recording duration.
 /// Missing or invalid duration disables the overlap rather than guessing.
-pub(crate) fn fade_frames(
+pub fn fade_frames(
     configured_seconds: u8,
     outgoing_seconds: f64,
     incoming_seconds: f64,
@@ -33,7 +33,7 @@ pub(crate) fn fade_frames(
 
 /// Complementary gains are calculated once per frame and shared by its channels.
 /// Once the fade has ended, the incoming voice remains at unity.
-pub(crate) fn frame_gains(frame: u64, total_frames: u64) -> FadeGains {
+pub fn frame_gains(frame: u64, total_frames: u64) -> FadeGains {
     let incoming = if total_frames <= 1 {
         1.0
     } else {
@@ -100,7 +100,7 @@ mod tests {
 
 /// One decoded voice supplies complete interleaved frames. Implementations own
 /// their source-specific normalization and analysis tap, before summation.
-pub(crate) trait Voice {
+pub trait Voice {
     /// Whether at least the requested number of complete PCM frames are ready.
     fn buffered_frames(&mut self) -> usize;
     /// Read one whole frame; `None` means the voice has ended or failed.
@@ -108,7 +108,7 @@ pub(crate) trait Voice {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum TransitionEvent {
+pub enum TransitionEvent {
     IncomingStarted,
     Finished,
     IncomingFailed,
@@ -118,7 +118,7 @@ pub(crate) enum TransitionEvent {
 /// source eligibility, and that the overlap is buffered.
 /// Progress is advanced by calls to `next_frame`, so pausing the output naturally
 /// freezes both voices and their envelope.
-pub(crate) struct TransitionMixer<A: Voice, B: Voice> {
+pub struct TransitionMixer<A: Voice, B: Voice> {
     outgoing: A,
     incoming: B,
     channels: usize,
@@ -131,7 +131,7 @@ pub(crate) struct TransitionMixer<A: Voice, B: Voice> {
 }
 
 impl<A: Voice, B: Voice> TransitionMixer<A, B> {
-    pub(crate) fn new(outgoing: A, incoming: B, channels: usize, frames: u64) -> Option<Self> {
+    pub fn new(outgoing: A, incoming: B, channels: usize, frames: u64) -> Option<Self> {
         if channels == 0 || frames < 2 || frames > usize::MAX as u64 {
             return None;
         }
@@ -150,7 +150,7 @@ impl<A: Voice, B: Voice> TransitionMixer<A, B> {
 
     /// Returns the output frame and an ownership event, if any. No incoming
     /// sample is consumed until the entire overlap is buffered.
-    pub(crate) fn next_frame(&mut self, output: &mut [f32]) -> (bool, Option<TransitionEvent>) {
+    pub fn next_frame(&mut self, output: &mut [f32]) -> (bool, Option<TransitionEvent>) {
         assert_eq!(output.len(), self.channels);
         if self.done {
             return (false, None);
@@ -193,7 +193,7 @@ impl<A: Voice, B: Voice> TransitionMixer<A, B> {
         }
     }
 
-    pub(crate) fn progress(&self) -> f64 {
+    pub fn progress(&self) -> f64 {
         if self.done {
             1.0
         } else {
@@ -201,7 +201,7 @@ impl<A: Voice, B: Voice> TransitionMixer<A, B> {
         }
     }
 
-    pub(crate) fn into_voices(self) -> (A, B) {
+    pub fn into_voices(self) -> (A, B) {
         (self.outgoing, self.incoming)
     }
 }

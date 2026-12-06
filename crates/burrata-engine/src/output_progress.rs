@@ -4,32 +4,26 @@ use std::time::Instant;
 /// The worker may outpace command handling. Keep one latest position and one
 /// notification, while terminal events retain their ordered delivery.
 #[derive(Default)]
-pub(super) struct LatestProgress(std::sync::Mutex<Option<(u64, f64)>>);
+pub struct LatestProgress(std::sync::Mutex<Option<(u64, f64)>>);
 impl LatestProgress {
-    pub(super) fn update(&self, generation: u64, seconds: f64) -> bool {
+    pub fn update(&self, generation: u64, seconds: f64) -> bool {
         self.0
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .replace((generation, seconds))
             .is_none()
     }
-    pub(super) fn take(&self) -> Option<(u64, f64)> {
+    pub fn take(&self) -> Option<(u64, f64)> {
         self.0.lock().unwrap_or_else(|e| e.into_inner()).take()
     }
 }
 
 #[derive(Default)]
-pub(super) struct OutputProgressWatch {
-    pub(super) observed: Option<(u64, u64, Instant)>,
+pub struct OutputProgressWatch {
+    pub observed: Option<(u64, u64, Instant)>,
 }
 impl OutputProgressWatch {
-    pub(super) fn stalled(
-        &mut self,
-        generation: u64,
-        samples: u64,
-        eligible: bool,
-        now: Instant,
-    ) -> bool {
+    pub fn stalled(&mut self, generation: u64, samples: u64, eligible: bool, now: Instant) -> bool {
         if !eligible {
             self.observed = None;
             return false;
@@ -37,7 +31,7 @@ impl OutputProgressWatch {
         match self.observed {
             Some((owner, previous, since)) if owner == generation && previous == samples => {
                 now.saturating_duration_since(since)
-                    >= crate::playback_policy::OUTPUT_PROGRESS_TIMEOUT
+                    >= burrata_core::playback_policy::OUTPUT_PROGRESS_TIMEOUT
             }
             _ => {
                 self.observed = Some((generation, samples, now));
@@ -64,7 +58,7 @@ mod progress_watch_tests {
     #[test]
     fn stopped_callback_recovers_but_pause_buffering_and_new_occurrences_do_not() {
         let now = Instant::now();
-        let later = now + crate::playback_policy::OUTPUT_PROGRESS_TIMEOUT;
+        let later = now + burrata_core::playback_policy::OUTPUT_PROGRESS_TIMEOUT;
         let mut watch = OutputProgressWatch::default();
         assert!(!watch.stalled(1, 10, true, now));
         assert!(watch.stalled(1, 10, true, later));
@@ -77,7 +71,7 @@ mod progress_watch_tests {
             2,
             0,
             true,
-            later + crate::playback_policy::OUTPUT_PROGRESS_TIMEOUT
+            later + burrata_core::playback_policy::OUTPUT_PROGRESS_TIMEOUT
         ));
     }
 }

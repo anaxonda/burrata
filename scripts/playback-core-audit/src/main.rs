@@ -1,20 +1,11 @@
-//! Small executable gate importing production modules unchanged. The only
-//! adapter substitutes the host Tokio runtime for Tauri's global runtime.
-//! This checks PCM capture and diagnostics, not a device or PlaybackService.
+//! Small executable gate importing production modules unchanged. The imported
+//! modules spawn through burrata_core::rt, which falls back to this host's
+//! Tokio runtime. This checks PCM capture and diagnostics, not a device or
+//! PlaybackService.
 #![allow(dead_code)]
-extern crate self as tauri;
-pub mod async_runtime {
-    pub fn spawn<F>(future: F) -> tokio::task::JoinHandle<F::Output>
-    where
-        F: std::future::Future + Send + 'static,
-        F::Output: Send + 'static,
-    {
-        tokio::spawn(future)
-    }
-}
-#[path = "../../../src-tauri/src/output_progress.rs"]
+#[path = "../../../crates/burrata-engine/src/output_progress.rs"]
 mod output_progress;
-#[path = "../../../src-tauri/src/pcm_tap.rs"]
+#[path = "../../../crates/burrata-engine/src/pcm_tap.rs"]
 mod pcm_tap;
 #[path = "../../../crates/burrata-providers/src/playback_diagnostics_context.rs"]
 mod playback_diagnostics_context;

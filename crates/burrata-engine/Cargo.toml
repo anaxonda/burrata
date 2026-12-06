@@ -1,0 +1,22 @@
+[package]
+name = "burrata-engine"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+publish = false
+
+[dependencies]
+burrata-core.workspace = true
+axum = { version = "0.8", default-features = false }
+futures-util = "0.3"
+reqwest = { version = "0.12", features = ["json", "stream", "rustls-tls"], default-features = false }
+rodio = { version = "=0.22.2", default-features = false, features = ["playback", "symphonia-all"] }
+serde.workspace = true
+serde_json.workspace = true
+stream-download = { version = "=0.24.4", default-features = false, features = ["http", "reqwest", "reqwest-rustls", "temp-storage"] }
+tokio = { version = "1", features = ["full"] }
+uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+burrata-providers.workspace = true
+tokio = { version = "1", features = ["full", "test-util"] }
