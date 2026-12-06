@@ -233,3 +233,31 @@ impl AcquisitionHost for AppAcquisitionHost {
             })
     }
 }
+
+/// Test manager wired to the app's real host (staged recognition, fingerprints),
+/// matching pre-split app test behaviour. Providers-crate tests use the stub host.
+#[cfg(test)]
+pub(crate) fn playback_test_manager(
+    store: Arc<Store>,
+    connections: Arc<burrata_providers::connections::ConnectionManager>,
+) -> burrata_providers::acquisition::AcquisitionManager {
+    burrata_providers::acquisition::AcquisitionManager::new_for_diagnostics(
+        AppAcquisitionHost::headless(),
+        store,
+        connections,
+    )
+}
+
+#[cfg(test)]
+pub(crate) fn event_test_manager(
+    events: Arc<dyn burrata_core::event_sink::EventSink>,
+    store: Arc<Store>,
+    connections: Arc<burrata_providers::connections::ConnectionManager>,
+) -> burrata_providers::acquisition::AcquisitionManager {
+    burrata_providers::acquisition::AcquisitionManager::new(
+        AppAcquisitionHost::headless(),
+        events,
+        store,
+        connections,
+    )
+}

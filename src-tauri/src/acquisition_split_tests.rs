@@ -134,7 +134,8 @@ printf 'BURRATA_FILE "%s"\n' "$destination"
             );
             store.save_settings(&settings).unwrap();
             let connections = Arc::new(crate::connections::ConnectionManager::new(store.clone()));
-            let manager = AcquisitionManager::new_for_playback_test(store.clone(), connections);
+            let manager =
+                crate::acquisition_host::playback_test_manager(store.clone(), connections);
             let track = Track {
                 id: format!("catalog:synthetic:{}", uuid::Uuid::new_v4()),
                 provider: "catalog".into(),
@@ -764,7 +765,7 @@ printf 'BURRATA_FILE "%s"\n' "$destination"
             test_support::open_store(&directory.path().join("provider-reset.sqlite")).unwrap(),
         );
         let connections = Arc::new(crate::connections::ConnectionManager::new(store.clone()));
-        let manager = AcquisitionManager::new_for_playback_test(store, connections);
+        let manager = crate::acquisition_host::playback_test_manager(store, connections);
         let candidate = Candidate {
             id: "youtube:sessiontest".into(),
             provider: "youtube".into(),

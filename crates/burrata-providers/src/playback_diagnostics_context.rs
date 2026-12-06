@@ -356,7 +356,10 @@ pub fn project(snapshot: &Value, target_triple: &str) -> Value {
                 .and_then(Value::as_str)
                 .filter(|s| s.len() <= 4096)
             {
-                context.insert(key.into(), json!(burrata_core::playback_failure::classify(reason)));
+                context.insert(
+                    key.into(),
+                    json!(burrata_core::playback_failure::classify(reason)),
+                );
             }
         }
     }

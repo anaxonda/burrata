@@ -248,7 +248,8 @@ else:
         let saved = serde_json::to_value(&track).unwrap();
         let recording_id = store.recording_id(&track.id).unwrap();
         let connections = Arc::new(crate::connections::ConnectionManager::new(store.clone()));
-        let acquisition = AcquisitionManager::new_for_playback_test(store.clone(), connections);
+        let acquisition =
+            crate::acquisition_host::playback_test_manager(store.clone(), connections);
         Self {
             directory,
             host,

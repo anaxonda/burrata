@@ -13806,8 +13806,9 @@ mod tests {
                 extraction_started: Default::default(),
             });
             let connections = Arc::new(crate::connections::ConnectionManager::new(store.clone()));
-            let manager = AcquisitionManager::new_for_playback_test(store.clone(), connections)
-                .with_recovery_fixture_for_test(fixture.clone());
+            let manager =
+                crate::acquisition_host::playback_test_manager(store.clone(), connections)
+                    .with_recovery_fixture_for_test(fixture.clone());
             manager
                 .seed_empty_playback_search_for_test(&track, &settings)
                 .await;
@@ -13983,8 +13984,9 @@ mod tests {
                 extraction_started: Default::default(),
             });
             let connections = Arc::new(crate::connections::ConnectionManager::new(store.clone()));
-            let manager = AcquisitionManager::new_for_playback_test(store.clone(), connections)
-                .with_recovery_fixture_for_test(fixture.clone());
+            let manager =
+                crate::acquisition_host::playback_test_manager(store.clone(), connections)
+                    .with_recovery_fixture_for_test(fixture.clone());
             manager
                 .seed_empty_playback_search_for_test(&track, &settings)
                 .await;
@@ -15192,8 +15194,9 @@ mod tests {
                 extraction_started: Default::default(),
             });
             let connections = Arc::new(crate::connections::ConnectionManager::new(store.clone()));
-            let manager = AcquisitionManager::new_for_playback_test(store.clone(), connections)
-                .with_recovery_fixture_for_test(fixture.clone());
+            let manager =
+                crate::acquisition_host::playback_test_manager(store.clone(), connections)
+                    .with_recovery_fixture_for_test(fixture.clone());
             let (_tx, cancel) = watch::channel(false);
             let mut trace = SourceTrace::new(None, None, None);
             let resolved = if expected_label.is_some() {
@@ -15559,7 +15562,7 @@ mod tests {
                 .unwrap(),
         );
         let connections = Arc::new(crate::connections::ConnectionManager::new(store.clone()));
-        let manager = AcquisitionManager::new_for_playback_test(store, connections);
+        let manager = crate::acquisition_host::playback_test_manager(store, connections);
         let audio = acquisition::PreviewAudio {
             url: "https://r1---fixture.googlevideo.com/videoplayback?sig=fixture".into(),
             mime_type: "audio/mp4".into(),
@@ -15685,7 +15688,7 @@ mod tests {
                 .unwrap(),
         );
         let connections = Arc::new(crate::connections::ConnectionManager::new(store.clone()));
-        let manager = AcquisitionManager::new_for_playback_test(store, connections);
+        let manager = crate::acquisition_host::playback_test_manager(store, connections);
         let audio = acquisition::PreviewAudio {
             url: "https://r1---fixture.googlevideo.com/videoplayback?sig=fixture".into(),
             mime_type: "audio/mp4".into(),
@@ -15845,7 +15848,7 @@ mod tests {
         );
         let connections =
             std::sync::Arc::new(crate::connections::ConnectionManager::new(store.clone()));
-        let acquisition = AcquisitionManager::new_for_playback_test(store, connections);
+        let acquisition = crate::acquisition_host::playback_test_manager(store, connections);
 
         for mismatch in ["channel", "id", "title", "duration"] {
             let mut audio = acquisition::PreviewAudio {
@@ -15967,7 +15970,7 @@ mod tests {
         );
         let connections =
             std::sync::Arc::new(crate::connections::ConnectionManager::new(store.clone()));
-        let acquisition = AcquisitionManager::new_for_playback_test(store, connections);
+        let acquisition = crate::acquisition_host::playback_test_manager(store, connections);
 
         let (_stop, cancel) = watch::channel(false);
         let access_calls = std::sync::atomic::AtomicUsize::new(0);
@@ -18843,7 +18846,8 @@ mod tests {
         settings.streaming_fallback_enabled = false;
         store.save_settings(&settings).unwrap();
         let connections = Arc::new(crate::connections::ConnectionManager::new(store.clone()));
-        let acquisition = AcquisitionManager::new_for_playback_test(store.clone(), connections);
+        let acquisition =
+            crate::acquisition_host::playback_test_manager(store.clone(), connections);
         let path = directory.path().join("download.flac");
         std::fs::write(&path, b"registered local audio").unwrap();
         let track = Track {
@@ -19068,7 +19072,7 @@ mod tests {
             extraction_started: Default::default(),
         });
         let connections = Arc::new(crate::connections::ConnectionManager::new(store.clone()));
-        let manager = AcquisitionManager::new_for_playback_test(store.clone(), connections)
+        let manager = crate::acquisition_host::playback_test_manager(store.clone(), connections)
             .with_recovery_fixture_for_test(fixture.clone());
         let (_tx, cancel) = watch::channel(false);
         let trace = SourceTrace::new(None, None, None);
@@ -19103,7 +19107,7 @@ mod tests {
         drop(manager);
         Arc::get_mut(&mut fixture).unwrap().hold_extraction = false;
         let connections = Arc::new(crate::connections::ConnectionManager::new(store.clone()));
-        let manager = AcquisitionManager::new_for_playback_test(store.clone(), connections)
+        let manager = crate::acquisition_host::playback_test_manager(store.clone(), connections)
             .with_recovery_fixture_for_test(fixture.clone());
         let mut trace = SourceTrace::new(None, None, None);
         trace.recorded_acquisition_attempt = true;
@@ -19548,7 +19552,8 @@ mod tests {
         );
         let connections =
             std::sync::Arc::new(crate::connections::ConnectionManager::new(store.clone()));
-        let acquisition = AcquisitionManager::new_for_playback_test(store.clone(), connections);
+        let acquisition =
+            crate::acquisition_host::playback_test_manager(store.clone(), connections);
         let track = Track {
             id: "slskd:peer-file".into(),
             provider: "slskd".into(),
@@ -19798,7 +19803,8 @@ mod tests {
         );
         let connections =
             std::sync::Arc::new(crate::connections::ConnectionManager::new(store.clone()));
-        let acquisition = AcquisitionManager::new_for_playback_test(store.clone(), connections);
+        let acquisition =
+            crate::acquisition_host::playback_test_manager(store.clone(), connections);
         let track = Track {
             id: "closed-watch".into(),
             local_path: Some(
@@ -19831,7 +19837,8 @@ mod tests {
         );
         let connections =
             std::sync::Arc::new(crate::connections::ConnectionManager::new(store.clone()));
-        let acquisition = AcquisitionManager::new_for_playback_test(store.clone(), connections);
+        let acquisition =
+            crate::acquisition_host::playback_test_manager(store.clone(), connections);
         let track = Track {
             local_path: Some("unregistered.wav".into()),
             ..Track::default()
@@ -19898,10 +19905,8 @@ mod tests {
         );
         let connections =
             std::sync::Arc::new(crate::connections::ConnectionManager::new(store.clone()));
-        let acquisition = crate::acquisition::AcquisitionManager::new_for_playback_test(
-            store.clone(),
-            connections,
-        );
+        let acquisition =
+            crate::acquisition_host::playback_test_manager(store.clone(), connections);
         let track = Track {
             id: "spotify:resolver-stack-test".into(),
             local_path: Some(
@@ -21098,7 +21103,8 @@ mod tests {
             settings.matching_level = crate::recording_match::MatchLevel::Flexible;
             store.save_settings(&settings).unwrap();
             let connections = Arc::new(crate::connections::ConnectionManager::new(store.clone()));
-            let acquisition = AcquisitionManager::new_for_playback_test(store.clone(), connections);
+            let acquisition =
+                crate::acquisition_host::playback_test_manager(store.clone(), connections);
             let track = Track {
                 id: format!("spotify:{id}"),
                 provider: "spotify".into(),
@@ -21134,7 +21140,8 @@ mod tests {
         settings.streaming_fallback_enabled = false;
         store.save_settings(&settings).unwrap();
         let connections = Arc::new(crate::connections::ConnectionManager::new(store.clone()));
-        let acquisition = AcquisitionManager::new_for_playback_test(store.clone(), connections);
+        let acquisition =
+            crate::acquisition_host::playback_test_manager(store.clone(), connections);
         let mut track = Track {
             id: "spotify:4tkd3bpIj6ff1PZT3nBCD2".into(),
             provider: "spotify".into(),
@@ -21186,7 +21193,8 @@ mod tests {
         );
         let connections =
             std::sync::Arc::new(crate::connections::ConnectionManager::new(store.clone()));
-        let acquisition = AcquisitionManager::new_for_playback_test(store.clone(), connections);
+        let acquisition =
+            crate::acquisition_host::playback_test_manager(store.clone(), connections);
         let track = Track {
             id: "bandcamp:import-hash".into(),
             provider: "bandcamp".into(),
@@ -22896,7 +22904,8 @@ mod tests {
                 .unwrap(),
         );
         let connections = Arc::new(crate::connections::ConnectionManager::new(store.clone()));
-        let acquisition = AcquisitionManager::new_for_playback_test(store.clone(), connections);
+        let acquisition =
+            crate::acquisition_host::playback_test_manager(store.clone(), connections);
         let executable = directory.path().join("fake-yt-dlp");
         let output = json!({"id":"uZGRATckoBM","title":"Matthew","duration":228,
             "url":"https://rr1.googlevideo.com/videoplayback?fixture=wrong-guest",
@@ -24924,8 +24933,9 @@ mod spotify_role_recovery_regression_tests {
             });
             let connections =
                 std::sync::Arc::new(crate::connections::ConnectionManager::new(store.clone()));
-            let manager = AcquisitionManager::new_for_playback_test(store.clone(), connections)
-                .with_recovery_fixture_for_test(io.clone());
+            let manager =
+                crate::acquisition_host::playback_test_manager(store.clone(), connections)
+                    .with_recovery_fixture_for_test(io.clone());
             Self {
                 _directory: directory,
                 store,
@@ -26260,8 +26270,9 @@ mod prepared_search_result_tests {
                 extraction_started: Default::default(),
             });
             let connections = Arc::new(crate::connections::ConnectionManager::new(store.clone()));
-            let manager = AcquisitionManager::new_for_playback_test(store.clone(), connections)
-                .with_recovery_fixture_for_test(fixture.clone());
+            let manager =
+                crate::acquisition_host::playback_test_manager(store.clone(), connections)
+                    .with_recovery_fixture_for_test(fixture.clone());
 
             let events = Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
             let sink_events = events.clone();
@@ -26804,8 +26815,9 @@ mod prepared_search_result_tests {
                 extraction_started: Default::default(),
             });
             let connections = Arc::new(crate::connections::ConnectionManager::new(store.clone()));
-            let manager = AcquisitionManager::new_for_playback_test(store.clone(), connections)
-                .with_recovery_fixture_for_test(local_fixture.clone());
+            let manager =
+                crate::acquisition_host::playback_test_manager(store.clone(), connections)
+                    .with_recovery_fixture_for_test(local_fixture.clone());
             let trace = SourceTrace::new(None, None, None);
             let (_tx, cancel) = watch::channel(false);
             let local_resolved = Box::pin(resolve_inner(
@@ -26875,7 +26887,7 @@ mod prepared_search_result_tests {
                 chosen_store.clone(),
             ));
             let chosen_manager =
-                AcquisitionManager::new_for_playback_test(chosen_store.clone(), chosen_conns)
+                crate::acquisition_host::playback_test_manager(chosen_store.clone(), chosen_conns)
                     .with_recovery_fixture_for_test(chosen_fixture.clone());
             let chosen_trace = SourceTrace::new(None, None, None);
             let chosen_resolved = Box::pin(resolve_inner(

@@ -77,7 +77,7 @@ async fn live_mapped_direct_youtube_reuses_fresh_v2_catalog_mapping_without_refr
     let store = Arc::new(crate::storage_open::open_store(&database_path).unwrap());
     store.save_track(&track).unwrap();
     let connections = Arc::new(crate::connections::ConnectionManager::new(store.clone()));
-    let manager = AcquisitionManager::new_for_playback_test(store.clone(), connections);
+    let manager = crate::acquisition_host::playback_test_manager(store.clone(), connections);
     let fingerprint = recording_identity_fingerprint(&track).expect("track fingerprint");
     let (_stop, cancel) = watch::channel(false);
     let started = Instant::now();

@@ -39,7 +39,7 @@ async fn resolve_fixture_track(index: usize) {
     store.save_settings(&settings).unwrap();
     store.save_track(&track).unwrap();
     let connections = Arc::new(crate::connections::ConnectionManager::new(store.clone()));
-    let acquisition = AcquisitionManager::new_for_playback_test(store.clone(), connections);
+    let acquisition = crate::acquisition_host::playback_test_manager(store.clone(), connections);
     let (_cancel_tx, cancel) = watch::channel(false);
     crate::playback_diagnostics::set_enabled(true);
     crate::playback_diagnostics::clear();

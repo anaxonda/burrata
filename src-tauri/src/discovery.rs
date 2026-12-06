@@ -2297,7 +2297,7 @@ mod tests {
         let store =
             Arc::new(crate::storage_open::open_store(std::path::Path::new(":memory:")).unwrap());
         let connections = Arc::new(ConnectionManager::new(store.clone()));
-        let acquisition = Arc::new(AcquisitionManager::new_for_playback_test(
+        let acquisition = Arc::new(crate::acquisition_host::playback_test_manager(
             store.clone(),
             connections.clone(),
         ));
@@ -2443,7 +2443,7 @@ mod tests {
                 crate::storage_open::open_store(std::path::Path::new(":memory:")).unwrap(),
             );
             let connections = Arc::new(ConnectionManager::new(store.clone()));
-            let acquisition = Arc::new(AcquisitionManager::new_for_playback_test(
+            let acquisition = Arc::new(crate::acquisition_host::playback_test_manager(
                 store.clone(),
                 connections.clone(),
             ));
@@ -2560,7 +2560,7 @@ mod tests {
         settings.yt_dlp_path = yt_dlp.to_string_lossy().into_owned();
         store.save_settings(&settings).unwrap();
         let connections = Arc::new(ConnectionManager::new(store.clone()));
-        let acquisition = Arc::new(AcquisitionManager::new_for_playback_test(
+        let acquisition = Arc::new(crate::acquisition_host::playback_test_manager(
             store.clone(),
             connections.clone(),
         ));
@@ -2620,7 +2620,7 @@ mod tests {
         let store =
             Arc::new(crate::storage_open::open_store(std::path::Path::new(":memory:")).unwrap());
         let connections = Arc::new(ConnectionManager::new(store.clone()));
-        let acquisition = Arc::new(AcquisitionManager::new_for_playback_test(
+        let acquisition = Arc::new(crate::acquisition_host::playback_test_manager(
             store.clone(),
             connections.clone(),
         ));

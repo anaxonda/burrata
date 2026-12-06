@@ -9,7 +9,7 @@ async fn stale_saved_mapping_allows_one_fresh_lookup_without_rewriting_the_recor
         crate::storage_open::open_store(&workspace.path().join("saved-startup.sqlite")).unwrap(),
     );
     let connections = Arc::new(crate::connections::ConnectionManager::new(store.clone()));
-    let acquisition = AcquisitionManager::new_for_playback_test(store.clone(), connections);
+    let acquisition = crate::acquisition_host::playback_test_manager(store.clone(), connections);
     let track = Track {
         id: "fixture:saved-recording".into(),
         provider: "fixture".into(),
@@ -199,7 +199,8 @@ async fn live_bacc_saved_discogs_fixture_versus_fresh_source_lookup() {
             assert!(connections.settings().unwrap().discogs_enabled);
             assert_eq!(connections.credential("discogs").unwrap(), None);
         }
-        let acquisition = AcquisitionManager::new_for_playback_test(store.clone(), connections);
+        let acquisition =
+            crate::acquisition_host::playback_test_manager(store.clone(), connections);
 
         let mut track = saved_fixture.clone();
         if mode != "fresh_provider_lookup" {

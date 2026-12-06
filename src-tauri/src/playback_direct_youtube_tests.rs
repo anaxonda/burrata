@@ -17,7 +17,7 @@ fn fixture() -> (
         crate::storage_open::open_store(&directory.path().join("direct-wiring.sqlite")).unwrap(),
     );
     let connections = Arc::new(crate::connections::ConnectionManager::new(store.clone()));
-    let manager = AcquisitionManager::new_for_playback_test(store, connections);
+    let manager = crate::acquisition_host::playback_test_manager(store, connections);
     let track = Track {
         id: "youtube:uZGRATckoBM".into(),
         provider: "youtube".into(),
@@ -533,7 +533,7 @@ async fn run_live_direct_foreground(track: Track) {
         crate::storage_open::open_store(&directory.path().join("live-direct.sqlite")).unwrap(),
     );
     let connections = Arc::new(crate::connections::ConnectionManager::new(store.clone()));
-    let manager = AcquisitionManager::new_for_playback_test(store.clone(), connections);
+    let manager = crate::acquisition_host::playback_test_manager(store.clone(), connections);
     let ffmpeg = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("resources/tools")
         .join(crate::tools::target_triple())

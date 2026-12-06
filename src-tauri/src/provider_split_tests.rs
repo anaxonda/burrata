@@ -231,8 +231,7 @@ async fn cached_lexical_proof_lookup_uses_pre_hydration_path() {
     );
     seed_warm_proof(&store, &fixture);
     let connections = Arc::new(crate::connections::ConnectionManager::new(store.clone()));
-    let manager =
-        crate::acquisition::AcquisitionManager::new_for_playback_test(store.clone(), connections);
+    let manager = crate::acquisition_host::playback_test_manager(store.clone(), connections);
     let trace = crate::playback_sources::SourceTrace::new(None, None, None);
     let (_cancel_sender, cancel) = tokio::sync::watch::channel(false);
     crate::artist_alias_lookup::lookup(

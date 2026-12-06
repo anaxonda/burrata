@@ -8965,10 +8965,8 @@ mod tests {
         );
         crate::youtube_support::initialize_global(manager.clone()).unwrap();
         let connections = Arc::new(crate::connections::ConnectionManager::new(store.clone()));
-        let acquisition = crate::acquisition::AcquisitionManager::new_for_playback_test(
-            store.clone(),
-            connections,
-        );
+        let acquisition =
+            crate::acquisition_host::playback_test_manager(store.clone(), connections);
         let (_stop, cancel) = tokio::sync::watch::channel(false);
         let started = Instant::now();
         let result =
