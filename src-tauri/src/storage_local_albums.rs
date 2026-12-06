@@ -152,7 +152,10 @@ fn load_groups(conn: &Connection, tracks: &[Track]) -> Result<Vec<LocalGroup>> {
     }
     Ok(groups.into_values().collect())
 }
-fn catalogs(conn: &Connection) -> Result<Vec<Catalog>> {
+fn catalogs(
+    hooks: &dyn burrata_store::hooks::StoreHooks,
+    conn: &Connection,
+) -> Result<Vec<Catalog>> {
     let refs = base_canonical_refs(conn, "album")?;
     let rows = conn
         .prepare("SELECT payload FROM library_entity_saves WHERE kind='album' ORDER BY id")
@@ -195,7 +198,7 @@ fn catalogs(conn: &Connection) -> Result<Vec<Catalog>> {
         if parsed.len() != entry.saved_track_ids.len() {
             continue;
         }
-        let tracks = hydrate_page_tracks(conn, parsed)?;
+        let tracks = hydrate_page_tracks(hooks, conn, parsed)?;
         let signature = fingerprint(&json!([entry.id, group_fingerprint(&tracks)]));
         result.insert(
             entry.id.clone(),
@@ -419,12 +422,16 @@ fn write_choice(conn: &Connection, group: &LocalGroup, target: &str, state: &str
     conn.execute("INSERT INTO library_album_reconciliation VALUES(?1,?2,?3,?4) ON CONFLICT(local_ref) DO UPDATE SET catalog_ref=excluded.catalog_ref,state=excluded.state,payload=excluded.payload WHERE catalog_ref!=excluded.catalog_ref OR state!=excluded.state OR payload!=excluded.payload",params![group.entry.id,target,state,encode(&payload)?]).map_err(err)?;
     Ok(())
 }
-pub(super) fn reconcile(conn: &Connection, tracks: &[Track]) -> Result<Vec<Resolution>> {
+pub(super) fn reconcile(
+    hooks: &dyn burrata_store::hooks::StoreHooks,
+    conn: &Connection,
+    tracks: &[Track],
+) -> Result<Vec<Resolution>> {
     let groups = load_groups(conn, tracks)?;
     if groups.is_empty() {
         return Ok(vec![]);
     }
-    let catalogs = catalogs(conn)?;
+    let catalogs = catalogs(hooks, conn)?;
     let base = base_canonical_refs(conn, "album")?;
     let mut result = Vec::new();
     for group in groups {
@@ -532,7 +539,11 @@ fn asset_rank(asset: &LocalAsset) -> (bool, bool, u64, std::cmp::Reverse<String>
         std::cmp::Reverse(asset.id.clone()),
     )
 }
-pub(super) fn populate_bindings(conn: &Connection, resolutions: &[Resolution]) -> Result<()> {
+pub(super) fn populate_bindings(
+    hooks: &dyn burrata_store::hooks::StoreHooks,
+    conn: &Connection,
+    resolutions: &[Resolution],
+) -> Result<()> {
     let refs = canonical_refs(conn, "album")?;
     for resolution in resolutions {
         let Some(catalog) = &resolution.catalog else {
@@ -577,7 +588,7 @@ pub(super) fn populate_bindings(conn: &Connection, resolutions: &[Resolution]) -
             let Some(raw) = raw else {
                 continue;
             };
-            let actual_track = hydrate(conn, decode(raw)?)?;
+            let actual_track = hydrate(hooks, conn, decode(raw)?)?;
             for asset in assets {
                 let Some(local) = resolution
                     .local
@@ -630,7 +641,7 @@ pub(super) fn populate_bindings(conn: &Connection, resolutions: &[Resolution]) -
                         |row| row.get(0),
                     )
                     .map_err(err)?;
-                let actual = hydrate(conn, decode(raw)?)?;
+                let actual = hydrate(hooks, conn, decode(raw)?)?;
                 if original.is_some_and(|track| {
                     strict_album_track(&resolution.local, track, &catalog.tracks[*position])
                         && strict_album_track(&resolution.local, track, &actual)
@@ -690,7 +701,12 @@ pub(super) fn overlay(
     Ok(())
 }
 
-fn match_page(conn: &Connection, local_ref: &str, query: &str) -> Result<LocalAlbumMatchPage> {
+fn match_page(
+    hooks: &dyn burrata_store::hooks::StoreHooks,
+    conn: &Connection,
+    local_ref: &str,
+    query: &str,
+) -> Result<LocalAlbumMatchPage> {
     let raw = conn
         .prepare("SELECT metadata FROM catalog_listings WHERE id=recording_id AND in_library=1")
         .map_err(err)?
@@ -699,6 +715,7 @@ fn match_page(conn: &Connection, local_ref: &str, query: &str) -> Result<LocalAl
         .collect::<rusqlite::Result<Vec<_>>>()
         .map_err(err)?;
     let tracks = hydrate_page_tracks(
+        hooks,
         &conn,
         raw.into_iter()
             .map(decode)
@@ -718,7 +735,7 @@ fn match_page(conn: &Connection, local_ref: &str, query: &str) -> Result<LocalAl
         .map_err(err)?
         .unwrap_or_else(|| "unlinked".into());
     let mut candidates = Vec::new();
-    for catalog in catalogs(&conn)? {
+    for catalog in catalogs(hooks, &conn)? {
         if !query.trim().is_empty()
             && !key(&format!("{} {}", catalog.entry.name, catalog.entry.artist))
                 .contains(&key(query))
@@ -770,6 +787,7 @@ fn match_page(conn: &Connection, local_ref: &str, query: &str) -> Result<LocalAl
 // runtime/identity evidence and numbered, one-to-one agreement throughout the
 // group, including its declared edition size.
 fn infer_cached_release_ownership(
+    hooks: &dyn burrata_store::hooks::StoreHooks,
     conn: &Connection,
     release_ref: &str,
     listing_ids: &[String],
@@ -842,6 +860,7 @@ fn infer_cached_release_ownership(
         return Ok(empty);
     }
     let local = hydrate_page_tracks(
+        hooks,
         conn,
         raws.into_iter()
             .map(decode)
@@ -954,7 +973,7 @@ impl Store {
             return Ok(vec![]);
         }
         let conn = self.lock_connection()?;
-        super::library::refresh_or_serve_previous(&conn)?;
+        super::library::refresh_or_serve_previous(self.hooks.as_ref(), &conn)?;
         let release_ref = format!("album:ref:{provider}:{release_id}");
         let refs = canonical_refs(&conn, "album")?;
         let album = refs
@@ -991,15 +1010,20 @@ impl Store {
             }
         }
         if owned.is_empty() {
-            owned = infer_cached_release_ownership(&conn, &release_ref, listing_ids)?;
+            owned = infer_cached_release_ownership(
+                self.hooks.as_ref(),
+                &conn,
+                &release_ref,
+                listing_ids,
+            )?;
         }
         Ok(owned.into_iter().collect())
     }
 
     pub fn local_album_matches(&self, local_ref: &str, query: &str) -> Result<LocalAlbumMatchPage> {
         let conn = self.lock_connection()?;
-        super::library::refresh(&conn)?;
-        let mut page = match_page(&conn, local_ref, query)?;
+        super::library::refresh(self.hooks.as_ref(), &conn)?;
+        let mut page = match_page(self.hooks.as_ref(), &conn, local_ref, query)?;
         page.candidates.truncate(200);
         Ok(page)
     }
@@ -1015,8 +1039,8 @@ impl Store {
         }
         {
             let conn = self.lock_connection()?;
-            super::library::refresh(&conn)?;
-            let page = match_page(&conn, local_ref, "")?;
+            super::library::refresh(self.hooks.as_ref(), &conn)?;
+            let page = match_page(self.hooks.as_ref(), &conn, local_ref, "")?;
             if decision == "confirm" {
                 let candidate = page
                     .candidates

@@ -925,6 +925,7 @@ fn is_javascript_whitespace(character: char) -> bool {
     )
 }
 fn materialize_artist_asset_candidates(
+    hooks: &dyn burrata_store::hooks::StoreHooks,
     conn: &Connection,
     requested: &std::collections::HashSet<String>,
     playback_sources: Option<&[Track]>,
@@ -1051,7 +1052,7 @@ fn materialize_artist_asset_candidates(
             )
             .map_err(err)?;
         for (id, payload, sort_order) in candidate_payloads {
-            let asset = hydrate_asset(conn, decode(payload)?)?;
+            let asset = hydrate_asset(hooks, conn, decode(payload)?)?;
             let artist = asset.track.artist.trim().to_owned();
             let artist_key = normalize_artist_name(&artist);
             if requested.contains(&artist_key) {
@@ -1321,7 +1322,7 @@ impl Store {
                 (fields, Some(effective_metadata), search_text, duplicate)
             } else if asset_count == 1 {
                 let decoded: Track = decode(raw)?;
-                let effective = hydrate(&tx, decoded)?;
+                let effective = hydrate(self.hooks.as_ref(), &tx, decoded)?;
                 let projection = sort_metadata_projection(&effective);
                 let fields = crate::track_sort_sql::available_fields(&projection);
                 let credits_source = serde_json::json!({
@@ -3092,7 +3093,7 @@ impl Store {
                 |r| r.get(0),
             )
             .map_err(err)?;
-        let result = hydrate(&tx, decode(raw)?)?;
+        let result = hydrate(self.hooks.as_ref(), &tx, decode(raw)?)?;
         tx.commit().map_err(err)?;
         Ok(result)
     }
@@ -3109,7 +3110,7 @@ impl Store {
                 |row| row.get(0),
             )
             .map_err(err)?;
-        let result = hydrate(&tx, decode(raw)?)?;
+        let result = hydrate(self.hooks.as_ref(), &tx, decode(raw)?)?;
         tx.commit().map_err(err)?;
         Ok(result)
     }
@@ -3209,7 +3210,7 @@ impl Store {
             params![encode(&saved)?, chrono::Utc::now().to_rfc3339(), saved.id],
         )
         .map_err(err)?;
-        hydrate(&conn, saved)
+        hydrate(self.hooks.as_ref(), &conn, saved)
     }
     pub fn update_track(&self, track: &Track) -> Result<Track> {
         let mut conn = self.lock_connection()?;
@@ -3229,7 +3230,11 @@ impl Store {
             manual = serde_json::json!({});
         }
         let requested = serde_json::to_value(track).map_err(err)?;
-        let prior_track = hydrate(&tx, serde_json::from_value(before.clone()).map_err(err)?)?;
+        let prior_track = hydrate(
+            self.hooks.as_ref(),
+            &tx,
+            serde_json::from_value(before.clone()).map_err(err)?,
+        )?;
         let previous = serde_json::to_value(prior_track).map_err(err)?;
         for (key, value) in requested
             .as_object()
@@ -3260,7 +3265,7 @@ impl Store {
         }
         promote_track(&tx, &track.id)?;
         tx.execute("UPDATE recordings SET manual_metadata=?1 WHERE id=(SELECT recording_id FROM catalog_listings WHERE id=?2)", params![encode(&manual)?, track.id]).map_err(err)?;
-        let result = hydrate(&tx, track.clone())?;
+        let result = hydrate(self.hooks.as_ref(), &tx, track.clone())?;
         tx.commit().map_err(err)?;
         Ok(result)
     }
@@ -3281,7 +3286,11 @@ impl Store {
             .map_err(err)?;
         let mut rows = stmt.query([id]).map_err(err)?;
         match rows.next().map_err(err)? {
-            Some(r) => Ok(Some(hydrate(&conn, decode(r.get(0).map_err(err)?)?)?)),
+            Some(r) => Ok(Some(hydrate(
+                self.hooks.as_ref(),
+                &conn,
+                decode(r.get(0).map_err(err)?)?,
+            )?)),
             None => Ok(None),
         }
     }
@@ -3296,7 +3305,11 @@ impl Store {
             .map_err(err)?;
         let mut rows = stmt.query([id]).map_err(err)?;
         match rows.next().map_err(err)? {
-            Some(row) => Ok(Some(hydrate(&conn, decode(row.get(0).map_err(err)?)?)?)),
+            Some(row) => Ok(Some(hydrate(
+                self.hooks.as_ref(),
+                &conn,
+                decode(row.get(0).map_err(err)?)?,
+            )?)),
             None => Ok(None),
         }
     }
@@ -3562,7 +3575,7 @@ impl Store {
         if !library::entities_dirty(&conn)? {
             return Ok(false);
         }
-        library::refresh(&conn)?;
+        library::refresh(self.hooks.as_ref(), &conn)?;
         Ok(true)
     }
 
@@ -3701,7 +3714,7 @@ impl Store {
             return values
                 .into_iter()
                 .map(|(raw, position)| {
-                    let mut track = hydrate(&conn, decode(raw)?)?;
+                    let mut track = hydrate(self.hooks.as_ref(), &conn, decode(raw)?)?;
                     if !track.provenance.is_object() {
                         track.provenance = serde_json::json!({});
                     }
@@ -3725,7 +3738,7 @@ impl Store {
         };
         values
             .into_iter()
-            .map(|v| hydrate(&conn, decode(v)?))
+            .map(|v| hydrate(self.hooks.as_ref(), &conn, decode(v)?))
             .collect()
     }
 
@@ -3787,7 +3800,7 @@ impl Store {
         let mut entries = Vec::with_capacity(raw_rows.len());
         for (listing_id, raw_metadata, updated_at, manual_metadata) in raw_rows {
             let raw_track: Track = decode(raw_metadata.clone())?;
-            let track = hydrate(&conn, raw_track)?;
+            let track = hydrate(self.hooks.as_ref(), &conn, raw_track)?;
             entries.push(UnsortedLibraryEntry {
                 id: listing_id.clone(),
                 provider: track.provider,
@@ -4496,7 +4509,7 @@ impl Store {
                 )? {
                     track
                 } else {
-                    hydrate(&conn, decoded)?
+                    hydrate(self.hooks.as_ref(), &conn, decoded)?
                 };
                 #[cfg(test)]
                 if let Some(started) = hydrate_started {
@@ -4576,7 +4589,11 @@ impl Store {
                     insert.execute([recording_id]).map_err(err)?;
                 }
             }
-            local_matches::populate_available(&conn, &current_matching_settings(&conn))?;
+            local_matches::populate_available(
+                self.hooks.as_ref(),
+                &conn,
+                &current_matching_settings(&conn),
+            )?;
         }
         #[cfg(test)]
         let local_presence_micros =
@@ -5094,7 +5111,7 @@ impl Store {
                     )
                 })
                 .collect::<Result<Vec<Track>>>()?;
-            Some(hydrate_page_tracks(&conn, tracks)?.into_iter())
+            Some(hydrate_page_tracks(self.hooks.as_ref(), &conn, tracks)?.into_iter())
         } else {
             None
         };
@@ -5107,7 +5124,7 @@ impl Store {
                         hydrated.next().ok_or("Missing hydrated page occurrence")?
                     } else {
                         let raw = raw.ok_or("Missing track metadata in hydrated page")?;
-                        hydrate(&conn, decode(raw)?)?
+                        hydrate(self.hooks.as_ref(), &conn, decode(raw)?)?
                     };
                     if let Some(position) = playlist_position {
                         if !track.provenance.is_object() {
@@ -5185,7 +5202,10 @@ impl Store {
                 .map_err(err)?;
             for raw in rows {
                 let track: Track = decode(raw)?;
-                by_id.insert(track.id.clone(), hydrate(&conn, track)?);
+                by_id.insert(
+                    track.id.clone(),
+                    hydrate(self.hooks.as_ref(), &conn, track)?,
+                );
             }
         }
         Ok(ids.iter().filter_map(|id| by_id.get(id).cloned()).collect())
@@ -5220,7 +5240,7 @@ impl Store {
                 .collect::<std::result::Result<Vec<_>, _>>()
                 .map_err(err)?;
             for raw in rows {
-                tracks.push(hydrate(&conn, decode(raw)?)?);
+                tracks.push(hydrate(self.hooks.as_ref(), &conn, decode(raw)?)?);
             }
         }
         Ok(tracks)
@@ -5675,7 +5695,10 @@ impl Store {
             .filter_map(|rowid| by_rowid.remove(rowid))
             .map(decode::<Track>)
             .collect::<Result<Vec<_>>>()?;
-        Ok((hydrate_page_tracks(&conn, tracks)?, total))
+        Ok((
+            hydrate_page_tracks(self.hooks.as_ref(), &conn, tracks)?,
+            total,
+        ))
     }
     pub fn set_favorite(&self, track: &Track, value: bool) -> Result<()> {
         let mut conn = self.lock_connection()?;
@@ -6233,7 +6256,7 @@ impl Store {
         for (id, asset) in decoded_assets {
             let Some((values, manual)) = manual_by_listing.get(&asset.track.id) else {
                 // Preserve the legacy missing-recording failure path.
-                hydrate_asset(&conn, asset)?;
+                hydrate_asset(self.hooks.as_ref(), &conn, asset)?;
                 continue;
             };
             if !managed_publication_marker_is_effective(&asset.track, manual) {
@@ -6248,7 +6271,7 @@ impl Store {
             } else {
                 // Historical identity overrides can redirect membership or
                 // require a new listing. Retain full hydration for those rows.
-                let asset = hydrate_asset(&conn, asset)?;
+                let asset = hydrate_asset(self.hooks.as_ref(), &conn, asset)?;
                 (asset.path, asset.track)
             };
             if managed_publication_marker_is_effective(&track, &serde_json::Value::Null) {
@@ -6590,7 +6613,7 @@ impl Store {
         saved.tracks = saved
             .tracks
             .into_iter()
-            .map(|t| hydrate(&tx, t))
+            .map(|t| hydrate(self.hooks.as_ref(), &tx, t))
             .collect::<Result<_>>()?;
         tx.commit().map_err(err)?;
         Ok(saved)
@@ -6753,7 +6776,7 @@ impl Store {
         chart.tracks = chart
             .tracks
             .into_iter()
-            .map(|t| hydrate(&conn, t))
+            .map(|t| hydrate(self.hooks.as_ref(), &conn, t))
             .collect::<Result<_>>()?;
         chart.tracks = burrata_core::browser_import::expand_playlist_occurrences(chart.tracks);
         Ok(chart)
@@ -6769,7 +6792,7 @@ impl Store {
             chart.tracks = chart
                 .tracks
                 .into_iter()
-                .map(|track| hydrate(&conn, track))
+                .map(|track| hydrate(self.hooks.as_ref(), &conn, track))
                 .collect::<Result<_>>()?;
             Ok(chart)
         })
@@ -6842,7 +6865,7 @@ impl Store {
                 chart.tracks = chart
                     .tracks
                     .into_iter()
-                    .map(|track| hydrate(&conn, track))
+                    .map(|track| hydrate(self.hooks.as_ref(), &conn, track))
                     .collect::<Result<_>>()?;
                 Ok(Some(chart))
             }
@@ -6862,7 +6885,7 @@ impl Store {
         c.tracks = c
             .tracks
             .into_iter()
-            .map(|t| hydrate(&conn, t))
+            .map(|t| hydrate(self.hooks.as_ref(), &conn, t))
             .collect::<Result<_>>()?;
         Ok(c)
     }
@@ -7395,7 +7418,7 @@ impl Store {
             )
             .map_err(err)?;
         let listing_track: Track = decode(listing_raw.clone())?;
-        let current_track = hydrate(&tx, listing_track)?;
+        let current_track = hydrate(self.hooks.as_ref(), &tx, listing_track)?;
         if current_track.id != analysis.resource.recording_id() {
             return Err("Analysis recording identity changed".into());
         }
@@ -7474,7 +7497,11 @@ impl Store {
             params![encode(&manual)?, recording_id],
         )
         .map_err(err)?;
-        let saved = hydrate(&tx, serde_json::from_value(metadata).map_err(err)?)?;
+        let saved = hydrate(
+            self.hooks.as_ref(),
+            &tx,
+            serde_json::from_value(metadata).map_err(err)?,
+        )?;
         tx.commit().map_err(err)?;
         Ok(saved)
     }
@@ -7515,7 +7542,7 @@ impl Store {
             )
             .map_err(err)?;
         let listed: Track = decode(listing_raw.clone())?;
-        let current = hydrate(&tx, listed)?;
+        let current = hydrate(self.hooks.as_ref(), &tx, listed)?;
         if current.id != track_id || current.playback_range.is_some() {
             return Err("Saved recording identity changed".into());
         }
@@ -7611,7 +7638,11 @@ impl Store {
             params![encode(&manual)?, track_id],
         )
         .map_err(err)?;
-        let saved = hydrate(&tx, serde_json::from_value(metadata).map_err(err)?)?;
+        let saved = hydrate(
+            self.hooks.as_ref(),
+            &tx,
+            serde_json::from_value(metadata).map_err(err)?,
+        )?;
         tx.commit().map_err(err)?;
         Ok(saved)
     }
@@ -7679,7 +7710,7 @@ impl Store {
         match rows.next().map_err(err)? {
             Some(r) => {
                 let a: LocalAsset = decode(r.get(0).map_err(err)?)?;
-                Ok(Some(hydrate_asset(&conn, a)?))
+                Ok(Some(hydrate_asset(self.hooks.as_ref(), &conn, a)?))
             }
             None => Ok(None),
         }
@@ -7694,7 +7725,7 @@ impl Store {
             )
             .optional()
             .map_err(err)?;
-        raw.map(|payload| hydrate_asset(&conn, decode(payload)?))
+        raw.map(|payload| hydrate_asset(self.hooks.as_ref(), &conn, decode(payload)?))
             .transpose()
     }
     pub fn get_asset_by_id(&self, id: &str) -> Result<Option<LocalAsset>> {
@@ -7707,7 +7738,7 @@ impl Store {
             )
             .optional()
             .map_err(err)?;
-        raw.map(|payload| hydrate_asset(&conn, decode(payload)?))
+        raw.map(|payload| hydrate_asset(self.hooks.as_ref(), &conn, decode(payload)?))
             .transpose()
     }
     /// Request-scoped exact file occurrences. Two SQL reads per <=200 paths;
@@ -7780,7 +7811,12 @@ impl Store {
                 asset.recording_id = recording_id;
                 let (track, manual) = apply_hydration_metadata(asset.track, values)?;
                 let analysis = analyses.remove(&(selected.0.clone(), selected.2.clone()));
-                asset.track = finish_hydration(track, manual, Some((selected, analysis, false)))?;
+                asset.track = finish_hydration(
+                    self.hooks.as_ref(),
+                    track,
+                    manual,
+                    Some((selected, analysis, false)),
+                )?;
                 result.push(asset);
             }
         }
@@ -7853,7 +7889,7 @@ impl Store {
                 row.get::<_, String>(0)
             })
             .map_err(err)?;
-        rows.map(|row| hydrate_asset(&conn, decode(row.map_err(err)?)?))
+        rows.map(|row| hydrate_asset(self.hooks.as_ref(), &conn, decode(row.map_err(err)?)?))
             .collect()
     }
     pub fn list_assets_by_ids(&self, asset_ids: &[String]) -> Result<Vec<LocalAsset>> {
@@ -7880,7 +7916,7 @@ impl Store {
                 row.get::<_, String>(0)
             })
             .map_err(err)?;
-        rows.map(|row| hydrate_asset(&conn, decode(row.map_err(err)?)?))
+        rows.map(|row| hydrate_asset(self.hooks.as_ref(), &conn, decode(row.map_err(err)?)?))
             .collect()
     }
 
@@ -7975,7 +8011,7 @@ impl Store {
             return Ok((Vec::new(), 0, std::collections::BTreeMap::new()));
         }
         let conn = self.lock_connection()?;
-        materialize_artist_asset_candidates(&conn, &requested, None)?;
+        materialize_artist_asset_candidates(self.hooks.as_ref(), &conn, &requested, None)?;
         let track_json = "track_json";
         let mut conditions = vec!["artist_key IN (SELECT name FROM artist_page_names)".to_owned()];
         let mut values = Vec::<rusqlite::types::Value>::new();
@@ -8123,7 +8159,7 @@ impl Store {
         source_tracks
             .iter()
             .map(|request| {
-                local_matches::find(&conn, request, &settings)?
+                local_matches::find(self.hooks.as_ref(), &conn, request, &settings)?
                     .map(|row| local_matches::effective_file(&conn, &row))
                     .transpose()
             })
@@ -8136,7 +8172,7 @@ impl Store {
             .prepare("SELECT payload FROM local_assets ORDER BY rowid DESC")
             .map_err(err)?;
         let rows = stmt.query_map([], |r| r.get::<_, String>(0)).map_err(err)?;
-        rows.map(|r| hydrate_asset(&conn, decode(r.map_err(err)?)?))
+        rows.map(|r| hydrate_asset(self.hooks.as_ref(), &conn, decode(r.map_err(err)?)?))
             .collect()
     }
 
@@ -8170,10 +8206,11 @@ impl Store {
         let mut grouped = std::collections::HashMap::<String, Vec<LocalAsset>>::new();
         for row in rows {
             let (track_id, payload) = row.map_err(err)?;
-            grouped
-                .entry(track_id)
-                .or_default()
-                .push(hydrate_asset(&conn, decode(payload)?)?);
+            grouped.entry(track_id).or_default().push(hydrate_asset(
+                self.hooks.as_ref(),
+                &conn,
+                decode(payload)?,
+            )?);
         }
         let settings = current_matching_settings(&conn);
         for id in &ids {
@@ -8188,8 +8225,10 @@ impl Store {
                     .optional()
                     .map_err(err)?;
                 if let Some(raw) = raw {
-                    let request = hydrate(&conn, decode(raw)?)?;
-                    if let Some(row) = local_matches::find(&conn, &request, &settings)? {
+                    let request = hydrate(self.hooks.as_ref(), &conn, decode(raw)?)?;
+                    if let Some(row) =
+                        local_matches::find(self.hooks.as_ref(), &conn, &request, &settings)?
+                    {
                         files.push(local_matches::effective_file(&conn, &row)?);
                     }
                 }
@@ -8414,7 +8453,7 @@ impl Store {
             )
             .map_err(err)?;
         let assets = rows
-            .map(|row| hydrate_asset(&conn, decode(row.map_err(err)?)?))
+            .map(|row| hydrate_asset(self.hooks.as_ref(), &conn, decode(row.map_err(err)?)?))
             .collect::<Result<Vec<_>>>()?;
         Ok((assets, total.max(0) as usize))
     }
@@ -8427,7 +8466,7 @@ impl Store {
             .query_map([track_id], |row| row.get::<_, String>(0))
             .map_err(err)?;
         let mut files = rows
-            .map(|row| hydrate_asset(&conn, decode(row.map_err(err)?)?))
+            .map(|row| hydrate_asset(self.hooks.as_ref(), &conn, decode(row.map_err(err)?)?))
             .collect::<Result<Vec<_>>>()?;
         if !files.iter().any(|file| Path::new(&file.path).is_file()) {
             let raw: Option<String> = conn
@@ -8439,10 +8478,13 @@ impl Store {
                 .optional()
                 .map_err(err)?;
             if let Some(raw) = raw {
-                let request = hydrate(&conn, decode(raw)?)?;
-                if let Some(row) =
-                    local_matches::find(&conn, &request, &current_matching_settings(&conn))?
-                {
+                let request = hydrate(self.hooks.as_ref(), &conn, decode(raw)?)?;
+                if let Some(row) = local_matches::find(
+                    self.hooks.as_ref(),
+                    &conn,
+                    &request,
+                    &current_matching_settings(&conn),
+                )? {
                     files.push(local_matches::effective_file(&conn, &row)?);
                 }
             }
@@ -8732,7 +8774,7 @@ impl Store {
         let mut assets = Vec::new();
         for row in rows {
             let asset: LocalAsset = decode(row.map_err(err)?)?;
-            assets.push(hydrate_asset(&conn, asset)?);
+            assets.push(hydrate_asset(self.hooks.as_ref(), &conn, asset)?);
         }
         Ok(assets)
     }
@@ -8833,7 +8875,7 @@ impl Store {
                 |row| row.get(0),
             )
             .map_err(err)?;
-        hydrate(&conn, decode(raw)?)
+        hydrate(self.hooks.as_ref(), &conn, decode(raw)?)
     }
 
     pub fn get_preferred_track_file(&self, track_id: &str) -> Result<Option<String>> {
@@ -9903,11 +9945,16 @@ fn fast_asset_sort_track(
 /// Preload database overlays in bounded chunks, while keeping every raw track
 /// occurrence separate. Page chapter JSON and ordering never pass through an
 /// ID-keyed output map. No state is cached beyond this connection-locked call.
-fn hydrate_page_tracks(conn: &Connection, tracks: Vec<Track>) -> Result<Vec<Track>> {
-    hydrate_track_batches(conn, tracks, true)
+fn hydrate_page_tracks(
+    hooks: &dyn burrata_store::hooks::StoreHooks,
+    conn: &Connection,
+    tracks: Vec<Track>,
+) -> Result<Vec<Track>> {
+    hydrate_track_batches(hooks, conn, tracks, true)
 }
 
 fn hydrate_track_batches(
+    hooks: &dyn burrata_store::hooks::StoreHooks,
     conn: &Connection,
     tracks: Vec<Track>,
     include_cross_recording_matches: bool,
@@ -9922,6 +9969,7 @@ fn hydrate_track_batches(
             break;
         }
         result.extend(hydrate_track_chunk(
+            hooks,
             conn,
             chunk,
             include_cross_recording_matches,
@@ -9931,6 +9979,7 @@ fn hydrate_track_batches(
 }
 
 fn hydrate_track_chunk(
+    hooks: &dyn burrata_store::hooks::StoreHooks,
     conn: &Connection,
     tracks: Vec<Track>,
     include_cross_recording_matches: bool,
@@ -10033,7 +10082,7 @@ fn hydrate_track_chunk(
                 .find(|(track, _)| recording_for_id.get(&track.id) == Some(recording))
                 .map(|(track, _)| track);
             let rows = request
-                .map(|track| eligible_hydration_rows(rows, track, &matching_settings))
+                .map(|track| eligible_hydration_rows(hooks, rows, track, &matching_settings))
                 .unwrap_or_else(|| rows.clone());
             (recording.clone(), select_hydration_asset(&rows, preferred))
         })
@@ -10084,11 +10133,11 @@ fn hydrate_track_chunk(
                     .as_ref()
                     .is_none_or(|(row, _, _)| !Path::new(&row.1).is_file())
             {
-                local_matches::selected(conn, &track, &matching_settings)?.or(selected)
+                local_matches::selected(hooks, conn, &track, &matching_settings)?.or(selected)
             } else {
                 selected
             };
-            finish_hydration(track, manual, selected)
+            finish_hydration(hooks, track, manual, selected)
         })
         .collect()
 }
@@ -10108,9 +10157,10 @@ pub(crate) fn local_asset_matches_request(
     let Ok(conn) = store.lock_connection() else {
         return false;
     };
-    let aliases =
-        crate::artist_credit_aliases::cached_local_playback_artist_aliases(&conn, request);
-    local_matches::accepts_with_aliases(request, asset, settings, &aliases)
+    let aliases = store
+        .hooks
+        .cached_local_playback_artist_aliases(&conn, request);
+    local_matches::accepts_with_aliases(request, asset, settings, aliases.as_ref())
 }
 
 /// Definition of the sort-availability invalidation triggers. Its hash is stored in
@@ -10833,11 +10883,15 @@ fn recover_asset_duration(track: &mut Track, asset: &LocalAsset) {
     }
 }
 
-fn hydrate(conn: &Connection, track: Track) -> Result<Track> {
+fn hydrate(
+    hooks: &dyn burrata_store::hooks::StoreHooks,
+    conn: &Connection,
+    track: Track,
+) -> Result<Track> {
     let values: RecordingHydration = conn.query_row("SELECT r.favorite,r.disposition,r.manual_metadata FROM recordings r JOIN catalog_listings l ON l.recording_id=r.id WHERE l.id=?1", [&track.id], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).map_err(err)?;
     let (track, manual) = apply_hydration_metadata(track, values)?;
-    let selected = load_hydration_asset(conn, &track)?;
-    finish_hydration(track, manual, selected)
+    let selected = load_hydration_asset(hooks, conn, &track)?;
+    finish_hydration(hooks, track, manual, selected)
 }
 
 fn apply_hydration_metadata(
@@ -10875,13 +10929,16 @@ fn apply_hydration_metadata(
     if let Some(credits) = manual.get(library::LIBRARY_ARTIST_CREDITS) {
         provenance.insert(library::LIBRARY_ARTIST_CREDITS.to_owned(), credits.clone());
     }
-    if let Some(artist) = crate::artist_credit_aliases::recovered_discogs_performer_artist(&track) {
+    if let Some(artist) =
+        burrata_core::legacy_discogs_credit::recovered_discogs_performer_artist(&track)
+    {
         track.artist = artist;
     }
     Ok((track, manual))
 }
 
 fn load_hydration_asset(
+    hooks: &dyn burrata_store::hooks::StoreHooks,
     conn: &Connection,
     request: &Track,
 ) -> Result<Option<SelectedHydrationAsset>> {
@@ -10905,11 +10962,16 @@ fn load_hydration_asset(
         "SELECT value FROM settings WHERE key=('preferredAsset.' || (SELECT recording_id FROM catalog_listings WHERE id=?1))",
         [listing_id], |r| r.get(0)).optional().map_err(err)?;
     let preferred = preferred.map(decode::<String>).transpose()?;
-    let eligible = eligible_hydration_rows(&asset_rows, request, &current_matching_settings(conn));
+    let eligible = eligible_hydration_rows(
+        hooks,
+        &asset_rows,
+        request,
+        &current_matching_settings(conn),
+    );
     let row = select_hydration_asset(&eligible, preferred.as_deref());
     if row.as_ref().is_none_or(|row| !Path::new(&row.1).is_file()) {
         if let Some(selected) =
-            local_matches::selected(conn, request, &current_matching_settings(conn))?
+            local_matches::selected(hooks, conn, request, &current_matching_settings(conn))?
         {
             return Ok(Some(selected));
         }
@@ -10935,6 +10997,7 @@ fn current_matching_settings(conn: &Connection) -> Settings {
 }
 
 fn eligible_hydration_rows(
+    hooks: &dyn burrata_store::hooks::StoreHooks,
     rows: &[AssetHydrationRow],
     request: &Track,
     settings: &Settings,
@@ -10944,7 +11007,7 @@ fn eligible_hydration_rows(
             serde_json::from_str::<LocalAsset>(&row.3)
                 .ok()
                 .is_some_and(|asset| {
-                    crate::compilation_excerpt::asset_proof_is_eligible_with_options(
+                    hooks.asset_proof_is_eligible_with_options(
                         request,
                         &asset.track.provenance,
                         settings.matching_level,
@@ -10977,6 +11040,7 @@ fn select_hydration_asset(
 }
 
 fn finish_hydration(
+    hooks: &dyn burrata_store::hooks::StoreHooks,
     mut track: Track,
     manual: serde_json::Value,
     selected: Option<SelectedHydrationAsset>,
@@ -11104,7 +11168,7 @@ fn finish_hydration(
     }
     // Keep malformed legacy rows readable. The activation boundary rejects
     // them before any source can be played under the chapter's identity.
-    let _ = crate::chapter_hydration::hydrate_chapter_range(&mut track);
+    let _ = hooks.hydrate_chapter_range(&mut track);
     if track.normalized_genre.is_none() {
         track.normalized_genre = track.genre.as_ref().map(|g| {
             g.to_lowercase()
@@ -13270,10 +13334,11 @@ mod tests {
         let individual = tracks
             .iter()
             .cloned()
-            .map(|track| hydrate(conn, track))
+            .map(|track| hydrate(&crate::store_hooks::AppStoreHooks, conn, track))
             .collect::<Result<Vec<_>>>()
             .unwrap();
-        let batched = hydrate_page_tracks(conn, tracks.to_vec()).unwrap();
+        let batched =
+            hydrate_page_tracks(&crate::store_hooks::AppStoreHooks, conn, tracks.to_vec()).unwrap();
         assert_eq!(batched, individual);
         batched
     }
@@ -13467,7 +13532,11 @@ mod tests {
                 format!("chapter-{index}")
             );
         }
-        assert!(hydrate_page_tracks(&conn, Vec::new()).unwrap().is_empty());
+        assert!(
+            hydrate_page_tracks(&crate::store_hooks::AppStoreHooks, &conn, Vec::new())
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]
@@ -13498,8 +13567,10 @@ mod tests {
             [format!("preferredAsset.{}", empty.id)],
         )
         .unwrap();
-        assert!(hydrate(&conn, empty.clone()).is_err());
-        assert!(hydrate_page_tracks(&conn, vec![empty]).is_err());
+        assert!(hydrate(&crate::store_hooks::AppStoreHooks, &conn, empty.clone()).is_err());
+        assert!(
+            hydrate_page_tracks(&crate::store_hooks::AppStoreHooks, &conn, vec![empty]).is_err()
+        );
     }
 
     #[test]
@@ -22014,7 +22085,11 @@ mod tests {
     }
 }
 
-fn hydrate_asset(conn: &Connection, mut asset: LocalAsset) -> Result<LocalAsset> {
+fn hydrate_asset(
+    hooks: &dyn burrata_store::hooks::StoreHooks,
+    conn: &Connection,
+    mut asset: LocalAsset,
+) -> Result<LocalAsset> {
     asset.recording_id = conn
         .query_row(
             "SELECT recording_id FROM local_assets WHERE id=?1",
@@ -22022,7 +22097,7 @@ fn hydrate_asset(conn: &Connection, mut asset: LocalAsset) -> Result<LocalAsset>
             |r| r.get(0),
         )
         .map_err(err)?;
-    asset.track = hydrate(conn, asset.track)?;
+    asset.track = hydrate(&crate::store_hooks::AppStoreHooks, conn, asset.track)?;
     Ok(asset)
 }
 

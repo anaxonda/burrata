@@ -700,7 +700,11 @@ fn album_family_has_supporting_identity(track: &Track) -> bool {
         || !base_artist_refs(track).is_empty()
 }
 
-fn album_family_listing_ids(conn: &Connection, listing_id: &str) -> Result<Vec<String>> {
+fn album_family_listing_ids(
+    hooks: &dyn burrata_store::hooks::StoreHooks,
+    conn: &Connection,
+    listing_id: &str,
+) -> Result<Vec<String>> {
     let seed_raw: Option<String> = conn
         .query_row(
             "SELECT metadata FROM catalog_listings WHERE id=?1 AND id=recording_id AND in_library=1",
@@ -712,7 +716,7 @@ fn album_family_listing_ids(conn: &Connection, listing_id: &str) -> Result<Vec<S
     let Some(seed_raw) = seed_raw else {
         return Ok(Vec::new());
     };
-    let seed = hydrate(conn, decode::<Track>(seed_raw)?)?;
+    let seed = hydrate(hooks, conn, decode::<Track>(seed_raw)?)?;
     let Some(artwork) = usable_family_artwork(&seed) else {
         return Ok(vec![seed.id]);
     };
@@ -735,6 +739,7 @@ fn album_family_listing_ids(conn: &Connection, listing_id: &str) -> Result<Vec<S
     }
     let candidate_ids = rows.iter().map(|(id, _)| id.clone()).collect::<Vec<_>>();
     let candidate_tracks = hydrate_page_tracks(
+        hooks,
         conn,
         rows.into_iter()
             .map(|(_, raw)| decode::<Track>(raw))
@@ -907,7 +912,7 @@ impl Store {
             params![encode(&manual)?, recording_id],
         )
         .map_err(err)?;
-        let updated = hydrate(&tx, decode(raw)?)?;
+        let updated = hydrate(self.hooks.as_ref(), &tx, decode(raw)?)?;
         tx.commit().map_err(err)?;
         Ok(updated)
     }
@@ -1490,16 +1495,24 @@ pub static SERVE_PREVIOUS_ENTITIES: std::sync::atomic::AtomicBool =
 /// background worker (`Store::refresh_library_entities_if_dirty`) rebuilds it
 /// and the frontend reloads on `library-entities-refreshed`. The first build
 /// still happens here, since there is nothing to show before it.
-pub(super) fn refresh_or_serve_previous(conn: &Connection) -> Result<()> {
+pub(super) fn refresh_or_serve_previous(
+    hooks: &dyn burrata_store::hooks::StoreHooks,
+    conn: &Connection,
+) -> Result<()> {
     refresh_or_serve_previous_with(
+        hooks,
         conn,
         SERVE_PREVIOUS_ENTITIES.load(std::sync::atomic::Ordering::Relaxed),
     )
 }
 
-fn refresh_or_serve_previous_with(conn: &Connection, serve_previous: bool) -> Result<()> {
+fn refresh_or_serve_previous_with(
+    hooks: &dyn burrata_store::hooks::StoreHooks,
+    conn: &Connection,
+    serve_previous: bool,
+) -> Result<()> {
     if !serve_previous {
-        return refresh(conn);
+        return refresh(hooks, conn);
     }
     let built: bool = conn
         .query_row("SELECT EXISTS(SELECT 1 FROM library_entities)", [], |row| {
@@ -1509,7 +1522,7 @@ fn refresh_or_serve_previous_with(conn: &Connection, serve_previous: bool) -> Re
     if built {
         Ok(())
     } else {
-        refresh(conn)
+        refresh(hooks, conn)
     }
 }
 
@@ -1522,7 +1535,10 @@ pub(super) fn entities_dirty(conn: &Connection) -> Result<bool> {
     .map_err(err)
 }
 
-pub(super) fn refresh(conn: &Connection) -> Result<()> {
+pub(super) fn refresh(
+    hooks: &dyn burrata_store::hooks::StoreHooks,
+    conn: &Connection,
+) -> Result<()> {
     let dirty: bool = conn
         .query_row(
             "SELECT dirty FROM library_entity_state WHERE id=1",
@@ -1569,6 +1585,7 @@ pub(super) fn refresh(conn: &Connection) -> Result<()> {
         // and album membership do not need. An existing asset still follows
         // normal selection rules because its autotags can change membership.
         let tracks = hydrate_track_batches(
+            hooks,
             conn,
             raw_tracks
                 .into_iter()
@@ -1577,7 +1594,7 @@ pub(super) fn refresh(conn: &Connection) -> Result<()> {
             false,
         )?;
         mark("hydrate", started.elapsed());
-        let local_resolutions = super::local_albums::reconcile(conn, &tracks)?;
+        let local_resolutions = super::local_albums::reconcile(hooks, conn, &tracks)?;
         mark("local_albums", started.elapsed());
         let artist_refs = canonical_refs(conn, "artist")?;
         let album_refs = canonical_refs(conn, "album")?;
@@ -1640,7 +1657,8 @@ pub(super) fn refresh(conn: &Connection) -> Result<()> {
                         .collect::<Option<Vec<_>>>()
                 })
                 .or_else(|| {
-                    crate::artist_credit_aliases::verified_spotify_request_credit_refs(track)
+                    hooks
+                        .verified_spotify_request_credit_refs(track)
                         .map(|credits| credits.into_iter().map(|credit| credit.name).collect())
                 });
             let Some(names) = names else { continue };
@@ -1843,7 +1861,7 @@ pub(super) fn refresh(conn: &Connection) -> Result<()> {
             }
         }
         conn.execute("INSERT OR IGNORE INTO library_artist_albums SELECT a.entity_id,b.entity_id FROM library_entity_tracks a JOIN library_entities artist ON artist.id=a.entity_id AND artist.kind='artist' JOIN library_entity_tracks b ON b.listing_id=a.listing_id JOIN library_entities album ON album.id=b.entity_id AND album.kind='album'",[]).map_err(err)?;
-        super::local_albums::populate_bindings(conn, &local_resolutions)?;
+        super::local_albums::populate_bindings(hooks, conn, &local_resolutions)?;
         mark("memberships", started.elapsed());
         conn.execute("UPDATE library_entity_state SET dirty=0", [])
             .map_err(err)?;
@@ -1891,7 +1909,7 @@ impl Store {
 
     pub fn library_entity_status(&self, id: &str) -> Result<Option<LibraryEntity>> {
         let conn = self.lock_connection()?;
-        refresh(&conn)?;
+        refresh(self.hooks.as_ref(), &conn)?;
         let refs = canonical_refs(
             &conn,
             if id.starts_with("artist:") {
@@ -1935,8 +1953,8 @@ impl Store {
             return Ok(Vec::new());
         }
         let conn = self.lock_connection()?;
-        refresh(&conn)?;
-        let family_ids = album_family_listing_ids(&conn, listing_id)?;
+        refresh(self.hooks.as_ref(), &conn)?;
+        let family_ids = album_family_listing_ids(self.hooks.as_ref(), &conn, listing_id)?;
         let family_artist = if family_ids.len() > 1 {
             conn.query_row(
                 "SELECT metadata FROM catalog_listings WHERE id=?1 AND id=recording_id AND in_library=1",
@@ -1996,8 +2014,8 @@ impl Store {
         offset: usize,
     ) -> Result<LibraryTrackPage> {
         let conn = self.lock_connection()?;
-        refresh(&conn)?;
-        let family_ids = album_family_listing_ids(&conn, listing_id)?;
+        refresh(self.hooks.as_ref(), &conn)?;
+        let family_ids = album_family_listing_ids(self.hooks.as_ref(), &conn, listing_id)?;
         if family_ids.is_empty() {
             return Ok(LibraryTrackPage {
                 tracks: Vec::new(),
@@ -2041,6 +2059,7 @@ impl Store {
             raw.extend(rows);
         }
         let mut tracks = hydrate_page_tracks(
+            self.hooks.as_ref(),
             &conn,
             raw.into_iter()
                 .map(decode)
@@ -2161,7 +2180,7 @@ impl Store {
             return Err("Unknown library entity kind".into());
         }
         let conn = self.lock_connection()?;
-        refresh_or_serve_previous(&conn)?;
+        refresh_or_serve_previous(self.hooks.as_ref(), &conn)?;
         let artist_id = artist_id
             .map(|id| -> Result<String> {
                 let artist_refs = canonical_refs(&conn, "artist")?;
@@ -2346,7 +2365,7 @@ impl Store {
         saved_only: bool,
     ) -> Result<LibraryTrackPage> {
         let conn = self.lock_connection()?;
-        refresh_or_serve_previous(&conn)?;
+        refresh_or_serve_previous(self.hooks.as_ref(), &conn)?;
         let kind = if id.starts_with("artist:") {
             "artist"
         } else {
@@ -2431,6 +2450,7 @@ impl Store {
             .map(|(_, position, id)| (*position, id.clone()))
             .collect::<Vec<_>>();
         let mut tracks = hydrate_page_tracks(
+            self.hooks.as_ref(),
             &conn,
             raws.into_iter()
                 .map(|(raw, _, _)| raw)
@@ -2601,7 +2621,7 @@ mod tests {
         let conn = store.lock_connection().unwrap();
         upsert_track(&conn, &track("first-saved"), true).unwrap();
         // Nothing built yet: the first page builds synchronously even when serving previous.
-        refresh_or_serve_previous_with(&conn, true).unwrap();
+        refresh_or_serve_previous_with(&crate::store_hooks::AppStoreHooks, &conn, true).unwrap();
         assert!(!entities_dirty(&conn).unwrap());
         let built: usize = conn
             .query_row("SELECT COUNT(*) FROM library_entities", [], |row| {
@@ -2613,10 +2633,10 @@ mod tests {
         upsert_track(&conn, &track("second-saved"), true).unwrap();
         assert!(entities_dirty(&conn).unwrap());
         // A built projection is served as-is and stays marked stale for the worker.
-        refresh_or_serve_previous_with(&conn, true).unwrap();
+        refresh_or_serve_previous_with(&crate::store_hooks::AppStoreHooks, &conn, true).unwrap();
         assert!(entities_dirty(&conn).unwrap());
         // Synchronous mode (tests, direct Store users) rebuilds immediately.
-        refresh_or_serve_previous_with(&conn, false).unwrap();
+        refresh_or_serve_previous_with(&crate::store_hooks::AppStoreHooks, &conn, false).unwrap();
         assert!(!entities_dirty(&conn).unwrap());
         drop(conn);
         upsert_track(
@@ -2637,7 +2657,7 @@ mod tests {
         song.duration_seconds = Some(200.0);
         let conn = store.lock_connection().unwrap();
         upsert_track(&conn, &song, true).unwrap();
-        refresh(&conn).unwrap();
+        refresh(&crate::store_hooks::AppStoreHooks, &conn).unwrap();
 
         let entity_count: usize = conn
             .query_row("SELECT COUNT(*) FROM library_entities", [], |row| {
@@ -2907,7 +2927,12 @@ mod tests {
             .unwrap();
 
         assert_eq!(
-            album_family_listing_ids(&store.lock_connection().unwrap(), &seed.id).unwrap(),
+            album_family_listing_ids(
+                &crate::store_hooks::AppStoreHooks,
+                &store.lock_connection().unwrap(),
+                &seed.id
+            )
+            .unwrap(),
             vec![seed.id]
         );
     }
@@ -2927,7 +2952,12 @@ mod tests {
             .save_library_tracks(&[first.clone(), second.clone()])
             .unwrap();
 
-        let ids = album_family_listing_ids(&store.lock_connection().unwrap(), &first.id).unwrap();
+        let ids = album_family_listing_ids(
+            &crate::store_hooks::AppStoreHooks,
+            &store.lock_connection().unwrap(),
+            &first.id,
+        )
+        .unwrap();
         assert_eq!(ids.len(), 2);
         assert!(ids.contains(&first.id));
         assert!(ids.contains(&second.id));

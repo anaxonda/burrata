@@ -142,7 +142,7 @@ pub(super) fn accepts(request: &Track, asset: &LocalAsset, settings: &Settings) 
         request,
         asset,
         settings,
-        &crate::artist_credit_aliases::VerifiedPlaybackArtistAliases::default(),
+        &burrata_store::hooks::NoAliasContext,
     )
 }
 
@@ -150,7 +150,7 @@ pub(super) fn accepts_with_aliases(
     request: &Track,
     asset: &LocalAsset,
     settings: &Settings,
-    aliases: &crate::artist_credit_aliases::VerifiedPlaybackArtistAliases,
+    aliases: &dyn burrata_store::hooks::ArtistAliasContext,
 ) -> bool {
     let exact_youtube_music =
         burrata_core::playback_selection::exact_youtube_music_selection(request);
@@ -244,6 +244,7 @@ pub(super) fn effective_file(conn: &Connection, row: &AssetHydrationRow) -> Resu
 }
 
 pub(super) fn find(
+    hooks: &dyn burrata_store::hooks::StoreHooks,
     conn: &Connection,
     request: &Track,
     settings: &Settings,
@@ -270,7 +271,7 @@ pub(super) fn find(
         return Ok(None);
     }
     let (min, max) = runtime_window(duration);
-    let aliases = crate::artist_credit_aliases::cached_local_playback_artist_aliases(conn, request);
+    let aliases = hooks.cached_local_playback_artist_aliases(conn, request);
     install_artist_keys(conn, &artist_keys(request, aliases.tracks()))?;
     let mut stmt = conn.prepare_cached(CANDIDATE_SQL).map_err(err)?;
     let rows = stmt
@@ -298,7 +299,7 @@ pub(super) fn find(
     let mut found = None;
     for row in rows {
         if let Some(asset) = effective_asset(conn, &row)? {
-            if accepts_with_aliases(request, &asset, settings, &aliases) {
+            if accepts_with_aliases(request, &asset, settings, aliases.as_ref()) {
                 if found.is_some() {
                     return Ok(None);
                 } // ambiguous files fail closed
@@ -310,11 +311,12 @@ pub(super) fn find(
 }
 
 pub(super) fn selected(
+    hooks: &dyn burrata_store::hooks::StoreHooks,
     conn: &Connection,
     request: &Track,
     settings: &Settings,
 ) -> Result<Option<SelectedHydrationAsset>> {
-    let Some(row) = find(conn, request, settings)? else {
+    let Some(row) = find(hooks, conn, request, settings)? else {
         return Ok(None);
     };
     // File reuse only supplies a path/badge. Keep catalog metadata and its sort
@@ -322,7 +324,11 @@ pub(super) fn selected(
     Ok(Some((row, None, true)))
 }
 
-pub(super) fn populate_available(conn: &Connection, settings: &Settings) -> Result<()> {
+pub(super) fn populate_available(
+    hooks: &dyn burrata_store::hooks::StoreHooks,
+    conn: &Connection,
+    settings: &Settings,
+) -> Result<()> {
     conn.execute_batch("CREATE TEMP TABLE IF NOT EXISTS page_local_matches(listing_id TEXT PRIMARY KEY); DELETE FROM page_local_matches;").map_err(err)?;
     conn.execute_batch("CREATE TEMP TABLE IF NOT EXISTS page_local_match_checks(listing_id TEXT PRIMARY KEY); DELETE FROM page_local_match_checks;").map_err(err)?;
     // Build small, disposable keys once for this filter request. Keeping these
@@ -407,7 +413,7 @@ pub(super) fn populate_available(conn: &Connection, settings: &Settings) -> Resu
                 continue;
             }
             let request = apply_hydration_metadata(decode(raw)?, values)?.0;
-            if find(conn, &request, settings)?.is_some() {
+            if find(hooks, conn, &request, settings)?.is_some() {
                 conn.execute(
                     "INSERT OR IGNORE INTO page_local_matches(listing_id) VALUES(?1)",
                     [id],
