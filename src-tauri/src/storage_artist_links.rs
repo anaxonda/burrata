@@ -89,7 +89,7 @@ pub(crate) fn validate_pair(source: &ArtistRef, target: &ArtistRef) -> Result<()
         ) && !artist.id.is_empty()
             && artist.id.len() <= 512
             && if artist.provider == "bandcamp" {
-                crate::bandcamp_artist_http::native_artist_origin(&artist.id)
+                burrata_core::bandcamp_url::native_artist_origin(&artist.id)
                     .is_some_and(|url| url.origin().ascii_serialization() == artist.id)
             } else {
                 artist

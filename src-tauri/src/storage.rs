@@ -9476,7 +9476,7 @@ fn upsert_track(conn: &Connection, track: &Track, promote: bool) -> Result<()> {
     if let Some(old) = old {
         let mut old: serde_json::Value = decode(old)?;
         crate::metadata_normalization::repair_legacy_youtube_caption(&mut old);
-        crate::import_metadata::merge_evidence(&old, &mut metadata);
+        burrata_core::import_evidence::merge_evidence(&old, &mut metadata);
         crate::metadata_normalization::preserve_structured_youtube_search_fields(
             &old,
             &mut metadata,

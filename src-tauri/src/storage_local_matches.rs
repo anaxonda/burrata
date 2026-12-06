@@ -182,8 +182,8 @@ pub(super) fn accepts_with_aliases(
     if exact_youtube_music {
         return candidate.provider == "youtube"
             && candidate.id == request.id
-            && crate::acquisition::validate_source_url(&candidate.url, "youtube").is_ok()
-            && crate::acquisition::youtube_video_id(&candidate.url).as_deref()
+            && burrata_core::source_url::validate_source_url(&candidate.url, "youtube").is_ok()
+            && burrata_core::source_url::youtube_video_id(&candidate.url).as_deref()
                 == Some(request.provider_id.as_str())
             && request
                 .duration_seconds

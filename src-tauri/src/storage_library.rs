@@ -478,7 +478,7 @@ fn group_album_editions(grouped: &mut [(Track, Vec<LibraryEntity>)]) {
                     &track.provenance,
                     &["/importMetadata/albumUrl", "/sourceUrl"],
                 )
-                .and_then(|url| crate::collection_sources::validate_bandcamp_album_url(url).ok())
+                .and_then(|url| burrata_core::bandcamp_url::validate_bandcamp_album_url(url).ok())
             })
             .flatten();
         let Some(evidence) = page.map(AlbumEvidence::Page).or_else(|| {
