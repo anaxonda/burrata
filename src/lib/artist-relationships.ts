@@ -30,11 +30,11 @@ export interface ProviderStatusChip {
 
 interface Mapping { key: string; label: string; attribute?: string }
 
-const GROUP_ORDER = ["member-of", "members", "founded", "founded-by", "real-name", "aka", "collaborated", "subgroups", "supporting", "tribute", "family", "other"];
+const GROUP_ORDER = ["member-of", "members", "founded", "founded-by", "real-name", "aka", "labels", "collaborated", "subgroups", "supporting", "tribute", "family", "other"];
 
 const GROUP_LABELS: Record<string, string> = {
   "member-of": "Member of", members: "Members", founded: "Founded", "founded-by": "Founded by",
-  "real-name": "Real name / Legal identity", aka: "Also known as", collaborated: "Collaborated with",
+  "real-name": "Real name / Legal identity", aka: "Also known as", labels: "Signed to / labels", collaborated: "Collaborated with",
   subgroups: "Related groups", supporting: "Supporting musician", tribute: "Tribute", family: "Family and personal",
   other: "Other relationships",
 };
@@ -66,12 +66,17 @@ export function mapRelationship(role: string, direction: RelationshipDirection):
     case "subgroup": return make("subgroups");
     case "supporting musician": case "vocal supporting musician": case "instrumental supporting musician":
       return make("supporting");
+    case "name variation": return make("aka", "Name variation");
     case "tribute": return make("tribute");
     case "personal relationship": case "parent": case "sibling": case "married": case "involved with":
       return make("family");
     case "conductor position": case "artistic director":
       return { key: "other", label: GROUP_LABELS.other, attribute: humanizeRole(type) };
     default:
+      if (type.startsWith("label ")) {
+        const kind = type.slice(6);
+        return make("labels", kind === "recording contract" ? undefined : humanizeRole(kind));
+      }
       return { key: "other", label: GROUP_LABELS.other, attribute: humanizeRole(role) };
   }
 }
@@ -92,6 +97,8 @@ export function formatDateRange(value?: string | null): string | null {
 
 const nameKey = (name: string) => name.normalize("NFKD").replace(/[̀-ͯ]/g, "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
 
+const providerFromUrl = (url: string) => /musicbrainz\.org/i.test(url) ? "musicbrainz" : /discogs\.com/i.test(url) ? "discogs" : "";
+
 export function groupRelationships(items: ArtistCollaboration[]): RelationshipGroup[] {
   const groups = new Map<string, RelationshipGroup>();
   const index = new Map<string, RelationshipEntry>();
@@ -101,8 +108,8 @@ export function groupRelationships(items: ArtistCollaboration[]): RelationshipGr
     const mapping = mapRelationship(related.role, parseDirection(item.description));
     let group = groups.get(mapping.key);
     if (!group) { group = { key: mapping.key, label: mapping.label, entries: [] }; groups.set(mapping.key, group); }
-    const source: RelationshipSource = { provider: related.artist?.provider ?? "", url: related.sourceUrl || item.sourceUrl };
-    const attributes = [mapping.attribute, /former/i.test(item.description ?? "") ? "Former" : null]
+    const source: RelationshipSource = { provider: related.artist?.provider ?? providerFromUrl(related.sourceUrl || item.sourceUrl), url: related.sourceUrl || item.sourceUrl };
+    const attributes = [mapping.attribute, ...(item.attributes ?? []).map(humanizeRole), /former/i.test(item.description ?? "") ? "Former" : null]
       .filter((value): value is string => Boolean(value));
     const dates = formatDateRange(item.date);
     const key = `${mapping.key}\u0000${nameKey(related.name)}`;

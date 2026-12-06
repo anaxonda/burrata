@@ -150,6 +150,7 @@ export interface ArtistCollaboration {
   description?: string | null;
   title?: string | null;
   date?: string | null;
+  attributes?: string[];
   sourceUrl: string;
 }
 

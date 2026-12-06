@@ -169,6 +169,8 @@ pub struct ArtistCollaboration {
     pub description: Option<String>,
     pub title: Option<String>,
     pub date: Option<String>,
+    #[serde(default)]
+    pub attributes: Vec<String>,
     pub source_url: String,
 }
 
@@ -3967,43 +3969,15 @@ impl ArtistService {
             match self
                 .musicbrainz_json(
                     &format!("artist/{mbid}"),
-                    &[("inc", "artist-rels".into())],
-                    "artists.collaborations.musicbrainz",
+                    &[("inc", "artist-rels+label-rels".into())],
+                    "artists.collaborations.musicbrainz.v2",
                     mbid,
                     PROFILE_TTL,
                 )
                 .await
             {
                 Ok(data) => {
-                    let name = data["name"].as_str().unwrap_or("Unknown artist");
-                    for relation in data["relations"].as_array().into_iter().flatten() {
-                        let Some(related) = relation["artist"].as_object() else {
-                            continue;
-                        };
-                        let Some(id) = related.get("id").and_then(Value::as_str) else {
-                            continue;
-                        };
-                        let related_name = related
-                            .get("name")
-                            .and_then(Value::as_str)
-                            .unwrap_or("Unknown artist");
-                        let role = relation["type"].as_str().unwrap_or("related artist");
-                        let related_url = format!("https://musicbrainz.org/artist/{id}");
-                        items.push(artist_relationship(
-                            name,
-                            &artist.provider,
-                            &artist.id,
-                            related_name,
-                            "musicbrainz",
-                            id,
-                            role,
-                            &source,
-                            &related_url,
-                            relation["direction"]
-                                .as_str()
-                                .map(|direction| format!("Relationship direction: {direction}")),
-                        ));
-                    }
+                    items.extend(parse_musicbrainz_artist_relations(&data, artist, &source));
                     source_coverage.push(ArtistSourceCoverage {
                         provider: "musicbrainz".into(),
                         status: "available".into(),
@@ -4056,6 +4030,7 @@ impl ArtistService {
                 {
                     Ok(data) => {
                         items.extend(parse_discogs_artist_relations(&data, artist, &url));
+                        items.extend(parse_discogs_alias_relations(&data, artist, &url));
                         source_coverage.push(ArtistSourceCoverage {
                             provider: "discogs".into(),
                             status: "available".into(),
@@ -7469,8 +7444,153 @@ fn artist_relationship(
         description,
         title: None,
         date: None,
+        attributes: Vec::new(),
         source_url: source_url.into(),
     }
+}
+
+/// MusicBrainz relation dates as "begin / end" (the frontend's range format).
+fn musicbrainz_relation_dates(relation: &Value) -> Option<String> {
+    let begin = relation["begin"].as_str().unwrap_or("").trim();
+    let end = relation["end"].as_str().unwrap_or("").trim();
+    match (begin.is_empty(), end.is_empty()) {
+        (true, true) => None,
+        (false, true) if relation["ended"].as_bool() == Some(true) => Some(begin.to_owned()),
+        _ => Some(format!("{begin} / {end}")),
+    }
+}
+
+fn parse_musicbrainz_artist_relations(
+    data: &Value,
+    selected_artist: &ArtistRef,
+    source_url: &str,
+) -> Vec<ArtistCollaboration> {
+    let name = data["name"].as_str().unwrap_or("Unknown artist");
+    let mut output = Vec::new();
+    for relation in data["relations"].as_array().into_iter().flatten() {
+        let role = relation["type"].as_str().unwrap_or("related artist");
+        let mut item = if let Some(related) = relation["artist"].as_object() {
+            let Some(id) = related.get("id").and_then(Value::as_str) else {
+                continue;
+            };
+            let related_name = related
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or("Unknown artist");
+            artist_relationship(
+                name,
+                &selected_artist.provider,
+                &selected_artist.id,
+                related_name,
+                "musicbrainz",
+                id,
+                role,
+                source_url,
+                &format!("https://musicbrainz.org/artist/{id}"),
+                relation["direction"]
+                    .as_str()
+                    .map(|direction| format!("Relationship direction: {direction}")),
+            )
+        } else if let Some(label) = relation["label"].as_object() {
+            let Some(id) = label.get("id").and_then(Value::as_str) else {
+                continue;
+            };
+            let label_name = label
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or("Unknown label");
+            let mut item = artist_relationship(
+                name,
+                &selected_artist.provider,
+                &selected_artist.id,
+                label_name,
+                "musicbrainz",
+                id,
+                &format!("label {role}"),
+                source_url,
+                &format!("https://musicbrainz.org/label/{id}"),
+                None,
+            );
+            // Labels are not artists; keep them out of artist navigation.
+            item.credits[1].artist = None;
+            item
+        } else {
+            continue;
+        };
+        item.date = musicbrainz_relation_dates(relation);
+        item.attributes = relation["attributes"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::trim)
+            .filter(|attribute| !attribute.is_empty())
+            .map(str::to_owned)
+            .collect();
+        output.push(item);
+    }
+    output
+}
+
+fn parse_discogs_alias_relations(
+    data: &Value,
+    selected_artist: &ArtistRef,
+    source_url: &str,
+) -> Vec<ArtistCollaboration> {
+    let name = data["name"]
+        .as_str()
+        .or(data["title"].as_str())
+        .unwrap_or("Unknown artist");
+    let mut output = Vec::new();
+    for alias in data["aliases"].as_array().into_iter().flatten() {
+        let (Some(id), Some(alias_name)) = (
+            alias["id"].as_u64().map(|id| id.to_string()),
+            alias["name"].as_str(),
+        ) else {
+            continue;
+        };
+        output.push(artist_relationship(
+            name,
+            &selected_artist.provider,
+            &selected_artist.id,
+            alias_name,
+            "discogs",
+            &id,
+            "is person",
+            source_url,
+            &format!("https://www.discogs.com/artist/{id}"),
+            Some("Relationship direction: forward".into()),
+        ));
+    }
+    let known = output
+        .iter()
+        .map(|item| matching::normalize(&item.credits[1].name))
+        .chain(std::iter::once(matching::normalize(name)))
+        .collect::<std::collections::HashSet<_>>();
+    let mut seen = known;
+    for variation in data["namevariations"].as_array().into_iter().flatten() {
+        let Some(variation) = variation.as_str().map(str::trim).filter(|v| !v.is_empty()) else {
+            continue;
+        };
+        if !seen.insert(matching::normalize(variation)) {
+            continue;
+        }
+        let mut item = artist_relationship(
+            name,
+            &selected_artist.provider,
+            &selected_artist.id,
+            variation,
+            "discogs",
+            "",
+            "name variation",
+            source_url,
+            source_url,
+            Some("Relationship direction: forward".into()),
+        );
+        item.credits[1].artist = None;
+        output.push(item);
+    }
+    output
 }
 
 fn parse_discogs_artist_relations(
@@ -9920,6 +10040,53 @@ mod tests {
         assert_eq!(items[1].credits[1].role, "Group member of");
         assert_eq!(items[1].description.as_deref(), Some("Former relationship"));
         assert_eq!(items[0].credits[0].artist.as_ref().unwrap(), &selected);
+    }
+
+    #[test]
+    fn musicbrainz_relations_carry_dates_attributes_and_label_rels() {
+        let selected = ArtistRef {
+            provider: "musicbrainz".into(),
+            id: "00000000-0000-4000-8000-000000000001".into(),
+        };
+        let items = parse_musicbrainz_artist_relations(
+            &json!({"name":"Pulse","relations":[
+                {"type":"member of band","direction":"backward","begin":"1999-03","end":"2004","ended":true,
+                 "attributes":["guitar","founder"],"artist":{"id":"a1","name":"Nova"}},
+                {"type":"collaboration","begin":"2010","end":null,"ended":false,"attributes":[],
+                 "artist":{"id":"a2","name":"Echo"}},
+                {"type":"recording contract","begin":"2001","end":null,"ended":true,"attributes":[],
+                 "label":{"id":"l1","name":"Deep Records"}},
+                {"type":"url","url":{"resource":"https://example.com"}}
+            ]}),
+            &selected,
+            "https://musicbrainz.org/artist/x",
+        );
+        assert_eq!(items.len(), 3);
+        assert_eq!(items[0].date.as_deref(), Some("1999-03 / 2004"));
+        assert_eq!(items[0].attributes, vec!["guitar", "founder"]);
+        assert_eq!(items[1].date.as_deref(), Some("2010 / "));
+        assert_eq!(items[2].date.as_deref(), Some("2001"));
+        assert_eq!(items[2].credits[1].role, "label recording contract");
+        assert!(items[2].credits[1].artist.is_none());
+        assert!(items[2].credits[1].source_url.ends_with("/label/l1"));
+    }
+
+    #[test]
+    fn discogs_aliases_and_name_variations_become_relationships() {
+        let selected = ArtistRef {
+            provider: "discogs".into(),
+            id: "5".into(),
+        };
+        let items = parse_discogs_alias_relations(
+            &json!({"name":"Pulse","aliases":[{"id":77,"name":"DJ Pulse"}],
+                "namevariations":["Pulse (2)","P.U.L.S.E","DJ Pulse","Pulse"]}),
+            &selected,
+            "https://www.discogs.com/artist/5",
+        );
+        assert_eq!(items.len(), 3);
+        assert_eq!(items[0].credits[1].artist.as_ref().unwrap().id, "77");
+        assert_eq!(items[1].credits[1].role, "name variation");
+        assert!(items[1].credits[1].artist.is_none());
     }
 
     #[tokio::test]

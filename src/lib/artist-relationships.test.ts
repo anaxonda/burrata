@@ -20,6 +20,28 @@ export const disizFixture = [
 ];
 
 describe("artist relationships", () => {
+  it("groups labels, aliases, name variations, dates and attributes", () => {
+    const label: ArtistCollaboration = {
+      credits: [
+        { name: "Disiz", artist: disiz, role: "artist", sourceUrl: "https://musicbrainz.org/artist/disiz" },
+        { name: "Deep Records", artist: null, role: "label recording contract", sourceUrl: "https://musicbrainz.org/label/l1" },
+      ],
+      date: "2001 / 2004", attributes: ["lead vocals"], sourceUrl: "https://musicbrainz.org/artist/disiz",
+    };
+    const variation: ArtistCollaboration = {
+      credits: [
+        { name: "Disiz", artist: disiz, role: "artist", sourceUrl: "https://www.discogs.com/artist/5" },
+        { name: "Disiz La Peste", artist: null, role: "name variation", sourceUrl: "https://www.discogs.com/artist/5" },
+      ],
+      description: "Relationship direction: forward", sourceUrl: "https://www.discogs.com/artist/5",
+    };
+    const groups = groupRelationships([label, variation, rel("discogs", "9", "Alias", "is person", "Relationship direction: forward")]);
+    expect(groups.map(g => g.label)).toEqual(["Also known as", "Signed to / labels"]);
+    expect(groups[0].entries.map(e => e.name)).toEqual(["Alias", "Disiz La Peste"]);
+    expect(groups[0].entries[1].attributes).toEqual(["Name variation"]);
+    expect(groups[0].entries[1].sources[0].provider).toBe("discogs");
+    expect(groups[1].entries[0]).toMatchObject({ dates: "2001–2004", attributes: ["Lead vocals"] });
+  });
   it("groups, phrases and de-duplicates the Disiz fixture", () => {
     const groups = groupRelationships(disizFixture);
     expect(groups.map(g => g.label)).toEqual(["Member of", "Founded", "Real name / Legal identity"]);
