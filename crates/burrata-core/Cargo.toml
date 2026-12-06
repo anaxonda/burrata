@@ -17,3 +17,7 @@ regex = "=1.13.1"
 sha2 = "0.10"
 url = "2"
 uuid = { version = "1", features = ["serde"] }
+tokio = { version = "1", features = ["rt"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt", "macros"] }

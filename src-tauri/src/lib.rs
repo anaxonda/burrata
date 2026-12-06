@@ -11018,6 +11018,8 @@ pub fn run() {
         .append_invoke_initialization_script(webview_media_event_trace_script())
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
+            // One runtime: core's spawn helper wraps Tauri's async runtime.
+            burrata_core::rt::set_handle(tauri::async_runtime::handle().inner().clone());
             let backup_frontend_preference_session_id = uuid::Uuid::new_v4().to_string();
             let startup_trace = std::env::var("BURRATA_STARTUP_TRACE").is_ok_and(|value| value == "1");
             let startup_started = std::time::Instant::now();

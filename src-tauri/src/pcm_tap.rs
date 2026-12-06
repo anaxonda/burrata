@@ -17,7 +17,7 @@ use std::{
 use tokio::sync::mpsc;
 
 const WINDOW_SECONDS: usize = 12;
-pub use burrata_providers::radio::RECOGNITION_CAPTURE_WINDOWS;
+pub use burrata_core::playback_policy::RECOGNITION_CAPTURE_WINDOWS;
 const MIN_CAPTURE_SECONDS: f64 = RECOGNITION_CAPTURE_WINDOWS[0];
 const CHUNK_SAMPLES: usize = 256;
 // One mixer callback may consume thousands of stereo frames before the async
@@ -247,7 +247,7 @@ impl PcmTap {
         });
 
         let available = tap.available.clone();
-        tauri::async_runtime::spawn(async move {
+        burrata_core::rt::spawn(async move {
             let mut generation = None;
             let mut sample_rate = 0u32;
             let mut channels = 0u16;

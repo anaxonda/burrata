@@ -1273,8 +1273,7 @@ pub fn radio_song_track(station: &RadioStation, metadata: &RadioTrackMetadata) -
     }
 }
 
-/// Capture lengths (seconds) the PCM tap offers to station recognition.
-pub const RECOGNITION_CAPTURE_WINDOWS: [f64; 3] = [3.0, 6.0, 12.0];
+pub use burrata_core::playback_policy::RECOGNITION_CAPTURE_WINDOWS;
 
 /// Reads the bounded flat-playlist entries of YouTube's per-video autoplay
 /// Mix. The app implements this over its yt-dlp runner.

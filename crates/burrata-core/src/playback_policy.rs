@@ -10,6 +10,8 @@ pub fn position_duration(seconds: f64) -> Result<Duration, String> {
 pub const BUFFERING_GRACE: Duration = Duration::from_secs(15);
 pub const NETWORK_READ_TIMEOUT_US: &str = "20000000";
 pub const RECOVERY_BUDGET: Duration = Duration::from_secs(30);
+/// Capture lengths (seconds) the PCM tap offers to station recognition.
+pub const RECOGNITION_CAPTURE_WINDOWS: [f64; 3] = [3.0, 6.0, 12.0];
 pub const OUTPUT_PROGRESS_TIMEOUT: Duration = Duration::from_secs(10);
 // Three seconds of stereo PCM at 44.1kHz, filled after immediate first audio.
 pub const PCM_BLOCK_CAPACITY: usize = 64;
