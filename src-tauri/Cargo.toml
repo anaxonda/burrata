@@ -25,7 +25,6 @@ crate-type = ["rlib"]
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 cc = "1"
-cmake = "0.1"
 
 [dependencies]
 burrata-core.workspace = true

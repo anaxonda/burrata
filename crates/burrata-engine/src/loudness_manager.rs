@@ -1,6 +1,7 @@
 //! Loudness settings, source-status reporting and measurement selection.
 
-use crate::{loudness::*, storage::Store};
+use crate::loudness::*;
+use burrata_store::storage::Store;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
@@ -400,7 +401,7 @@ impl LocalVerificationMemo {
 }
 
 async fn analysis_decoder_for_asset(
-    asset: &crate::models::LocalAsset,
+    asset: &burrata_core::models::LocalAsset,
     ffprobe: &std::path::Path,
     ffmpeg: &std::path::Path,
     cancel: &mut watch::Receiver<bool>,
@@ -591,7 +592,7 @@ pub async fn analyze_selected_album(
 fn assets_for_resource(
     store: &Store,
     resource: &LoudnessResourceIdentity,
-) -> Result<Vec<crate::models::LocalAsset>, String> {
+) -> Result<Vec<burrata_core::models::LocalAsset>, String> {
     resource
         .members
         .iter()
@@ -1039,7 +1040,7 @@ const fn default_album_track_fallback() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::models::{LocalAsset, Track};
+    use burrata_core::models::{LocalAsset, Track};
     use sha2::{Digest, Sha256};
     use std::path::Path;
 
@@ -1086,7 +1087,13 @@ mod tests {
             title: "Verification fixture".into(),
             ..Track::default()
         };
-        let store = Arc::new(crate::storage_open::open_store(Path::new(":memory:")).unwrap());
+        let store = Arc::new(
+            Store::open(
+                Path::new(":memory:"),
+                Arc::new(burrata_store::hooks::NoopStoreHooks),
+            )
+            .unwrap(),
+        );
         store
             .save_asset(&LocalAsset {
                 id: "verification-fixture".into(),

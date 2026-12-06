@@ -1,11 +1,7 @@
 //! Serial local analysis and recoverable tag refreshes for registered assets.
-use crate::{
-    app_context::EventSink,
-    media,
-    models::LocalAsset,
-    restore_work_policy::{self, AutomaticWorkKind},
-    Store,
-};
+use burrata_core::{event_sink::EventSink, models::LocalAsset};
+use burrata_providers::media;
+use burrata_store::storage::Store;
 use serde_json::{json, Value};
 use std::{
     collections::HashSet,
@@ -20,19 +16,27 @@ struct AnalysisWorkItem {
     force: bool,
 }
 
+/// Narrow app-side policy seam: whether automatic metadata-retag analysis is
+/// currently allowed (the restore review gate lives in the app).
+pub trait AnalysisHost: Send + Sync + 'static {
+    fn automatic_analysis_allowed(&self, store: &Store) -> bool;
+}
+
 pub struct AnalysisManager {
+    host: Arc<dyn AnalysisHost>,
     store: Arc<Store>,
     pending: Arc<Mutex<HashSet<String>>>,
     sender: mpsc::UnboundedSender<AnalysisWorkItem>,
 }
 
 impl AnalysisManager {
-    pub fn new(events: Arc<dyn EventSink>, store: Arc<Store>) -> Self {
+    pub fn new(events: Arc<dyn EventSink>, store: Arc<Store>, host: Arc<dyn AnalysisHost>) -> Self {
         let (sender, mut receiver) = mpsc::unbounded_channel::<AnalysisWorkItem>();
         let pending = Arc::new(Mutex::new(HashSet::new()));
         let worker_store = store.clone();
         let worker_pending = pending.clone();
-        tauri::async_runtime::spawn(async move {
+        let worker_host = host.clone();
+        burrata_core::rt::spawn(async move {
             let perf_trace = std::env::var_os("BURRATA_PERF_TRACE").is_some();
             let mut item_index = 0usize;
             while let Some(item) = receiver.recv().await {
@@ -52,7 +56,7 @@ impl AnalysisManager {
                     // Legacy analysis can embed tags, including when forced.
                     // The restore review controls this work category before
                     // any legacy queue item is allowed to run.
-                    if !automatic_analysis_allowed(&worker_store) {
+                    if !worker_host.automatic_analysis_allowed(&worker_store) {
                         emit_paused(events.as_ref(), &id);
                         if let Ok(mut pending) = worker_pending.lock() {
                             pending.remove(&id);
@@ -136,6 +140,7 @@ impl AnalysisManager {
             }
         });
         Self {
+            host,
             store,
             pending,
             sender,
@@ -143,7 +148,7 @@ impl AnalysisManager {
     }
 
     pub fn queue(&self, asset_ids: Option<Vec<String>>, force: bool) -> Result<usize, String> {
-        if !automatic_analysis_allowed(&self.store) {
+        if !self.host.automatic_analysis_allowed(&self.store) {
             return Ok(0);
         }
         let perf_trace = std::env::var_os("BURRATA_PERF_TRACE").is_some();
@@ -286,39 +291,33 @@ fn analysis_payload(asset: &LocalAsset) -> Value {
     json!({"bpm":asset.track.bpm,"key":asset.track.key,"bpmAnalysis":asset.track.provenance.get("bpmAnalysis"),"keyAnalysis":asset.track.provenance.get("keyAnalysis")})
 }
 
-fn automatic_analysis_allowed(store: &Store) -> bool {
-    !restore_work_policy::is_paused(store, AutomaticWorkKind::MetadataRetagAnalysis)
-}
-
-#[cfg(test)]
-mod restore_policy_tests {
-    use super::*;
-
-    #[test]
-    fn legacy_analysis_queue_and_worker_are_paused_until_review() {
-        let directory = tempfile::tempdir().unwrap();
-        let store =
-            crate::storage_open::open_store(&directory.path().join("burrata.sqlite")).unwrap();
-        crate::restore_work_policy::pause_all_after_restore(&store, "snapshot-restore-review")
-            .unwrap();
-        assert!(!automatic_analysis_allowed(&store));
-
-        crate::restore_work_policy::review(
-            &store,
-            crate::restore_work_policy::ResumeAutomaticWork {
-                metadata_retag_analysis: true,
-                ..Default::default()
-            },
-        )
-        .unwrap();
-        assert!(automatic_analysis_allowed(&store));
-    }
-}
-
 #[cfg(test)]
 mod event_tests {
     use super::*;
-    use crate::app_context::RecordingEventSink;
+
+    #[derive(Default)]
+    struct RecordingEventSink {
+        events: std::sync::Mutex<Vec<(String, serde_json::Value)>>,
+    }
+
+    impl RecordingEventSink {
+        fn new() -> Arc<Self> {
+            Arc::new(Self::default())
+        }
+
+        fn events(&self) -> Vec<(String, serde_json::Value)> {
+            self.events.lock().unwrap().clone()
+        }
+    }
+
+    impl EventSink for RecordingEventSink {
+        fn emit_json(&self, event: &str, payload: serde_json::Value) {
+            self.events
+                .lock()
+                .unwrap()
+                .push((event.to_owned(), payload));
+        }
+    }
 
     #[test]
     fn progress_events_keep_names_and_payloads() {

@@ -8,6 +8,15 @@ use crate::{analysis, models::LocalAsset, storage::Store};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+/// App-side gate handed to the engine's `AnalysisManager`.
+pub struct RestoreAnalysisHost;
+
+impl burrata_engine::analysis::AnalysisHost for RestoreAnalysisHost {
+    fn automatic_analysis_allowed(&self, store: &Store) -> bool {
+        !is_paused(store, AutomaticWorkKind::MetadataRetagAnalysis)
+    }
+}
+
 pub const PREFERENCE_KEY: &str = "restoreAutomaticWork.v1";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -601,5 +610,25 @@ mod tests {
             &store,
             AutomaticWorkKind::BackgroundStreamMediaAnalysis
         ));
+    }
+
+    #[test]
+    fn legacy_analysis_queue_and_worker_are_paused_until_review() {
+        use burrata_engine::analysis::AnalysisHost;
+        let directory = tempfile::tempdir().unwrap();
+        let store =
+            crate::storage_open::open_store(&directory.path().join("burrata.sqlite")).unwrap();
+        pause_all_after_restore(&store, "snapshot-restore-review").unwrap();
+        assert!(!RestoreAnalysisHost.automatic_analysis_allowed(&store));
+
+        review(
+            &store,
+            ResumeAutomaticWork {
+                metadata_retag_analysis: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(RestoreAnalysisHost.automatic_analysis_allowed(&store));
     }
 }

@@ -1,7 +1,7 @@
 //! Local-only whole-track BPM/key analysis for consumed playback PCM.
 //! This module never fetches streams, writes audio tags, or mutates saved tracks.
 
-use crate::models::Track;
+use burrata_core::models::Track;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -22,7 +22,7 @@ pub use burrata_core::analysis_model::*;
 /// hash/version-bound analysis cache record; it never edits audio tags or Track
 /// metadata. The cancellation watch drops FFmpeg children through kill-on-drop.
 pub async fn analyze_registered_asset(
-    store: std::sync::Arc<crate::Store>,
+    store: std::sync::Arc<burrata_store::storage::Store>,
     asset_id: &str,
     fields: &BTreeSet<AnalysisMetric>,
     cancel: &mut tokio::sync::watch::Receiver<bool>,
@@ -74,7 +74,13 @@ pub async fn analyze_registered_asset(
     let bpm = if fields.contains(&AnalysisMetric::Bpm)
         && cached.as_ref().is_none_or(|record| record.bpm.is_none())
     {
-        Some(detect_with_cancel(cancel, crate::media::detect_bpm(&path, &settings)).await?)
+        Some(
+            detect_with_cancel(
+                cancel,
+                burrata_providers::media::detect_bpm(&path, &settings),
+            )
+            .await?,
+        )
     } else {
         None
     };
@@ -84,7 +90,11 @@ pub async fn analyze_registered_asset(
         Some(
             detect_with_cancel(
                 cancel,
-                crate::media::detect_key(&path, &settings, crate::key_analyzer::native()),
+                burrata_providers::media::detect_key(
+                    &path,
+                    &settings,
+                    crate::key_analyzer::native(),
+                ),
             )
             .await?,
         )
@@ -168,7 +178,7 @@ fn verified_asset_path(path: &str) -> Result<PathBuf, AnalysisError> {
 }
 
 fn read_asset_cache(
-    store: &crate::Store,
+    store: &burrata_store::storage::Store,
     asset_id: &str,
     file_hash: &str,
 ) -> Result<Option<WholeTrackAnalysis>, AnalysisError> {
@@ -655,7 +665,7 @@ impl WholeTrackCapture {
         } else {
             self.expected_duration
         };
-        let (bpm, key) = crate::media::analyze_resampled_mono_pcm(
+        let (bpm, key) = burrata_providers::media::analyze_resampled_mono_pcm(
             crate::key_analyzer::native().as_ref(),
             &bpm_pcm,
             &key_pcm.output,
@@ -998,7 +1008,7 @@ mod tests {
                 }
             })
             .collect::<Vec<_>>();
-        let (bpm, _) = crate::media::analyze_resampled_mono_pcm(
+        let (bpm, _) = burrata_providers::media::analyze_resampled_mono_pcm(
             crate::key_analyzer::native().as_ref(),
             &pulse_samples,
             &[],

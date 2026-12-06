@@ -1,4 +1,3 @@
-mod keyfinder_build;
 const COMMANDS: &[&str] = &[
     "list_track_files",
     "list_track_info_files",
@@ -466,7 +465,6 @@ fn main() {
         "cargo:rustc-env=BURRATA_TARGET={}",
         std::env::var("TARGET").expect("Cargo target")
     );
-    keyfinder_build::build();
     tauri_build::try_build(
         tauri_build::Attributes::new()
             .app_manifest(tauri_build::AppManifest::new().commands(COMMANDS)),

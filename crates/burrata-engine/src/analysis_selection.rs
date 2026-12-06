@@ -3,13 +3,11 @@
 //! This path writes the hash-bound analysis cache only. Track metadata changes
 //! require a separate reviewed apply command and never retag source audio.
 
-use crate::{
-    stream_analysis::{
-        analyze_registered_asset, AnalysisMetric, AnalysisResource, ApplyAnalysisSelection,
-        WholeTrackAnalysis, MAX_ASSET_BYTES,
-    },
-    Store,
+use crate::stream_analysis::{
+    analyze_registered_asset, AnalysisMetric, AnalysisResource, ApplyAnalysisSelection,
+    WholeTrackAnalysis, MAX_ASSET_BYTES,
 };
+use burrata_store::storage::Store;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeSet, HashMap},
@@ -130,7 +128,7 @@ impl AnalysisSelectionJobs {
         }
 
         let jobs = Arc::clone(self);
-        tauri::async_runtime::spawn(async move {
+        burrata_core::rt::spawn(async move {
             let _writer_lease = writer_lease;
             jobs.update(&job_id, |job| job.state = "running".into());
             for asset_id in asset_ids {
@@ -222,7 +220,7 @@ impl AnalysisSelectionJobs {
         job_id: &str,
         asset_id: &str,
         selection: &ApplyAnalysisSelection,
-    ) -> Result<crate::models::Track, String> {
+    ) -> Result<burrata_core::models::Track, String> {
         let job = self.get(job_id)?;
         if !matches!(job.state.as_str(), "completed" | "running") {
             return Err("Wait for the selected analysis to finish before applying results".into());
@@ -339,10 +337,8 @@ fn hash_file(path: &Path) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        models::{LocalAsset, Track},
-        stream_analysis::{BpmMeasurement, KeyMeasurement},
-    };
+    use crate::stream_analysis::{BpmMeasurement, KeyMeasurement};
+    use burrata_core::models::{LocalAsset, Track};
     use std::collections::BTreeMap;
 
     fn track() -> Track {
@@ -427,8 +423,11 @@ mod tests {
     #[tokio::test]
     async fn forged_job_and_wrong_asset_cannot_apply_a_measurement() {
         let directory = tempfile::tempdir().unwrap();
-        let store =
-            crate::storage_open::open_store(&directory.path().join("library.sqlite")).unwrap();
+        let store = Store::open(
+            &directory.path().join("library.sqlite"),
+            std::sync::Arc::new(burrata_store::hooks::NoopStoreHooks),
+        )
+        .unwrap();
         let jobs = AnalysisSelectionJobs::default();
         assert!(jobs
             .apply(&store, "forged-job", "asset-a", &missing_only_selection())
@@ -447,8 +446,11 @@ mod tests {
     #[tokio::test]
     async fn apply_rejects_audio_that_changed_after_analysis() {
         let directory = tempfile::tempdir().unwrap();
-        let store =
-            crate::storage_open::open_store(&directory.path().join("library.sqlite")).unwrap();
+        let store = Store::open(
+            &directory.path().join("library.sqlite"),
+            std::sync::Arc::new(burrata_store::hooks::NoopStoreHooks),
+        )
+        .unwrap();
         let mut saved_track = track();
         saved_track.bpm = Some(100.0);
         saved_track.key = Some("C".into());

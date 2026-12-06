@@ -483,7 +483,6 @@ dependencies = [
  "cairo-rs",
  "cc",
  "chrono",
- "cmake",
  "csv",
  "dirs",
  "futures-util",
@@ -555,15 +554,30 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "burrata-core",
+ "burrata-keyfinder-sys",
  "burrata-providers",
+ "burrata-store",
+ "chrono",
  "futures-util",
+ "libc",
+ "lofty",
  "reqwest 0.12.28",
  "rodio",
  "serde",
  "serde_json",
+ "sha2",
  "stream-download",
+ "tempfile",
  "tokio",
  "uuid",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "burrata-keyfinder-sys"
+version = "0.1.0"
+dependencies = [
+ "cmake",
 ]
 
 [[package]]

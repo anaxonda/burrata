@@ -73,7 +73,7 @@ if [[ "$frontend_mode" == "release" ]]; then
     exit 1
   fi
 fi
-stale_source="$(find "$project_root/crates/burrata-core" "$project_root/crates/burrata-store" "$project_root/crates/burrata-providers" "$project_root/crates/burrata-engine" "$project_root/src-tauri/src" "$project_root/src-tauri/capabilities" "$project_root/src-tauri/permissions" -type f -newer "$app_binary" -print -quit)"
+stale_source="$(find "$project_root/crates/burrata-core" "$project_root/crates/burrata-store" "$project_root/crates/burrata-providers" "$project_root/crates/burrata-engine" "$project_root/crates/burrata-keyfinder-sys" "$project_root/src-tauri/src" "$project_root/src-tauri/capabilities" "$project_root/src-tauri/permissions" -type f -newer "$app_binary" -print -quit)"
 for input in "$project_root/Cargo.toml" "$project_root/Cargo.lock" "$project_root/.cargo/config.toml" "$project_root/src-tauri/Cargo.toml" "$project_root/src-tauri/build.rs" "$project_root/src-tauri/tauri.conf.json"; do
   if [[ "$input" -nt "$app_binary" ]]; then stale_source="$input"; break; fi
 done

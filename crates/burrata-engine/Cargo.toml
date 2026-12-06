@@ -7,16 +7,26 @@ publish = false
 
 [dependencies]
 burrata-core.workspace = true
+burrata-keyfinder-sys.workspace = true
+burrata-providers.workspace = true
+burrata-store.workspace = true
 axum = { version = "0.8", default-features = false }
+chrono.workspace = true
 futures-util = "0.3"
+libc = "0.2"
+lofty = "0.22"
 reqwest = { version = "0.12", features = ["json", "stream", "rustls-tls"], default-features = false }
 rodio = { version = "=0.22.2", default-features = false, features = ["playback", "symphonia-all"] }
 serde.workspace = true
 serde_json.workspace = true
+sha2 = "0.10"
 stream-download = { version = "=0.24.4", default-features = false, features = ["http", "reqwest", "reqwest-rustls", "temp-storage"] }
 tokio = { version = "1", features = ["full"] }
 uuid = { version = "1", features = ["v4"] }
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_JobObjects", "Win32_System_Threading"] }
+
 [dev-dependencies]
-burrata-providers.workspace = true
+tempfile = "3"
 tokio = { version = "1", features = ["full", "test-util"] }

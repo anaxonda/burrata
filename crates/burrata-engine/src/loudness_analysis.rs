@@ -3,7 +3,9 @@
 //! The caller must select the asset explicitly. This module never accepts a
 //! URL, launches a downloader, or modifies the audio file.
 
-use crate::{loudness::*, models::LocalAsset, tools};
+use crate::loudness::*;
+use burrata_core::models::LocalAsset;
+use burrata_providers::tools;
 use lofty::{
     file::{AudioFile, TaggedFileExt},
     probe::Probe,
@@ -1194,32 +1196,33 @@ mod tests {
             size_bytes: Some(bytes.len() as u64),
             bitrate_origin: None,
             processing: "ready".into(),
-            track: crate::models::Track::default(),
+            track: burrata_core::models::Track::default(),
         };
         read_local_tags(&asset).expect("Lofty reads the real Ogg OpusTags packet")
     }
 
     #[test]
     fn opus_r128_file_reader_rejects_duplicate_and_malformed_tags() {
-        let single =
-            read_bundled_opus_tags_fixture(include_bytes!("../fixtures/opus-r128-single.ogg"));
+        let single = read_bundled_opus_tags_fixture(include_bytes!(
+            "../../../src-tauri/fixtures/opus-r128-single.ogg"
+        ));
         assert!(single.opus_r128_track_tag_present);
         assert_eq!(single.opus_r128_track_gain_db, Some(6.0));
 
         let duplicate = read_bundled_opus_tags_fixture(include_bytes!(
-            "../fixtures/opus-r128-duplicate-identical.ogg"
+            "../../../src-tauri/fixtures/opus-r128-duplicate-identical.ogg"
         ));
         assert!(duplicate.opus_r128_track_tag_present);
         assert_eq!(duplicate.opus_r128_track_gain_db, None);
 
         let conflicting = read_bundled_opus_tags_fixture(include_bytes!(
-            "../fixtures/opus-r128-duplicate-conflicting.ogg"
+            "../../../src-tauri/fixtures/opus-r128-duplicate-conflicting.ogg"
         ));
         assert!(conflicting.opus_r128_track_tag_present);
         assert_eq!(conflicting.opus_r128_track_gain_db, None);
 
         let malformed = read_bundled_opus_tags_fixture(include_bytes!(
-            "../fixtures/opus-r128-invalid-whitespace.ogg"
+            "../../../src-tauri/fixtures/opus-r128-invalid-whitespace.ogg"
         ));
         assert!(malformed.opus_r128_track_tag_present);
         assert_eq!(malformed.opus_r128_track_gain_db, None);

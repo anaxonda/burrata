@@ -14,20 +14,20 @@ set(ENABLE_OPENMP OFF CACHE BOOL "Keep analyzer single threaded" FORCE)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 set(CMAKE_INSTALL_LIBDIR lib CACHE STRING "Use a stable native library path" FORCE)
 
-add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../vendor/fftw fftw)
+add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../../../src-tauri/vendor/fftw fftw)
 add_library(FFTW3::fftw3 ALIAS fftw3)
 set(FFTW3_LIBRARY fftw3)
-set(FFTW3_INCLUDE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../vendor/fftw/api)
+set(FFTW3_INCLUDE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../../../src-tauri/vendor/fftw/api)
 set(FFTW3_FOUND TRUE)
 target_include_directories(fftw3 PUBLIC
-  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/../vendor/fftw/api>
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/../../../src-tauri/vendor/fftw/api>
   $<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}/fftw>
   $<INSTALL_INTERFACE:include>)
-add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../vendor/libkeyfinder keyfinder)
+add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../../../src-tauri/vendor/libkeyfinder keyfinder)
 
 add_library(burrata_keyfinder_ffi STATIC keyfinder_ffi.cpp)
 target_include_directories(burrata_keyfinder_ffi PRIVATE
-  ${CMAKE_CURRENT_SOURCE_DIR}/../vendor/libkeyfinder/src)
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../../src-tauri/vendor/libkeyfinder/src)
 target_link_libraries(burrata_keyfinder_ffi PUBLIC keyfinder)
 target_compile_features(burrata_keyfinder_ffi PRIVATE cxx_std_11)
 install(TARGETS burrata_keyfinder_ffi

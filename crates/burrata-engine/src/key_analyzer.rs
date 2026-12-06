@@ -5,31 +5,11 @@
 use burrata_providers::media::KeyAnalyzer;
 use std::sync::Arc;
 
-unsafe extern "C" {
-    fn burrata_keyfinder_analyze(
-        samples: *const f32,
-        sample_count: usize,
-        sample_rate: u32,
-        profile_fit: *mut f64,
-        profile_margin: *mut f64,
-    ) -> i32;
-}
-
 pub struct NativeKeyAnalyzer;
 
 impl KeyAnalyzer for NativeKeyAnalyzer {
     fn analyze(&self, samples: &[f32], sample_rate: u32) -> (i32, f64, f64) {
-        let (mut profile_fit, mut profile_margin) = (0.0, 0.0);
-        let value = unsafe {
-            burrata_keyfinder_analyze(
-                samples.as_ptr(),
-                samples.len(),
-                sample_rate,
-                &mut profile_fit,
-                &mut profile_margin,
-            )
-        };
-        (value, profile_fit, profile_margin)
+        burrata_keyfinder_sys::analyze(samples, sample_rate)
     }
 }
 
@@ -41,7 +21,7 @@ pub fn native() -> Arc<dyn KeyAnalyzer> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::media::{self, estimate_key, estimate_key_with_diagnostics};
+    use burrata_providers::media::{self, estimate_key, estimate_key_with_diagnostics};
 
     #[test]
     fn key_estimate_accepts_tonal_audio_and_rejects_silence_and_clicks() {
@@ -90,7 +70,7 @@ mod tests {
         );
         assert_eq!(silent_diagnostics.windows.len(), 5);
         let silent_track = media::add_key_analysis(
-            &crate::models::Track::default(),
+            &burrata_core::models::Track::default(),
             silent_estimate,
             Some(silent_diagnostics),
             None,

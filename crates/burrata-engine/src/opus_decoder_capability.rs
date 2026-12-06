@@ -29,9 +29,10 @@ const CAPABILITY_PROBE_SCHEMA_VERSION: u32 = 1;
 const SAMPLE_RATE: u32 = 48_000;
 const CHANNELS: usize = 2;
 
-const FIXTURE_ZERO: &[u8] = include_bytes!("../fixtures/opus-zero.ogg");
-const FIXTURE_PLUS_6_DB: &[u8] = include_bytes!("../fixtures/opus-plus6.ogg");
-const FIXTURE_R128_COMMENT: &[u8] = include_bytes!("../fixtures/opus-r128-comment.ogg");
+const FIXTURE_ZERO: &[u8] = include_bytes!("../../../src-tauri/fixtures/opus-zero.ogg");
+const FIXTURE_PLUS_6_DB: &[u8] = include_bytes!("../../../src-tauri/fixtures/opus-plus6.ogg");
+const FIXTURE_R128_COMMENT: &[u8] =
+    include_bytes!("../../../src-tauri/fixtures/opus-r128-comment.ogg");
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct ExecutableIdentity {
@@ -211,7 +212,7 @@ async fn executable_identity(path: PathBuf) -> Option<ExecutableIdentity> {
 
 /// Rehashes the exact path at decoder launch, after policy planning, so a
 /// same-path replacement cannot keep using the stale capability fingerprint.
-pub(crate) fn executable_matches_fingerprint(path: &Path, fingerprint: &str) -> bool {
+pub fn executable_matches_fingerprint(path: &Path, fingerprint: &str) -> bool {
     if fingerprint.len() != 64 || !fingerprint.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return false;
     }
@@ -220,7 +221,7 @@ pub(crate) fn executable_matches_fingerprint(path: &Path, fingerprint: &str) -> 
 }
 
 fn configure_probe_process_group(command: &mut Command) {
-    crate::tools::configure_no_console_tokio(command);
+    burrata_providers::tools::configure_no_console_tokio(command);
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -429,7 +430,7 @@ async fn kill_and_reap_family(child: &mut Child, process_family: &mut ProcessFam
 /// Checks a capability only for the configured executable used by this
 /// selected local source. A missing identity or pending/unsupported probe is
 /// always fail-closed. Unknown capability starts one detached bounded probe.
-pub(crate) async fn bounded_command_output(
+pub async fn bounded_command_output(
     command: &mut Command,
     stdout_limit: usize,
     stderr_limit: usize,
@@ -471,7 +472,7 @@ pub(crate) async fn bounded_command_output(
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct QualifiedDecoder {
+pub struct QualifiedDecoder {
     pub executable_path: PathBuf,
     pub executable_sha256: String,
     pub probe_schema_version: u32,
@@ -527,7 +528,7 @@ fn ensure_probe_started(identity: ExecutableIdentity) {
 
 /// Probe the final local file with a caller-configured ffprobe. This only
 /// identifies codec/container; it never trusts source metadata or tag text.
-pub(crate) async fn probe_ogg_opus(
+pub async fn probe_ogg_opus(
     ffprobe: &Path,
     input: &Path,
     cancel: &mut watch::Receiver<bool>,
@@ -573,7 +574,7 @@ pub(crate) async fn probe_ogg_opus(
     )
 }
 
-pub(crate) async fn confirmed_executable(executable: &Path) -> Option<QualifiedDecoder> {
+pub async fn confirmed_executable(executable: &Path) -> Option<QualifiedDecoder> {
     let identity = executable_identity(executable.to_owned()).await?;
     ensure_probe_started(identity.clone());
     let cache = capabilities()
@@ -584,7 +585,7 @@ pub(crate) async fn confirmed_executable(executable: &Path) -> Option<QualifiedD
 
 /// Explicit analysis may wait for the same bounded background test, but it
 /// remains cancellable and never records an unqualified Opus analysis.
-pub(crate) async fn wait_for_qualified_decoder(
+pub async fn wait_for_qualified_decoder(
     executable: &Path,
     cancel: &mut watch::Receiver<bool>,
 ) -> Option<QualifiedDecoder> {
