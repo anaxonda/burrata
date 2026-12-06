@@ -25,7 +25,7 @@ use burrata_service::{
     },
     support::{
         acquisition_preferences, assess_download_source_with_saved_settings, dry_run_requested,
-        planned_change, radio_station_track, safe_job,
+        planned_change, radio_station_track, safe_job, update_acquisition_preferences,
     },
     tracks::{
         bounded_query_track_page, project_query_track, query_track_availability,
@@ -6690,14 +6690,6 @@ impl AutomationService {
                 )
                 .map_err(|e| ToolError::failed(e.to_string()))?
             }
-            "list_track_files" => {
-                let track_id = str_arg(&a, "trackId", 300)?;
-                let files = self
-                    .store
-                    .list_track_files(&track_id)
-                    .map_err(ToolError::failed)?;
-                serde_json::to_value(files).map_err(|e| ToolError::failed(e.to_string()))?
-            }
             "choose_play_anyway_source" => {
                 let track_id = str_arg(&a, "trackId", 300)?;
                 let candidate_id = str_arg(&a, "candidateId", 120)?;
@@ -7643,67 +7635,6 @@ impl AutomationService {
                 serde_json::to_value(bookmark)
                     .map_err(|error| ToolError::failed(error.to_string()))?
             }
-            "list_library_entities" => {
-                let kind = a.get("kind").and_then(Value::as_str).unwrap_or("artist");
-                let query = a.get("query").and_then(Value::as_str).unwrap_or("");
-                let limit = usize_arg(&a, "limit", 200)?.unwrap_or(50).max(1);
-                let offset = usize_arg(&a, "offset", 1_000_000)?.unwrap_or(0);
-                let page = self
-                    .store
-                    .list_library_entities(kind, None, query, limit, offset)
-                    .map_err(ToolError::failed)?;
-                serde_json::to_value(page).map_err(|error| ToolError::failed(error.to_string()))?
-            }
-            "set_live_bpm_enabled" => {
-                let enabled = a
-                    .get("enabled")
-                    .and_then(Value::as_bool)
-                    .ok_or_else(|| ToolError::bad("enabled must be a boolean"))?;
-                let preferences = update_acquisition_preferences(&self.store, Some(enabled), None)
-                    .map_err(ToolError::failed)?;
-                let _ = self.emit_event("acquisition-preferences-changed", preferences.clone());
-                preferences
-            }
-            "set_download_layout" => {
-                let layout = match str_arg(&a, "layout", 32)?.as_str() {
-                    "flat" => DownloadLayout::Flat,
-                    "playlist" => DownloadLayout::Playlist,
-                    "artistAlbum" | "lidarrJellyfin" => DownloadLayout::LidarrJellyfin,
-                    _ => {
-                        return Err(ToolError::bad(
-                            "layout must be flat, artistAlbum, playlist, or lidarrJellyfin",
-                        ))
-                    }
-                };
-                if dry_run_requested(&a)? {
-                    let settings = self.store.settings().map_err(ToolError::failed)?;
-                    return Ok(planned_change(
-                        "set_download_layout",
-                        json!({
-                            "previousLayout":settings.download_layout,
-                            "downloadLayout":layout,
-                            "changed":settings.download_layout != layout
-                        }),
-                    ));
-                }
-                let preferences = update_acquisition_preferences(&self.store, None, Some(layout))
-                    .map_err(ToolError::failed)?;
-                let _ = self.emit_event("acquisition-preferences-changed", preferences.clone());
-                preferences
-            }
-            "set_playback_diagnostics_enabled" => {
-                let enabled = a
-                    .get("enabled")
-                    .and_then(Value::as_bool)
-                    .ok_or_else(|| ToolError::bad("enabled is required"))?;
-                let mut settings = self.store.settings().map_err(ToolError::failed)?;
-                settings.playback_diagnostics_enabled = enabled;
-                self.store
-                    .save_settings(&settings)
-                    .map_err(ToolError::failed)?;
-                crate::playback_diagnostics::set_enabled(enabled);
-                json!(crate::playback_diagnostics::status())
-            }
             "download_candidate" => {
                 let track_id = str_arg(&a, "trackId", 300)?;
                 let track = self
@@ -8548,26 +8479,6 @@ fn playlist_dry_run_additions(
         }
         Ok(additions)
     })
-}
-
-fn update_acquisition_preferences(
-    store: &Store,
-    live_bpm_enabled: Option<bool>,
-    download_layout: Option<DownloadLayout>,
-) -> Result<Value, String> {
-    // Always load a fresh complete settings value before changing these narrow
-    // fields so secrets, paths, and unrelated user preferences stay intact.
-    let mut settings = store.settings().map_err(|error| error.to_string())?;
-    if let Some(enabled) = live_bpm_enabled {
-        settings.live_bpm_enabled = enabled;
-    }
-    if let Some(layout) = download_layout {
-        settings.download_layout = layout;
-    }
-    store
-        .save_settings(&settings)
-        .map_err(|error| error.to_string())?;
-    Ok(acquisition_preferences(&settings))
 }
 
 fn webview_stereo_diagnostic_environment_enabled() -> bool {

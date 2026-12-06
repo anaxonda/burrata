@@ -3,7 +3,7 @@ use crate::{
     tracks::{required_track, strip_file_fields},
     CommandError,
 };
-use burrata_core::models::{Candidate, DownloadJob, Settings, Track};
+use burrata_core::models::{Candidate, DownloadJob, DownloadLayout, Settings, Track};
 use burrata_store::storage::Store;
 use serde_json::{json, Value};
 
@@ -87,4 +87,24 @@ pub fn radio_station_track(station: &burrata_providers::radio::RadioStation) -> 
         }),
         ..Track::default()
     }
+}
+
+pub fn update_acquisition_preferences(
+    store: &Store,
+    live_bpm_enabled: Option<bool>,
+    download_layout: Option<DownloadLayout>,
+) -> Result<Value, String> {
+    // Always load a fresh complete settings value before changing these narrow
+    // fields so secrets, paths, and unrelated user preferences stay intact.
+    let mut settings = store.settings().map_err(|error| error.to_string())?;
+    if let Some(enabled) = live_bpm_enabled {
+        settings.live_bpm_enabled = enabled;
+    }
+    if let Some(layout) = download_layout {
+        settings.download_layout = layout;
+    }
+    store
+        .save_settings(&settings)
+        .map_err(|error| error.to_string())?;
+    Ok(acquisition_preferences(&settings))
 }

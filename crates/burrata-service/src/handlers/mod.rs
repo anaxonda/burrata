@@ -9,6 +9,7 @@ mod downloads;
 mod history;
 mod library;
 mod radio;
+mod settings;
 
 type Call =
     for<'a> fn(&'a ServiceCtx, &'a str, Value) -> BoxFuture<'a, Result<Value, CommandError>>;
@@ -19,6 +20,7 @@ const GROUPS: &[(&[&str], Call)] = &[
     (artists::NAMES, artists::call),
     (downloads::NAMES, downloads::call),
     (radio::NAMES, radio::call),
+    (settings::NAMES, settings::call),
 ];
 
 /// Whether `name` has been migrated to a service handler.
