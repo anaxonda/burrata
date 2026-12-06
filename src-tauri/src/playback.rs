@@ -7424,6 +7424,19 @@ impl PlaybackService {
         if let (Some(track), Some(candidate)) = (s.track(), candidate.as_mut()) {
             attach_search_chapters(track, candidate, p.duration);
         }
+        let mut filled_candidate = None;
+        if let Some(resolved) = candidate.as_ref() {
+            let index = s.index;
+            let now = chrono::Utc::now().to_rfc3339();
+            if let Some(queued) = s.queue.get_mut(index) {
+                if crate::youtube_autoplay_metadata::fill_track(queued, resolved, &now) {
+                    filled_candidate = Some(resolved.clone());
+                }
+            }
+            if filled_candidate.is_some() {
+                s.queue_revision = s.queue_revision.wrapping_add(1);
+            }
+        }
         s.candidate = candidate;
         s.explicit_source = explicit_source;
         s.bypass_failed_local = false;
@@ -7444,6 +7457,12 @@ impl PlaybackService {
         drop(s);
         if let Ok(mut context) = self.inner.loudness_album_context.lock() {
             *context = active_album_context;
+        }
+        if let Some(filled) = filled_candidate {
+            let store = self.inner.store.clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                crate::youtube_autoplay_metadata::update_saved_row(&store, &filled);
+            });
         }
         true
     }

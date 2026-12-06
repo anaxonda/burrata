@@ -581,13 +581,20 @@ struct FreshPlayerIdentity {
     title: String,
     channel_name: String,
     channel_id: Option<String>,
+    // Bounded `youtubeMusicFields` of the same player response.
+    music_fields: Value,
 }
 impl Resolved {
     fn into_explicit_audio(self) -> DirectResolved {
         let title = self.fresh_identity.title.clone();
         let source_channel_id = self.fresh_identity.channel_id.clone();
         let valid_until_unix_ms = self.valid_until_unix_ms;
+        let music_fields = self.fresh_identity.music_fields.clone();
         let (mut audio, _) = self.into_preview_audio();
+        audio.source_metadata = Some(json!({
+            "resolvedProviderId": audio.resolved_provider_id.clone(),
+            crate::youtube_autoplay_metadata::FIELDS_KEY: music_fields,
+        }));
         // This is the title from the same fresh player response and ID. Never
         // substitute the requested title or infer artist/channel verification.
         audio.resolved_title = Some(title);
@@ -823,6 +830,11 @@ fn select_audio(body: &Value, request: &Request, now: f64) -> Result<Resolved> {
                 .as_str()
                 .filter(|value| !value.trim().is_empty())
                 .map(str::to_owned),
+            music_fields: crate::youtube_autoplay_metadata::direct_music_fields(
+                &request.video_id,
+                metadata,
+                &body["microformat"]["playerMicroformatRenderer"],
+            ),
         },
         report: SafeReport {
             profile: "VISIONOS_0_1",
@@ -1078,6 +1090,31 @@ mod tests {
     }
 
     #[test]
+    fn direct_explicit_audio_carries_topic_artist_artwork_and_microformat() {
+        let mut response = body();
+        response["videoDetails"]["author"] = json!("Some Artist - Topic");
+        response["videoDetails"]["thumbnail"] = json!({"thumbnails":[
+            {"url":"https://i.ytimg.com/vi/uZGRATckoBM/default.jpg"},
+            {"url":"http://insecure.invalid/x.jpg"},
+            {"url":"https://i.ytimg.com/vi/uZGRATckoBM/maxresdefault.jpg"}]});
+        response["microformat"] = json!({"playerMicroformatRenderer":
+            {"category":"Music","publishDate":"2020-01-02"}});
+        let direct = select_audio(&response, &request(), 1_000_000.)
+            .unwrap()
+            .into_explicit_audio();
+        let metadata = direct.audio.source_metadata.unwrap();
+        let fields = &metadata[crate::youtube_autoplay_metadata::FIELDS_KEY];
+        assert_eq!(fields["topicArtist"], "Some Artist");
+        assert_eq!(
+            fields["artworkUrl"],
+            "https://i.ytimg.com/vi/uZGRATckoBM/maxresdefault.jpg"
+        );
+        assert_eq!(fields["category"], "Music");
+        assert_eq!(fields["publishDate"], "2020-01-02");
+        assert!(fields.get("album").is_none() && fields.get("artist").is_none());
+    }
+
+    #[test]
     fn fresh_player_identity_is_retained_privately_without_new_proof_claims() {
         let mut response = body();
         let title = "private-title https://private.invalid/?token=private-token";
@@ -1149,7 +1186,14 @@ mod tests {
             assert_eq!(direct.audio.selected_format_id.as_deref(), Some("251"));
             assert_eq!(direct.audio.codec.as_deref(), Some("opus"));
             assert!(!direct.audio.selected_format_has_video);
-            assert!(direct.audio.source_metadata.is_none());
+            let metadata = direct.audio.source_metadata.as_ref().unwrap();
+            assert_eq!(metadata["resolvedProviderId"], "uZGRATckoBM");
+            let fields = &metadata[crate::youtube_autoplay_metadata::FIELDS_KEY];
+            assert_eq!(fields["videoId"], "uZGRATckoBM");
+            assert_eq!(fields["channelName"], "Fixture author");
+            assert!(fields.get("topicArtist").is_none());
+            assert!(fields.get("artist").is_none());
+            assert!(fields.get("album").is_none());
             assert!(direct.audio.provider_session.is_none());
             assert!(direct.audio.chapters.is_none());
             let safe = format!("{direct:?}");

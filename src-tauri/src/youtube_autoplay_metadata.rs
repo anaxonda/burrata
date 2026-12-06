@@ -54,6 +54,81 @@ fn topic_artist(info: &Value) -> Option<String> {
     })
 }
 
+/// Bounded music fields of the direct player response (`videoDetails` plus the
+/// optional `microformat.playerMicroformatRenderer`). YouTube gives no artist or
+/// album here, so only a Topic channel yields an artist; `channelName` feeds the
+/// caption fallback in `fill_track`.
+pub(crate) fn direct_music_fields(video_id: &str, details: &Value, microformat: &Value) -> Value {
+    let mut fields = serde_json::Map::new();
+    fields.insert("videoId".into(), json!(video_id));
+    if let Some(author) = clean(&details["author"], 256) {
+        if let Some(artist) = author
+            .strip_suffix(" - Topic")
+            .map(str::trim)
+            .filter(|a| !a.is_empty())
+        {
+            fields.insert("topicArtist".into(), json!(artist));
+        }
+        fields.insert("channelName".into(), json!(author));
+    }
+    if let Some(url) = best_https_thumbnail(&Value::Null, &details["thumbnail"]["thumbnails"]) {
+        fields.insert("artworkUrl".into(), json!(url));
+    }
+    if let Some(category) = clean(&microformat["category"], 128) {
+        fields.insert("category".into(), json!(category));
+    }
+    if let Some(date) = clean(&microformat["publishDate"], 40) {
+        fields.insert("publishDate".into(), json!(date));
+    }
+    Value::Object(fields)
+}
+
+/// Accent- and case-folded comparison key.
+fn fold(text: &str) -> String {
+    use icu_normalizer::DecomposingNormalizerBorrowed;
+    DecomposingNormalizerBorrowed::new_nfd()
+        .normalize(text)
+        .to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// The leading segment of an "Artist - Title" caption, as written.
+fn caption_first_segment(title: &str) -> Option<&str> {
+    let position = [" - ", " \u{2013} ", " \u{2014} "]
+        .into_iter()
+        .filter_map(|separator| title.find(separator))
+        .min()?;
+    let first = title[..position].trim();
+    let rest_start = position + title[position..].find(' ')? + 1;
+    let rest = title[rest_start..]
+        .trim_start_matches(['-', '\u{2013}', '\u{2014}'])
+        .trim();
+    (!first.is_empty() && !rest.is_empty()).then_some(first)
+}
+
+/// The caption's leading segment, only when it names the channel itself.
+fn caption_channel_artist(track: &Track, fields: &Value) -> Option<String> {
+    let first = caption_first_segment(&track.title)?;
+    let key = fold(first);
+    if key.is_empty() {
+        return None;
+    }
+    let provenance = &track.provenance;
+    [
+        &fields["channelName"],
+        &provenance["uploader"],
+        &provenance["channel"],
+    ]
+    .into_iter()
+    .filter_map(|value| value.as_str())
+    .map(|name| name.trim().strip_suffix(" - Topic").unwrap_or(name.trim()))
+    .any(|name| fold(name) == key)
+    .then(|| first.to_owned())
+}
+
 /// Bounded music fields of one yt-dlp extraction response.
 pub(crate) fn extractor_music_fields(info: &Value) -> Option<Value> {
     let video_id = info["id"]
@@ -142,6 +217,9 @@ pub(crate) fn fill_track(track: &mut Track, candidate: &Candidate, captured_at: 
         {
             track.artist = artist.to_owned();
             sources.push(("artist", "topicChannel"));
+        } else if let Some(artist) = caption_channel_artist(track, fields) {
+            track.artist = artist;
+            sources.push(("artist", "captionChannelMatch"));
         }
     }
     for (name, blocked, slot, key) in [
@@ -448,5 +526,89 @@ mod tests {
             fallback_thumbnail("EaSdMWyQwF8"),
             "https://i.ytimg.com/vi/EaSdMWyQwF8/hqdefault.jpg"
         );
+    }
+
+    fn caption_candidate(channel: &str) -> Candidate {
+        Candidate {
+            id: "youtube:mhxysxREVlc".into(),
+            provider: "youtube".into(),
+            url: "https://www.youtube.com/watch?v=mhxysxREVlc".into(),
+            source_metadata: Some(json!({
+                "resolvedProviderId": "mhxysxREVlc",
+                FIELDS_KEY: direct_music_fields(
+                    "mhxysxREVlc",
+                    &json!({"author": channel}),
+                    &Value::Null,
+                ),
+            })),
+            ..Candidate::default()
+        }
+    }
+
+    fn caption_row(title: &str) -> Track {
+        Track {
+            id: "youtube:mhxysxREVlc".into(),
+            provider: "youtube".into(),
+            provider_id: "mhxysxREVlc".into(),
+            title: title.into(),
+            provenance: json!({"sourceKind": "audioSearch", "uploader": "Goran Bregovic"}),
+            ..Track::default()
+        }
+    }
+
+    #[test]
+    fn direct_fields_use_topic_author_and_ignore_other_authors() {
+        let topic =
+            direct_music_fields("v", &json!({"author": "Some Artist - Topic"}), &Value::Null);
+        assert_eq!(topic["topicArtist"], "Some Artist");
+        let plain = direct_music_fields("v", &json!({"author": "Some Label"}), &Value::Null);
+        assert!(plain.get("topicArtist").is_none());
+        assert_eq!(plain["channelName"], "Some Label");
+    }
+
+    #[test]
+    fn caption_matching_the_channel_sets_the_artist_but_keeps_the_title() {
+        let title = "Goran Bregovi\u{107} - Ederlezi avela - (audio) - 1988";
+        let mut row = caption_row(title);
+        assert!(fill_track(
+            &mut row,
+            &caption_candidate("Goran Bregovic"),
+            "now"
+        ));
+        assert_eq!(row.artist, "Goran Bregovi\u{107}");
+        assert_eq!(row.title, title);
+        let source = &row.provenance["fieldSources"]["artist"];
+        assert_eq!(source["basis"], "captionChannelMatch");
+        assert_eq!(source["verified"], false);
+        assert_eq!(source["provider"], "youtube");
+        let mut dashes = caption_row("Goran Bregovic \u{2013} Kalashnikov");
+        assert!(fill_track(
+            &mut dashes,
+            &caption_candidate("Goran Bregovic - Topic"),
+            "now"
+        ));
+        assert_eq!(dashes.artist, "Goran Bregovic");
+        // Stored provenance uploader also suffices.
+        let mut stored = caption_row("Goran Bregovic \u{2014} Kalashnikov");
+        assert!(fill_track(&mut stored, &caption_candidate("Other"), "now"));
+        assert_eq!(stored.artist, "Goran Bregovic");
+    }
+
+    #[test]
+    fn caption_fallback_has_negatives() {
+        let mismatch = |title: &str, channel: &str| {
+            let mut row = caption_row(title);
+            row.provenance = json!({});
+            fill_track(&mut row, &caption_candidate(channel), "now");
+            row.artist
+        };
+        assert_eq!(mismatch("Someone Else - Song", "Goran Bregovic"), "");
+        assert_eq!(mismatch("No Viviré - Gipsy Kings", "Gipsy Kings"), "");
+        assert_eq!(mismatch("Goran Bregovic Ederlezi", "Goran Bregovic"), "");
+        assert_eq!(mismatch("Goran Bregovic - ", "Goran Bregovic"), "");
+        let mut manual = caption_row("Goran Bregovic - Song");
+        manual.provenance["manualFields"] = json!({"artist": true});
+        fill_track(&mut manual, &caption_candidate("Goran Bregovic"), "now");
+        assert_eq!(manual.artist, "");
     }
 }
