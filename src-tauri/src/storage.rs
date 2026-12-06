@@ -11147,7 +11147,7 @@ mod tests {
             assert!(!reader.is_autocommit());
         }
         let mut settings = store.settings().unwrap();
-        settings.playback_startup_timeout_seconds = 33;
+        settings.playback_startup_timeout_seconds = 45;
         store.save_settings(&settings).unwrap();
         assert!(wal_len(&wal) > 0);
         let budget = std::time::Duration::from_millis(100);
@@ -11169,7 +11169,7 @@ mod tests {
         assert_eq!(wal_len(&wal), 0);
         assert_eq!(
             store.settings().unwrap().playback_startup_timeout_seconds,
-            33
+            45
         );
     }
 
