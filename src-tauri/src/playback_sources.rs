@@ -5752,14 +5752,7 @@ fn note_youtube_music_verified_alternate(
     }
 }
 
-pub(crate) fn exact_youtube_music_selection(track: &Track) -> bool {
-    let id = &track.provider_id;
-    track.provider == "youtube"
-        && track.provenance["catalogProvider"] == "youtube-music"
-        && valid_youtube_video_id(id)
-        && track.id == format!("youtube:{id}")
-        && track.source_url == format!("https://www.youtube.com/watch?v={id}")
-}
+pub(crate) use burrata_core::playback_selection::exact_youtube_music_selection;
 
 const EXACT_ALBUM_LENGTH_TOLERANCE_SECONDS: f64 = 2.0;
 
@@ -5893,28 +5886,7 @@ fn exact_bandcamp_artist_release_selection(track: &Track) -> bool {
     crate::bandcamp::requires_artist_release_proof(track, &linked)
 }
 
-pub(crate) fn source_resolution_is_pinned(
-    track: &Track,
-    selected: bool,
-    _settings: &Settings,
-    local_path_pins: bool,
-) -> bool {
-    let playback_mode = track.provenance["playbackMode"].as_str();
-    selected
-        || (local_path_pins && track.local_path.is_some())
-        || matches!(
-            track.provider.as_str(),
-            "radio" | "local" | "upload" | "slsk" | "slskd"
-        )
-        || track.playback_range.is_some()
-        || (playback_mode == Some("source") && !automatic_browser_source_mode(track))
-        || track.provenance["userSelectedSource"].as_bool() == Some(true)
-        || track.provenance["explicitSourceLock"].as_bool() == Some(true)
-        || matches!(
-            track.provenance["sourceKind"].as_str(),
-            Some("youtubeRadio" | "upload" | "uploaded" | "localUpload")
-        )
-}
+pub(crate) use burrata_core::playback_selection::source_resolution_is_pinned;
 
 fn duration_prepass_needed(track: &Track, selected: bool, settings: &Settings) -> bool {
     track.duration_seconds.is_none()
@@ -5973,12 +5945,7 @@ fn failed_unlocked_audio_search_candidate(
             .any(|failed| failed.provider == candidate.provider && failed.id == candidate.id)
 }
 
-fn automatic_browser_source_mode(track: &Track) -> bool {
-    track.provenance["browserImport"].as_bool() == Some(true)
-        && track.provenance["captureProvider"].as_str() == Some("youtube")
-        && track.provenance["playbackMode"].as_str() == Some("source")
-        && track.provenance["manualFields"]["playbackMode"].as_bool() != Some(true)
-}
+pub(crate) use burrata_core::playback_selection::automatic_browser_source_mode;
 
 fn catalog_source_replaceable(track: &Track) -> bool {
     track.playback_range.is_none()
@@ -11591,39 +11558,7 @@ pub(crate) fn recognition_request_fingerprint(
     policy_matching::request_fingerprint(track, level)
 }
 
-pub(crate) fn recording_identity_fingerprint(track: &Track) -> Option<String> {
-    let normalize = |value: Option<&str>| {
-        value
-            .unwrap_or_default()
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ")
-            .to_lowercase()
-    };
-    let duration_ms = track
-        .duration_seconds
-        .filter(|value| value.is_finite() && *value > 0.0)
-        .map(|value| (value * 1000.0).round() as i64);
-    let range = track.playback_range.as_ref().map(|range| {
-        json!({
-            "parentTrackId": range.parent_track_id,
-            "chapterId": range.chapter_id,
-            "startMs": (range.start_time * 1000.0).round() as i64,
-            "endMs": (range.end_time * 1000.0).round() as i64,
-        })
-    });
-    let identity = json!({
-        "title": normalize(Some(&track.title)),
-        "artist": normalize(Some(&track.artist)),
-        "albumArtist": normalize(track.album_artist.as_deref()),
-        "version": normalize(track.version.as_deref()),
-        "durationMs": duration_ms,
-        "isrc": track.isrc.as_deref().map(|value| value.chars().filter(|ch| !ch.is_whitespace()).collect::<String>().to_ascii_uppercase()),
-        "playbackRange": range,
-    });
-    let bytes = serde_json::to_vec(&identity).ok()?;
-    Some(format!("{:x}", Sha256::digest(bytes)))
-}
+pub(crate) use burrata_core::track_fingerprint::recording_identity_fingerprint;
 
 /// Correlate diagnostic events for one provider candidate without exporting its
 /// provider ID, title, URL, or other source metadata.

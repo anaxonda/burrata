@@ -28,39 +28,9 @@ const MAX_SOURCE_DURATION: f64 = 3000.0;
 const MAX_ALBUM_DURATION_DELTA: f64 = 2.0;
 const MAX_BOUNDARY_UNCERTAINTY: f64 = 2.0;
 
-pub(crate) fn request_fingerprint_with_options(
-    track: &Track,
-    level: crate::recording_match::MatchLevel,
-    options: crate::recording_match::FlexibleMatchingOptions,
-) -> String {
-    let identity = json!({
-        "id": track.id,
-        "provider": track.provider,
-        "providerId": track.provider_id,
-        "sourceUrl": track.source_url,
-        "title": track.title,
-        "artist": track.artist,
-        "album": track.album,
-        "albumArtist": track.album_artist,
-        "version": track.version,
-        "duration": track.duration_seconds,
-        "isrc": track.isrc,
-        "artistCredits": track.provenance.get("artistCredits").cloned().unwrap_or(Value::Null),
-        "artistCreditIds": track.provenance.get("artistCreditIds").cloned().unwrap_or(Value::Null),
-        "recordingIdentity": track.provenance.get("identity").cloned().unwrap_or(Value::Null),
-        "level": level,
-        "flexibleOptions": options,
-        "evaluator": crate::recording_match::EVALUATOR_VERSION,
-    });
-    format!("{:x}", Sha256::digest(identity.to_string().as_bytes()))
-}
-
-pub(crate) fn request_fingerprint(
-    track: &Track,
-    level: crate::recording_match::MatchLevel,
-) -> String {
-    request_fingerprint_with_options(track, level, Default::default())
-}
+pub(crate) use burrata_core::track_fingerprint::{
+    request_fingerprint, request_fingerprint_with_options,
+};
 
 pub(crate) fn asset_proof_is_eligible_with_options(
     track: &Track,

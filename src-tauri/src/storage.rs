@@ -169,12 +169,12 @@ fn asset_claim_filename(path: &str) -> Option<std::ffi::OsString> {
 
 fn canonical_asset_claim(path: &str) -> Option<String> {
     let canonical = std::fs::canonicalize(path).ok()?;
-    Some(crate::library_files::asset_path_key(canonical.to_str()?).into_owned())
+    Some(burrata_core::relocate_log::asset_path_key(canonical.to_str()?).into_owned())
 }
 
 impl RegisteredAssetPaths {
     fn insert(&mut self, path: &str, asset_id: String, recording_id: String) {
-        let key = crate::library_files::asset_path_key(path).into_owned();
+        let key = burrata_core::relocate_log::asset_path_key(path).into_owned();
         if let Some(name) = asset_claim_filename(path) {
             self.by_name
                 .entry(name)
@@ -196,7 +196,7 @@ impl RegisteredAssetPaths {
     }
 
     pub(crate) fn other_recording(&self, path: &str, asset_id: &str) -> Option<&str> {
-        let key = crate::library_files::asset_path_key(path);
+        let key = burrata_core::relocate_log::asset_path_key(path);
         if let Some(owner) = self.owner_of_key(&key, asset_id) {
             return Some(owner);
         }
@@ -205,7 +205,7 @@ impl RegisteredAssetPaths {
         let aliases = self.by_name.get(&asset_claim_filename(path)?)?;
         let mut canonical = None;
         for alias in aliases {
-            let alias_key = crate::library_files::asset_path_key(alias);
+            let alias_key = burrata_core::relocate_log::asset_path_key(alias);
             if alias_key == key {
                 continue;
             }
@@ -230,7 +230,7 @@ impl RegisteredAssetPaths {
     fn replace(&mut self, old_path: &str, new_path: &str, asset_id: &str, recording_id: &str) {
         if let Some(owners) = self
             .by_path
-            .get_mut(crate::library_files::asset_path_key(old_path).as_ref())
+            .get_mut(burrata_core::relocate_log::asset_path_key(old_path).as_ref())
         {
             owners.retain(|(id, _)| id != asset_id);
         }
@@ -2920,7 +2920,7 @@ impl Store {
         }
         let stamp =
             Self::local_notice_file_stamp(&stored.path).ok_or("Local asset file is unavailable")?;
-        if crate::media::hash_file(std::path::Path::new(&stored.path))
+        if burrata_core::file_identity::hash_file(std::path::Path::new(&stored.path))
             .ok()
             .as_deref()
             != Some(stored.hash.as_str())
@@ -2929,7 +2929,7 @@ impl Store {
             return Err("Local asset changed before notice publication".into());
         }
         let fingerprint = |track: &Track| {
-            crate::playback_sources::recording_identity_fingerprint(track)
+            burrata_core::track_fingerprint::recording_identity_fingerprint(track)
                 .ok_or_else(|| "Missing recording fingerprint".to_owned())
         };
         let value = serde_json::json!({"schemaVersion":1,"assetId":asset.id,"assetHash":asset.hash,
@@ -2959,7 +2959,7 @@ impl Store {
             return Ok(None);
         };
         let fingerprint =
-            |track: &Track| crate::playback_sources::recording_identity_fingerprint(track);
+            |track: &Track| burrata_core::track_fingerprint::recording_identity_fingerprint(track);
         let actual_fingerprint = fingerprint(&stored.track);
         let requested_fingerprint = fingerprint(requested);
         let actual_bound = value["actualTrackId"].as_str() == Some(stored.track.id.as_str())
@@ -7072,7 +7072,7 @@ impl Store {
         if settings.matching_level != crate::recording_match::MatchLevel::Flexible
             || !settings.background_source_preparation
             || !settings.streaming_fallback_enabled
-            || crate::compilation_excerpt::request_fingerprint_with_options(
+            || burrata_core::track_fingerprint::request_fingerprint_with_options(
                 &asset.track,
                 crate::recording_match::MatchLevel::Flexible,
                 settings.flexible_matching,
@@ -7101,7 +7101,7 @@ impl Store {
             .transpose()?
             .map(|(track, _)| track);
         if current_track.is_none_or(|track| {
-            crate::compilation_excerpt::request_fingerprint_with_options(
+            burrata_core::track_fingerprint::request_fingerprint_with_options(
                 &track,
                 crate::recording_match::MatchLevel::Flexible,
                 settings.flexible_matching,
@@ -7508,8 +7508,9 @@ impl Store {
         if current_identity != expected_track_identity {
             return Err("Saved recording or resolved source changed after analysis".into());
         }
-        let mapping_fingerprint = crate::playback_sources::recording_identity_fingerprint(&current)
-            .ok_or("Could not verify the resolved source mapping")?;
+        let mapping_fingerprint =
+            burrata_core::track_fingerprint::recording_identity_fingerprint(&current)
+                .ok_or("Could not verify the resolved source mapping")?;
         let current_mapping_fingerprint = verified_source_mapping_fingerprint_tx(
             &tx,
             track_id,
@@ -8501,7 +8502,7 @@ impl Store {
 
     pub(crate) fn apply_relocate_assets_tx(
         &self,
-        log: &crate::library_files::RelocateMoveLog,
+        log: &burrata_core::relocate_log::RelocateMoveLog,
     ) -> Result<usize> {
         if log.moves.is_empty() {
             return Ok(0);
@@ -8560,7 +8561,10 @@ impl Store {
         tx.execute(
             "INSERT INTO settings(key,value) VALUES(?1,?2)
              ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-            params![crate::library_files::RELOCATE_MOVE_LOG_KEY, encode(log)?],
+            params![
+                burrata_core::relocate_log::RELOCATE_MOVE_LOG_KEY,
+                encode(log)?
+            ],
         )
         .map_err(err)?;
         tx.commit().map_err(err)?;
@@ -8569,12 +8573,12 @@ impl Store {
 
     pub(crate) fn get_relocate_assets_log(
         &self,
-    ) -> Result<Option<crate::library_files::RelocateMoveLog>> {
+    ) -> Result<Option<burrata_core::relocate_log::RelocateMoveLog>> {
         let conn = self.lock_connection()?;
         let raw: Option<String> = conn
             .query_row(
                 "SELECT value FROM settings WHERE key=?1",
-                [crate::library_files::RELOCATE_MOVE_LOG_KEY],
+                [burrata_core::relocate_log::RELOCATE_MOVE_LOG_KEY],
                 |row| row.get(0),
             )
             .optional()
@@ -8584,7 +8588,7 @@ impl Store {
 
     pub(crate) fn undo_relocate_assets_tx(
         &self,
-    ) -> Result<crate::library_files::UndoRelocateAssetsResult> {
+    ) -> Result<burrata_core::relocate_log::UndoRelocateAssetsResult> {
         let _permit = self.try_library_write()?;
         let mut conn = self.lock_connection()?;
         let tx = conn
@@ -8594,13 +8598,13 @@ impl Store {
         let raw_log: String = tx
             .query_row(
                 "SELECT value FROM settings WHERE key=?1",
-                [crate::library_files::RELOCATE_MOVE_LOG_KEY],
+                [burrata_core::relocate_log::RELOCATE_MOVE_LOG_KEY],
                 |row| row.get(0),
             )
             .optional()
             .map_err(err)?
             .ok_or("No folder relink to undo")?;
-        let log: crate::library_files::RelocateMoveLog = decode(raw_log)?;
+        let log: burrata_core::relocate_log::RelocateMoveLog = decode(raw_log)?;
         let mut restored_paths = Vec::with_capacity(log.moves.len());
         for entry in log.moves.iter().rev() {
             let raw: String = tx
@@ -8632,11 +8636,11 @@ impl Store {
         }
         tx.execute(
             "DELETE FROM settings WHERE key=?1",
-            [crate::library_files::RELOCATE_MOVE_LOG_KEY],
+            [burrata_core::relocate_log::RELOCATE_MOVE_LOG_KEY],
         )
         .map_err(err)?;
         tx.commit().map_err(err)?;
-        Ok(crate::library_files::UndoRelocateAssetsResult {
+        Ok(burrata_core::relocate_log::UndoRelocateAssetsResult {
             batch_id: log.batch_id,
             old_root: log.old_root,
             new_root: log.new_root,
@@ -8920,12 +8924,13 @@ impl Store {
         {
             return Err("Replacement files must be regular managed files".into());
         }
-        if crate::media::hash_file(source)? != asset.hash
-            || crate::media::hash_file(old_path)? != *expected_hash
+        if burrata_core::file_identity::hash_file(source)? != asset.hash
+            || burrata_core::file_identity::hash_file(old_path)? != *expected_hash
         {
             return Err("A file changed while replacement was being prepared".into());
         }
-        let extension = crate::media::published_audio_extension(&asset.final_codec, source)?;
+        let extension =
+            burrata_core::file_identity::published_audio_extension(&asset.final_codec, source)?;
         let stem = old_path
             .file_stem()
             .ok_or("Managed target has no filename stem")?;
@@ -8954,7 +8959,7 @@ impl Store {
         ));
         std::fs::rename(old_path, &backup)
             .map_err(|e| format!("Cannot preserve old asset as backup: {e}"))?;
-        match crate::media::hash_file(&backup) {
+        match burrata_core::file_identity::hash_file(&backup) {
             Ok(hash) if hash == *expected_hash => {}
             Ok(_) => {
                 let _ = restore_replacement_backup(&backup, old_path);
@@ -12289,7 +12294,7 @@ mod tests {
         settings.streaming_fallback_enabled = true;
         store.save_settings(&settings).unwrap();
         let proof = crate::compilation_excerpt::test_eligible_excerpt_proof(&requested);
-        let request = crate::compilation_excerpt::request_fingerprint(
+        let request = burrata_core::track_fingerprint::request_fingerprint(
             &requested,
             crate::recording_match::MatchLevel::Flexible,
         );
@@ -12304,7 +12309,7 @@ mod tests {
             id: "asset-verified-excerpt".into(),
             recording_id: requested.id.clone(),
             path: path.to_string_lossy().into_owned(),
-            hash: crate::media::hash_file(&path).unwrap(),
+            hash: burrata_core::file_identity::hash_file(&path).unwrap(),
             source_codec: "flac".into(),
             final_codec: "flac".into(),
             source_bitrate: None,
@@ -12320,7 +12325,7 @@ mod tests {
         };
 
         assert_ne!(
-            crate::compilation_excerpt::request_fingerprint(
+            burrata_core::track_fingerprint::request_fingerprint(
                 &asset.track,
                 crate::recording_match::MatchLevel::Flexible
             ),
@@ -19585,8 +19590,8 @@ mod tests {
         let new_bytes = b"new validated audio";
         std::fs::write(&old_path, old_bytes).unwrap();
         std::fs::write(&staged_path, new_bytes).unwrap();
-        let old_hash = crate::media::hash_file(&old_path).unwrap();
-        let new_hash = crate::media::hash_file(&staged_path).unwrap();
+        let old_hash = burrata_core::file_identity::hash_file(&old_path).unwrap();
+        let new_hash = burrata_core::file_identity::hash_file(&staged_path).unwrap();
         let mut old_asset = asset("target-asset", &track, &old_path, &old_hash);
         old_asset.final_codec = "mp3".into();
         store.save_asset(&old_asset).unwrap();
@@ -22417,7 +22422,7 @@ mod local_alternative_notice_tests {
             id: "asset-1".into(),
             recording_id: actual.id.clone(),
             path: file.to_string_lossy().into(),
-            hash: crate::media::hash_file(&file).unwrap(),
+            hash: burrata_core::file_identity::hash_file(&file).unwrap(),
             source_codec: "flac".into(),
             final_codec: "flac".into(),
             source_bitrate: None,

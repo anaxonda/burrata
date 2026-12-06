@@ -660,7 +660,7 @@ pub(super) fn overlay(
     if track.local_availability == "available" && track.local_path.is_some() {
         return Ok(());
     }
-    if crate::playback_sources::source_resolution_is_pinned(
+    if burrata_core::playback_selection::source_resolution_is_pinned(
         track,
         false,
         &Settings::default(),

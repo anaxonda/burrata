@@ -3118,7 +3118,7 @@ fn relative_path_resource(mirror_directory: &Path, asset: &Path) -> Result<Strin
 /// Export available local files to a deterministic Mixxx-compatible M3U8 location.
 /// Remote and unavailable entries are reported and never emitted as stream URLs.
 pub(crate) fn validate_dj_xml_target_root(value: &str) -> Result<()> {
-    dj_playlist_xml::target_root(value).map(|_| ())
+    burrata_core::dj_target_root::target_root(value).map(|_| ())
 }
 
 fn dj_xml_path(settings: &Settings) -> Option<PathBuf> {

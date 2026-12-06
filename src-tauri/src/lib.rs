@@ -7946,16 +7946,7 @@ async fn pick_import_audio_sources(
         .map(|path| path.to_string_lossy().into_owned())
         .collect())
 }
-pub(crate) fn is_supported_import_audio(path: &std::path::Path) -> bool {
-    path.extension()
-        .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| {
-            matches!(
-                extension.to_ascii_lowercase().as_str(),
-                "mp3" | "flac" | "wav" | "m4a" | "aac" | "ogg" | "opus" | "aiff" | "wma"
-            )
-        })
-}
+pub(crate) use burrata_core::file_identity::is_supported_import_audio;
 fn collect_import_audio_files(
     directory: &std::path::Path,
     depth: usize,
@@ -10932,20 +10923,9 @@ async fn open_external_url(url: String) -> Result<()> {
         Err("Cannot open provider page".into())
     }
 }
+pub(crate) use burrata_core::file_identity::hash_file as hash_path_impl;
 pub(crate) fn hash_path(path: &Path) -> Result<String> {
-    use sha2::{Digest, Sha256};
-    use std::io::Read;
-    let mut f = std::fs::File::open(path).map_err(|e| e.to_string())?;
-    let mut h = Sha256::new();
-    let mut buf = [0u8; 65536];
-    loop {
-        let n = f.read(&mut buf).map_err(|e| e.to_string())?;
-        if n == 0 {
-            break;
-        }
-        h.update(&buf[..n]);
-    }
-    Ok(format!("{:x}", h.finalize()))
+    hash_path_impl(path)
 }
 
 fn webview_media_event_trace_enabled(value: Option<&str>) -> bool {

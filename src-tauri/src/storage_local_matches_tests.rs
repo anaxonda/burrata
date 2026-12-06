@@ -45,7 +45,7 @@ fn asset(
         std::fs::write(path, b"registered local audio fixture").unwrap();
     }
     let hash = if create_file {
-        crate::media::hash_file(path).unwrap()
+        burrata_core::file_identity::hash_file(path).unwrap()
     } else {
         format!("hash-{id}")
     };

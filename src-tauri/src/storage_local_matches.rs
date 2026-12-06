@@ -152,13 +152,14 @@ pub(super) fn accepts_with_aliases(
     settings: &Settings,
     aliases: &crate::artist_credit_aliases::VerifiedPlaybackArtistAliases,
 ) -> bool {
-    let exact_youtube_music = crate::playback_sources::exact_youtube_music_selection(request);
+    let exact_youtube_music =
+        burrata_core::playback_selection::exact_youtube_music_selection(request);
     if matches!(
         request.provider.as_str(),
         "local" | "radio" | "soundcloud" | "import"
     ) || (!exact_youtube_music
         && (request.provider == "youtube"
-            || crate::playback_sources::source_resolution_is_pinned(
+            || burrata_core::playback_selection::source_resolution_is_pinned(
                 request, false, settings, false,
             )))
         || request.provenance.get("portablePlaybackSource").is_some()
@@ -254,7 +255,7 @@ pub(super) fn find(
         request.provider.as_str(),
         "local" | "radio" | "soundcloud" | "import"
     ) || (request.provider == "youtube"
-        && !crate::playback_sources::exact_youtube_music_selection(request))
+        && !burrata_core::playback_selection::exact_youtube_music_selection(request))
     {
         return Ok(None);
     }
