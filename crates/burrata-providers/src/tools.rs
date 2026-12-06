@@ -1,4 +1,5 @@
 //! Find packaged or installed tools without requiring GUI launchers to inherit a shell PATH.
+use crate::env::ProviderEnv;
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
@@ -25,13 +26,16 @@ pub fn configure_no_console_tokio(command: &mut tokio::process::Command) {
     let _ = command;
 }
 
-static RESOURCE_ROOT: OnceLock<PathBuf> = OnceLock::new();
+static PROVIDER_ENV: OnceLock<ProviderEnv> = OnceLock::new();
 
-pub fn initialize(resource_dir: PathBuf) {
-    let _ = RESOURCE_ROOT.set(resource_dir);
+/// Install the process environment once, before the first helper is spawned.
+pub fn initialize(env: ProviderEnv) {
+    let _ = PROVIDER_ENV.set(env);
 }
 pub fn target_triple() -> &'static str {
-    env!("BURRATA_TARGET")
+    PROVIDER_ENV
+        .get()
+        .map_or(env!("BURRATA_PROVIDERS_TARGET"), |env| env.target_triple)
 }
 pub fn bundled_executable(name: &str) -> Option<PathBuf> {
     let name = if matches!(name, "songrec" | "SongRec") {
@@ -45,9 +49,9 @@ pub fn bundled_executable(name: &str) -> Option<PathBuf> {
         name.to_owned()
     };
     let mut roots = Vec::new();
-    if let Some(root) = RESOURCE_ROOT.get() {
-        roots.push(root.clone());
-        roots.push(root.join("resources"));
+    if let Some(env) = PROVIDER_ENV.get() {
+        roots.push(env.resource_dir.clone());
+        roots.push(env.resource_dir.join("resources"));
     }
     if let Ok(exe) = std::env::current_exe() {
         if let Some(parent) = exe.parent() {

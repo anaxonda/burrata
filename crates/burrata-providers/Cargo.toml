@@ -7,3 +7,10 @@ publish = false
 
 [dependencies]
 burrata-core.workspace = true
+libc = "0.2"
+serde_json.workspace = true
+tokio = { version = "1", features = ["process"] }
+
+[features]
+# Exposes cfg(test) fixtures (match observer parity) to the app's tests.
+test-support = []

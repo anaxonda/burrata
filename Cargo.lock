@@ -552,6 +552,9 @@ name = "burrata-providers"
 version = "0.1.0"
 dependencies = [
  "burrata-core",
+ "libc",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]

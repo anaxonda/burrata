@@ -9,7 +9,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let resources =
         PathBuf::from(args.next().ok_or("Pass the packaged resource root")?).canonicalize()?;
     let url = args.next();
-    tools::initialize(resources.clone());
+    burrata_lib::tools::initialize(burrata_lib::provider_env(resources.clone()));
     let bundled = tools::bundled_executable("yt-dlp").ok_or("Bundled yt-dlp missing")?;
     let node = tools::bundled_executable("node").ok_or("Bundled Node missing")?;
     let data = tempfile::tempdir()?;

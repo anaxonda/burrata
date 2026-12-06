@@ -50,7 +50,7 @@ mod collection_imports;
 pub mod collection_sources;
 mod compilation_excerpt;
 pub mod connections;
-pub mod diagnostic_metrics;
+pub use burrata_providers::diagnostic_metrics;
 const MATCH_OBSERVER: diagnostic_metrics::MatchObserverAdapter =
     diagnostic_metrics::MatchObserverAdapter;
 mod directory_browser;
@@ -167,7 +167,16 @@ mod subsonic_cache;
 mod subsonic_client;
 mod subsonic_login;
 pub mod system_media;
-pub mod tools;
+pub use burrata_providers::tools;
+
+/// The provider environment for this application build (app version and target triple).
+pub fn provider_env(resource_dir: std::path::PathBuf) -> burrata_providers::ProviderEnv {
+    burrata_providers::ProviderEnv::new(
+        resource_dir,
+        env!("CARGO_PKG_VERSION"),
+        env!("BURRATA_TARGET"),
+    )
+}
 pub use burrata_store::track_sort_sql;
 pub use burrata_store::track_sort_text;
 mod traxsource_duration_proof;
@@ -11043,7 +11052,7 @@ pub fn run() {
             }
             app.manage(shutdown_signal::install(app.handle().clone())?);
             let resources=release_resource_root(app.handle()).map_err(std::io::Error::other)?;
-            tools::initialize(resources.clone());
+            tools::initialize(provider_env(resources.clone()));
 
             let override_data_dir = std::env::var_os("BURRATA_APP_DATA");
             let default_profile = override_data_dir.is_none();

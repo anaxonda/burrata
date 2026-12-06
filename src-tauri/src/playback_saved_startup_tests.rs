@@ -150,7 +150,7 @@ async fn live_bacc_saved_discogs_fixture_versus_fresh_source_lookup() {
     let resources = std::path::PathBuf::from(
         std::env::var_os("BURRATA_LIVE_BACC_RESOURCES").expect("packaged tool resources"),
     );
-    crate::tools::initialize(resources.clone());
+    crate::tools::initialize(crate::provider_env(resources.clone()));
     let helper_state = tempfile::tempdir().unwrap();
     let server = resources.join("youtube-support/bgutil/server/build/main.js");
     let plugin = resources.join("youtube-support/bgutil/plugin");

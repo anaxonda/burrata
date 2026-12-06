@@ -9113,7 +9113,7 @@ mod tests {
         let resources = std::env::var_os("BURRATA_LIVE_RESOURCES")
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources"));
-        crate::tools::initialize(resources.clone());
+        crate::tools::initialize(crate::provider_env(resources.clone()));
         let yt = crate::tools::bundled_executable("yt-dlp").expect("packaged yt-dlp required");
         let node = crate::tools::bundled_executable("node").expect("packaged Node required");
         let manager = crate::youtube_support::YouTubeSupportManager::new(

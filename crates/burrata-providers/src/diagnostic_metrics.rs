@@ -232,11 +232,11 @@ pub fn record_match_assess_cpu_elapsed(elapsed_ns: u64) {
     }
 }
 
-pub(crate) struct MatchObserverAdapter;
+pub struct MatchObserverAdapter;
 
 impl burrata_core::match_observation::MatchObserver for MatchObserverAdapter {
     fn observe<T>(&self, phase: MatchPhase, operation: impl FnOnce() -> T) -> T {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if let Some(mode) = match_observer_fixture::active_mode() {
             return match_observer_fixture::observe(mode, phase, operation);
         }
@@ -281,21 +281,21 @@ fn observe_match_timing<T, Elapsed: FnOnce() -> Duration>(
     result
 }
 
-#[cfg(test)]
-pub(crate) mod match_observer_fixture {
+#[cfg(any(test, feature = "test-support"))]
+pub mod match_observer_fixture {
     use super::*;
     use burrata_core::match_observation::{MatchObserver, NoopMatchObserver};
     use std::cell::RefCell;
 
     #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-    pub(crate) enum Mode {
+    pub enum Mode {
         Offline,
         Disabled,
         Enabled,
     }
 
     #[derive(Default)]
-    pub(crate) struct Trace {
+    pub struct Trace {
         pub phases: Vec<MatchPhase>,
         pub wall: Vec<(MatchPhase, Duration)>,
         pub cpu: Vec<(MatchPhase, u64)>,
@@ -314,7 +314,7 @@ pub(crate) mod match_observer_fixture {
         }
     }
 
-    pub(crate) fn capture<T>(mode: Mode, operation: impl FnOnce() -> T) -> (T, Trace) {
+    pub fn capture<T>(mode: Mode, operation: impl FnOnce() -> T) -> (T, Trace) {
         ACTIVE.with(|active| {
             assert!(active.borrow().is_none(), "nested fixture observer");
             let _ = active.replace(Some((mode, Trace::default())));
