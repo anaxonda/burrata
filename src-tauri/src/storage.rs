@@ -1825,6 +1825,11 @@ impl Store {
         )
         .map_err(err)?;
         conn.execute_batch("CREATE INDEX IF NOT EXISTS collection_members_recording_sync ON collection_members(recording_id,collection_id);").map_err(err)?;
+        // Favorite listing reads touch only the few favorite recordings.
+        conn.execute_batch(
+            "CREATE INDEX IF NOT EXISTS recordings_favorite ON recordings(id) WHERE favorite=1;",
+        )
+        .map_err(err)?;
         local_matches::install(&conn)?;
         crate::playlist_incremental::install(&conn)?;
         crate::change_feed::install(&conn).map_err(err)?;
@@ -3514,7 +3519,7 @@ impl Store {
     }
     /// Return canonical favorite listing IDs without hydrating full track metadata.
     pub fn list_favorite_track_ids(&self) -> Result<Vec<String>> {
-        let conn = self.lock_connection()?;
+        let conn = self.lock_read_connection()?;
         let mut stmt = conn
             .prepare(
                 "SELECT l.id FROM catalog_listings l JOIN recordings r ON l.recording_id=r.id WHERE r.favorite=1 AND l.id=l.recording_id ORDER BY l.rowid DESC",
@@ -21622,6 +21627,40 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(store.list_favorite_track_ids().unwrap(), expected);
         assert_eq!(expected, vec![favorite.id]);
+    }
+
+    #[test]
+    fn favorite_index_exists_after_reopen_and_favorites_list_through_reader() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("library.sqlite");
+        let favorite = track("1", "Favorite");
+        {
+            let store = Store::open(&path).unwrap();
+            store.save_track(&favorite).unwrap();
+            store.save_track(&track("2", "Ordinary")).unwrap();
+            store.set_favorite(&favorite, true).unwrap();
+            assert_eq!(
+                store.list_favorite_track_ids().unwrap(),
+                [favorite.id.clone()]
+            );
+        }
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch("DROP INDEX recordings_favorite")
+                .unwrap();
+        }
+        let store = Store::open(&path).unwrap();
+        let conn = store.lock_connection().unwrap();
+        let partial: String = conn
+            .query_row(
+                "SELECT sql FROM sqlite_master WHERE type='index' AND name='recordings_favorite'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(partial.contains("WHERE favorite=1"));
+        drop(conn);
+        assert_eq!(store.list_favorite_track_ids().unwrap(), [favorite.id]);
     }
 
     #[test]
