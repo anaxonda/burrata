@@ -4,7 +4,7 @@
 //! S0 provides the vocabulary ([`CommandSpec`], [`Scope`], [`Effects`],
 //! [`CommandError`]) and the [`Registry`]. S1 fills it with the metadata of
 //! the existing automation tools ([`catalog`]). S2 adds [`Registry::dispatch`]
-//! (lookup, scope, validation, audit, dry-run, idempotency, timeout); the
+//! (lookup, scope, validation, audit, dry-run, idempotency; timeout_ms is advisory metadata); the
 //! handlers themselves still live in the app's `AutomationService::execute`
 //! and are reached through the [`Handler`] trait.
 
@@ -17,7 +17,7 @@ mod spec;
 
 pub use dispatch::{
     AuditGuard, BoxFuture, CallCtx, Handler, IdempotencyCache, Principal, Request,
-    IDEMPOTENCY_KEY_MAX, IDEMPOTENCY_MAX_ENTRIES, IDEMPOTENCY_TTL, TIMEOUT_GRACE,
+    IDEMPOTENCY_KEY_MAX, IDEMPOTENCY_MAX_ENTRIES, IDEMPOTENCY_TTL,
 };
 pub use effects::{Effect, Effects};
 pub use error::{CommandError, ErrorCode};

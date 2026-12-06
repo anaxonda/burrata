@@ -2,7 +2,8 @@
 //!
 //! `Registry::dispatch` does, in this order: lookup, token-scope check,
 //! argument pre-check (hook), user-permission gate (hook), dry-run support
-//! check, idempotency replay, then the handler under a timeout. Audit wraps
+//! check, idempotency replay, then the handler (never cancelled; `timeout_ms` is
+//! advisory metadata for clients). Audit wraps
 //! all of it. The rules are exactly the ones `/automation/call` applied
 //! before the registry owned them; handlers stay behind the [`Handler`] trait.
 
@@ -24,9 +25,6 @@ pub const IDEMPOTENCY_KEY_MAX: usize = 128;
 pub const IDEMPOTENCY_MAX_ENTRIES: usize = 256;
 /// How long a completed result is replayable.
 pub const IDEMPOTENCY_TTL: Duration = Duration::from_secs(10 * 60);
-/// Server-side deadline is the command's `timeout_ms` plus this grace, so the
-/// MCP bridge (which aborts at `timeout_ms`) always sees its own timeout first.
-pub const TIMEOUT_GRACE: Duration = Duration::from_secs(30);
 
 /// Which bearer token made the call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -343,18 +341,10 @@ impl Registry {
                 }
             }
         }
-        let deadline = Duration::from_millis(u64::from(spec.timeout_ms)) + TIMEOUT_GRACE;
-        let result =
-            match tokio::time::timeout(deadline, handler.call(spec, request.arguments, &ctx)).await
-            {
-                Ok(result) => result?,
-                Err(_) => {
-                    return Err(CommandError::new(
-                        ErrorCode::Timeout,
-                        format!("{} did not finish in time", spec.name),
-                    ))
-                }
-            };
+        // `timeout_ms` is metadata for clients (MCP bridge): the handler is
+        // never cancelled, so a call whose client gave up still completes and
+        // cannot leave a half-applied download, import or database write.
+        let result = handler.call(spec, request.arguments, &ctx).await?;
         if let Some(claim) = &mut claim {
             claim.result = Some(result.clone());
         }
@@ -653,14 +643,16 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn handlers_are_cut_off_after_their_timeout_plus_grace() {
+    async fn slow_handlers_are_never_cancelled_by_the_advisory_timeout() {
         let mock = Mock {
             slow: true,
             ..Mock::default()
         };
-        let error = run(&mock, request("get_capabilities", Principal::Full))
-            .await
-            .unwrap_err();
-        assert_eq!(error.code, ErrorCode::Timeout);
+        let spec = catalog::registry().lookup("get_capabilities").unwrap();
+        // The mock sleeps for an hour, far beyond timeout_ms.
+        assert!(Duration::from_secs(3600) > Duration::from_millis(u64::from(spec.timeout_ms)));
+        let result = run(&mock, request("get_capabilities", Principal::Full)).await;
+        assert!(result.is_ok());
+        assert_eq!(mock.calls.load(Ordering::SeqCst), 1);
     }
 }
