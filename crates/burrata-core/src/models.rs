@@ -1183,8 +1183,7 @@ mod matching_level_settings_tests {
     fn matcher_policy_facade_has_core_type_identity() {
         let settings = Settings::default();
         let level: crate::match_policy::MatchLevel = settings.matching_level;
-        let options: crate::match_policy::FlexibleMatchingOptions =
-            settings.flexible_matching;
+        let options: crate::match_policy::FlexibleMatchingOptions = settings.flexible_matching;
         let policy: crate::recording_match::MatchPolicy = level.policy();
 
         assert_eq!(level, MatchLevel::Flexible);
@@ -1192,10 +1191,7 @@ mod matching_level_settings_tests {
             options,
             crate::recording_match::FlexibleMatchingOptions::default()
         );
-        assert_eq!(
-            policy,
-            crate::match_policy::MatchLevel::Flexible.policy()
-        );
+        assert_eq!(policy, crate::match_policy::MatchLevel::Flexible.policy());
     }
 
     #[test]
