@@ -27,6 +27,10 @@ struct Report {
     requests: Vec<Value>,
 }
 impl Observation {
+    pub(crate) fn unsupported() -> Self {
+        Self::new("unsupported")
+    }
+
     fn new(state: &'static str) -> Self {
         let (finished_tx, finished_rx) = tokio::sync::watch::channel(false);
         Self {

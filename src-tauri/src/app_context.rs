@@ -141,6 +141,121 @@ impl AppContext for TauriAppContext {
     }
 }
 
+/// Main-window and webview work that services must not do through `AppHandle`.
+///
+/// Webkit-specific code (`main_ui_capture`, `artwork_resource_probe`) stays
+/// Tauri/webkit-side behind this trait; `browser_bridge`, `managed_provider_session`,
+/// `mpris`, `system_media` and `shutdown_signal` need `WebviewWindow`/`emit_to`/exit
+/// and remain Tauri-side for now.
+#[async_trait::async_trait]
+pub trait WindowHost: Send + Sync + 'static {
+    /// Whether the fixed "main" window currently exists.
+    fn main_window_available(&self) -> bool;
+    fn main_window_is_maximized(&self) -> Result<bool, String>;
+    /// Inner size in logical pixels as `{"width","height"}`.
+    fn main_window_logical_size(&self) -> Result<serde_json::Value, String>;
+    fn set_main_window_logical_size(&self, width: f64, height: f64) -> Result<(), String>;
+    fn set_main_window_maximized(&self, maximized: bool) -> Result<(), String>;
+    async fn capture_main_ui(&self) -> Result<serde_json::Value, String>;
+    async fn start_artwork_probe(
+        &self,
+        path: Option<PathBuf>,
+    ) -> crate::artwork_resource_probe::Observation;
+}
+
+/// `WindowHost` backed by a Tauri `AppHandle`.
+pub struct TauriWindowHost {
+    app: tauri::AppHandle,
+}
+
+impl TauriWindowHost {
+    pub fn new(app: tauri::AppHandle) -> Self {
+        Self { app }
+    }
+
+    fn main(&self) -> Result<tauri::WebviewWindow, String> {
+        self.app
+            .get_webview_window("main")
+            .ok_or_else(|| "Main application window is unavailable".to_owned())
+    }
+}
+
+#[async_trait::async_trait]
+impl WindowHost for TauriWindowHost {
+    fn main_window_available(&self) -> bool {
+        self.app.get_webview_window("main").is_some()
+    }
+
+    fn main_window_is_maximized(&self) -> Result<bool, String> {
+        self.main()?.is_maximized().map_err(|e| e.to_string())
+    }
+
+    fn main_window_logical_size(&self) -> Result<serde_json::Value, String> {
+        let window = self.main()?;
+        let scale_factor = window.scale_factor().map_err(|e| e.to_string())?;
+        let size = window.inner_size().map_err(|e| e.to_string())?;
+        Ok(crate::automation::logical_size_value(size, scale_factor))
+    }
+
+    fn set_main_window_logical_size(&self, width: f64, height: f64) -> Result<(), String> {
+        self.main()?
+            .set_size(tauri::LogicalSize::new(width, height))
+            .map_err(|e| e.to_string())
+    }
+
+    fn set_main_window_maximized(&self, maximized: bool) -> Result<(), String> {
+        let window = self.main()?;
+        if maximized {
+            window.maximize()
+        } else {
+            window.unmaximize()
+        }
+        .map_err(|e| e.to_string())
+    }
+
+    async fn capture_main_ui(&self) -> Result<serde_json::Value, String> {
+        crate::main_ui_capture::capture(&self.app).await
+    }
+
+    async fn start_artwork_probe(
+        &self,
+        path: Option<PathBuf>,
+    ) -> crate::artwork_resource_probe::Observation {
+        crate::artwork_resource_probe::start(&self.app, path).await
+    }
+}
+
+/// Headless host: no window exists.
+pub struct HeadlessWindowHost;
+
+#[async_trait::async_trait]
+impl WindowHost for HeadlessWindowHost {
+    fn main_window_available(&self) -> bool {
+        false
+    }
+    fn main_window_is_maximized(&self) -> Result<bool, String> {
+        Err("Main application window is unavailable".into())
+    }
+    fn main_window_logical_size(&self) -> Result<serde_json::Value, String> {
+        Err("Main application window is unavailable".into())
+    }
+    fn set_main_window_logical_size(&self, _: f64, _: f64) -> Result<(), String> {
+        Err("Main application window is unavailable".into())
+    }
+    fn set_main_window_maximized(&self, _: bool) -> Result<(), String> {
+        Err("Main application window is unavailable".into())
+    }
+    async fn capture_main_ui(&self) -> Result<serde_json::Value, String> {
+        Err("App-owned UI capture requires a desktop window".into())
+    }
+    async fn start_artwork_probe(
+        &self,
+        _path: Option<PathBuf>,
+    ) -> crate::artwork_resource_probe::Observation {
+        crate::artwork_resource_probe::Observation::unsupported()
+    }
+}
+
 /// Test sink that records every emitted event in order.
 #[cfg(test)]
 #[derive(Default)]

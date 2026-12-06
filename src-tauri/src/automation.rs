@@ -1558,17 +1558,7 @@ fn parse_resize_window_request(arguments: &Value) -> Result<ResizeWindowRequest,
     })
 }
 
-fn logical_window_size(window: &tauri::WebviewWindow) -> Result<Value, ToolError> {
-    let scale_factor = window
-        .scale_factor()
-        .map_err(|error| ToolError::failed(error.to_string()))?;
-    let size = window
-        .inner_size()
-        .map_err(|error| ToolError::failed(error.to_string()))?;
-    Ok(logical_size_value(size, scale_factor))
-}
-
-fn logical_size_value(size: tauri::PhysicalSize<u32>, scale_factor: f64) -> Value {
+pub(crate) fn logical_size_value(size: tauri::PhysicalSize<u32>, scale_factor: f64) -> Value {
     let size = size.to_logical::<f64>(scale_factor);
     json!({"width":size.width,"height":size.height})
 }
@@ -4119,8 +4109,7 @@ impl Drop for PendingAutomationAudit<'_> {
 }
 
 pub struct AutomationService {
-    /// Window-bound work only (webview lookup, artwork probe, UI capture).
-    app: tauri::AppHandle,
+    window: Arc<dyn crate::app_context::WindowHost>,
     ctx: Arc<dyn crate::app_context::AppContext>,
     events: Arc<dyn crate::app_context::EventSink>,
     store: Arc<Store>,
@@ -4192,7 +4181,7 @@ impl AutomationService {
     }
 
     pub fn new(
-        app: tauri::AppHandle,
+        window: Arc<dyn crate::app_context::WindowHost>,
         ctx: Arc<dyn crate::app_context::AppContext>,
         store: Arc<Store>,
         acquisition: Arc<AcquisitionManager>,
@@ -4204,7 +4193,7 @@ impl AutomationService {
     ) -> Arc<Self> {
         let events = ctx.events();
         let service = Arc::new(Self {
-            app,
+            window,
             ctx,
             events,
             store,
@@ -4566,40 +4555,32 @@ impl AutomationService {
 
     async fn resize_app_window(&self, arguments: &Value) -> Result<Value, ToolError> {
         let request = parse_resize_window_request(arguments)?;
-        let window = self
-            .app
-            .get_webview_window("main")
-            .ok_or_else(|| ToolError::failed("Main application window is unavailable"))?;
-        let before_maximized = window
-            .is_maximized()
-            .map_err(|error| ToolError::failed(error.to_string()))?;
-        let before_size = logical_window_size(&window)?;
+        let window = &self.window;
+        if !window.main_window_available() {
+            return Err(ToolError::failed("Main application window is unavailable"));
+        }
+        let failed = |error: String| ToolError::failed(error);
+        let before_maximized = window.main_window_is_maximized().map_err(failed)?;
+        let before_size = window.main_window_logical_size().map_err(failed)?;
         let restore_maximized = request.restore_maximized.unwrap_or(before_maximized);
 
         if before_maximized {
-            window
-                .unmaximize()
-                .map_err(|error| ToolError::failed(error.to_string()))?;
+            window.set_main_window_maximized(false).map_err(failed)?;
         }
-        if let Err(error) = window.set_size(tauri::LogicalSize::new(
-            request.width as f64,
-            request.height as f64,
-        )) {
+        if let Err(error) =
+            window.set_main_window_logical_size(request.width as f64, request.height as f64)
+        {
             if restore_maximized {
-                let _ = window.maximize();
+                let _ = window.set_main_window_maximized(true);
             }
-            return Err(ToolError::failed(error.to_string()));
+            return Err(ToolError::failed(error));
         }
         if restore_maximized {
-            window
-                .maximize()
-                .map_err(|error| ToolError::failed(error.to_string()))?;
+            window.set_main_window_maximized(true).map_err(failed)?;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
-        let after_size = logical_window_size(&window)?;
-        let after_maximized = window
-            .is_maximized()
-            .map_err(|error| ToolError::failed(error.to_string()))?;
+        let after_size = window.main_window_logical_size().map_err(failed)?;
+        let after_maximized = window.main_window_is_maximized().map_err(failed)?;
         Ok(json!({
             "before": {"innerSize": before_size, "maximized": before_maximized},
             "after": {"innerSize": after_size, "maximized": after_maximized}
@@ -4789,8 +4770,7 @@ impl AutomationService {
         let artwork_path = snapshot["track"]["artworkFilePath"]
             .as_str()
             .map(std::path::PathBuf::from);
-        let artwork_observation =
-            crate::artwork_resource_probe::start(&self.app, artwork_path).await;
+        let artwork_observation = self.window.start_artwork_probe(artwork_path).await;
         let id = Uuid::new_v4().to_string();
         let (tx, rx) = oneshot::channel();
         self.pending
@@ -7868,7 +7848,8 @@ impl AutomationService {
             }
             "capture_main_ui" => {
                 require_no_arguments(&a, name)?;
-                crate::main_ui_capture::capture(&self.app)
+                self.window
+                    .capture_main_ui()
                     .await
                     .map_err(ToolError::failed)?
             }
