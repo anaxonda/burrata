@@ -4,17 +4,19 @@
 //! request headers, decoding, and cache identity remain backend-owned.
 
 use crate::{
-    acquisition::AcquisitionManager,
-    models::{Candidate, Track},
     observed_analysis::ObservedAnalysis,
-    playback_sources::{self, ResolvedSource},
     stream_analysis::{
         AnalysisMetric, AnalysisResource, ApplyAnalysisSelection, PcmBatch,
         StreamDurationPrecision, WholeTrackAnalysis, WholeTrackCapture, KEY_PCM_RATE,
         MAX_TRACK_SECONDS,
     },
-    Store,
 };
+use burrata_core::models::{Candidate, Track};
+use burrata_providers::{
+    acquisition::AcquisitionManager,
+    playback_sources::{self, ResolvedSource},
+};
+use burrata_store::storage::Store;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -126,7 +128,7 @@ impl StreamMediaTrackContext {
     /// Build the same URL-free recording projection when an exact, server-bound
     /// YouTube playback handoff has no catalog artist field. Callers must still
     /// require the current generation/source lease before accepting this track.
-    pub(crate) fn into_active_youtube_handoff_track(
+    pub fn into_active_youtube_handoff_track(
         self,
         source_duration: f64,
         source_id: &str,
@@ -190,9 +192,11 @@ impl StreamMediaTrackContext {
             None => String::new(),
             Some(raw) if raw.len() <= 2048 && !raw.chars().any(char::is_control) => {
                 match (self.provider.as_str(), playback_provider) {
-                    ("bandcamp", "bandcamp") => crate::bandcamp::validate_track_page_url(&raw)
-                        .map_err(|_| "Bandcamp source page is not canonical")?
-                        .to_string(),
+                    ("bandcamp", "bandcamp") => {
+                        burrata_providers::bandcamp::validate_track_page_url(&raw)
+                            .map_err(|_| "Bandcamp source page is not canonical")?
+                            .to_string()
+                    }
                     ("youtube", "youtube") => {
                         let parsed = url::Url::parse(&raw)
                             .map_err(|_| "YouTube source page is not canonical")?;
@@ -466,7 +470,7 @@ impl SelectedStreamAnalysisJobs {
 
         let manager = self.clone();
         let worker_job_id = job_id.clone();
-        tauri::async_runtime::spawn(async move {
+        burrata_core::rt::spawn(async move {
             let _writer_lease = writer_lease;
             manager.set_state(&worker_job_id, "running");
             for (index, track_id) in track_ids.iter().enumerate() {
@@ -918,8 +922,9 @@ fn active_youtube_resolver_track(track: &Track, candidate: &Candidate) -> Option
         || !video_id
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
-        || crate::acquisition::validate_source_url(&candidate.url, "youtube").is_err()
-        || crate::acquisition::youtube_video_id(&candidate.url).as_deref() != Some(video_id)
+        || burrata_providers::acquisition::validate_source_url(&candidate.url, "youtube").is_err()
+        || burrata_providers::acquisition::youtube_video_id(&candidate.url).as_deref()
+            != Some(video_id)
     {
         return None;
     }
@@ -936,7 +941,7 @@ fn active_youtube_resolver_track(track: &Track, candidate: &Candidate) -> Option
 fn verified_youtube_candidate(
     track: &Track,
     requested_source_id: &str,
-    mapping: &crate::storage::VerifiedPlaybackSource,
+    mapping: &burrata_store::storage::VerifiedPlaybackSource,
 ) -> Option<Candidate> {
     if track.playback_range.is_some()
         || track.local_path.is_some()
@@ -952,7 +957,8 @@ fn verified_youtube_candidate(
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
         || mapping.provider_id != video_id
         || mapping.permanent_url != format!("https://www.youtube.com/watch?v={video_id}")
-        || crate::acquisition::youtube_video_id(&mapping.permanent_url).as_deref() != Some(video_id)
+        || burrata_providers::acquisition::youtube_video_id(&mapping.permanent_url).as_deref()
+            != Some(video_id)
     {
         return None;
     }
@@ -968,7 +974,7 @@ fn verified_youtube_candidate(
     })
 }
 
-pub(crate) fn stream_media_identity_fingerprint(track: &Track) -> Option<String> {
+pub fn stream_media_identity_fingerprint(track: &Track) -> Option<String> {
     let mut identity_track = track.clone();
     // Playback and the analysis request may report duration from different
     // metadata layers; the active source duration is independently checked.
@@ -977,7 +983,7 @@ pub(crate) fn stream_media_identity_fingerprint(track: &Track) -> Option<String>
 }
 
 fn matches_expected_source(
-    candidate: &crate::models::Candidate,
+    candidate: &burrata_core::models::Candidate,
     expected: Option<(&str, &str, f64)>,
 ) -> bool {
     expected.map_or(true, |(provider, source_id, _)| {
@@ -986,7 +992,7 @@ fn matches_expected_source(
 }
 
 fn exact_youtube_handoff_candidate(
-    candidate: &crate::models::Candidate,
+    candidate: &burrata_core::models::Candidate,
     provider: &str,
     source_id: &str,
 ) -> bool {
@@ -1001,7 +1007,8 @@ fn exact_youtube_handoff_candidate(
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
         && candidate.url == format!("https://www.youtube.com/watch?v={video_id}")
-        && crate::acquisition::youtube_video_id(&candidate.url).as_deref() == Some(video_id)
+        && burrata_providers::acquisition::youtube_video_id(&candidate.url).as_deref()
+            == Some(video_id)
 }
 
 fn resolved_metadata_matches_active_duration(
@@ -1024,7 +1031,7 @@ fn resolved_metadata_matches_active_duration(
     }
 }
 
-pub(crate) use burrata_core::analysis_model::canonical_analysis_identity;
+pub use burrata_core::analysis_model::canonical_analysis_identity;
 
 #[derive(Debug)]
 enum StreamDecodeError {
@@ -1053,7 +1060,7 @@ async fn decode_resolved_stream(
     }
     let headers = format_headers(&resolved.source.headers)?;
     let mut command = Command::new(&resolved.source.ffmpeg);
-    crate::tools::configure_no_console_tokio(&mut command);
+    burrata_providers::tools::configure_no_console_tokio(&mut command);
     let max_duration = duration_precision.maximum_duration(expected_duration);
     command
         .kill_on_drop(true)
@@ -1270,10 +1277,8 @@ fn format_headers(headers: &[(String, String)]) -> Result<Option<String>, Stream
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        models::Track,
-        stream_analysis::{BpmMeasurement, KeyMeasurement},
-    };
+    use crate::stream_analysis::{BpmMeasurement, KeyMeasurement};
+    use burrata_core::models::Track;
 
     fn track() -> Track {
         Track {
@@ -1351,22 +1356,23 @@ mod tests {
 
     #[test]
     fn full_media_job_requires_the_exact_resolved_provider_source() {
-        let candidate: crate::models::Candidate = serde_json::from_value(serde_json::json!({
-            "id":"bandcamp-track-2039312545",
-            "provider":"bandcamp",
-            "url":"https://private.example/signed?token=not-persisted",
-            "title":"Fixture Recording",
-            "uploader":"Fixture Artist",
-            "durationSeconds":180.0,
-            "artworkUrl":null,
-            "formats":[],
-            "permission":"",
-            "confidence":"",
-            "score":1.0,
-            "reasons":[],
-            "official":false
-        }))
-        .unwrap();
+        let candidate: burrata_core::models::Candidate =
+            serde_json::from_value(serde_json::json!({
+                "id":"bandcamp-track-2039312545",
+                "provider":"bandcamp",
+                "url":"https://private.example/signed?token=not-persisted",
+                "title":"Fixture Recording",
+                "uploader":"Fixture Artist",
+                "durationSeconds":180.0,
+                "artworkUrl":null,
+                "formats":[],
+                "permission":"",
+                "confidence":"",
+                "score":1.0,
+                "reasons":[],
+                "official":false
+            }))
+            .unwrap();
         assert!(matches_expected_source(
             &candidate,
             Some(("bandcamp", "bandcamp-track-2039312545", 180.0))
@@ -1395,11 +1401,11 @@ mod tests {
 
     #[test]
     fn active_youtube_handoff_requires_the_canonical_server_candidate() {
-        let candidate = crate::models::Candidate {
+        let candidate = burrata_core::models::Candidate {
             id: "youtube:lSmAz2rIBnE".into(),
             provider: "youtube".into(),
             url: "https://www.youtube.com/watch?v=lSmAz2rIBnE".into(),
-            ..crate::models::Candidate::default()
+            ..burrata_core::models::Candidate::default()
         };
         assert!(exact_youtube_handoff_candidate(
             &candidate,
@@ -1471,15 +1477,21 @@ mod tests {
         assert_eq!(resolver_track.title, original.title);
         assert_eq!(original.provider, "fixture");
         assert_eq!(
-            crate::playback_sources::direct_youtube_explicit_id(&resolver_track, &candidate, 2),
+            burrata_providers::playback_sources::direct_youtube_explicit_id(
+                &resolver_track,
+                &candidate,
+                2
+            ),
             Some("lSmAz2rIBnE"),
             "the existing direct-Youtube resolver branch accepts this exact active-source clone"
         );
         let mut versioned = resolver_track.clone();
         versioned.version = Some("Live".into());
         assert!(
-            crate::playback_sources::direct_youtube_explicit_id(&versioned, &candidate, 2)
-                .is_none()
+            burrata_providers::playback_sources::direct_youtube_explicit_id(
+                &versioned, &candidate, 2
+            )
+            .is_none()
         );
         assert!(active_youtube_resolver_track(
             &original,
@@ -1490,7 +1502,7 @@ mod tests {
         )
         .is_none());
         let mut excerpt = original;
-        excerpt.playback_range = Some(crate::models::PlaybackRange {
+        excerpt.playback_range = Some(burrata_core::models::PlaybackRange {
             parent_track_id: "parent".into(),
             chapter_id: "clip".into(),
             source_url: candidate.url.clone(),
@@ -1500,8 +1512,8 @@ mod tests {
             parent_duration_seconds: Some(180.0),
         });
         assert!(active_youtube_resolver_track(&excerpt, &candidate).is_none());
-        let excerpt_resolver = crate::playback_sources::direct_youtube_explicit_id(
-            &crate::models::Track {
+        let excerpt_resolver = burrata_providers::playback_sources::direct_youtube_explicit_id(
+            &burrata_core::models::Track {
                 playback_range: excerpt.playback_range,
                 ..resolver_track
             },
@@ -1514,7 +1526,7 @@ mod tests {
     #[test]
     fn exact_youtube_selection_requires_matching_backend_mapping_and_full_track() {
         let track = track();
-        let mapping = crate::storage::VerifiedPlaybackSource {
+        let mapping = burrata_store::storage::VerifiedPlaybackSource {
             provider: "youtube".into(),
             provider_id: "lSmAz2rIBnE".into(),
             permanent_url: "https://www.youtube.com/watch?v=lSmAz2rIBnE".into(),
@@ -1531,7 +1543,7 @@ mod tests {
         assert!(verified_youtube_candidate(
             &track,
             "youtube:lSmAz2rIBnE",
-            &crate::storage::VerifiedPlaybackSource {
+            &burrata_store::storage::VerifiedPlaybackSource {
                 provider: "soundcloud".into(),
                 ..mapping.clone()
             }
@@ -1540,7 +1552,7 @@ mod tests {
         assert!(verified_youtube_candidate(
             &track,
             "youtube:lSmAz2rIBnE",
-            &crate::storage::VerifiedPlaybackSource {
+            &burrata_store::storage::VerifiedPlaybackSource {
                 permanent_url: "https://www.youtube.com/watch?v=aaaaaaaaaaa".into(),
                 ..mapping.clone()
             }
@@ -1548,7 +1560,7 @@ mod tests {
         .is_none());
 
         let mut excerpt = track;
-        excerpt.playback_range = Some(crate::models::PlaybackRange {
+        excerpt.playback_range = Some(burrata_core::models::PlaybackRange {
             parent_track_id: "fixture:parent".into(),
             chapter_id: "chapter-1".into(),
             source_url: mapping.permanent_url.clone(),
@@ -1914,8 +1926,7 @@ mod tests {
     #[tokio::test]
     async fn full_media_handoff_analysis_cannot_apply_library_metadata() {
         let directory = tempfile::tempdir().unwrap();
-        let store =
-            crate::storage_open::open_store(&directory.path().join("library.sqlite")).unwrap();
+        let store = crate::open_test_store(&directory.path().join("library.sqlite")).unwrap();
         let jobs = SelectedStreamAnalysisJobs::new();
         let (cancel, _receiver) = watch::channel(false);
         let job_id = "full-media-cache-only".to_owned();
@@ -1977,8 +1988,7 @@ mod tests {
     #[test]
     fn stream_apply_keeps_imported_fields_unless_replace_is_selected() {
         let directory = tempfile::tempdir().unwrap();
-        let store =
-            crate::storage_open::open_store(&directory.path().join("library.sqlite")).unwrap();
+        let store = crate::open_test_store(&directory.path().join("library.sqlite")).unwrap();
         let current = track();
         store.save_track(&current).unwrap();
         let record = analysis();
@@ -2045,8 +2055,7 @@ mod tests {
     #[test]
     fn stream_apply_rejects_verified_source_mapping_changes() {
         let directory = tempfile::tempdir().unwrap();
-        let store =
-            crate::storage_open::open_store(&directory.path().join("library.sqlite")).unwrap();
+        let store = crate::open_test_store(&directory.path().join("library.sqlite")).unwrap();
         let current = track();
         store.save_track(&current).unwrap();
         let recording_fingerprint =

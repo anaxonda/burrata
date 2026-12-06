@@ -1,14 +1,14 @@
 //! Whole-track analysis of audio already consumed by native playback.
 //! No network requests, audio uploads, retagging, or library publication.
 use crate::{
-    models::{Candidate, Track},
     pcm_tap::{PcmTap, PcmTapEvent},
     stream_analysis::{
         AnalysisResource, PcmBatch, SessionOnlyStreamAnalysisResults, StreamAnalysisCache,
         StreamAudioVariant, WholeTrackAnalysis, WholeTrackCapture, KEY_PCM_RATE,
     },
-    Store,
 };
+use burrata_core::models::{Candidate, Track};
+use burrata_store::storage::Store;
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
@@ -651,7 +651,7 @@ impl ObservedAnalysis {
         let event_source_id = candidate
             .map(|candidate| candidate.id.clone())
             .unwrap_or_default();
-        tauri::async_runtime::spawn(async move {
+        burrata_core::rt::spawn(async move {
             let mut superseded_deadline: Option<tokio::time::Instant> = None;
             loop {
                 let event = tokio::select! {
@@ -707,7 +707,7 @@ impl ObservedAnalysis {
                         let provider = event_provider.clone();
                         let source_id = event_source_id.clone();
                         let resource = event_resource.clone();
-                        let _ = tauri::async_runtime::spawn_blocking(move || {
+                        let _ = burrata_core::rt::spawn_blocking(move || {
                             let Ok(record) =
                                 capture.finish(duration_seconds, chrono::Utc::now().to_rfc3339())
                             else {
@@ -746,7 +746,7 @@ mod tests {
     fn stream_update_event_is_generation_scoped_and_contains_no_url() {
         let directory = tempfile::tempdir().unwrap();
         let store = Arc::new(
-            crate::storage_open::open_store(&directory.path().join("stream-event.sqlite")).unwrap(),
+            crate::open_test_store(&directory.path().join("stream-event.sqlite")).unwrap(),
         );
         let observed = ObservedAnalysis::new(store);
         let events = Arc::new(Mutex::new(Vec::<serde_json::Value>::new()));
@@ -867,9 +867,8 @@ mod tests {
     #[test]
     fn native_result_is_generation_fenced_and_persisted_by_exact_source_identity() {
         let directory = tempfile::tempdir().unwrap();
-        let store = Arc::new(
-            crate::storage_open::open_store(&directory.path().join("library.sqlite")).unwrap(),
-        );
+        let store =
+            Arc::new(crate::open_test_store(&directory.path().join("library.sqlite")).unwrap());
         let observed = ObservedAnalysis::new(store.clone());
         let track = Track {
             id: "fixture:recording-1".into(),
@@ -928,7 +927,7 @@ mod tests {
         assert!(observed.cached(&track, Some(&candidate)).is_none());
 
         let excerpt = Track {
-            playback_range: Some(crate::models::PlaybackRange {
+            playback_range: Some(burrata_core::models::PlaybackRange {
                 parent_track_id: track.id.clone(),
                 chapter_id: "chapter-1".into(),
                 source_url: "https://example.invalid/ignored".into(),
@@ -961,9 +960,8 @@ mod tests {
     #[test]
     fn explicit_webview_capture_rejects_urls_and_drops_discontinuous_pcm() {
         let directory = tempfile::tempdir().unwrap();
-        let store = Arc::new(
-            crate::storage_open::open_store(&directory.path().join("library.sqlite")).unwrap(),
-        );
+        let store =
+            Arc::new(crate::open_test_store(&directory.path().join("library.sqlite")).unwrap());
         let observed = ObservedAnalysis::new(store);
         let session = uuid::Uuid::new_v4().to_string();
         assert!(observed
@@ -1005,9 +1003,8 @@ mod tests {
     #[test]
     fn expired_webview_sessions_are_pruned_before_capacity_check() {
         let directory = tempfile::tempdir().unwrap();
-        let store = Arc::new(
-            crate::storage_open::open_store(&directory.path().join("library.sqlite")).unwrap(),
-        );
+        let store =
+            Arc::new(crate::open_test_store(&directory.path().join("library.sqlite")).unwrap());
         let observed = ObservedAnalysis::new(store);
         let expired_id = uuid::Uuid::new_v4().to_string();
         observed
@@ -1056,9 +1053,8 @@ mod tests {
         };
 
         let directory = tempfile::tempdir().unwrap();
-        let store = Arc::new(
-            crate::storage_open::open_store(&directory.path().join("library.sqlite")).unwrap(),
-        );
+        let store =
+            Arc::new(crate::open_test_store(&directory.path().join("library.sqlite")).unwrap());
         let observed = ObservedAnalysis::new(store);
         let track = Track {
             id: "fixture:recording-1".into(),

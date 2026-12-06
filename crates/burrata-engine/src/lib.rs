@@ -3,6 +3,7 @@
 
 pub mod analysis;
 pub mod analysis_selection;
+pub mod analysis_stream_selection;
 pub mod decoder_worker;
 pub mod failure_text;
 pub mod key_analyzer;
@@ -16,6 +17,7 @@ pub mod native_http;
 pub mod native_output;
 pub mod native_resample;
 pub mod native_storage_fault;
+pub mod observed_analysis;
 pub mod opus_decoder_capability;
 #[cfg(feature = "experimental-opus")]
 mod opus_experiment;
@@ -41,4 +43,15 @@ pub(crate) fn install_test_runtime() {
 pub(crate) fn test_pcm_tap() -> std::sync::Arc<pcm_tap::PcmTap> {
     install_test_runtime();
     pcm_tap::PcmTap::new()
+}
+
+/// Engine tests have no app hooks; stores open with the no-op hooks.
+#[cfg(test)]
+pub(crate) fn open_test_store(
+    path: &std::path::Path,
+) -> Result<burrata_store::storage::Store, String> {
+    burrata_store::storage::Store::open(
+        path,
+        std::sync::Arc::new(burrata_store::hooks::NoopStoreHooks),
+    )
 }

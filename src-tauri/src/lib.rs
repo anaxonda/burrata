@@ -14,7 +14,7 @@ pub use burrata_providers::album_excerpt_audio;
 mod album_navigation;
 pub use burrata_engine::analysis;
 pub use burrata_engine::analysis_selection;
-pub mod analysis_stream_selection;
+pub use burrata_engine::analysis_stream_selection;
 mod app_context;
 pub use burrata_providers::artist_alias_discovery;
 pub use burrata_providers::artist_alias_lookup;
@@ -109,7 +109,7 @@ mod native_live_reported_track_tests;
 #[cfg(all(test, target_os = "linux"))]
 mod native_remote_recovery_composition_tests;
 mod native_session_migration;
-pub mod observed_analysis;
+pub use burrata_engine::observed_analysis;
 use burrata_engine::opus_decoder_capability;
 mod ownership;
 pub use burrata_engine::pcm_tap;
