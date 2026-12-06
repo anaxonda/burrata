@@ -1,15 +1,15 @@
 //! Bounded retries of a failed YouTube download using freshly inspected audio
 //! formats from the same exact video. This path never searches for a new source.
 
-use crate::models::{AudioFormat, Candidate, DownloadJob};
+use burrata_core::models::{AudioFormat, Candidate, DownloadJob};
 use std::{future::Future, pin::Pin};
 use tokio::sync::watch;
 
 const MAX_ALTERNATE_FORMATS: usize = 2;
 
-pub(crate) type RecoveryFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+pub type RecoveryFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
-pub(crate) async fn download_with_403_recovery<'a, Refresh, Clear, Attempt>(
+pub async fn download_with_403_recovery<'a, Refresh, Clear, Attempt>(
     candidate: &'a Candidate,
     selected_format_id: Option<&'a str>,
     job: &mut DownloadJob,
@@ -205,7 +205,7 @@ mod tests {
         DownloadJob {
             flexible_matching: Default::default(),
             id: "download-1".into(),
-            track: crate::models::Track::default(),
+            track: burrata_core::models::Track::default(),
             candidate,
             state: "downloading".into(),
             progress: 0.0,

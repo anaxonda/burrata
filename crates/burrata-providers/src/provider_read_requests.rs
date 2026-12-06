@@ -111,7 +111,7 @@ impl Drop for ReadGuard {
 }
 
 impl ReadGuard {
-    pub(crate) fn cancellation(&self) -> watch::Receiver<bool> {
+    pub fn cancellation(&self) -> watch::Receiver<bool> {
         self.cancelled.clone()
     }
     fn is_cancelled(&self) -> bool {

@@ -1,6 +1,6 @@
 //! Dedicated private IPC for the Spotify auth-only worker operation.
 //! This parser never returns serde_json::Value to ordinary provider code.
-use super::spotify_auth_cache::SecretToken;
+use crate::spotify_auth_cache::SecretToken;
 use std::process::Stdio;
 use std::{
     path::PathBuf,
@@ -22,7 +22,7 @@ impl Drop for SensitiveRequest {
     }
 }
 
-pub(crate) async fn run_private_auth_refresh(
+pub async fn run_private_auth_refresh(
     node: PathBuf,
     worker: PathBuf,
     request: Vec<u8>,
@@ -31,7 +31,7 @@ pub(crate) async fn run_private_auth_refresh(
 ) -> Result<(SecretToken, Instant, u64, bool), String> {
     let request = SensitiveRequest(request);
     let mut command = TokioCommand::new(node);
-    super::super::tools::configure_no_console_tokio(&mut command);
+    crate::tools::configure_no_console_tokio(&mut command);
     let mut child = command
         .arg(worker)
         .stdin(Stdio::piped())

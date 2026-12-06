@@ -1,6 +1,6 @@
 use super::{ChartProvider, PreviewProvider, SearchProvider};
-use crate::models::{Chart, Genre, Preview, Track};
 use async_trait::async_trait;
+use burrata_core::models::{Chart, Genre, Preview, Track};
 use scraper::{Html, Selector};
 use serde_json::Value;
 use std::{collections::HashSet, sync::OnceLock, time::Duration};
@@ -525,7 +525,7 @@ mod tests {
     #[test]
     fn current_exact_track_pages_recover_duration_and_keep_recommendations_out_of_charts() {
         let rows: Value = serde_json::from_str(include_str!(
-            "../../tests/fixtures/beatport-current-track-details.json"
+            "../../../../src-tauri/tests/fixtures/beatport-current-track-details.json"
         ))
         .unwrap();
         for (raw, seconds) in rows
@@ -566,7 +566,7 @@ mod tests {
     #[test]
     fn preserves_chart_rank_version_and_unknown_fields() {
         let chart = parse_chart(
-            include_str!("../../tests/fixtures/beatport-chart.html"),
+            include_str!("../../../../src-tauri/tests/fixtures/beatport-chart.html"),
             "https://www.beatport.com/genre/house/5/top-100",
         )
         .unwrap();
@@ -598,7 +598,7 @@ mod tests {
     }
     #[test]
     fn search_results_are_unranked_and_chart_excludes_related_tracks() {
-        let body = include_str!("../../tests/fixtures/beatport-search.html");
+        let body = include_str!("../../../../src-tauri/tests/fixtures/beatport-search.html");
         let results = parse_search(body).unwrap();
         assert_eq!(results.len(), 1);
         assert!(results[0].rank.is_none());

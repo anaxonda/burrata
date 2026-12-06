@@ -4,14 +4,9 @@
 //! normalized provider results.
 #[path = "native_credential_read.rs"]
 mod native_credential_read;
-#[path = "spotify_auth_cache.rs"]
-mod spotify_auth_cache;
-#[path = "spotify_auth_refresh_process.rs"]
-mod spotify_auth_refresh_process;
+use burrata_providers::{spotify_auth_cache, spotify_auth_refresh_process};
 #[path = "verification_creation_intent.rs"]
 mod verification_creation_intent;
-use self::spotify_auth_cache::{AuthEntry, AuthScope, SpotifyAuthCache};
-use self::spotify_auth_refresh_process::run_private_auth_refresh;
 use crate::{
     browser_bridge::{BrowserBridge, ProviderTransport},
     tools,
@@ -19,6 +14,8 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+use spotify_auth_cache::{AuthEntry, AuthScope, SpotifyAuthCache};
+use spotify_auth_refresh_process::run_private_auth_refresh;
 use std::{
     collections::BTreeMap,
     fs,

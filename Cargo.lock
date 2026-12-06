@@ -551,13 +551,16 @@ dependencies = [
 name = "burrata-providers"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "axum",
  "burrata-core",
  "burrata-store",
+ "chrono",
  "dirs",
  "libc",
  "reqwest 0.12.28",
  "rusqlite",
+ "scraper",
  "serde",
  "serde_json",
  "tempfile",

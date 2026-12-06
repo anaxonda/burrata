@@ -130,7 +130,7 @@ pub mod playlist_preferences;
 pub mod playlist_sync;
 pub mod playlist_watch;
 pub use burrata_core::portable_playlist;
-pub mod provider_read_requests;
+pub use burrata_providers::provider_read_requests;
 pub mod providers;
 mod queued_playback;
 pub mod radio;
@@ -190,7 +190,7 @@ pub mod webview_radio_pcm;
 pub(crate) mod youtube_autoplay_metadata;
 pub mod youtube_channel;
 mod youtube_direct_experiment;
-mod youtube_download_recovery;
+use burrata_providers::youtube_download_recovery;
 pub mod youtube_music;
 #[path = "providers/identity/youtube_recording_metadata.rs"]
 pub(crate) mod youtube_recording_metadata;

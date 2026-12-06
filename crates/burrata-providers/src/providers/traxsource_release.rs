@@ -7,7 +7,7 @@ use std::collections::HashSet;
 const MAX_RELEASE_TRACKS: usize = 80;
 
 #[derive(Debug)]
-pub(crate) struct TraxsourceReleaseEvidence {
+pub struct TraxsourceReleaseEvidence {
     pub release_id: String,
     pub source_url: String,
     pub title: String,
@@ -18,7 +18,7 @@ pub(crate) struct TraxsourceReleaseEvidence {
 }
 
 #[derive(Debug)]
-pub(crate) struct TraxsourceReleaseTrackEvidence {
+pub struct TraxsourceReleaseTrackEvidence {
     pub track_id: String,
     pub source_url: String,
     pub title: String,
@@ -99,7 +99,7 @@ impl ExactPage {
 impl Traxsource {
     /// Callers bound this read (including both HTTP requests) with the active
     /// playback deadline and cancellation. It updates no chart or saved track.
-    pub(crate) async fn get_exact_release_for_malformed_track(
+    pub async fn get_exact_release_for_malformed_track(
         &self,
         track: &Track,
     ) -> Result<TraxsourceReleaseEvidence, String> {

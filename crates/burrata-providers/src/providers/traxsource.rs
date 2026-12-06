@@ -1,8 +1,8 @@
 //! Public Traxsource page adapter. Preview URLs must come from page data;
 //! an external page is the fallback when no playable excerpt is exposed.
 use super::{ChartProvider, PreviewProvider, SearchProvider};
-use crate::models::{Chart, Genre, Preview, Track};
 use async_trait::async_trait;
+use burrata_core::models::{Chart, Genre, Preview, Track};
 use reqwest::{redirect::Policy, Client};
 use scraper::{ElementRef, Html, Selector};
 use std::{
@@ -15,7 +15,7 @@ use url::Url;
 
 #[path = "traxsource_release.rs"]
 mod release;
-pub(crate) use release::{TraxsourceReleaseEvidence, TraxsourceReleaseTrackEvidence};
+pub use release::{TraxsourceReleaseEvidence, TraxsourceReleaseTrackEvidence};
 
 static REQUEST_GATE: OnceLock<Mutex<Instant>> = OnceLock::new();
 const BASE: &str = "https://www.traxsource.com";
@@ -448,7 +448,7 @@ fn parse_row(row: ElementRef<'_>, source: &str) -> Option<Track> {
     })
 }
 
-pub(crate) fn parse_chart(html: &str, source: &str) -> Result<Chart, String> {
+pub fn parse_chart(html: &str, source: &str) -> Result<Chart, String> {
     validate_page_url(source, false)?;
     check_access_page(html)?;
     let document = Html::parse_document(html);
@@ -625,7 +625,7 @@ mod tests {
     #[test]
     fn preserves_ranks_and_optional_metadata() {
         let chart = parse_chart(
-            include_str!("../../tests/fixtures/traxsource_chart.html"),
+            include_str!("../../../../src-tauri/tests/fixtures/traxsource_chart.html"),
             SOURCE,
         )
         .unwrap();
@@ -647,7 +647,7 @@ mod tests {
     #[test]
     fn details_are_lazy_and_keep_chart_and_user_state() {
         let mut track = parse_chart(
-            include_str!("../../tests/fixtures/traxsource_chart.html"),
+            include_str!("../../../../src-tauri/tests/fixtures/traxsource_chart.html"),
             SOURCE,
         )
         .unwrap()
@@ -655,7 +655,7 @@ mod tests {
         .remove(0);
         track.favorite = true;
         let detail = parse_details(
-            include_str!("../../tests/fixtures/traxsource_detail.html"),
+            include_str!("../../../../src-tauri/tests/fixtures/traxsource_detail.html"),
             &track,
         )
         .unwrap();
@@ -674,7 +674,7 @@ mod tests {
     #[test]
     fn missing_preview_is_never_fabricated() {
         let track = parse_chart(
-            include_str!("../../tests/fixtures/traxsource_chart.html"),
+            include_str!("../../../../src-tauri/tests/fixtures/traxsource_chart.html"),
             SOURCE,
         )
         .unwrap()
@@ -709,7 +709,7 @@ mod tests {
     #[test]
     fn search_results_are_unranked_and_scoped_to_search_container() {
         let results = parse_search(
-            include_str!("../../tests/fixtures/traxsource_search.html"),
+            include_str!("../../../../src-tauri/tests/fixtures/traxsource_search.html"),
             "https://www.traxsource.com/search/tracks?term=artist",
         )
         .unwrap();
@@ -725,7 +725,7 @@ mod tests {
 
     #[test]
     fn real_sanitized_browser_challenge_is_reported() {
-        let challenge = include_str!("../../../tests/fixtures/traxsource_access_denied.html");
+        let challenge = include_str!("../../../../tests/fixtures/traxsource_access_denied.html");
         let chart_error = parse_chart(challenge, SOURCE).unwrap_err();
         assert!(chart_error.contains("browser verification"));
         assert!(parse_search(challenge, SOURCE)

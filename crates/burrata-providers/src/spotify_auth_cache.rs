@@ -15,14 +15,14 @@ const EXPIRY_SKEW: Duration = Duration::from_secs(30);
 const REFRESH_DEADLINE: Duration = Duration::from_secs(20);
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct AuthScope {
+pub struct AuthScope {
     pub generation: u64,
     pub account_id: String,
     pub credential_fingerprint: [u8; 32],
 }
 
 #[derive(Clone)]
-pub(crate) struct AuthEntry {
+pub struct AuthEntry {
     pub scope: AuthScope,
     pub access_token: SecretToken,
     pub expires_at: Instant,
@@ -31,7 +31,7 @@ pub(crate) struct AuthEntry {
 }
 
 #[derive(Clone)]
-pub(crate) struct SecretToken(Arc<SecretBytes>);
+pub struct SecretToken(Arc<SecretBytes>);
 struct SecretBytes(Vec<u8>);
 impl Drop for SecretBytes {
     fn drop(&mut self) {
@@ -73,7 +73,7 @@ struct State {
     flight: Option<Arc<RefreshFlight>>,
 }
 #[derive(Clone, Default)]
-pub(crate) struct SpotifyAuthCache {
+pub struct SpotifyAuthCache {
     state: Arc<std::sync::Mutex<State>>,
     epoch: Arc<AtomicU64>,
 }
