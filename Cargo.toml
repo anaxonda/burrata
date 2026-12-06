@@ -1,5 +1,5 @@
 [workspace]
-members = ["src-tauri", "crates/burrata-core", "crates/burrata-cli"]
+members = ["src-tauri", "crates/burrata-core", "crates/burrata-cli", "crates/burrata-store"]
 default-members = ["src-tauri"]
 resolver = "2"
 exclude = [
@@ -13,6 +13,7 @@ exclude = [
 
 [workspace.dependencies]
 burrata-core = { path = "crates/burrata-core" }
+burrata-store = { path = "crates/burrata-store" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 chrono = { version = "0.4", features = ["serde"] }
