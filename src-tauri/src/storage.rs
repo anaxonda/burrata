@@ -277,22 +277,43 @@ pub(crate) enum CheckpointOutcome {
     Skipped,
 }
 
+fn wal_trace_enabled() -> bool {
+    std::env::var("BURRATA_STARTUP_TRACE").is_ok_and(|value| value == "1")
+}
+
 /// Run `wal_checkpoint(TRUNCATE)` with a bounded busy wait. Skips when a
 /// transaction is open on this connection. Restores the 5 s busy timeout.
+/// Under `BURRATA_STARTUP_TRACE=1` the SQLite result (busy flag, WAL frames,
+/// frames checkpointed) is written to stderr so an incomplete reset is visible.
 pub(crate) fn checkpoint_truncate(
     conn: &Connection,
     busy_timeout: std::time::Duration,
 ) -> std::result::Result<CheckpointOutcome, String> {
     if !conn.is_autocommit() {
+        if wal_trace_enabled() {
+            eprintln!("[wal] checkpoint skipped: connection has an open transaction");
+        }
         return Ok(CheckpointOutcome::Skipped);
     }
     conn.busy_timeout(busy_timeout).map_err(|e| e.to_string())?;
     let result = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
-        row.get::<_, i64>(0)
+        Ok((
+            row.get::<_, i64>(0)?,
+            row.get::<_, i64>(1)?,
+            row.get::<_, i64>(2)?,
+        ))
     });
     let _ = conn.busy_timeout(std::time::Duration::from_millis(5000));
+    if wal_trace_enabled() {
+        match &result {
+            Ok((busy, log, checkpointed)) => eprintln!(
+                "[wal] wal_checkpoint(TRUNCATE) busy={busy} log_frames={log} checkpointed_frames={checkpointed}"
+            ),
+            Err(error) => eprintln!("[wal] wal_checkpoint(TRUNCATE) failed: {error}"),
+        }
+    }
     match result {
-        Ok(0) => Ok(CheckpointOutcome::Truncated),
+        Ok((0, _, _)) => Ok(CheckpointOutcome::Truncated),
         Ok(_) => Ok(CheckpointOutcome::Incomplete),
         Err(error) => Err(error.to_string()),
     }
@@ -316,37 +337,102 @@ pub(crate) fn checkpoint_if_wal_large(
     checkpoint_locked(conn, busy_timeout)
 }
 
-/// Bounded checkpoint that skips instead of queueing behind a busy connection.
+/// Bounded checkpoint that never queues on the connection mutex. While the
+/// connection is in use, a reader still pins the WAL, or a transaction is open,
+/// it retries until `budget` is spent; the last outcome is returned.
 pub(crate) fn checkpoint_locked(
     conn: &std::sync::Mutex<Connection>,
-    busy_timeout: std::time::Duration,
+    budget: std::time::Duration,
 ) -> std::result::Result<CheckpointOutcome, String> {
-    match conn.try_lock() {
-        Ok(conn) => checkpoint_truncate(&conn, busy_timeout),
-        Err(std::sync::TryLockError::WouldBlock) => Ok(CheckpointOutcome::Skipped),
-        Err(std::sync::TryLockError::Poisoned(_)) => Err("connection poisoned".into()),
+    checkpoint_locked_with(conn, budget, |_| {}, &mut || {})
+}
+
+/// `prepare` runs under the connection lock and `release_others` runs without
+/// it, both ahead of every attempt.
+pub(crate) fn checkpoint_locked_with(
+    conn: &std::sync::Mutex<Connection>,
+    budget: std::time::Duration,
+    prepare: impl Fn(&Connection),
+    release_others: &mut dyn FnMut(),
+) -> std::result::Result<CheckpointOutcome, String> {
+    let deadline = Instant::now() + budget;
+    loop {
+        release_others();
+        let outcome = match conn.try_lock() {
+            Ok(guard) => {
+                prepare(&guard);
+                let remaining = deadline
+                    .saturating_duration_since(Instant::now())
+                    .max(std::time::Duration::from_millis(50));
+                checkpoint_truncate(&guard, remaining)?
+            }
+            Err(std::sync::TryLockError::WouldBlock) => {
+                if wal_trace_enabled() {
+                    eprintln!("[wal] checkpoint skipped: connection mutex is held");
+                }
+                CheckpointOutcome::Skipped
+            }
+            Err(std::sync::TryLockError::Poisoned(_)) => return Err("connection poisoned".into()),
+        };
+        if outcome == CheckpointOutcome::Truncated || Instant::now() >= deadline {
+            return Ok(outcome);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
     }
 }
 
 impl Store {
+    /// Finalize cached statements on the read pool and roll back any explicit
+    /// transaction left open on a read-only connection. A statement that was
+    /// stepped but never reset keeps a read snapshot, and a held snapshot stops
+    /// `wal_checkpoint(TRUNCATE)` from resetting the WAL. Readers that are
+    /// mid-query are skipped.
+    pub(crate) fn release_read_snapshots(&self) {
+        for reader in &self.read_connections {
+            if let Ok(conn) = reader.try_lock() {
+                if !conn.is_autocommit() {
+                    if wal_trace_enabled() {
+                        eprintln!("[wal] read connection had an open transaction; rolling back");
+                    }
+                    let _ = conn.execute_batch("ROLLBACK");
+                }
+                conn.flush_prepared_statement_cache();
+            }
+        }
+    }
+
+    fn checkpoint_store(
+        &self,
+        budget: std::time::Duration,
+    ) -> std::result::Result<CheckpointOutcome, String> {
+        checkpoint_locked_with(
+            &self.connection,
+            budget,
+            |conn| conn.flush_prepared_statement_cache(),
+            &mut || self.release_read_snapshots(),
+        )
+    }
+
     pub(crate) fn checkpoint_wal_if_large(
         &self,
         threshold: u64,
         busy_timeout: std::time::Duration,
     ) -> std::result::Result<CheckpointOutcome, String> {
-        checkpoint_if_wal_large(
-            &self.connection,
-            self.wal_path.as_deref(),
-            threshold,
-            busy_timeout,
-        )
+        if self
+            .wal_path
+            .as_deref()
+            .is_none_or(|wal| wal_len(wal) <= threshold)
+        {
+            return Ok(CheckpointOutcome::Skipped);
+        }
+        self.checkpoint_store(busy_timeout)
     }
 
     pub(crate) fn checkpoint_wal(
         &self,
         busy_timeout: std::time::Duration,
     ) -> std::result::Result<CheckpointOutcome, String> {
-        checkpoint_locked(&self.connection, busy_timeout)
+        self.checkpoint_store(busy_timeout)
     }
 }
 
@@ -11045,6 +11131,48 @@ mod tests {
         );
         assert_eq!(wal_len(&wal), 0);
     }
+    #[test]
+    fn wal_truncate_is_blocked_by_a_leaked_reader_snapshot_until_released() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("library.sqlite");
+        let wal = directory.path().join("library.sqlite-wal");
+        let store = Store::open(&path).unwrap();
+        assert!(!store.read_connections.is_empty());
+        // A read connection left inside a transaction pins its snapshot.
+        {
+            let reader = store.read_connections[0].lock().unwrap();
+            reader
+                .execute_batch("BEGIN; SELECT COUNT(*) FROM settings;")
+                .unwrap();
+            assert!(!reader.is_autocommit());
+        }
+        let mut settings = store.settings().unwrap();
+        settings.playback_startup_timeout_seconds = 33;
+        store.save_settings(&settings).unwrap();
+        assert!(wal_len(&wal) > 0);
+        let budget = std::time::Duration::from_millis(100);
+        {
+            let writer = store.connection.lock().unwrap();
+            assert_eq!(
+                checkpoint_truncate(&writer, budget).unwrap(),
+                CheckpointOutcome::Incomplete
+            );
+        }
+        assert!(wal_len(&wal) > 0);
+        // The store-level checkpoint releases idle reader snapshots first.
+        assert_eq!(
+            store
+                .checkpoint_wal(std::time::Duration::from_millis(500))
+                .unwrap(),
+            CheckpointOutcome::Truncated
+        );
+        assert_eq!(wal_len(&wal), 0);
+        assert_eq!(
+            store.settings().unwrap().playback_startup_timeout_seconds,
+            33
+        );
+    }
+
     #[test]
     fn durable_analysis_cache_round_trips_and_refreshes_lru() {
         let directory = tempfile::tempdir().unwrap();

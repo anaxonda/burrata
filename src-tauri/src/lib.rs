@@ -11555,7 +11555,7 @@ pub fn run() {
                                 .and_then(|opened| opened.ok());
                         }
                         let Some(worker_store) = rebuild_store.clone() else { continue };
-                        let rebuilt = tokio::task::spawn_blocking(move || worker_store.refresh_library_entities_if_dirty()).await;
+                        let rebuilt = tokio::task::spawn_blocking(move || { let rebuilt = worker_store.refresh_library_entities_if_dirty(); worker_store.release_read_snapshots(); rebuilt }).await;
                         last_rebuild = Some(std::time::Instant::now());
                         stale_ticks = 0;
                         if matches!(rebuilt, Ok(Ok(true))) {
@@ -11805,12 +11805,13 @@ pub fn run() {
             if matches!(event, tauri::RunEvent::Exit) {
                 let state = app.state::<AppState>();
                 state.playback.flush_checkpoint_for_exit();
+                // Stop the backfill first so it is not holding the store lock or a read snapshot.
+                state.sort_availability_backfill.stop();
                 // Leave small WALs behind so the next open does not recover a large one.
                 // Bounded and non-queueing: skipped if a write transaction is active.
-                let wal_budget = std::time::Duration::from_millis(1000);
+                let wal_budget = std::time::Duration::from_millis(2000);
                 if let Err(error) = state.store.checkpoint_wal(wal_budget) { eprintln!("Library WAL checkpoint: {error}"); }
                 if let Err(error) = state.history.checkpoint_wal(wal_budget) { eprintln!("History WAL checkpoint: {error}"); }
-                state.sort_availability_backfill.stop();
                 if let Err(error) = tauri::async_runtime::block_on(state.playback.shutdown_identification_for_exit()) { eprintln!("Recognition shutdown: {error}"); }
                 if let Err(error) = tauri::async_runtime::block_on(state.webview_identification.shutdown_for_exit()) { eprintln!("WebView recognition shutdown: {error}"); }
                 state.managed_provider_session.shutdown();
