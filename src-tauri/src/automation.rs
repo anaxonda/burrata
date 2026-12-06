@@ -20,7 +20,8 @@ use axum::{
 };
 use burrata_service::{
     args::{
-        optional_str_arg, optional_u32_arg, require_no_arguments, str_arg, string_array, usize_arg,
+        artist_arg, cursor_arg, optional_str_arg, optional_u32_arg, release_arg,
+        require_no_arguments, str_arg, string_array, usize_arg,
     },
     tracks::{
         bounded_query_track_page, project_query_track, query_track_availability,
@@ -7249,92 +7250,6 @@ impl AutomationService {
                 }
                 json!({"items":found.into_iter().map(safe_track).collect::<Vec<_>>(),"warnings":warnings,"pages":pages,"partial":pages.iter().any(|page|!page.complete)})
             }
-            "search_artists" => {
-                search_artist_payload(&self.artists, self.connections.clone(), &a).await?
-            }
-            "get_artist_discography" => {
-                let artist = artist_arg(&a)?;
-                let cursor = cursor_arg(&a)?;
-                let found = self
-                    .artists
-                    .get_artist_discography(&artist, cursor, &self.artist_credentials().await?)
-                    .await
-                    .map_err(ToolError::failed)?;
-                json!(found)
-            }
-            "get_release_editions" => {
-                let artist = artist_arg(&a)?;
-                let release = release_arg(&a)?;
-                let cursor = cursor_arg(&a)?;
-                let found = self
-                    .artists
-                    .get_release_editions(
-                        &release,
-                        &artist,
-                        cursor,
-                        &self.artist_credentials().await?,
-                    )
-                    .await
-                    .map_err(ToolError::failed)?;
-                json!(found)
-            }
-            "get_release_tracks" => {
-                let artist = artist_arg(&a)?;
-                let release = release_arg(&a)?;
-                let tracks = if release.release.provider == "bandcamp" {
-                    crate::collection_sources::get_bandcamp_release_tracks(
-                        &release.source_url,
-                        &release.release.id,
-                    )
-                    .await
-                } else {
-                    self.artists
-                        .get_release_tracks(&release, &artist, &self.artist_credentials().await?)
-                        .await
-                }
-                .map_err(ToolError::failed)?;
-                let mut saved = Vec::with_capacity(tracks.len());
-                for track in tracks {
-                    let track = self.store.cache_track(&track).map_err(ToolError::failed)?;
-                    saved.push(safe_track(track));
-                }
-                let total = saved.len();
-                json!({"tracks":saved,"total":total})
-            }
-            "get_artist_tracks" => {
-                let artist = artist_arg(&a)?;
-                let mut page = self
-                    .artists
-                    .get_artist_tracks(&artist, cursor_arg(&a)?, &self.artist_credentials().await?)
-                    .await
-                    .map_err(ToolError::failed)?;
-                let mut saved = Vec::new();
-                for mut track in page.items.drain(..) {
-                    match self.store.cache_track(&track) {
-                        Ok(value) => {
-                            track = value;
-                            saved.push(safe_track(track));
-                        }
-                        Err(e) => page
-                            .warnings
-                            .push(format!("A recording could not be saved: {e}")),
-                    }
-                }
-                json!({"artist":page.artist,"items":saved,"nextCursor":page.next_cursor,"source":page.source,"warnings":page.warnings})
-            }
-            "get_artist_collaborations" => {
-                let artist = artist_arg(&a)?;
-                let page = self
-                    .artists
-                    .get_artist_collaborations(
-                        &artist,
-                        cursor_arg(&a)?,
-                        &self.artist_credentials().await?,
-                    )
-                    .await
-                    .map_err(ToolError::failed)?;
-                json!(page)
-            }
             "preview_artist_links" => {
                 let artist = serde_json::from_value::<ArtistRef>(a["artist"].clone())
                     .map_err(|error| ToolError::bad(error.to_string()))?;
@@ -7361,31 +7276,6 @@ impl AutomationService {
                     .map_err(ToolError::failed)?,
                 )
                 .map_err(|error| ToolError::failed(error.to_string()))?
-            }
-            "get_artist_profile" => {
-                let artist = artist_arg(&a)?;
-                let mut profile = self
-                    .artists
-                    .get_artist_profile(&artist, &self.artist_credentials().await?)
-                    .await
-                    .map_err(ToolError::failed)?;
-                let mut saved = Vec::new();
-                for mut track in profile.top_tracks.drain(..) {
-                    match self.store.cache_track(&track) {
-                        Ok(value) => {
-                            track = value;
-                            saved.push(safe_track(track));
-                        }
-                        Err(e) => profile
-                            .warnings
-                            .push(format!("A top track could not be saved: {e}")),
-                    }
-                }
-                profile.top_tracks = Vec::new();
-                let mut value =
-                    serde_json::to_value(profile).map_err(|e| ToolError::failed(e.to_string()))?;
-                value["topTracks"] = json!(saved);
-                value
             }
             "create_playlist" => {
                 let _guard = self.mutations.lock().await;
@@ -9440,74 +9330,7 @@ fn radio_station_track(station: &crate::radio::RadioStation) -> Track {
         ..Track::default()
     }
 }
-pub(super) async fn search_artist_payload(
-    artists: &crate::artists::ArtistService,
-    connections: Arc<crate::connections::ConnectionManager>,
-    arguments: &Value,
-) -> Result<Value, ToolError> {
-    let query = str_arg(arguments, "query", 120)?;
-    let page = usize_arg(arguments, "page", 200)?.map(|page| page as u32);
-    let credentials = crate::artist_credentials(connections)
-        .await
-        .map_err(ToolError::failed)?;
-    let found = crate::search_artist_request(artists, &credentials, &query, page, None)
-        .await
-        .map_err(ToolError::failed)?;
-    Ok(json!(found))
-}
 
-fn artist_arg(a: &Value) -> Result<ArtistRef, ToolError> {
-    let value = a
-        .get("artist")
-        .cloned()
-        .ok_or_else(|| ToolError::bad("artist is required"))?;
-    let artist: ArtistRef =
-        serde_json::from_value(value).map_err(|e| ToolError::bad(e.to_string()))?;
-    if !matches!(
-        artist.provider.as_str(),
-        "musicbrainz" | "discogs" | "youtube-music" | "bandcamp"
-    ) || artist.id.is_empty()
-        || artist.id.len() > 128
-        || (artist.provider == "bandcamp"
-            && crate::bandcamp_artist_http::native_artist_origin(&artist.id).is_none())
-    {
-        return Err(ToolError::bad(
-            "artist must contain a supported provider and ID",
-        ));
-    }
-    Ok(artist)
-}
-fn release_arg(a: &Value) -> Result<ArtistReleaseRef, ToolError> {
-    let value = a
-        .get("release")
-        .cloned()
-        .ok_or_else(|| ToolError::bad("release is required"))?;
-    let release: ArtistReleaseRef =
-        serde_json::from_value(value).map_err(|e| ToolError::bad(e.to_string()))?;
-    if !matches!(
-        release.release.provider.as_str(),
-        "musicbrainz" | "discogs" | "youtube-music" | "bandcamp"
-    ) || release.release.id.is_empty()
-        || release.release.id.len() > 128
-        || release.title.trim().is_empty()
-        || release.title.chars().count() > 500
-    {
-        return Err(ToolError::bad(
-            "release must contain a supported provider, ID, and title",
-        ));
-    }
-    Ok(release)
-}
-fn cursor_arg(a: &Value) -> Result<Option<&str>, ToolError> {
-    a.get("cursor")
-        .map(|value| {
-            value
-                .as_str()
-                .filter(|s| s.len() <= 100)
-                .ok_or_else(|| ToolError::bad("cursor must be a string of at most 100 characters"))
-        })
-        .transpose()
-}
 fn spotify_id_arg(a: &Value, key: &str) -> Result<String, ToolError> {
     let id = a
         .get(key)
@@ -14206,7 +14029,10 @@ mod tests {
         assert_eq!(artist_arg(&args).unwrap().id, "artist-id");
         assert_eq!(release_arg(&args).unwrap().release.id, "release-id");
         assert_eq!(
-            release_arg(&json!({"release":{}})).unwrap_err().code,
+            release_arg(&json!({"release":{}}))
+                .unwrap_err()
+                .code
+                .as_str(),
             "INVALID_ARGUMENT"
         );
     }
@@ -14259,7 +14085,7 @@ mod tests {
         );
         assert_eq!(cursor_arg(&args).unwrap(), Some("opaque-page-token"));
         assert_eq!(
-            cursor_arg(&json!({"cursor":42})).unwrap_err().code,
+            cursor_arg(&json!({"cursor":42})).unwrap_err().code.as_str(),
             "INVALID_ARGUMENT"
         );
     }
@@ -15236,4 +15062,15 @@ mod verification_intent_mcp_tests {
             Some("control")
         );
     }
+}
+
+pub(super) async fn search_artist_payload(
+    artists: &crate::artists::ArtistService,
+    connections: Arc<crate::connections::ConnectionManager>,
+    arguments: &Value,
+) -> Result<Value, ToolError> {
+    Ok(
+        burrata_service::artist_support::search_artist_payload(artists, connections, arguments)
+            .await?,
+    )
 }

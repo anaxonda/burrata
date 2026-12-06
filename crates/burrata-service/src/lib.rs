@@ -9,6 +9,7 @@
 //! and are reached through the [`Handler`] trait.
 
 pub mod args;
+pub mod artist_support;
 pub mod catalog;
 mod ctx;
 mod dispatch;

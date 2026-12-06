@@ -240,6 +240,9 @@ use std::{
 pub use storage::Store;
 use tauri::{Emitter, Manager, State};
 type Result<T> = std::result::Result<T, String>;
+use burrata_service::artist_support::{
+    artist_credentials, collect_artist_credentials, search_artist_request,
+};
 
 fn release_resource_root(app: &tauri::AppHandle) -> Result<PathBuf> {
     let root = app.path().resource_dir().map_err(|e| e.to_string())?;
@@ -2412,50 +2415,6 @@ async fn cancel_slskd_search(state: State<'_, AppState>, search_id: String) -> R
     state.acquisition.cancel_slskd_search(&id).await
 }
 
-async fn artist_credentials(
-    manager: Arc<connections::ConnectionManager>,
-) -> Result<artists::ArtistCredentials> {
-    tokio::task::spawn_blocking(move || {
-        let settings = manager.settings()?;
-        Ok(collect_artist_credentials(
-            settings.discogs_enabled,
-            settings.lastfm_enabled,
-            |provider| manager.credential(provider),
-        ))
-    })
-    .await
-    .map_err(|e| e.to_string())?
-}
-
-fn collect_artist_credentials(
-    discogs_enabled: bool,
-    lastfm_enabled: bool,
-    mut lookup: impl FnMut(&str) -> Result<Option<String>>,
-) -> artists::ArtistCredentials {
-    let mut warnings = Vec::new();
-    let mut credential = |provider: &str, label: &str, enabled: bool, required: bool| {
-        if !enabled {
-            return None;
-        }
-        match lookup(provider) {
-            Ok(Some(value)) => Some(value),
-            Ok(None) if !required => None,
-            Ok(None) | Err(_) => {
-                warnings.push(format!(
-                    "{label} credentials unavailable; check Connections settings."
-                ));
-                None
-            }
-        }
-    };
-    let discogs_token = credential("discogs", "Discogs", discogs_enabled, false);
-    let lastfm_api_key = credential("lastfm", "Last.fm", lastfm_enabled, true);
-    artists::ArtistCredentials {
-        discogs_token,
-        lastfm_api_key,
-        warnings,
-    }
-}
 #[tauri::command]
 async fn search_artists(
     state: State<'_, AppState>,
@@ -2467,24 +2426,6 @@ async fn search_artists(
     search_artist_request(&state.artists, &credentials, &query, page, page_size).await
 }
 
-async fn search_artist_request(
-    service: &artists::ArtistService,
-    credentials: &artists::ArtistCredentials,
-    query: &str,
-    page: Option<u32>,
-    page_size: Option<u32>,
-) -> Result<artists::ArtistSearchPage> {
-    // ArtistPage and ArtistService both use one-based pages. Incrementing here
-    // skipped exact matches on page 1 and every other subsequent result page.
-    service
-        .search_artists(
-            query,
-            page.unwrap_or(1),
-            page_size.unwrap_or(25),
-            credentials,
-        )
-        .await
-}
 #[tauri::command]
 async fn search_albums(
     state: State<'_, AppState>,

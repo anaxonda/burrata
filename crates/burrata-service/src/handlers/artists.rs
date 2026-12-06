@@ -1,0 +1,148 @@
+//! Artist and release catalog reads.
+use crate::{
+    args::{artist_arg, cursor_arg, release_arg},
+    artist_support::{artist_credentials, search_artist_payload},
+    tracks::safe_track,
+    BoxFuture, CommandError, ErrorCode, ServiceCtx,
+};
+use burrata_providers::artists::ArtistCredentials;
+use serde_json::{json, Value};
+
+pub(super) const NAMES: &[&str] = &[
+    "get_artist_discography",
+    "get_release_editions",
+    "get_release_tracks",
+    "get_artist_tracks",
+    "get_artist_collaborations",
+    "get_artist_profile",
+    "search_artists",
+];
+
+async fn credentials(ctx: &ServiceCtx) -> Result<ArtistCredentials, CommandError> {
+    artist_credentials(ctx.connections.clone())
+        .await
+        .map_err(CommandError::failed)
+}
+
+pub(super) fn call<'a>(
+    ctx: &'a ServiceCtx,
+    name: &'a str,
+    a: Value,
+) -> BoxFuture<'a, Result<Value, CommandError>> {
+    Box::pin(async move {
+        let result = match name {
+            "get_artist_discography" => {
+                let artist = artist_arg(&a)?;
+                let cursor = cursor_arg(&a)?;
+                let found = ctx
+                    .artists
+                    .get_artist_discography(&artist, cursor, &credentials(ctx).await?)
+                    .await
+                    .map_err(CommandError::failed)?;
+                json!(found)
+            }
+            "get_release_editions" => {
+                let artist = artist_arg(&a)?;
+                let release = release_arg(&a)?;
+                let cursor = cursor_arg(&a)?;
+                let found = ctx
+                    .artists
+                    .get_release_editions(&release, &artist, cursor, &credentials(ctx).await?)
+                    .await
+                    .map_err(CommandError::failed)?;
+                json!(found)
+            }
+            "get_release_tracks" => {
+                let artist = artist_arg(&a)?;
+                let release = release_arg(&a)?;
+                let tracks = if release.release.provider == "bandcamp" {
+                    burrata_providers::collection_sources::get_bandcamp_release_tracks(
+                        &release.source_url,
+                        &release.release.id,
+                    )
+                    .await
+                } else {
+                    ctx.artists
+                        .get_release_tracks(&release, &artist, &credentials(ctx).await?)
+                        .await
+                }
+                .map_err(CommandError::failed)?;
+                let mut saved = Vec::with_capacity(tracks.len());
+                for track in tracks {
+                    let track = ctx
+                        .store
+                        .cache_track(&track)
+                        .map_err(CommandError::failed)?;
+                    saved.push(safe_track(track));
+                }
+                let total = saved.len();
+                json!({"tracks":saved,"total":total})
+            }
+            "get_artist_tracks" => {
+                let artist = artist_arg(&a)?;
+                let mut page = ctx
+                    .artists
+                    .get_artist_tracks(&artist, cursor_arg(&a)?, &credentials(ctx).await?)
+                    .await
+                    .map_err(CommandError::failed)?;
+                let mut saved = Vec::new();
+                for mut track in page.items.drain(..) {
+                    match ctx.store.cache_track(&track) {
+                        Ok(value) => {
+                            track = value;
+                            saved.push(safe_track(track));
+                        }
+                        Err(e) => page
+                            .warnings
+                            .push(format!("A recording could not be saved: {e}")),
+                    }
+                }
+                json!({"artist":page.artist,"items":saved,"nextCursor":page.next_cursor,"source":page.source,"warnings":page.warnings})
+            }
+            "get_artist_collaborations" => {
+                let artist = artist_arg(&a)?;
+                let page = ctx
+                    .artists
+                    .get_artist_collaborations(&artist, cursor_arg(&a)?, &credentials(ctx).await?)
+                    .await
+                    .map_err(CommandError::failed)?;
+                json!(page)
+            }
+            "get_artist_profile" => {
+                let artist = artist_arg(&a)?;
+                let mut profile = ctx
+                    .artists
+                    .get_artist_profile(&artist, &credentials(ctx).await?)
+                    .await
+                    .map_err(CommandError::failed)?;
+                let mut saved = Vec::new();
+                for mut track in profile.top_tracks.drain(..) {
+                    match ctx.store.cache_track(&track) {
+                        Ok(value) => {
+                            track = value;
+                            saved.push(safe_track(track));
+                        }
+                        Err(e) => profile
+                            .warnings
+                            .push(format!("A top track could not be saved: {e}")),
+                    }
+                }
+                profile.top_tracks = Vec::new();
+                let mut value = serde_json::to_value(profile)
+                    .map_err(|e| CommandError::failed(e.to_string()))?;
+                value["topTracks"] = json!(saved);
+                value
+            }
+            "search_artists" => {
+                search_artist_payload(&ctx.artists, ctx.connections.clone(), &a).await?
+            }
+            _ => {
+                return Err(CommandError::new(
+                    ErrorCode::UnknownTool,
+                    format!("Unknown tool: {name}"),
+                ));
+            }
+        };
+        Ok(result)
+    })
+}

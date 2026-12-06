@@ -1,6 +1,7 @@
 //! Argument parsing shared by every command handler (moved verbatim from the
 //! app's automation module; messages and codes are part of the tool contract).
 use crate::CommandError;
+use burrata_providers::artists::{ArtistRef, ArtistReleaseRef};
 use serde_json::Value;
 
 /// Default page ceiling for list tools.
@@ -96,6 +97,58 @@ pub fn string_array(a: &Value, k: &str, max: usize) -> Result<Vec<String>, Comma
                 .ok_or_else(|| CommandError::invalid_argument(format!("Invalid value in {k}")))
         })
         .collect()
+}
+
+pub fn artist_arg(a: &Value) -> Result<ArtistRef, CommandError> {
+    let value = a
+        .get("artist")
+        .cloned()
+        .ok_or_else(|| CommandError::invalid_argument("artist is required"))?;
+    let artist: ArtistRef =
+        serde_json::from_value(value).map_err(|e| CommandError::invalid_argument(e.to_string()))?;
+    if !matches!(
+        artist.provider.as_str(),
+        "musicbrainz" | "discogs" | "youtube-music" | "bandcamp"
+    ) || artist.id.is_empty()
+        || artist.id.len() > 128
+        || (artist.provider == "bandcamp"
+            && burrata_providers::bandcamp_artist_http::native_artist_origin(&artist.id).is_none())
+    {
+        return Err(CommandError::invalid_argument(
+            "artist must contain a supported provider and ID",
+        ));
+    }
+    Ok(artist)
+}
+pub fn release_arg(a: &Value) -> Result<ArtistReleaseRef, CommandError> {
+    let value = a
+        .get("release")
+        .cloned()
+        .ok_or_else(|| CommandError::invalid_argument("release is required"))?;
+    let release: ArtistReleaseRef =
+        serde_json::from_value(value).map_err(|e| CommandError::invalid_argument(e.to_string()))?;
+    if !matches!(
+        release.release.provider.as_str(),
+        "musicbrainz" | "discogs" | "youtube-music" | "bandcamp"
+    ) || release.release.id.is_empty()
+        || release.release.id.len() > 128
+        || release.title.trim().is_empty()
+        || release.title.chars().count() > 500
+    {
+        return Err(CommandError::invalid_argument(
+            "release must contain a supported provider, ID, and title",
+        ));
+    }
+    Ok(release)
+}
+pub fn cursor_arg(a: &Value) -> Result<Option<&str>, CommandError> {
+    a.get("cursor")
+        .map(|value| {
+            value.as_str().filter(|s| s.len() <= 100).ok_or_else(|| {
+                CommandError::invalid_argument("cursor must be a string of at most 100 characters")
+            })
+        })
+        .transpose()
 }
 
 #[cfg(test)]

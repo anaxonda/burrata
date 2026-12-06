@@ -4,6 +4,7 @@
 use crate::{BoxFuture, CommandError, ServiceCtx};
 use serde_json::Value;
 
+mod artists;
 mod history;
 mod library;
 
@@ -13,6 +14,7 @@ type Call =
 const GROUPS: &[(&[&str], Call)] = &[
     (library::NAMES, library::call),
     (history::NAMES, history::call),
+    (artists::NAMES, artists::call),
 ];
 
 /// Whether `name` has been migrated to a service handler.
