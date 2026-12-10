@@ -29,6 +29,7 @@ pub mod shared;
 mod spec;
 pub mod support;
 pub mod tracks;
+pub mod wait;
 
 pub use ctx::ServiceCtx;
 pub use dispatch::{

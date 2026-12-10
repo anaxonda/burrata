@@ -8,8 +8,11 @@
 //! private `query_tracks` fields. The daemon never drives a UI, so UI-driving
 //! commands are not listed and answer `UNSUPPORTED`.
 use burrata_service::{
-    handlers, policy::Audit, AuditGuard, BoxFuture, CallCtx, CommandError, CommandSpec, ErrorCode,
-    Handler, IdempotencyCache, Principal, ServiceCtx,
+    events::{EventBus, NameFilter},
+    handlers,
+    policy::Audit,
+    AuditGuard, BoxFuture, CallCtx, CommandError, CommandSpec, ErrorCode, Handler,
+    IdempotencyCache, Principal, ServiceCtx,
 };
 use serde_json::{json, Value};
 use std::{sync::Arc, time::Instant};
@@ -23,6 +26,7 @@ pub struct DaemonService {
     pub idempotency: IdempotencyCache,
     audit: Audit,
     started: Instant,
+    bus: Arc<EventBus>,
 }
 
 fn unsupported(what: &str) -> CommandError {
@@ -33,12 +37,13 @@ fn unsupported(what: &str) -> CommandError {
 }
 
 impl DaemonService {
-    pub fn new(ctx: ServiceCtx) -> Arc<Self> {
+    pub fn new(ctx: ServiceCtx, bus: Arc<EventBus>) -> Arc<Self> {
         Arc::new(Self {
             ctx,
             idempotency: IdempotencyCache::new(),
             audit: Audit::default(),
             started: Instant::now(),
+            bus,
         })
     }
 
@@ -181,10 +186,12 @@ impl Handler for DaemonService {
                 "get_automation_audit" => self.audit_log(&arguments),
                 "get_capabilities" => self.capabilities(&arguments),
                 "get_app_status" => self.app_status(&arguments),
-                // TODO (step T): `wait_for` observes the app's playback update
-                // channel, download jobs and analysis state; move that
-                // machinery onto the EventBus/service before offering it.
-                "wait_for" => Err(unsupported("wait_for")),
+                // Observes the engine, the store and the playback frontend,
+                // woken early by any bus event.
+                "wait_for" => {
+                    let wake = self.bus.subscribe(None, NameFilter::parse(None));
+                    burrata_service::wait::wait_for(&self.ctx, Some(wake), arguments).await
+                }
                 other => Err(CommandError::new(
                     ErrorCode::UnknownTool,
                     format!("Unknown tool: {other}"),

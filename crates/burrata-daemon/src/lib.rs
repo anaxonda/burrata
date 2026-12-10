@@ -197,7 +197,7 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         playback,
         playback_frontend: None,
     };
-    let service = DaemonService::new(ctx);
+    let service = DaemonService::new(ctx, bus.clone());
     let tokens = discovery::load_or_create_tokens(&data_dir);
     let app = http::router(service.clone(), bus.clone(), tokens.clone());
 

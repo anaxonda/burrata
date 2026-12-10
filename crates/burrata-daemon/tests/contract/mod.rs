@@ -93,6 +93,7 @@ pub async fn run(target: &Target) {
     ui_only_tool_is_unsupported(target).await;
     authentication_and_read_token_scope(target).await;
     events_follow_a_mutation(target).await;
+    wait_for_tool(target).await;
 }
 
 async fn tools_listing_hides_ui_tools(target: &Target) {
@@ -319,4 +320,37 @@ async fn events_follow_a_mutation(target: &Target) {
     assert!(seen.contains("data:"), "SSE framing: {seen}");
     let (status, _) = target.get("/v1/events", None).await;
     assert_eq!(status, 401, "anonymous events");
+}
+
+async fn wait_for_tool(target: &Target) {
+    // Nothing is analysing in a seeded library: matches at once.
+    let idle = target
+        .call(
+            &target.read_token,
+            "wait_for",
+            json!({"condition":{"type":"analysisIdle"},"timeoutMs":2000}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(idle["matched"], true, "{idle}");
+    assert_eq!(idle["state"]["idle"], true);
+    // Nothing is playing: the wait times out within its bound.
+    let timed_out = target
+        .call(
+            &target.full_token,
+            "wait_for",
+            json!({"condition":{"type":"playbackState","state":"playing"},"timeoutMs":100}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(timed_out["matched"], false, "{timed_out}");
+    assert_eq!(timed_out["timedOut"], true);
+    let invalid = target
+        .call(
+            &target.full_token,
+            "wait_for",
+            json!({"condition":{"type":"analysisIdle"},"timeoutMs":60001}),
+        )
+        .await;
+    assert_eq!(invalid.unwrap_err(), "INVALID_ARGUMENT");
 }

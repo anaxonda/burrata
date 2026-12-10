@@ -6275,7 +6275,7 @@ impl AutomationService {
         match condition {
             WaitCondition::PlaybackState { state } => {
                 let snapshot = self.playback_tracking_snapshot();
-                let observed = observed_wait_playback_state(&snapshot);
+                let observed = burrata_service::wait::observed_playback_state(&snapshot);
                 Ok((json!({"status": observed}), observed == state.as_str()))
             }
             WaitCondition::OperationTerminal { operation_id } => {
@@ -6566,88 +6566,22 @@ fn compact_app_status(
     })
 }
 
-#[derive(Debug, serde::Deserialize)]
-#[serde(
-    tag = "type",
-    rename_all = "camelCase",
-    rename_all_fields = "camelCase",
-    deny_unknown_fields
-)]
-enum WaitCondition {
-    PlaybackState { state: WaitPlaybackState },
-    OperationTerminal { operation_id: Uuid },
-    DownloadJob { job_id: Uuid },
-    AnalysisIdle {},
-}
+use burrata_service::wait::{parse_wait_request as parse_wait_request_shared, WaitCondition};
 
-#[derive(Debug, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-enum WaitPlaybackState {
-    Playing,
-    Paused,
-    Stopped,
-}
-
-impl WaitPlaybackState {
-    fn as_str(&self) -> &'static str {
-        match self {
-            Self::Playing => "playing",
-            Self::Paused => "paused",
-            Self::Stopped => "stopped",
-        }
-    }
-}
-
-#[derive(Debug, serde::Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct WaitRequest {
-    condition: WaitCondition,
-    timeout_ms: u64,
-}
-
-fn observed_wait_playback_state(snapshot: &Value) -> &str {
-    match snapshot["status"].as_str() {
-        Some("idle")
-            if snapshot["playerMessage"].as_str().is_some_and(|message| {
-                message
-                    .trim_end_matches('.')
-                    .eq_ignore_ascii_case("stopped")
-            }) =>
-        {
-            "stopped"
-        }
-        Some(
-            "idle" | "resolving" | "playing" | "paused" | "stopped" | "buffering" | "ended"
-            | "failed",
-        ) => snapshot["status"].as_str().unwrap(),
-        _ => "unknown",
-    }
-}
-
-fn parse_wait_request(arguments: Value) -> Result<WaitRequest, ToolError> {
-    let request: WaitRequest = serde_json::from_value(arguments)
-        .map_err(|_| ToolError::bad("Invalid wait condition or timeoutMs"))?;
-    if request.timeout_ms > 60_000 {
-        return Err(ToolError::bad("timeoutMs must be at most 60000"));
-    }
-    Ok(request)
+fn parse_wait_request(arguments: Value) -> Result<burrata_service::wait::WaitRequest, ToolError> {
+    parse_wait_request_shared(arguments).map_err(ToolError::from)
 }
 
 async fn wait_for_observation(
     timeout_ms: u64,
-    mut observe: impl FnMut() -> Result<(Value, bool), ToolError>,
+    observe: impl FnMut() -> Result<(Value, bool), ToolError>,
 ) -> Result<Value, ToolError> {
-    let started = tokio::time::Instant::now();
-    let deadline = started + std::time::Duration::from_millis(timeout_ms);
-    loop {
-        let (state, matched) = observe()?;
-        let now = tokio::time::Instant::now();
-        if matched || now >= deadline {
-            return Ok(json!({"matched":matched,"timedOut":!matched,"state":state,
-                "elapsedMs":now.duration_since(started).as_millis() as u64}));
-        }
-        tokio::time::sleep_until(deadline.min(now + std::time::Duration::from_millis(250))).await;
-    }
+    let mut observe = observe;
+    burrata_service::wait::wait_for_observation(timeout_ms, None, move || {
+        observe().map_err(Into::into)
+    })
+    .await
+    .map_err(ToolError::from)
 }
 
 fn parse_identification_capture_id(
@@ -6976,10 +6910,7 @@ fn tool_scope(name: &str) -> Option<&'static str> {
         .map(|spec| spec.scope.as_str())
 }
 
-fn strip_native_playback_fields(value: &mut Value) {
-    strip_file_fields(value);
-    strip_private_playback_urls(value);
-}
+use burrata_service::tracks::strip_native_playback_fields;
 
 fn page_playback_snapshot(snapshot: &Value, offset: usize, limit: usize) -> Value {
     let limit = limit.clamp(1, 200);
@@ -7027,85 +6958,6 @@ fn page_playback_snapshot(snapshot: &Value, offset: usize, limit: usize) -> Valu
     page
 }
 
-fn strip_private_playback_urls(value: &mut Value) {
-    match value {
-        Value::Object(object) => {
-            object.retain(|_, child| !child.as_str().is_some_and(is_private_or_signed_url));
-            for child in object.values_mut() {
-                strip_private_playback_urls(child);
-            }
-        }
-        Value::Array(items) => {
-            items.retain(|child| !child.as_str().is_some_and(is_private_or_signed_url));
-            for child in items {
-                strip_private_playback_urls(child);
-            }
-        }
-        _ => {}
-    }
-}
-fn is_private_or_signed_url(value: &str) -> bool {
-    let Ok(url) = url::Url::parse(value) else {
-        return false;
-    };
-    if !matches!(url.scheme(), "http" | "https") {
-        return false;
-    }
-    if !url.username().is_empty() || url.password().is_some() {
-        return true;
-    }
-    if let Some(host) = url.host_str() {
-        let host = host
-            .trim_start_matches('[')
-            .trim_end_matches(']')
-            .to_ascii_lowercase();
-        if matches!(host.as_str(), "localhost" | "localhost.localdomain")
-            || host.ends_with(".localhost")
-            || host.ends_with(".local")
-        {
-            return true;
-        }
-        if let Ok(ip) = host.parse::<std::net::IpAddr>() {
-            let private = match ip {
-                std::net::IpAddr::V4(ip) => {
-                    ip.is_private() || ip.is_loopback() || ip.is_link_local() || ip.is_unspecified()
-                }
-                std::net::IpAddr::V6(ip) => {
-                    ip.is_loopback()
-                        || ip.is_unique_local()
-                        || ip.is_unicast_link_local()
-                        || ip.is_unspecified()
-                }
-            };
-            if private {
-                return true;
-            }
-        }
-    }
-    url.query_pairs().any(|(key, _)| {
-        matches!(
-            key.to_ascii_lowercase().as_str(),
-            "sig"
-                | "signature"
-                | "lsig"
-                | "token"
-                | "access_token"
-                | "auth"
-                | "authorization"
-                | "credential"
-                | "x-amz-signature"
-                | "x-amz-credential"
-                | "x-goog-signature"
-                | "x-goog-credential"
-                | "expires"
-                | "expire"
-                | "policy"
-                | "key-pair-id"
-                | "hdnea"
-                | "pot"
-        )
-    })
-}
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum AutomationCredentialScope {
     Full,
@@ -7597,11 +7449,13 @@ mod tests {
         )
         .is_err());
         assert_eq!(
-            observed_wait_playback_state(&json!({"status":"idle","playerMessage":"Stopped"})),
+            burrata_service::wait::observed_playback_state(
+                &json!({"status":"idle","playerMessage":"Stopped"})
+            ),
             "stopped"
         );
         assert_eq!(
-            observed_wait_playback_state(&json!({"status":"idle"})),
+            burrata_service::wait::observed_playback_state(&json!({"status":"idle"})),
             "idle"
         );
         assert_eq!(tool_scope("wait_for"), Some("read"));

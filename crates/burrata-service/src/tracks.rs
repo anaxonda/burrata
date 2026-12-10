@@ -214,3 +214,90 @@ pub fn bounded_query_track_page(
         json!({"items":items,"total":total,"offset":offset,"limit":limit,"hasMore":has_more,"nextCursor":(has_more && next <= 1_000_000).then_some(next)}),
     )
 }
+
+/// Remove local paths, private hosts and signed URLs from a native playback
+/// snapshot before it leaves the host.
+pub fn strip_native_playback_fields(value: &mut Value) {
+    strip_file_fields(value);
+    strip_private_playback_urls(value);
+}
+
+fn strip_private_playback_urls(value: &mut Value) {
+    match value {
+        Value::Object(object) => {
+            object.retain(|_, child| !child.as_str().is_some_and(is_private_or_signed_url));
+            for child in object.values_mut() {
+                strip_private_playback_urls(child);
+            }
+        }
+        Value::Array(items) => {
+            items.retain(|child| !child.as_str().is_some_and(is_private_or_signed_url));
+            for child in items {
+                strip_private_playback_urls(child);
+            }
+        }
+        _ => {}
+    }
+}
+fn is_private_or_signed_url(value: &str) -> bool {
+    let Ok(url) = url::Url::parse(value) else {
+        return false;
+    };
+    if !matches!(url.scheme(), "http" | "https") {
+        return false;
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return true;
+    }
+    if let Some(host) = url.host_str() {
+        let host = host
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .to_ascii_lowercase();
+        if matches!(host.as_str(), "localhost" | "localhost.localdomain")
+            || host.ends_with(".localhost")
+            || host.ends_with(".local")
+        {
+            return true;
+        }
+        if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+            let private = match ip {
+                std::net::IpAddr::V4(ip) => {
+                    ip.is_private() || ip.is_loopback() || ip.is_link_local() || ip.is_unspecified()
+                }
+                std::net::IpAddr::V6(ip) => {
+                    ip.is_loopback()
+                        || ip.is_unique_local()
+                        || ip.is_unicast_link_local()
+                        || ip.is_unspecified()
+                }
+            };
+            if private {
+                return true;
+            }
+        }
+    }
+    url.query_pairs().any(|(key, _)| {
+        matches!(
+            key.to_ascii_lowercase().as_str(),
+            "sig"
+                | "signature"
+                | "lsig"
+                | "token"
+                | "access_token"
+                | "auth"
+                | "authorization"
+                | "credential"
+                | "x-amz-signature"
+                | "x-amz-credential"
+                | "x-goog-signature"
+                | "x-goog-credential"
+                | "expires"
+                | "expire"
+                | "policy"
+                | "key-pair-id"
+                | "hdnea"
+                | "pot"
+        )
+    })
+}
