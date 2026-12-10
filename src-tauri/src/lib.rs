@@ -1151,7 +1151,7 @@ async fn create_backup(
         destination.set_file_name(name);
     }
     let job_id = state.backup_manager.start_create(
-        Arc::new(app_context::TauriEventSink::new(app)),
+        app_context::shared_events(app),
         destination,
         options.include_media,
         false,
@@ -1399,9 +1399,9 @@ async fn export_backup_settings(app: tauri::AppHandle, state: State<'_, AppState
         destination.set_extension("json");
     }
     let manager = state.backup_manager.clone();
-    let checkpoint_app = app_context::TauriEventSink::new(app.clone());
+    let checkpoint_app = app_context::shared_events(app.clone());
     tauri::async_runtime::spawn_blocking(move || {
-        manager.export_settings(&checkpoint_app, &destination)
+        manager.export_settings(checkpoint_app.as_ref(), &destination)
     })
     .await
     .map_err(|error| error.to_string())??;
@@ -11077,6 +11077,7 @@ pub fn run() {
                     asset_grant_count, classification_pages, allow_file_calls, initial_scope_allowed_count,
                     asset_grants_started.elapsed().as_millis(), startup_started.elapsed().as_millis());
             }
+            let event_bus = app_context::install_event_bus(app.handle().clone());
             startup_mark("services.begin");
             let connections = Arc::new(connections::ConnectionManager::new(store.clone()));
             let acquisition_host = acquisition_host::AppAcquisitionHost::new(app.handle().clone());
@@ -11099,7 +11100,7 @@ pub fn run() {
             let token = format!("{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple());
             let automation = automation::AutomationService::new(Arc::new(app_context::TauriWindowHost::new(app.handle().clone())), Arc::new(app_context::TauriAppContext::new(app.handle().clone())), store.clone(), acquisition.clone(), artists.clone(), connections.clone(), analysis.clone(), history.clone(), dir.clone());
             automation.set_autotag_manager(autotag.clone());
-            let playback = playback::PlaybackService::new(Arc::new(app_context::TauriAppContext::new(app.handle().clone())), Arc::new(app_context::TauriEventSink::new(app.handle().clone())), store.clone(), acquisition.clone(), history.clone()).map_err(std::io::Error::other)?;
+            let playback = playback::PlaybackService::new(Arc::new(app_context::TauriAppContext::new(app.handle().clone())), app_context::shared_events(app.handle().clone()), store.clone(), acquisition.clone(), history.clone()).map_err(std::io::Error::other)?;
             let backup_manager = Arc::new(backup_manager::BackupManager::with_playback_and_staging(
                 dir.clone(),
                 store.clone(),
@@ -11135,7 +11136,11 @@ pub fn run() {
                 }
             }
             startup_mark("browser_host.refresh.end");
-            let router = automation.router().merge(local_audio.router()).merge(subsonic.router()).merge(jellyfin.router()).merge(webview_audio_transport.router()).merge(webview_audio_transcoder.router());
+            let events_auth: burrata_service::events_http::Authenticator = {
+                let automation = automation.clone();
+                Arc::new(move |headers| automation.credential_scope(headers).is_some())
+            };
+            let router = automation.router().merge(burrata_service::events_http::router(event_bus.clone(), events_auth)).merge(local_audio.router()).merge(subsonic.router()).merge(jellyfin.router()).merge(webview_audio_transport.router()).merge(webview_audio_transcoder.router());
             startup_mark("browser_bridge.begin");
             let browser = browser_bridge::BrowserBridge::start(app.handle().clone(), store.clone(), dir.clone(), token, router).map_err(std::io::Error::other)?;
             startup_mark("browser_bridge.end");

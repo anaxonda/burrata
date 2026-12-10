@@ -4778,7 +4778,10 @@ impl AutomationService {
         Ok(())
     }
 
-    fn credential_scope(&self, headers: &HeaderMap) -> Option<AutomationCredentialScope> {
+    pub(crate) fn credential_scope(
+        &self,
+        headers: &HeaderMap,
+    ) -> Option<AutomationCredentialScope> {
         let full = self.token.lock().ok()?;
         let read_only = self.read_only_token.lock().ok()?;
         automation_credential_scope(headers, &full, &read_only)
@@ -7234,7 +7237,7 @@ fn origin_allowed(headers: &HeaderMap) -> bool {
     })
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum AutomationCredentialScope {
+pub(crate) enum AutomationCredentialScope {
     Full,
     ReadOnly,
 }

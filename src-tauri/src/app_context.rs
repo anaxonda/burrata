@@ -66,6 +66,25 @@ impl EventSink for TauriEventSink {
     }
 }
 
+static EVENT_BUS: std::sync::OnceLock<Arc<burrata_service::EventBus>> = std::sync::OnceLock::new();
+
+/// Install (once) the process-wide event bus. It tees every event to the
+/// Tauri emitter unchanged, and additionally serves SSE/WebSocket subscribers.
+pub fn install_event_bus(app: tauri::AppHandle) -> Arc<burrata_service::EventBus> {
+    EVENT_BUS
+        .get_or_init(|| burrata_service::EventBus::new(Some(Arc::new(TauriEventSink::new(app)))))
+        .clone()
+}
+
+/// The sink services should emit through: the bus once installed (setup
+/// installs it before any service is built), else the plain Tauri emitter.
+pub fn shared_events(app: tauri::AppHandle) -> Arc<dyn EventSink> {
+    match EVENT_BUS.get() {
+        Some(bus) => bus.clone(),
+        None => Arc::new(TauriEventSink::new(app)),
+    }
+}
+
 /// `AppContext` backed by a Tauri `AppHandle`.
 #[derive(Clone)]
 pub struct TauriAppContext {
@@ -75,7 +94,7 @@ pub struct TauriAppContext {
 
 impl TauriAppContext {
     pub fn new(app: tauri::AppHandle) -> Self {
-        let events: Arc<dyn EventSink> = Arc::new(TauriEventSink::new(app.clone()));
+        let events = shared_events(app.clone());
         Self { app, events }
     }
 }
