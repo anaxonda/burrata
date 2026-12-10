@@ -6048,6 +6048,18 @@ fn own_provider_candidate(track: &Track, bandcamp_enabled: bool) -> Option<Candi
     }
 }
 
+/// True when a live start would take the track's own YouTube video through the
+/// direct path (known video ID, no local file). Next-track preparation uses it
+/// to skip search/identity discovery: only identity-less rows need that gate.
+pub fn known_direct_youtube_source(track: &Track) -> bool {
+    if track.local_path.is_some() || track.asset_id.is_some() {
+        return false;
+    }
+    own_provider_candidate(track, crate::bandcamp::playback_enabled())
+        .or_else(|| linked_candidate(track))
+        .is_some_and(|candidate| direct_youtube_explicit_id(track, &candidate, 2).is_some())
+}
+
 fn candidate_is_own_provider_source(track: &Track, candidate: &Candidate) -> bool {
     own_provider_candidate(track, crate::bandcamp::playback_enabled()).is_some_and(|own| {
         own.provider == candidate.provider && own.id == candidate.id && own.url == candidate.url
