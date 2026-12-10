@@ -15,6 +15,7 @@ pub mod playback;
 pub mod remote;
 pub mod remote_http;
 pub mod service;
+pub mod stream;
 pub mod tls;
 pub mod tokens;
 

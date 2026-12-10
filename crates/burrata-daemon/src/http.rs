@@ -44,6 +44,8 @@ pub fn router(
     devices: Arc<TokenStore>,
 ) -> Router {
     let tokens = Arc::new(tokens);
+    let stream_tokens = tokens.clone();
+    let stream_service = service.clone();
     let events_tokens = tokens.clone();
     let auth: events_http::Authenticator =
         Arc::new(move |headers| credential_scope(&events_tokens, headers).is_some());
@@ -64,6 +66,10 @@ pub fn router(
         })
         .layer(DefaultBodyLimit::max(REQUEST_BODY_LIMIT))
         .merge(events_http::router(bus, auth))
+        .merge(crate::stream::router(
+            stream_service,
+            crate::stream::loopback_authorizer(stream_tokens),
+        ))
 }
 
 fn credential_scope(tokens: &Tokens, headers: &HeaderMap) -> Option<Principal> {

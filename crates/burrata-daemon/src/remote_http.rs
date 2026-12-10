@@ -44,6 +44,8 @@ pub fn router(
     policy: RemotePolicy,
 ) -> Router {
     let events_devices = devices.clone();
+    let stream_devices = devices.clone();
+    let stream_service = service.clone();
     let auth: events_http::Authenticator = Arc::new(move |headers| {
         bearer(headers).is_some_and(|t| events_devices.authenticate(t).is_some())
     });
@@ -65,6 +67,10 @@ pub fn router(
             auth,
             events_http::HEARTBEAT,
             events_http::Privacy::Remote,
+        ))
+        .merge(crate::stream::router(
+            stream_service,
+            crate::stream::device_authorizer(stream_devices),
         ))
 }
 
