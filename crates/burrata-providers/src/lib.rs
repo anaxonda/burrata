@@ -70,6 +70,7 @@ pub mod youtube_autoplay_metadata;
 pub mod youtube_channel;
 pub mod youtube_enrichment;
 pub mod youtube_enrichment_apply;
+pub mod youtube_enrichment_runner;
 
 pub mod acoustid_verification;
 pub mod acquisition;

@@ -7,6 +7,7 @@ use crate::{
 use burrata_providers::{
     discovery::DiscoveryService,
     youtube_enrichment_apply::{self as apply, Outcome},
+    youtube_enrichment_runner,
 };
 use burrata_store::storage::{enrichment::EnrichmentRecord, Store};
 use serde_json::{json, Value};
@@ -17,6 +18,7 @@ pub(super) const NAMES: &[&str] = &[
     "dismiss_enrichment_suggestion",
     "undo_enrichment",
     "enrich_youtube_track",
+    "set_enrichment_backfill",
 ];
 
 /// A record with the track's current display fields.
@@ -65,6 +67,7 @@ pub fn list(store: &Store, a: &Value) -> Result<Value, CommandError> {
     Ok(json!({
         "state": state,
         "total": total,
+        "backfillEnabled": youtube_enrichment_runner::backfill_enabled(store),
         "items": items.iter().map(|r| describe(store, r)).collect::<Vec<_>>(),
     }))
 }
@@ -93,6 +96,15 @@ pub(super) fn call<'a>(
                 .map_err(CommandError::failed)?;
                 ctx.notify_library();
                 describe(&ctx.store, &record)
+            }
+            "set_enrichment_backfill" => {
+                let enabled = a
+                    .get("enabled")
+                    .and_then(Value::as_bool)
+                    .ok_or_else(|| CommandError::invalid_argument("enabled must be a boolean"))?;
+                youtube_enrichment_runner::set_backfill_enabled(&ctx.store, enabled)
+                    .map_err(CommandError::failed)?;
+                json!({"enabled": enabled})
             }
             "enrich_youtube_track" => {
                 let id = str_arg(&a, "trackId", 300)?;

@@ -227,7 +227,7 @@ mod youtube_direct_pair_tests;
 mod youtube_direct_pcm_tests;
 use burrata_providers::youtube_download_recovery;
 pub use burrata_providers::youtube_music;
-use burrata_providers::youtube_enrichment_apply;
+use burrata_providers::{youtube_enrichment, youtube_enrichment_apply, youtube_enrichment_runner};
 #[path = "providers/identity/youtube_recording_metadata.rs"]
 pub(crate) mod youtube_recording_metadata;
 pub mod youtube_support;
@@ -10883,6 +10883,13 @@ pub fn run() {
             let analysis = Arc::new(analysis::AnalysisManager::new(app_context::TauriAppContext::new(app.handle().clone()).events(), store.clone(), Arc::new(restore_work_policy::RestoreAnalysisHost)));
             acquisition_host.set_analysis_manager(analysis.clone());
             let discovery = Arc::new(discovery::DiscoveryService::new(artists.clone(), acquisition.clone(), store.clone(), connections.clone()));
+            {
+                // Low-priority catalog enrichment of YouTube rows without artist or album.
+                let handle = app.handle().clone();
+                youtube_enrichment_runner::start(store.clone(), discovery.clone(), Arc::new(move || {
+                    let _ = handle.emit("automation-library-changed", serde_json::json!({"at":chrono::Utc::now().to_rfc3339()}));
+                }));
+            }
             let autotag = autotag::AutoTagger::new(app_context::TauriAppContext::new(app.handle().clone()).events(), store.clone(), artists.clone(), connections.clone());
             acquisition_host.set_autotag_manager(autotag.clone());
             acquisition.start_download_watch_scheduler();
