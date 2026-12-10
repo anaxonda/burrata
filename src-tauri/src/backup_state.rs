@@ -9106,6 +9106,63 @@ mod tests {
         )));
     }
 
+    #[test]
+    fn restore_merge_keeps_existing_notes_and_adds_missing_ones() {
+        let source_dir = tempfile::tempdir().unwrap();
+        let source_path = source_dir.path().join("burrata.sqlite");
+        drop(crate::storage_open::open_store(&source_path).unwrap());
+        let target_dir = tempfile::tempdir().unwrap();
+        let target_path = target_dir.path().join("burrata.sqlite");
+        drop(crate::storage_open::open_store(&target_path).unwrap());
+        let insert = "INSERT INTO notes(id,target_kind,target_key,target_label,body,position_seconds,created_at,updated_at) VALUES(?1,?2,?3,'',?4,NULL,'2026-01-01','2026-01-01')";
+        {
+            let source = Connection::open(&source_path).unwrap();
+            source
+                .execute(insert, ["s1", "artist", "name:a", "from backup"])
+                .unwrap();
+            source
+                .execute(insert, ["s2", "album", "album:a|b", "album from backup"])
+                .unwrap();
+            let target = Connection::open(&target_path).unwrap();
+            target
+                .execute(insert, ["t1", "artist", "name:a", "kept local"])
+                .unwrap();
+        }
+        let source = open_archive_db(&source_path).unwrap();
+        let mut target = Connection::open(&target_path).unwrap();
+        let tx = target.transaction().unwrap();
+        let mut summary = RestoreStateSummary::default();
+        merge_library(
+            &source,
+            &tx,
+            &RestoreStateOptions {
+                mode: RestoreMode::Merge,
+                ..Default::default()
+            },
+            &mut summary,
+            &mut HashMap::new(),
+            &mut HashMap::new(),
+            &mut HashMap::new(),
+        )
+        .unwrap();
+        tx.commit().unwrap();
+        let body = |kind: &str, key: &str| -> Option<String> {
+            target
+                .query_row(
+                    "SELECT body FROM notes WHERE target_kind=?1 AND target_key=?2",
+                    [kind, key],
+                    |row| row.get(0),
+                )
+                .ok()
+        };
+        assert_eq!(body("artist", "name:a").as_deref(), Some("kept local"));
+        assert_eq!(
+            body("album", "album:a|b").as_deref(),
+            Some("album from backup")
+        );
+        assert_eq!(summary.skipped_conflicts, 1);
+    }
+
     fn insert_fixture(data_dir: &Path) -> (String, String, String, String) {
         std::fs::create_dir_all(data_dir).unwrap();
         // Production path consumers use canonical registered paths. On macOS,
