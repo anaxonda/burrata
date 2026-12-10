@@ -5020,27 +5020,34 @@ impl PlaybackService {
                 }
                 self.clear_preload();
                 self.cancel();
-                let mut restored = Ok((0., false));
+                let mut restored = Ok((0., false, false));
                 self.change(|s| match restore_queue_snapshot_state(s, &id, resume) {
-                    Ok(done) => {
-                        begin_operation(
-                            s,
-                            operation_id.as_deref(),
-                            "startup",
-                            operation_received_at,
-                            client_started_at_ms,
-                            click_to_ipc_ms,
-                            command_bytes,
-                        );
+                    Ok((_, paused)) => {
+                        // A snapshot taken at the very end of a track has
+                        // nothing left to resolve; settle it like a natural end.
+                        let finished = settle_restored_track_end(s);
+                        if !finished {
+                            begin_operation(
+                                s,
+                                operation_id.as_deref(),
+                                "startup",
+                                operation_received_at,
+                                client_started_at_ms,
+                                click_to_ipc_ms,
+                                command_bytes,
+                            );
+                        }
                         s.queued_intent_epoch = s.queued_intent_epoch.wrapping_add(1);
                         s.queued_operation_id = None;
                         s.failed_occurrence_ids.clear();
-                        restored = Ok(done);
+                        restored = Ok((s.position, paused, finished));
                     }
                     Err(error) => restored = Err(error),
                 });
-                let (position, paused) = restored?;
-                self.start_with_pause(None, position, false, paused);
+                let (position, paused, finished) = restored?;
+                if !finished {
+                    self.start_with_pause(None, position, false, paused);
+                }
             }
             "restore" => {
                 let empty = self.inner.state.lock().unwrap().queue.is_empty();
@@ -8984,6 +8991,20 @@ fn restore_state(state: &mut State, saved: &Value) -> Result<(), String> {
     .into();
     if state.status == "ended" {
         state.message = "Queue finished".into();
+    } else if state.status == "paused" {
+        settle_restored_track_end(state);
+        if state.status == "paused" {
+            state.duration = state
+                .track()
+                .and_then(|track| match &track.playback_range {
+                    Some(range) => Some(range.end_time - range.start_time),
+                    None => track.duration_seconds,
+                })
+                .filter(|duration| {
+                    duration.is_finite() && *duration > 0. && *duration >= state.position
+                })
+                .unwrap_or(0.);
+        }
     }
     Ok(())
 }
@@ -9009,6 +9030,46 @@ fn queue_next(
         Some(0)
     } else {
         None
+    }
+}
+
+/// A restored position this close to the end of the track has nothing left to
+/// play; resolving it only produces "Audio stream ended before the recording
+/// finished".
+const RESTORED_END_TOLERANCE_SECONDS: f64 = 0.5;
+
+/// Treat a restored position at the end of the current track as a natural end:
+/// the next entry starts from zero (or the queue finishes on the last entry),
+/// matching `advance(_, ended = true)`. Returns true when the queue finished
+/// and nothing should be resolved.
+fn settle_restored_track_end(state: &mut State) -> bool {
+    let duration = state.track().and_then(|track| match &track.playback_range {
+        Some(range) => Some(range.end_time - range.start_time),
+        None => track.duration_seconds,
+    });
+    let at_end = state.position > 0.
+        && duration.is_some_and(|duration| {
+            duration.is_finite()
+                && duration > 0.
+                && state.position >= duration - RESTORED_END_TOLERANCE_SECONDS
+        });
+    if !at_end {
+        return false;
+    }
+    let natural_end = is_natural_queue_end(state.queue.len(), state.index, &state.repeat, true);
+    state.position = 0.;
+    match queue_next(state.queue.len(), state.index, &state.repeat, 0, true) {
+        Some(index) => {
+            state.index = index;
+            state.duration = 0.;
+            false
+        }
+        None => {
+            state.status = "ended".into();
+            state.natural_queue_end = natural_end;
+            state.message = "Queue finished".into();
+            true
+        }
     }
 }
 
@@ -15847,6 +15908,78 @@ mod tests {
         state.position = 42.;
         assert_eq!(state.resume_target(), (42., false, true));
     }
+    #[test]
+    fn restored_position_at_track_end_settles_like_a_natural_end() {
+        let track = |id: &str| Track {
+            id: id.into(),
+            title: id.into(),
+            duration_seconds: Some(200.),
+            ..Default::default()
+        };
+        let saved = |index: u64, position: f64, repeat: &str| json!({"tracks":[track("a"), track("b")],"index":index,"position":position,"repeat":repeat});
+        // Last entry within 0.5 s of the end: finished, nothing to resolve.
+        let mut state = State::default();
+        restore_state(&mut state, &saved(1, 199.6, "off")).unwrap();
+        assert_eq!(state.status, "ended");
+        assert!(state.natural_queue_end);
+        assert_eq!(state.position, 0.);
+        // Non-last entry: the next entry from zero, paused like any restore.
+        let mut state = State::default();
+        restore_state(&mut state, &saved(0, 200., "off")).unwrap();
+        assert_eq!(
+            (state.status.as_str(), state.index, state.position),
+            ("paused", 1, 0.)
+        );
+        // Repeat all wraps; repeat one replays the same entry.
+        let mut state = State::default();
+        restore_state(&mut state, &saved(1, 199.5, "all")).unwrap();
+        assert_eq!((state.status.as_str(), state.index), ("paused", 0));
+        let mut state = State::default();
+        restore_state(&mut state, &saved(1, 199.5, "one")).unwrap();
+        assert_eq!(
+            (state.status.as_str(), state.index, state.position),
+            ("paused", 1, 0.)
+        );
+        // Just short of the tolerance keeps the saved position.
+        let mut state = State::default();
+        restore_state(&mut state, &saved(1, 199.4, "off")).unwrap();
+        assert_eq!(
+            (state.status.as_str(), state.index, state.position),
+            ("paused", 1, 199.4)
+        );
+        // Unknown duration cannot be judged.
+        let mut state = State::default();
+        let mut unknown = saved(0, 500., "off");
+        unknown["tracks"][0]["durationSeconds"] = json!(null);
+        restore_state(&mut state, &unknown).unwrap();
+        assert_eq!(
+            (state.status.as_str(), state.index, state.position),
+            ("paused", 0, 500.)
+        );
+    }
+
+    #[test]
+    fn restored_snapshot_at_track_end_is_finished_without_resolution() {
+        let mut state = State::default();
+        let queue = vec![Track {
+            id: "a".into(),
+            duration_seconds: Some(120.),
+            ..Default::default()
+        }];
+        replace_play_queue(&mut state, queue, 0);
+        state.position = 119.8;
+        state.status = "paused".into();
+        let info = take_queue_snapshot(&mut state).unwrap();
+        let id = info["snapshotId"].as_str().unwrap().to_owned();
+        state.position = 3.;
+        state.status = "playing".into();
+        restore_queue_snapshot_state(&mut state, &id, None).unwrap();
+        assert!(settle_restored_track_end(&mut state));
+        assert_eq!(state.status, "ended");
+        assert!(state.natural_queue_end);
+        assert_eq!(state.position, 0.);
+    }
+
     #[test]
     fn finished_queue_survives_restore_and_replays_current_track_from_zero() {
         let mut state = State::default();
