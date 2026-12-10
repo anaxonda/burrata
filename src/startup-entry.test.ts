@@ -9,7 +9,7 @@ const boot = vi.hoisted(() => ({
 }));
 
 vi.mock("svelte", () => ({ mount: boot.mount }));
-vi.mock("./lib/api", () => ({ call: boot.call, desktop: () => true }));
+vi.mock("./lib/api", () => ({ call: boot.call, desktop: () => true, capabilities: () => ({ tauri: true, fileDialogs: true, fileDrop: true, assetUrls: true, uiBridge: true }) }));
 vi.mock("./lib/native-dropdown", () => ({ installNativeDropdowns: vi.fn() }));
 vi.mock("./App.svelte", async () => {
   boot.loadApp();

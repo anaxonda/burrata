@@ -431,7 +431,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
     setItem: (key: string, value: string) => localStorage.setItem(key, value),
     removeItem: (key: string) => localStorage.removeItem(key),
   };
-  import { call, desktop, playable, listen } from "./lib/api";
+  import { call, desktop, playable, listen, capabilities } from "./lib/api";
 import { NativePlaybackBridge, nativeSnapshotFailure, type NativePositionEvent } from "./lib/native-playback";
 import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type LoudnessResourceIdentity } from "./lib/loudness-normalization";
 
@@ -8316,7 +8316,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     importChoice = null;
   }
   onMount(() => {
-    if (!desktop() || !window.__TAURI__?.event?.listen) return;
+    if (!capabilities().fileDrop) return;
     let disposed = false;
     let unlisten: (() => void) | undefined;
     void listen<NativeImportFileDrop>("import-file-drop", ({ payload }) => {

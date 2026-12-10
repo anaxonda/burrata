@@ -3,7 +3,7 @@
   import type { Collection, Track } from "./lib/types";
   import type { ImportChoice } from "./ImportHub.svelte";
   import type { BackupInspection } from "./BackupRestore.svelte";
-  import { listen } from "./lib/api";
+  import { capabilities, listen } from "./lib/api";
 
   type Call = <T = unknown>(command: string, args?: Record<string, unknown>) => Promise<T>;
   type LocalAudioFileSeal = { path: string; sizeBytes: string; modifiedNs: string | null; fileIdentity: string };
@@ -295,7 +295,7 @@
   }
 
   onMount(() => {
-    if (!desktop || choice !== "playlist-file" || !window.__TAURI__?.event?.listen) return;
+    if (!desktop || choice !== "playlist-file" || !capabilities().fileDrop) return;
     let disposed = false;
     let unlisten: (() => void) | undefined;
     void listen<NativeImportFileDrop>("import-file-drop", ({ payload }) => {

@@ -1,0 +1,89 @@
+import { trackStartupIpc } from "./startup-timing";
+
+/** Tauri's supported global API, enabled by app.withGlobalTauri. */
+declare global {
+  interface Window {
+    __TAURI__?: {
+      core: {
+        invoke<T>(command: string, args?: Record<string, unknown>): Promise<T>;
+        convertFileSrc(path: string, protocol?: string): string;
+      };
+      event: {
+        listen<T>(
+          event: string,
+          handler: (event: { event: string; id: number; payload: T }) => void,
+        ): Promise<() => void>;
+      };
+    };
+  }
+}
+
+export type TransportEvent<T> = { event: string; id: number; payload: T };
+export type TransportHandler<T> = (event: TransportEvent<T>) => void;
+
+/** Features a transport can offer. UI hides Tauri-only features when false. */
+export interface TransportCapabilities {
+  /** Backed by the Tauri desktop/mobile shell (full command surface). */
+  tauri: boolean;
+  /** Native file/directory pickers (run Rust-side through commands). */
+  fileDialogs: boolean;
+  /** OS file drag-and-drop delivered as `import-file-drop` events. */
+  fileDrop: boolean;
+  /** Local file paths can be turned into loadable URLs via assetUrl(). */
+  assetUrls: boolean;
+  /** Window / UI bridge integration (desktop-only automation surface). */
+  uiBridge: boolean;
+}
+
+export interface Transport {
+  call<T>(command: string, args?: Record<string, unknown>): Promise<T>;
+  listen<T>(event: string, handler: TransportHandler<T>): Promise<() => void>;
+  /** Turn a local path into a URL the webview can load. */
+  assetUrl(path: string): string;
+  capabilities(): TransportCapabilities;
+}
+
+/** Adapter over window.__TAURI__; reads the global lazily on every use. */
+export class TauriTransport implements Transport {
+  capabilities(): TransportCapabilities {
+    const tauri = Boolean(window.__TAURI__);
+    return {
+      tauri,
+      fileDialogs: tauri,
+      fileDrop: tauri && Boolean(window.__TAURI__?.event?.listen),
+      assetUrls: tauri,
+      uiBridge: tauri,
+    };
+  }
+  async call<T>(
+    command: string,
+    args: Record<string, unknown> = {},
+  ): Promise<T> {
+    if (!window.__TAURI__)
+      throw new Error(
+        "Open Burrata as a desktop application to access providers and your library.",
+      );
+    return trackStartupIpc(command, window.__TAURI__.core.invoke<T>(command, args));
+  }
+  async listen<T>(
+    event: string,
+    handler: TransportHandler<T>,
+  ): Promise<() => void> {
+    if (!window.__TAURI__)
+      throw new Error("Desktop event connection is unavailable.");
+    return window.__TAURI__.event.listen<T>(event, handler);
+  }
+  assetUrl(path: string): string {
+    if (/^(https?:|blob:|data:|asset:)/.test(path)) return path;
+    if (!window.__TAURI__)
+      throw new Error("Local playback requires the desktop application.");
+    return window.__TAURI__.core.convertFileSrc(path);
+  }
+}
+
+let active: Transport = new TauriTransport();
+export const transport = (): Transport => active;
+/** Replace the active transport (tests, future HTTP transport). */
+export function setTransport(next: Transport): void {
+  active = next;
+}

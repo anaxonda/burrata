@@ -22,6 +22,7 @@ vi.mock("./lib/api", () => ({
   call: mocks.call,
   listen: mocks.listen,
   desktop: () => mocks.isDesktop,
+  capabilities: () => ({ tauri: mocks.isDesktop, fileDialogs: mocks.isDesktop, fileDrop: mocks.isDesktop, assetUrls: mocks.isDesktop, uiBridge: mocks.isDesktop }),
   playable: (url: string) => url,
 }));
 vi.mock("svelte", async () => {

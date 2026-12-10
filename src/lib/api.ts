@@ -1,43 +1,16 @@
-import { trackStartupIpc } from "./startup-timing";
-/** Tauri's supported global API, enabled by app.withGlobalTauri. */
-declare global {
-  interface Window {
-    __TAURI__?: {
-      core: {
-        invoke<T>(command: string, args?: Record<string, unknown>): Promise<T>;
-        convertFileSrc(path: string, protocol?: string): string;
-      };
-      event: {
-        listen<T>(
-          event: string,
-          handler: (event: { event: string; id: number; payload: T }) => void,
-        ): Promise<() => void>;
-      };
-    };
-  }
-}
-export const desktop = (): boolean => Boolean(window.__TAURI__);
-export async function call<T>(
+import { transport, type TransportCapabilities, type TransportHandler } from "./transport";
+export type { Transport, TransportCapabilities } from "./transport";
+export { TauriTransport, setTransport, transport } from "./transport";
+
+export const desktop = (): boolean => transport().capabilities().tauri;
+export const capabilities = (): TransportCapabilities =>
+  transport().capabilities();
+export const call = <T>(
   command: string,
   args: Record<string, unknown> = {},
-): Promise<T> {
-  if (!window.__TAURI__)
-    throw new Error(
-      "Open Burrata as a desktop application to access providers and your library.",
-    );
-  return trackStartupIpc(command, window.__TAURI__.core.invoke<T>(command, args));
-}
-export async function listen<T>(
+): Promise<T> => transport().call<T>(command, args);
+export const listen = <T>(
   event: string,
-  handler: (event: { event: string; id: number; payload: T }) => void,
-): Promise<() => void> {
-  if (!window.__TAURI__)
-    throw new Error("Desktop event connection is unavailable.");
-  return window.__TAURI__.event.listen<T>(event, handler);
-}
-export function playable(url: string): string {
-  if (/^(https?:|blob:|data:|asset:)/.test(url)) return url;
-  if (!window.__TAURI__)
-    throw new Error("Local playback requires the desktop application.");
-  return window.__TAURI__.core.convertFileSrc(url);
-}
+  handler: TransportHandler<T>,
+): Promise<() => void> => transport().listen<T>(event, handler);
+export const playable = (url: string): string => transport().assetUrl(url);
