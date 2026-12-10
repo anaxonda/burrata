@@ -469,9 +469,42 @@ pub async fn lookup_media_context_with_permit(
 ) -> Result<MediaContextResponse, String> {
     let result =
         lookup_media_context_with_transport(connection, request, &ReqwestChatCompletionTransport)
-            .await;
+            .await
+            .map_err(|message| tag_error_category(&message));
     drop(permit);
     result
+}
+
+/// Stable failure categories the UI maps to distinct messages.
+pub fn error_category(message: &str) -> Option<&'static str> {
+    if message.contains("No source-backed") {
+        Some("no_sources")
+    } else if message.contains("needs an enabled") || message.contains("not fully configured") {
+        Some("not_configured")
+    } else if message.contains("incomplete or unsupported")
+        || message.contains("untrusted answer")
+        || message.contains("returned no answer")
+        || message.contains("invalid JSON")
+        || message.contains("response was incomplete")
+        || message.contains("response exceeded")
+    {
+        Some("unusable_answer")
+    } else if message.contains("timed out")
+        || message.contains("request failed")
+        || message.contains("returned HTTP")
+    {
+        Some("network")
+    } else {
+        None
+    }
+}
+
+/// Prefix a categorised error as `[category] message`; others pass through unchanged.
+pub fn tag_error_category(message: &str) -> String {
+    match error_category(message) {
+        Some(category) => format!("[{category}] {message}"),
+        None => message.to_owned(),
+    }
 }
 
 pub async fn lookup_media_context_with_transport(
@@ -759,6 +792,53 @@ mod tests {
             .unwrap_err();
         assert_eq!(error, "AI context service returned HTTP 401");
         assert!(!error.contains("secret"));
+    }
+
+    #[test]
+    fn classifies_failures_into_ui_categories() {
+        for (message, category) in [
+            (
+                "AI context lookup needs an enabled OpenAI-compatible API in Connections",
+                "not_configured",
+            ),
+            (
+                "AI context lookup is not fully configured in Connections",
+                "not_configured",
+            ),
+            ("AI context service request timed out", "network"),
+            (
+                "AI context service request failed; check endpoint and network",
+                "network",
+            ),
+            ("AI context service returned HTTP 401", "network"),
+            (
+                "AI context service returned an incomplete or unsupported response",
+                "unusable_answer",
+            ),
+            (
+                "AI context service returned an empty, oversized, or untrusted answer",
+                "unusable_answer",
+            ),
+            (
+                "AI context service returned invalid JSON",
+                "unusable_answer",
+            ),
+            (
+                "No source-backed context was found for this item",
+                "no_sources",
+            ),
+        ] {
+            assert_eq!(error_category(message), Some(category), "{message}");
+            assert_eq!(
+                tag_error_category(message),
+                format!("[{category}] {message}")
+            );
+        }
+        assert_eq!(error_category("Invalid or oversized title"), None);
+        assert_eq!(
+            tag_error_category("Invalid or oversized title"),
+            "Invalid or oversized title"
+        );
     }
 
     #[tokio::test]

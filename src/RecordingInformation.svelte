@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { askAiErrorMessage } from "./lib/ask-ai-error";
   import { territoryLabel } from "./lib/territory-label";
   import { untrack } from "svelte";
   import { call } from "./lib/api";
@@ -149,7 +150,7 @@
       contextSources = (response.sources ?? []).filter(source => typeof source.title === "string" && !!source.title.trim() && isPublicCitationUrl(source.url)).slice(0,8);
       contextAnswerLabel = `Context for ${[targetTrack.title,targetTrack.artist].filter(Boolean).join(" — ")}${target.chapter ? ` · Chapter: ${target.chapter.title}` : ""}`;
     } catch (failure) {
-      if (generation === contextGeneration && targetKey === trackTargetKey(target.track, target.targetKind)) contextError = String(failure).includes("source-backed") ? "No reliable source information was found for this item." : "Could not look up context. Check the configured AI connection and try again.";
+      if (generation === contextGeneration && targetKey === trackTargetKey(target.track, target.targetKind)) contextError = askAiErrorMessage(failure);
     } finally {
       if (generation === contextGeneration && targetKey === trackTargetKey(target.track, target.targetKind)) contextPending = false;
     }
