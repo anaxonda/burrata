@@ -147,7 +147,7 @@ it("ends the drag when the pointer is released outside the element", async () =>
   input.value = "70"; input.dispatchEvent(new Event("input", {bubbles:true})); await tick();
   expect(onSeek).toHaveBeenCalledTimes(1);
 });
-it("ends the drag on window blur and on a buttonless pointermove", async () => {
+it("ends the drag on window blur but not on a buttonless pointermove", async () => {
   let {input,onSeek} = render();
   input.dispatchEvent(new Event("pointerdown", {bubbles:true}));
   input.value = "12"; input.dispatchEvent(new Event("input", {bubbles:true})); await tick();
@@ -157,7 +157,11 @@ it("ends the drag on window blur and on a buttonless pointermove", async () => {
   ({input,onSeek} = render());
   input.dispatchEvent(new Event("pointerdown", {bubbles:true}));
   input.value = "33"; input.dispatchEvent(new Event("input", {bubbles:true})); await tick();
+  // WebKitGTK reports buttons:0 on pointermove while a native range slider is
+  // being dragged, so a buttonless move must NOT end the drag.
   document.body.dispatchEvent(new MouseEvent("pointermove", {bubbles:true,buttons:0}));
+  expect(onSeek).not.toHaveBeenCalled();
+  window.dispatchEvent(new Event("pointerup"));
   expect(onSeek).toHaveBeenCalledExactlyOnceWith(33);
 });
 it("cancels the drag on window pointercancel", async () => {

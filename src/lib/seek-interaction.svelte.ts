@@ -36,8 +36,7 @@ export function seekInteraction(
     if (typeof window === "undefined") return;
     window.removeEventListener("pointerup", onGlobalUp, true);
     window.removeEventListener("pointercancel", onGlobalCancel, true);
-    window.removeEventListener("pointermove", onGlobalMove, true);
-    window.removeEventListener("blur", onGlobalUp);
+        window.removeEventListener("blur", onGlobalUp);
     document.removeEventListener("visibilitychange", onVisibility);
   }
   function addGlobalListeners() {
@@ -45,7 +44,6 @@ export function seekInteraction(
     removeGlobalListeners();
     window.addEventListener("pointerup", onGlobalUp, true);
     window.addEventListener("pointercancel", onGlobalCancel, true);
-    window.addEventListener("pointermove", onGlobalMove, true);
     window.addEventListener("blur", onGlobalUp);
     document.addEventListener("visibilitychange", onVisibility);
   }
@@ -53,7 +51,6 @@ export function seekInteraction(
   // the gesture must still end. All handlers are idempotent via the `dragging` flag.
   function onGlobalUp() { if (dragging) commit(); }
   function onGlobalCancel() { if (dragging) cancel(); }
-  function onGlobalMove(event: PointerEvent) { if (dragging && event.buttons === 0) commit(); }
   function onVisibility() { if (dragging && document.visibilityState === "hidden") commit(); }
 
   function cancel() {
