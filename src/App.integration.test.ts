@@ -9095,6 +9095,9 @@ describe("saved recording navigation", () => {
       .toContain("Playback of the selected YouTube Music upload timed out before audio could start.");
     expect([...document.querySelectorAll<HTMLButtonElement>(".player-error-actions button")]
       .some((button) => button.textContent?.includes("Search YouTube"))).toBe(false);
+    // A startup timeout offers choosing another source for this track.
+    expect([...document.querySelectorAll<HTMLButtonElement>(".player-error-actions button")]
+      .some((button) => button.textContent === "Choose another source")).toBe(true);
     expect([...document.querySelectorAll(".search-empty")]
       .some((element) => /no results/i.test(element.textContent ?? ""))).toBe(false);
     expect(mocks.call.mock.calls.some(([command]) => command === "find_candidates")).toBe(false);

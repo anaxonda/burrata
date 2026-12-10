@@ -255,7 +255,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   let selectionAnchorId=$state<string|null>(null);
 
   import { OPEN_CREDIT_ARTIST, sharedTrackContextName, shortArtistCredit, youtubeFeaturedArtist } from "./lib/track-display";
-  import { failureNeedsYtDlpUpdate, plainSkipMessage, playAnywayDescription, playAnywayOffer } from "./lib/playback-notices";
+  import { failureNeedsYtDlpUpdate, failureOffersAnotherSource, plainSkipMessage, playAnywayDescription, playAnywayOffer } from "./lib/playback-notices";
   import { type SeekBookmarkMarker, type SeekBookmarkRequest, type TrackBookmark } from "./lib/track-bookmarks";
   import SeekBookmarkMenu from "./SeekBookmarkMenu.svelte";
   import NoteEditorHost from "./NoteEditorHost.svelte";
@@ -2480,6 +2480,14 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     const track = failure.trackId ? queueTracks.find(track => track.id === failure.trackId) : undefined;
     return youtubeSearchText(failure.title, failure.artist, track?.version);
   }
+  // Timeouts and refused access: let the user pick a different source for the track.
+  function anotherSourceQuery(failure: NativePlaybackFailure | null | undefined) {
+    if (!failure || !failure.title.trim() || !failureOffersAnotherSource(failure.reason)) return "";
+    const track = failure.trackId ? queueTracks.find(track => track.id === failure.trackId) : undefined;
+    return youtubeSearchText(failure.title, failure.artist, track?.version);
+  }
+  const currentFailureAnotherSource = $derived(anotherSourceQuery(nativeSnapshot?.diagnostics?.lastSourceFailure));
+  const skippedFailureAnotherSource = $derived(anotherSourceQuery(nativeSnapshot?.diagnostics?.lastSkippedTrackFailure));
   function youtubeSearchText(title: string, artist?: string | null, version?: string | null) {
     const safeTitle = safeNativeFailurePart(title, "");
     const safeVersion = safeNativeFailurePart(version, "");
@@ -10068,6 +10076,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
             <span>{missingDownloadPlaybackFailure ? "Your downloaded file is no longer on disk, and no matching online source was found." : awaitingPremiere ? FIXED_RESOLVER_FAILURES.youtubePremierePending : exactYoutubeTerminalMessage || (playingTrack ? `Could not play ${playingTrack.title}.` : "Playback unavailable.")}</span>
             <div class="player-error-actions">
               {#if failureNeedsYtDlpUpdate(nativeSnapshot?.diagnostics?.lastSourceFailure?.reason)}<button class="player-error-update" type="button" onclick={openYtDlpTroubleshooting}>Update yt-dlp</button>{/if}
+              {#if currentFailureAnotherSource && !currentFailureYouTubeQuery}<button type="button" class="choose-another-source" onclick={() => void openRegularYouTubeSearch(currentFailureAnotherSource)}>Choose another source</button>{/if}
               {#if playerErrorPlayAnyway}{@const choice = playerErrorPlayAnyway}<button class="player-error-play-anyway" type="button" disabled={playAnywayBusy} title={playAnywayDescription(choice.offer)} onclick={() => void playAnyway(choice.trackId, choice.offer, false)}>Play anyway</button>{/if}
               {#if missingDownloadPlaybackFailure && playingTrack}
                 {@const chooseSourceQuery = currentFailureYouTubeQuery || youtubeSearchText(playingTrack.title, playingTrack.artist, playingTrack.version)}
@@ -10094,6 +10103,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
           {#if noticeState.owner === "playbackSkip" && skipNoticeNeedsYtDlp}<button type="button" onclick={openYtDlpTroubleshooting}>Update yt-dlp</button>{/if}
           {#if noticeState.owner === "playbackSkip" && skippedFailureYouTubeQuery}<button type="button" onclick={() => void openRegularYouTubeSearch(skippedFailureYouTubeQuery)}>Search YouTube</button>{/if}
           {#if noticeState.owner === "queueUndo" && queueUndoToken}<button type="button" onclick={() => void undoQueueReplacement()}>Undo</button>{/if}
+          {#if noticeState.owner === "playbackSkip" && skippedFailureAnotherSource}<button type="button" class="choose-another-source" onclick={() => void openRegularYouTubeSearch(skippedFailureAnotherSource)}>Choose another source</button>{/if}
           {#if noticeState.owner === "playbackSkip" && skipNoticePlayAnyway}{@const choice = skipNoticePlayAnyway}<button type="button" disabled={playAnywayBusy} title={playAnywayDescription(choice.offer)} onclick={() => void playAnyway(choice.trackId, choice.offer, true)}>Play anyway</button>{/if}
           <button class="notification-close" aria-label="Dismiss notice" onclick={() => { noticeHeld = false; setNotice(""); }}>×</button>
         </div>

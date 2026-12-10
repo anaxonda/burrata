@@ -1,3 +1,4 @@
+import { classifyPlaybackFailure } from "./playback-failure";
 import { shortArtistCredit } from "./track-display";
 import type { NativePlaybackFailure, PlayAnywayOffer } from "./types";
 
@@ -31,6 +32,13 @@ export function playAnywayOffer(failure: NativePlaybackFailure | null | undefine
   if (!/^[A-Za-z0-9_-]{11}$/.test(id) || offer.url !== `https://www.youtube.com/watch?v=${id}`) return null;
   if (typeof offer.title !== "string" || !offer.title.trim()) return null;
   return offer;
+}
+
+/** Timeouts and refused access are worth retrying with a different source. */
+export function failureOffersAnotherSource(reason: unknown): boolean {
+  if (typeof reason !== "string" || !reason.trim()) return false;
+  const { category } = classifyPlaybackFailure(reason);
+  return category === "timeout" || category === "source_access";
 }
 
 function clock(seconds: number): string {
