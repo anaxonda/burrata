@@ -853,12 +853,19 @@ data commands (read-only):
           [--min-duration S] [--max-duration S]
   radio | radio search <q> [--country C] [--tag T] | radio info <id>
   downloads                   download jobs
+  note list [TEXT] [--kind artist|album|track|playlist|playlist_entry]
+  note get <target>           one note, or note get --track <trackId> [--playlist ID --position N]
+                              for every note that applies to a track, most specific first
   search <q> [--source a,b] [--kind artist,album,...] [--cursor C] [--page N]
   queue | track <id> | status | now
 mutating or library-caching commands (refused with --read-only; release, artist overview/tracks, search --source write tracks to the library cache):
   play | pause | next | prev | volume <0-100> | radio play <id>
   playlist <id> move <from> <to> [--dry-run]     reorder (0-based positions)
   playlist <id> remove <trackId>... [--dry-run]  remove tracks (ids as listed by playlist <id>)
+  note set <target> --body TEXT [--at SECONDS]   create or replace the note of a target
+  note delete <target> [--dry-run]               delete a note
+  (target: track <trackId> | album <trackId> | album --album T --artist A | artist <name>
+   | playlist <id> | entry <playlistId> <position>; notes are read below)
 other:
   tools                       list automation tools
   events [--names a,b]        stream app events (Server-Sent Events) until Ctrl-C;
@@ -984,6 +991,122 @@ fn parse_playlist_remove(id: &str, o: &Opts) -> Result<Action, String> {
         args["dryRun"] = json!(true);
     }
     Ok(mutating("remove_playlist_entries", args))
+}
+
+/// `note <list|get|set|delete> ...`; see the usage text for target syntax.
+fn parse_note(rest: &[String], g: &Globals) -> Result<Action, String> {
+    let (verb, rest) = rest
+        .split_first()
+        .ok_or("note needs list, get, set or delete")?;
+    let o = parse_opts(
+        rest,
+        &[
+            "--kind",
+            "--body",
+            "--at",
+            "--track",
+            "--artist",
+            "--album",
+            "--playlist",
+            "--position",
+            "--occurrence",
+        ],
+        &["--dry-run"],
+    )?;
+    if verb == "list" {
+        let mut m = Map::new();
+        m.insert("limit".into(), json!(g.limit.unwrap_or(25).clamp(1, 100)));
+        if let Some(offset) = g.offset.filter(|offset| *offset > 0) {
+            m.insert("cursor".into(), json!(offset.to_string()));
+        }
+        insert_opt(&mut m, "kind", o.val("--kind"));
+        if let Some(text) = o.pos_text() {
+            m.insert("query".into(), json!(text));
+        }
+        return Ok(query("list_notes", m, Shape::Record, true, None));
+    }
+    if !["get", "set", "delete"].contains(&verb.as_str()) {
+        return Err(format!(
+            "unknown note action {verb}; use list, get, set or delete"
+        ));
+    }
+    let mut args = Map::new();
+    let kind = o.pos.first().map(|k| {
+        if k == "entry" {
+            "playlist_entry"
+        } else {
+            k.as_str()
+        }
+    });
+    let operand = o.pos.get(1);
+    if let Some(kind) = kind {
+        if !["artist", "album", "track", "playlist", "playlist_entry"].contains(&kind) {
+            return Err(format!(
+                "unknown note target {kind}; use track, album, artist, playlist or entry"
+            ));
+        }
+        args.insert("kind".into(), json!(kind));
+        match (kind, operand) {
+            ("track", Some(id)) | ("album", Some(id)) => {
+                args.insert("trackId".into(), json!(id));
+            }
+            ("artist", Some(name)) => {
+                args.insert("artist".into(), json!(name));
+            }
+            ("playlist", Some(id)) | ("playlist_entry", Some(id)) => {
+                args.insert("playlistId".into(), json!(id));
+            }
+            _ => {}
+        }
+        if kind == "playlist_entry" {
+            if let Some(position) = o.pos.get(2) {
+                let position = position
+                    .parse::<u64>()
+                    .map_err(|_| "entry position must be a whole number")?;
+                args.insert("position".into(), json!(position));
+            }
+        }
+    } else if verb != "get" {
+        return Err(format!("note {verb} needs a target kind"));
+    }
+    insert_opt(&mut args, "trackId", o.val("--track"));
+    insert_opt(&mut args, "artist", o.val("--artist"));
+    insert_opt(&mut args, "album", o.val("--album"));
+    insert_opt(&mut args, "playlistId", o.val("--playlist"));
+    insert_opt(&mut args, "occurrenceId", o.val("--occurrence"));
+    if let Some(position) = o.val("--position") {
+        let position = position
+            .parse::<u64>()
+            .map_err(|_| "--position must be a whole number")?;
+        args.insert("position".into(), json!(position));
+    }
+    match verb.as_str() {
+        "get" => {
+            if kind.is_none() && !args.contains_key("trackId") {
+                return Err("usage: note get <target> | note get --track <trackId>".into());
+            }
+            Ok(query("get_notes", args, Shape::Record, true, None))
+        }
+        "set" => {
+            let body = o.val("--body").ok_or("note set needs --body TEXT")?;
+            args.insert("body".into(), json!(body));
+            if let Some(at) = o.val("--at") {
+                let at = at
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|v| v.is_finite() && *v >= 0.0)
+                    .ok_or("--at must be a non-negative number of seconds")?;
+                args.insert("positionSeconds".into(), json!(at));
+            }
+            Ok(mutating("set_note", Value::Object(args)))
+        }
+        _ => {
+            if o.has("--dry-run") {
+                args.insert("dryRun".into(), json!(true));
+            }
+            Ok(mutating("delete_note", Value::Object(args)))
+        }
+    }
 }
 
 fn mutating(tool: &str, args: Value) -> Action {
@@ -1367,6 +1490,7 @@ fn parse_command(cmd: &str, rest: &[String], g: &Globals) -> Result<Action, Stri
             )
         }
         "radio" => parse_radio(rest, g)?,
+        "note" => parse_note(rest, g)?,
         "search" => {
             let o = parse_opts(rest, &["--source", "--kind", "--cursor", "--page"], &[])?;
             let q = o.pos_text().ok_or("search needs a query")?;
@@ -2832,6 +2956,61 @@ mod tests {
             assert!(parse_args(&s(bad), None).is_err(), "{bad:?}");
         }
         assert_eq!(call_of(&["playlist", "p1"]).tool, "get_playlist");
+    }
+
+    #[test]
+    fn note_commands_build_registry_calls() {
+        let get = call_of(&["note", "get", "track", "t1"]);
+        assert_eq!(get.tool, "get_notes");
+        assert_eq!(get.args, json!({"kind":"track","trackId":"t1"}));
+        let stack = call_of(&[
+            "note",
+            "get",
+            "--track",
+            "t1",
+            "--playlist",
+            "p",
+            "--position",
+            "3",
+        ]);
+        assert_eq!(
+            stack.args,
+            json!({"trackId":"t1","playlistId":"p","position":3})
+        );
+        let set = call_of(&["note", "set", "entry", "p1", "4", "--body", "why"]);
+        assert_eq!(set.tool, "set_note");
+        assert_eq!(
+            set.args,
+            json!({"kind":"playlist_entry","playlistId":"p1","position":4,"body":"why"})
+        );
+        let at = call_of(&["note", "set", "track", "t1", "--body", "x", "--at", "12.5"]);
+        assert_eq!(at.args["positionSeconds"], json!(12.5));
+        let del = call_of(&["note", "delete", "artist", "Can", "--dry-run"]);
+        assert_eq!(del.tool, "delete_note");
+        assert_eq!(
+            del.args,
+            json!({"kind":"artist","artist":"Can","dryRun":true})
+        );
+        let list = call_of(&["note", "list", "live", "--kind", "album"]);
+        assert_eq!(list.tool, "list_notes");
+        assert_eq!(list.args["query"], json!("live"));
+        for bad in [
+            &["note"][..],
+            &["note", "frob"],
+            &["note", "set", "track", "t1"],
+            &["note", "set", "--body", "x"],
+            &["note", "get"],
+            &["note", "get", "genre", "x"],
+            &["note", "set", "entry", "p", "x", "--body", "y"],
+            &["note", "set", "track", "t", "--body", "y", "--at", "-1"],
+        ] {
+            assert!(parse_args(&s(bad), None).is_err(), "{bad:?}");
+        }
+        assert!(is_mutating(&action_of(&[
+            "note", "set", "track", "t", "--body", "x"
+        ])));
+        assert!(is_mutating(&action_of(&["note", "delete", "track", "t"])));
+        assert!(!is_mutating(&action_of(&["note", "list"])));
     }
 
     #[test]

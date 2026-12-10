@@ -557,7 +557,8 @@ mod tests {
                 "move_playlist_entry",
                 "remove_playlist_entries",
                 "set_download_layout",
-                "retry_download"
+                "retry_download",
+                "delete_note"
             ]
         );
         let mock = Mock::default();

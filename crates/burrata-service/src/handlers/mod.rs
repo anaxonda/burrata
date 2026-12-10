@@ -13,6 +13,7 @@ mod history;
 mod imports;
 mod library;
 mod misc;
+mod notes;
 mod playback;
 mod playlists;
 mod provider_host;
@@ -40,6 +41,7 @@ const GROUPS: &[(&[&str], Call)] = &[
     (enrichment::NAMES, enrichment::call),
     (imports::NAMES, imports::call),
     (misc::NAMES, misc::call),
+    (notes::NAMES, notes::call),
     (ui::NAMES, ui::call),
 ];
 
