@@ -29,6 +29,9 @@ pub(super) const NAMES: &[&str] = &[
     "list_library_albums_for_track",
     "get_track_library_summary",
     "list_track_info_files",
+    "notes_markers",
+    "ui_list_library_entities",
+    "list_track_files_for_recordings",
     "list_collections",
     "get_playlist_artwork",
     "get_playlist_hierarchy",
@@ -162,6 +165,22 @@ struct EntityTracksArgs {
     min_duration: Option<f64>,
     max_duration: Option<f64>,
     saved_only: Option<bool>,
+    limit: usize,
+    offset: usize,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct EntitiesArgs {
+    kind: String,
+    artist_id: Option<String>,
+    artist_grouping: Option<String>,
+    query: Option<String>,
+    source: Option<String>,
+    added_from: Option<String>,
+    year: Option<String>,
+    sort: Option<String>,
+    descending: Option<bool>,
     limit: usize,
     offset: usize,
 }
@@ -402,6 +421,49 @@ pub(super) fn call<'a>(
                 }
                 strip_file_fields(&mut files);
                 Ok(files)
+            }
+            "list_track_files_for_recordings" => {
+                let ids = crate::args::string_array(&a, "recordingIds", 1000)?;
+                safe_json(
+                    ctx.store
+                        .list_track_files_for_recordings(&ids)
+                        .map_err(failed)?,
+                )
+            }
+            "notes_markers" => {
+                let rows = a
+                    .get("rows")
+                    .and_then(Value::as_array)
+                    .ok_or_else(|| CommandError::invalid_argument("rows must be an array"))?;
+                let playlist = crate::args::optional_str_arg(&a, "playlistId", 300)?;
+                Ok(Value::Array(crate::notes::markers_for_rows(
+                    &ctx.store,
+                    rows,
+                    playlist.as_deref(),
+                )?))
+            }
+            "ui_list_library_entities" => {
+                let args: EntitiesArgs = parse(&a)?;
+                safe_json(
+                    ctx.store
+                        .list_library_entities_by_source(
+                            &args.kind,
+                            args.artist_id.as_deref(),
+                            args.query.as_deref().unwrap_or(""),
+                            args.source.as_deref(),
+                            args.year.as_deref(),
+                            args.sort.as_deref().unwrap_or("name"),
+                            args.descending.unwrap_or(false),
+                            args.limit.clamp(1, 1000),
+                            args.offset,
+                            match args.artist_grouping.as_deref() {
+                                Some(value) => parse(&Value::String(value.to_owned()))?,
+                                None => Default::default(),
+                            },
+                            args.added_from.as_deref(),
+                        )
+                        .map_err(failed)?,
+                )
             }
             "list_collections" => to_json(ctx.store.list_collections().map_err(failed)?),
             "get_playlist_artwork" => {

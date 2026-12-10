@@ -444,6 +444,8 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
     removeItem: (key: string) => localStorage.removeItem(key),
   };
   import { call, desktop, playable, listen, capabilities } from "./lib/api";
+  /** True only inside the Tauri app (the startup handshake, backup hydration and native playback adoption are desktop-only). */
+  const tauriApp = () => capabilities().tauri;
 import { NativePlaybackBridge, nativeSnapshotFailure, type NativePositionEvent } from "./lib/native-playback";
 import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type LoudnessResourceIdentity } from "./lib/loudness-normalization";
 
@@ -8181,7 +8183,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
   }
 
   async function applyPendingBackupFrontendPreferences(preloaded?: BackupStartupReads): Promise<boolean> {
-    if (!desktop()) return true;
+    if (!tauriApp()) return true;
     const { playback, preferences } = preloaded ?? beginBackupStartupReads(call);
     try {
       await timeStartupStep("hydration.preferencesApply", () => hydrateBackupFrontendPreferences(() => preferences));
@@ -9133,7 +9135,9 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       }
     };
     const retryPlayback = () => { void restorePlayback(); };
-    if (desktop()) { retryPlaybackStartup = retryPlayback; retryPlayback(); }
+    if (tauriApp()) { retryPlaybackStartup = retryPlayback; retryPlayback(); }
+    // Browser sessions have no native engine to adopt yet (web playback is a later step).
+    else if (desktop()) playbackControlsOwned = true;
     const deferred = (task: () => void) => afterStartup(() => { if (!disposed) task(); });
     if (playingTrack) void cacheCover(playingTrack);
     if (desktop()) deferred(() => {

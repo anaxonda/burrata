@@ -53,13 +53,14 @@ pub(super) fn call<'a>(
                 json!(found)
             }
             "get_release_tracks" => {
-                let artist = artist_arg(&a)?;
+                // The artist is optional (the release carries its own identity).
+                let artist = a.get("artist").map(|_| artist_arg(&a)).transpose()?;
                 let release = release_arg(&a)?;
                 let tracks = crate::shared::release_tracks(
                     &ctx.store,
                     &ctx.artists,
                     &release,
-                    Some(&artist),
+                    artist.as_ref(),
                     &credentials(ctx).await?,
                 )
                 .await

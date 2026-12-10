@@ -1,4 +1,4 @@
-import { supportsOnWeb, toolFor } from "./http-commands";
+import { WEB_EMPTY_RESULTS, supportsOnWeb, toolFor } from "./http-commands";
 import type { Transport, TransportCapabilities, TransportEvent, TransportHandler } from "./transport";
 
 /** Header every browser POST carries; a cross-site form cannot set it. */
@@ -51,6 +51,12 @@ export class HttpTransport implements Transport {
   private readonly fetchImpl: typeof fetch;
   private readonly sourceImpl: typeof EventSource | undefined;
   private guest: boolean;
+  private readonly subscribers = new Map<string, Set<TransportHandler<unknown>>>();
+  private source: EventSource | null = null;
+  private streamNames = "";
+  private lastSeq: number | null = null;
+  private streamTimer: ReturnType<typeof setTimeout> | null = null;
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(private readonly options: HttpTransportOptions = {}) {
     this.base = (options.base ?? "").replace(/\/$/, "");
@@ -88,6 +94,11 @@ export class HttpTransport implements Transport {
       return undefined as T;
     }
     const mapping = toolFor(command);
+    // Diagnostic seam for browser qualification runs: reports every command and whether the web client supports it.
+    (globalThis as { __burrataCallLog?: (command: string, supported: boolean) => void }).__burrataCallLog?.(command, supportsOnWeb(command));
+    if (!mapping && Object.prototype.hasOwnProperty.call(WEB_EMPTY_RESULTS, command)) {
+      return structuredClone(WEB_EMPTY_RESULTS[command]) as T;
+    }
     if (!mapping) {
       throw new WebCallError(
         `${command} is only available in the Burrata desktop app.`,
@@ -119,55 +130,88 @@ export class HttpTransport implements Transport {
     return (mapping.result ? mapping.result(result) : result) as T;
   }
 
+  /**
+   * All subscriptions share one event stream (a browser allows only ~6
+   * connections per host; one stream per name starved every other request).
+   * The stream is re-opened with the union of names, in the same tick as the
+   * subscriptions that changed it, resuming from the last seen sequence.
+   */
   async listen<T>(event: string, handler: TransportHandler<T>): Promise<() => void> {
-    const Source = this.sourceImpl;
-    if (!Source) throw new Error("This browser cannot receive Burrata events.");
-    let lastSeq: number | null = null;
-    let source: EventSource | null = null;
-    let timer: ReturnType<typeof setTimeout> | null = null;
-    let stopped = false;
-    const url = () => {
-      const query = new URLSearchParams({ names: event });
-      // EventSource resends Last-Event-ID itself on its own reconnects; a
-      // stream we re-open after a hard close resumes with `since`.
-      if (lastSeq !== null) query.set("since", String(lastSeq));
-      return `${this.base}/v1/events?${query}`;
-    };
-    const open = () => {
-      if (stopped) return;
-      const current = new Source(url(), { withCredentials: true });
-      source = current;
-      current.onmessage = (message: MessageEvent<string>) => {
-        let parsed: { seq?: number; name?: string; payload?: T };
-        try {
-          parsed = JSON.parse(message.data);
-        } catch {
-          return;
-        }
-        if (parsed.name === "lagged") {
-          // Events were dropped for a slow reader: the UI must refetch.
-          this.options.onLagged?.(event);
-          return;
-        }
-        if (typeof parsed.seq === "number") lastSeq = parsed.seq;
-        if (parsed.name !== event) return;
-        const wrapped: TransportEvent<T> = { event, id: parsed.seq ?? 0, payload: parsed.payload as T };
-        handler(wrapped);
-      };
-      current.onerror = () => {
-        // CLOSED means the browser gave up (for example a 401); CONNECTING
-        // means it is retrying with Last-Event-ID on its own.
-        if (current.readyState === 2 && !stopped) {
-          current.close();
-          timer = setTimeout(open, this.options.reconnectDelayMs ?? 2000);
-        }
-      };
-    };
-    open();
+    if (!this.sourceImpl) throw new Error("This browser cannot receive Burrata events.");
+    const wrapper = handler as TransportHandler<unknown>;
+    let subscribers = this.subscribers.get(event);
+    if (!subscribers) this.subscribers.set(event, (subscribers = new Set()));
+    subscribers.add(wrapper);
+    this.scheduleStream();
     return () => {
-      stopped = true;
-      if (timer) clearTimeout(timer);
-      source?.close();
+      const set = this.subscribers.get(event);
+      set?.delete(wrapper);
+      if (set && set.size === 0) this.subscribers.delete(event);
+      this.scheduleStream();
+    };
+  }
+
+  private scheduleStream(): void {
+    if (this.streamTimer) return;
+    this.streamTimer = setTimeout(() => {
+      this.streamTimer = null;
+      this.syncStream();
+    }, 0);
+  }
+
+  private syncStream(): void {
+    const names = [...this.subscribers.keys()].sort().join(",");
+    if (names === this.streamNames && (this.source || !names)) return;
+    this.closeStream();
+    this.streamNames = names;
+    if (names) this.openStream();
+  }
+
+  private closeStream(): void {
+    if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
+    this.reconnectTimer = null;
+    this.source?.close();
+    this.source = null;
+  }
+
+  private openStream(): void {
+    const Source = this.sourceImpl!;
+    const query = new URLSearchParams({ names: this.streamNames });
+    // EventSource resends Last-Event-ID itself on its own reconnects; a stream
+    // we re-open after a hard close or a change of names resumes with `since`.
+    if (this.lastSeq !== null) query.set("since", String(this.lastSeq));
+    const current = new Source(`${this.base}/v1/events?${query}`, { withCredentials: true });
+    this.source = current;
+    current.onmessage = (message: MessageEvent<string>) => {
+      let parsed: { seq?: number; name?: string; payload?: unknown };
+      try {
+        parsed = JSON.parse(message.data);
+      } catch {
+        return;
+      }
+      if (parsed.name === "lagged") {
+        // Events were dropped for a slow reader: the UI must refetch.
+        for (const name of this.subscribers.keys()) this.options.onLagged?.(name);
+        return;
+      }
+      if (typeof parsed.seq === "number") this.lastSeq = parsed.seq;
+      const name = parsed.name;
+      if (!name) return;
+      for (const subscriber of [...(this.subscribers.get(name) ?? [])]) {
+        subscriber({ event: name, id: parsed.seq ?? 0, payload: parsed.payload });
+      }
+    };
+    current.onerror = () => {
+      // CLOSED means the browser gave up (for example a 401); CONNECTING
+      // means it is retrying with Last-Event-ID on its own.
+      if (current.readyState === 2 && this.source === current) {
+        current.close();
+        this.source = null;
+        this.reconnectTimer = setTimeout(() => {
+          this.reconnectTimer = null;
+          if (this.subscribers.size) this.openStream();
+        }, this.options.reconnectDelayMs ?? 2000);
+      }
     };
   }
 

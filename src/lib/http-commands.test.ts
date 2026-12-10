@@ -122,7 +122,10 @@ const UI_REQUESTS: Record<string, Record<string, unknown>> = {
   list_library_albums_for_track: { listingId: "t1" },
   list_library_entity_tracks: { id: "album:1", limit: 200, offset: 0, query: "", sort: "sourceOrder", descending: false, availability: "all", minDuration: null, maxDuration: null, savedOnly: true },
   list_search_sources: {},
+  list_track_files_for_recordings: { recordingIds: ["t1"] },
   list_track_info_files: { trackId: "t1" },
+  notes_markers: { rows: [{ trackId: "t1", title: "Song", artist: "Band", album: null, albumArtist: null, position: 0 }], playlistId: null },
+  list_library_entities: { kind: "artist", query: "", sort: "name", descending: false, limit: 200, offset: 0, artistId: null, artistGrouping: null, source: null, addedFrom: null, year: null },
   list_tracks: { view: "library", collectionId: null },
   playback_command: { command: { type: "pause" } },
   poll_search_source: { searchId: "s", sourceId: "soulseek" },
@@ -140,6 +143,7 @@ const UI_REQUESTS: Record<string, Record<string, unknown>> = {
   move_playlist_entry: { collectionId: "c1", from: 1, to: 3 },
   search_artists: { query: "band", page: 2, pageSize: 25 },
   get_release_editions: { release, artist, cursor: null },
+  get_release_tracks: { release },
   search_playback_history: { options: historyOptions },
   get_radio_stations: {},
   search_radio_stations: { query: "jazz", country: null, tag: "jazz", limit: 20 },
@@ -172,9 +176,12 @@ describe("command to tool table", () => {
   it("unwraps the results the UI reads as plain arrays or ids", () => {
     expect(toolFor("get_radio_stations")!.result!({ stations: [{ id: "s" }] })).toEqual([{ id: "s" }]);
     expect(toolFor("search_radio_stations")!.result!({ stations: [], count: 0 })).toEqual([]);
+    expect(toolFor("get_release_tracks")!.result!({ tracks: [{ id: "t" }], total: 1 })).toEqual([{ id: "t" }]);
     expect(toolFor("move_playlist_entry")!.result!({ playlistId: "c2", changed: true })).toBe("c2");
     expect(toolFor("move_playlist_entry")!.args!(UI_REQUESTS.move_playlist_entry)).toEqual({ playlistId: "c1", from: 1, to: 3 });
-    expect(toolFor("search_playback_history")!.args!(UI_REQUESTS.search_playback_history).limit).toBe(100);
+    const history = toolFor("search_playback_history")!.args!(UI_REQUESTS.search_playback_history);
+    expect(history.limit).toBe(100);
+    expect("availability" in history).toBe(false);
   });
 
   it("keeps write tools out of the read scope and effects honest", () => {
@@ -193,7 +200,7 @@ describe("command to tool table", () => {
     expect(new Set(CORE_COMMANDS).size).toBe(CORE_COMMANDS.length);
     expect(missing).toEqual([
       "get_cached_track_album", "list_track_files", "search_tracks", "enrich_search_result",
-      "prepare_search_result_sources", "poll_radio_station", "cache_artwork", "get_diagnostics",
+      "prepare_search_result_sources", "poll_radio_station", "cache_artwork",
     ].sort((a, b) => CORE_COMMANDS.indexOf(a) - CORE_COMMANDS.indexOf(b)));
   });
 

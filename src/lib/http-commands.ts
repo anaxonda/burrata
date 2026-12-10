@@ -30,6 +30,15 @@ export interface ToolMapping {
 /** Commands the web client answers itself (never sent to the server). */
 export const WEB_LOCAL_COMMANDS: readonly string[] = ["open_external_url"];
 
+/**
+ * Background refreshes the shell fires at startup that mean nothing in a
+ * browser; they answer an honest empty result instead of an error toast.
+ */
+export const WEB_EMPTY_RESULTS: Readonly<Record<string, unknown>> = Object.freeze({
+  get_diagnostics: [],
+  sync_playlists: { synchronized: 0, warnings: [] },
+});
+
 /** UI commands that are also registry tools with the UI's own shapes. */
 export const EXACT_TOOLS = [
   "count_assets",
@@ -64,7 +73,9 @@ export const EXACT_TOOLS = [
   "list_library_albums_for_track",
   "list_library_entity_tracks",
   "list_search_sources",
+  "list_track_files_for_recordings",
   "list_track_info_files",
+  "notes_markers",
   "list_tracks",
   "playback_command",
   "poll_search_source",
@@ -94,6 +105,7 @@ export const COMMAND_TOOLS: Readonly<Record<string, ToolMapping>> = Object.freez
   // Paged track list: the UI's filters and result fields live in `ui_list_tracks_page`;
   // `list_tracks_page` is the automation-shaped variant.
   list_tracks_page: exact("ui_list_tracks_page"),
+  list_library_entities: exact("ui_list_library_entities"),
   // The notes tools take the arguments object itself; the UI wraps it as {args}.
   notes_get: { tool: "get_notes", shape: "adapted", args: (a) => (a.args ?? {}) as Record<string, unknown> },
   notes_list: { tool: "list_notes", shape: "adapted", args: (a) => (a.args ?? {}) as Record<string, unknown> },
@@ -114,12 +126,21 @@ export const COMMAND_TOOLS: Readonly<Record<string, ToolMapping>> = Object.freez
     shape: "adapted",
     args: (a) => ({ ...a, release: pick(a.release, RELEASE_KEYS) }),
   },
-  // The UI nests the filters under `options` and asks for 200 rows; the tool is flat and caps at 100.
+  // Same release trimming; the tool wraps the tracks in `{tracks, total}` and the UI reads the array.
+  get_release_tracks: {
+    tool: "get_release_tracks",
+    shape: "adapted",
+    args: (a) => ({ ...a, release: pick(a.release, RELEASE_KEYS) }),
+    result: field("tracks"),
+  },
+  // The UI nests the filters under `options`, asks for 200 rows and an availability filter; the tool is flat, caps at 100 and refuses availability.
   search_playback_history: {
     tool: "search_playback_history",
     shape: "adapted",
     args: (a) => {
       const options = { ...((a.options ?? {}) as Record<string, unknown>) };
+      // The tool's schema lists `availability` but its handler rejects it; the history page filters downloaded rows itself.
+      delete options.availability;
       if (typeof options.limit === "number") options.limit = Math.min(options.limit, 100);
       return options;
     },
@@ -167,7 +188,7 @@ export function toolFor(command: string): ToolMapping | undefined {
 }
 
 export function supportsOnWeb(command: string): boolean {
-  return toolFor(command) !== undefined || WEB_LOCAL_COMMANDS.includes(command);
+  return toolFor(command) !== undefined || WEB_LOCAL_COMMANDS.includes(command) || Object.prototype.hasOwnProperty.call(WEB_EMPTY_RESULTS, command);
 }
 
 /** Core-subset commands that still lack a registry tool. */

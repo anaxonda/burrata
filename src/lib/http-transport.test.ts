@@ -102,6 +102,7 @@ describe("HttpTransport.listen", () => {
       const http = new HttpTransport({ EventSource: FakeSource as never, reconnectDelayMs: 10 });
       const handler = vi.fn();
       const stop = await http.listen("download-progress", handler);
+      await vi.advanceTimersByTimeAsync(1);
       const first = FakeSource.all[0];
       expect(first.url).toBe("/v1/events?names=download-progress");
       expect(first.init?.withCredentials).toBe(true);
@@ -115,6 +116,7 @@ describe("HttpTransport.listen", () => {
       const second = FakeSource.all[1];
       expect(second.url).toBe("/v1/events?names=download-progress&since=8");
       stop();
+      await vi.advanceTimersByTimeAsync(1);
       expect(second.closed).toBe(true);
     } finally {
       vi.useRealTimers();
@@ -127,9 +129,31 @@ describe("HttpTransport.listen", () => {
     const http = new HttpTransport({ EventSource: FakeSource as never, onLagged });
     const handler = vi.fn();
     await http.listen("x", handler);
+    await new Promise(resolve => setTimeout(resolve, 5));
     FakeSource.all[0].emit({ name: "lagged", payload: { missed: 3 } });
     expect(onLagged).toHaveBeenCalledWith("x");
     expect(handler).not.toHaveBeenCalled();
+  });
+});
+
+describe("HttpTransport.listen sharing", () => {
+  it("serves every subscription from one stream and never opens one per name", async () => {
+    FakeSource.all = [];
+    const http = new HttpTransport({ EventSource: FakeSource as never });
+    const a = vi.fn();
+    const b = vi.fn();
+    await http.listen("a", a);
+    const stopB = await http.listen("b", b);
+    await new Promise(resolve => setTimeout(resolve, 5));
+    expect(FakeSource.all).toHaveLength(1);
+    expect(FakeSource.all[0].url).toBe("/v1/events?names=a%2Cb");
+    FakeSource.all[0].emit({ seq: 3, name: "b", payload: 1 });
+    expect(a).not.toHaveBeenCalled();
+    expect(b).toHaveBeenCalledWith({ event: "b", id: 3, payload: 1 });
+    stopB();
+    await new Promise(resolve => setTimeout(resolve, 5));
+    expect(FakeSource.all[0].closed).toBe(true);
+    expect(FakeSource.all[1].url).toBe("/v1/events?names=a&since=3");
   });
 });
 

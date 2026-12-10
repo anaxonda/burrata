@@ -1,5 +1,7 @@
 import { mount } from "svelte";
-import { call, desktop } from "./lib/api";
+import { call, capabilities, desktop } from "./lib/api";
+
+const tauriApp = () => capabilities().tauri;
 import { fetchSession, HttpTransport } from "./lib/http-transport";
 import { setTransport } from "./lib/transport";
 import { beginBackupStartupReads } from "./lib/backup-startup-reads";
@@ -36,9 +38,9 @@ async function startWeb(): Promise<boolean> {
 }
 
 async function start() {
-  if (!desktop() && !(await startWeb())) return;
+  if (!tauriApp() && !(await startWeb())) return;
   let startupWarning = "";
-  const desktopStartup = desktop();
+  const desktopStartup = tauriApp();
   if (desktopStartup) {
     try {
       const status = await timeStartupStep("factoryReset", () => call<{ resetId: string | null; warning: string | null }>("get_factory_reset_status"));
