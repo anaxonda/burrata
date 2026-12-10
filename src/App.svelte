@@ -2564,7 +2564,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       const skippedMessage=nativeSkipMessage(skippedFailure);
       const isNew=skippedMessage!==lastSkippedTrackFailureKey;
       lastSkippedTrackFailureKey=skippedMessage;
-      skipNoticeNeedsYtDlp=failureNeedsYtDlpUpdate(skippedFailure.reason);
+      skipNoticeNeedsYtDlp=failureNeedsYtDlpUpdate(skippedFailure);
       {const offer=playAnywayOffer(skippedFailure);skipNoticePlayAnyway=offer&&skippedFailure.trackId?{trackId:skippedFailure.trackId,offer}:null;}
       if(!failure && isNew)setNotice(skippedMessage, "persistent", "playbackSkip");
     }else {lastSkippedTrackFailureKey="";skipNoticeNeedsYtDlp=false;skipNoticePlayAnyway=null;clearPlaybackSkipNotice();}
@@ -10075,7 +10075,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
           <div class="banner error player-error" role="alert">
             <span>{missingDownloadPlaybackFailure ? "Your downloaded file is no longer on disk, and no matching online source was found." : awaitingPremiere ? FIXED_RESOLVER_FAILURES.youtubePremierePending : exactYoutubeTerminalMessage || (playingTrack ? `Could not play ${playingTrack.title}.` : "Playback unavailable.")}</span>
             <div class="player-error-actions">
-              {#if failureNeedsYtDlpUpdate(nativeSnapshot?.diagnostics?.lastSourceFailure?.reason)}<button class="player-error-update" type="button" onclick={openYtDlpTroubleshooting}>Update yt-dlp</button>{/if}
+              {#if failureNeedsYtDlpUpdate(nativeSnapshot?.diagnostics?.lastSourceFailure)}<button class="player-error-update" type="button" onclick={openYtDlpTroubleshooting}>Update yt-dlp</button>{/if}
               {#if currentFailureAnotherSource && !currentFailureYouTubeQuery}<button type="button" class="choose-another-source" onclick={() => void openRegularYouTubeSearch(currentFailureAnotherSource)}>Choose another source</button>{/if}
               {#if playerErrorPlayAnyway}{@const choice = playerErrorPlayAnyway}<button class="player-error-play-anyway" type="button" disabled={playAnywayBusy} title={playAnywayDescription(choice.offer)} onclick={() => void playAnyway(choice.trackId, choice.offer, false)}>Play anyway</button>{/if}
               {#if missingDownloadPlaybackFailure && playingTrack}

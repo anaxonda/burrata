@@ -46,6 +46,7 @@ pub mod spotify_role_context;
 pub mod track_fingerprint;
 pub mod track_sort_text;
 pub mod youtube_recording_metadata;
+pub mod ytdlp_health;
 
 #[cfg(test)]
 mod recording_match_corpus;

@@ -376,6 +376,9 @@ fn explain_playback_failure(
         "status":if category.is_some() {"failed"} else if end.and_then(|event| event.details.get("ok")).and_then(Value::as_bool) == Some(true) {"resolved"} else {"evidence_unavailable"},
         "terminalReasonCode":category,"message":raw_message.map(|reason| burrata_engine::failure_text::safe_failure_text(reason, 250)).or(message.map(str::to_owned)),
         "elapsedMs":elapsed,"budgetMs":budget,"suggestedAction":action,
+        "ytDlp":{"version":burrata_core::ytdlp_health::active_version(),
+            "suspectOutdated":burrata_core::ytdlp_health::suspect_outdated(),
+            "needsUpdate":raw_message.is_some_and(burrata_engine::playback::failure_needs_ytdlp_update)},
         "candidatesTried":attempts.into_iter().rev().take(100).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>(),
         "candidateEvidenceTruncated":truncated})
 }

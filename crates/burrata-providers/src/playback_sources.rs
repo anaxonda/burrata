@@ -1914,6 +1914,22 @@ async fn resolve_with_trace_context_excluding_until_attempt_limit_collecting(
             }
         }
     }
+    match &result {
+        Ok(source) => {
+            let youtube = source
+                .candidate
+                .as_ref()
+                .is_some_and(|candidate| candidate.provider.starts_with("youtube"));
+            if youtube || source.candidate.is_none() {
+                burrata_core::ytdlp_health::note_resolution_success(youtube);
+            }
+        }
+        Err(error) => burrata_core::ytdlp_health::note_resolution_failure(
+            &track.id,
+            crate::playback_failure::classify(error).category,
+            error,
+        ),
+    }
     if let Err(error) = &result {
         acquisition.playback_host().record_failure(
             &track.id,
