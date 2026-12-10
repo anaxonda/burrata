@@ -153,6 +153,11 @@ pub fn extractor_music_fields(info: &Value) -> Option<Value> {
     } else if let Some(artist) = topic_artist(info) {
         fields.insert("topicArtist".into(), json!(artist));
     }
+    // The channel feeds the caption fallback in `fill_track`; it never sets the
+    // artist by itself.
+    if let Some(channel) = clean(&info["channel"], 256).or_else(|| clean(&info["uploader"], 256)) {
+        fields.insert("channelName".into(), json!(channel));
+    }
     if let Some(album) = clean(&info["album"], 512) {
         fields.insert("album".into(), json!(album));
     }
@@ -479,7 +484,11 @@ mod tests {
         topic["channel"] = json!("Some Label");
         topic["uploader"] = json!("Some Label");
         topic["channel_is_verified"] = json!(true);
-        assert!(extractor_music_fields(&topic).is_none());
+        // A channel alone no longer yields an artist, but is kept for the
+        // caption-channel match.
+        let label = extractor_music_fields(&topic).unwrap();
+        assert_eq!(label["channelName"], "Some Label");
+        assert!(label["artist"].is_null() && label["topicArtist"].is_null());
 
         let mut music = info();
         music["artists"] = Value::Null;
@@ -592,6 +601,50 @@ mod tests {
         let mut stored = caption_row("Goran Bregovic \u{2014} Kalashnikov");
         assert!(fill_track(&mut stored, &caption_candidate("Other"), "now"));
         assert_eq!(stored.artist, "Goran Bregovic");
+    }
+
+    #[test]
+    fn extractor_channel_feeds_the_caption_fallback() {
+        let only_channel = extractor_music_fields(
+            &json!({"id":"mhxysxREVlc","channel":"Goran Bregovic","uploader":"Other"}),
+        )
+        .unwrap();
+        assert_eq!(only_channel["channelName"], "Goran Bregovic");
+        let uploader =
+            extractor_music_fields(&json!({"id":"mhxysxREVlc","uploader":"Goran Bregovic"}))
+                .unwrap();
+        assert_eq!(uploader["channelName"], "Goran Bregovic");
+        assert!(extractor_music_fields(&json!({"id":"mhxysxREVlc"})).is_none());
+        let mut row = caption_row("Goran Bregovi\u{107} - Ederlezi - (audio) - 1988");
+        row.provenance = json!({"sourceKind": "audioSearch"});
+        let candidate = Candidate {
+            id: row.id.clone(),
+            provider: "youtube".into(),
+            source_metadata: Some(json!({
+                "resolvedProviderId": row.provider_id,
+                FIELDS_KEY: only_channel,
+            })),
+            ..Candidate::default()
+        };
+        assert!(fill_track(&mut row, &candidate, "now"));
+        assert_eq!(row.artist, "Goran Bregovi\u{107}");
+        assert_eq!(
+            row.provenance["fieldSources"]["artist"]["basis"],
+            "captionChannelMatch"
+        );
+        // A different channel never supplies the artist.
+        let mut other = caption_row("Goran Bregovi\u{107} - Ederlezi");
+        other.provenance = json!({});
+        let wrong =
+            extractor_music_fields(&json!({"id":"mhxysxREVlc","channel":"Some Label"})).unwrap();
+        let candidate = Candidate {
+            source_metadata: Some(
+                json!({"resolvedProviderId": other.provider_id, FIELDS_KEY: wrong}),
+            ),
+            ..candidate
+        };
+        fill_track(&mut other, &candidate, "now");
+        assert!(other.artist.is_empty());
     }
 
     #[test]
