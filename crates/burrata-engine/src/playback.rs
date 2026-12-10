@@ -5591,6 +5591,15 @@ impl PlaybackService {
                                 s.queue_revision = s.queue_revision.wrapping_add(1);
                             }
                         }
+                        // A YouTube row that still lacks its artist or album is
+                        // looked up in the catalogs later, at low priority.
+                        if let Some(queued) = s.queue.get(s.index) {
+                            if queued.id == track.id
+                                && burrata_providers::youtube_enrichment::needs_enrichment(queued)
+                            {
+                                burrata_providers::youtube_enrichment_runner::request(&queued.id);
+                            }
+                        }
                         let decoder_diagnostic =
                             burrata_providers::playback_diagnostics::is_enabled().then(|| {
                                 NativeDecoderDiagnosticContext {
@@ -7556,6 +7565,11 @@ impl PlaybackService {
             }
             if filled_candidate.is_some() {
                 s.queue_revision = s.queue_revision.wrapping_add(1);
+            }
+        }
+        if let Some(queued) = s.queue.get(s.index) {
+            if burrata_providers::youtube_enrichment::needs_enrichment(queued) {
+                burrata_providers::youtube_enrichment_runner::request(&queued.id);
             }
         }
         s.candidate = candidate;

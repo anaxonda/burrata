@@ -5,6 +5,7 @@ use crate::{BoxFuture, CommandError, ServiceCtx};
 use serde_json::Value;
 
 mod artists;
+pub mod catalog_enrichment;
 mod diagnostics;
 mod discovery;
 mod downloads;
@@ -39,6 +40,7 @@ const GROUPS: &[(&[&str], Call)] = &[
     (provider_host::NAMES, provider_host::call),
     (diagnostics::NAMES, diagnostics::call),
     (enrichment::NAMES, enrichment::call),
+    (catalog_enrichment::NAMES, catalog_enrichment::call),
     (imports::NAMES, imports::call),
     (misc::NAMES, misc::call),
     (notes::NAMES, notes::call),

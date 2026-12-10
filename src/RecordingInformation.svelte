@@ -3,6 +3,7 @@
   import { territoryLabel } from "./lib/territory-label";
   import { untrack } from "svelte";
   import { call } from "./lib/api";
+  import YoutubeEnrichment from "./YoutubeEnrichment.svelte";
   import { plainTextMarkdown } from "./lib/plain-text-markdown";
   import { chapterContextTrack, chapterContextDetails } from "./lib/chapters";
   import type { Track } from "./lib/types";
@@ -10,10 +11,10 @@
   import type { RecordingInformationResult, RecordingCatalogInfo, RecordingReleaseInfo } from "./lib/recording-information";
   type ContextTarget = { track: Track; label: string; targetKind: "song" | "concert" | "set" };
   type ContextResponse = { requestId: string; identity: string; answer: string; model: string; provider: "openaiCompatible"; sources?: {title:string;url:string}[] };
-  let {track, loadRecording, onRelease, onArtist, compact = false, showSourceDetails = true, contextLookupConfigured = false, contextLookupRevision = 0, contextTargets}: {
+  let {track, loadRecording, onRelease, onArtist, compact = false, showSourceDetails = true, contextLookupConfigured = false, contextLookupRevision = 0, contextTargets, catalogEnrichment = false}: {
     track: Track; loadRecording: (track: Track) => Promise<RecordingInformationResult>;
     onRelease?: (release: RecordingReleaseInfo, artist: ArtistRef | null) => void;
-    onArtist?: (artist: ArtistRef) => void; compact?: boolean; showSourceDetails?: boolean; contextLookupConfigured?: boolean; contextLookupRevision?: number; contextTargets?: ContextTarget[];
+    onArtist?: (artist: ArtistRef) => void; compact?: boolean; showSourceDetails?: boolean; contextLookupConfigured?: boolean; contextLookupRevision?: number; contextTargets?: ContextTarget[]; catalogEnrichment?: boolean;
   } = $props();
   let result = $state<RecordingInformationResult | null>(null);
   let selection = $state<RecordingCatalogInfo | null>(null);
@@ -177,6 +178,7 @@
 </script>
 <section class="recording-information" class:compact aria-label="Recording catalog information">
   <h2>Song information</h2>
+  {#if catalogEnrichment}<YoutubeEnrichment {track} />{/if}
   {#if contextLookupConfigured}<section class="context-lookup" aria-label="AI song and set context">
     {#each visibleContextTargets as target (trackTargetKey(target.track, target.targetKind))}
       <button class="context-action" aria-label={`Ask AI about ${[target.track.title,target.track.artist].filter(Boolean).join(" by ")}`} title="Ask AI about this item" disabled={!contextLookupConfigured || contextPending} onclick={() => void lookupContext(target)}>Ask AI</button>
