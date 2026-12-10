@@ -5,7 +5,7 @@ const ts = require("typescript");
 
 const app = fs.readFileSync("src/App.svelte", "utf8").split('<script lang="ts">')[1].split("</script>")[0];
 const ast = ts.createSourceFile("app.ts", app, ts.ScriptTarget.Latest, true);
-const names = ["startPreview", "startPreviewInner", "sameNativePlaybackTrack", "sameNativePlaybackQueue", "nativeQueueSelectIdentity", "playQueueIndex", "playArtistTrack", "rememberQueueCandidate", "inspectQueueChapters", "sourceIsAuthoritative", "cancelPendingArtistPlayback", "cancelNaturalQueueRadioContinuation", "artistPlaybackMatchKey", "playbackContextNameFor"];
+const names = ["startPreview", "startPreviewInner", "sameNativePlaybackTrack", "sameNativePlaybackQueue", "nativeQueueSelectIdentity", "playQueueIndex", "playArtistTrack", "rememberQueueCandidate", "inspectQueueChapters", "sourceIsAuthoritative", "cancelPendingArtistPlayback", "cancelNaturalQueueRadioContinuation", "artistPlaybackMatchKey", "playbackContextNameFor", "playlistQueueSource"];
 const functions = ast.statements.filter(node => ts.isFunctionDeclaration(node) && names.includes(node.name?.text));
 assert.equal(functions.length, names.length, "all playback functions were extracted from App.svelte");
 const lock = fs.readFileSync("src/lib/source-lock.ts", "utf8").replace(/^import .*;$/gm, "").replace(/export /g, "");
@@ -33,7 +33,7 @@ function context() {
     resolvingPlayback: false, pendingPlaybackTrack: null, lastRequestedPlaybackTrack: null,
     playbackOperationTrace: () => ({}), playbackRunGeneration: 0,
     cancelRadioIdentification: () => {}, autoTimer: undefined, setAutomationPlaybackOwner: () => {},
-    systemPausedTrack: false, queueTracks: [], view: "search", historyItems: [], sorted: [], activeWorkspaceLabel: "Search",
+    systemPausedTrack: false, queueTracks: [], view: "search", historyItems: [], sorted: [], activeWorkspaceLabel: "Search", collectionId: null, playlistPosition: () => null,
     queueCandidates: {}, audioSearchTrackIds: new Set(), settings: {}, candidateForQueue: () => null,
     importedAudioCandidate: track => track.provenance?.audioCandidate,
     nativeCommand: async command => commands.push(command), call: async () => {},
