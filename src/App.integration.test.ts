@@ -5412,7 +5412,8 @@ describe("saved recording navigation", () => {
     await searchDiscovery("Edited metadata credit", ["spotify"]);
     document.querySelector<HTMLButtonElement>(".compact-track .artist-link")!.click(); await settle();
     expect(document.querySelector(".artist-page")).not.toBeNull();
-    expect(document.querySelector(".artist-page")?.textContent).toContain("Spotify artist not resolved");
+    // A definitive Spotify miss opens the shared page without any failure note.
+    expect(document.querySelector(".artist-page")?.textContent).not.toContain("Spotify");
     expect(mocks.call).toHaveBeenCalledWith("browse_spotify_track", {
       trackId: mismatched.providerId, listingId: mismatched.id, artistName: mismatched.artist,
     });
@@ -5424,7 +5425,8 @@ describe("saved recording navigation", () => {
     await searchDiscovery("Stale catalog identity", ["spotify"]);
     document.querySelector<HTMLButtonElement>(".compact-track .artist-link")!.click(); await settle();
     expect(document.querySelector(".artist-page")).not.toBeNull();
-    expect(document.querySelector(".artist-page")?.textContent).toContain("Spotify artist not resolved");
+    // A definitive Spotify miss opens the shared page without any failure note.
+    expect(document.querySelector(".artist-page")?.textContent).not.toContain("Spotify");
     expect(mocks.call).toHaveBeenCalledWith("browse_spotify_track", {
       trackId: staleCatalogIdentity.providerId, listingId: staleCatalogIdentity.id, artistName: staleCatalogIdentity.artist,
     });

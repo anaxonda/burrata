@@ -168,6 +168,7 @@
   import { translateLyricsInChunks, type TranslationProgress } from "./lib/lyrics-translation-progress";
   import { visibleLyricsTrack as makeVisibleLyricsTrack, lyricsTrackWithPlaybackDuration } from "./lib/lyrics-request";
   import { autoplayTrackWithLibraryMetadata, createAutoplayMetadataLookup } from "./lib/autoplay-track-metadata";
+  import { showSpotifyLinkNote, soleExactArtistMatch } from "./lib/artist-fallback";
   import { ALBUM_LOOKUP_PENDING, albumHint, albumLookupArtist, directCatalogAlbumTarget, freshSpotifyAlbumContext, normalizeArtistLookup, trackAlbumTarget, youtubeMusicArtist, exactYouTubeMusicTrack, type TrackAlbumTarget } from "./lib/album-navigation";
   import ArtistSourceOrder from "./ArtistSourceOrder.svelte";
   import { applyArtistSources, DEFAULT_BIOGRAPHY_ORDER, DEFAULT_IMAGE_ORDER, readArtistSourceChoice } from "./lib/artist-sources";
@@ -6211,15 +6212,25 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       const enabled = availableSources.find(source => source.id === "spotify")?.enabled !== false;
       let choices: SpotifyTrackArtistRef[] = [];
       const hasTrackId = isSpotifyTrackId(track.providerId);
-      if (enabled && hasTrackId) {
-        choices = await resolveSpotifyTrackCredits(track, item => call<Track>("browse_spotify_track", {
-          trackId: item.providerId, listingId: item.id, artistName: item.artist,
-        })).catch(() => []);
-      } else if (enabled) {
+      let failedTransiently = false;
+      // One lookup attempt; a rejection is transient, an empty answer is a definitive miss.
+      const resolveChoices = async (): Promise<SpotifyTrackArtistRef[]> => {
+        if (enabled && hasTrackId) {
+          return resolveSpotifyTrackCredits(track, item => call<Track>("browse_spotify_track", {
+            trackId: item.providerId, listingId: item.id, artistName: item.artist,
+          }));
+        }
+        if (!enabled) return [];
         const page = await call<{complete?:boolean; nextCursor?:string|null; results?:SearchRow[]}>("search_source", {
           query: track.artist.trim(), sourceIds: ["spotify"], kinds: ["artist"], cursor: null,
-        }).catch(() => null);
-        if (page?.complete && !page.nextCursor) choices = exactSpotifyArtistCandidates(page.results, track.artist);
+        });
+        return page?.complete && !page.nextCursor ? exactSpotifyArtistCandidates(page.results, track.artist) : [];
+      };
+      try { choices = await resolveChoices(); } catch {
+        // The page is not open yet, so no failure note can show while this retry is pending.
+        await new Promise(resolve => setTimeout(resolve, 1200));
+        if (!isCurrent()) return;
+        try { choices = await resolveChoices(); } catch { failedTransiently = true; }
       }
       if (!isCurrent()) return;
       if (choices.length === 1) {
@@ -6230,7 +6241,18 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
         spotifyTrackArtistChoices = choices;
         return;
       }
-      spotifyArtistRetryTrackId = choices.length ? "" : track.id;
+      if (!choices.length) {
+        // Spotify could not resolve the artist: a single strong exact-name MusicBrainz match opens directly.
+        const sole = soleExactArtistMatch((await searchArtists(track.artist.trim(), 1).catch(() => null))?.results, track.artist);
+        if (!isCurrent()) return;
+        if (sole) {
+          spotifyArtistRetryTrackId = "";
+          await discoverArtistRef(sole.artist, "overview", [], track.artist);
+          return;
+        }
+      }
+      // Quiet retry note only after the final attempt failed transiently; a definitive miss shows nothing.
+      spotifyArtistRetryTrackId = showSpotifyLinkNote({ expected: true, pending: false, failedTransiently: !choices.length && failedTransiently, linkResolved: false }) ? track.id : "";
       await openSharedArtistByName(track.artist, track);
       if (request === artistLinkRequest && choices.length > 1) {
         spotifyTrackArtistChoices = choices;
