@@ -806,3 +806,66 @@ async fn next_preparation_direct_path_applies_the_long_video_rule_without_search
         );
     }
 }
+
+fn own_youtube_row(id: &str, title: &str) -> (Track, Candidate) {
+    let (_directory, _manager, mut track, mut candidate, _trace) = fixture();
+    track.id = format!("youtube:{id}");
+    track.provider_id = id.into();
+    track.source_url = format!("https://www.youtube.com/watch?v={id}");
+    track.title = title.into();
+    candidate.id = track.id.clone();
+    candidate.url = track.source_url.clone();
+    candidate.title = title.into();
+    (track, candidate)
+}
+
+/// Gapless handoff between two consecutive rows that each carry their own
+/// YouTube video: the engine skips the search warm-up for the next row
+/// (`known_direct_youtube_source`) and prepares exactly that video through the
+/// direct path, with no search or other transport involved.
+#[tokio::test]
+async fn consecutive_own_youtube_rows_prepare_the_next_one_directly_without_search() {
+    let (current, _) = own_youtube_row("aaaaaaaaaaa", "How Insensitive");
+    let (next, next_candidate) = own_youtube_row("bbbbbbbbbbb", "Fly Me To The Moon");
+    assert!(known_direct_youtube_source(&current));
+    assert!(
+        known_direct_youtube_source(&next),
+        "the next row needs no search or identity warm-up"
+    );
+    let (_directory, manager, _, _, _) = fixture();
+    let handoff = tokio::time::Instant::now() + Duration::from_secs(40);
+    let trace = SourceTrace::new(Some("preparation:fixture".into()), None, None)
+        .with_preload_resolution(PreloadResolution::Scheduled { handoff });
+    let (_stop, cancel) = watch::channel(false);
+    let mut resolved = response();
+    resolved.audio.resolved_provider_id = Some("bbbbbbbbbbb".into());
+    resolved.audio.resolved_title = Some("Fly Me To The Moon".into());
+    resolved.audio.duration_seconds = next.duration_seconds;
+    let requested = std::sync::Mutex::new(Vec::<String>::new());
+    let requested = &requested;
+    let prepared = try_direct_youtube_explicit_with_opportunity(
+        &manager,
+        &next,
+        &next_candidate,
+        true,
+        cancel,
+        &trace,
+        PlaybackDeadline::at(handoff),
+        direct_youtube_opportunity_deadline,
+        move |video, _, _| async move {
+            requested.lock().unwrap().push(video);
+            Ok(resolved)
+        },
+        |audio, _, _, _| async { Ok(audio) },
+    )
+    .await
+    .unwrap()
+    .expect("the next row is prepared through the direct path");
+    assert_eq!(requested.lock().unwrap().len(), 1);
+    assert!(requested.lock().unwrap()[0].contains("bbbbbbbbbbb"));
+    // This is the source the handoff plays: the next row's own video.
+    assert_eq!(
+        prepared.resolved_provider_id.as_deref(),
+        Some("bbbbbbbbbbb")
+    );
+}

@@ -12448,6 +12448,40 @@ mod tests {
         }
     }
 
+    /// Two consecutive rows with their own YouTube videos: the engine sees the
+    /// next row as a direct own source (no search warm-up), and its prepared
+    /// source is what the handoff receives, only for the current owner.
+    #[test]
+    fn next_row_with_own_youtube_video_hands_off_its_prepared_source() {
+        let (mut state, owner, _receiver) = preparation_fixture();
+        let row = |id: &str| Track {
+            id: format!("youtube:{id}"),
+            provider: "youtube".into(),
+            provider_id: id.into(),
+            source_url: format!("https://www.youtube.com/watch?v={id}"),
+            title: id.into(),
+            duration_seconds: Some(200.),
+            ..Track::default()
+        };
+        state.queue = vec![row("aaaaaaaaaaa"), row("bbbbbbbbbbb")];
+        assert!(burrata_providers::playback_sources::known_direct_youtube_source(&state.queue[0]));
+        assert!(
+            burrata_providers::playback_sources::known_direct_youtube_source(&state.queue[1]),
+            "the warm-up that only identity-less rows need is skipped"
+        );
+        assert_eq!(owner.index, 1);
+        assert_eq!(preload_entry(&state, owner.index), Some(&owner.entry));
+        assert_eq!(
+            finish_preload_resolution(&mut state, &owner, Ok("prepared:bbbbbbbbbbb")),
+            Some("prepared:bbbbbbbbbbb")
+        );
+        // After the user skips elsewhere the same preparation is stale.
+        state.generation += 1;
+        assert!(
+            finish_preload_resolution(&mut state, &owner, Ok("prepared:bbbbbbbbbbb")).is_none()
+        );
+    }
+
     #[test]
     fn preload_completion_rechecks_cancel_and_owner_at_the_publication_boundary() {
         for success in [false, true] {
