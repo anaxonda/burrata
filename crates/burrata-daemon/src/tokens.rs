@@ -72,6 +72,9 @@ struct Record {
     hash: String,
     created_at: DateTime<Utc>,
     last_used_at: Option<DateTime<Utc>>,
+    /// Browser guest sessions expire; ordinary device tokens never do.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    expires_at: Option<DateTime<Utc>>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -89,6 +92,8 @@ pub struct TokenInfo {
     pub tier: Tier,
     pub created_at: DateTime<Utc>,
     pub last_used_at: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<DateTime<Utc>>,
 }
 
 /// An authenticated device.
@@ -107,6 +112,7 @@ impl From<&Record> for TokenInfo {
             tier: record.tier,
             created_at: record.created_at,
             last_used_at: record.last_used_at,
+            expires_at: record.expires_at,
         }
     }
 }
@@ -199,6 +205,17 @@ impl TokenStore {
 
     /// Mint a token; returns its info and the clear token (shown once).
     pub fn create(&self, name: &str, tier: Tier) -> Result<(TokenInfo, String), String> {
+        self.create_expiring(name, tier, None)
+    }
+
+    /// [`TokenStore::create`] with an optional expiry (browser guest sessions).
+    /// Expired tokens stop authenticating and are purged on the next mint.
+    pub fn create_expiring(
+        &self,
+        name: &str,
+        tier: Tier,
+        expires_at: Option<DateTime<Utc>>,
+    ) -> Result<(TokenInfo, String), String> {
         let name = name.trim();
         if name.is_empty() || name.chars().count() > MAX_NAME || name.chars().any(char::is_control)
         {
@@ -207,6 +224,11 @@ impl TokenStore {
             ));
         }
         let mut state = self.lock()?;
+        let now = Utc::now();
+        state
+            .file
+            .tokens
+            .retain(|record| record.expires_at.is_none_or(|at| at > now));
         if state
             .file
             .tokens
@@ -227,8 +249,9 @@ impl TokenStore {
             name: name.to_owned(),
             tier,
             hash: hash_secret(&secret),
-            created_at: Utc::now(),
+            created_at: now,
             last_used_at: None,
+            expires_at,
         };
         let info = TokenInfo::from(&record);
         state.file.version = 1;
@@ -283,6 +306,9 @@ impl TokenStore {
             .iter_mut()
             .find(|record| record.id == id)?;
         if !burrata_service::auth::constant_time_eq(record.hash.as_bytes(), digest.as_bytes()) {
+            return None;
+        }
+        if record.expires_at.is_some_and(|at| at <= Utc::now()) {
             return None;
         }
         record.last_used_at = Some(Utc::now());

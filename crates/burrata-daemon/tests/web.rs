@@ -1,0 +1,792 @@
+//! The browser surface: served web UI, pairing codes, cookie sessions, CSRF,
+//! guest scope and the artwork route.
+use burrata_daemon::{start, DaemonConfig, RunningDaemon};
+use reqwest::{header, Client, Method, RequestBuilder, StatusCode};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::{path::Path, time::Duration};
+
+struct Web {
+    _dir: tempfile::TempDir,
+    ui: tempfile::TempDir,
+    daemon: RunningDaemon,
+    client: Client,
+    base: String,
+}
+
+fn write_ui(dir: &Path) {
+    std::fs::create_dir_all(dir.join("assets")).unwrap();
+    std::fs::write(
+        dir.join("index.html"),
+        "<!doctype html><title>Burrata</title>",
+    )
+    .unwrap();
+    std::fs::write(dir.join("assets/app-abc123.js"), "console.log(1)").unwrap();
+    std::fs::write(dir.join("assets/app.css"), "body{}").unwrap();
+    std::fs::write(dir.join("assets/logo.svg"), "<svg/>").unwrap();
+}
+
+async fn web(with_ui: bool, remote_manage: bool) -> Web {
+    let dir = tempfile::tempdir().unwrap();
+    let ui = tempfile::tempdir().unwrap();
+    write_ui(ui.path());
+    let mut config = DaemonConfig::new(dir.path().to_path_buf());
+    config.start_playback = false;
+    config.remote_manage = remote_manage;
+    if with_ui {
+        config.web_ui = Some(ui.path().to_path_buf());
+    }
+    let daemon = start(config).await.unwrap();
+    Web {
+        base: format!("http://{}", daemon.addr),
+        client: Client::builder()
+            .timeout(Duration::from_secs(20))
+            .build()
+            .unwrap(),
+        _dir: dir,
+        ui,
+        daemon,
+    }
+}
+
+impl Web {
+    fn req(&self, method: Method, path: &str) -> RequestBuilder {
+        self.client.request(method, format!("{}{path}", self.base))
+    }
+
+    /// A browser-style POST: custom header, same-origin Origin.
+    fn browser_post(&self, path: &str, cookie: Option<&str>) -> RequestBuilder {
+        let mut request = self
+            .req(Method::POST, path)
+            .header("x-burrata-request", "1")
+            .header(header::ORIGIN, self.base.clone());
+        if let Some(cookie) = cookie {
+            request = request.header(header::COOKIE, cookie);
+        }
+        request
+    }
+
+    async fn invitation(&self, body: Value) -> Value {
+        let response = self
+            .req(Method::POST, "/v1/web/invitations")
+            .bearer_auth(&self.daemon.tokens.full)
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200);
+        response.json().await.unwrap()
+    }
+
+    async fn redeem(&self, code: &str) -> (StatusCode, Option<String>, Value) {
+        let response = self
+            .browser_post("/v1/web/pair", None)
+            .json(&json!({"code": code}))
+            .send()
+            .await
+            .unwrap();
+        let status = response.status();
+        let cookie = response
+            .headers()
+            .get(header::SET_COOKIE)
+            .map(|value| value.to_str().unwrap().to_owned());
+        (status, cookie, response.json().await.unwrap_or(Value::Null))
+    }
+
+    async fn pair(&self, role: &str, extra: Value) -> String {
+        let mut body = json!({"role": role});
+        body.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let invitation = self.invitation(body).await;
+        let (status, cookie, _) = self.redeem(invitation["code"].as_str().unwrap()).await;
+        assert_eq!(status, 200);
+        cookie_pair(&cookie.unwrap())
+    }
+
+    async fn call(&self, cookie: &str, name: &str, arguments: Value) -> (StatusCode, Value) {
+        let response = self
+            .browser_post("/v1/call", Some(cookie))
+            .json(&json!({"name":name,"arguments":arguments}))
+            .send()
+            .await
+            .unwrap();
+        (
+            response.status(),
+            response.json().await.unwrap_or(Value::Null),
+        )
+    }
+}
+
+/// `burrata_session=...` from a Set-Cookie value.
+fn cookie_pair(set_cookie: &str) -> String {
+    set_cookie.split(';').next().unwrap().to_owned()
+}
+
+fn error_code(body: &Value) -> &str {
+    body["structuredContent"]["error"]["code"]
+        .as_str()
+        .or_else(|| body["error"]["code"].as_str())
+        .unwrap_or_default()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn serves_the_ui_with_mime_types_csp_and_spa_fallback() {
+    let w = web(true, false).await;
+    let index = w.req(Method::GET, "/").send().await.unwrap();
+    assert_eq!(index.status(), 200);
+    assert_eq!(
+        index.headers()[header::CONTENT_TYPE],
+        "text/html; charset=utf-8"
+    );
+    let csp = index.headers()[header::CONTENT_SECURITY_POLICY]
+        .to_str()
+        .unwrap();
+    assert!(csp.contains("default-src 'self'") && csp.contains("frame-ancestors 'none'"));
+    assert_eq!(index.headers()[header::CACHE_CONTROL], "no-cache");
+    assert!(index
+        .text()
+        .await
+        .unwrap()
+        .contains("<title>Burrata</title>"));
+
+    let js = w
+        .req(Method::GET, "/assets/app-abc123.js")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        js.headers()[header::CONTENT_TYPE],
+        "text/javascript; charset=utf-8"
+    );
+    assert!(js.headers()[header::CACHE_CONTROL]
+        .to_str()
+        .unwrap()
+        .contains("immutable"));
+    for (path, mime) in [
+        ("/assets/app.css", "text/css; charset=utf-8"),
+        ("/assets/logo.svg", "image/svg+xml"),
+    ] {
+        let response = w.req(Method::GET, path).send().await.unwrap();
+        assert_eq!(response.headers()[header::CONTENT_TYPE], mime, "{path}");
+    }
+    let head = w.req(Method::HEAD, "/assets/app.css").send().await.unwrap();
+    assert_eq!(head.status(), 200);
+    assert!(head.text().await.unwrap().is_empty());
+
+    // Client-side routes get the app shell; missing files and API paths do not.
+    let route = w
+        .req(Method::GET, "/library/albums/42")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(route.status(), 200);
+    assert!(route
+        .text()
+        .await
+        .unwrap()
+        .contains("<title>Burrata</title>"));
+    assert_eq!(
+        w.req(Method::GET, "/assets/missing.js")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        404
+    );
+    assert_eq!(
+        w.req(Method::GET, "/v1/nothing")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        404
+    );
+    assert_eq!(
+        w.req(Method::POST, "/library")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        405
+    );
+
+    // No escape from the root, encoded or not.
+    std::fs::write(
+        w.ui.path().parent().unwrap().join("burrata-web-secret.txt"),
+        "s",
+    )
+    .unwrap();
+    for path in [
+        "/%2e%2e/burrata-web-secret.txt",
+        "/assets/%2e%2e/%2e%2e/burrata-web-secret.txt",
+        "/..%2fburrata-web-secret.txt",
+    ] {
+        let response = w.req(Method::GET, path).send().await.unwrap();
+        let text = response.text().await.unwrap();
+        assert_ne!(text, "s", "{path} leaked a file outside the UI root");
+    }
+    let _ = std::fs::remove_file(w.ui.path().parent().unwrap().join("burrata-web-secret.txt"));
+
+    // The automation API still needs credentials.
+    assert_eq!(
+        w.req(Method::GET, "/v1/tools")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        401
+    );
+    w.daemon.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn without_a_ui_directory_nothing_is_served() {
+    let w = web(false, false).await;
+    assert_eq!(w.req(Method::GET, "/").send().await.unwrap().status(), 404);
+    let status: Value = w
+        .req(Method::GET, "/v1/web/status")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(status["ui"], false);
+    w.daemon.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn owner_pairing_code_is_single_use_and_expires() {
+    let w = web(true, false).await;
+    // Only the full local token may create invitations.
+    for token in [None, Some(w.daemon.tokens.read_only.clone())] {
+        let mut request = w
+            .req(Method::POST, "/v1/web/invitations")
+            .json(&json!({"role":"owner"}));
+        if let Some(token) = token {
+            request = request.bearer_auth(token);
+        }
+        assert_eq!(request.send().await.unwrap().status(), 401);
+    }
+    let invitation = w.invitation(json!({"role":"owner"})).await;
+    let code = invitation["code"].as_str().unwrap().to_owned();
+    assert_eq!(code.len(), 8);
+    assert_eq!(invitation["expiresInSeconds"], 300);
+    assert_eq!(invitation["singleUse"], true);
+    assert!(invitation["display"].as_str().unwrap().contains('-'));
+
+    // CSRF: a request without the custom header is refused, and does not burn the code.
+    let no_header = w
+        .req(Method::POST, "/v1/web/pair")
+        .json(&json!({"code": code}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(no_header.status(), 403);
+    // A cross-site Origin is refused too.
+    let cross = w
+        .req(Method::POST, "/v1/web/pair")
+        .header("x-burrata-request", "1")
+        .header(header::ORIGIN, "http://evil.test")
+        .json(&json!({"code": code}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(cross.status(), 403);
+
+    // Typed lower-case with a dash, as a person would.
+    let typed = format!("{}-{}", &code[..4], &code[4..]).to_lowercase();
+    let (status, cookie, body) = w.redeem(&typed).await;
+    assert_eq!(status, 200);
+    assert_eq!(body["role"], "owner");
+    assert_eq!(body["tier"], "control");
+    let cookie = cookie.unwrap();
+    for attribute in ["HttpOnly", "SameSite=Strict", "Path=/"] {
+        assert!(cookie.contains(attribute), "{cookie}");
+    }
+    assert!(
+        !cookie.contains("Secure"),
+        "loopback HTTP cookie is not Secure: {cookie}"
+    );
+    // The token in the cookie is stored hashed like every device token.
+    let secret = cookie_pair(&cookie).rsplit('_').next().unwrap().to_owned();
+    let stored = std::fs::read_to_string(w._dir.path().join("device-tokens.json")).unwrap();
+    assert!(!stored.contains(&secret));
+    let digest: String = Sha256::digest(secret.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    assert!(stored.contains(&digest));
+
+    // Single use.
+    let (again, _, body) = w.redeem(&code).await;
+    assert_eq!(again, 401);
+    assert_eq!(body["error"]["code"], "INVALID_CODE");
+
+    // TTL.
+    let short = w.invitation(json!({"role":"owner","ttlSeconds":1})).await;
+    tokio::time::sleep(Duration::from_millis(1300)).await;
+    assert_eq!(w.redeem(short["code"].as_str().unwrap()).await.0, 401);
+    w.daemon.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn wrong_codes_lock_the_endpoint() {
+    let w = web(true, false).await;
+    let invitation = w.invitation(json!({"role":"owner"})).await;
+    for _ in 0..8 {
+        w.redeem("ZZZZZZZZ").await;
+    }
+    let (status, _, body) = w.redeem(invitation["code"].as_str().unwrap()).await;
+    assert_eq!(status, 429);
+    assert_eq!(body["error"]["code"], "PAIRING_LOCKED");
+    w.daemon.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cookie_sessions_authenticate_need_csrf_and_log_out() {
+    let w = web(true, false).await;
+    let cookie = w.pair("owner", json!({})).await;
+
+    let session: Value = w
+        .req(Method::GET, "/v1/web/session")
+        .header(header::COOKIE, &cookie)
+        .header(header::ORIGIN, w.base.clone())
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(session["role"], "owner");
+    assert_eq!(session["remoteManage"], false);
+    assert_eq!(
+        w.req(Method::GET, "/v1/web/session")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        401
+    );
+
+    // Reads and control calls work like a control-tier device token.
+    let (status, body) = w.call(&cookie, "library_stats", json!({})).await;
+    assert_eq!(status, 200);
+    assert_eq!(body["isError"], false);
+    let (_, created) = w
+        .call(&cookie, "create_playlist", json!({"name":"Mine"}))
+        .await;
+    assert_eq!(created["isError"], false, "{created}");
+    // Manage-scoped tools stay off without remoteManage.
+    let (_, manage) = w
+        .call(&cookie, "set_download_layout", json!({"layout":"x"}))
+        .await;
+    assert_eq!(manage["isError"], true);
+
+    // CSRF: the cookie alone (no custom header) cannot call.
+    let bare = w
+        .req(Method::POST, "/v1/call")
+        .header(header::COOKIE, &cookie)
+        .json(&json!({"name":"library_stats","arguments":{}}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bare.status(), 403);
+    // A foreign Origin does not authenticate a cookie on loopback.
+    let foreign = w
+        .req(Method::POST, "/v1/call")
+        .header(header::COOKIE, &cookie)
+        .header("x-burrata-request", "1")
+        .header(header::ORIGIN, "http://evil.test")
+        .json(&json!({"name":"library_stats","arguments":{}}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(foreign.status(), 401);
+    // Events accept the cookie too (EventSource cannot send headers).
+    let mut events = w
+        .req(Method::GET, "/v1/events?names=x")
+        .header(header::COOKIE, &cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(events.status(), 200);
+    let _ = tokio::time::timeout(Duration::from_millis(50), events.chunk()).await;
+    drop(events);
+
+    // Logout: clears the cookie and revokes the token.
+    let out = w
+        .browser_post("/v1/web/logout", Some(&cookie))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(out.status(), 200);
+    assert!(out.headers()[header::SET_COOKIE]
+        .to_str()
+        .unwrap()
+        .contains("Max-Age=0"));
+    assert_eq!(w.call(&cookie, "library_stats", json!({})).await.0, 401);
+    assert!(w.daemon.devices.list().unwrap().is_empty());
+    w.daemon.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn owner_is_manage_tier_only_with_remote_manage() {
+    let w = web(true, true).await;
+    let body: Value = {
+        let invitation = w.invitation(json!({"role":"owner"})).await;
+        w.redeem(invitation["code"].as_str().unwrap()).await.2
+    };
+    assert_eq!(body["tier"], "manage");
+    w.daemon.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn guests_read_but_cannot_change_the_server() {
+    let w = web(true, false).await;
+    let invitation = w.invitation(json!({"role":"guest","ttlSeconds":600})).await;
+    assert_eq!(invitation["singleUse"], false);
+    let code = invitation["code"].as_str().unwrap();
+    // A guest code is reusable: two guests, two sessions.
+    let (s1, c1, b1) = w.redeem(code).await;
+    let (s2, c2, _) = w.redeem(code).await;
+    assert_eq!((s1.as_u16(), s2.as_u16()), (200, 200));
+    assert_eq!(b1["role"], "guest");
+    assert_eq!(b1["tier"], "read");
+    let cookie = cookie_pair(&c1.unwrap());
+    assert_ne!(cookie, cookie_pair(&c2.unwrap()));
+
+    let session: Value = w
+        .req(Method::GET, "/v1/web/session")
+        .header(header::COOKIE, &cookie)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(session["role"], "guest");
+
+    let (_, ok) = w.call(&cookie, "library_stats", json!({})).await;
+    assert_eq!(ok["isError"], false);
+    for (tool, arguments) in [
+        ("create_playlist", json!({"name":"x"})),
+        ("play_tracks", json!({"trackIds":["a"]})),
+        ("pause_playback", json!({})),
+        ("set_volume", json!({"volume":0.5})),
+        ("download_candidate", json!({})),
+        ("set_note", json!({"kind":"track","trackId":"a","body":"b"})),
+    ] {
+        let (_, body) = w.call(&cookie, tool, arguments).await;
+        assert_eq!(body["isError"], true, "{tool}");
+        assert_eq!(error_code(&body), "TOKEN_SCOPE_DENIED", "{tool}: {body}");
+    }
+    // Control tools are not even listed.
+    let tools: Value = w
+        .req(Method::GET, "/v1/tools")
+        .header(header::COOKIE, &cookie)
+        .header(header::ORIGIN, w.base.clone())
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let names: Vec<&str> = tools["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    assert!(names.contains(&"library_stats"));
+    assert!(!names.contains(&"create_playlist") && !names.contains(&"download_candidate"));
+    // A guest cannot mint invitations or tokens.
+    assert_eq!(
+        w.req(Method::POST, "/v1/web/invitations")
+            .header(header::COOKIE, &cookie)
+            .json(&json!({"role":"owner"}))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        401
+    );
+    w.daemon.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn guest_sessions_expire() {
+    let w = web(true, false).await;
+    // An expired token never authenticates (the store enforces it).
+    let (_, token) = w
+        .daemon
+        .devices
+        .create_expiring(
+            "guest-old",
+            burrata_daemon::tokens::Tier::Read,
+            Some(chrono::Utc::now() - chrono::Duration::seconds(1)),
+        )
+        .unwrap();
+    let cookie = format!("burrata_session={token}");
+    assert_eq!(w.call(&cookie, "library_stats", json!({})).await.0, 401);
+    w.daemon.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn network_wide_guest_access_needs_no_code_while_open() {
+    let w = web(true, false).await;
+    let closed = w
+        .browser_post("/v1/web/pair", None)
+        .json(&json!({"guest": true}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(closed.status(), 401);
+    let status: Value = w
+        .req(Method::GET, "/v1/web/status")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(status["guestOpen"], false);
+
+    let invitation = w
+        .invitation(json!({"role":"guest","networkWide":true,"ttlSeconds":600}))
+        .await;
+    assert_eq!(invitation["networkWide"], true);
+    let status: Value = w
+        .req(Method::GET, "/v1/web/status")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(status["guestOpen"], true);
+    let open = w
+        .browser_post("/v1/web/pair", None)
+        .json(&json!({"guest": true}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(open.status(), 200);
+    assert_eq!(open.json::<Value>().await.unwrap()["role"], "guest");
+    // networkWide is guest-only.
+    let bad = w
+        .req(Method::POST, "/v1/web/invitations")
+        .bearer_auth(&w.daemon.tokens.full)
+        .json(&json!({"role":"owner","networkWide":true}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad.status(), 400);
+    w.daemon.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn artwork_route_serves_only_cached_files_to_readers() {
+    let w = web(true, false).await;
+    let cookie = w.pair("guest", json!({})).await;
+    let key = "https://img.example/cover.jpg";
+    let bytes = b"\x89PNG\r\n\x1a\nfake".to_vec();
+    let hash: String = Sha256::digest(&bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let lookup: String = Sha256::digest(key.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let directory = w._dir.path().join("artwork");
+    std::fs::create_dir_all(&directory).unwrap();
+    std::fs::write(directory.join(format!("{hash}.png")), &bytes).unwrap();
+    std::fs::write(
+        directory.join(format!("{lookup}.lookup")),
+        format!("{hash}.png"),
+    )
+    .unwrap();
+    // A secret outside the cache that a path-shaped lookup must never reach.
+    std::fs::write(w._dir.path().join("burrata.secret"), "secret").unwrap();
+    std::fs::write(
+        directory.join(format!(
+            "{}.lookup",
+            Sha256::digest(b"evil")
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>()
+        )),
+        "../burrata.secret",
+    )
+    .unwrap();
+
+    let url = |key: &str| format!("/v1/assets/artwork?key={}", urlencoding(key));
+    assert_eq!(
+        w.req(Method::GET, &url(key)).send().await.unwrap().status(),
+        401
+    );
+    let ok = w
+        .req(Method::GET, &url(key))
+        .header(header::COOKIE, &cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ok.status(), 200);
+    assert_eq!(ok.headers()[header::CONTENT_TYPE], "image/png");
+    assert!(ok.headers()[header::CACHE_CONTROL]
+        .to_str()
+        .unwrap()
+        .contains("immutable"));
+    let etag = ok.headers()[header::ETAG].clone();
+    assert_eq!(ok.bytes().await.unwrap().to_vec(), bytes);
+    let again = w
+        .req(Method::GET, &url(key))
+        .header(header::COOKIE, &cookie)
+        .header(header::IF_NONE_MATCH, etag)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(again.status(), 304);
+    // Uncached keys and path-shaped keys are 404; a poisoned lookup cannot escape.
+    for key in [
+        "https://img.example/other.jpg",
+        "/etc/passwd",
+        "../../burrata.secret",
+        "evil",
+    ] {
+        let response = w
+            .req(Method::GET, &url(key))
+            .header(header::COOKIE, &cookie)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 404, "{key}");
+    }
+    // Loopback discovery tokens work as readers too.
+    let by_token = w
+        .req(Method::GET, &url(key))
+        .bearer_auth(&w.daemon.tokens.read_only)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(by_token.status(), 200);
+    w.daemon.shutdown().await;
+}
+
+fn urlencoding(text: &str) -> String {
+    text.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                (b as char).to_string()
+            }
+            other => format!("%{other:02X}"),
+        })
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_https_listener_serves_the_ui_and_sets_secure_cookies() {
+    let dir = tempfile::tempdir().unwrap();
+    let ui = tempfile::tempdir().unwrap();
+    write_ui(ui.path());
+    let mut config = DaemonConfig::new(dir.path().to_path_buf());
+    config.start_playback = false;
+    config.listen = "0.0.0.0:0".parse().unwrap();
+    config.allow_network = true;
+    config.web_ui = Some(ui.path().to_path_buf());
+    let daemon = start(config).await.unwrap();
+    let cert = std::fs::read(dir.path().join("tls/cert.pem")).unwrap();
+    let client = Client::builder()
+        .tls_built_in_root_certs(false)
+        .add_root_certificate(reqwest::Certificate::from_pem(&cert).unwrap())
+        .timeout(Duration::from_secs(20))
+        .build()
+        .unwrap();
+    let base = format!("https://127.0.0.1:{}", daemon.network_addr.unwrap().port());
+    assert_eq!(
+        client
+            .get(format!("{base}/"))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        200
+    );
+    assert_eq!(
+        client
+            .get(format!("{base}/some/route"))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        200
+    );
+
+    // Invitations are loopback-only: the network listener does not mount them.
+    let loopback = format!("http://{}", daemon.addr);
+    let invitation: Value = client
+        .post(format!("{loopback}/v1/web/invitations"))
+        .bearer_auth(&daemon.tokens.full)
+        .json(&json!({"role":"owner"}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(invitation["urls"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|u| u.as_str().unwrap().starts_with("https://")));
+    assert!(invitation["links"][0].as_str().unwrap().contains("/#pair="));
+    let network_invitation = client
+        .post(format!("{base}/v1/web/invitations"))
+        .bearer_auth(&daemon.tokens.full)
+        .json(&json!({"role":"owner"}))
+        .send()
+        .await
+        .unwrap();
+    assert_ne!(network_invitation.status(), 200);
+
+    let pair = client
+        .post(format!("{base}/v1/web/pair"))
+        .header("x-burrata-request", "1")
+        .header(header::ORIGIN, base.clone())
+        .json(&json!({"code": invitation["code"]}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(pair.status(), 200);
+    let set_cookie = pair.headers()[header::SET_COOKIE]
+        .to_str()
+        .unwrap()
+        .to_owned();
+    assert!(
+        set_cookie.contains("Secure")
+            && set_cookie.contains("HttpOnly")
+            && set_cookie.contains("SameSite=Strict")
+    );
+    let cookie = cookie_pair(&set_cookie);
+    let call = client
+        .post(format!("{base}/v1/call"))
+        .header(header::COOKIE, &cookie)
+        .header("x-burrata-request", "1")
+        .json(&json!({"name":"library_stats","arguments":{}}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(call.status(), 200);
+    assert_eq!(call.json::<Value>().await.unwrap()["isError"], false);
+    let no_header = client
+        .post(format!("{base}/v1/call"))
+        .header(header::COOKIE, &cookie)
+        .json(&json!({"name":"library_stats","arguments":{}}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(no_header.status(), 403);
+    daemon.shutdown().await;
+}

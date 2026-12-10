@@ -1,0 +1,152 @@
+import { describe, expect, it, vi } from "vitest";
+import { HttpTransport, WebCallError, fetchSession, pairBrowser } from "./http-transport";
+import { setTransport, TauriTransport } from "./transport";
+import { supports } from "./api";
+
+const envelope = (result: unknown) => ({
+  content: [],
+  structuredContent: { result },
+  isError: false,
+});
+const reply = (body: unknown, status = 200) =>
+  new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+
+class FakeSource {
+  static all: FakeSource[] = [];
+  onmessage: ((event: { data: string }) => void) | null = null;
+  onerror: (() => void) | null = null;
+  readyState = 1;
+  closed = false;
+  constructor(readonly url: string, readonly init?: { withCredentials?: boolean }) {
+    FakeSource.all.push(this);
+  }
+  close() {
+    this.closed = true;
+  }
+  emit(message: unknown) {
+    this.onmessage?.({ data: JSON.stringify(message) });
+  }
+}
+
+describe("HttpTransport.call", () => {
+  it("posts the mapped tool with the CSRF header and unwraps the result", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(reply(envelope({ rows: [1] })));
+    const http = new HttpTransport({ fetch: fetchMock });
+    expect(await http.call("list_tracks_page", { limit: 5 })).toEqual({ rows: [1] });
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe("/v1/call");
+    expect(init.method).toBe("POST");
+    expect(init.credentials).toBe("same-origin");
+    expect(init.headers["X-Burrata-Request"]).toBe("1");
+    expect(JSON.parse(init.body)).toEqual({ name: "list_tracks_page", arguments: { limit: 5 } });
+  });
+
+  it("maps aliased commands to their registry tool", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(reply(envelope([])));
+    await new HttpTransport({ fetch: fetchMock }).call("get_radio_stations");
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body).name).toBe("list_radio_stations");
+  });
+
+  it("rejects commands without a registry tool without calling the server", async () => {
+    const fetchMock = vi.fn();
+    const http = new HttpTransport({ fetch: fetchMock });
+    await expect(http.call("create_backup")).rejects.toMatchObject({ code: "UNSUPPORTED_ON_WEB" });
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(http.supports("create_backup")).toBe(false);
+    expect(http.supports("list_tracks_page")).toBe(true);
+  });
+
+  it("turns error envelopes into WebCallError and reports 401", async () => {
+    const onUnauthorized = vi.fn();
+    const fail = vi.fn().mockResolvedValue(
+      reply({ isError: true, structuredContent: { error: { code: "TOKEN_SCOPE_DENIED", message: "nope" } } }),
+    );
+    const http = new HttpTransport({ fetch: fail, onUnauthorized });
+    await expect(http.call("list_tracks_page")).rejects.toMatchObject({
+      message: "nope",
+      code: "TOKEN_SCOPE_DENIED",
+    });
+    const denied = new HttpTransport({
+      fetch: vi.fn().mockResolvedValue(reply({ isError: true, structuredContent: { error: { code: "UNAUTHORIZED", message: "Unauthorized" } } }, 401)),
+      onUnauthorized,
+    });
+    await expect(denied.call("list_tracks_page")).rejects.toBeInstanceOf(WebCallError);
+    expect(onUnauthorized).toHaveBeenCalledTimes(1);
+  });
+
+  it("reports capabilities with no desktop features", () => {
+    const caps = new HttpTransport({ fetch: vi.fn() }).capabilities();
+    expect(caps).toMatchObject({ tauri: false, fileDialogs: false, fileDrop: false, uiBridge: false, web: true, guest: false });
+    expect(new HttpTransport({ fetch: vi.fn(), guest: true }).capabilities().guest).toBe(true);
+  });
+});
+
+describe("HttpTransport.listen", () => {
+  it("filters by name, wraps events and resumes with since after a hard close", async () => {
+    FakeSource.all = [];
+    vi.useFakeTimers();
+    try {
+      const http = new HttpTransport({ EventSource: FakeSource as never, reconnectDelayMs: 10 });
+      const handler = vi.fn();
+      const stop = await http.listen("download-progress", handler);
+      const first = FakeSource.all[0];
+      expect(first.url).toBe("/v1/events?names=download-progress");
+      expect(first.init?.withCredentials).toBe(true);
+      first.emit({ seq: 7, name: "download-progress", payload: { pct: 1 } });
+      first.emit({ seq: 8, name: "other", payload: {} });
+      expect(handler).toHaveBeenCalledTimes(1);
+      expect(handler).toHaveBeenCalledWith({ event: "download-progress", id: 7, payload: { pct: 1 } });
+      first.readyState = 2;
+      first.onerror?.();
+      await vi.advanceTimersByTimeAsync(20);
+      const second = FakeSource.all[1];
+      expect(second.url).toBe("/v1/events?names=download-progress&since=8");
+      stop();
+      expect(second.closed).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("signals a refetch when the server reports lagged", async () => {
+    FakeSource.all = [];
+    const onLagged = vi.fn();
+    const http = new HttpTransport({ EventSource: FakeSource as never, onLagged });
+    const handler = vi.fn();
+    await http.listen("x", handler);
+    FakeSource.all[0].emit({ name: "lagged", payload: { missed: 3 } });
+    expect(onLagged).toHaveBeenCalledWith("x");
+    expect(handler).not.toHaveBeenCalled();
+  });
+});
+
+describe("HttpTransport.assetUrl", () => {
+  it("routes cache keys through the artwork route and never exposes paths", () => {
+    const http = new HttpTransport({ fetch: vi.fn() });
+    expect(http.assetUrl("https://img.example/a.jpg")).toBe("https://img.example/a.jpg");
+    expect(http.assetUrl("data:image/png;base64,AA")).toBe("data:image/png;base64,AA");
+    expect(http.assetUrl("a b&c")).toBe("/v1/assets/artwork?key=a%20b%26c");
+    expect(http.assetUrl("/home/me/x.jpg")).toBe("/v1/assets/artwork?key=%2Fhome%2Fme%2Fx.jpg");
+  });
+});
+
+describe("pairing helpers", () => {
+  it("pairs with the CSRF header and surfaces server errors", async () => {
+    const ok = vi.fn().mockResolvedValue(reply({ role: "owner", name: "Browser", tier: "control" }));
+    expect((await pairBrowser({ code: "ABCD-EFGH" }, "", ok)).role).toBe("owner");
+    expect(ok.mock.calls[0][1].headers["X-Burrata-Request"]).toBe("1");
+    const bad = vi.fn().mockResolvedValue(reply({ error: { code: "INVALID_CODE", message: "wrong" } }, 401));
+    await expect(pairBrowser({ code: "x" }, "", bad)).rejects.toMatchObject({ code: "INVALID_CODE" });
+    expect(await fetchSession("", vi.fn().mockResolvedValue(reply({}, 401)))).toBeNull();
+  });
+});
+
+describe("api.supports", () => {
+  it("defaults to true on Tauri and follows the web table on HTTP", () => {
+    setTransport(new TauriTransport());
+    expect(supports("anything")).toBe(true);
+    setTransport(new HttpTransport({ fetch: vi.fn() }));
+    expect(supports("create_backup")).toBe(false);
+    setTransport(new TauriTransport());
+  });
+});

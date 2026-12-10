@@ -14,3 +14,5 @@ export const listen = <T>(
   handler: TransportHandler<T>,
 ): Promise<() => void> => transport().listen<T>(event, handler);
 export const playable = (url: string): string => transport().assetUrl(url);
+/** Whether the active transport can run `command` (the web client omits desktop-only ones). */
+export const supports = (command: string): boolean => transport().supports?.(command) ?? true;

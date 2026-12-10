@@ -1,5 +1,7 @@
 import { mount } from "svelte";
 import { call, desktop } from "./lib/api";
+import { fetchSession, HttpTransport } from "./lib/http-transport";
+import { setTransport } from "./lib/transport";
 import { beginBackupStartupReads } from "./lib/backup-startup-reads";
 import { installNativeDropdowns } from "./lib/native-dropdown";
 import { startupMark, timeStartupStep } from "./lib/startup-timing";
@@ -16,7 +18,25 @@ function resetBurrataStorage(storage: Storage) {
   }
 }
 
+/** Browser mode: HTTP transport, pairing screen until the cookie session exists. */
+async function startWeb(): Promise<boolean> {
+  const http = new HttpTransport({ onUnauthorized: () => location.reload() });
+  setTransport(http);
+  const session = await fetchSession().catch(() => null);
+  if (session) {
+    http.setGuest(session.role === "guest");
+    return true;
+  }
+  const { default: PairBrowser } = await import("./PairBrowser.svelte");
+  mount(PairBrowser, {
+    target,
+    props: { onPaired: () => location.reload() },
+  });
+  return false;
+}
+
 async function start() {
+  if (!desktop() && !(await startWeb())) return;
   let startupWarning = "";
   const desktopStartup = desktop();
   if (desktopStartup) {
