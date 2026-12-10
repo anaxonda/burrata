@@ -118,7 +118,7 @@ function valueFor(track: Track, field: TrackSortField, index: number): string | 
     case "duration": {
       return wholeDuration(track);
     }
-    case "releaseDate": return normalizeSortDate(track.releaseDate ?? track.recordingDate);
+    case "releaseDate": return normalizeSortDate(track.releaseDate ?? track.recordingDate ?? provenance.uploadDateIso);
     case "dateAdded": return normalizeSortDate(track.dateAdded ?? first(provenance, ["dateAdded", "addedAt", "importedAt", "createdAt"]));
     case "sourceOrder": return index;
     case "bpm": return finite(track.bpm) && track.bpm > 0 ? track.bpm : null;

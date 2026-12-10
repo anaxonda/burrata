@@ -3103,6 +3103,7 @@ pub fn raw_search_track(candidate: Candidate, info: &Value) -> Track {
         (String::new(), raw_title, "unknown")
     };
     let provenance_candidate = serde_json::to_value(&candidate).unwrap_or(Value::Null);
+    let upload = crate::youtube_upload_date::upload_date_from_entry(info, chrono::Utc::now());
     let mut track = Track {
         id: format!("{}:{provider_id}", candidate.provider),
         provider: candidate.provider.clone(),
@@ -3126,6 +3127,8 @@ pub fn raw_search_track(candidate: Candidate, info: &Value) -> Track {
             "weakFields": {"artist": artist_source != "metadata", "title": provided_title.is_none()},
             "uploader": candidate.uploader,
             "uploadDate": metadata_text(&info["upload_date"]),
+            "uploadDateIso": upload.as_ref().map(|upload| upload.date.clone()),
+            "uploadDateApproximate": upload.as_ref().map(|upload| upload.approximate),
             "audioCandidate": provenance_candidate,
             "remoteCatalog": candidate.source_metadata,
         }),
@@ -3184,9 +3187,21 @@ pub fn exact_youtube_url_id(raw: &str) -> Option<String> {
 }
 
 pub fn youtube_search_results_url(query: &str) -> String {
+    youtube_search_results_url_filtered(query, None)
+}
+
+/// Results URL with an optional server-side "uploaded since" filter
+/// (`hour|today|week|month|year`; anything else means no filter).
+pub fn youtube_search_results_url_filtered(query: &str, upload_filter: Option<&str>) -> String {
     let mut url = url::Url::parse("https://www.youtube.com/results")
         .expect("static YouTube results URL is valid");
-    url.query_pairs_mut().append_pair("search_query", query);
+    {
+        let mut pairs = url.query_pairs_mut();
+        pairs.append_pair("search_query", query);
+        if let Some(sp) = upload_filter.and_then(crate::youtube_upload_date::upload_filter_param) {
+            pairs.append_pair("sp", sp);
+        }
+    }
     url.into()
 }
 
@@ -3285,8 +3300,19 @@ pub async fn search_audio_tracks_page_raw(
     limit: usize,
     settings: &Settings,
 ) -> Result<AudioSearchPage, String> {
+    search_audio_tracks_page_raw_filtered(query, provider, offset, limit, settings, None).await
+}
+
+pub async fn search_audio_tracks_page_raw_filtered(
+    query: &str,
+    provider: &str,
+    offset: usize,
+    limit: usize,
+    settings: &Settings,
+    upload_filter: Option<&str>,
+) -> Result<AudioSearchPage, String> {
     let search_input = match provider {
-        "youtube" => youtube_search_results_url(query),
+        "youtube" => youtube_search_results_url_filtered(query, upload_filter),
         "soundcloud" => format!("scsearchall:{query}"),
         _ => return Err("Choose YouTube or SoundCloud for audio search".into()),
     };
@@ -9318,6 +9344,21 @@ impl AcquisitionManager {
         limit: usize,
         settings: &Settings,
     ) -> Result<AudioSearchPage, String> {
+        self.search_audio_tracks_page_filtered(query, provider, offset, limit, settings, None)
+            .await
+    }
+
+    pub async fn search_audio_tracks_page_filtered(
+        &self,
+        query: &str,
+        provider: &str,
+        offset: usize,
+        limit: usize,
+        settings: &Settings,
+        upload_filter: Option<&str>,
+    ) -> Result<AudioSearchPage, String> {
+        let upload_filter = upload_filter
+            .filter(|value| crate::youtube_upload_date::upload_filter_param(value).is_some());
         let query = query.trim();
         if query.is_empty() || query.chars().count() > 500 {
             return Err("Search query must contain 1 to 500 characters".into());
@@ -9333,12 +9374,20 @@ impl AcquisitionManager {
             limit,
             settings.yt_dlp_path,
             settings.js_runtime_path,
+            upload_filter,
         ])
         .to_string();
         self.inner
             .raw_audio_search_cache
             .get_or_search_page(key, || {
-                search_audio_tracks_page_raw(query, provider, offset, limit, settings)
+                search_audio_tracks_page_raw_filtered(
+                    query,
+                    provider,
+                    offset,
+                    limit,
+                    settings,
+                    upload_filter,
+                )
             })
             .await
     }

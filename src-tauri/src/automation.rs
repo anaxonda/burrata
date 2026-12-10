@@ -6226,6 +6226,7 @@ impl AutomationService {
                     limit: usize_arg(&a, "limit", 100)?.or(Some(25)),
                     isrc: a.get("isrc").and_then(Value::as_str).map(str::to_owned),
                     exact_video_url: false,
+                    uploaded: None,
                 };
                 let discovery = DiscoveryService::new(
                     self.artists.clone(),
@@ -7455,6 +7456,7 @@ impl AutomationService {
                         limit: Some(50),
                         isrc: None,
                         exact_video_url: false,
+                        uploaded: None,
                     })
                     .await;
                 let mut found = Vec::new();

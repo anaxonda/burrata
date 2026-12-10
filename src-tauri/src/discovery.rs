@@ -32,6 +32,9 @@ pub struct DiscoveryRequest {
     pub isrc: Option<String>,
     #[serde(default)]
     pub exact_video_url: bool,
+    /// YouTube "uploaded since" filter: hour, today, week, month or year. Absent means any.
+    #[serde(default)]
+    pub uploaded: Option<String>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -105,6 +108,9 @@ struct AudioPageCursor {
     kinds: Vec<String>,
     #[serde(default)]
     isrc: Option<String>,
+    /// Upload-date filter this cursor was issued for.
+    #[serde(default)]
+    uploaded: Option<String>,
     offset: usize,
     remote_cursor: Option<String>,
     /// Provider-issued YouTube Music continuation, bound to the fields above.
@@ -954,6 +960,9 @@ impl DiscoveryService {
                 &request.kinds,
                 request.isrc.as_deref(),
             )?;
+            if state.uploaded != request.uploaded {
+                return Err("Audio search cursor does not match this search".into());
+            }
             audio_offset = Some(state.offset);
             music_continuation = state.music_continuation;
             music_searched = state.music_searched;
@@ -1458,12 +1467,13 @@ impl DiscoveryService {
                     } else {
                         Some(
                             self.acquisition
-                                .search_audio_tracks_page(
+                                .search_audio_tracks_page_filtered(
                                     q,
                                     source_id,
                                     audio_page_offset,
                                     audio_page_limit,
                                     &settings,
+                                    request.uploaded.as_deref(),
                                 )
                                 .await,
                         )
@@ -1637,6 +1647,7 @@ impl DiscoveryService {
                         query: q.into(),
                         kinds: request.kinds.clone(),
                         isrc: request.isrc.clone(),
+                        uploaded: request.uploaded.clone(),
                         offset: next_audio_offset.unwrap_or(audio_page_offset),
                         remote_cursor: out.next_cursor.clone(),
                         music_continuation: next_music_continuation,
@@ -2149,6 +2160,7 @@ pub async fn search_source(
     isrc: Option<String>,
     search_id: Option<String>,
     exact_video_url: bool,
+    uploaded: Option<String>,
 ) -> Result<DiscoveryPage, String> {
     if let Some(id) = search_id {
         return service.poll_slskd(&id).await;
@@ -2164,6 +2176,7 @@ pub async fn search_source(
                 limit,
                 isrc,
                 exact_video_url,
+                uploaded,
             },
             &source,
         )
@@ -2203,6 +2216,7 @@ mod tests {
             limit: Some(30),
             isrc: None,
             exact_video_url: true,
+            uploaded: None,
         };
         assert!(is_single_youtube_video_search(&request, "youtube"));
         assert!(!is_single_youtube_video_search(&request, "soundcloud"));
@@ -2319,6 +2333,7 @@ mod tests {
                     limit: Some(10),
                     isrc: None,
                     exact_video_url: false,
+                    uploaded: None,
                 },
                 "monochrome",
             )
@@ -2593,6 +2608,7 @@ mod tests {
                     limit: Some(25),
                     isrc: None,
                     exact_video_url: false,
+                    uploaded: None,
                 },
                 "youtube",
             )
@@ -2647,6 +2663,7 @@ mod tests {
                     limit: Some(25),
                     isrc: None,
                     exact_video_url: false,
+                    uploaded: None,
                 },
                 "youtube",
             )
@@ -3378,6 +3395,7 @@ mod tests {
             query: "night drive".into(),
             kinds: kinds.clone(),
             isrc: None,
+            uploaded: None,
             offset: 30,
             remote_cursor: Some("rp1:catalog-next".into()),
             music_continuation: None,
@@ -3449,6 +3467,7 @@ mod tests {
             query: "poso s'agapo".into(),
             kinds: kinds.clone(),
             isrc: Some("GRABC1234567".into()),
+            uploaded: None,
             offset: 0,
             remote_cursor: None,
             music_continuation: Some(crate::youtube_music::YouTubeMusicContinuation {
@@ -3511,6 +3530,7 @@ mod tests {
             query: "Daft Punk".into(),
             kinds: kinds.clone(),
             isrc: None,
+            uploaded: None,
             offset: 0,
             remote_cursor: None,
             music_continuation: Some(crate::youtube_music::YouTubeMusicContinuation {
@@ -3584,6 +3604,7 @@ mod tests {
             query: "Daft Punk".into(),
             kinds: kinds.clone(),
             isrc: None,
+            uploaded: None,
             offset: 30,
             remote_cursor: None,
             music_continuation: None,

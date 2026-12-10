@@ -165,6 +165,7 @@ async fn candidates(
                             limit: Some(5),
                             isrc: None,
                             exact_video_url: false,
+                            uploaded: None,
                         },
                         provider,
                     ),
