@@ -853,6 +853,9 @@ async fn artwork(
     headers: HeaderMap,
     Query(query): Query<ArtworkQuery>,
 ) -> Response {
+    // Only a paired (non-guest) caller at control tier or above may make the
+    // daemon fetch a URL; signed links and guests get cached/asset keys only.
+    let mut may_fetch_urls = false;
     match (query.exp, query.sig.as_deref()) {
         (Some(exp), Some(sig)) => {
             match crate::artwork::verify(&state.web.url_key, &query.key, exp, sig, now_unix()) {
@@ -873,6 +876,13 @@ async fn artwork(
             if !any_reader(&state, &headers) {
                 return error_response(StatusCode::UNAUTHORIZED, "UNAUTHORIZED", "Unauthorized");
             }
+            may_fetch_urls = match &state.loopback {
+                Some(tokens) if auth::authorized(&headers, &tokens.full, false) => true,
+                _ => state
+                    .remote
+                    .device(&headers)
+                    .is_some_and(|d| role_of(&d) == Role::Owner && d.tier >= Tier::Control),
+            };
         }
         _ => {
             return error_response(StatusCode::FORBIDDEN, "FORBIDDEN", "invalid link");
@@ -896,7 +906,13 @@ async fn artwork(
         .ok()
         .flatten();
     if found.is_none()
-        && crate::artwork::fill(&state.remote.service().ctx.store, &state.web.data_dir, &key).await
+        && crate::artwork::fill(
+            &state.remote.service().ctx.store,
+            &state.web.data_dir,
+            &key,
+            may_fetch_urls,
+        )
+        .await
     {
         found = tokio::task::spawn_blocking(lookup).await.ok().flatten();
     }

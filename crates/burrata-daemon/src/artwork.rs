@@ -83,17 +83,39 @@ pub fn parse_asset_key(key: &str) -> Option<(&str, &str)> {
     (!id.is_empty() && !hash.is_empty() && !id.contains(':')).then_some((id, hash))
 }
 
+/// What a cache miss for `key` may be filled from.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Source<'a> {
+    Asset(&'a str, &'a str),
+    Url(url::Url),
+    Refused,
+}
+
+/// Asset keys are always allowed; http(s) URLs only when `allow_url_fetch`.
+pub fn classify(key: &str, allow_url_fetch: bool) -> Source<'_> {
+    if let Some((id, hash)) = parse_asset_key(key) {
+        return Source::Asset(id, hash);
+    }
+    match url::Url::parse(key) {
+        Ok(url) if allow_url_fetch && matches!(url.scheme(), "http" | "https") => Source::Url(url),
+        _ => Source::Refused,
+    }
+}
+
 /// Fill the cache for `key` when it is not cached yet. Only two sources are
 /// ever read: the embedded art of a registered asset (found through the store
 /// by id, hash-checked) and public `http(s)` URLs through the same pinned-DNS
-/// fetcher the app uses. A `key` is never treated as a filesystem path.
+/// fetcher the app uses, and only when `allow_url_fetch` (paired non-guest
+/// callers at control tier or above). A `key` is never treated as a filesystem path.
 pub async fn fill(
     store: &std::sync::Arc<burrata_store::storage::Store>,
     data_dir: &Path,
     key: &str,
+    allow_url_fetch: bool,
 ) -> bool {
     let directory = data_dir.join("artwork");
-    if let Some((id, hash)) = parse_asset_key(key) {
+    let source = classify(key, allow_url_fetch);
+    if let Source::Asset(id, hash) = source {
         let store = store.clone();
         let id = id.to_owned();
         let asset = tokio::task::spawn_blocking(move || store.get_asset_by_id(&id))
@@ -113,10 +135,7 @@ pub async fn fill(
         };
         return burrata_providers::artwork_cache::write(&directory, key, &bytes, extension).is_ok();
     }
-    let Ok(parsed) = url::Url::parse(key) else {
-        return false;
-    };
-    if !matches!(parsed.scheme(), "http" | "https") {
+    if !matches!(source, Source::Url(_)) {
         return false;
     }
     static LIMIT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
@@ -197,6 +216,20 @@ mod tests {
             verify(SECRET, &key, far, &signature(SECRET, &key, far), now),
             Err(SignError::Invalid)
         );
+    }
+
+    #[test]
+    fn only_privileged_callers_may_trigger_url_fetches() {
+        let url = "https://img.example/a.jpg";
+        assert_eq!(classify(url, false), Source::Refused);
+        assert!(matches!(classify(url, true), Source::Url(_)));
+        // Asset keys and non-http keys do not depend on the privilege.
+        assert!(matches!(
+            classify("asset:1:h", false),
+            Source::Asset("1", "h")
+        ));
+        assert_eq!(classify("file:///etc/passwd", true), Source::Refused);
+        assert_eq!(classify("/etc/passwd", true), Source::Refused);
     }
 
     #[test]

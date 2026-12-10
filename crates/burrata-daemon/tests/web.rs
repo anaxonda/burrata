@@ -664,6 +664,17 @@ async fn artwork_route_serves_only_cached_files_to_readers() {
             .unwrap();
         assert_eq!(response.status(), 404, "{key}");
     }
+    // A guest (read tier) cannot make the daemon fetch a URL; the same key is
+    // simply "not cached", also through a signed link.
+    let guest = w.pair("guest", json!({})).await;
+    let uncached = "http://127.0.0.1:9/never.png";
+    let response = w
+        .req(Method::GET, &url(uncached))
+        .header(header::COOKIE, &guest)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 404);
     // Loopback discovery tokens work as readers too.
     let by_token = w
         .req(Method::GET, &url(key))
