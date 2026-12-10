@@ -1635,7 +1635,12 @@ def run_mcp_status(resource_root: pathlib.Path, target: str, discovery: pathlib.
     if not node:
         raise SmokeFailure("mcp", "test runner Node.js is unavailable")
     result = run([node, ROOT / "scripts/release/check-installed-mcp.mjs", mcp, discovery, *command_args],
-                 timeout=30, env=env)
+                 timeout=30, env=env, check=False)
+    if result.returncode != 0:
+        lines = [line.strip() for line in result.stderr.decode("utf-8", "replace").splitlines()
+                 if line.strip().startswith("Error:")]
+        reason = lines[-1][:300] if lines else "no error output"
+        raise SmokeFailure("mcp", f"installed MCP check exited with {result.returncode}: {reason}")
     try:
         return json.loads(result.stdout.decode().strip().splitlines()[-1])
     except (ValueError, IndexError) as error:

@@ -105,6 +105,10 @@ fn no_private_fields(value: &Value) {
     assert!(!text.contains(".wav"), "local path leaked: {text}");
 }
 
+/// Daemons own audio-output workers and (on Windows) per-thread COM state, so the
+/// tests in this file take turns instead of tearing engines down concurrently.
+static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 async fn start_daemon(dir: &Path, playback: bool) -> RunningDaemon {
     let mut config = DaemonConfig::new(dir.to_path_buf());
     config.start_playback = playback;
@@ -113,6 +117,7 @@ async fn start_daemon(dir: &Path, playback: bool) -> RunningDaemon {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn queue_order_snapshots_and_persistence_need_no_device() {
+    let _serial = SERIAL.lock().await;
     let dir = tempfile::tempdir().unwrap();
     let (a, b, c);
     {
@@ -203,6 +208,7 @@ async fn queue_order_snapshots_and_persistence_need_no_device() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn playback_tools_are_unsupported_without_the_engine() {
+    let _serial = SERIAL.lock().await;
     let dir = tempfile::tempdir().unwrap();
     let daemon = start_daemon(dir.path(), false).await;
     let t = target(&daemon);
@@ -219,6 +225,7 @@ async fn playback_tools_are_unsupported_without_the_engine() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn plays_a_fixture_pauses_seeks_and_streams_state_events() {
+    let _serial = SERIAL.lock().await;
     if !burrata_engine::native_output::output_device_available() {
         eprintln!("skipped: no audio output device on this host");
         return;

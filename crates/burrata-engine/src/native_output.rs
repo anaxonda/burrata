@@ -520,8 +520,20 @@ pub struct NativeOutput {
 
 /// Whether the host has a default audio output device (hosts without one,
 /// such as CI runners, cannot play; the engine then fails to open its sink).
+/// Whether a default output stream can actually be opened. The probe opens (and
+/// drops) a real stream on its own short-lived thread so platform audio state
+/// (WASAPI/COM on Windows runners without a device) never lives on, or is torn
+/// down with, a caller's runtime thread. The answer is cached per process.
 pub fn output_device_available() -> bool {
-    DeviceSinkBuilder::from_default_device().is_ok()
+    static AVAILABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *AVAILABLE.get_or_init(|| {
+        thread::Builder::new()
+            .name("burrata-output-probe".into())
+            .spawn(|| DeviceSinkBuilder::from_default_device().is_ok())
+            .ok()
+            .and_then(|probe| probe.join().ok())
+            .unwrap_or(false)
+    })
 }
 
 impl NativeOutput {
