@@ -7,7 +7,11 @@
 //! `album` = `album:<normalized album artist>|<normalized album>` (an
 //! explicit `mb:<id>` key is also accepted); `playlist` = collection id;
 //! `playlist_entry` = `<collection id>/<occurrence id>`.
-use crate::CommandError;
+use crate::{
+    args::{cursor_arg, optional_str_arg, usize_arg, MAX_PAGE},
+    support::{dry_run_requested, planned_change},
+    CommandError, ErrorCode,
+};
 use burrata_core::{matching, models::Track};
 use burrata_store::storage::{
     notes::{entry_note_key, is_note_kind, Note},
@@ -75,11 +79,45 @@ fn track_label(track: &Track) -> String {
     format!("{} — {}", track.title, track.artist)
 }
 
+fn refs_label(track: &TrackRefs) -> String {
+    format!("{} — {}", track.title, track.artist)
+}
+
+/// The track fields note keys are derived from.
+#[derive(Debug, Clone)]
+pub struct TrackRefs {
+    pub id: String,
+    pub title: String,
+    pub artist: String,
+    pub album: Option<String>,
+    pub album_artist: Option<String>,
+}
+
+impl From<&Track> for TrackRefs {
+    fn from(track: &Track) -> Self {
+        Self {
+            id: track.id.clone(),
+            title: track.title.clone(),
+            artist: track.artist.clone(),
+            album: track.album.clone(),
+            album_artist: track.album_artist.clone(),
+        }
+    }
+}
+
 /// Targets that apply to a track, most specific first. `playlist` is the
 /// playlist id and optional entry occurrence the track was reached through.
 pub fn targets_for_track(
     store: &Store,
     track: &Track,
+    playlist: Option<(&str, Option<&str>)>,
+) -> Result<Vec<NoteTarget>, CommandError> {
+    targets_for_refs(store, &TrackRefs::from(track), playlist)
+}
+
+pub fn targets_for_refs(
+    store: &Store,
+    track: &TrackRefs,
     playlist: Option<(&str, Option<&str>)>,
 ) -> Result<Vec<NoteTarget>, CommandError> {
     let mut targets = Vec::new();
@@ -88,18 +126,25 @@ pub fn targets_for_track(
             targets.push(NoteTarget {
                 kind: "playlist_entry".into(),
                 key: entry_note_key(playlist_id, occurrence),
-                label: track_label(track),
+                label: refs_label(track),
             });
         }
         targets.push(playlist_target(store, playlist_id)?);
     }
+    targets.extend(track_level_targets(store, track)?);
+    Ok(targets)
+}
+
+/// Track, album and artist targets of a track.
+fn track_level_targets(store: &Store, track: &TrackRefs) -> Result<Vec<NoteTarget>, CommandError> {
+    let mut targets = Vec::new();
     let recording = store
         .recording_id(&track.id)
         .map_err(|_| CommandError::invalid_argument("Track not found"))?;
     targets.push(NoteTarget {
         kind: "track".into(),
         key: recording,
-        label: track_label(track),
+        label: refs_label(track),
     });
     if let Some(album) = track.album.as_deref() {
         let artist = track.album_artist.as_deref().unwrap_or(&track.artist);
@@ -286,6 +331,180 @@ pub fn applicable_notes(store: &Store, a: &Value) -> Result<Vec<Value>, CommandE
     Ok(notes.into_iter().map(note_json).collect())
 }
 
+/// For each list row (`trackId`, `artist`, optional `album`/`albumArtist`/
+/// `title`, and `position` as the 0-based playlist index), which note levels
+/// exist. One batched lookup; rows whose keys cannot be derived get all false.
+pub fn markers_for_rows(
+    store: &Store,
+    rows: &[Value],
+    playlist_id: Option<&str>,
+) -> Result<Vec<Value>, CommandError> {
+    let occurrences = match playlist_id {
+        Some(id) => store
+            .list_playlist_occurrences(id)
+            .map_err(CommandError::failed)?,
+        None => Vec::new(),
+    };
+    let mut per_row = Vec::with_capacity(rows.len());
+    let mut all = Vec::new();
+    for row in rows {
+        let field = |name: &str| row.get(name).and_then(Value::as_str).map(str::to_owned);
+        let (Some(id), Some(artist)) = (field("trackId"), field("artist")) else {
+            per_row.push(Vec::new());
+            continue;
+        };
+        let refs = TrackRefs {
+            id,
+            title: field("title").unwrap_or_default(),
+            artist,
+            album: field("album"),
+            album_artist: field("albumArtist"),
+        };
+        let occurrence = row
+            .get("position")
+            .and_then(Value::as_u64)
+            .and_then(|position| occurrences.get(position as usize))
+            .filter(|entry| entry.listing_id == refs.id)
+            .map(|entry| entry.occurrence_id.as_str());
+        // Playlist-level notes are not row markers; the playlist context only
+        // locates the entry note.
+        let mut targets = track_level_targets(store, &refs).unwrap_or_default();
+        if let (Some(playlist), Some(occurrence)) = (playlist_id, occurrence) {
+            targets.push(NoteTarget {
+                kind: "playlist_entry".into(),
+                key: entry_note_key(playlist, occurrence),
+                label: String::new(),
+            });
+        }
+        all.extend(targets.iter().map(|t| (t.kind.clone(), t.key.clone())));
+        per_row.push(targets);
+    }
+    let existing = store
+        .existing_note_targets(&all)
+        .map_err(CommandError::failed)?;
+    Ok(per_row
+        .into_iter()
+        .map(|targets| {
+            let has = |kind: &str| {
+                targets
+                    .iter()
+                    .any(|t| t.kind == kind && existing.contains(&(t.kind.clone(), t.key.clone())))
+            };
+            json!({
+                "entry": has("playlist_entry"),
+                "track": has("track"),
+                "album": has("album"),
+                "artist": has("artist"),
+            })
+        })
+        .collect())
+}
+
+fn invalid_or_failed(message: String) -> CommandError {
+    if message.contains("empty")
+        || message.contains("invalid")
+        || message.contains("Unknown")
+        || message.contains("Only track")
+        || message.contains("position")
+        || message.contains("must be")
+    {
+        CommandError::invalid_argument(message)
+    } else if message.contains("no longer exists") || message.contains("not found") {
+        CommandError::new(ErrorCode::NotFound, message)
+    } else {
+        CommandError::failed(message)
+    }
+}
+
+/// `list_notes`: newest first, filtered by kind and text, paged by cursor.
+pub fn list_notes_value(store: &Store, a: &Value) -> Result<Value, CommandError> {
+    let kind = optional_str_arg(a, "kind", 30)?;
+    let query = optional_str_arg(a, "query", 200)?;
+    let limit = usize_arg(a, "limit", MAX_PAGE)?.unwrap_or(25).max(1);
+    let offset = match cursor_arg(a)? {
+        None => 0,
+        Some(cursor) => cursor
+            .parse::<usize>()
+            .ok()
+            .filter(|offset| *offset <= 1_000_000)
+            .ok_or_else(|| CommandError::invalid_argument("cursor is not valid"))?,
+    };
+    let page = store
+        .list_notes(
+            kind.as_deref(),
+            query.as_deref(),
+            limit as u32,
+            offset as u32,
+        )
+        .map_err(invalid_or_failed)?;
+    let next = offset + page.items.len();
+    Ok(json!({
+        "notes": page.items.into_iter().map(note_json).collect::<Vec<_>>(),
+        "total": page.total,
+        "nextCursor": if (next as u64) < page.total { Some(next.to_string()) } else { None },
+    }))
+}
+
+/// `get_notes`: one target's note, or the stack that applies to a track.
+pub fn get_notes_value(store: &Store, a: &Value) -> Result<Value, CommandError> {
+    if a.get("kind").is_some() {
+        let target = resolve_target(store, a)?;
+        let note = store
+            .get_note(&target.kind, &target.key)
+            .map_err(CommandError::failed)?;
+        Ok(json!({
+            "kind": target.kind,
+            "targetKey": target.key,
+            "note": note.map(note_json),
+        }))
+    } else {
+        Ok(json!({"notes": applicable_notes(store, a)?}))
+    }
+}
+
+pub fn set_note_value(store: &Store, a: &Value) -> Result<Value, CommandError> {
+    let target = resolve_target(store, a)?;
+    let body = a
+        .get("body")
+        .and_then(Value::as_str)
+        .ok_or_else(|| CommandError::invalid_argument("body is required"))?;
+    let position =
+        match a.get("positionSeconds") {
+            None | Some(Value::Null) => None,
+            Some(value) => Some(value.as_f64().ok_or_else(|| {
+                CommandError::invalid_argument("positionSeconds must be a number")
+            })?),
+        };
+    let note = store
+        .set_note(&target.kind, &target.key, &target.label, body, position)
+        .map_err(invalid_or_failed)?;
+    Ok(json!({"note": note_json(note)}))
+}
+
+/// `delete_note`; with `dryRun` only reports what would be deleted.
+pub fn delete_note_value(store: &Store, a: &Value) -> Result<Value, CommandError> {
+    let dry_run = dry_run_requested(a)?;
+    let target = resolve_target(store, a)?;
+    let existing = store
+        .get_note(&target.kind, &target.key)
+        .map_err(CommandError::failed)?;
+    if dry_run {
+        return Ok(planned_change(
+            "delete_note",
+            json!({
+                "kind": target.kind,
+                "targetKey": target.key,
+                "exists": existing.is_some(),
+                "note": existing.map(note_json),
+            }),
+        ));
+    }
+    let deleted = store
+        .delete_note(&target.kind, &target.key)
+        .map_err(CommandError::failed)?;
+    Ok(json!({"deleted": deleted, "kind": target.kind, "targetKey": target.key}))
+}
+
 pub fn level_label(kind: &str) -> &'static str {
     match kind {
         "playlist_entry" => "Only in this playlist",
@@ -399,6 +618,85 @@ mod tests {
                 .unwrap()
                 .key,
             artist_key("Fred again..").unwrap()
+        );
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn markers_report_each_level_per_row() {
+        let (dir, store, track) = store_with_track();
+        let playlist = store.create_collection("Night").unwrap();
+        store
+            .replace_playlist_entries(&playlist.id, &[track.clone(), track.clone()])
+            .unwrap();
+        let row = |position: Option<u64>| {
+            json!({"trackId": track.id, "title": track.title, "artist": track.artist,
+                   "album": track.album, "position": position})
+        };
+        for (kind, extra) in [
+            ("track", json!({})),
+            ("artist", json!({})),
+            (
+                "playlist_entry",
+                json!({"playlistId": playlist.id, "position": 1}),
+            ),
+        ] {
+            let mut target = json!({"kind": kind, "trackId": track.id});
+            for (k, v) in extra.as_object().unwrap() {
+                target[k] = v.clone();
+            }
+            set_note_value(
+                &store,
+                &json!({"kind": kind, "trackId": track.id,
+                "playlistId": target.get("playlistId"), "position": target.get("position"),
+                "body": "x"})
+                .as_object()
+                .map(|o| {
+                    Value::Object(
+                        o.iter()
+                            .filter(|(_, v)| !v.is_null())
+                            .map(|(k, v)| (k.clone(), v.clone()))
+                            .collect(),
+                    )
+                })
+                .unwrap(),
+            )
+            .unwrap();
+        }
+        // Playlist notes never show as row markers.
+        set_note_value(
+            &store,
+            &json!({"kind":"playlist","playlistId":playlist.id,"body":"p"}),
+        )
+        .unwrap();
+        let rows = [row(Some(0)), row(Some(1)), row(None)];
+        let markers = markers_for_rows(&store, &rows, Some(&playlist.id)).unwrap();
+        assert_eq!(
+            markers[0],
+            json!({"entry":false,"track":true,"album":false,"artist":true})
+        );
+        assert_eq!(
+            markers[1],
+            json!({"entry":true,"track":true,"album":false,"artist":true})
+        );
+        assert_eq!(markers[2]["entry"], false);
+        let unknown = markers_for_rows(
+            &store,
+            &[json!({"trackId":"youtube:zzzzzzzzzzz","artist":"A"})],
+            None,
+        )
+        .unwrap();
+        assert_eq!(unknown[0]["track"], false);
+        let deleted = delete_note_value(
+            &store,
+            &json!({"kind":"track","trackId":track.id,"dryRun":true}),
+        )
+        .unwrap();
+        assert_eq!(deleted["planned"]["exists"], true);
+        assert_eq!(
+            delete_note_value(&store, &json!({"kind":"track","trackId":track.id})).unwrap()
+                ["deleted"],
+            true
         );
         std::fs::remove_dir_all(dir).ok();
     }

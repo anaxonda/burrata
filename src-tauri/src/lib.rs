@@ -7378,6 +7378,71 @@ async fn list_all_track_bookmarks(
     .map_err(|error| error.to_string())?
 }
 
+fn note_error(error: burrata_service::CommandError) -> String {
+    error.message
+}
+
+/// Notes (see `burrata_service::notes`): the same operations as the
+/// `list_notes`/`get_notes`/`set_note`/`delete_note` automation tools.
+#[tauri::command]
+async fn notes_list(app: tauri::AppHandle, args: serde_json::Value) -> Result<serde_json::Value> {
+    tauri::async_runtime::spawn_blocking(move || {
+        burrata_service::notes::list_notes_value(&app.state::<AppState>().store, &args)
+            .map_err(note_error)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn notes_get(app: tauri::AppHandle, args: serde_json::Value) -> Result<serde_json::Value> {
+    tauri::async_runtime::spawn_blocking(move || {
+        burrata_service::notes::get_notes_value(&app.state::<AppState>().store, &args)
+            .map_err(note_error)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn notes_set(app: tauri::AppHandle, args: serde_json::Value) -> Result<serde_json::Value> {
+    tauri::async_runtime::spawn_blocking(move || {
+        burrata_service::notes::set_note_value(&app.state::<AppState>().store, &args)
+            .map_err(note_error)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn notes_delete(app: tauri::AppHandle, args: serde_json::Value) -> Result<serde_json::Value> {
+    tauri::async_runtime::spawn_blocking(move || {
+        burrata_service::notes::delete_note_value(&app.state::<AppState>().store, &args)
+            .map_err(note_error)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+/// Which note levels exist for each visible row (batched).
+#[tauri::command]
+async fn notes_markers(
+    app: tauri::AppHandle,
+    rows: Vec<serde_json::Value>,
+    playlist_id: Option<String>,
+) -> Result<Vec<serde_json::Value>> {
+    tauri::async_runtime::spawn_blocking(move || {
+        burrata_service::notes::markers_for_rows(
+            &app.state::<AppState>().store,
+            &rows,
+            playlist_id.as_deref(),
+        )
+        .map_err(note_error)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
 #[tauri::command]
 async fn set_playing_track_detection_enabled(
     app: tauri::AppHandle,
@@ -11096,6 +11161,11 @@ pub fn run() {
             update_track_bookmark,
             delete_track_bookmark,
             list_all_track_bookmarks,
+            notes_list,
+            notes_get,
+            notes_set,
+            notes_delete,
+            notes_markers,
             set_playing_track_detection_enabled,
             detect_playing_track_segment,
             set_favorite,

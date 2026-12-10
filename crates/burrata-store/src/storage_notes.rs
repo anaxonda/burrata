@@ -278,6 +278,28 @@ impl Store {
         Ok(found)
     }
 
+    /// Which of `targets` have a note (one connection lock for the batch).
+    /// Entry notes whose entry no longer exists are not reported.
+    pub fn existing_note_targets(
+        &self,
+        targets: &[(String, String)],
+    ) -> Result<std::collections::HashSet<(String, String)>> {
+        let conn = self.lock_connection()?;
+        let mut found = std::collections::HashSet::new();
+        let mut statement = conn
+            .prepare("SELECT EXISTS(SELECT 1 FROM notes WHERE target_kind=?1 AND target_key=?2)")
+            .map_err(err)?;
+        for (kind, key) in targets {
+            let exists: bool = statement
+                .query_row(params![kind, key], |row| row.get(0))
+                .map_err(err)?;
+            if exists && (kind != "playlist_entry" || entry_exists(&conn, key)?) {
+                found.insert((kind.clone(), key.clone()));
+            }
+        }
+        Ok(found)
+    }
+
     /// Lists notes, newest update first. `query` matches the note text.
     /// Orphaned entry notes are pruned first.
     pub fn list_notes(
@@ -520,6 +542,21 @@ mod tests {
             .unwrap();
         assert_eq!(page.total, 1);
         assert!(store.get_note("playlist", &playlist.id).unwrap().is_some());
+    }
+
+    #[test]
+    fn existing_targets_reports_only_present_notes() {
+        let (_dir, store) = store();
+        store.set_note("album", "al", "", "x", None).unwrap();
+        let found = store
+            .existing_note_targets(&[
+                ("album".into(), "al".into()),
+                ("artist".into(), "al".into()),
+                ("playlist_entry".into(), "p/ghost".into()),
+            ])
+            .unwrap();
+        assert_eq!(found.len(), 1);
+        assert!(found.contains(&("album".to_owned(), "al".to_owned())));
     }
 
     #[test]
