@@ -20,7 +20,7 @@ pub use burrata_providers::artist_alias_discovery;
 pub use burrata_providers::artist_alias_lookup;
 pub use burrata_providers::artist_credit_aliases;
 pub use burrata_providers::artists;
-mod artwork_cache;
+use burrata_providers::artwork_cache;
 mod artwork_display;
 mod artwork_protocol_trace;
 mod artwork_resource_probe;

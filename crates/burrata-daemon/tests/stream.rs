@@ -1,0 +1,618 @@
+//! `/v1/stream/local:{id}` and `/v1/stream/local:{id}/download`: range requests, ffmpeg
+//! transcodes (skipped without ffmpeg/libopus), chapter trimming, child
+//! cleanup on disconnect, the concurrency cap, token scopes and path privacy.
+use burrata_core::models::{LocalAsset, PlaybackRange, Track};
+use burrata_daemon::{start, tokens::Tier, DaemonConfig, RunningDaemon};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::{path::Path, process::Command, time::Duration};
+
+struct Fixture {
+    dir: tempfile::TempDir,
+    daemon: RunningDaemon,
+    client: reqwest::Client,
+    base: String,
+}
+
+async fn fixture() -> Fixture {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = DaemonConfig::new(dir.path().join("data"));
+    config.start_playback = false;
+    let daemon = start(config).await.unwrap();
+    Fixture {
+        base: format!("http://{}", daemon.addr),
+        client: reqwest::Client::builder()
+            .timeout(Duration::from_secs(60))
+            .build()
+            .unwrap(),
+        daemon,
+        dir,
+    }
+}
+
+fn track(id: &str, artist: &str, title: &str) -> Track {
+    Track {
+        id: format!("local:{id}"),
+        provider: "local".into(),
+        provider_id: id.into(),
+        source_url: format!("local:{id}"),
+        title: title.into(),
+        artist: artist.into(),
+        duration_seconds: Some(4.0),
+        ..Default::default()
+    }
+}
+
+impl Fixture {
+    /// Registers `bytes` as a local file for a new track and returns its path.
+    fn seed(
+        &self,
+        id: &str,
+        file: &str,
+        bytes: &[u8],
+        codec: &str,
+        artist: &str,
+        title: &str,
+    ) -> String {
+        let path = self.dir.path().join(file);
+        std::fs::write(&path, bytes).unwrap();
+        let path = path.to_string_lossy().into_owned();
+        let mut item = track(id, artist, title);
+        item.local_path = Some(path.clone());
+        item.local_availability = "available".into();
+        let store = &self.daemon.service.ctx.store;
+        store.save_track(&item).unwrap();
+        let asset = LocalAsset {
+            id: format!("asset-{id}"),
+            recording_id: format!("local:{id}"),
+            path: path.clone(),
+            hash: format!("{:x}", Sha256::digest(bytes)),
+            source_codec: codec.into(),
+            final_codec: codec.into(),
+            source_bitrate: None,
+            final_bitrate: None,
+            sample_rate: None,
+            channels: None,
+            bit_depth: None,
+            duration_seconds: Some(4.0),
+            size_bytes: Some(bytes.len() as u64),
+            bitrate_origin: None,
+            processing: "none".into(),
+            track: item,
+        };
+        store.save_asset(&asset).unwrap();
+        path
+    }
+
+    fn get(&self, path: &str) -> reqwest::RequestBuilder {
+        self.client
+            .get(format!("{}{path}", self.base))
+            .bearer_auth(&self.daemon.tokens.read_only)
+    }
+
+    fn set_ffmpeg(&self, path: &str) {
+        let store = &self.daemon.service.ctx.store;
+        let mut settings = store.settings().unwrap();
+        settings.ffmpeg_path = path.into();
+        store.save_settings(&settings).unwrap();
+    }
+}
+
+fn fake_flac(len: usize) -> Vec<u8> {
+    let mut bytes = b"fLaC".to_vec();
+    bytes.extend((0..len - 4).map(|i| (i % 251) as u8));
+    bytes
+}
+
+/// 4 s of a 440 Hz tone, mono 16-bit 22.05 kHz.
+fn wav() -> Vec<u8> {
+    let rate = 22_050u32;
+    let samples: Vec<i16> = (0..rate * 4)
+        .map(|n| ((n as f64 * 440.0 * std::f64::consts::TAU / rate as f64).sin() * 8000.0) as i16)
+        .collect();
+    let data_len = samples.len() as u32 * 2;
+    let mut out = b"RIFF".to_vec();
+    out.extend((36 + data_len).to_le_bytes());
+    out.extend(b"WAVEfmt ");
+    out.extend(16u32.to_le_bytes());
+    out.extend(1u16.to_le_bytes());
+    out.extend(1u16.to_le_bytes());
+    out.extend(rate.to_le_bytes());
+    out.extend((rate * 2).to_le_bytes());
+    out.extend(2u16.to_le_bytes());
+    out.extend(16u16.to_le_bytes());
+    out.extend(b"data");
+    out.extend(data_len.to_le_bytes());
+    for sample in samples {
+        out.extend(sample.to_le_bytes());
+    }
+    out
+}
+
+fn ffmpeg_can_opus() -> bool {
+    Command::new("ffmpeg")
+        .args(["-hide_banner", "-encoders"])
+        .output()
+        .map(|out| String::from_utf8_lossy(&out.stdout).contains("libopus"))
+        .unwrap_or(false)
+}
+
+fn probe(path: &Path, entries: &str) -> Option<Value> {
+    let out = Command::new("ffprobe")
+        .args(["-v", "error", "-show_entries", entries, "-of", "json"])
+        .arg(path)
+        .output()
+        .ok()?;
+    serde_json::from_slice(&out.stdout).ok()
+}
+
+#[cfg(unix)]
+fn pid_alive(pid: i32) -> bool {
+    Command::new("kill")
+        .args(["-0", &pid.to_string()])
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map(|status| status.success())
+        .unwrap_or(false)
+}
+
+async fn wait_for(mut condition: impl FnMut() -> bool) -> bool {
+    for _ in 0..100 {
+        if condition() {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    false
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn local_files_honour_range_requests() {
+    let f = fixture().await;
+    let bytes = fake_flac(10_000);
+    let path = f.seed("t1", "song.flac", &bytes, "flac", "Artist", "Song");
+
+    let whole = f.get("/v1/stream/local:t1").send().await.unwrap();
+    assert_eq!(whole.status(), 200);
+    assert_eq!(whole.headers()["content-type"], "audio/flac");
+    assert_eq!(whole.headers()["accept-ranges"], "bytes");
+    assert_eq!(whole.headers()["content-length"], "10000");
+    assert_eq!(whole.headers()["x-burrata-duration"], "4.000");
+    assert!(whole.headers()["cache-control"]
+        .to_str()
+        .unwrap()
+        .contains("no-store"));
+    assert_eq!(whole.bytes().await.unwrap().as_ref(), bytes.as_slice());
+
+    let part = f
+        .get("/v1/stream/local:t1")
+        .header("range", "bytes=100-199")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(part.status(), 206);
+    assert_eq!(part.headers()["content-range"], "bytes 100-199/10000");
+    assert_eq!(part.headers()["content-length"], "100");
+    assert_eq!(part.bytes().await.unwrap().as_ref(), &bytes[100..200]);
+
+    let tail = f
+        .get("/v1/stream/local:t1")
+        .header("range", "bytes=-50")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(tail.status(), 206);
+    assert_eq!(tail.headers()["content-range"], "bytes 9950-9999/10000");
+    assert_eq!(tail.bytes().await.unwrap().as_ref(), &bytes[9950..]);
+
+    let open = f
+        .get("/v1/stream/local:t1")
+        .header("range", "bytes=9990-")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(open.status(), 206);
+    assert_eq!(open.bytes().await.unwrap().len(), 10);
+
+    let beyond = f
+        .get("/v1/stream/local:t1")
+        .header("range", "bytes=10000-")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(beyond.status(), 416);
+    assert_eq!(beyond.headers()["content-range"], "bytes */10000");
+
+    let head = f
+        .client
+        .head(format!("{}/v1/stream/local:t1", f.base))
+        .bearer_auth(&f.daemon.tokens.read_only)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(head.status(), 200);
+    assert_eq!(head.headers()["content-length"], "10000");
+    assert!(head.bytes().await.unwrap().is_empty());
+
+    // Never a path in any response.
+    for response in [
+        f.get("/v1/stream/local:t1").send().await.unwrap(),
+        f.get("/v1/stream/local:t1/download").send().await.unwrap(),
+        f.get("/v1/stream/local:missing").send().await.unwrap(),
+    ] {
+        let headers = format!("{:?}", response.headers());
+        assert!(
+            !headers.contains(&path) && !headers.contains("song.flac"),
+            "{headers}"
+        );
+        let body = String::from_utf8_lossy(&response.bytes().await.unwrap()).into_owned();
+        assert!(
+            !body.contains(&path) || body.starts_with("fLaC"),
+            "path leaked"
+        );
+    }
+    f.daemon.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn download_pass_through_has_a_safe_filename() {
+    let f = fixture().await;
+    let bytes = fake_flac(2_000);
+    f.seed("t2", "d.flac", &bytes, "flac", "AC/DC", "Back: In Black?");
+    let response = f.get("/v1/stream/local:t2/download").send().await.unwrap();
+    assert_eq!(response.status(), 200);
+    let disposition = response.headers()["content-disposition"]
+        .to_str()
+        .unwrap()
+        .to_owned();
+    assert!(disposition.starts_with("attachment;"), "{disposition}");
+    assert!(
+        disposition.contains("filename=\"AC_DC - Back_ In Black_.flac\""),
+        "{disposition}"
+    );
+    assert_eq!(response.bytes().await.unwrap().as_ref(), bytes.as_slice());
+    let ranged = f
+        .get("/v1/stream/local:t2/download")
+        .header("range", "bytes=0-9")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ranged.status(), 206);
+    f.daemon.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_wav_is_transcoded_to_opus_and_aac() {
+    if !ffmpeg_can_opus() {
+        eprintln!("skipped: ffmpeg with libopus is not installed");
+        return;
+    }
+    let f = fixture().await;
+    f.seed("w1", "tone.wav", &wav(), "wav", "Tone", "Four Seconds");
+
+    let opus = f.get("/v1/stream/local:w1").send().await.unwrap();
+    assert_eq!(opus.status(), 200);
+    assert_eq!(opus.headers()["content-type"], "audio/webm");
+    assert_eq!(opus.headers()["accept-ranges"], "none");
+    assert_eq!(opus.headers()["x-burrata-start"], "0.000");
+    let body = opus.bytes().await.unwrap();
+    assert_eq!(&body[..4], &[0x1A, 0x45, 0xDF, 0xA3], "WebM/EBML header");
+    let full = body.len();
+
+    let seeked = f.get("/v1/stream/local:w1?start=2").send().await.unwrap();
+    assert_eq!(seeked.headers()["x-burrata-start"], "2.000");
+    assert_eq!(seeked.headers()["x-burrata-duration"], "2.000");
+    let half = seeked.bytes().await.unwrap().len();
+    assert!(half < full, "{half} < {full}");
+
+    let aac = f
+        .get("/v1/stream/local:w1?format=aac")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(aac.headers()["content-type"], "audio/mp4");
+    let body = aac.bytes().await.unwrap();
+    assert_eq!(&body[4..8], b"ftyp", "fragmented MP4");
+
+    let bad = f
+        .get("/v1/stream/local:w1?format=wma")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad.status(), 400);
+    let bad = f.get("/v1/stream/local:w1?start=-3").send().await.unwrap();
+    assert_eq!(bad.status(), 400);
+    f.daemon.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn chapter_ranges_are_trimmed_and_downloads_are_tagged() {
+    if !ffmpeg_can_opus() || Command::new("ffprobe").arg("-version").output().is_err() {
+        eprintln!("skipped: ffmpeg/ffprobe with libopus is not installed");
+        return;
+    }
+    let f = fixture().await;
+    let parent_path = f.dir.path().join("long.wav").to_string_lossy().into_owned();
+    std::fs::write(&parent_path, wav()).unwrap();
+    let mut chapter = track("parent:c1", "Chapter Artist", "Chapter One");
+    chapter.id = "chapter:parent:c1".into();
+    chapter.provider = "chapter".into();
+    chapter.local_path = Some(parent_path);
+    chapter.local_availability = "available".into();
+    chapter.playback_range = Some(PlaybackRange {
+        parent_track_id: "local:parent".into(),
+        chapter_id: "c1".into(),
+        source_url: "local:parent".into(),
+        start_time: 1.0,
+        end_time: 2.5,
+        parent_title: "Whole Mix".into(),
+        parent_duration_seconds: Some(4.0),
+    });
+    chapter.duration_seconds = Some(1.5);
+    let store = &f.daemon.service.ctx.store;
+    store.save_track(&chapter).unwrap();
+    // The chapter plays from the parent's whole file: an asset for the
+    // chapter's recording whose own track carries no range.
+    let whole = std::fs::read(f.dir.path().join("long.wav")).unwrap();
+    let mut plain = chapter.clone();
+    plain.playback_range = None;
+    store
+        .save_asset(&LocalAsset {
+            id: "asset-chapter".into(),
+            recording_id: chapter.id.clone(),
+            path: chapter.local_path.clone().unwrap(),
+            hash: format!("{:x}", Sha256::digest(&whole)),
+            source_codec: "wav".into(),
+            final_codec: "wav".into(),
+            source_bitrate: None,
+            final_bitrate: None,
+            sample_rate: None,
+            channels: None,
+            bit_depth: None,
+            duration_seconds: Some(4.0),
+            size_bytes: Some(whole.len() as u64),
+            bitrate_origin: None,
+            processing: "none".into(),
+            track: plain,
+        })
+        .unwrap();
+
+    let response = f
+        .get("/v1/stream/chapter:parent:c1/download")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200, "{:?}", response.headers());
+    assert!(response.headers()["content-disposition"]
+        .to_str()
+        .unwrap()
+        .contains("Chapter Artist - Chapter One.opus"));
+    assert_eq!(response.headers()["content-type"], "audio/ogg");
+    let file = f.dir.path().join("chapter.opus");
+    std::fs::write(&file, response.bytes().await.unwrap()).unwrap();
+    let info = probe(
+        &file,
+        "format=duration:format_tags=title,artist:stream_tags=title,artist",
+    )
+    .unwrap();
+    let duration: f64 = info["format"]["duration"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!((duration - 1.5).abs() < 0.1, "chapter length {duration}");
+    let tag = |name: &str| {
+        info["format"]["tags"][name]
+            .as_str()
+            .or_else(|| info["streams"][0]["tags"][name].as_str())
+            .map(str::to_owned)
+    };
+    assert_eq!(tag("title").as_deref(), Some("Chapter One"), "{info}");
+    assert_eq!(tag("artist").as_deref(), Some("Chapter Artist"), "{info}");
+
+    let streamed = f
+        .get("/v1/stream/chapter:parent:c1?start=0.5")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(streamed.headers()["x-burrata-duration"], "1.000");
+    f.daemon.shutdown().await;
+
+    // Temp files are gone with the responses.
+    let tmp = f.dir.path().join("data/stream-tmp");
+    assert!(
+        wait_for(|| std::fs::read_dir(&tmp)
+            .map(|d| d.count() == 0)
+            .unwrap_or(true))
+        .await
+    );
+}
+
+#[cfg(unix)]
+const FAKE_FFMPEG: &str =
+    "#!/bin/sh\necho $$ > \"$PIDFILE\"\nhead -c 4096 /dev/zero\nexec sleep 300\n";
+
+#[cfg(unix)]
+fn install_fake_ffmpeg(f: &Fixture) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let script = f.dir.path().join("fake-ffmpeg.sh");
+    let pidfile = f.dir.path().join("pid");
+    std::fs::write(
+        &script,
+        FAKE_FFMPEG.replace("$PIDFILE", &pidfile.to_string_lossy()),
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    f.set_ffmpeg(&script.to_string_lossy());
+    pidfile
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn disconnect_kills_ffmpeg_and_the_cap_is_enforced() {
+    let f = fixture().await;
+    f.seed("w2", "a.wav", &wav(), "wav", "A", "B");
+    let pidfile = install_fake_ffmpeg(&f);
+
+    let mut first = f.get("/v1/stream/local:w2").send().await.unwrap();
+    assert_eq!(first.status(), 200);
+    assert!(first.chunk().await.unwrap().is_some());
+    let pid: i32 = std::fs::read_to_string(&pidfile)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    assert!(pid_alive(pid));
+
+    // Second slot, third is refused.
+    let second = f.get("/v1/stream/local:w2").send().await.unwrap();
+    assert_eq!(second.status(), 200);
+    let third = f.get("/v1/stream/local:w2").send().await.unwrap();
+    assert_eq!(third.status(), 503);
+    assert_eq!(third.headers()["retry-after"], "5");
+    assert_eq!(f.daemon.service.stream.active_transcodes(2), 2);
+
+    drop(first);
+    assert!(
+        wait_for(|| !pid_alive(pid)).await,
+        "ffmpeg survived the disconnect"
+    );
+    drop(second);
+    assert!(wait_for(|| f.daemon.service.stream.active_transcodes(2) == 0).await);
+    f.daemon.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn guests_stream_and_download_but_do_not_control() {
+    let f = fixture().await;
+    f.seed("g1", "g.flac", &fake_flac(500), "flac", "G", "Guest Song");
+
+    // No credential, or an unknown one: refused.
+    let anonymous = f
+        .client
+        .get(format!("{}/v1/stream/local:g1", f.base))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(anonymous.status(), 401);
+    let wrong = f
+        .client
+        .get(format!("{}/v1/stream/local:g1", f.base))
+        .bearer_auth("nope")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(wrong.status(), 401);
+    // Third-party browser origins are refused like /v1/call.
+    let foreign = f
+        .get("/v1/stream/local:g1")
+        .header("origin", "https://evil.example")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(foreign.status(), 401);
+
+    // The read-only token streams and downloads, but cannot control.
+    for path in ["/v1/stream/local:g1", "/v1/stream/local:g1/download"] {
+        assert_eq!(f.get(path).send().await.unwrap().status(), 200, "{path}");
+    }
+    let control: Value = f
+        .client
+        .post(format!("{}/v1/call", f.base))
+        .bearer_auth(&f.daemon.tokens.read_only)
+        .json(&json!({"name":"pause_playback","arguments":{}}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(control["isError"], json!(true), "{control}");
+    f.daemon.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn network_read_devices_stream_over_tls() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = DaemonConfig::new(dir.path().to_path_buf());
+    config.start_playback = false;
+    config.listen = "0.0.0.0:0".parse().unwrap();
+    config.allow_network = true;
+    let daemon = start(config).await.unwrap();
+    let bytes = fake_flac(300);
+    let file = dir.path().join("n.flac");
+    std::fs::write(&file, &bytes).unwrap();
+    let mut item = track("n1", "N", "Net");
+    item.local_path = Some(file.to_string_lossy().into_owned());
+    item.local_availability = "available".into();
+    let store = &daemon.service.ctx.store;
+    store.save_track(&item).unwrap();
+    store
+        .save_asset(&LocalAsset {
+            id: "asset-n1".into(),
+            recording_id: "local:n1".into(),
+            path: file.to_string_lossy().into_owned(),
+            hash: format!("{:x}", Sha256::digest(&bytes)),
+            source_codec: "flac".into(),
+            final_codec: "flac".into(),
+            source_bitrate: None,
+            final_bitrate: None,
+            sample_rate: None,
+            channels: None,
+            bit_depth: None,
+            duration_seconds: Some(4.0),
+            size_bytes: Some(300),
+            bitrate_origin: None,
+            processing: "none".into(),
+            track: item,
+        })
+        .unwrap();
+    let guest = daemon.devices.create("guest", Tier::Read).unwrap().1;
+    let cert = std::fs::read(dir.path().join("tls/cert.pem")).unwrap();
+    let client = reqwest::Client::builder()
+        .tls_built_in_root_certs(false)
+        .add_root_certificate(reqwest::Certificate::from_pem(&cert).unwrap())
+        .build()
+        .unwrap();
+    let base = format!("https://127.0.0.1:{}", daemon.network_addr.unwrap().port());
+    for path in ["/v1/stream/local:n1", "/v1/stream/local:n1/download"] {
+        let response = client
+            .get(format!("{base}{path}"))
+            .bearer_auth(&guest)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200, "{path}");
+        assert_eq!(response.bytes().await.unwrap().as_ref(), bytes.as_slice());
+    }
+    let no_token = client
+        .get(format!("{base}/v1/stream/local:n1"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(no_token.status(), 401);
+    // The loopback discovery tokens are not accepted on the network listener.
+    let discovery = client
+        .get(format!("{base}/v1/stream/local:n1"))
+        .bearer_auth(&daemon.tokens.read_only)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(discovery.status(), 401);
+    // Guests cannot call control tools there either.
+    let call: Value = client
+        .post(format!("{base}/v1/call"))
+        .bearer_auth(&guest)
+        .json(&json!({"name":"pause_playback","arguments":{}}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(call["isError"], json!(true));
+    // Stream requests are audited with the device name.
+    let audit = daemon.service.remote_audit.latest(50);
+    assert!(format!("{audit:?}").contains("stream"), "{audit:?}");
+    daemon.shutdown().await;
+}

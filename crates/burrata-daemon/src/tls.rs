@@ -10,13 +10,15 @@
 use hyper_util::{rt::TokioIo, service::TowerToHyperService};
 use rustls::{
     pki_types::{pem::PemObject, CertificateDer, PrivateKeyDer},
+    server::{ClientHello, ResolvesServerCert},
+    sign::CertifiedKey,
     ServerConfig,
 };
 use sha2::{Digest, Sha256};
 use std::{
     net::SocketAddr,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, RwLock},
     time::Duration,
 };
 use tokio::{net::TcpListener, sync::watch, task::JoinSet};
@@ -32,11 +34,96 @@ pub struct TlsIdentity {
     pub fingerprint: String,
     pub cert_path: PathBuf,
     config: Arc<ServerConfig>,
+    resolver: Arc<ChainResolver>,
 }
 
 impl TlsIdentity {
     pub fn acceptor(&self) -> TlsAcceptor {
         TlsAcceptor::from(self.config.clone())
+    }
+
+    /// Install (or replace) the browser-facing certificate. It is served only
+    /// to clients whose SNI names one of its subject names; every other
+    /// client, including Burrata clients that connect by IP and pin the
+    /// self-signed certificate, keeps getting the pinned one.
+    pub fn install_chain(
+        &self,
+        names: Vec<String>,
+        chain_pem: &str,
+        key_pem: &str,
+    ) -> Result<(), String> {
+        let chain: Vec<CertificateDer<'static>> =
+            CertificateDer::pem_slice_iter(chain_pem.as_bytes())
+                .collect::<Result<_, _>>()
+                .map_err(|error| format!("invalid certificate chain: {error}"))?;
+        let key = PrivateKeyDer::from_pem_slice(key_pem.as_bytes())
+            .map_err(|error| format!("invalid private key: {error}"))?;
+        let provider = rustls::crypto::ring::default_provider();
+        let certified = CertifiedKey::from_der(chain, key, &provider)
+            .map_err(|error| format!("invalid certificate or key: {error}"))?;
+        certified
+            .keys_match()
+            .map_err(|_| "the private key does not match the certificate".to_owned())?;
+        let names = names
+            .into_iter()
+            .map(|name| name.to_ascii_lowercase())
+            .collect();
+        *self
+            .resolver
+            .chain
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some((names, Arc::new(certified)));
+        Ok(())
+    }
+
+    pub fn clear_chain(&self) {
+        *self
+            .resolver
+            .chain
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+    }
+}
+
+/// Picks the certificate per handshake: the chain certificate for a matching
+/// SNI name, else the pinned self-signed one.
+#[derive(Debug)]
+pub struct ChainResolver {
+    pinned: Arc<CertifiedKey>,
+    chain: RwLock<Option<(Vec<String>, Arc<CertifiedKey>)>>,
+}
+
+impl ChainResolver {
+    pub fn pick(&self, sni: Option<&str>) -> Arc<CertifiedKey> {
+        if let Some(sni) = sni {
+            let sni = sni.trim_end_matches('.').to_ascii_lowercase();
+            let chain = self
+                .chain
+                .read()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some((names, key)) = chain.as_ref() {
+                if names.iter().any(|name| name_matches(name, &sni)) {
+                    return key.clone();
+                }
+            }
+        }
+        self.pinned.clone()
+    }
+}
+
+impl ResolvesServerCert for ChainResolver {
+    fn resolve(&self, hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
+        Some(self.pick(hello.server_name()))
+    }
+}
+
+/// Exact match, or a `*.example.com` name covering one label below.
+fn name_matches(name: &str, sni: &str) -> bool {
+    match name.strip_prefix("*.") {
+        Some(suffix) => sni
+            .split_once('.')
+            .is_some_and(|(label, rest)| !label.is_empty() && rest == suffix),
+        None => name == sni,
     }
 }
 
@@ -143,17 +230,25 @@ pub fn load_or_create(data_dir: &Path, sans: Vec<String>) -> Result<TlsIdentity,
         .map_err(|error| format!("cannot read {}: {error}", key_path.display()))?;
     let fingerprint = fingerprint_of(cert.as_ref());
     let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let pinned = Arc::new(
+        CertifiedKey::from_der(vec![cert], key, &provider)
+            .map_err(|error| format!("invalid TLS certificate or key: {error}"))?,
+    );
+    let resolver = Arc::new(ChainResolver {
+        pinned,
+        chain: RwLock::new(None),
+    });
     let mut config = ServerConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
         .map_err(|error| error.to_string())?
         .with_no_client_auth()
-        .with_single_cert(vec![cert], key)
-        .map_err(|error| format!("invalid TLS certificate or key: {error}"))?;
+        .with_cert_resolver(resolver.clone());
     config.alpn_protocols = vec![b"http/1.1".to_vec()];
     Ok(TlsIdentity {
         fingerprint,
         cert_path,
         config: Arc::new(config),
+        resolver,
     })
 }
 
@@ -258,6 +353,46 @@ mod tests {
             assert_eq!(mode & 0o777, 0o600);
         }
         assert!(read_fingerprint(tempfile::tempdir().unwrap().path()).is_err());
+    }
+
+    #[test]
+    fn the_chain_certificate_is_served_only_for_its_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let identity = load_or_create(dir.path(), vec!["localhost".into()]).unwrap();
+        let ca = crate::ca::load_or_create(dir.path()).unwrap();
+        let issued =
+            crate::ca::issue_server_cert(&ca, &["nas.lan".to_owned(), "*.wild.example".to_owned()])
+                .unwrap();
+        let pinned = identity.resolver.pick(Some("nas.lan"));
+        identity
+            .install_chain(
+                vec!["nas.lan".into(), "*.wild.example".into()],
+                &issued.chain_pem,
+                &issued.key_pem,
+            )
+            .unwrap();
+        let chain = identity.resolver.pick(Some("NAS.lan."));
+        assert!(!Arc::ptr_eq(&chain, &pinned));
+        assert!(!Arc::ptr_eq(
+            &identity.resolver.pick(Some("a.wild.example")),
+            &pinned
+        ));
+        // No SNI (an IP), another name, or too many labels: the pinned cert.
+        for sni in [None, Some("other.lan"), Some("a.b.wild.example")] {
+            assert!(
+                Arc::ptr_eq(&identity.resolver.pick(sni), &pinned),
+                "{sni:?}"
+            );
+        }
+        assert_eq!(identity.fingerprint, read_fingerprint(dir.path()).unwrap());
+        assert!(identity
+            .install_chain(vec!["x".into()], &issued.chain_pem, &ca.cert_pem)
+            .is_err());
+        identity.clear_chain();
+        assert!(Arc::ptr_eq(
+            &identity.resolver.pick(Some("nas.lan")),
+            &pinned
+        ));
     }
 
     #[test]

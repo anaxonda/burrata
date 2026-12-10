@@ -140,6 +140,7 @@ const UI_SETTINGS_SEARCH_TARGETS: &[(&str, &str)] = &[
     ("radio-history-setting", "playback"),
     ("playback-startup-timeout", "playback"),
     ("playlist-source-preference-setting", "playback"),
+    ("album-youtube-music-linking-setting", "playback"),
     ("radio-source-preparation-setting", "playback"),
     ("loudness-idle-setting", "playback"),
     ("open-song-source-settings", "playback"),

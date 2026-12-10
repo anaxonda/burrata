@@ -230,6 +230,10 @@ pub struct Web {
     remote_manage: bool,
     /// Base URLs clients can open, set once the listeners are bound.
     urls: OnceLock<Vec<String>>,
+    /// The browser TLS chain result shown by the setup screen.
+    setup: std::sync::RwLock<Value>,
+    /// HMAC key for signed artwork URLs.
+    url_key: Vec<u8>,
 }
 
 impl Web {
@@ -239,6 +243,7 @@ impl Web {
         devices: Arc<TokenStore>,
         remote_manage: bool,
     ) -> Arc<Self> {
+        let data_dir_for_key = data_dir.clone();
         Arc::new(Self {
             ui_dir,
             data_dir,
@@ -246,7 +251,31 @@ impl Web {
             invites: Invitations::default(),
             remote_manage,
             urls: OnceLock::new(),
+            setup: std::sync::RwLock::new(json!({"state":"pending"})),
+            url_key: crate::secrets::url_hmac_key(&data_dir_for_key).unwrap_or_else(|_| {
+                // No writable secrets directory: sign with a per-process key
+                // (links die with the process, which is the safe failure).
+                let mut key = Uuid::new_v4().as_bytes().to_vec();
+                key.extend_from_slice(Uuid::new_v4().as_bytes());
+                key
+            }),
         })
+    }
+
+    /// Publish the TLS chain status (`/v1/web/setup`).
+    pub fn set_setup(&self, status: crate::chain::ChainStatus) {
+        if let Ok(value) = serde_json::to_value(status) {
+            *self.setup.write().unwrap_or_else(|p| p.into_inner()) = value;
+        }
+    }
+
+    pub fn setup(&self) -> Value {
+        let mut value = self.setup.read().unwrap_or_else(|p| p.into_inner()).clone();
+        if let Some(map) = value.as_object_mut() {
+            map.insert("urls".into(), json!(self.urls()));
+            map.insert("ui".into(), json!(self.ui_dir.is_some()));
+        }
+        value
     }
 
     pub fn set_urls(&self, urls: Vec<String>) {
@@ -417,7 +446,10 @@ pub fn router(
         .route("/v1/web/session", get(session))
         .route("/v1/web/pair", post(pair))
         .route("/v1/web/logout", post(logout))
-        .route("/v1/assets/artwork", get(artwork));
+        .route("/v1/web/setup", get(setup))
+        .route("/v1/web/ca.crt", get(ca_certificate))
+        .route("/v1/assets/artwork", get(artwork))
+        .route("/v1/assets/artwork/sign", post(sign_artwork));
     if loopback.is_some() {
         router = router.route("/v1/web/invitations", post(create_invitation));
     }
@@ -430,6 +462,61 @@ pub fn router(
         loopback,
         secure,
     })
+}
+
+/// The setup screen's data: which TLS option the daemon picked and the one
+/// step (if any) the user still has to do. No secrets.
+async fn setup(State(state): State<WebState>) -> Response {
+    let mut response = json_response(StatusCode::OK, state.web.setup());
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
+}
+
+/// The built-in CA's public certificate (never the key), for the one-time
+/// "Trust this server" step.
+async fn ca_certificate(State(state): State<WebState>) -> Response {
+    let path = crate::ca::ca_cert_path(&state.web.data_dir);
+    let bytes = tokio::task::spawn_blocking(move || regular_file_limited(&path, 16 * 1024))
+        .await
+        .ok()
+        .flatten();
+    let Some(bytes) = bytes else {
+        return error_response(
+            StatusCode::NOT_FOUND,
+            "NOT_FOUND",
+            "no local CA on this server",
+        );
+    };
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "application/x-x509-ca-cert")
+        .header(
+            header::CONTENT_DISPOSITION,
+            "attachment; filename=\"burrata-ca.crt\"",
+        )
+        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+        .header(header::CACHE_CONTROL, "no-store")
+        .body(Body::from(bytes))
+        .expect("static response parts")
+}
+
+/// "Allow only the LAN" for the opt-in plain-HTTP listener.
+pub async fn lan_only(
+    axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<std::net::SocketAddr>,
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    if crate::chain::is_lan_peer(peer.ip()) {
+        next.run(request).await
+    } else {
+        error_response(
+            StatusCode::FORBIDDEN,
+            "LAN_ONLY",
+            "plain HTTP is only served to the local network",
+        )
+    }
 }
 
 async fn status(State(state): State<WebState>) -> Response {
@@ -658,6 +745,7 @@ async fn create_invitation(
             // Opening a URL with the fragment pairs without typing.
             "links": urls.iter().map(|url| format!("{url}/#pair={code}")).collect::<Vec<_>>(),
             "urls": urls,
+            "setup": state.web.setup(),
         }),
     )
 }
@@ -665,6 +753,9 @@ async fn create_invitation(
 #[derive(Deserialize)]
 struct ArtworkQuery {
     key: String,
+    /// With `sig`: a signed URL, which needs no other credential.
+    exp: Option<u64>,
+    sig: Option<String>,
 }
 
 fn any_reader(state: &WebState, headers: &HeaderMap) -> bool {
@@ -682,18 +773,122 @@ fn any_reader(state: &WebState, headers: &HeaderMap) -> bool {
     state.remote.device(headers).is_some()
 }
 
-/// Cached artwork by its source-URL key: only files the artwork cache itself
+fn now_unix() -> u64 {
+    Utc::now().timestamp().max(0) as u64
+}
+
+/// Reader credentials, with the CSRF rule for cookie sessions on POSTs.
+fn reader_for_post(state: &WebState, headers: &HeaderMap) -> Result<(), Response> {
+    if !any_reader(state, headers) {
+        return Err(error_response(
+            StatusCode::UNAUTHORIZED,
+            "UNAUTHORIZED",
+            "Unauthorized",
+        ));
+    }
+    if !headers.contains_key(header::AUTHORIZATION) && session_cookie(headers).is_some() {
+        browser_request_ok(headers)?;
+    }
+    Ok(())
+}
+
+#[derive(Deserialize)]
+struct SignBody {
+    keys: Vec<String>,
+}
+
+/// Mint 1-hour signed URLs for artwork keys so `<img src>` works without
+/// custom headers.
+async fn sign_artwork(
+    State(state): State<WebState>,
+    headers: HeaderMap,
+    body: Result<Json<SignBody>, axum::extract::rejection::JsonRejection>,
+) -> Response {
+    if let Err(refusal) = reader_for_post(&state, &headers) {
+        return refusal;
+    }
+    let Ok(Json(body)) = body else {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "INVALID_ARGUMENT",
+            "expected {\"keys\":[...]}",
+        );
+    };
+    if body.keys.is_empty()
+        || body.keys.len() > 200
+        || body
+            .keys
+            .iter()
+            .any(|key| key.is_empty() || key.len() > crate::artwork::MAX_KEY_LEN)
+    {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "INVALID_ARGUMENT",
+            "send 1-200 artwork keys of at most 2048 characters",
+        );
+    }
+    let now = now_unix();
+    let urls: serde_json::Map<String, Value> = body
+        .keys
+        .iter()
+        .map(|key| {
+            (
+                key.clone(),
+                json!(crate::artwork::signed_url(&state.web.url_key, key, now)),
+            )
+        })
+        .collect();
+    json_response(
+        StatusCode::OK,
+        json!({"urls": urls, "expiresInSeconds": crate::artwork::SIGNED_TTL.as_secs()}),
+    )
+}
+
+/// Cached artwork by its source key: only files the artwork cache itself
 /// recorded (`<sha256 of key>.lookup` -> `<sha256 of bytes>.<ext>`), never an
-/// arbitrary path.
+/// arbitrary path. A miss is filled from a registered asset's embedded art or
+/// a public image URL (see [`crate::artwork::fill`]).
 async fn artwork(
     State(state): State<WebState>,
     headers: HeaderMap,
     Query(query): Query<ArtworkQuery>,
 ) -> Response {
-    if !any_reader(&state, &headers) {
-        return error_response(StatusCode::UNAUTHORIZED, "UNAUTHORIZED", "Unauthorized");
+    // Only a paired (non-guest) caller at control tier or above may make the
+    // daemon fetch a URL; signed links and guests get cached/asset keys only.
+    let mut may_fetch_urls = false;
+    match (query.exp, query.sig.as_deref()) {
+        (Some(exp), Some(sig)) => {
+            match crate::artwork::verify(&state.web.url_key, &query.key, exp, sig, now_unix()) {
+                Ok(()) => {}
+                Err(crate::artwork::SignError::Expired) => {
+                    return error_response(
+                        StatusCode::FORBIDDEN,
+                        "LINK_EXPIRED",
+                        "this link has expired",
+                    )
+                }
+                Err(crate::artwork::SignError::Invalid) => {
+                    return error_response(StatusCode::FORBIDDEN, "FORBIDDEN", "invalid link")
+                }
+            }
+        }
+        (None, None) => {
+            if !any_reader(&state, &headers) {
+                return error_response(StatusCode::UNAUTHORIZED, "UNAUTHORIZED", "Unauthorized");
+            }
+            may_fetch_urls = match &state.loopback {
+                Some(tokens) if auth::authorized(&headers, &tokens.full, false) => true,
+                _ => state
+                    .remote
+                    .device(&headers)
+                    .is_some_and(|d| role_of(&d) == Role::Owner && d.tier >= Tier::Control),
+            };
+        }
+        _ => {
+            return error_response(StatusCode::FORBIDDEN, "FORBIDDEN", "invalid link");
+        }
     }
-    if query.key.is_empty() || query.key.len() > 2048 {
+    if query.key.is_empty() || query.key.len() > crate::artwork::MAX_KEY_LEN {
         return error_response(
             StatusCode::BAD_REQUEST,
             "INVALID_ARGUMENT",
@@ -702,10 +897,25 @@ async fn artwork(
     }
     let directory = state.web.data_dir.join("artwork");
     let key = query.key;
-    let found = tokio::task::spawn_blocking(move || read_cached_artwork(&directory, &key))
+    let lookup = {
+        let (directory, key) = (directory.clone(), key.clone());
+        move || read_cached_artwork(&directory, &key)
+    };
+    let mut found = tokio::task::spawn_blocking(lookup.clone())
         .await
         .ok()
         .flatten();
+    if found.is_none()
+        && crate::artwork::fill(
+            &state.remote.service().ctx.store,
+            &state.web.data_dir,
+            &key,
+            may_fetch_urls,
+        )
+        .await
+    {
+        found = tokio::task::spawn_blocking(lookup).await.ok().flatten();
+    }
     let Some((name, ext, bytes)) = found else {
         return error_response(StatusCode::NOT_FOUND, "NOT_FOUND", "artwork is not cached");
     };
@@ -730,6 +940,7 @@ async fn artwork(
             header::CACHE_CONTROL,
             "private, max-age=31536000, immutable",
         )
+        .header(header::REFERRER_POLICY, "no-referrer")
         .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
         .body(Body::from(bytes))
         .expect("static response parts")

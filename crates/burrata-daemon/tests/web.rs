@@ -651,7 +651,7 @@ async fn artwork_route_serves_only_cached_files_to_readers() {
     assert_eq!(again.status(), 304);
     // Uncached keys and path-shaped keys are 404; a poisoned lookup cannot escape.
     for key in [
-        "https://img.example/other.jpg",
+        "ftp://img.example/other.jpg",
         "/etc/passwd",
         "../../burrata.secret",
         "evil",
@@ -664,6 +664,17 @@ async fn artwork_route_serves_only_cached_files_to_readers() {
             .unwrap();
         assert_eq!(response.status(), 404, "{key}");
     }
+    // A guest (read tier) cannot make the daemon fetch a URL; the same key is
+    // simply "not cached", also through a signed link.
+    let guest = w.pair("guest", json!({})).await;
+    let uncached = "http://127.0.0.1:9/never.png";
+    let response = w
+        .req(Method::GET, &url(uncached))
+        .header(header::COOKIE, &guest)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 404);
     // Loopback discovery tokens work as readers too.
     let by_token = w
         .req(Method::GET, &url(key))
@@ -672,6 +683,147 @@ async fn artwork_route_serves_only_cached_files_to_readers() {
         .await
         .unwrap();
     assert_eq!(by_token.status(), 200);
+    w.daemon.shutdown().await;
+}
+
+#[tokio::test]
+async fn signed_artwork_urls_work_without_headers_and_cannot_be_tampered_with() {
+    let w = web(true, false).await;
+    let cookie = w.pair("guest", json!({})).await;
+    let key = "https://img.example/cover.jpg";
+    let bytes = b"\x89PNG\r\n\x1a\nfake".to_vec();
+    let hex = |data: &[u8]| -> String {
+        Sha256::digest(data)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
+    };
+    let directory = w._dir.path().join("artwork");
+    std::fs::create_dir_all(&directory).unwrap();
+    let hash = hex(&bytes);
+    std::fs::write(directory.join(format!("{hash}.png")), &bytes).unwrap();
+    std::fs::write(
+        directory.join(format!("{}.lookup", hex(key.as_bytes()))),
+        format!("{hash}.png"),
+    )
+    .unwrap();
+    std::fs::write(w._dir.path().join("burrata.secret"), "secret").unwrap();
+
+    // Minting needs a credential and, for a cookie, the CSRF header.
+    let sign = |keys: Value| json!({ "keys": keys });
+    let anonymous = w
+        .req(Method::POST, "/v1/assets/artwork/sign")
+        .json(&sign(json!([key])))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(anonymous.status(), 401);
+    let no_csrf = w
+        .req(Method::POST, "/v1/assets/artwork/sign")
+        .header(header::COOKIE, &cookie)
+        .json(&sign(json!([key])))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(no_csrf.status(), 403);
+    for bad in [json!([]), json!([""])] {
+        let response = w
+            .browser_post("/v1/assets/artwork/sign", Some(&cookie))
+            .json(&sign(bad))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 400);
+    }
+    let minted: Value = w
+        .browser_post("/v1/assets/artwork/sign", Some(&cookie))
+        .json(&sign(json!([key, "../burrata.secret", "/etc/passwd"])))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(minted["expiresInSeconds"], 3600);
+    let signed = minted["urls"][key].as_str().unwrap().to_owned();
+    assert!(signed.contains("exp=") && signed.contains("sig="));
+    assert!(!signed.contains(w._dir.path().to_str().unwrap()));
+
+    // No cookie, no header: the signature is the credential.
+    let ok = w.req(Method::GET, &signed).send().await.unwrap();
+    assert_eq!(ok.status(), 200);
+    assert_eq!(ok.headers()[header::CONTENT_TYPE], "image/png");
+    assert_eq!(ok.bytes().await.unwrap().to_vec(), bytes);
+
+    // Tampering: another key, a flipped signature, a longer lifetime, half a link.
+    let other = signed.replace("cover.jpg", "other.jpg");
+    assert_eq!(
+        w.req(Method::GET, &other).send().await.unwrap().status(),
+        403
+    );
+    let flipped = if signed.ends_with('0') {
+        format!("{}1", &signed[..signed.len() - 1])
+    } else {
+        format!("{}0", &signed[..signed.len() - 1])
+    };
+    assert_eq!(
+        w.req(Method::GET, &flipped).send().await.unwrap().status(),
+        403
+    );
+    let exp = signed
+        .split("exp=")
+        .nth(1)
+        .unwrap()
+        .split('&')
+        .next()
+        .unwrap();
+    let longer = signed.replace(
+        &format!("exp={exp}"),
+        &format!("exp={}", exp.parse::<u64>().unwrap() + 86400),
+    );
+    assert_eq!(
+        w.req(Method::GET, &longer).send().await.unwrap().status(),
+        403
+    );
+    let unsigned_exp = format!("/v1/assets/artwork?key={}&exp={exp}", urlencoding(key));
+    assert_eq!(
+        w.req(Method::GET, &unsigned_exp)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        403
+    );
+    // An already-expired link (signed for the past) is refused as expired.
+    let secret = std::fs::read(w._dir.path().join("secrets/url-hmac")).unwrap();
+    let past = 1_000u64;
+    let expired = format!(
+        "/v1/assets/artwork?key={}&exp={past}&sig={}",
+        urlencoding(key),
+        burrata_daemon::artwork::signature(&secret, key, past)
+    );
+    let response = w.req(Method::GET, &expired).send().await.unwrap();
+    assert_eq!(response.status(), 403);
+    assert_eq!(
+        error_code(&response.json::<Value>().await.unwrap()),
+        "LINK_EXPIRED"
+    );
+    // Path-shaped keys sign fine but resolve to nothing: no file leaks.
+    for key in ["../burrata.secret", "/etc/passwd"] {
+        let url = minted["urls"][key].as_str().unwrap();
+        let response = w.req(Method::GET, url).send().await.unwrap();
+        assert_eq!(response.status(), 404, "{key}");
+        assert!(!response.text().await.unwrap().contains("secret"));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(w._dir.path().join("secrets/url-hmac"))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
     w.daemon.shutdown().await;
 }
 
