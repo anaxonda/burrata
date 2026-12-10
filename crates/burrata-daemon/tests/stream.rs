@@ -146,6 +146,7 @@ fn probe(path: &Path, entries: &str) -> Option<Value> {
     serde_json::from_slice(&out.stdout).ok()
 }
 
+#[cfg(unix)]
 fn pid_alive(pid: i32) -> bool {
     Command::new("kill")
         .args(["-0", &pid.to_string()])
@@ -427,9 +428,11 @@ async fn chapter_ranges_are_trimmed_and_downloads_are_tagged() {
     );
 }
 
+#[cfg(unix)]
 const FAKE_FFMPEG: &str =
     "#!/bin/sh\necho $$ > \"$PIDFILE\"\nhead -c 4096 /dev/zero\nexec sleep 300\n";
 
+#[cfg(unix)]
 fn install_fake_ffmpeg(f: &Fixture) -> std::path::PathBuf {
     use std::os::unix::fs::PermissionsExt;
     let script = f.dir.path().join("fake-ffmpeg.sh");
