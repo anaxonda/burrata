@@ -395,6 +395,10 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import PlaybackDisplayChoices from "./PlaybackDisplayChoices.svelte";
   import { PLAYBACK_DISPLAY_KEY, defaultPlaybackDisplay, displayPlaybackText, readPlaybackDisplay, type PlaybackDisplayPreference } from "./lib/playback-display";
   import MissingRootBanner from "./MissingRootBanner.svelte";
+  import {
+    loadMissingRootDismissals, reconcileMissingRootDismissals, recordMissingRootDismissal,
+    saveMissingRootDismissals, shouldShowMissingRootNotice,
+  } from "./lib/missing-root-notice";
   import RelocateAssetsDialog, { type RelocateAssetsPreview } from "./RelocateAssetsDialog.svelte";
   import VirtualResults from "./VirtualResults.svelte";
   import { downloadStateLabel, downloadSourceLabel, downloadPeer, downloadTitle, downloadTransferDetail } from "./lib/download-display";
@@ -5992,6 +5996,14 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       }
     });
   }
+  function dismissMissingLibraryRoot(dontRemind: boolean) {
+    const flagged = missingLibraryRoot;
+    if (flagged) {
+      saveMissingRootDismissals(localStorage, recordMissingRootDismissal(
+        flagged.root, flagged, loadMissingRootDismissals(localStorage), dontRemind));
+    }
+    missingLibraryRoot = null;
+  }
   async function locateMovedLibraryFolder() {
     const flagged = missingLibraryRoot;
     if (!flagged) return;
@@ -9100,8 +9112,15 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
         void refreshSearchSources();
         void call<LibraryFilesCheckReport | null>("check_library_files")
           .then(report => {
-            if (!disposed && report?.flaggedRoot?.triggered) {
-              missingLibraryRoot = report.flaggedRoot;
+            if (disposed || !report) return;
+            const flagged = new Map((report.roots ?? []).filter(r => r.triggered)
+              .map(r => [r.root, { missingCount: r.missingCount, rootMissing: r.rootMissing }] as const));
+            if (report.flaggedRoot?.triggered) flagged.set(report.flaggedRoot.root, { missingCount: report.flaggedRoot.missingCount, rootMissing: report.flaggedRoot.rootMissing });
+            const dismissals = reconcileMissingRootDismissals(flagged, loadMissingRootDismissals(localStorage));
+            saveMissingRootDismissals(localStorage, dismissals);
+            const root = report.flaggedRoot;
+            if (root?.triggered && shouldShowMissingRootNotice(root.root, root, dismissals)) {
+              missingLibraryRoot = root;
             }
           })
           .catch(() => {});
@@ -10121,7 +10140,8 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
           busy={busy > 0}
           onLocate={locateMovedLibraryFolder}
           onShowMissing={() => void showMissingLibraryFiles()}
-          onDismiss={() => (missingLibraryRoot = null)}
+          onDismiss={() => dismissMissingLibraryRoot(false)}
+          onDontRemind={() => dismissMissingLibraryRoot(true)}
         />
       {/if}
       {#if relocateUndoBanner}

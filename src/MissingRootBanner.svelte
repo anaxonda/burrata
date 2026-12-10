@@ -5,12 +5,14 @@
     onLocate,
     onShowMissing,
     onDismiss,
+    onDontRemind,
   }: {
     root: string;
     busy?: boolean;
     onLocate: () => void | Promise<void>;
     onShowMissing: () => void;
     onDismiss: () => void;
+    onDontRemind?: () => void;
   } = $props();
 </script>
 
@@ -24,6 +26,9 @@
       aria-label="Dismiss missing files banner"
       onclick={onDismiss}
     >Dismiss</button>
+    {#if onDontRemind}
+      <button type="button" onclick={onDontRemind}>Don't remind me for this folder</button>
+    {/if}
   </div>
 </div>
 
