@@ -2443,6 +2443,14 @@ pub async fn find_candidates_with_cancel_until_alias_detailed(
     .await
 }
 
+/// Runs independent provider searches concurrently and returns their outputs
+/// in input order, so merged results stay deterministic.
+async fn join_providers_concurrently<Fut: std::future::Future>(
+    searches: impl IntoIterator<Item = Fut>,
+) -> Vec<Fut::Output> {
+    futures_util::future::join_all(searches).await
+}
+
 pub async fn find_candidates_with_cancel_until_alias_detailed_traced(
     track: &Track,
     provider_ids: &[String],
@@ -2476,9 +2484,11 @@ pub async fn find_candidates_with_cancel_until_alias_detailed_traced(
             return Ok((vec![candidate], true));
         }
     }
-    use futures_util::StreamExt;
+    // Every provider search is bounded by its own per-provider timeout (and the
+    // SoundCloud playback cap), so run them all at once rather than letting a
+    // slow provider delay the ones queued behind it. Results keep provider order.
     let provider_results =
-        futures_util::stream::iter(provider_ids.iter().cloned().map(|provider| {
+        join_providers_concurrently(provider_ids.iter().cloned().map(|provider| {
             let cancel = cancel.clone();
             let alternate_artist = alternate_artist.clone();
             let trace = trace.clone();
@@ -2499,8 +2509,6 @@ pub async fn find_candidates_with_cancel_until_alias_detailed_traced(
                 .await
             }
         }))
-        .buffered(2)
-        .collect::<Vec<_>>()
         .await;
     let mut candidates = Vec::new();
     let mut errors = Vec::new();
@@ -10177,45 +10185,55 @@ impl AcquisitionManager {
     ) -> Result<usize, String> {
         let search_track = track_for_playback_source_search(track);
         let alternate_artist = alternate_artists.first().cloned();
+        if *cancel.borrow() {
+            return Err("Cancelled".into());
+        }
+        if deadline.remaining().is_zero() {
+            return Err("Playback candidate search timed out".into());
+        }
+        // Warm every provider concurrently (each is bounded by the shared
+        // deadline); the first error in provider order is reported.
+        let warmed = join_providers_concurrently(provider_ids.iter().map(|provider| {
+            let cancel = cancel.clone();
+            let search_track = &search_track;
+            let alternate_artist = alternate_artist.clone();
+            async move {
+                let key = flat_playback_candidate_search_cache_key(
+                    track,
+                    provider,
+                    settings,
+                    alternate_artists,
+                );
+                self.inner
+                    .search_cache
+                    .get_or_search_cancelled_observed_decided_with_completeness_until(
+                        key,
+                        cancel.clone(),
+                        None,
+                        Some(deadline.instant()),
+                        || async {
+                            find_candidates_with_cancel_until_alias_detailed(
+                                search_track,
+                                std::slice::from_ref(provider),
+                                settings,
+                                cancel.clone(),
+                                PLAYBACK_SOURCE_SEARCH_RESULT_LIMIT,
+                                PREVIEW_SEARCH_TIMEOUT,
+                                Some(deadline),
+                                alternate_artist.clone(),
+                                Some(&self.inner.search_cache),
+                            )
+                            .await
+                        },
+                    )
+                    .await
+                    .map(|found| found.0.len())
+            }
+        }))
+        .await;
         let mut warmed_count = 0;
-        for provider in provider_ids {
-            if *cancel.borrow() {
-                return Err("Cancelled".into());
-            }
-            if deadline.remaining().is_zero() {
-                return Err("Playback candidate search timed out".into());
-            }
-            let key = flat_playback_candidate_search_cache_key(
-                track,
-                provider,
-                settings,
-                alternate_artists,
-            );
-            let found = self
-                .inner
-                .search_cache
-                .get_or_search_cancelled_observed_decided_with_completeness_until(
-                    key,
-                    cancel.clone(),
-                    None,
-                    Some(deadline.instant()),
-                    || async {
-                        find_candidates_with_cancel_until_alias_detailed(
-                            &search_track,
-                            std::slice::from_ref(provider),
-                            settings,
-                            cancel.clone(),
-                            PLAYBACK_SOURCE_SEARCH_RESULT_LIMIT,
-                            PREVIEW_SEARCH_TIMEOUT,
-                            Some(deadline),
-                            alternate_artist.clone(),
-                            Some(&self.inner.search_cache),
-                        )
-                        .await
-                    },
-                )
-                .await?;
-            warmed_count += found.0.len();
+        for count in warmed {
+            warmed_count += count?;
         }
         Ok(warmed_count)
     }
@@ -13794,6 +13812,28 @@ pub async fn download_direct(
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn provider_searches_run_concurrently_and_keep_provider_order() {
+        let started = std::time::Instant::now();
+        let results = super::join_providers_concurrently(
+            [
+                ("youtube", 250_u64),
+                ("youtube_music", 50),
+                ("soundcloud", 250),
+            ]
+            .into_iter()
+            .map(|(name, millis)| async move {
+                tokio::time::sleep(Duration::from_millis(millis)).await;
+                name
+            }),
+        )
+        .await;
+        let elapsed = started.elapsed();
+        assert_eq!(results, ["youtube", "youtube_music", "soundcloud"]);
+        // Sequential execution would take at least 550 ms.
+        assert!(elapsed < Duration::from_millis(450), "{elapsed:?}");
+    }
+
     #[test]
     fn source_ready_notification_goes_through_event_sink() {
         let directory = tempfile::tempdir().unwrap();
