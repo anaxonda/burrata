@@ -21,6 +21,7 @@ mod frontend;
 pub mod handlers;
 mod hosts;
 mod registry;
+pub mod shared;
 mod spec;
 pub mod support;
 pub mod tracks;

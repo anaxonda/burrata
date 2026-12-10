@@ -55,20 +55,13 @@ pub(super) fn call<'a>(
                         "mode must be source or lookup",
                     ));
                 }
-                let mut track = required_track(&ctx.store, &id)?;
+                let track = required_track(&ctx.store, &id)?;
                 if track.playback_range.is_some() || track.provider == "radio" {
                     return Err(CommandError::invalid_argument(
                         "Chapters and radio sources keep their exact source",
                     ));
                 }
-                if !track.provenance.is_object() {
-                    track.provenance = json!({});
-                }
-                track.provenance["playbackMode"] = json!(mode);
-                if !track.provenance["manualFields"].is_object() {
-                    track.provenance["manualFields"] = json!({});
-                }
-                track.provenance["manualFields"]["playbackMode"] = json!(true);
+                let track = crate::shared::with_playback_mode(track, &mode);
                 ctx.store
                     .cache_track(&track)
                     .map_err(CommandError::failed)?;

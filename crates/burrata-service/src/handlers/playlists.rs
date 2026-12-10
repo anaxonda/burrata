@@ -238,14 +238,9 @@ pub(super) fn call<'a>(
                     .get_track(track_id)
                     .map_err(CommandError::failed)?
                     .ok_or_else(|| CommandError::invalid_argument("Track not found"))?;
-                let key = burrata_providers::playing_track_detections::track_bookmark_source_key(
-                    &ctx.store, &track,
-                )
-                .map_err(CommandError::failed)?;
-                let bookmark = ctx
-                    .store
-                    .create_track_bookmark(&key, Some(track.id.as_str()), &track, position, name)
-                    .map_err(CommandError::failed)?;
+                let bookmark =
+                    crate::shared::create_track_bookmark(&ctx.store, &track, position, name)
+                        .map_err(CommandError::failed)?;
                 serde_json::to_value(bookmark)
                     .map_err(|error| CommandError::failed(error.to_string()))?
             }

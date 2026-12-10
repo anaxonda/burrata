@@ -64,13 +64,10 @@ pub(super) fn call<'a>(
                     .get("enabled")
                     .and_then(Value::as_bool)
                     .ok_or_else(|| CommandError::invalid_argument("enabled is required"))?;
-                let mut settings = ctx.store.settings().map_err(CommandError::failed)?;
-                settings.playback_diagnostics_enabled = enabled;
-                ctx.store
-                    .save_settings(&settings)
-                    .map_err(CommandError::failed)?;
-                burrata_providers::playback_diagnostics::set_enabled(enabled);
-                json!(burrata_providers::playback_diagnostics::status())
+                json!(
+                    crate::shared::set_playback_diagnostics_enabled(&ctx.store, enabled)
+                        .map_err(CommandError::failed)?
+                )
             }
             "list_library_entities" => {
                 let kind = a.get("kind").and_then(Value::as_str).unwrap_or("artist");

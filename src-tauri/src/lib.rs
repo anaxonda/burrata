@@ -2969,31 +2969,19 @@ async fn get_release_tracks(
     artist: Option<artists::ArtistRef>,
     request_id: Option<String>,
 ) -> Result<Vec<Track>> {
-    let tracks = state
+    state
         .provider_reads
         .run(request_id, || async {
-            if release.release.provider == "bandcamp" {
-                collection_sources::get_bandcamp_release_tracks(
-                    &release.source_url,
-                    &release.release.id,
-                )
-                .await
-            } else {
-                state
-                    .artists
-                    .get_release_tracks_with_artist_hint(
-                        &release,
-                        artist.as_ref(),
-                        &artist_catalog_credentials(&state, &release.release.provider).await?,
-                    )
-                    .await
-            }
+            burrata_service::shared::release_tracks(
+                &state.store,
+                &state.artists,
+                &release,
+                artist.as_ref(),
+                &artist_catalog_credentials(&state, &release.release.provider).await?,
+            )
+            .await
         })
-        .await?;
-    tracks
-        .iter()
-        .map(|track| state.store.cache_track(track))
-        .collect()
+        .await
 }
 
 #[derive(serde::Serialize)]
@@ -5204,22 +5192,16 @@ fn set_import_playback_mode(
     if !matches!(mode.as_str(), "source" | "lookup") {
         return Err("Choose source or lookup".into());
     }
-    let mut track = state
+    let track = state
         .store
         .get_track(&track_id)?
         .ok_or("Saved track not found")?;
     if track.playback_range.is_some() || track.provider == "radio" {
         return Err("Chapters and radio keep their exact source".into());
     }
-    if !track.provenance.is_object() {
-        track.provenance = serde_json::json!({});
-    }
-    track.provenance["playbackMode"] = serde_json::json!(mode);
-    if !track.provenance["manualFields"].is_object() {
-        track.provenance["manualFields"] = serde_json::json!({});
-    }
-    track.provenance["manualFields"]["playbackMode"] = serde_json::json!(true);
-    state.store.cache_track(&track)
+    state
+        .store
+        .cache_track(&burrata_service::shared::with_playback_mode(track, &mode))
 }
 
 #[tauri::command]
@@ -7413,11 +7395,8 @@ async fn create_track_bookmark(
 ) -> Result<storage::bookmarks::TrackBookmark> {
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
-        let key = track_bookmark_source_key(&state.store, &track)?;
-        let recording_id = (!track.id.is_empty()).then(|| track.id.clone());
-        state.store.create_track_bookmark(
-            &key,
-            recording_id.as_deref(),
+        burrata_service::shared::create_track_bookmark(
+            &state.store,
             &track,
             position_seconds,
             name.as_deref(),
@@ -8828,10 +8807,7 @@ async fn cancel_download(state: State<'_, AppState>, job_id: String) -> Result<(
 }
 #[tauri::command]
 async fn retry_download(state: State<'_, AppState>, job_id: String) -> Result<DownloadJob> {
-    state
-        .acquisition
-        .retry(&job_id, state.store.settings()?)
-        .await
+    burrata_service::shared::retry_download(&state.acquisition, &state.store, &job_id).await
 }
 #[tauri::command]
 fn list_download_watches(state: State<'_, AppState>) -> Result<Vec<acquisition::DownloadWatch>> {
@@ -8880,11 +8856,7 @@ fn set_playback_diagnostics_enabled(
     state: State<'_, AppState>,
     enabled: bool,
 ) -> Result<playback_diagnostics::DiagnosticsStatus> {
-    let mut settings = state.store.settings()?;
-    settings.playback_diagnostics_enabled = enabled;
-    state.store.save_settings(&settings)?;
-    playback_diagnostics::set_enabled(enabled);
-    Ok(playback_diagnostics::status())
+    burrata_service::shared::set_playback_diagnostics_enabled(&state.store, enabled)
 }
 #[tauri::command]
 fn clear_playback_diagnostics() -> playback_diagnostics::DiagnosticsStatus {
@@ -9456,22 +9428,14 @@ async fn get_song_radio(
     limit: Option<usize>,
     persist: Option<bool>,
 ) -> Result<radio::SongRadioResult> {
-    let mut result = radio::start_song_radio(
+    burrata_service::shared::song_radio(
+        &state.store,
         &track,
         &candidate,
-        &state.store.settings()?,
         limit.unwrap_or(25),
-        &acquisition::YtDlpMixSource,
+        persist.unwrap_or(true),
     )
-    .await?;
-    if persist.unwrap_or(true) {
-        result.tracks = result
-            .tracks
-            .iter()
-            .map(|track| state.store.cache_track(track))
-            .collect::<Result<Vec<_>>>()?;
-    }
-    Ok(result)
+    .await
 }
 #[tauri::command]
 async fn check_dependencies(state: State<'_, AppState>) -> Result<Vec<Dependency>> {

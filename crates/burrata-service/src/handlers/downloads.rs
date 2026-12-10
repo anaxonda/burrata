@@ -162,9 +162,7 @@ pub(super) fn call<'a>(
                         }),
                     ));
                 }
-                let job = ctx
-                    .acquisition
-                    .retry(&job_id, ctx.store.settings().map_err(CommandError::failed)?)
+                let job = crate::shared::retry_download(&ctx.acquisition, &ctx.store, &job_id)
                     .await
                     .map_err(CommandError::failed)?;
                 json!({"job":safe_job(job)})

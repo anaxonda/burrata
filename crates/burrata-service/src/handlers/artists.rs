@@ -55,26 +55,16 @@ pub(super) fn call<'a>(
             "get_release_tracks" => {
                 let artist = artist_arg(&a)?;
                 let release = release_arg(&a)?;
-                let tracks = if release.release.provider == "bandcamp" {
-                    burrata_providers::collection_sources::get_bandcamp_release_tracks(
-                        &release.source_url,
-                        &release.release.id,
-                    )
-                    .await
-                } else {
-                    ctx.artists
-                        .get_release_tracks(&release, &artist, &credentials(ctx).await?)
-                        .await
-                }
+                let tracks = crate::shared::release_tracks(
+                    &ctx.store,
+                    &ctx.artists,
+                    &release,
+                    Some(&artist),
+                    &credentials(ctx).await?,
+                )
+                .await
                 .map_err(CommandError::failed)?;
-                let mut saved = Vec::with_capacity(tracks.len());
-                for track in tracks {
-                    let track = ctx
-                        .store
-                        .cache_track(&track)
-                        .map_err(CommandError::failed)?;
-                    saved.push(safe_track(track));
-                }
+                let saved: Vec<_> = tracks.into_iter().map(safe_track).collect();
                 let total = saved.len();
                 json!({"tracks":saved,"total":total})
             }

@@ -68,20 +68,15 @@ pub(super) fn call<'a>(
                         CommandError::invalid_argument("A YouTube seed candidate is required")
                     })?)
                     .map_err(|e| CommandError::invalid_argument(e.to_string()))?;
-                let mut result = burrata_providers::radio::start_song_radio(
+                let result = crate::shared::song_radio(
+                    &ctx.store,
                     &track,
                     &candidate,
-                    &ctx.store.settings().map_err(CommandError::failed)?,
                     usize_arg(&a, "limit", 50)?.unwrap_or(25),
-                    &burrata_providers::acquisition::YtDlpMixSource,
+                    true,
                 )
                 .await
                 .map_err(CommandError::failed)?;
-                result.tracks = result
-                    .tracks
-                    .iter()
-                    .map(|item| ctx.store.cache_track(item).map_err(CommandError::failed))
-                    .collect::<std::result::Result<Vec<_>, _>>()?;
                 json!(result)
             }
             "preview_artist_links" => {
