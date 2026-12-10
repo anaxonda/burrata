@@ -8,6 +8,9 @@
   import { createOwnershipCache, ownedTrackIds } from "./lib/local-ownership";
   import { SOURCE_OPENER, type SourceOpener } from "./lib/source-opening";
   import { call } from "./lib/api";
+  import NoteMark from "./NoteMark.svelte";
+  import { NO_MARKERS, NOTES_CHANGED_EVENT, noteMarkers, noteRowRef, type NoteMarkerSet } from "./lib/notes";
+  import { openNoteEditor } from "./lib/note-editor";
   import type { ArtistRef } from "./lib/artist-types";
   import type { Track } from "./lib/types";
   import YoutubeVideoDescription from "./YoutubeVideoDescription.svelte";
@@ -51,7 +54,7 @@
   type ClassicalCredit = NonNullable<ReturnType<typeof classicalTrackDisplay>>["credits"][number];
   let {
     tracks, orderedRows, videoDescription, classicalHeading = "work", onPlay, onPlayWork, onDownload, onFavorite, onNext, onQueue, onPlaylist, onArtist, onAlbum, onInfo, showLibraryStatus = false, libraryMembership, showProviderCounts = false, showUpcomingAvailability = false,
-    onContext, onSelect, onRowSelect, onAddSelectedToPlaylist, onQueueSelected, onInvertSelection, selectionContext, selectionKeys, rowKeys, selectionTracks, selectionTrackKeys, selectedTrackIds = [], selectedTrackId, focusedRowKey, selectionLabel, trackTitle, selectionMode: controlledSelectionMode, position, meta, timestamp, playingTrack, bufferingTrack, isCurrentRow, playingTrackId = "", bufferingTrackId = "", playingFromStream, paused = false, playbackFailed = false, listLabel = "Tracks", logicalRowCount, initialScroll, onScroll, virtualizationThreshold = 200, fixedRowHeight, presentation = "default", reorderable = false, reorderCount, onReorder,
+    onContext, onSelect, onRowSelect, onAddSelectedToPlaylist, onQueueSelected, onInvertSelection, selectionContext, selectionKeys, rowKeys, selectionTracks, selectionTrackKeys, selectedTrackIds = [], selectedTrackId, focusedRowKey, selectionLabel, trackTitle, selectionMode: controlledSelectionMode, position, meta, timestamp, playingTrack, bufferingTrack, isCurrentRow, playingTrackId = "", bufferingTrackId = "", playingFromStream, paused = false, playbackFailed = false, listLabel = "Tracks", logicalRowCount, initialScroll, onScroll, virtualizationThreshold = 200, fixedRowHeight, presentation = "default", reorderable = false, reorderCount, onReorder, notesPlaylistId = null, showNotes = true,
   }: {
     tracks: Track[];
     showLibraryStatus?: boolean;
@@ -115,6 +118,10 @@
     reorderCount?: number;
     /** Called with zero-based persisted occurrence indices (not track IDs). */
     onReorder?: (from: number, to: number) => void | Promise<void>;
+    /** Local playlist the rows belong to; enables playlist-entry notes. */
+    notesPlaylistId?: string | null;
+    /** Show note markers and offer "Add note…". */
+    showNotes?: boolean;
     virtualizationThreshold?: number;
     fixedRowHeight?: number;
     initialScroll?: number;
@@ -141,6 +148,37 @@
       window.removeEventListener("library-changed", refresh);
       window.removeEventListener("ownership-changed", refresh);
     };
+  });
+  let noteSets = $state(new Map<string, NoteMarkerSet>());
+  let notesRevision = $state(0);
+  const noteKey = (track: Track, position: number | null) => `${track.id}@${position ?? ""}`;
+  const notePosition = (track: Track) => {
+    const position = notesPlaylistId ? playlistPosition(track) : null;
+    return position === null ? null : position - 1;
+  };
+  onMount(() => {
+    const refresh = () => notesRevision++;
+    window.addEventListener(NOTES_CHANGED_EVENT, refresh);
+    return () => window.removeEventListener(NOTES_CHANGED_EVENT, refresh);
+  });
+  $effect(() => {
+    void notesRevision;
+    if (!showNotes) return;
+    const indexes: number[] = [];
+    for (const row of visibleRows) {
+      if (row.kind === "track") indexes.push(row.trackIndex);
+      else if (row.kind === "work") row.programme.tracks.forEach((_, offset) => indexes.push(row.programme.startIndex + offset));
+    }
+    const rows = indexes.flatMap(index => { const track = tracks[index]; return track ? [{ track, position: notePosition(track) }] : []; });
+    if (!rows.length) return;
+    let current = true;
+    void noteMarkers(rows.map(({ track, position }) => noteRowRef(track, position ?? undefined)), notesPlaylistId)
+      .then(sets => {
+        if (!current || !Array.isArray(sets)) return;
+        noteSets = new Map(rows.map(({ track, position }, i) => [noteKey(track, position), sets[i] ?? NO_MARKERS]));
+      })
+      .catch(() => {});
+    return () => { current = false; };
   });
   let menu = $state<{track: Track; index: number; event: MouseEvent; anchor: {x: number; y: number}} | null>(null);
   let scrollTop = $state(0);
@@ -424,7 +462,7 @@
     <li data-track-index={index} data-row-key={displayRow.key} class:focused-history-occurrence={focusedRowKey === displayRow.key} class:current class:buffering class:failed class:paused={current && paused} class:selected={selectedOccurrence} class:playlist-drop-target={draggedPlaylistPosition !== null && draggedPlaylistPosition !== occurrencePosition} title={timestamp?.(track, index)?.full} aria-current={focusedRowKey === displayRow.key ? "location" : current ? "true" : undefined} oncontextmenu={(event) => openActions(track, index, event)} ondragover={(event) => { if (canReorderPlaylist && draggedPlaylistPosition !== null && occurrencePosition !== null && draggedPlaylistPosition !== occurrencePosition) { event.preventDefault(); if (event.dataTransfer) event.dataTransfer.dropEffect = "move"; } }} ondrop={(event) => { event.preventDefault(); if (!canReorderPlaylist || draggedPlaylistPosition === null || occurrencePosition === null) return; const fromPosition = draggedPlaylistPosition; const bounds = (event.currentTarget as HTMLElement).getBoundingClientRect(); const after = event.clientY >= bounds.top + bounds.height / 2; const destination = playlistDropIndex(fromPosition, occurrencePosition, after); draggedPlaylistPosition = null; if (destination !== null) void movePlaylistOccurrence(track, fromPosition, destination); }}>
       {#if showSelection && (onSelect || onAddSelectedToPlaylist)}<input class="select-track" type="checkbox" checked={selectedOccurrence} aria-label={selectionLabel?.(track,index) ?? (onAddSelectedToPlaylist ? `Select ${track.title} for playlist` : `Select ${track.title}`)} onclick={(event) => { event.stopPropagation(); if (onSelect) onSelect(track, event, index); }} onchange={(event) => { event.stopPropagation(); if (onAddSelectedToPlaylist) togglePlaylistSelection(selectionKey(track,index)); }} />{/if}
       {#if canReorderPlaylist && showSelection}<button type="button" class="playlist-reorder-handle" draggable={!reorderingPlaylist} disabled={reorderingPlaylist} aria-label={`Reorder ${track.title} at position ${occurrencePosition}; use Up and Down arrow keys`} aria-keyshortcuts="ArrowUp ArrowDown" title="Drag to reorder, or use the Up and Down arrow keys" onkeydown={(event) => occurrencePosition && reorderPlaylistFromHandle(event, track, occurrencePosition)} ondragstart={(event) => { if (occurrencePosition === null) { event.preventDefault(); return; } draggedPlaylistPosition = occurrencePosition; event.dataTransfer?.setData("text/plain", "burrata-playlist-row"); if (event.dataTransfer) event.dataTransfer.effectAllowed = "move"; }} ondragend={() => draggedPlaylistPosition = null}>⠿</button>{/if}
-      {#if position || presentation === "playlist"}<div class="position-slot"><span class="track-position row-number">{position?.(track, index) ?? index + 1}</span>{#if presentation === "playlist" && onPlay && !upcomingYoutube}<button class="position-play row-play" class:buffering aria-busy={buffering} class:paused={current && paused} aria-label={buffering ? `Buffering ${track.title}` : `Play ${track.title}`} title={buffering ? "Buffering audio" : "Play audio"} onclick={() => onPlay?.(track, tracks, index)}>{#if buffering}<BufferingSpinner />{:else}▶{/if}</button>{/if}{#if presentation === "playlist"}{@render playbackStatus()}{/if}</div>{/if}
+      {#if position || presentation === "playlist"}<div class="position-slot"><span class="track-position row-number">{position?.(track, index) ?? index + 1}</span>{#if noteSets.get(noteKey(track, notePosition(track)))?.entry}<NoteMark kind="entry" {track} playlistId={notesPlaylistId} position={notePosition(track)} />{/if}{#if presentation === "playlist" && onPlay && !upcomingYoutube}<button class="position-play row-play" class:buffering aria-busy={buffering} class:paused={current && paused} aria-label={buffering ? `Buffering ${track.title}` : `Play ${track.title}`} title={buffering ? "Buffering audio" : "Play audio"} onclick={() => onPlay?.(track, tracks, index)}>{#if buffering}<BufferingSpinner />{:else}▶{/if}</button>{/if}{#if presentation === "playlist"}{@render playbackStatus()}{/if}</div>{/if}
       <span class="artwork placeholder" aria-hidden="true"><ArtworkImage urls={trackArtworkSources(track)} artworkLookup={trackArtworkLookup(track)} /></span>
       {#if presentation !== "playlist"}{@render playbackStatus()}{/if}
       <div class="track-copy">
@@ -438,7 +476,7 @@
         {#snippet titleButton(label: string)}
           <button class="track-title" disabled={upcomingYoutube} aria-label={upcomingYoutube ? `Upcoming YouTube video: ${track.title}` : `Play ${track.title}`} title={trackTitle?.(track, index) ?? track.title} onclick={(event) => { if (event.shiftKey || event.ctrlKey || event.metaKey) onRowSelect?.(track, event, index); else onPlay?.(track, tracks, index); }}>
             <strong>{label}{#if displayVersion}<small>{" "}({displayVersion})</small>{/if}</strong>
-          </button>
+          </button>{#if noteSets.get(noteKey(track, notePosition(track)))?.track}<NoteMark kind="track" {track} playlistId={notesPlaylistId} position={notePosition(track)} />{/if}
         {/snippet}
         {#if classicalRow}
           <div class="classical-heading">
@@ -450,7 +488,7 @@
             <span class="classical-movement">{classicalRow.movement}</span>
             {#if performerCredits.length}<span aria-hidden="true">{" · "}</span>{@render creditLinks(performerCredits)}
             {:else if classicalRow.performers.length}<span aria-hidden="true">{" · "}</span>{#each classicalRow.performers as performer, performerIndex (performer)}{@const name = displayLinkedCredit?.(performer) ?? performer}{#if performerIndex > 0}<span aria-hidden="true">{", "}</span>{/if}{#if onArtist || openCreditArtist}<button class="artist-link" aria-label={`Find recordings by ${performer}`} title={performer} onclick={() => openPerformer(track, performer)}>{name}</button>{:else}<span title={performer}>{name}</span>{/if}{/each}{/if}
-            {#if albumName}<span class="album">{" · "}{#if onAlbum}<button class="album-link" aria-label={`Open album ${albumName}`} aria-busy={albumLookupPending?.(track.id) ?? false} onclick={(event) => { if (albumLookupPending?.(track.id)) return; event.currentTarget.focus({ preventScroll: true }); onAlbum?.(track); }}>{#if albumLookupPending?.(track.id)}Finding album…{:else}{albumName}{/if}</button>{:else}{albumName}{/if}</span>{/if}
+            {#if albumName}<span class="album">{" · "}{#if onAlbum}<button class="album-link" aria-label={`Open album ${albumName}`} aria-busy={albumLookupPending?.(track.id) ?? false} onclick={(event) => { if (albumLookupPending?.(track.id)) return; event.currentTarget.focus({ preventScroll: true }); onAlbum?.(track); }}>{#if albumLookupPending?.(track.id)}Finding album…{:else}{albumName}{/if}</button>{:else}{albumName}{/if}{#if noteSets.get(noteKey(track, notePosition(track)))?.album}<NoteMark kind="album" {track} playlistId={notesPlaylistId} position={notePosition(track)} />{/if}</span>{/if}
             {#if availabilityLabel}<span class="local-asset-status" class:local-asset-missing={availabilityLabel === "Not available"}>{availabilityLabel}</span>{/if}
             {#if rowMeta}<span>{" · "}{rowMeta}</span>{/if}
           </div>
@@ -461,8 +499,8 @@
           {#if classical?.movement && classical.workTitle}<span>{classical.workTitle} · </span>{/if}
           {#if classical?.credits.length}
             {@render creditLinks(classical.credits)}
-          {:else if artistName}{@const shownArtist = shortArtistCredit(artistName)}{#if onArtist}<button class="artist-link" aria-label={`Find recordings by ${artistName}`} title={featuredArtist ? "Featured artist from the video title" : shownArtist.truncated ? shownArtist.full : undefined} onclick={() => onArtist?.(track)}>{shownArtist.text}</button>{:else}<span title={featuredArtist ? "Featured artist from the video title" : shownArtist.truncated ? shownArtist.full : undefined}>{shownArtist.text}</span>{/if}{/if}
-          {#if albumName}<span class="album">{artistName || classical?.credits.length ? " · " : ""}{#if onAlbum}<button class="album-link" aria-label={`Open album ${albumName}`} aria-busy={albumLookupPending?.(track.id) ?? false} onclick={(event) => { if (albumLookupPending?.(track.id)) return; event.currentTarget.focus({ preventScroll: true }); onAlbum?.(track); }}>{#if albumLookupPending?.(track.id)}Finding album…{:else}{albumName}{/if}</button>{:else}{albumName}{/if}</span>{/if}
+          {:else if artistName}{@const shownArtist = shortArtistCredit(artistName)}{#if onArtist}<button class="artist-link" aria-label={`Find recordings by ${artistName}`} title={featuredArtist ? "Featured artist from the video title" : shownArtist.truncated ? shownArtist.full : undefined} onclick={() => onArtist?.(track)}>{shownArtist.text}</button>{:else}<span title={featuredArtist ? "Featured artist from the video title" : shownArtist.truncated ? shownArtist.full : undefined}>{shownArtist.text}</span>{/if}{#if noteSets.get(noteKey(track, notePosition(track)))?.artist}<NoteMark kind="artist" {track} playlistId={notesPlaylistId} position={notePosition(track)} />{/if}{/if}
+          {#if albumName}<span class="album">{artistName || classical?.credits.length ? " · " : ""}{#if onAlbum}<button class="album-link" aria-label={`Open album ${albumName}`} aria-busy={albumLookupPending?.(track.id) ?? false} onclick={(event) => { if (albumLookupPending?.(track.id)) return; event.currentTarget.focus({ preventScroll: true }); onAlbum?.(track); }}>{#if albumLookupPending?.(track.id)}Finding album…{:else}{albumName}{/if}</button>{:else}{albumName}{/if}{#if noteSets.get(noteKey(track, notePosition(track)))?.album}<NoteMark kind="album" {track} playlistId={notesPlaylistId} position={notePosition(track)} />{/if}</span>{/if}
           {#if availabilityLabel}<span class="local-asset-status" class:local-asset-missing={availabilityLabel === "Not available"}>{availabilityLabel}</span>{/if}
           {#if rowMeta}<span>{artistName || albumName ? " · " : ""}{rowMeta}</span>{/if}
           {#if upcomingYoutube}<span>{artistName || albumName || rowMeta ? " · " : ""}Upcoming on YouTube</span>{/if}
@@ -498,6 +536,7 @@
     onDownload={onDownload ? () => onDownload(selected.track) : undefined} onDetails={onInfo ? () => onInfo(selected.track) : undefined}
     onArtist={onArtist ? () => onArtist(selected.track) : undefined} onOpenSource={() => void openTrackSource(selected.track)}
     onSelect={onSelect || onAddSelectedToPlaylist ? () => selectMenuTrack(selected.track, selected.index, selected.event) : undefined}
+    onAddNote={showNotes ? () => openNoteEditor({ track: selected.track, playlistId: notesPlaylistId, position: notePosition(selected.track) }) : undefined}
     onGoToAlbum={onAlbum ? () => onAlbum(selected.track) : undefined} onGoToAlbumUnavailable={!onAlbum} />
 {/if}
 

@@ -1,0 +1,179 @@
+import { call } from "./api";
+import type { Track } from "./types";
+
+export type NoteKind = "artist" | "album" | "track" | "playlist" | "playlist_entry";
+
+/** Mirrors storage::notes::Note plus the service's level label. */
+export type Note = {
+  id: string;
+  targetKind: NoteKind;
+  targetKey: string;
+  targetLabel: string;
+  body: string;
+  positionSeconds?: number;
+  createdAt: string;
+  updatedAt: string;
+  level?: string;
+};
+
+export type NoteMarkerSet = { entry: boolean; track: boolean; album: boolean; artist: boolean };
+export const NO_MARKERS: NoteMarkerSet = { entry: false, track: false, album: false, artist: false };
+
+export const NOTES_CHANGED_EVENT = "notes-changed";
+
+/** Where a note is shown. Colour and shape both differ so no legend is needed. */
+export type MarkerKind = "entry" | "track" | "album" | "artist";
+export const MARKER_GLYPH: Record<MarkerKind, string> = { entry: "▣", track: "✎", album: "●", artist: "●" };
+export const MARKER_LABEL: Record<MarkerKind, string> = {
+  entry: "Note about this playlist entry",
+  track: "Note about this track",
+  album: "Note about this album",
+  artist: "Note about this artist",
+};
+export const LEVEL_LABEL: Record<NoteKind, string> = {
+  playlist_entry: "Only in this playlist",
+  playlist: "Playlist",
+  track: "This track",
+  album: "Album",
+  artist: "Artist",
+};
+
+/** Markers a row shows, in reading order (entry marker leads the row). */
+export function activeMarkers(set: NoteMarkerSet | undefined): MarkerKind[] {
+  if (!set) return [];
+  return (["entry", "track", "album", "artist"] as const).filter(kind => set[kind]);
+}
+
+export const markerNoteKind = (kind: MarkerKind): NoteKind => (kind === "entry" ? "playlist_entry" : kind);
+
+export type NoteLevelChoice = { kind: NoteKind; label: string; description: string };
+
+/**
+ * Levels the editor offers for a track. In a playlist the entry level is
+ * offered first and is the default ("Only in this playlist"); elsewhere the
+ * track is the default.
+ */
+export function noteLevelChoices(context: { inPlaylist: boolean; hasAlbum: boolean; hasArtist: boolean }): NoteLevelChoice[] {
+  const choices: NoteLevelChoice[] = [];
+  if (context.inPlaylist) choices.push({ kind: "playlist_entry", label: "Only in this playlist", description: "Why this track is in this list; not shown elsewhere" });
+  choices.push({ kind: "track", label: context.inPlaylist ? "About this track (everywhere)" : "This track", description: "Shown wherever this recording appears, from any source" });
+  if (context.hasAlbum) choices.push({ kind: "album", label: "The album", description: "Shown on every track of this album" });
+  if (context.hasArtist) choices.push({ kind: "artist", label: "The artist", description: "Shown on the artist and all their tracks" });
+  return choices;
+}
+
+export function defaultNoteLevel(context: { inPlaylist: boolean }): NoteKind {
+  return context.inPlaylist ? "playlist_entry" : "track";
+}
+
+export type NoteRowRef = { trackId: string; title: string; artist: string; album?: string | null; albumArtist?: string | null; position?: number };
+
+export function noteRowRef(track: Track, position?: number): NoteRowRef {
+  return { trackId: track.id, title: track.title, artist: track.artist, album: track.album ?? null, albumArtist: track.albumArtist ?? null, ...(position === undefined ? {} : { position }) };
+}
+
+export async function noteMarkers(rows: NoteRowRef[], playlistId?: string | null): Promise<NoteMarkerSet[]> {
+  return (await call<NoteMarkerSet[]>("notes_markers", { rows, playlistId: playlistId ?? null })) ?? [];
+}
+export const noteStack = (args: Record<string, unknown>) => call<{ notes: Note[] }>("notes_get", { args });
+export const noteFor = (args: Record<string, unknown>) => call<{ note: Note | null; kind: NoteKind; targetKey: string }>("notes_get", { args });
+export const listNotes = (args: { kind?: NoteKind; query?: string; limit?: number; cursor?: string } = {}) =>
+  call<{ notes: Note[]; total: number; nextCursor: string | null }>("notes_list", { args });
+
+export function notifyNotesChanged() {
+  window.dispatchEvent(new CustomEvent(NOTES_CHANGED_EVENT));
+}
+export async function saveNote(args: Record<string, unknown>): Promise<Note> {
+  const result = await call<{ note: Note }>("notes_set", { args });
+  notifyNotesChanged();
+  return result.note;
+}
+export async function removeNote(args: Record<string, unknown>): Promise<boolean> {
+  const result = await call<{ deleted: boolean }>("notes_delete", { args });
+  notifyNotesChanged();
+  return result.deleted;
+}
+
+// --- Safe markdown subset: paragraphs, **bold**, *italic*, [links](https://…), lists. No HTML, no images.
+
+export type NoteInline =
+  | { kind: "text"; text: string }
+  | { kind: "bold"; children: NoteInline[] }
+  | { kind: "italic"; children: NoteInline[] }
+  | { kind: "link"; href: string; text: string };
+export type NoteBlock =
+  | { kind: "paragraph"; children: NoteInline[] }
+  | { kind: "list"; ordered: boolean; items: NoteInline[][] };
+
+const SAFE_LINK = /^(https?:\/\/[^\s<>"']+|mailto:[^\s<>"']+)$/i;
+
+/** Only http(s) and mailto links are ever produced; anything else stays text. */
+export function safeNoteLink(href: string): string | null {
+  const trimmed = href.trim();
+  return SAFE_LINK.test(trimmed) ? trimmed : null;
+}
+
+export function parseInline(source: string, depth = 0): NoteInline[] {
+  const out: NoteInline[] = [];
+  let text = "";
+  const flush = () => { if (text) { out.push({ kind: "text", text }); text = ""; } };
+  let index = 0;
+  while (index < source.length) {
+    const rest = source.slice(index);
+    let match: RegExpExecArray | null;
+    if (depth < 3 && (match = /^\*\*([^*]+?)\*\*/.exec(rest) ?? /^__([^_]+?)__/.exec(rest))) {
+      flush(); out.push({ kind: "bold", children: parseInline(match[1]!, depth + 1) }); index += match[0].length; continue;
+    }
+    if (depth < 3 && (match = /^\*([^*\s][^*]*?)\*/.exec(rest) ?? /^_([^_\s][^_]*?)_(?![A-Za-z0-9])/.exec(rest))) {
+      if (index === 0 || !/[A-Za-z0-9]/.test(source[index - 1]!) || rest[0] === "*") {
+        flush(); out.push({ kind: "italic", children: parseInline(match[1]!, depth + 1) }); index += match[0].length; continue;
+      }
+    }
+    if ((match = /^\[([^\]\n]{1,200})\]\(([^)\s]{1,2000})\)/.exec(rest))) {
+      const href = safeNoteLink(match[2]!);
+      if (href) { flush(); out.push({ kind: "link", href, text: match[1]! }); index += match[0].length; continue; }
+    }
+    if ((match = /^(https?:\/\/[^\s<>"')\]]+[^\s<>"')\].,;:!?])/.exec(rest))) {
+      const href = safeNoteLink(match[1]!);
+      if (href) { flush(); out.push({ kind: "link", href, text: match[1]! }); index += match[1]!.length; continue; }
+    }
+    text += source[index]; index++;
+  }
+  flush();
+  return out;
+}
+
+export function parseNoteMarkdown(body: string): NoteBlock[] {
+  const blocks: NoteBlock[] = [];
+  let paragraph: string[] = [];
+  let list: { ordered: boolean; items: NoteInline[][] } | null = null;
+  const endParagraph = () => {
+    if (paragraph.length) blocks.push({ kind: "paragraph", children: parseInline(paragraph.join("\n")) });
+    paragraph = [];
+  };
+  const endList = () => { if (list) blocks.push({ kind: "list", ordered: list.ordered, items: list.items }); list = null; };
+  for (const raw of body.replace(/\r\n?/g, "\n").split("\n")) {
+    const line = raw.trimEnd();
+    const bullet = /^\s{0,3}[-*+]\s+(.*)$/.exec(line);
+    const numbered = /^\s{0,3}\d{1,3}[.)]\s+(.*)$/.exec(line);
+    if (bullet || numbered) {
+      endParagraph();
+      const ordered = Boolean(numbered);
+      if (list && list.ordered !== ordered) endList();
+      list ??= { ordered, items: [] };
+      list.items.push(parseInline((bullet ?? numbered)![1]!));
+    } else if (!line.trim()) {
+      endParagraph(); endList();
+    } else {
+      endList(); paragraph.push(line);
+    }
+  }
+  endParagraph(); endList();
+  return blocks;
+}
+
+/** First line of a note without markdown syntax, for list rows and tooltips. */
+export function noteSummary(body: string, max = 140): string {
+  const plain = body.replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/[*_`#>]+/g, "").replace(/^\s*[-+]\s+/gm, "").replace(/\s+/g, " ").trim();
+  return plain.length > max ? `${plain.slice(0, max - 1)}…` : plain;
+}
