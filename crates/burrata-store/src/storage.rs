@@ -4169,6 +4169,41 @@ impl Store {
         provider: Option<&str>,
         added_from: Option<&str>,
     ) -> Result<(Vec<Track>, usize, Option<SortAvailabilityState>, bool)> {
+        self.list_tracks_page_filtered(
+            view,
+            collection_id,
+            limit,
+            offset,
+            query,
+            sort_field,
+            direction,
+            min_duration_seconds,
+            max_duration_seconds,
+            availability,
+            provider,
+            added_from,
+            false,
+        )
+    }
+
+    /// Like `list_tracks_page_with_sort_state_and_origin`; `has_note` keeps only
+    /// tracks that carry a note (track, playlist entry, album or artist).
+    pub fn list_tracks_page_filtered(
+        &self,
+        view: &str,
+        collection_id: Option<&str>,
+        limit: usize,
+        offset: usize,
+        query: Option<&str>,
+        sort_field: Option<&str>,
+        direction: Option<&str>,
+        min_duration_seconds: Option<u32>,
+        max_duration_seconds: Option<u32>,
+        availability: Option<&str>,
+        provider: Option<&str>,
+        added_from: Option<&str>,
+        has_note: bool,
+    ) -> Result<(Vec<Track>, usize, Option<SortAvailabilityState>, bool)> {
         self.track_page_rows_filtered(
             view,
             collection_id,
@@ -4182,6 +4217,7 @@ impl Store {
             availability,
             provider,
             added_from,
+            has_note,
             true,
             offset == 0 && view != "works",
             true,
@@ -4236,6 +4272,36 @@ impl Store {
         provider: Option<&str>,
         added_from: Option<&str>,
     ) -> Result<(Vec<TrackPrefixEntry>, usize)> {
+        self.list_track_prefix_filtered(
+            view,
+            collection_id,
+            limit,
+            query,
+            sort_field,
+            direction,
+            min_duration_seconds,
+            max_duration_seconds,
+            availability,
+            provider,
+            added_from,
+            false,
+        )
+    }
+    pub fn list_track_prefix_filtered(
+        &self,
+        view: &str,
+        collection_id: Option<&str>,
+        limit: usize,
+        query: Option<&str>,
+        sort_field: Option<&str>,
+        direction: Option<&str>,
+        min_duration_seconds: Option<u32>,
+        max_duration_seconds: Option<u32>,
+        availability: Option<&str>,
+        provider: Option<&str>,
+        added_from: Option<&str>,
+        has_note: bool,
+    ) -> Result<(Vec<TrackPrefixEntry>, usize)> {
         self.track_page_rows_filtered(
             view,
             collection_id,
@@ -4249,6 +4315,7 @@ impl Store {
             availability,
             provider,
             added_from,
+            has_note,
             false,
             false,
             false,
@@ -4300,6 +4367,7 @@ impl Store {
             availability,
             provider,
             None,
+            false,
             hydrate_tracks,
             include_sort_availability,
             allow_sort_pending,
@@ -4319,6 +4387,7 @@ impl Store {
         availability: Option<&str>,
         provider: Option<&str>,
         added_from: Option<&str>,
+        has_note: bool,
         hydrate_tracks: bool,
         include_sort_availability: bool,
         allow_sort_pending: bool,
@@ -4341,6 +4410,7 @@ impl Store {
             availability,
             provider,
             added_from,
+            has_note,
             hydrate_tracks,
             include_sort_availability,
             allow_sort_pending,
@@ -4364,6 +4434,7 @@ impl Store {
         availability: Option<&str>,
         provider: Option<&str>,
         added_from: Option<&str>,
+        has_note: bool,
         hydrate_tracks: bool,
         include_sort_availability: bool,
         allow_sort_pending: bool,
@@ -4386,6 +4457,7 @@ impl Store {
             availability,
             provider,
             added_from,
+            false,
             hydrate_tracks,
             include_sort_availability,
             allow_sort_pending,
@@ -4591,6 +4663,7 @@ impl Store {
         availability: Option<&str>,
         provider: Option<&str>,
         added_from: Option<&str>,
+        has_note: bool,
         hydrate_tracks: bool,
         include_sort_availability: bool,
         allow_sort_pending: bool,
@@ -4981,6 +5054,9 @@ impl Store {
                 values.push(origin.to_owned().into());
             }
         }
+        if has_note {
+            conditions.push(note_filter_condition(&conn, from_sql)?);
+        }
         let where_sql = conditions.join(" AND ");
         // In this view and filter subset, membership and every aggregate input
         // belong to listings. The enforced recording foreign key makes the
@@ -4992,6 +5068,7 @@ impl Store {
             && availability.is_none_or(|value| value == "all")
             && provider.is_none_or(|value| matches!(value, "all" | "personal"))
             && added_from.is_none()
+            && !has_note
         {
             "FROM catalog_listings l"
         } else {
@@ -10016,6 +10093,55 @@ fn listing_duplicate_key(metadata: &serde_json::Value) -> (String, i64) {
         sep = LISTING_SEARCH_SEPARATOR
     );
     (key, pref)
+}
+
+/// SQL condition keeping listings that carry a note: a track note (recording),
+/// a playlist-entry note (ordered playlists), or an album/artist note whose key
+/// derives from the listing's effective metadata exactly as the notes code does.
+fn note_filter_condition(conn: &Connection, from_sql: &str) -> Result<String> {
+    use rusqlite::functions::FunctionFlags;
+    let flags = FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC;
+    conn.create_scalar_function("burrata_note_artist_key", 1, flags, |context| {
+        Ok(context
+            .get::<Option<String>>(0)?
+            .as_deref()
+            .and_then(notes::artist_key))
+    })
+    .map_err(err)?;
+    conn.create_scalar_function("burrata_note_album_key", 2, flags, |context| {
+        let artist = context.get::<Option<String>>(0)?.unwrap_or_default();
+        Ok(context
+            .get::<Option<String>>(1)?
+            .as_deref()
+            .and_then(|album| notes::album_key(&artist, album)))
+    })
+    .map_err(err)?;
+    let kinds = conn
+        .prepare("SELECT DISTINCT target_kind FROM notes")
+        .map_err(err)?
+        .query_map([], |row| row.get::<_, String>(0))
+        .map_err(err)?
+        .collect::<std::result::Result<std::collections::HashSet<_>, _>>()
+        .map_err(err)?;
+    let metadata = "CASE WHEN r.manual_metadata='{}' THEN l.metadata ELSE json_patch(l.metadata,COALESCE(r.manual_metadata,'{}')) END";
+    let mut any = Vec::new();
+    if kinds.contains("track") {
+        any.push("EXISTS(SELECT 1 FROM notes n WHERE n.target_kind='track' AND n.target_key=l.recording_id)".to_owned());
+    }
+    if kinds.contains("playlist_entry") && from_sql.contains("playlist_ordered_entries e") {
+        any.push("EXISTS(SELECT 1 FROM notes n WHERE n.target_kind='playlist_entry' AND n.target_key=e.collection_id||'/'||e.occurrence_id)".to_owned());
+    }
+    if kinds.contains("artist") {
+        any.push(format!("EXISTS(SELECT 1 FROM notes n WHERE n.target_kind='artist' AND n.target_key=burrata_note_artist_key(json_extract({metadata},'$.artist')))"));
+    }
+    if kinds.contains("album") {
+        any.push(format!("EXISTS(SELECT 1 FROM notes n WHERE n.target_kind='album' AND n.target_key=burrata_note_album_key(COALESCE(json_extract({metadata},'$.albumArtist'),json_extract({metadata},'$.artist')),json_extract({metadata},'$.album')))"));
+    }
+    Ok(if any.is_empty() {
+        "0".to_owned()
+    } else {
+        format!("({})", any.join(" OR "))
+    })
 }
 
 fn sort_metadata_projection(track: &Track) -> serde_json::Value {
@@ -18823,6 +18949,7 @@ mod tests {
                                             availability,
                                             provider,
                                             None,
+                                            false,
                                             hydrate,
                                             include,
                                             pending,

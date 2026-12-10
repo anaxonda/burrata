@@ -12,7 +12,7 @@ use crate::{
     support::{dry_run_requested, planned_change},
     CommandError, ErrorCode,
 };
-use burrata_core::{matching, models::Track};
+use burrata_core::models::Track;
 use burrata_store::storage::{
     notes::{entry_note_key, is_note_kind, Note},
     Store,
@@ -29,51 +29,7 @@ pub struct NoteTarget {
     pub label: String,
 }
 
-/// The primary credited artist: text before a featuring/collaboration marker.
-pub fn primary_artist(credit: &str) -> String {
-    let lower = credit.to_lowercase();
-    let mut end = credit.len();
-    for marker in [
-        " feat.",
-        " feat ",
-        " ft.",
-        " ft ",
-        " featuring ",
-        " with ",
-        " vs ",
-        " vs. ",
-        " x ",
-        ",",
-        ";",
-        "(feat",
-        "[feat",
-    ] {
-        if let Some(index) = lower.find(marker) {
-            end = end.min(index);
-        }
-    }
-    credit
-        .get(..end)
-        .unwrap_or(credit)
-        .trim()
-        .trim_end_matches(['(', '['])
-        .trim()
-        .to_owned()
-}
-
-pub fn artist_key(name: &str) -> Option<String> {
-    let key = matching::normalize_single_artist_name(&primary_artist(name));
-    (!key.is_empty()).then(|| format!("name:{key}"))
-}
-
-pub fn album_key(artist: &str, album: &str) -> Option<String> {
-    let album = matching::normalize(album);
-    if album.is_empty() {
-        return None;
-    }
-    let artist = matching::normalize_single_artist_name(&primary_artist(artist));
-    Some(format!("album:{artist}|{album}"))
-}
+pub use burrata_store::storage::notes::{album_key, artist_key, primary_artist};
 
 fn track_label(track: &Track) -> String {
     format!("{} — {}", track.title, track.artist)

@@ -6506,11 +6506,12 @@ async fn list_tracks_page(
     availability: Option<String>,
     provider: Option<String>,
     added_from: Option<String>,
+    has_note: Option<bool>,
 ) -> Result<serde_json::Value> {
     let limit = limit.clamp(1, 1000);
     let store = state.store.clone();
     let result = tokio::task::spawn_blocking(move || {
-        store.list_tracks_page_with_sort_state_and_origin(
+        store.list_tracks_page_filtered(
             if view == "collections" {
                 "collection"
             } else {
@@ -6527,6 +6528,7 @@ async fn list_tracks_page(
             availability.as_deref(),
             provider.as_deref(),
             added_from.as_deref(),
+            has_note.unwrap_or(false),
         )
     })
     .await
@@ -6563,11 +6565,12 @@ async fn list_track_prefix(
     availability: Option<String>,
     provider: Option<String>,
     added_from: Option<String>,
+    has_note: Option<bool>,
 ) -> Result<serde_json::Value> {
     // Store reads run on the blocking pool so lock waits never freeze the main thread.
     let store = state.store.clone();
     tokio::task::spawn_blocking(move || {
-        let (rows, total) = store.list_track_prefix_and_origin(
+        let (rows, total) = store.list_track_prefix_filtered(
             if view == "collections" {
                 "collection"
             } else {
@@ -6583,6 +6586,7 @@ async fn list_track_prefix(
             availability.as_deref(),
             provider.as_deref(),
             added_from.as_deref(),
+            has_note.unwrap_or(false),
         )?;
         Ok(serde_json::json!({"rows":rows,"total":total,"limit":limit}))
     })

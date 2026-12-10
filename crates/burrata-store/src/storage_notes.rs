@@ -50,6 +50,52 @@ pub fn entry_note_key(playlist_id: &str, occurrence_id: &str) -> String {
     format!("{playlist_id}/{occurrence_id}")
 }
 
+/// The primary credited artist: text before a featuring/collaboration marker.
+pub fn primary_artist(credit: &str) -> String {
+    let lower = credit.to_lowercase();
+    let mut end = credit.len();
+    for marker in [
+        " feat.",
+        " feat ",
+        " ft.",
+        " ft ",
+        " featuring ",
+        " with ",
+        " vs ",
+        " vs. ",
+        " x ",
+        ",",
+        ";",
+        "(feat",
+        "[feat",
+    ] {
+        if let Some(index) = lower.find(marker) {
+            end = end.min(index);
+        }
+    }
+    credit
+        .get(..end)
+        .unwrap_or(credit)
+        .trim()
+        .trim_end_matches(['(', '['])
+        .trim()
+        .to_owned()
+}
+
+pub fn artist_key(name: &str) -> Option<String> {
+    let key = burrata_core::matching::normalize_single_artist_name(&primary_artist(name));
+    (!key.is_empty()).then(|| format!("name:{key}"))
+}
+
+pub fn album_key(artist: &str, album: &str) -> Option<String> {
+    let album = burrata_core::matching::normalize(album);
+    if album.is_empty() {
+        return None;
+    }
+    let artist = burrata_core::matching::normalize_single_artist_name(&primary_artist(artist));
+    Some(format!("album:{artist}|{album}"))
+}
+
 fn split_entry_key(key: &str) -> Option<(&str, &str)> {
     key.rsplit_once('/')
         .filter(|(playlist, occurrence)| !playlist.is_empty() && !occurrence.is_empty())
@@ -643,5 +689,134 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["artist", "album"]
         );
+    }
+
+    fn ids_of(store: &Store, view: &str, collection: Option<&str>, has_note: bool) -> Vec<String> {
+        store
+            .list_tracks_page_filtered(
+                view, collection, 50, 0, None, None, None, None, None, None, None, None, has_note,
+            )
+            .unwrap()
+            .0
+            .into_iter()
+            .map(|t| t.id)
+            .collect()
+    }
+
+    #[test]
+    fn has_note_filter_matches_track_entry_album_and_artist_notes() {
+        let (_dir, store) = store();
+        let mut tracks = Vec::new();
+        for (id, artist, album) in [
+            ("aaaaaaaaaaa", "Plain", None),
+            ("bbbbbbbbbbb", "Fred again.. feat. Someone", None),
+            ("ccccccccccc", "Other", Some("Kind of Blue")),
+            ("ddddddddddd", "Nobody", None),
+            ("eeeeeeeeeee", "Nobody", None),
+            ("fffffffffff", "Nobody", Some("Unnoted")),
+        ] {
+            let mut t = track(id);
+            t.artist = artist.into();
+            t.album = album.map(str::to_owned);
+            t.album_artist = album.map(|_| "Miles Davis".to_owned());
+            store.save_track(&t).unwrap();
+            tracks.push(t);
+        }
+        let all = ids_of(&store, "library", None, false);
+        assert_eq!(all.len(), 6);
+        // No notes at all: the filter keeps nothing.
+        assert!(ids_of(&store, "library", None, true).is_empty());
+
+        let recording = store.recording_id(&tracks[0].id).unwrap();
+        store.set_note("track", &recording, "", "t", None).unwrap();
+        store
+            .set_note(
+                "artist",
+                &artist_key("Fred again..").unwrap(),
+                "",
+                "a",
+                None,
+            )
+            .unwrap();
+        store
+            .set_note(
+                "album",
+                &album_key("Miles Davis", "kind of blue").unwrap(),
+                "",
+                "b",
+                None,
+            )
+            .unwrap();
+        let noted = ids_of(&store, "library", None, true);
+        let expected: Vec<String> = all
+            .iter()
+            .filter(|id| tracks[..3].iter().any(|t| &&t.id == id))
+            .cloned()
+            .collect();
+        assert_eq!(
+            noted, expected,
+            "same relative order as the unfiltered list"
+        );
+        assert_eq!(noted.len(), 3);
+
+        let playlist = store.create_collection("Mix").unwrap();
+        store
+            .replace_playlist_entries(
+                &playlist.id,
+                &[tracks[3].clone(), tracks[4].clone(), tracks[0].clone()],
+            )
+            .unwrap();
+        let occurrences = store.list_playlist_occurrences(&playlist.id).unwrap();
+        assert!(ids_of(&store, "collection", Some(&playlist.id), true) == [tracks[0].id.clone()]);
+        store
+            .set_note(
+                "playlist_entry",
+                &entry_note_key(&playlist.id, &occurrences[1].occurrence_id),
+                "",
+                "e",
+                None,
+            )
+            .unwrap();
+        assert_eq!(
+            ids_of(&store, "collection", Some(&playlist.id), true),
+            [tracks[4].id.clone(), tracks[0].id.clone()]
+        );
+        // The entry note does not mark the track elsewhere.
+        assert_eq!(ids_of(&store, "library", None, true).len(), 3);
+        let (_, total, _, _) = store
+            .list_tracks_page_filtered(
+                "collection",
+                Some(&playlist.id),
+                1,
+                0,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                true,
+            )
+            .unwrap();
+        assert_eq!(total, 2);
+        let (prefix, prefix_total) = store
+            .list_track_prefix_filtered(
+                "collection",
+                Some(&playlist.id),
+                10,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                true,
+            )
+            .unwrap();
+        assert_eq!((prefix.len(), prefix_total), (2, 2));
     }
 }
