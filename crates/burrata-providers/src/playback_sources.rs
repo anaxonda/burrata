@@ -5846,6 +5846,11 @@ fn reject_exact_album_overlong(
         trace
             .overlong_pinned_rejected
             .store(true, std::sync::atomic::Ordering::Relaxed);
+        // The rejected pin spent an extraction on a video we never accept; give
+        // it back so the unpinned fallback search can still verify a real
+        // candidate (the direct and ordinary attempts would otherwise exhaust
+        // the ordinary two-extraction budget before any candidate is tried).
+        trace.refund_extraction_attempt();
         return Err(SOURCE_IDENTITY_REJECTED.into());
     }
     Ok(())
@@ -15427,6 +15432,31 @@ mod tests {
             parent_duration_seconds: Some(469.0),
         });
         assert!(reject_exact_album_overlong(&trace, &track, &candidate, &audio).is_ok());
+    }
+
+    /// Live Hussle & Motivate failure: the direct attempt and the ordinary
+    /// extraction of the over-long pinned video used the whole two-extraction
+    /// budget, so the fallback search's accepted candidates were never tried
+    /// and the request ended as recording_identity_mismatch.
+    #[test]
+    fn rejected_overlong_pin_leaves_the_extraction_budget_for_the_fallback_search() {
+        let trace = SourceTrace::new(None, None, None);
+        let (track, candidate, audio) = overlong_fixture(259.0, 469.0);
+        for _ in 0..2 {
+            assert!(trace.try_spend_extraction_for("youtube"));
+            assert!(reject_exact_album_overlong(&trace, &track, &candidate, &audio).is_err());
+        }
+        assert_eq!(trace.extraction_attempts_used(), 0);
+        // The fallback can verify two candidates (e.g. the ATV song, then Topic).
+        assert!(trace.try_spend_extraction_for("youtube"));
+        assert!(trace.try_spend_extraction_for("youtube"));
+        assert!(!trace.try_spend_extraction_for("youtube"));
+        // A pin that is accepted keeps its spent attempt.
+        let trace = SourceTrace::new(None, None, None);
+        let (track, candidate, audio) = overlong_fixture(259.0, 262.0);
+        assert!(trace.try_spend_extraction_for("youtube"));
+        assert!(reject_exact_album_overlong(&trace, &track, &candidate, &audio).is_ok());
+        assert_eq!(trace.extraction_attempts_used(), 1);
     }
 
     #[test]
