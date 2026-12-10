@@ -63,6 +63,9 @@ impl RemoteState {
 
 pub fn router(bus: Arc<EventBus>, state: RemoteState) -> Router {
     let events_state = state.clone();
+    // Streaming accepts device tokens; cookie sessions for the web player come with U4.
+    let stream_service = state.service.clone();
+    let stream_devices = state.devices.clone();
     let auth: events_http::Authenticator =
         Arc::new(move |headers| device(&events_state, headers).is_some());
     Router::new()
@@ -78,6 +81,10 @@ pub fn router(bus: Arc<EventBus>, state: RemoteState) -> Router {
             auth,
             events_http::HEARTBEAT,
             events_http::Privacy::Remote,
+        ))
+        .merge(crate::stream::router(
+            stream_service,
+            crate::stream::device_authorizer(stream_devices),
         ))
 }
 

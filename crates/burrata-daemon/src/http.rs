@@ -49,6 +49,8 @@ pub fn router(
     remote: RemoteState,
 ) -> Router {
     let tokens = Arc::new(tokens);
+    let stream_tokens = tokens.clone();
+    let stream_service = service.clone();
     let events_tokens = tokens.clone();
     let events_remote = remote.clone();
     let auth: events_http::Authenticator = Arc::new(move |headers| {
@@ -73,6 +75,10 @@ pub fn router(
         })
         .layer(DefaultBodyLimit::max(REQUEST_BODY_LIMIT))
         .merge(events_http::router(bus, auth))
+        .merge(crate::stream::router(
+            stream_service,
+            crate::stream::loopback_authorizer(stream_tokens),
+        ))
 }
 
 fn credential_scope(tokens: &Tokens, headers: &HeaderMap) -> Option<Principal> {

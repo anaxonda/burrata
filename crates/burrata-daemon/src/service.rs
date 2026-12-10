@@ -28,6 +28,8 @@ pub struct DaemonService {
     audit: Audit,
     /// Every call that arrived over the network, with the token's name.
     pub remote_audit: RemoteAudit,
+    /// Concurrency and rate limits for `/v1/stream`.
+    pub stream: crate::stream::StreamLimits,
     started: Instant,
     bus: Arc<EventBus>,
 }
@@ -46,6 +48,7 @@ impl DaemonService {
             idempotency: IdempotencyCache::new(),
             audit: Audit::default(),
             remote_audit: RemoteAudit::with_file(data_dir.join(crate::remote::REMOTE_AUDIT_FILE)),
+            stream: crate::stream::StreamLimits::new(data_dir),
             started: Instant::now(),
             bus,
         })
