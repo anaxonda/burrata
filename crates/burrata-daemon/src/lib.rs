@@ -21,6 +21,7 @@ pub mod remote;
 pub mod remote_http;
 pub mod secrets;
 pub mod service;
+pub mod stream;
 pub mod tailscale;
 pub mod tls;
 pub mod tokens;

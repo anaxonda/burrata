@@ -1,0 +1,1242 @@
+//! `GET /v1/stream/{trackId}` and `GET /v1/stream/{trackId}/download`: the
+//! daemon resolves a track's playable source with the playback resolver (the
+//! same policy as the native engine: a registered local file first, else the
+//! provider stream) and hands the audio to the client.
+//!
+//! * The client never sees a provider URL or a filesystem path. Provider URLs
+//!   are often bound to the daemon's IP, so they are always proxied (or read by
+//!   ffmpeg on the daemon), never redirected to.
+//! * Direct pass-through: MP3, FLAC, Opus (Ogg or WebM) and AAC (MP4) sources
+//!   are streamed as they are with the right `Content-Type`. Local files and
+//!   upstream HTTP sources honour a single `Range` (206, `Content-Range`).
+//! * Everything else (WAV, ALAC, Vorbis, unknown containers, encrypted
+//!   sources are refused) and every chapter excerpt is transcoded with the
+//!   resolver's ffmpeg to Opus in WebM (default) or AAC in fragmented MP4
+//!   (`?format=aac`, for Safari). A transcode has no byte ranges
+//!   (`Accept-Ranges: none`); to seek, the client restarts the request with
+//!   `?start=<seconds>` (relative to the track or chapter start). The applied
+//!   offset is echoed in `X-Burrata-Start`. For pass-through sources `start`
+//!   is ignored (`X-Burrata-Start: 0`): use `Range`.
+//! * Chapters: a track with a playback range is served as that range only
+//!   (ffmpeg `-ss`/`-t`), unless the resolved source is already a saved
+//!   excerpt file of exactly that chapter.
+//! * Limits: at most [`MAX_TRANSCODES`] concurrent ffmpeg children (503 +
+//!   `Retry-After` beyond that), a per-caller request window (429), ffmpeg is
+//!   killed when the client disconnects, download temp files live in
+//!   `<data>/stream-tmp` and are removed with the response (stale ones are
+//!   swept at start).
+//! * Headers: `X-Burrata-Duration` (seconds, when known), `X-Burrata-Start`,
+//!   `X-Burrata-Gain-Db` (track loudness gain when a verified measurement
+//!   exists). Query: `format=auto|source|opus|aac`, `start=<s>`, download only
+//!   `tags=0|1`.
+use crate::{service::DaemonService, tokens::Device};
+use axum::{
+    body::Body,
+    extract::{Path, Query, State},
+    http::{header, HeaderMap, HeaderValue, Method, Response, StatusCode},
+    routing::get,
+    Router,
+};
+use burrata_core::models::Track;
+use bytes::Bytes;
+use futures_util::{Stream, StreamExt};
+use serde::Deserialize;
+use std::{
+    collections::HashMap,
+    path::{Path as FsPath, PathBuf},
+    pin::Pin,
+    process::Stdio,
+    sync::{Arc, Mutex},
+    task::{Context, Poll},
+    time::{Duration, Instant},
+};
+use tokio::{
+    io::{AsyncReadExt, AsyncSeekExt},
+    process::{Child, ChildStdout, Command},
+    sync::{OwnedSemaphorePermit, Semaphore},
+};
+use tokio_util::io::ReaderStream;
+
+pub const MAX_TRANSCODES: usize = 2;
+/// Stream and download requests per caller per [`WINDOW`].
+pub const REQUESTS_PER_WINDOW: u32 = 240;
+pub const WINDOW: Duration = Duration::from_secs(60);
+const CHUNK: usize = 64 * 1024;
+const RESOLVE_TIMEOUT: Duration = Duration::from_secs(45);
+const FIRST_BYTE_TIMEOUT: Duration = Duration::from_secs(30);
+const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(20 * 60);
+const TMP_DIR: &str = "stream-tmp";
+
+/// Who is asking (rate-limit key and, for network devices, audit identity).
+#[derive(Clone)]
+pub struct Caller {
+    pub key: String,
+    pub device: Option<Device>,
+}
+
+/// Checks the same credentials as `/v1/call` for this listener.
+pub type Authorizer = Arc<dyn Fn(&HeaderMap) -> Option<Caller> + Send + Sync>;
+
+/// Shared limits and helpers, owned by the [`DaemonService`].
+pub struct StreamLimits {
+    transcodes: Arc<Semaphore>,
+    per_window: u32,
+    windows: Mutex<HashMap<String, (Instant, u32)>>,
+    tmp_dir: PathBuf,
+    client: reqwest::Client,
+}
+
+impl StreamLimits {
+    pub fn new(data_dir: &FsPath) -> Self {
+        Self::with_limits(data_dir, MAX_TRANSCODES, REQUESTS_PER_WINDOW)
+    }
+
+    pub fn with_limits(data_dir: &FsPath, transcodes: usize, per_window: u32) -> Self {
+        let tmp_dir = data_dir.join(TMP_DIR);
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        Self {
+            transcodes: Arc::new(Semaphore::new(transcodes)),
+            per_window,
+            windows: Mutex::new(HashMap::new()),
+            tmp_dir,
+            client: reqwest::Client::builder()
+                .connect_timeout(Duration::from_secs(10))
+                .redirect(reqwest::redirect::Policy::limited(5))
+                .build()
+                .expect("stream http client"),
+        }
+    }
+
+    /// Count one request; the seconds to wait when the window is full.
+    fn admit(&self, key: &str) -> Result<(), u64> {
+        let now = Instant::now();
+        let mut windows = self.windows.lock().unwrap();
+        if windows.len() > 1024 {
+            windows.retain(|_, (start, _)| now.duration_since(*start) < WINDOW);
+        }
+        let entry = windows.entry(key.to_owned()).or_insert((now, 0));
+        if now.duration_since(entry.0) >= WINDOW {
+            *entry = (now, 0);
+        }
+        if entry.1 >= self.per_window {
+            return Err((WINDOW - now.duration_since(entry.0)).as_secs().max(1));
+        }
+        entry.1 += 1;
+        Ok(())
+    }
+
+    /// Transcodes currently running (for tests and diagnostics).
+    pub fn active_transcodes(&self, max: usize) -> usize {
+        max - self.transcodes.available_permits().min(max)
+    }
+}
+
+#[derive(Clone)]
+struct StreamState {
+    service: Arc<DaemonService>,
+    auth: Authorizer,
+}
+
+pub fn router(service: Arc<DaemonService>, auth: Authorizer) -> Router {
+    Router::new()
+        .route("/v1/stream/{id}", get(stream_handler))
+        .route("/v1/stream/{id}/download", get(download_handler))
+        .with_state(StreamState { service, auth })
+}
+
+#[derive(Deserialize, Default)]
+struct StreamQuery {
+    format: Option<String>,
+    start: Option<String>,
+    tags: Option<String>,
+}
+
+async fn stream_handler(
+    State(state): State<StreamState>,
+    Path(id): Path<String>,
+    Query(query): Query<StreamQuery>,
+    method: Method,
+    headers: HeaderMap,
+) -> Response<Body> {
+    serve(state, id, query, method, headers, false).await
+}
+
+async fn download_handler(
+    State(state): State<StreamState>,
+    Path(id): Path<String>,
+    Query(query): Query<StreamQuery>,
+    method: Method,
+    headers: HeaderMap,
+) -> Response<Body> {
+    serve(state, id, query, method, headers, true).await
+}
+
+// ---------------------------------------------------------------- responses
+
+fn error(status: StatusCode, code: &str, message: &str) -> Response<Body> {
+    let body = serde_json::json!({"ok":false,"error":{"code":code,"message":message}});
+    Response::builder()
+        .status(status)
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::CACHE_CONTROL, "no-store")
+        .body(Body::from(body.to_string()))
+        .expect("error response")
+}
+
+fn base_headers(builder: axum::http::response::Builder) -> axum::http::response::Builder {
+    builder
+        .header(header::CACHE_CONTROL, "private, no-store")
+        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+}
+
+// ----------------------------------------------------------------- the plan
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Container {
+    Mp3,
+    Flac,
+    OggOpus,
+    Mp4Aac,
+    WebmOpus,
+}
+
+impl Container {
+    fn content_type(self) -> &'static str {
+        match self {
+            Container::Mp3 => "audio/mpeg",
+            Container::Flac => "audio/flac",
+            Container::OggOpus => "audio/ogg",
+            Container::Mp4Aac => "audio/mp4",
+            Container::WebmOpus => "audio/webm",
+        }
+    }
+    fn extension(self) -> &'static str {
+        match self {
+            Container::Mp3 => "mp3",
+            Container::Flac => "flac",
+            Container::OggOpus => "opus",
+            Container::Mp4Aac => "m4a",
+            Container::WebmOpus => "webm",
+        }
+    }
+    /// Which transcode family the container already is.
+    fn family(self) -> Option<Target> {
+        match self {
+            Container::OggOpus | Container::WebmOpus => Some(Target::Opus),
+            Container::Mp4Aac => Some(Target::Aac),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Target {
+    Opus,
+    Aac,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Format {
+    Auto,
+    Source,
+    Opus,
+    Aac,
+}
+
+fn parse_format(value: Option<&str>) -> Option<Format> {
+    match value.map(str::to_ascii_lowercase).as_deref() {
+        None | Some("") | Some("auto") => Some(Format::Auto),
+        Some("source") | Some("original") => Some(Format::Source),
+        Some("opus") | Some("webm") => Some(Format::Opus),
+        Some("aac") | Some("mp4") | Some("m4a") => Some(Format::Aac),
+        _ => None,
+    }
+}
+
+fn codec_is_aac(codec: &str) -> bool {
+    let codec = codec.to_ascii_lowercase();
+    codec.contains("aac") || codec.contains("mp4a.40") || codec == "m4a"
+}
+
+fn codec_is_opus(codec: &str) -> bool {
+    codec.to_ascii_lowercase().contains("opus")
+}
+
+/// Browser-playable container of a local file from its first bytes and the
+/// registered codec (MP4/WebM need the codec: both can hold other audio).
+fn classify_head(head: &[u8], codec: Option<&str>) -> Option<Container> {
+    if head.starts_with(b"ID3") || (head.len() > 1 && head[0] == 0xFF && head[1] & 0xE0 == 0xE0) {
+        return Some(Container::Mp3);
+    }
+    if head.starts_with(b"fLaC") {
+        return Some(Container::Flac);
+    }
+    if head.starts_with(b"OggS") {
+        return head
+            .windows(8)
+            .take(128)
+            .any(|window| window == b"OpusHead")
+            .then_some(Container::OggOpus);
+    }
+    if head.len() >= 8 && &head[4..8] == b"ftyp" {
+        return codec.filter(|c| codec_is_aac(c)).map(|_| Container::Mp4Aac);
+    }
+    if head.starts_with(&[0x1A, 0x45, 0xDF, 0xA3]) {
+        return codec
+            .filter(|c| codec_is_opus(c))
+            .map(|_| Container::WebmOpus);
+    }
+    None
+}
+
+/// Browser-playable container of an HTTP source from the resolver's hint.
+fn classify_hint(mime: Option<&str>, codec: Option<&str>) -> Option<Container> {
+    let mime = mime?.split(';').next()?.trim().to_ascii_lowercase();
+    match mime.as_str() {
+        "audio/mpeg" | "audio/mp3" => Some(Container::Mp3),
+        "audio/flac" | "audio/x-flac" => Some(Container::Flac),
+        "audio/ogg" | "application/ogg" => codec
+            .filter(|c| codec_is_opus(c))
+            .map(|_| Container::OggOpus),
+        "audio/mp4" | "audio/x-m4a" => codec.filter(|c| codec_is_aac(c)).map(|_| Container::Mp4Aac),
+        "audio/webm" => codec
+            .filter(|c| codec_is_opus(c))
+            .map(|_| Container::WebmOpus),
+        _ => None,
+    }
+}
+
+enum Origin {
+    File(PathBuf),
+    Http {
+        url: String,
+        headers: Vec<(String, String)>,
+    },
+}
+
+struct Plan {
+    origin: Origin,
+    ffmpeg: PathBuf,
+    direct: Option<Container>,
+    /// Chapter bounds within the source, in seconds.
+    range: Option<(f64, f64)>,
+    duration: Option<f64>,
+    gain_db: Option<f64>,
+}
+
+struct PlanError(Response<Body>);
+
+fn unavailable() -> PlanError {
+    PlanError(error(
+        StatusCode::NOT_FOUND,
+        "SOURCE_UNAVAILABLE",
+        "No playable source is available for this track",
+    ))
+}
+
+async fn plan_for(service: &Arc<DaemonService>, id: &str) -> Result<(Track, Plan), PlanError> {
+    let ctx = &service.ctx;
+    let store = ctx.store.clone();
+    let owned_id = id.to_owned();
+    let track = tokio::task::spawn_blocking(move || store.get_track(&owned_id))
+        .await
+        .map_err(|_| unavailable())?
+        .map_err(|_| unavailable())?
+        .ok_or_else(|| PlanError(error(StatusCode::NOT_FOUND, "NOT_FOUND", "No such track")))?;
+    let mut track = track;
+    if let Err(reason) = burrata_providers::chapter_hydration::hydrate_chapter_range(&mut track) {
+        eprintln!("burrata-daemon: stream {id}: {reason}");
+        return Err(unavailable());
+    }
+    // Kept alive for the resolver; cancelled never (the request future is
+    // dropped instead when the client disconnects).
+    let (_cancel_tx, cancel) = tokio::sync::watch::channel(false);
+    let resolved = tokio::time::timeout(
+        RESOLVE_TIMEOUT,
+        burrata_providers::playback_sources::resolve(
+            &ctx.store,
+            &ctx.acquisition,
+            &track,
+            None,
+            cancel,
+        ),
+    )
+    .await
+    .map_err(|_| unavailable())?
+    .map_err(|reason| {
+        // Server log only: the reason may name local paths.
+        eprintln!("burrata-daemon: stream {id}: cannot resolve a source: {reason}");
+        unavailable()
+    })?;
+    if resolved.source.cenc.is_some() {
+        return Err(PlanError(error(
+            StatusCode::NOT_IMPLEMENTED,
+            "UNSUPPORTED_SOURCE",
+            "This source is encrypted and cannot be streamed to a remote client",
+        )));
+    }
+    let source = &resolved.source;
+    let hint = source.decoder_hint.as_ref();
+    let quality_codec = resolved.quality["codec"].as_str().map(str::to_owned);
+    let codec = hint.and_then(|hint| hint.codec.clone()).or(quality_codec);
+
+    // Chapter excerpt: serve only the range unless the source already is a
+    // saved excerpt file.
+    let mut range = track
+        .playback_range
+        .as_ref()
+        .map(|range| (range.start_time, range.end_time));
+    let asset_id = resolved.quality["assetId"].as_str().map(str::to_owned);
+    let mut gain_db = None;
+    if let Some(asset_id) = asset_id.clone() {
+        let store = ctx.store.clone();
+        let asset = tokio::task::spawn_blocking(move || store.get_asset_by_id(&asset_id))
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .flatten();
+        if let Some(asset) = asset {
+            if asset.track.playback_range.is_some() || asset.track.provenance["chapter"].is_object()
+            {
+                range = None;
+            }
+            if range.is_none() {
+                gain_db = loudness_gain_db(&ctx.store, &asset);
+            }
+        }
+    }
+
+    let (origin, direct) = if source.is_http() {
+        let direct = classify_hint(hint.and_then(|h| h.mime_type.as_deref()), codec.as_deref());
+        (
+            Origin::Http {
+                url: source.input.clone(),
+                headers: source.headers.clone(),
+            },
+            direct,
+        )
+    } else {
+        let path = PathBuf::from(source.input.trim_start_matches("file://"));
+        let head = read_head(&path).await.ok_or_else(unavailable)?;
+        let direct = classify_head(&head, codec.as_deref());
+        (Origin::File(path), direct)
+    };
+    let duration = match range {
+        Some((start, end)) => Some(end - start),
+        None => resolved.duration.or(track.duration_seconds),
+    };
+    Ok((
+        track,
+        Plan {
+            origin,
+            ffmpeg: source.ffmpeg.clone(),
+            direct: if range.is_some() { None } else { direct },
+            range,
+            duration,
+            gain_db,
+        },
+    ))
+}
+
+async fn read_head(path: &FsPath) -> Option<Vec<u8>> {
+    let mut file = tokio::fs::File::open(path).await.ok()?;
+    let mut head = vec![0u8; 256];
+    let mut filled = 0;
+    while filled < head.len() {
+        let read = file.read(&mut head[filled..]).await.ok()?;
+        if read == 0 {
+            break;
+        }
+        filled += read;
+    }
+    head.truncate(filled);
+    Some(head)
+}
+
+/// Track loudness gain towards the user's target, when a verified whole-file
+/// measurement exists (works even when playback normalisation is off).
+fn loudness_gain_db(
+    store: &burrata_store::storage::Store,
+    asset: &burrata_core::models::LocalAsset,
+) -> Option<f64> {
+    use burrata_engine::{
+        loudness::{AudioRange, LoudnessResourceIdentity, NormalizationMode},
+        loudness_manager::{
+            cached_record, decide_for_measurements, load_settings, LoudnessStatusKind,
+        },
+    };
+    let resource = LoudnessResourceIdentity::track(&asset.id, &asset.hash, AudioRange::WHOLE_FILE);
+    let record = cached_record(store, &resource, None).ok().flatten()?;
+    let mut settings = load_settings(store).unwrap_or_default();
+    settings.mode = NormalizationMode::Track;
+    let status = decide_for_measurements(&settings, Some(&record), None, None);
+    (status.status == LoudnessStatusKind::Applied && status.applied_gain_db.is_finite())
+        .then_some(status.applied_gain_db)
+}
+
+// --------------------------------------------------------------- the handler
+
+async fn serve(
+    state: StreamState,
+    id: String,
+    query: StreamQuery,
+    method: Method,
+    headers: HeaderMap,
+    download: bool,
+) -> Response<Body> {
+    let Some(caller) = (state.auth)(&headers) else {
+        return error(StatusCode::UNAUTHORIZED, "UNAUTHORIZED", "Unauthorized");
+    };
+    let service = state.service;
+    if let Err(wait) = service.stream.admit(&caller.key) {
+        let mut response = error(
+            StatusCode::TOO_MANY_REQUESTS,
+            "RATE_LIMITED",
+            "Too many streaming requests; slow down",
+        );
+        response
+            .headers_mut()
+            .insert(header::RETRY_AFTER, HeaderValue::from(wait));
+        return response;
+    }
+    let Some(format) = parse_format(query.format.as_deref()) else {
+        return error(
+            StatusCode::BAD_REQUEST,
+            "INVALID_ARGUMENT",
+            "format must be auto, source, opus or aac",
+        );
+    };
+    let start = match query.start.as_deref() {
+        None | Some("") => 0.0,
+        Some(text) => match text.parse::<f64>() {
+            Ok(value) if value.is_finite() && (0.0..=86_400.0).contains(&value) => value,
+            _ => {
+                return error(
+                    StatusCode::BAD_REQUEST,
+                    "INVALID_ARGUMENT",
+                    "start must be seconds between 0 and 86400",
+                )
+            }
+        },
+    };
+    let (track, plan) = match plan_for(&service, &id).await {
+        Ok(planned) => planned,
+        Err(PlanError(response)) => return response,
+    };
+    if let Some(device) = &caller.device {
+        service.remote_audit.record(
+            device,
+            if download {
+                "stream_download"
+            } else {
+                "stream"
+            },
+            false,
+            "OK",
+            false,
+        );
+    }
+    let head_only = method == Method::HEAD;
+    let tags = match query.tags.as_deref() {
+        Some("1") | Some("true") => Some(true),
+        Some("0") | Some("false") => Some(false),
+        _ => None,
+    };
+
+    // Pass-through when the source already plays in browsers and the client
+    // did not ask for the other codec family.
+    let direct = plan.direct.filter(|container| match format {
+        Format::Auto | Format::Source => true,
+        Format::Opus => container.family() == Some(Target::Opus),
+        Format::Aac => container.family() == Some(Target::Aac),
+    });
+    let mut meta = Meta {
+        duration: plan.duration,
+        gain_db: plan.gain_db,
+        start: 0.0,
+        filename: None,
+    };
+    if download {
+        meta.filename = Some((track.artist.clone(), track.title.clone()));
+    }
+    let wants_tags = tags.unwrap_or(false);
+    match direct {
+        Some(container) if !(download && wants_tags) => {
+            serve_direct(&service, &plan, container, &headers, head_only, meta).await
+        }
+        _ => {
+            let target = match (format, direct) {
+                (Format::Aac, _) => Target::Aac,
+                (_, Some(container)) => container.family().unwrap_or(Target::Opus),
+                _ => Target::Opus,
+            };
+            meta.start = start;
+            transcode(
+                &service, &track, plan, target, direct, download, tags, head_only, meta, &headers,
+            )
+            .await
+        }
+    }
+}
+
+struct Meta {
+    duration: Option<f64>,
+    gain_db: Option<f64>,
+    start: f64,
+    /// `(artist, title)` of a download.
+    filename: Option<(String, String)>,
+}
+
+fn apply_meta(
+    mut builder: axum::http::response::Builder,
+    meta: &Meta,
+    extension: &str,
+) -> axum::http::response::Builder {
+    if let Some(duration) = meta.duration.filter(|d| d.is_finite() && *d > 0.0) {
+        let remaining = (duration - meta.start).max(0.0);
+        builder = builder.header("x-burrata-duration", format!("{remaining:.3}"));
+    }
+    builder = builder.header("x-burrata-start", format!("{:.3}", meta.start));
+    if let Some(gain) = meta.gain_db {
+        builder = builder.header("x-burrata-gain-db", format!("{gain:.2}"));
+    }
+    if let Some((artist, title)) = &meta.filename {
+        builder = builder.header(
+            header::CONTENT_DISPOSITION,
+            content_disposition(artist, title, extension),
+        );
+    }
+    builder
+}
+
+// ------------------------------------------------------------- pass-through
+
+async fn serve_direct(
+    service: &Arc<DaemonService>,
+    plan: &Plan,
+    container: Container,
+    headers: &HeaderMap,
+    head_only: bool,
+    meta: Meta,
+) -> Response<Body> {
+    let range = headers
+        .get(header::RANGE)
+        .and_then(|v| v.to_str().ok())
+        .filter(|_| !headers.contains_key(header::IF_RANGE));
+    match &plan.origin {
+        Origin::File(path) => {
+            serve_file(
+                path,
+                container.content_type(),
+                container.extension(),
+                range,
+                head_only,
+                meta,
+                None,
+            )
+            .await
+        }
+        Origin::Http {
+            url,
+            headers: upstream_headers,
+        } => {
+            let mut request = service.stream.client.get(url);
+            for (name, value) in upstream_headers {
+                request = request.header(name.as_str(), value.as_str());
+            }
+            if let Some(range) = range {
+                request = request.header(header::RANGE, range);
+            }
+            let upstream = match request.send().await {
+                Ok(response) => response,
+                Err(_) => return bad_gateway(),
+            };
+            let status = upstream.status().as_u16();
+            if !(status == 200 || status == 206 || status == 416) {
+                return bad_gateway();
+            }
+            let mut builder = base_headers(Response::builder())
+                .status(status)
+                .header(header::CONTENT_TYPE, container.content_type())
+                .header(header::ACCEPT_RANGES, "bytes");
+            for name in [header::CONTENT_LENGTH, header::CONTENT_RANGE] {
+                if let Some(value) = upstream.headers().get(&name) {
+                    builder = builder.header(name, value.clone());
+                }
+            }
+            builder = apply_meta(builder, &meta, container.extension());
+            let body = if head_only {
+                Body::empty()
+            } else {
+                Body::from_stream(upstream.bytes_stream())
+            };
+            builder.body(body).expect("proxy response")
+        }
+    }
+}
+
+fn bad_gateway() -> Response<Body> {
+    error(
+        StatusCode::BAD_GATEWAY,
+        "SOURCE_FAILED",
+        "The audio source could not be read",
+    )
+}
+
+/// One parsed `Range` header: `None` means serve the whole file.
+#[derive(Debug, PartialEq, Eq)]
+enum ByteRange {
+    Whole,
+    Part(u64, u64),
+    Unsatisfiable,
+}
+
+fn parse_range(header: Option<&str>, len: u64) -> ByteRange {
+    let Some(spec) = header.and_then(|h| h.trim().strip_prefix("bytes=")) else {
+        return ByteRange::Whole;
+    };
+    if spec.contains(',') {
+        return ByteRange::Whole;
+    }
+    let Some((from, to)) = spec.split_once('-') else {
+        return ByteRange::Whole;
+    };
+    let (from, to) = (from.trim(), to.trim());
+    let range = if from.is_empty() {
+        let Ok(suffix) = to.parse::<u64>() else {
+            return ByteRange::Whole;
+        };
+        if suffix == 0 || len == 0 {
+            return ByteRange::Unsatisfiable;
+        }
+        (len.saturating_sub(suffix), len - 1)
+    } else {
+        let Ok(first) = from.parse::<u64>() else {
+            return ByteRange::Whole;
+        };
+        let last = if to.is_empty() {
+            len.saturating_sub(1)
+        } else {
+            match to.parse::<u64>() {
+                Ok(last) => last.min(len.saturating_sub(1)),
+                Err(_) => return ByteRange::Whole,
+            }
+        };
+        if first >= len || last < first {
+            return ByteRange::Unsatisfiable;
+        }
+        (first, last)
+    };
+    ByteRange::Part(range.0, range.1)
+}
+
+/// Keeps a temp file alive for as long as the response body.
+struct Guarded<S> {
+    inner: S,
+    _guard: Option<tempfile::TempPath>,
+}
+
+impl<S: Stream + Unpin> Stream for Guarded<S> {
+    type Item = S::Item;
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        Pin::new(&mut self.inner).poll_next(cx)
+    }
+}
+
+async fn serve_file(
+    path: &FsPath,
+    content_type: &str,
+    extension: &str,
+    range: Option<&str>,
+    head_only: bool,
+    meta: Meta,
+    guard: Option<tempfile::TempPath>,
+) -> Response<Body> {
+    let Ok(mut file) = tokio::fs::File::open(path).await else {
+        return error(
+            StatusCode::NOT_FOUND,
+            "SOURCE_UNAVAILABLE",
+            "The audio file is missing",
+        );
+    };
+    let Ok(len) = file.metadata().await.map(|m| m.len()) else {
+        return bad_gateway();
+    };
+    let (status, first, count, content_range) = match parse_range(range, len) {
+        ByteRange::Whole => (StatusCode::OK, 0, len, None),
+        ByteRange::Part(first, last) => (
+            StatusCode::PARTIAL_CONTENT,
+            first,
+            last - first + 1,
+            Some(format!("bytes {first}-{last}/{len}")),
+        ),
+        ByteRange::Unsatisfiable => {
+            return base_headers(Response::builder())
+                .status(StatusCode::RANGE_NOT_SATISFIABLE)
+                .header(header::CONTENT_RANGE, format!("bytes */{len}"))
+                .body(Body::empty())
+                .expect("416");
+        }
+    };
+    let mut builder = base_headers(Response::builder())
+        .status(status)
+        .header(header::CONTENT_TYPE, content_type)
+        .header(header::ACCEPT_RANGES, "bytes")
+        .header(header::CONTENT_LENGTH, count);
+    if let Some(content_range) = content_range {
+        builder = builder.header(header::CONTENT_RANGE, content_range);
+    }
+    builder = apply_meta(builder, &meta, extension);
+    if head_only {
+        return builder.body(Body::empty()).expect("head response");
+    }
+    if first > 0 && file.seek(std::io::SeekFrom::Start(first)).await.is_err() {
+        return bad_gateway();
+    }
+    let reader = ReaderStream::with_capacity(file.take(count), CHUNK);
+    builder
+        .body(Body::from_stream(Guarded {
+            inner: reader,
+            _guard: guard,
+        }))
+        .expect("file response")
+}
+
+// ---------------------------------------------------------------- transcode
+
+/// The ffmpeg child, its concurrency slot and its temp file live as long as
+/// the response body: dropping the body (client gone) kills the child.
+struct ChildStream {
+    first: Option<Bytes>,
+    stdout: ReaderStream<ChildStdout>,
+    _child: Child,
+    _permit: OwnedSemaphorePermit,
+}
+
+impl Stream for ChildStream {
+    type Item = std::io::Result<Bytes>;
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        if let Some(first) = self.first.take() {
+            return Poll::Ready(Some(Ok(first)));
+        }
+        Pin::new(&mut self.stdout).poll_next(cx)
+    }
+}
+
+fn ffmpeg_args(
+    plan: &Plan,
+    target: Target,
+    start: f64,
+    metadata: &[(&str, String)],
+    copy: bool,
+    output: &str,
+    container_for_copy: Option<Container>,
+    live: bool,
+) -> Vec<String> {
+    let mut args: Vec<String> = ["-nostdin", "-hide_banner", "-loglevel", "error", "-y"]
+        .map(String::from)
+        .to_vec();
+    if let Origin::Http { headers, .. } = &plan.origin {
+        if !headers.is_empty() {
+            let joined: String = headers
+                .iter()
+                .filter(|(name, value)| {
+                    !name.contains(['\r', '\n']) && !value.contains(['\r', '\n'])
+                })
+                .map(|(name, value)| format!("{name}: {value}\r\n"))
+                .collect();
+            args.extend(["-headers".into(), joined]);
+        }
+    }
+    let seek = plan.range.map_or(0.0, |(from, _)| from) + start;
+    if seek > 0.0 {
+        args.extend(["-ss".into(), format!("{seek:.3}")]);
+    }
+    if let Some((from, to)) = plan.range {
+        let length = (to - from - start).max(0.001);
+        args.extend(["-t".into(), format!("{length:.3}")]);
+    }
+    let input = match &plan.origin {
+        Origin::File(path) => format!("file:{}", path.display()),
+        Origin::Http { url, .. } => url.clone(),
+    };
+    args.extend([
+        "-i".into(),
+        input,
+        "-vn".into(),
+        "-map".into(),
+        "0:a:0".into(),
+    ]);
+    args.extend(["-map_metadata".into(), "-1".into()]);
+    for (key, value) in metadata {
+        args.extend(["-metadata".into(), format!("{key}={value}")]);
+    }
+    if copy {
+        args.extend(["-c:a".into(), "copy".into()]);
+        match container_for_copy {
+            Some(Container::Mp4Aac) => {
+                args.extend(["-f".into(), "ipod".into()]);
+            }
+            Some(Container::Mp3) => args.extend(["-f".into(), "mp3".into()]),
+            Some(Container::Flac) => args.extend(["-f".into(), "flac".into()]),
+            Some(Container::WebmOpus) => args.extend(["-f".into(), "webm".into()]),
+            _ => args.extend(["-f".into(), "ogg".into()]),
+        }
+    } else {
+        match (target, live) {
+            (Target::Opus, true) => args.extend(
+                [
+                    "-c:a", "libopus", "-b:a", "128k", "-ar", "48000", "-f", "webm",
+                ]
+                .map(String::from),
+            ),
+            (Target::Opus, false) => args.extend(
+                [
+                    "-c:a", "libopus", "-b:a", "128k", "-ar", "48000", "-f", "ogg",
+                ]
+                .map(String::from),
+            ),
+            (Target::Aac, true) => args.extend(
+                [
+                    "-c:a",
+                    "aac",
+                    "-b:a",
+                    "160k",
+                    "-f",
+                    "mp4",
+                    "-movflags",
+                    "frag_keyframe+empty_moov+default_base_moof",
+                ]
+                .map(String::from),
+            ),
+            (Target::Aac, false) => {
+                args.extend(["-c:a", "aac", "-b:a", "160k", "-f", "ipod"].map(String::from))
+            }
+        }
+    }
+    args.push(output.into());
+    args
+}
+
+fn spawn(ffmpeg: &FsPath, args: &[String], pipe: bool) -> std::io::Result<Child> {
+    let mut command = Command::new(ffmpeg);
+    command
+        .args(args)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .stdout(if pipe { Stdio::piped() } else { Stdio::null() })
+        .kill_on_drop(true);
+    command.spawn()
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn transcode(
+    service: &Arc<DaemonService>,
+    track: &Track,
+    plan: Plan,
+    target: Target,
+    direct: Option<Container>,
+    download: bool,
+    tags: Option<bool>,
+    head_only: bool,
+    meta: Meta,
+    headers: &HeaderMap,
+) -> Response<Body> {
+    let (content_type, extension) = match (target, download) {
+        (Target::Opus, false) => ("audio/webm", "webm"),
+        (Target::Opus, true) => ("audio/ogg", "opus"),
+        (Target::Aac, false) => ("audio/mp4", "mp4"),
+        (Target::Aac, true) => ("audio/mp4", "m4a"),
+    };
+    // A tag rewrite of a pass-through source keeps its container.
+    let (content_type, extension) = match (download, direct) {
+        (true, Some(container)) => (container.content_type(), container.extension()),
+        _ => (content_type, extension),
+    };
+    let mut meta = meta;
+    if head_only {
+        let builder = base_headers(Response::builder())
+            .status(StatusCode::OK)
+            .header(header::CONTENT_TYPE, content_type)
+            .header(
+                header::ACCEPT_RANGES,
+                if download { "bytes" } else { "none" },
+            );
+        return apply_meta(builder, &meta, extension)
+            .body(Body::empty())
+            .expect("head");
+    }
+    let Ok(permit) = service.stream.transcodes.clone().try_acquire_owned() else {
+        let mut response = error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "BUSY",
+            "Too many transcodes are running; try again shortly",
+        );
+        response
+            .headers_mut()
+            .insert(header::RETRY_AFTER, HeaderValue::from_static("5"));
+        return response;
+    };
+    let ffmpeg = plan.ffmpeg.clone();
+    if !download {
+        let args = ffmpeg_args(&plan, target, meta.start, &[], false, "pipe:1", None, true);
+        let mut child = match spawn(&ffmpeg, &args, true) {
+            Ok(child) => child,
+            Err(_) => return bad_gateway(),
+        };
+        let Some(stdout) = child.stdout.take() else {
+            return bad_gateway();
+        };
+        let mut stdout = ReaderStream::with_capacity(stdout, CHUNK);
+        // Wait for the first bytes so an immediate ffmpeg failure is a clean
+        // 502 instead of an empty 200.
+        let first = match tokio::time::timeout(FIRST_BYTE_TIMEOUT, stdout.next()).await {
+            Ok(Some(Ok(bytes))) if !bytes.is_empty() => bytes,
+            _ => return bad_gateway(),
+        };
+        let builder = apply_meta(
+            base_headers(Response::builder())
+                .status(StatusCode::OK)
+                .header(header::CONTENT_TYPE, content_type)
+                .header(header::ACCEPT_RANGES, "none"),
+            &meta,
+            extension,
+        );
+        return builder
+            .body(Body::from_stream(ChildStream {
+                first: Some(first),
+                stdout,
+                _child: child,
+                _permit: permit,
+            }))
+            .expect("transcode response");
+    }
+
+    // Download: write a tagged file, then serve it with ranges.
+    let _ = tokio::fs::create_dir_all(&service.stream.tmp_dir).await;
+    let temp = match tempfile::Builder::new()
+        .prefix("dl-")
+        .suffix(&format!(".{extension}"))
+        .tempfile_in(&service.stream.tmp_dir)
+    {
+        Ok(file) => file.into_temp_path(),
+        Err(_) => return bad_gateway(),
+    };
+    let mut metadata: Vec<(&str, String)> = Vec::new();
+    if tags.unwrap_or(true) {
+        metadata.push(("title", track.title.clone()));
+        metadata.push(("artist", track.artist.clone()));
+        if let Some(album) = &track.album {
+            metadata.push(("album", album.clone()));
+        }
+        if let Some(album_artist) = &track.album_artist {
+            metadata.push(("album_artist", album_artist.clone()));
+        }
+        if let Some(number) = track.track_number {
+            metadata.push(("track", number.to_string()));
+        }
+        if let Some(date) = track
+            .recording_date
+            .as_ref()
+            .or(track.release_date.as_ref())
+        {
+            metadata.push(("date", date.clone()));
+        }
+        if let Some(genre) = &track.genre {
+            metadata.push(("genre", genre.clone()));
+        }
+    }
+    let output = temp.to_string_lossy().into_owned();
+    let args = ffmpeg_args(
+        &plan,
+        target,
+        meta.start,
+        &metadata,
+        direct.is_some(),
+        &output,
+        direct,
+        false,
+    );
+    let mut child = match spawn(&ffmpeg, &args, false) {
+        Ok(child) => child,
+        Err(_) => return bad_gateway(),
+    };
+    let finished = tokio::time::timeout(DOWNLOAD_TIMEOUT, child.wait()).await;
+    drop(permit);
+    match finished {
+        Ok(Ok(status)) if status.success() => {}
+        _ => return bad_gateway(),
+    }
+    // The file is complete: the offset and duration describe the whole file.
+    meta.start = 0.0;
+    let range = headers
+        .get(header::RANGE)
+        .and_then(|v| v.to_str().ok())
+        .filter(|_| !headers.contains_key(header::IF_RANGE));
+    let path = temp.to_path_buf();
+    serve_file(
+        &path,
+        content_type,
+        extension,
+        range,
+        false,
+        meta,
+        Some(temp),
+    )
+    .await
+}
+
+// ----------------------------------------------------------------- filename
+
+fn sanitize_part(text: &str) -> String {
+    let cleaned: String = text
+        .chars()
+        .map(|c| {
+            if c.is_control() || "/\\:*?\"<>|".contains(c) {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    cleaned
+        .trim_matches(|c: char| c == '.' || c.is_whitespace())
+        .to_owned()
+}
+
+/// `Artist - Title.ext`, safe on every file system and in a header.
+pub fn download_filename(artist: &str, title: &str, extension: &str) -> String {
+    let artist = sanitize_part(artist);
+    let title = sanitize_part(title);
+    let stem = match (artist.is_empty(), title.is_empty()) {
+        (true, true) => "track".to_owned(),
+        (false, true) => artist,
+        (true, false) => title,
+        (false, false) => format!("{artist} - {title}"),
+    };
+    let stem: String = stem.chars().take(120).collect();
+    format!("{}.{extension}", stem.trim_end())
+}
+
+fn content_disposition(artist: &str, title: &str, extension: &str) -> HeaderValue {
+    let name = download_filename(artist, title, extension);
+    let ascii: String = name
+        .chars()
+        .map(|c| if c.is_ascii() && c != '%' { c } else { '_' })
+        .collect();
+    let mut encoded = String::new();
+    for byte in name.bytes() {
+        if byte.is_ascii_alphanumeric() || b"-_.~".contains(&byte) {
+            encoded.push(byte as char);
+        } else {
+            encoded.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    HeaderValue::from_str(&format!(
+        "attachment; filename=\"{ascii}\"; filename*=UTF-8''{encoded}"
+    ))
+    .unwrap_or_else(|_| HeaderValue::from_static("attachment; filename=\"track\""))
+}
+
+/// Authorizer for the loopback listener: the discovery tokens, same rules as
+/// `/v1/call`.
+pub fn loopback_authorizer(tokens: Arc<crate::http::Tokens>) -> Authorizer {
+    Arc::new(move |headers| {
+        burrata_service::auth::credential_principal(headers, &tokens.full, &tokens.read_only, false)
+            .map(|principal| Caller {
+                key: format!("loopback:{principal:?}"),
+                device: None,
+            })
+    })
+}
+
+/// Authorizer for the network listener: any minted device token (every tier
+/// includes read).
+pub fn device_authorizer(devices: Arc<crate::tokens::TokenStore>) -> Authorizer {
+    Arc::new(move |headers| {
+        let token = headers
+            .get(header::AUTHORIZATION)?
+            .to_str()
+            .ok()?
+            .strip_prefix("Bearer ")?;
+        let device = devices.authenticate(token)?;
+        Some(Caller {
+            key: format!("device:{}", device.id),
+            device: Some(device),
+        })
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ranges() {
+        assert_eq!(parse_range(None, 100), ByteRange::Whole);
+        assert_eq!(parse_range(Some("bytes=0-9"), 100), ByteRange::Part(0, 9));
+        assert_eq!(parse_range(Some("bytes=90-"), 100), ByteRange::Part(90, 99));
+        assert_eq!(parse_range(Some("bytes=-10"), 100), ByteRange::Part(90, 99));
+        assert_eq!(
+            parse_range(Some("bytes=50-500"), 100),
+            ByteRange::Part(50, 99)
+        );
+        assert_eq!(
+            parse_range(Some("bytes=100-"), 100),
+            ByteRange::Unsatisfiable
+        );
+        assert_eq!(
+            parse_range(Some("bytes=9-3"), 100),
+            ByteRange::Unsatisfiable
+        );
+        assert_eq!(parse_range(Some("bytes=0-1,5-6"), 100), ByteRange::Whole);
+        assert_eq!(parse_range(Some("items=0-1"), 100), ByteRange::Whole);
+    }
+
+    #[test]
+    fn filenames_are_safe() {
+        assert_eq!(
+            download_filename("AC/DC", "Back: In Black?", "m4a"),
+            "AC_DC - Back_ In Black_.m4a"
+        );
+        assert_eq!(download_filename("..", "", "mp3"), "track.mp3");
+        let value = content_disposition("Beyoncé", "Halo\"\r\n", "opus");
+        let text = value.to_str().unwrap();
+        assert!(
+            text.contains("filename*=UTF-8''Beyonc%C3%A9%20-%20Halo"),
+            "{text}"
+        );
+        assert!(!text.contains('\n'));
+    }
+
+    #[test]
+    fn the_request_window_limits_each_caller() {
+        let dir = tempfile::tempdir().unwrap();
+        let limits = StreamLimits::with_limits(dir.path(), 2, 3);
+        for _ in 0..3 {
+            assert!(limits.admit("a").is_ok());
+        }
+        assert!(limits.admit("a").is_err());
+        assert!(limits.admit("b").is_ok(), "another caller is unaffected");
+    }
+
+    #[test]
+    fn sniffing() {
+        assert_eq!(classify_head(b"ID3\x03", None), Some(Container::Mp3));
+        assert_eq!(classify_head(b"fLaC\0", None), Some(Container::Flac));
+        assert_eq!(classify_head(b"RIFF....WAVE", None), None);
+        let mut ogg = b"OggS".to_vec();
+        ogg.extend([0; 24]);
+        ogg.extend(b"OpusHead");
+        assert_eq!(classify_head(&ogg, None), Some(Container::OggOpus));
+        assert_eq!(classify_head(b"OggS\0\0vorbis", None), None);
+        let mp4 = b"\0\0\0\x18ftypM4A ";
+        assert_eq!(classify_head(mp4, Some("aac")), Some(Container::Mp4Aac));
+        assert_eq!(classify_head(mp4, Some("alac")), None);
+        assert_eq!(
+            classify_hint(Some("audio/webm; codecs=opus"), Some("opus")),
+            Some(Container::WebmOpus)
+        );
+        assert_eq!(classify_hint(Some("audio/webm"), Some("vorbis")), None);
+    }
+}
