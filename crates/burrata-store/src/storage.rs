@@ -4713,8 +4713,12 @@ impl Store {
             } else {
                 None
             };
+            // Hot fix: page materialisation may backfill sort projections
+            // (a write), which fails on the query-only reader pool with
+            // "attempt to write a readonly database" and empties the list.
+            // Use the writer until the reader path is made write-free.
             #[cfg(not(test))]
-            let reader_guard = self.lock_read_connection()?;
+            let reader_guard = self.lock_connection()?;
             #[cfg(test)]
             let pre_conn: &Connection = match (&legacy_guard, &reader_guard) {
                 (Some(guard), _) => guard,
