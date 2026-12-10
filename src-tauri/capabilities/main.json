@@ -314,6 +314,7 @@
     "allow-register-browser-host",
     "allow-unregister-browser-host",
     "allow-youtube-support-status",
+    "allow-youtube-support-set-auto-update",
     "allow-youtube-support-check",
     "allow-youtube-support-update",
     "allow-youtube-support-rollback",

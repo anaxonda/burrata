@@ -47,6 +47,7 @@ pub mod track_fingerprint;
 pub mod track_sort_text;
 pub mod youtube_recording_metadata;
 pub mod ytdlp_health;
+pub mod ytdlp_update_state;
 
 #[cfg(test)]
 mod recording_match_corpus;
