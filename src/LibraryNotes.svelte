@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { autoPage } from "./lib/auto-page";
   import { onMount } from "svelte";
   import NoteBody from "./NoteBody.svelte";
   import { openNoteEditor } from "./lib/note-editor";
@@ -85,7 +86,7 @@
       </li>
     {/each}
   </ul>
-  {#if nextCursor}<button disabled={loading} onclick={() => void load(true)}>Load more</button>{/if}
+  {#if nextCursor}<button use:autoPage={{key:`${nextCursor}:${items.length}`,enabled:!loading,onMore:() => load(true)}} disabled={loading} onclick={() => void load(true)}>Load more</button>{/if}
 </section>
 
 <style>

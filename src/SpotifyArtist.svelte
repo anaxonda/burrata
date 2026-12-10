@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { autoPage } from "./lib/auto-page";
   import { albumOwnershipCounts } from "./lib/album-ownership.svelte";
   import SaveArtistButton from "./SaveArtistButton.svelte";
   import type { LibraryEntity } from "./lib/library";
@@ -617,7 +618,7 @@
     <p class="collection-scope">Sorting and duration filters apply to collected tracks ({tracks.length}{albumPage.total != null ? ` of ${albumPage.total}` : ""}).{#if trackCursor} Load more to include additional tracks.{/if}</p>
     {#if librarySaveStatus?.albumId === albumPage.album.id}<p class={librarySaveStatus.kind === "error" ? "error" : "notice"} role={librarySaveStatus.kind === "error" ? "alert" : "status"}>{librarySaveStatus.text}</p>{/if}
     <TrackList {showProviderCounts} showLibraryStatus libraryMembership={ownership.ids(albumPage.album.id)} presentation="playlist" position={(_track, index) => (visibleTrackOccurrences[index]?.sourceIndex ?? index) + 1} tracks={visibleTracks} selectionContext={`album:${artistId}:${albumPage.album.id}`} selectionKeys={visibleTrackOccurrences.map(row => String(row.sourceIndex))} selectionTracks={tracks} selectionTrackKeys={tracks.map((_, index) => String(index))} listLabel={`${albumPage.album.title} tracks`} onPlay={(track, list, index) => onPlay(track, list, index)} onDownload={onDownload} onFavorite={onFavorite} onNext={onNext} onQueue={onQueue} onPlaylist={onPlaylist} onArtist={onArtist} onAlbum={onTrackAlbum} onContext={onContext} {onAddSelectedToPlaylist} {onQueueSelected} {playingTrack} {bufferingTrack} {playingTrackId} {bufferingTrackId} {paused} />
-    {#if trackCursor}<button disabled={busy} onclick={() => { cancelRestore(); void moreTracks(); }}>Load more tracks</button>{/if}
+    {#if trackCursor}<button use:autoPage={{key:`${trackCursor}:${tracks.length}`,enabled:!busy,onMore:() => { cancelRestore(); return moreTracks(); }}} disabled={busy} onclick={() => { cancelRestore(); void moreTracks(); }}>Load more tracks</button>{/if}
   {:else if page}
     <ArtistBanner class="hero" heading="h1" name={page.artist.name} label="Spotify artist" artworkUrl={artistArtworkUrl} onArtworkError={rejectArtistArtwork}>
       {#snippet details()}{#if page?.artist.genres.length}<p class="artist-genres">{page.artist.genres.join(" · ")}</p>{/if}{/snippet}

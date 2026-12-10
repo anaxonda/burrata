@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { autoPage } from "./lib/auto-page";
   import ActionMenu from "./ActionMenu.svelte";
   import MenuIcon from "./MenuIcon.svelte";
   import TrackDownloadFilter from "./TrackDownloadFilter.svelte";
@@ -377,7 +378,7 @@
   {#if notice}<p class="remote-detail-notice" role="status">{notice}</p>{/if}
   {#if adding && importProgress}<div class="remote-detail-progress" role="status"><span>Adding playlist · {progressCount()} of {importProgress.total ?? 1}</span><progress max={importProgress.total || 1} value={progressCount()}></progress><button onclick={() => void cancelImport()} disabled={cancelRequested}>{cancelRequested ? "Canceling…" : "Cancel import"}</button></div>{/if}
   {#if tracks.length}<TrackList presentation="playlist" tracks={visibleTracks} selectionContext={`playlist:${provider}:${playlistUrl}`} selectionKeys={visibleOccurrences.map(row => String(row.sourceIndex))} selectionTracks={tracks} selectionTrackKeys={tracks.map((_, index) => String(index))} listLabel={`${page?.title || "Remote playlist"} tracks`} meta={trackMeta} onPlay={onPlay} onQueue={onQueue} onQueueSelected={onQueueTracks ? items => onQueueTracks(items, "append") : undefined} onNext={onNext} onDownload={onDownload} onFavorite={onFavorite} onPlaylist={onPlaylist} {onAddSelectedToPlaylist} onArtist={onArtist} onAlbum={onAlbum} onInfo={onInfo} onContext={onContext} {playingTrack} {bufferingTrack} {playingTrackId} {bufferingTrackId} {paused} />{:else if !loading && !error && page}<p class="remote-detail-status">{emptyStateMessage}</p>{/if}
-  {#if cursor}<button class="remote-detail-more" disabled={loadingMore} onclick={() => void browse(false)}>{loadingMore ? "Loading more…" : "Load more tracks"}</button>{/if}
+  {#if cursor}<button class="remote-detail-more" use:autoPage={{key:`${cursor}:${tracks.length}`,enabled:!loadingMore&&!loading,onMore:() => browse(false)}} disabled={loadingMore} onclick={() => void browse(false)}>{loadingMore ? "Loading more…" : "Load more tracks"}</button>{/if}
   {#if page?.complete !== true && !cursor}<button class="remote-detail-retry primary" disabled={loading || loadingMore} onclick={retryPlaylistBrowse}>{loading ? "Retrying playlist…" : "Retry loading playlist"}</button>{/if}
 </section>
 

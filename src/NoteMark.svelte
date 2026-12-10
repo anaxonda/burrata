@@ -18,6 +18,10 @@
   let failed = $state(false);
   let button = $state<HTMLButtonElement>();
   let hoverTimer: ReturnType<typeof setTimeout> | undefined;
+  let closeTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Opened by a click: stays until Escape, another click or an outside click (hover-opened popovers close on leave). */
+  let pinned = false;
+  let wrap = $state<HTMLElement>();
   let place = $state({ left: 8, top: 8 });
   const popoverId = $props.id();
 
@@ -36,20 +40,21 @@
     open = true;
     void load();
   }
-  const close = () => { clearTimeout(hoverTimer); open = false; };
+  const close = () => { clearTimeout(hoverTimer); clearTimeout(closeTimer); open = false; pinned = false; };
   onMount(() => {
     const refresh = () => { if (open) void load(); };
     window.addEventListener(NOTES_CHANGED_EVENT, refresh);
-    return () => { window.removeEventListener(NOTES_CHANGED_EVENT, refresh); clearTimeout(hoverTimer); };
+    return () => { window.removeEventListener(NOTES_CHANGED_EVENT, refresh); clearTimeout(hoverTimer); clearTimeout(closeTimer); };
   });
 </script>
 
-<span class="note-mark-wrap" role="presentation" onmouseenter={() => { hoverTimer = setTimeout(show, 250); }} onmouseleave={() => { clearTimeout(hoverTimer); }}>
+<svelte:window onclick={(event) => { if (open && pinned && wrap && !wrap.contains(event.target as Node)) close(); }} />
+<span bind:this={wrap} class="note-mark-wrap" role="presentation" onmouseenter={() => { clearTimeout(closeTimer); if (!open) hoverTimer = setTimeout(show, 250); }} onmouseleave={() => { clearTimeout(hoverTimer); if (open && !pinned) closeTimer = setTimeout(close, 250); }}>
   <button bind:this={button} type="button" class={`note-mark note-${kind}`} aria-label={MARKER_LABEL[kind]} aria-expanded={open} aria-controls={open ? popoverId : undefined}
-    onclick={(event) => { event.stopPropagation(); if (open) close(); else show(); }}>{MARKER_GLYPH[kind]}</button>
+    onclick={(event) => { event.stopPropagation(); clearTimeout(hoverTimer); if (open && pinned) close(); else { if (!open) show(); pinned = true; } }}>{MARKER_GLYPH[kind]}</button>
   {#if open}
     <div id={popoverId} class="note-popover" role="dialog" aria-label="Notes" tabindex="-1" style:left={`${place.left}px`} style:top={`${place.top}px`}
-      onmouseleave={close} onkeydown={(event) => { if (event.key === "Escape") { event.stopPropagation(); close(); button?.focus(); } }}>
+      onkeydown={(event) => { if (event.key === "Escape") { event.stopPropagation(); close(); button?.focus(); } }}>
       {#if failed}<p>Could not load notes.</p>
       {:else if !notes.length}<p>No notes.</p>{/if}
       {#each notes as note (note.id)}
