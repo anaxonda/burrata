@@ -1,7 +1,7 @@
 //! Playlist creation, track additions and bookmarks.
 use crate::{
-    args::str_arg,
     args::string_array,
+    args::{str_arg, usize_arg},
     support::{dry_run_requested, idempotent_id, planned_change, IDEMPOTENCY_KEY},
     BoxFuture, CommandError, ErrorCode, ServiceCtx,
 };
@@ -12,7 +12,19 @@ pub(super) const NAMES: &[&str] = &[
     "create_playlist",
     "add_tracks_to_playlist",
     "create_track_bookmark",
+    "move_playlist_entry",
+    "remove_playlist_entries",
 ];
+
+fn playlist_error(message: String) -> CommandError {
+    if message.contains("out of range") || message.contains("holds a different track") {
+        CommandError::invalid_argument(message)
+    } else if message.contains("not found") {
+        CommandError::new(ErrorCode::NotFound, message)
+    } else {
+        CommandError::failed(message)
+    }
+}
 
 pub(super) fn call<'a>(
     ctx: &'a ServiceCtx,
@@ -243,6 +255,71 @@ pub(super) fn call<'a>(
                         .map_err(CommandError::failed)?;
                 serde_json::to_value(bookmark)
                     .map_err(|error| CommandError::failed(error.to_string()))?
+            }
+            "move_playlist_entry" => {
+                let _guard = ctx.mutations.lock().await;
+                let dry_run = dry_run_requested(&a)?;
+                let id = str_arg(&a, "playlistId", 300)?;
+                let from = usize_arg(&a, "from", 1_000_000)?
+                    .ok_or_else(|| CommandError::invalid_argument("from is required"))?;
+                let to = usize_arg(&a, "to", 1_000_000)?
+                    .ok_or_else(|| CommandError::invalid_argument("to is required"))?;
+                let expect = a.get("trackId").and_then(Value::as_str);
+                let edit = ctx
+                    .playlist_edit
+                    .clone()
+                    .ok_or_else(|| CommandError::failed("Playlist editing is unavailable"))?;
+                let outcome = crate::shared::move_playlist_entry(
+                    &ctx.store,
+                    &id,
+                    from,
+                    to,
+                    expect,
+                    dry_run,
+                    |store, id| edit.ensure_editable_collection(store, id),
+                )
+                .map_err(playlist_error)?;
+                let details = json!({
+                    "playlistId":outcome.playlist_id,"trackId":outcome.track_id,
+                    "from":from,"to":to,"changed":outcome.changed,
+                    "copied":outcome.playlist_id != id
+                });
+                if dry_run {
+                    planned_change("move_playlist_entry", details)
+                } else {
+                    ctx.notify_library();
+                    details
+                }
+            }
+            "remove_playlist_entries" => {
+                let _guard = ctx.mutations.lock().await;
+                let dry_run = dry_run_requested(&a)?;
+                let id = str_arg(&a, "playlistId", 300)?;
+                let track_ids = string_array(&a, "trackIds", 500)?;
+                if track_ids.is_empty() {
+                    return Err(CommandError::invalid_argument("trackIds must not be empty"));
+                }
+                let edit = ctx
+                    .playlist_edit
+                    .clone()
+                    .ok_or_else(|| CommandError::failed("Playlist editing is unavailable"))?;
+                let mut result = crate::shared::remove_playlist_entries(
+                    &ctx.store,
+                    &id,
+                    &track_ids,
+                    dry_run,
+                    |store, id| edit.ensure_editable_collection(store, id),
+                )
+                .map_err(playlist_error)?;
+                if dry_run {
+                    planned_change("remove_playlist_entries", result)
+                } else {
+                    if result["removed"].as_array().is_some_and(|v| !v.is_empty()) {
+                        ctx.notify_library();
+                    }
+                    result["copied"] = json!(result["playlistId"] != json!(id));
+                    result
+                }
             }
             _ => {
                 return Err(CommandError::new(

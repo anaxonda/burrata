@@ -554,6 +554,8 @@ mod tests {
             [
                 "create_playlist",
                 "add_tracks_to_playlist",
+                "move_playlist_entry",
+                "remove_playlist_entries",
                 "set_download_layout",
                 "retry_download"
             ]

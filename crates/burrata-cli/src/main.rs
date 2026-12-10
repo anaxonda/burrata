@@ -626,6 +626,8 @@ data commands (read-only):
   queue | track <id> | status | now
 mutating or library-caching commands (refused with --read-only; release, artist overview/tracks, search --source write tracks to the library cache):
   play | pause | next | prev | volume <0-100> | radio play <id>
+  playlist <id> move <from> <to> [--dry-run]     reorder (0-based positions)
+  playlist <id> remove <trackId>... [--dry-run]  remove tracks (ids as listed by playlist <id>)
 other:
   tools                       list automation tools
   events [--names a,b]        stream app events (Server-Sent Events) until Ctrl-C;
@@ -720,6 +722,37 @@ fn query(
         unwrap,
         mutating: false,
     })
+}
+
+/// `playlist <id> move <from> <to>`: 0-based positions as listed by `playlist <id>`.
+fn parse_playlist_move(id: &str, o: &Opts) -> Result<Action, String> {
+    let pos = |i: usize, what: &str| -> Result<u64, String> {
+        o.pos
+            .get(i)
+            .and_then(|v| v.parse::<u64>().ok())
+            .ok_or_else(|| format!("playlist move needs a {what} position (a whole number)"))
+    };
+    if o.pos.len() != 4 {
+        return Err("usage: playlist <id> move <from> <to> [--dry-run]".into());
+    }
+    let mut args = json!({"playlistId": id, "from": pos(2, "from")?, "to": pos(3, "to")?});
+    if o.has("--dry-run") {
+        args["dryRun"] = json!(true);
+    }
+    Ok(mutating("move_playlist_entry", args))
+}
+
+/// `playlist <id> remove <trackId>...`.
+fn parse_playlist_remove(id: &str, o: &Opts) -> Result<Action, String> {
+    let ids: Vec<&String> = o.pos.iter().skip(2).collect();
+    if ids.is_empty() {
+        return Err("usage: playlist <id> remove <trackId>... [--dry-run]".into());
+    }
+    let mut args = json!({"playlistId": id, "trackIds": ids});
+    if o.has("--dry-run") {
+        args["dryRun"] = json!(true);
+    }
+    Ok(mutating("remove_playlist_entries", args))
 }
 
 fn mutating(tool: &str, args: Value) -> Action {
@@ -1063,8 +1096,18 @@ fn parse_command(cmd: &str, rest: &[String], g: &Globals) -> Result<Action, Stri
             )
         }
         "playlist" => {
-            let o = parse_opts(rest, &["--snapshot"], &[])?;
+            let o = parse_opts(rest, &["--snapshot"], &["--dry-run"])?;
             let id = o.pos.first().ok_or("playlist needs a playlist id")?;
+            match o.pos.get(1).map(String::as_str) {
+                Some("move") => return Ok(parse_playlist_move(id, &o)?),
+                Some("remove") => return Ok(parse_playlist_remove(id, &o)?),
+                Some(other) => {
+                    return Err(format!(
+                        "unknown playlist action {other}; use move or remove"
+                    ))
+                }
+                None => {}
+            }
             let mut m = page_args(g, DEFAULT_LIMIT, 100);
             m.insert("playlistId".into(), json!(id));
             insert_opt(&mut m, "snapshotId", o.val("--snapshot"));
@@ -2516,6 +2559,28 @@ mod tests {
     }
 
     #[test]
+    fn playlist_move_and_remove_build_registry_calls() {
+        let mv = call_of(&["playlist", "p1", "move", "5", "2", "--dry-run"]);
+        assert_eq!(mv.tool, "move_playlist_entry");
+        assert_eq!(
+            mv.args,
+            json!({"playlistId":"p1","from":5,"to":2,"dryRun":true})
+        );
+        let rm = call_of(&["playlist", "p1", "remove", "t1", "t2"]);
+        assert_eq!(rm.tool, "remove_playlist_entries");
+        assert_eq!(rm.args, json!({"playlistId":"p1","trackIds":["t1","t2"]}));
+        for bad in [
+            &["playlist", "p1", "move", "1"][..],
+            &["playlist", "p1", "move", "a", "2"],
+            &["playlist", "p1", "remove"],
+            &["playlist", "p1", "shuffle"],
+        ] {
+            assert!(parse_args(&s(bad), None).is_err(), "{bad:?}");
+        }
+        assert_eq!(call_of(&["playlist", "p1"]).tool, "get_playlist");
+    }
+
+    #[test]
     fn read_only_refuses_mutations() {
         for a in [
             action_of(&["play"]),
@@ -2524,6 +2589,8 @@ mod tests {
             action_of(&["volume", "10"]),
             action_of(&["radio", "play", "main"]),
             action_of(&["call", "queue_tracks"]),
+            action_of(&["playlist", "p1", "move", "0", "3"]),
+            action_of(&["playlist", "p1", "remove", "t1", "t2"]),
             action_of(&["call", "get_release_tracks"]),
             action_of(&["release", "musicbrainz:r1", "--artist", "Can"]),
             action_of(&["artist", "x"]),

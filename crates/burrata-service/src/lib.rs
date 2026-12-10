@@ -38,8 +38,9 @@ pub use events::{
 };
 pub use frontend::PlaybackFrontend;
 pub use hosts::{
-    ArtistLinkHost, AutoTagHost, BrowserHost, CollectionImportHost, PlaylistEnrichmentHost,
-    PlaylistExportHost, ProviderSessionHost, ReleaseDownloadHost, UiBridge, YouTubeSupportHost,
+    ArtistLinkHost, AutoTagHost, BrowserHost, CollectionImportHost, PlaylistEditHost,
+    PlaylistEnrichmentHost, PlaylistExportHost, ProviderSessionHost, ReleaseDownloadHost, UiBridge,
+    YouTubeSupportHost,
 };
 pub use registry::{Registry, RegistryError};
 pub use spec::{CommandSpec, Scope, Surfaces, DEFAULT_TIMEOUT_MS};

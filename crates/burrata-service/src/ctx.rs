@@ -34,6 +34,7 @@ pub struct ServiceCtx {
     pub playlist_enrichment: Option<Arc<dyn crate::PlaylistEnrichmentHost>>,
     pub collection_imports: Option<Arc<dyn crate::CollectionImportHost>>,
     pub artist_links: Option<Arc<dyn crate::ArtistLinkHost>>,
+    pub playlist_edit: Option<Arc<dyn crate::PlaylistEditHost>>,
     pub playlist_export: Option<Arc<dyn crate::PlaylistExportHost>>,
     pub release_downloads: Option<Arc<dyn crate::ReleaseDownloadHost>>,
     /// Live webview bridge; absent on a headless host.

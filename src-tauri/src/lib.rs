@@ -10294,16 +10294,16 @@ fn move_playlist_entry(
     from: usize,
     to: usize,
 ) -> Result<String> {
-    let _library_write = state.store.try_library_write()?;
-    let id = playlist_sync::ensure_editable_collection(&state.store, &collection_id)?;
-    let mut tracks = state.store.list_tracks("collection", Some(&id))?;
-    if from >= tracks.len() || to >= tracks.len() {
-        return Err("Playlist position is out of range".into());
-    }
-    let track = tracks.remove(from);
-    tracks.insert(to, track);
-    state.store.replace_playlist_entries(&id, &tracks)?;
-    Ok(id)
+    burrata_service::shared::move_playlist_entry(
+        &state.store,
+        &collection_id,
+        from,
+        to,
+        None,
+        false,
+        playlist_sync::ensure_editable_collection,
+    )
+    .map(|outcome| outcome.playlist_id)
 }
 #[tauri::command]
 async fn open_in_file_manager(state: State<'_, AppState>, path: String) -> Result<()> {

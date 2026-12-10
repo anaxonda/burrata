@@ -128,6 +128,17 @@ pub trait PlaylistExportHost: Send + Sync {
     ) -> Result<Value, String>;
 }
 
+/// Maps a playlist to the one that may be edited: synced or protected
+/// playlists are edited through a personal copy (the app's playlist sync owns
+/// that rule).
+pub trait PlaylistEditHost: Send + Sync {
+    fn ensure_editable_collection(
+        &self,
+        store: &burrata_store::storage::Store,
+        playlist_id: &str,
+    ) -> Result<String, String>;
+}
+
 /// Loaded-release / loaded-playlist download requests: the app registers the
 /// operation, hands the request to the webview and reports its receipt.
 pub trait ReleaseDownloadHost: Send + Sync {

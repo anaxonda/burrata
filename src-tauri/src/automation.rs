@@ -1520,6 +1520,17 @@ impl burrata_service::ArtistLinkHost for AutomationService {
     }
 }
 
+pub(crate) struct PlaylistEdit;
+impl burrata_service::PlaylistEditHost for PlaylistEdit {
+    fn ensure_editable_collection(
+        &self,
+        store: &Store,
+        playlist_id: &str,
+    ) -> Result<String, String> {
+        crate::playlist_sync::ensure_editable_collection(store, playlist_id)
+    }
+}
+
 pub(crate) struct MixxxExport;
 impl burrata_service::PlaylistExportHost for MixxxExport {
     fn export_mixxx_playlist(
@@ -4606,6 +4617,7 @@ impl AutomationService {
                 .this
                 .upgrade()
                 .map(|service| service as Arc<dyn burrata_service::ArtistLinkHost>),
+            playlist_edit: Some(Arc::new(PlaylistEdit)),
             playlist_export: Some(Arc::new(MixxxExport)),
             release_downloads: self
                 .this
