@@ -51,7 +51,7 @@ use tauri::{Emitter, Manager};
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
-const PERMISSIONS_KEY: &str = "automation.permissions.v1";
+use burrata_service::policy::PERMISSIONS_KEY;
 /// Setting: let agents drive the visible UI (UiBridge tools). Off by default.
 const UI_CONTROL_KEY: &str = "automationUiControl";
 /// Steering text for agents, returned by `get_capabilities` and mirrored in the
@@ -1427,55 +1427,13 @@ fn managed_provider_qualification_status(
     })
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct AutomationPermissions {
-    pub read: bool,
-    pub control: bool,
-    pub manage: bool,
-}
-impl Default for AutomationPermissions {
-    fn default() -> Self {
-        Self {
-            read: true,
-            control: true,
-            manage: false,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct AutomationFile {
-    url: String,
-    token: String,
-}
-#[derive(Debug, Deserialize)]
-struct ToolCall {
-    name: String,
-    #[serde(default)]
-    arguments: Value,
-    /// Envelope-level preview flag (only for tools the registry marks
-    /// dry-run capable). Kept raw so a malformed value is a typed error
-    /// instead of being silently ignored.
-    #[serde(default, rename = "dryRun")]
-    dry_run: Value,
-    /// Envelope-level replay key, see `burrata_service::IdempotencyCache`.
-    #[serde(default, rename = "idempotencyKey")]
-    idempotency_key: Value,
-}
+use burrata_service::envelope::ToolCall;
+pub use burrata_service::policy::Permissions as AutomationPermissions;
 #[derive(Debug)]
 pub(super) struct ToolError {
     code: &'static str,
     message: String,
 }
-#[derive(Serialize)]
-struct AutomationErrorPayload<'a> {
-    code: &'static str,
-    message: &'a str,
-    retryable: bool,
-    details: Value,
-}
-
 impl From<ToolError> for burrata_service::CommandError {
     fn from(error: ToolError) -> Self {
         burrata_service::CommandError::new(
@@ -1871,37 +1829,12 @@ impl burrata_service::BrowserHost for crate::browser_bridge::BrowserBridge {
 }
 
 impl ToolError {
-    fn payload(&self, tool: Option<&str>) -> AutomationErrorPayload<'_> {
-        let scope = tool.and_then(tool_scope);
-        let retryable = match self.code {
-            "FRONTEND_NOT_READY" | "RATE_LIMITED" => true,
-            // A timed-out mutation can already have been accepted. Only a read
-            // timeout is safe for an agent to retry without reconciliation.
-            "TIMEOUT" => scope == Some("read"),
-            "BUSY" => true,
-            _ => false,
-        };
-        let mut details = json!({});
-        if let Some(tool) = tool.filter(|_| scope.is_some()) {
-            details["tool"] = json!(tool);
-        }
-        if self.code == "STALE_QUEUE_UI" {
-            details["requiresRefresh"] = json!(true);
-        }
-        AutomationErrorPayload {
-            code: self.code,
-            message: &self.message,
-            retryable,
-            details,
-        }
+    fn payload(&self, tool: Option<&str>) -> Value {
+        burrata_service::envelope::error_payload(self.code, &self.message, tool)
     }
 
     fn response(&self, tool: Option<&str>) -> Value {
-        json!({
-            "content": [{"type":"text","text":self.message}],
-            "structuredContent": {"error":self.payload(tool)},
-            "isError":true
-        })
+        burrata_service::envelope::error_response(self.code, &self.message, tool)
     }
 
     fn bad(s: impl Into<String>) -> Self {
@@ -4441,82 +4374,9 @@ fn accept_playback_update(
     (true, false)
 }
 
-const AUTOMATION_AUDIT_CAPACITY: usize = 1_000;
-
-#[derive(Clone, Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct AutomationAuditEntry {
-    tool: String,
-    token_scope: &'static str,
-    at: chrono::DateTime<chrono::Utc>,
-    outcome_code: &'static str,
-}
-
-#[derive(Default)]
-struct AutomationAudit(Mutex<VecDeque<AutomationAuditEntry>>);
-
-struct PendingAutomationAudit<'a> {
-    audit: &'a AutomationAudit,
-    entry: Option<AutomationAuditEntry>,
-}
-
-impl AutomationAudit {
-    fn begin(&self, tool: &str, scope: AutomationCredentialScope) -> PendingAutomationAudit<'_> {
-        let entry =
-            matches!(tool_scope(tool), Some("control" | "manage")).then(|| AutomationAuditEntry {
-                tool: tool.to_owned(),
-                token_scope: if scope == AutomationCredentialScope::Full {
-                    "full"
-                } else {
-                    "read"
-                },
-                at: chrono::Utc::now(),
-                outcome_code: "INCOMPLETE",
-            });
-        PendingAutomationAudit { audit: self, entry }
-    }
-
-    fn latest(&self, limit: usize) -> Result<Vec<AutomationAuditEntry>, ToolError> {
-        let entries = self
-            .0
-            .lock()
-            .map_err(|_| ToolError::failed("Automation audit is unavailable"))?;
-        Ok(entries
-            .iter()
-            .rev()
-            .take(limit.min(AUTOMATION_AUDIT_CAPACITY))
-            .cloned()
-            .collect())
-    }
-}
-
-impl PendingAutomationAudit<'_> {
-    fn finish(&mut self, outcome_code: &'static str) {
-        if let Some(entry) = &mut self.entry {
-            entry.outcome_code = outcome_code;
-        }
-    }
-}
-
-impl burrata_service::AuditGuard for PendingAutomationAudit<'_> {
-    fn finish(&mut self, outcome_code: &'static str) {
-        PendingAutomationAudit::finish(self, outcome_code);
-    }
-}
-
-impl Drop for PendingAutomationAudit<'_> {
-    fn drop(&mut self) {
-        let Some(entry) = self.entry.take() else {
-            return;
-        };
-        if let Ok(mut entries) = self.audit.0.lock() {
-            if entries.len() == AUTOMATION_AUDIT_CAPACITY {
-                entries.pop_front();
-            }
-            entries.push_back(entry);
-        }
-    }
-}
+use burrata_service::policy::{
+    Audit as AutomationAudit, AUDIT_CAPACITY as AUTOMATION_AUDIT_CAPACITY,
+};
 
 pub struct AutomationService {
     window: Arc<dyn crate::app_context::WindowHost>,
@@ -4783,15 +4643,11 @@ impl AutomationService {
     }
 
     fn load_or_create_token(&self) -> Result<(), String> {
-        let load = |name| {
-            std::fs::read(self.data_dir.join(name))
-                .ok()
-                .and_then(|bytes| serde_json::from_slice::<AutomationFile>(&bytes).ok())
-                .map(|file| file.token)
-                .filter(|token| !token.is_empty())
-        };
         let mut full = self.token.lock().map_err(|_| "token lock unavailable")?;
-        if let Some(token) = load("automation.json") {
+        if let Some(token) = burrata_service::discovery::read_token(
+            &self.data_dir,
+            burrata_service::discovery::FULL_FILE,
+        ) {
             *full = token;
         }
         // Read-only credentials are rotated at process startup, including
@@ -7120,21 +6976,6 @@ fn tool_scope(name: &str) -> Option<&'static str> {
         .map(|spec| spec.scope.as_str())
 }
 
-fn query_track_scope(scope: AutomationCredentialScope, arguments: &Value) -> Result<(), ToolError> {
-    let fields = query_track_fields(arguments)?;
-    if scope == AutomationCredentialScope::ReadOnly
-        && fields
-            .iter()
-            .any(|field| PRIVATE_QUERY_TRACK_FIELDS.contains(field))
-    {
-        return Err(ToolError {
-            code: "TOKEN_SCOPE_DENIED",
-            message: "localPath and provenance require full automation credentials".into(),
-        });
-    }
-    Ok(())
-}
-
 fn strip_native_playback_fields(value: &mut Value) {
     strip_file_fields(value);
     strip_private_playback_urls(value);
@@ -7265,27 +7106,6 @@ fn is_private_or_signed_url(value: &str) -> bool {
         )
     })
 }
-fn origin_allowed(headers: &HeaderMap) -> bool {
-    headers.get(axum::http::header::ORIGIN).is_none_or(|o| {
-        o.to_str().ok().is_some_and(|s| {
-            if s == "tauri://localhost" {
-                return true;
-            }
-            let Ok(url) = url::Url::parse(s) else {
-                return false;
-            };
-            matches!(url.scheme(), "http" | "https")
-                && matches!(url.path(), "" | "/")
-                && url.query().is_none()
-                && url.fragment().is_none()
-                && url.username().is_empty()
-                && url.password().is_none()
-                && url.host_str().is_some_and(|h| {
-                    matches!(h, "localhost" | "tauri.localhost" | "127.0.0.1" | "::1")
-                })
-        })
-    })
-}
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum AutomationCredentialScope {
     Full,
@@ -7320,13 +7140,8 @@ fn automation_credential_scope(
     full: &str,
     read_only: &str,
 ) -> Option<AutomationCredentialScope> {
-    if authorized(headers, full) {
-        Some(AutomationCredentialScope::Full)
-    } else if read_only != full && authorized(headers, read_only) {
-        Some(AutomationCredentialScope::ReadOnly)
-    } else {
-        None
-    }
+    burrata_service::auth::credential_principal(headers, full, read_only, true)
+        .map(AutomationCredentialScope::from)
 }
 
 fn write_automation_discovery(
@@ -7335,57 +7150,9 @@ fn write_automation_discovery(
     url: &url::Url,
     token: String,
 ) -> Result<(), String> {
-    let payload = serde_json::to_vec(&AutomationFile {
-        url: url.to_string(),
-        token,
-    })
-    .map_err(|e| e.to_string())?;
-    std::fs::create_dir_all(data_dir).map_err(|e| e.to_string())?;
-    let target = data_dir.join(name);
-    let temp = data_dir.join(format!("automation.{}.tmp", Uuid::new_v4()));
-    let result = (|| {
-        #[cfg(unix)]
-        {
-            use std::io::Write;
-            use std::os::unix::fs::OpenOptionsExt;
-            let mut file = std::fs::OpenOptions::new()
-                .create_new(true)
-                .write(true)
-                .mode(0o600)
-                .open(&temp)?;
-            file.write_all(&payload)?;
-            file.sync_all()?;
-        }
-        #[cfg(not(unix))]
-        std::fs::write(&temp, &payload)?;
-        #[cfg(windows)]
-        if target.exists() {
-            std::fs::remove_file(&target)?;
-        }
-        std::fs::rename(&temp, target)
-    })();
-    if result.is_err() {
-        let _ = std::fs::remove_file(&temp);
-    }
-    result.map_err(|e| e.to_string())
+    burrata_service::discovery::write_file(data_dir, name, url.as_str(), &token)
 }
 
-fn authorized(headers: &HeaderMap, token: &str) -> bool {
-    if token.is_empty() || !origin_allowed(headers) {
-        return false;
-    }
-    headers
-        .get(axum::http::header::AUTHORIZATION)
-        .and_then(|h| h.to_str().ok())
-        .and_then(|s| s.strip_prefix("Bearer "))
-        .is_some_and(|t| constant_time_eq(t.as_bytes(), token.as_bytes()))
-}
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    a.iter().zip(b).fold(0u8, |diff, (x, y)| diff | (x ^ y)) == 0
-}
 async fn list_tools(
     State(s): State<Arc<AutomationService>>,
     headers: HeaderMap,
@@ -7393,10 +7160,7 @@ async fn list_tools(
     let Some(scope) = s.credential_scope(&headers) else {
         return (
             StatusCode::UNAUTHORIZED,
-            Json(json!({"error":ToolError {
-                code: "UNAUTHORIZED",
-                message: "Invalid local automation credentials".into(),
-            }.payload(None)})),
+            Json(burrata_service::envelope::unauthorized_list_body()),
         );
     };
     let mut tools = tool_definitions();
@@ -7416,10 +7180,7 @@ async fn list_commands(
     let Some(scope) = s.credential_scope(&headers) else {
         return (
             StatusCode::UNAUTHORIZED,
-            Json(json!({"error":ToolError {
-                code: "UNAUTHORIZED",
-                message: "Invalid local automation credentials".into(),
-            }.payload(None)})),
+            Json(burrata_service::envelope::unauthorized_list_body()),
         );
     };
     let ui_control = s.ui_control_enabled();
@@ -7431,23 +7192,6 @@ async fn list_commands(
         .map(burrata_service::CommandSpec::command_definition)
         .collect();
     (StatusCode::OK, Json(json!({"tools":commands})))
-}
-
-/// `dryRun` / `idempotencyKey` on the call envelope: absent or null means
-/// not requested; anything of the wrong type is a typed error rather than a
-/// silently ignored (and therefore executed) request.
-fn call_envelope_options(call: &ToolCall) -> Result<(bool, Option<String>), ToolError> {
-    let dry_run = match &call.dry_run {
-        Value::Null => false,
-        Value::Bool(value) => *value,
-        _ => return Err(ToolError::bad("dryRun must be a boolean")),
-    };
-    let key = match &call.idempotency_key {
-        Value::Null => None,
-        Value::String(value) => Some(value.clone()),
-        _ => return Err(ToolError::bad("idempotencyKey must be a string")),
-    };
-    Ok((dry_run, key))
 }
 
 impl burrata_service::Handler for AutomationService {
@@ -7466,7 +7210,7 @@ impl burrata_service::Handler for AutomationService {
         arguments: &Value,
     ) -> Result<(), burrata_service::CommandError> {
         if spec.name == "query_tracks" {
-            query_track_scope(principal.into(), arguments)?;
+            burrata_service::policy::check_query_tracks(principal, arguments)?;
         }
         Ok(())
     }
@@ -7475,18 +7219,9 @@ impl burrata_service::Handler for AutomationService {
         &self,
         spec: &burrata_service::CommandSpec,
     ) -> Result<(), burrata_service::CommandError> {
-        let permissions = self.permissions().map_err(ToolError::failed)?;
-        if !match spec.scope {
-            burrata_service::Scope::Read => permissions.read,
-            burrata_service::Scope::Control => permissions.control,
-            burrata_service::Scope::Manage => permissions.manage,
-        } {
-            return Err(ToolError {
-                code: "PERMISSION_DENIED",
-                message: format!("{} permission is disabled", spec.scope.as_str()),
-            }
-            .into());
-        }
+        self.permissions()
+            .map_err(ToolError::failed)?
+            .check(spec.scope)?;
         if spec.drives_ui() && !self.ui_control_enabled() {
             return Err(burrata_service::CommandError::new(
                 burrata_service::ErrorCode::UiControlDisabled,
@@ -7531,13 +7266,7 @@ async fn call_tool(
     let Some(scope) = s.credential_scope(&headers) else {
         return (
             StatusCode::UNAUTHORIZED,
-            Json(
-                ToolError {
-                    code: "UNAUTHORIZED",
-                    message: "Unauthorized".into(),
-                }
-                .response(None),
-            ),
+            Json(burrata_service::envelope::unauthorized_call_body()),
         );
     };
     let call = match call {
@@ -7550,9 +7279,17 @@ async fn call_tool(
         }
     };
     let name = call.name.clone();
-    let (dry_run, idempotency_key) = match call_envelope_options(&call) {
+    let (dry_run, idempotency_key) = match call.options() {
         Ok(options) => options,
-        Err(error) => return (StatusCode::OK, Json(error.response(Some(&name)))),
+        Err(error) => {
+            return (
+                StatusCode::OK,
+                Json(burrata_service::envelope::command_error_response(
+                    &error,
+                    Some(&name),
+                )),
+            )
+        }
     };
     let request = burrata_service::Request {
         name: name.clone(),
@@ -7567,15 +7304,7 @@ async fn call_tool(
     {
         Ok(mut result) => {
             if name == "get_capabilities" {
-                if let Some(tools) = result["tools"].as_array_mut() {
-                    tools.retain(|tool| scope.allows(tool["scope"].as_str()));
-                }
-                result["credentialScope"] =
-                    json!(if scope == AutomationCredentialScope::ReadOnly {
-                        "read"
-                    } else {
-                        "full"
-                    });
+                burrata_service::envelope::narrow_capabilities(&mut result, scope.principal());
             }
             if name == "capture_main_ui" {
                 let data = result
@@ -7584,7 +7313,7 @@ async fn call_tool(
                     .unwrap_or(Value::Null);
                 json!({"content":[{"type":"image","mimeType":"image/png","data":data}],"structuredContent":{"result":result},"isError":false})
             } else {
-                json!({"content":[{"type":"text","text":result.to_string()}],"structuredContent":{"result":result},"isError":false})
+                burrata_service::envelope::success_response(result)
             }
         }
         Err(e) => ToolError::from(e).response(Some(&name)),
@@ -7900,26 +7629,17 @@ mod tests {
 
     #[test]
     fn call_envelope_options_are_typed_and_optional() {
-        let call = |value: Value| serde_json::from_value::<ToolCall>(value).unwrap();
+        let options = |value: Value| serde_json::from_value::<ToolCall>(value).unwrap().options();
+        assert_eq!(options(json!({"name":"x"})).unwrap(), (false, None));
         assert_eq!(
-            call_envelope_options(&call(json!({"name":"x"}))).unwrap(),
-            (false, None)
-        );
-        assert_eq!(
-            call_envelope_options(&call(
-                json!({"name":"x","dryRun":true,"idempotencyKey":"k"})
-            ))
-            .unwrap(),
+            options(json!({"name":"x","dryRun":true,"idempotencyKey":"k"})).unwrap(),
             (true, Some("k".into()))
         );
         for bad in [
             json!({"name":"x","dryRun":"yes"}),
             json!({"name":"x","idempotencyKey":7}),
         ] {
-            assert_eq!(
-                call_envelope_options(&call(bad)).unwrap_err().code,
-                "INVALID_ARGUMENT"
-            );
+            assert_eq!(options(bad).unwrap_err().code.as_str(), "INVALID_ARGUMENT");
         }
     }
 
@@ -9345,9 +9065,14 @@ mod tests {
     #[test]
     fn query_tracks_gates_private_fields_and_returns_a_size_bounded_cursor() {
         let argument = json!({"fields":["id","localPath","provenance"]});
-        let scope = |scope| query_track_scope(scope, &argument);
+        let scope = |scope: AutomationCredentialScope| {
+            burrata_service::policy::check_query_tracks(scope.principal(), &argument)
+        };
         assert_eq!(
-            scope(AutomationCredentialScope::ReadOnly).unwrap_err().code,
+            scope(AutomationCredentialScope::ReadOnly)
+                .unwrap_err()
+                .code
+                .as_str(),
             "TOKEN_SCOPE_DENIED"
         );
         assert!(scope(AutomationCredentialScope::Full).is_ok());
@@ -9379,14 +9104,23 @@ mod tests {
         let audit = AutomationAudit::default();
         for _ in 0..AUTOMATION_AUDIT_CAPACITY {
             audit
-                .begin("resize_app_window", AutomationCredentialScope::Full)
+                .begin(
+                    "resize_app_window",
+                    AutomationCredentialScope::Full.principal(),
+                )
                 .finish("OK");
         }
         audit
-            .begin("library_stats", AutomationCredentialScope::ReadOnly)
+            .begin(
+                "library_stats",
+                AutomationCredentialScope::ReadOnly.principal(),
+            )
             .finish("OK");
         audit
-            .begin("resize_app_window", AutomationCredentialScope::ReadOnly)
+            .begin(
+                "resize_app_window",
+                AutomationCredentialScope::ReadOnly.principal(),
+            )
             .finish("TOKEN_SCOPE_DENIED");
         let entries = audit.latest(AUTOMATION_AUDIT_CAPACITY + 1).unwrap();
         assert_eq!(entries.len(), AUTOMATION_AUDIT_CAPACITY);
@@ -9394,7 +9128,10 @@ mod tests {
         assert_eq!(entries[0].token_scope, "read");
         assert_eq!(entries[0].outcome_code, "TOKEN_SCOPE_DENIED");
         assert!(entries.iter().all(|entry| entry.tool != "library_stats"));
-        drop(audit.begin("resize_app_window", AutomationCredentialScope::Full));
+        drop(audit.begin(
+            "resize_app_window",
+            AutomationCredentialScope::Full.principal(),
+        ));
         let partial = audit.latest(1).unwrap();
         assert_eq!(partial[0].outcome_code, "INCOMPLETE");
         let json = serde_json::to_value(&partial[0]).unwrap();
@@ -11151,22 +10888,22 @@ mod tests {
     #[test]
     fn origins_are_restricted() {
         let mut h = HeaderMap::new();
-        assert!(origin_allowed(&h));
+        assert!(burrata_service::auth::origin_allowed(&h, true));
         h.insert("origin", "https://example.com".parse().unwrap());
-        assert!(!origin_allowed(&h));
+        assert!(!burrata_service::auth::origin_allowed(&h, true));
         h.insert("origin", "tauri://localhost".parse().unwrap());
-        assert!(origin_allowed(&h));
+        assert!(burrata_service::auth::origin_allowed(&h, true));
         h.insert("origin", "http://localhost:43321".parse().unwrap());
-        assert!(origin_allowed(&h));
+        assert!(burrata_service::auth::origin_allowed(&h, true));
         h.insert("origin", "http://localhost.attacker.test".parse().unwrap());
-        assert!(!origin_allowed(&h));
+        assert!(!burrata_service::auth::origin_allowed(&h, true));
     }
     #[test]
     fn bearer_token_is_required() {
         let mut h = HeaderMap::new();
         h.insert("authorization", "Bearer abc".parse().unwrap());
-        assert!(authorized(&h, "abc"));
-        assert!(!authorized(&h, "abd"));
+        assert!(burrata_service::auth::authorized(&h, "abc", true));
+        assert!(!burrata_service::auth::authorized(&h, "abd", true));
     }
     #[test]
     fn permission_defaults_are_scoped() {

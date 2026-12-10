@@ -10,16 +10,20 @@
 
 pub mod args;
 pub mod artist_support;
+pub mod auth;
 pub mod catalog;
 mod ctx;
+pub mod discovery;
 mod dispatch;
 mod effects;
+pub mod envelope;
 mod error;
 pub mod events;
 pub mod events_http;
 mod frontend;
 pub mod handlers;
 mod hosts;
+pub mod policy;
 mod registry;
 pub mod shared;
 mod spec;

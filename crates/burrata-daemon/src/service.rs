@@ -8,78 +8,15 @@
 //! private `query_tracks` fields. The daemon never drives a UI, so UI-driving
 //! commands are not listed and answer `UNSUPPORTED`.
 use burrata_service::{
-    handlers, AuditGuard, BoxFuture, CallCtx, CommandError, CommandSpec, ErrorCode, Handler,
-    IdempotencyCache, Principal, Scope, ServiceCtx,
+    handlers, policy::Audit, AuditGuard, BoxFuture, CallCtx, CommandError, CommandSpec, ErrorCode,
+    Handler, IdempotencyCache, Principal, ServiceCtx,
 };
-use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::{
-    collections::VecDeque,
-    sync::{Arc, Mutex},
-    time::Instant,
-};
+use std::{sync::Arc, time::Instant};
 
-pub const PERMISSIONS_KEY: &str = "automation.permissions.v1";
-pub const AUDIT_CAPACITY: usize = 1_000;
+pub use burrata_service::policy::{Permissions, AUDIT_CAPACITY, PERMISSIONS_KEY};
 
 const GUIDANCE: &str = "Headless Burrata daemon: data tools only. Commands that need the desktop window (UI tools, webview playback) answer UNSUPPORTED. From a shell, use burrata-cli with --data-dir pointing at the daemon's data directory.";
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct Permissions {
-    pub read: bool,
-    pub control: bool,
-    pub manage: bool,
-}
-
-impl Default for Permissions {
-    fn default() -> Self {
-        Self {
-            read: true,
-            control: true,
-            manage: false,
-        }
-    }
-}
-
-#[derive(Clone, Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct AuditEntry {
-    tool: String,
-    token_scope: &'static str,
-    at: chrono::DateTime<chrono::Utc>,
-    outcome_code: &'static str,
-}
-
-#[derive(Default)]
-struct Audit(Mutex<VecDeque<AuditEntry>>);
-
-struct PendingAudit<'a> {
-    audit: &'a Audit,
-    entry: Option<AuditEntry>,
-}
-
-impl AuditGuard for PendingAudit<'_> {
-    fn finish(&mut self, outcome_code: &'static str) {
-        if let Some(entry) = &mut self.entry {
-            entry.outcome_code = outcome_code;
-        }
-    }
-}
-
-impl Drop for PendingAudit<'_> {
-    fn drop(&mut self) {
-        let Some(entry) = self.entry.take() else {
-            return;
-        };
-        if let Ok(mut entries) = self.audit.0.lock() {
-            if entries.len() == AUDIT_CAPACITY {
-                entries.pop_front();
-            }
-            entries.push_back(entry);
-        }
-    }
-}
 
 pub struct DaemonService {
     pub ctx: ServiceCtx,
@@ -180,13 +117,7 @@ impl DaemonService {
                 .ok_or_else(|| CommandError::invalid_argument("limit must be 1 to 1000"))?
                 as usize,
         };
-        let entries = self
-            .audit
-            .0
-            .lock()
-            .map_err(|_| CommandError::failed("Automation audit is unavailable"))?;
-        let items: Vec<&AuditEntry> = entries.iter().rev().take(limit).collect();
-        Ok(json!({"items":items}))
+        Ok(json!({"items":self.audit.latest(limit)?}))
     }
 }
 
@@ -202,22 +133,7 @@ fn require_no_arguments(arguments: &Value, name: &str) -> Result<(), CommandErro
 
 impl Handler for DaemonService {
     fn begin_audit<'a>(&'a self, tool: &str, principal: Principal) -> Box<dyn AuditGuard + 'a> {
-        let entry = matches!(
-            burrata_service::catalog::registry()
-                .lookup(tool)
-                .map(|spec| spec.scope),
-            Some(Scope::Control | Scope::Manage)
-        )
-        .then(|| AuditEntry {
-            tool: tool.to_owned(),
-            token_scope: principal.as_str(),
-            at: chrono::Utc::now(),
-            outcome_code: "INCOMPLETE",
-        });
-        Box::new(PendingAudit {
-            audit: &self.audit,
-            entry,
-        })
+        Box::new(self.audit.begin(tool, principal))
     }
 
     fn check_arguments(
@@ -227,17 +143,7 @@ impl Handler for DaemonService {
         arguments: &Value,
     ) -> Result<(), CommandError> {
         if spec.name == "query_tracks" {
-            let fields = burrata_service::tracks::query_track_fields(arguments)?;
-            if principal == Principal::ReadOnly
-                && fields.iter().any(|field| {
-                    burrata_service::tracks::PRIVATE_QUERY_TRACK_FIELDS.contains(field)
-                })
-            {
-                return Err(CommandError::new(
-                    ErrorCode::TokenScopeDenied,
-                    "localPath and provenance require full automation credentials",
-                ));
-            }
+            burrata_service::policy::check_query_tracks(principal, arguments)?;
         }
         Ok(())
     }
@@ -249,20 +155,7 @@ impl Handler for DaemonService {
                 spec.name
             )));
         }
-        let permissions = self.permissions()?;
-        let allowed = match spec.scope {
-            Scope::Read => permissions.read,
-            Scope::Control => permissions.control,
-            Scope::Manage => permissions.manage,
-        };
-        if allowed {
-            Ok(())
-        } else {
-            Err(CommandError::new(
-                ErrorCode::PermissionDenied,
-                format!("{} permission is disabled", spec.scope.as_str()),
-            ))
-        }
+        self.permissions()?.check(spec.scope)
     }
 
     fn call<'a>(
