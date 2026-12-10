@@ -164,9 +164,19 @@ fn occurrence_arg(
     let Some(position) = crate::args::usize_arg(a, "position", 1_000_000)? else {
         return Ok(None);
     };
-    let occurrences = store
+    let mut occurrences = store
         .list_playlist_occurrences(playlist_id)
         .map_err(CommandError::failed)?;
+    if occurrences.is_empty() {
+        // A membership-only playlist (created before ordered occurrences, or through the
+        // tools) has no entry identities yet: establish them in its current order.
+        store
+            .ensure_playlist_occurrence_ids(playlist_id)
+            .map_err(CommandError::failed)?;
+        occurrences = store
+            .list_playlist_occurrences(playlist_id)
+            .map_err(CommandError::failed)?;
+    }
     occurrences
         .get(position)
         .map(|entry| Some(entry.occurrence_id.clone()))
@@ -684,6 +694,28 @@ mod tests {
         .unwrap();
         assert_eq!(notes[0]["targetKind"], "playlist_entry");
         assert_eq!(notes[0]["body"], "opener");
+    }
+
+    #[test]
+    fn entry_notes_work_on_a_membership_only_playlist() {
+        let (dir, store, track) = store_with_track();
+        let playlist = store.create_collection("Legacy").unwrap();
+        store
+            .add_to_collection(&playlist.id, std::slice::from_ref(&track))
+            .unwrap();
+        // No entry identities exist yet; addressing by position establishes them.
+        let resolved = resolve_target(
+            &store,
+            &json!({"kind": "playlist_entry", "trackId": track.id, "playlistId": playlist.id, "position": 0}),
+        )
+        .unwrap();
+        assert_eq!(resolved.kind, "playlist_entry");
+        let missing = resolve_target(
+            &store,
+            &json!({"kind": "playlist_entry", "trackId": track.id, "playlistId": playlist.id, "position": 5}),
+        );
+        assert!(missing.is_err());
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
