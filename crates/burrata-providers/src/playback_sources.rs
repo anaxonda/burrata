@@ -5957,6 +5957,86 @@ pub async fn warm_album_crosswalk(store: &Store, track: &Track, settings: &Setti
     let _ = crosswalk::ensure_mapped(store, &crosswalk::YoutubeMusicAlbums(store), track).await;
 }
 
+/// Whether the upcoming track still needs a verification pass. A request that
+/// is pinned, local, mapped through its album, or already has a remembered
+/// verified source is ready (verified sources persist per recording under a
+/// versioned request fingerprint and are invalidated on identity failures).
+pub fn next_track_needs_pre_verification(
+    store: &Store,
+    track: &Track,
+    settings: &Settings,
+) -> bool {
+    use crate::youtube_music_album_crosswalk as crosswalk;
+    if track.local_path.is_some()
+        || track.playback_range.is_some()
+        || track.provider == "radio"
+        || source_resolution_is_pinned(track, false, settings, true)
+        || known_direct_youtube_source(track)
+    {
+        return false;
+    }
+    if settings.album_youtube_music_linking
+        && matches!(
+            crosswalk::cached(store, track),
+            crosswalk::Cached::Mapped(_)
+        )
+    {
+        return false;
+    }
+    let Some(fingerprint) = policy_matching::request_fingerprint_with_options(
+        track,
+        settings.matching_level,
+        settings.flexible_matching,
+    ) else {
+        return false;
+    };
+    !["youtube", "soundcloud"].iter().any(|provider| {
+        store
+            .verified_playback_source(&track.id, &fingerprint, provider)
+            .ok()
+            .flatten()
+            .is_some()
+    })
+}
+
+/// Verify the next queue track while the current one plays. The ordinary
+/// resolver runs (search, identity checks, fingerprint when needed) and its
+/// verified source is persisted by `remember_verified_source`; the signed
+/// stream URL it returns is discarded, so handoff replays the remembered
+/// source without repeating the verification.
+pub async fn pre_verify_next_source(
+    store: &Store,
+    acquisition: &AcquisitionManager,
+    track: &Track,
+    cancel: watch::Receiver<bool>,
+    deadline: PlaybackDeadline,
+) -> bool {
+    let Ok(settings) = store_settings_blocking(store) else {
+        return false;
+    };
+    if !next_track_needs_pre_verification(store, track, &settings) {
+        return false;
+    }
+    let operation = format!("preparation:{}", uuid::Uuid::new_v4());
+    within_shared_deadline(
+        deadline,
+        Box::pin(resolve_with_trace_context_excluding_until(
+            store,
+            acquisition,
+            track,
+            None,
+            cancel,
+            Some(operation),
+            None,
+            None,
+            &[],
+            deadline,
+        )),
+    )
+    .await
+    .is_ok()
+}
+
 fn cached_exact_album_audio_counterpart(store: &Store, track: &Track) -> Option<Track> {
     let album_id = exact_youtube_music_album_id(track)?;
     if track.provenance["albumAudioVideoId"].as_str() == Some(track.provider_id.as_str()) {
@@ -15727,6 +15807,55 @@ mod tests {
                 "{title}"
             );
         }
+    }
+
+    #[test]
+    fn pre_verification_skips_ready_pinned_and_local_tracks() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = crate::test_support::open_store(&directory.path().join("pre.sqlite")).unwrap();
+        let settings = Settings::default();
+        let track = Track {
+            id: "spotify:1".into(),
+            provider: "spotify".into(),
+            provider_id: "1".into(),
+            artist: "Nipsey Hussle".into(),
+            title: "Dedication".into(),
+            album: Some("Victory Lap".into()),
+            duration_seconds: Some(250.0),
+            provenance: json!({}),
+            ..Track::default()
+        };
+        assert!(next_track_needs_pre_verification(&store, &track, &settings));
+        let mut local = track.clone();
+        local.local_path = Some("/music/a.flac".into());
+        assert!(!next_track_needs_pre_verification(
+            &store, &local, &settings
+        ));
+        let mut locked = track.clone();
+        locked.provenance["explicitSourceLock"] = json!(true);
+        assert!(!next_track_needs_pre_verification(
+            &store, &locked, &settings
+        ));
+        // A remembered verified source means the track is already ready.
+        store.save_track(&track).unwrap();
+        let fingerprint = policy_matching::request_fingerprint_with_options(
+            &track,
+            settings.matching_level,
+            settings.flexible_matching,
+        )
+        .unwrap();
+        store
+            .save_verified_playback_source(
+                &track.id,
+                &fingerprint,
+                "youtube",
+                "dQw4w9WgXcQ",
+                "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+            )
+            .unwrap();
+        assert!(!next_track_needs_pre_verification(
+            &store, &track, &settings
+        ));
     }
 
     #[tokio::test]

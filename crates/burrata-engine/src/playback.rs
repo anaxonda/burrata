@@ -7127,7 +7127,7 @@ impl PlaybackService {
                             &settings,
                         )
                         .await;
-                        warm_upcoming_playback_identity(
+                        let warmed = warm_upcoming_playback_identity(
                             &background_service.inner.acquisition,
                             &background_service.inner.store,
                             &background_track,
@@ -7139,7 +7139,20 @@ impl PlaybackService {
                             ),
                             &background_trace,
                         )
-                        .await
+                        .await?;
+                        // Verify the next track while this one plays; the
+                        // verified source persists and handoff replays it.
+                        burrata_providers::playback_sources::pre_verify_next_source(
+                            &background_service.inner.store,
+                            &background_service.inner.acquisition,
+                            &background_track,
+                            discovery_cancel.clone(),
+                            burrata_providers::playback_sources::PlaybackDeadline::after(
+                                burrata_providers::playback_sources::NEXT_SOURCE_DISCOVERY_BUDGET,
+                            ),
+                        )
+                        .await;
+                        Ok::<usize, String>(warmed)
                     };
                     let result = tokio::select! {
                         biased;
