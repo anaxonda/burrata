@@ -248,6 +248,12 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         playback::DaemonPlayback::new(service.clone(), store.clone())
             as Arc<dyn burrata_service::PlaybackFrontend>
     });
+    let discovery = Arc::new(burrata_providers::discovery::DiscoveryService::new(
+        artists.clone(),
+        acquisition.clone(),
+        store.clone(),
+        connections.clone(),
+    ));
     let ctx = ServiceCtx {
         store,
         acquisition,
@@ -275,6 +281,7 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         playlist_export: None,
         release_downloads: None,
         ui_bridge: None,
+        discovery: Some(discovery),
         youtube_support: None,
         playback,
         playback_frontend,

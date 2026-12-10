@@ -306,3 +306,21 @@ mod tests {
         std::fs::remove_dir_all(dir).ok();
     }
 }
+
+/// The saved playlist folder/section hierarchy (the app's
+/// `playlist_hierarchy::load` delegates here).
+pub fn load_playlist_hierarchy(
+    store: &burrata_store::storage::Store,
+) -> Result<burrata_core::playlist_hierarchy::PlaylistHierarchy, String> {
+    use burrata_core::playlist_hierarchy::{validate, PlaylistHierarchy};
+    let Some(value) = store.get_json_preference("playlistHierarchy.v1")? else {
+        return Ok(PlaylistHierarchy {
+            schema_version: 1,
+            ..PlaylistHierarchy::default()
+        });
+    };
+    let hierarchy: PlaylistHierarchy = serde_json::from_value(value)
+        .map_err(|error| format!("Saved playlist hierarchy is invalid: {error}"))?;
+    validate(&hierarchy)?;
+    Ok(hierarchy)
+}

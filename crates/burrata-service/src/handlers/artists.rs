@@ -1,6 +1,6 @@
 //! Artist and release catalog reads.
 use crate::{
-    args::{artist_arg, cursor_arg, release_arg},
+    args::{artist_arg, cursor_arg, optional_str_arg, release_arg},
     artist_support::{artist_credentials, search_artist_payload},
     tracks::safe_track,
     BoxFuture, CommandError, ErrorCode, ServiceCtx,
@@ -70,11 +70,16 @@ pub(super) fn call<'a>(
             }
             "get_artist_tracks" => {
                 let artist = artist_arg(&a)?;
-                let mut page = ctx
-                    .artists
-                    .get_artist_tracks(&artist, cursor_arg(&a)?, &credentials(ctx).await?)
-                    .await
-                    .map_err(CommandError::failed)?;
+                let mut page = if let Some(query) = optional_str_arg(&a, "query", 300)? {
+                    ctx.artists
+                        .search_artist_tracks(&artist, cursor_arg(&a)?, &query)
+                        .await
+                } else {
+                    ctx.artists
+                        .get_artist_tracks(&artist, cursor_arg(&a)?, &credentials(ctx).await?)
+                        .await
+                }
+                .map_err(CommandError::failed)?;
                 let mut saved = Vec::new();
                 for mut track in page.items.drain(..) {
                     match ctx.store.cache_track(&track) {

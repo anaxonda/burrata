@@ -1,0 +1,685 @@
+//! Tools that give the web UI its core subset in the UI's own argument and
+//! result shapes (step U1b). Each one runs the same logic as the app's Tauri
+//! command of the same name; local file paths, private URLs and similar
+//! host-only fields are removed from every result, as for the other tools.
+use crate::{
+    artist_support::artist_credentials,
+    notes::resolve_queue_sources,
+    tracks::{safe_track, strip_file_fields, strip_native_playback_fields},
+    BoxFuture, CommandError, ErrorCode, ServiceCtx,
+};
+use burrata_core::models::Track;
+use burrata_providers::artists::{ArtistCredentials, ArtistRef};
+use serde::{de::DeserializeOwned, Deserialize};
+use serde_json::{json, Value};
+
+pub(super) const NAMES: &[&str] = &[
+    "list_tracks",
+    "get_tracks",
+    "ui_list_tracks_page",
+    "get_track_details",
+    "list_assets",
+    "list_assets_by_ids",
+    "get_asset_by_id",
+    "count_assets",
+    "list_genres",
+    "list_favorite_track_ids",
+    "get_library_entity",
+    "list_library_entity_tracks",
+    "list_library_albums_for_track",
+    "get_track_library_summary",
+    "list_track_info_files",
+    "list_collections",
+    "get_playlist_artwork",
+    "get_playlist_hierarchy",
+    "get_sidebar_layout",
+    "get_settings",
+    "get_loudness_settings",
+    "get_connections",
+    "get_playback_snapshot",
+    "get_live_playback_estimates",
+    "get_artist_releases",
+    "get_artist_top_tracks",
+    "get_artist_artwork",
+    "search_albums",
+    "list_search_sources",
+    "search_source",
+    "poll_search_source",
+    "set_favorite",
+    "create_collection",
+    "rename_collection",
+    "delete_collection",
+    "remove_from_collection",
+    "save_sidebar_layout",
+    "playback_command",
+];
+
+fn parse<T: DeserializeOwned>(a: &Value) -> Result<T, CommandError> {
+    serde_json::from_value(a.clone()).map_err(|e| CommandError::invalid_argument(e.to_string()))
+}
+
+fn to_json<T: serde::Serialize>(value: T) -> Result<Value, CommandError> {
+    serde_json::to_value(value).map_err(|e| CommandError::failed(e.to_string()))
+}
+
+/// Serialise and drop host-local fields (paths, local URLs).
+fn safe_json<T: serde::Serialize>(value: T) -> Result<Value, CommandError> {
+    let mut value = to_json(value)?;
+    strip_file_fields(&mut value);
+    Ok(value)
+}
+
+fn tracks_json(tracks: Vec<Track>) -> Value {
+    Value::Array(tracks.into_iter().map(safe_track).collect())
+}
+
+fn view_name(view: &str) -> &str {
+    if view == "collections" {
+        "collection"
+    } else {
+        view
+    }
+}
+
+fn failed(error: impl ToString) -> CommandError {
+    CommandError::failed(error.to_string())
+}
+
+async fn catalog_credentials(
+    ctx: &ServiceCtx,
+    provider: &str,
+) -> Result<ArtistCredentials, CommandError> {
+    if matches!(
+        provider,
+        burrata_providers::youtube_music::catalog::PROVIDER
+            | burrata_providers::bandcamp_artist_catalog::PROVIDER
+    ) {
+        return Ok(ArtistCredentials::default());
+    }
+    artist_credentials(ctx.connections.clone())
+        .await
+        .map_err(failed)
+}
+
+fn native(ctx: &ServiceCtx) -> Result<&burrata_engine::playback::PlaybackService, CommandError> {
+    ctx.playback
+        .as_deref()
+        .filter(|playback| playback.native_enabled())
+        .ok_or_else(|| {
+            CommandError::new(
+                ErrorCode::Unsupported,
+                "Native playback is unavailable on this host",
+            )
+        })
+}
+
+/// The UI's artist reference. Unlike the artist tools this does not limit the
+/// provider (Spotify artwork is asked for with a Spotify reference).
+fn artist_field(a: &Value) -> Result<ArtistRef, CommandError> {
+    let artist: ArtistRef = parse(a.get("artist").unwrap_or(&Value::Null))?;
+    if artist.provider.is_empty() || artist.id.is_empty() || artist.id.len() > 128 {
+        return Err(CommandError::invalid_argument(
+            "artist must contain a provider and ID",
+        ));
+    }
+    Ok(artist)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ViewArgs {
+    view: String,
+    collection_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PageArgs {
+    view: String,
+    collection_id: Option<String>,
+    limit: usize,
+    offset: usize,
+    query: Option<String>,
+    sort_field: Option<String>,
+    direction: Option<String>,
+    min_duration_seconds: Option<u32>,
+    max_duration_seconds: Option<u32>,
+    availability: Option<String>,
+    provider: Option<String>,
+    added_from: Option<String>,
+    has_note: Option<bool>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct EntityTracksArgs {
+    id: String,
+    family_listing_id: Option<String>,
+    query: Option<String>,
+    sort: Option<String>,
+    descending: Option<bool>,
+    availability: Option<String>,
+    min_duration: Option<f64>,
+    max_duration: Option<f64>,
+    saved_only: Option<bool>,
+    limit: usize,
+    offset: usize,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SearchSourceArgs {
+    query: String,
+    source_ids: Vec<String>,
+    kinds: Vec<String>,
+    cursor: Option<String>,
+    limit: Option<usize>,
+    isrc: Option<String>,
+    search_id: Option<String>,
+    request_id: Option<String>,
+    exact_video_url: Option<bool>,
+    uploaded: Option<String>,
+}
+
+fn discovery(ctx: &ServiceCtx) -> std::sync::Arc<burrata_providers::discovery::DiscoveryService> {
+    ctx.discovery.clone().unwrap_or_else(|| {
+        let service = burrata_providers::discovery::DiscoveryService::new(
+            ctx.artists.clone(),
+            ctx.acquisition.clone(),
+            ctx.store.clone(),
+            ctx.connections.clone(),
+        );
+        if let Some(remote) = ctx.remote_playlists.clone() {
+            service.set_remote_service(remote);
+        }
+        std::sync::Arc::new(service)
+    })
+}
+
+fn track_info_file(mut asset: Value) -> Value {
+    let presence = asset
+        .get("path")
+        .and_then(Value::as_str)
+        .map(|path| match std::fs::metadata(path) {
+            Ok(metadata) if metadata.is_file() => "present",
+            Ok(_) => "missing",
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => "missing",
+            Err(_) => "unverified",
+        })
+        .unwrap_or("unverified");
+    asset["presence"] = json!(presence);
+    asset
+}
+
+pub(super) fn call<'a>(
+    ctx: &'a ServiceCtx,
+    name: &'a str,
+    a: Value,
+) -> BoxFuture<'a, Result<Value, CommandError>> {
+    Box::pin(async move {
+        match name {
+            "list_tracks" => {
+                let args: ViewArgs = parse(&a)?;
+                let tracks = ctx
+                    .store
+                    .list_tracks(view_name(&args.view), args.collection_id.as_deref())
+                    .map_err(failed)?;
+                Ok(tracks_json(tracks))
+            }
+            "get_tracks" => {
+                let ids = crate::args::string_array(&a, "ids", 1000)?;
+                Ok(tracks_json(ctx.store.get_tracks(&ids).map_err(failed)?))
+            }
+            "ui_list_tracks_page" => {
+                let args: PageArgs = parse(&a)?;
+                let limit = args.limit.clamp(1, 1000);
+                let (tracks, total, availability, sort_pending) = ctx
+                    .store
+                    .list_tracks_page_filtered(
+                        view_name(&args.view),
+                        args.collection_id.as_deref(),
+                        limit,
+                        args.offset,
+                        args.query.as_deref(),
+                        args.sort_field.as_deref(),
+                        args.direction.as_deref(),
+                        args.min_duration_seconds,
+                        args.max_duration_seconds,
+                        args.availability.as_deref(),
+                        args.provider.as_deref(),
+                        args.added_from.as_deref(),
+                        args.has_note.unwrap_or(false),
+                    )
+                    .map_err(failed)?;
+                let pending = matches!(
+                    &availability,
+                    Some(burrata_store::storage::SortAvailabilityState::Pending)
+                );
+                let sort_availability = match availability {
+                    Some(burrata_store::storage::SortAvailabilityState::Ready(fields)) => {
+                        Some(fields)
+                    }
+                    _ => None,
+                };
+                let mut sort_availability = to_json(sort_availability)?;
+                strip_file_fields(&mut sort_availability);
+                Ok(json!({
+                    "tracks": tracks_json(tracks), "total": total, "offset": args.offset,
+                    "limit": limit, "sortAvailability": sort_availability,
+                    "sortAvailabilityPending": pending, "sortPending": sort_pending
+                }))
+            }
+            "get_track_details" => {
+                let track: Track = parse(a.get("track").unwrap_or(&Value::Null))?;
+                if track
+                    .provenance
+                    .get("browserImport")
+                    .and_then(Value::as_bool)
+                    == Some(true)
+                {
+                    return Ok(safe_track(ctx.store.cache_track(&track).map_err(failed)?));
+                }
+                if let Some(mut cached) = ctx.store.get_track(&track.id).map_err(failed)? {
+                    if cached
+                        .provenance
+                        .get("detailsFetchedAt")
+                        .and_then(Value::as_str)
+                        .and_then(|v| chrono::DateTime::parse_from_rfc3339(v).ok())
+                        .is_some_and(|date| {
+                            chrono::Utc::now().signed_duration_since(date).num_days() < 7
+                        })
+                    {
+                        cached.rank = track.rank;
+                        return Ok(safe_track(cached));
+                    }
+                }
+                let mut details = burrata_providers::providers::provider(&track.provider)
+                    .map_err(failed)?
+                    .get_track_details(&track)
+                    .await
+                    .map_err(failed)?;
+                if !details.provenance.is_object() {
+                    details.provenance = json!({});
+                }
+                details.provenance["detailsFetchedAt"] = json!(chrono::Utc::now().to_rfc3339());
+                Ok(safe_track(ctx.store.cache_track(&details).map_err(failed)?))
+            }
+            "list_assets" => safe_json(ctx.store.list_assets().map_err(failed)?),
+            "list_assets_by_ids" => {
+                let ids = crate::args::string_array(&a, "assetIds", 1000)?;
+                safe_json(ctx.store.list_assets_by_ids(&ids).map_err(failed)?)
+            }
+            "get_asset_by_id" => {
+                let id = crate::args::str_arg(&a, "assetId", 300)?;
+                safe_json(ctx.store.get_asset_by_id(&id).map_err(failed)?)
+            }
+            "count_assets" => to_json(ctx.store.count_assets().map_err(failed)?),
+            "list_genres" => {
+                let id = crate::args::str_arg(&a, "providerId", 80)?;
+                to_json(
+                    burrata_providers::providers::provider(&id)
+                        .map_err(failed)?
+                        .list_genres(),
+                )
+            }
+            "list_favorite_track_ids" => {
+                to_json(ctx.store.list_favorite_track_ids().map_err(failed)?)
+            }
+            "get_library_entity" => {
+                let id = crate::args::str_arg(&a, "id", 300)?;
+                let derived = a.get("includeDerived").and_then(Value::as_bool) == Some(true);
+                let entity = if derived {
+                    ctx.store.library_entity_status(&id)
+                } else {
+                    ctx.store.library_saved_entity_status(&id)
+                }
+                .map_err(failed)?;
+                safe_json(entity)
+            }
+            "list_library_entity_tracks" => {
+                let args: EntityTracksArgs = parse(&a)?;
+                let limit = args.limit.clamp(1, 1000);
+                let page = if let Some(listing_id) = args.family_listing_id.as_deref() {
+                    ctx.store.list_library_album_family_tracks(
+                        listing_id,
+                        args.query.as_deref().unwrap_or(""),
+                        args.sort.as_deref().unwrap_or("sourceOrder"),
+                        args.descending.unwrap_or(false),
+                        args.availability.as_deref().unwrap_or("all"),
+                        args.min_duration,
+                        args.max_duration,
+                        limit,
+                        args.offset,
+                    )
+                } else {
+                    ctx.store.list_library_entity_tracks_with_scope(
+                        &args.id,
+                        args.query.as_deref().unwrap_or(""),
+                        args.sort.as_deref().unwrap_or("sourceOrder"),
+                        args.descending.unwrap_or(false),
+                        args.availability.as_deref().unwrap_or("all"),
+                        args.min_duration,
+                        args.max_duration,
+                        limit,
+                        args.offset,
+                        args.saved_only == Some(true),
+                    )
+                }
+                .map_err(failed)?;
+                safe_json(page)
+            }
+            "list_library_albums_for_track" => {
+                let id = crate::args::str_arg(&a, "listingId", 300)?;
+                safe_json(
+                    ctx.store
+                        .list_library_albums_for_track(&id)
+                        .map_err(failed)?,
+                )
+            }
+            "get_track_library_summary" => {
+                let id = crate::args::str_arg(&a, "trackId", 300)?;
+                let artist = crate::args::optional_str_arg(&a, "songArtist", 500)?;
+                let title = crate::args::optional_str_arg(&a, "songTitle", 500)?;
+                to_json(
+                    ctx.history
+                        .track_library_summary_for_song(
+                            &ctx.store,
+                            &id,
+                            artist.as_deref(),
+                            title.as_deref(),
+                        )
+                        .map_err(failed)?,
+                )
+            }
+            "list_track_info_files" => {
+                let id = crate::args::str_arg(&a, "trackId", 300)?;
+                let files = ctx.store.list_track_files(&id).map_err(failed)?;
+                let mut files = to_json(files)?;
+                if let Some(items) = files.as_array_mut() {
+                    for item in items.iter_mut() {
+                        *item = track_info_file(item.take());
+                    }
+                }
+                strip_file_fields(&mut files);
+                Ok(files)
+            }
+            "list_collections" => to_json(ctx.store.list_collections().map_err(failed)?),
+            "get_playlist_artwork" => {
+                let ids = crate::args::string_array(&a, "collectionIds", 200)?;
+                to_json(ctx.store.playlist_artwork(&ids).map_err(failed)?)
+            }
+            "get_playlist_hierarchy" => {
+                to_json(crate::shared::load_playlist_hierarchy(&ctx.store).map_err(failed)?)
+            }
+            "get_sidebar_layout" => {
+                to_json(burrata_providers::sidebar_layout::load(&ctx.store).map_err(failed)?)
+            }
+            "get_settings" => {
+                let mut settings = safe_json(ctx.store.settings().map_err(failed)?)?;
+                if let Some(object) = settings.as_object_mut() {
+                    for key in ["playlistDirectories", "djXmlTargetMusicRoot"] {
+                        object.remove(key);
+                    }
+                }
+                Ok(settings)
+            }
+            "get_loudness_settings" => {
+                to_json(native_or_any(ctx)?.loudness_settings().map_err(failed)?)
+            }
+            "get_connections" => safe_json(ctx.connections.status().map_err(failed)?),
+            "get_playback_snapshot" => {
+                let mut snapshot = native(ctx)?.snapshot();
+                strip_native_playback_fields(&mut snapshot);
+                Ok(snapshot)
+            }
+            "get_live_playback_estimates" => to_json(
+                native(ctx)?
+                    .live_playback_estimates()
+                    .await
+                    .map_err(failed)?,
+            ),
+            "get_artist_releases" => {
+                let artist = artist_field(&a)?;
+                let cursor = crate::args::cursor_arg(&a)?;
+                let credentials = catalog_credentials(ctx, &artist.provider).await?;
+                to_json(
+                    ctx.artists
+                        .get_artist_releases(&artist, cursor, &credentials)
+                        .await
+                        .map_err(failed)?,
+                )
+            }
+            "get_artist_top_tracks" => {
+                let artist = artist_field(&a)?;
+                let cursor = crate::args::cursor_arg(&a)?;
+                let mut page = burrata_providers::youtube_music::catalog::artist_top_tracks(
+                    &ctx.store, &artist, cursor,
+                )
+                .await
+                .map_err(failed)?;
+                let items = std::mem::take(&mut page.items);
+                let mut value = to_json(&page)?;
+                value["items"] = tracks_json(items);
+                Ok(value)
+            }
+            "get_artist_artwork" => {
+                let artist = artist_field(&a)?;
+                let image = if artist.provider == "spotify" {
+                    ctx.remote_playlists
+                        .as_ref()
+                        .ok_or_else(|| {
+                            CommandError::new(
+                                ErrorCode::Unsupported,
+                                "Spotify artwork is unavailable on this host",
+                            )
+                        })?
+                        .spotify_artist_artwork(&artist.id)
+                        .await
+                        .map_err(failed)?
+                } else {
+                    ctx.artists
+                        .get_artist_artwork(
+                            &artist,
+                            &catalog_credentials(ctx, &artist.provider).await?,
+                        )
+                        .await
+                        .map_err(failed)?
+                };
+                Ok(json!({"imageUrl": image}))
+            }
+            "search_albums" => {
+                let query = crate::args::str_arg(&a, "query", 300)?;
+                let page = crate::args::usize_arg(&a, "page", 200)?.map(|p| p as u32);
+                let candidate_only = a.get("candidateOnly").and_then(Value::as_bool) == Some(true);
+                let credentials = artist_credentials(ctx.connections.clone())
+                    .await
+                    .map_err(failed)?;
+                if candidate_only && page.unwrap_or(1) == 1 {
+                    to_json(
+                        ctx.artists
+                            .search_album_candidates(&query, &credentials)
+                            .await
+                            .map_err(failed)?,
+                    )
+                } else {
+                    to_json(
+                        ctx.artists
+                            .search_albums(&query, page.unwrap_or(1), &credentials)
+                            .await
+                            .map_err(failed)?,
+                    )
+                }
+            }
+            "list_search_sources" => to_json(
+                burrata_providers::discovery::source_registry_with_remote(
+                    &ctx.connections,
+                    ctx.remote_playlists.as_deref(),
+                )
+                .await
+                .map_err(failed)?,
+            ),
+            "search_source" => {
+                let args: SearchSourceArgs = parse(&a)?;
+                let service = discovery(ctx);
+                let run = || async {
+                    let mut page = burrata_providers::discovery::search_source(
+                        &service,
+                        args.query,
+                        args.source_ids,
+                        args.kinds,
+                        args.cursor,
+                        args.limit,
+                        args.isrc,
+                        args.search_id,
+                        args.exact_video_url.unwrap_or_default(),
+                        args.uploaded,
+                    )
+                    .await?;
+                    for result in &mut page.results {
+                        if let Some(track) = &result.track {
+                            result.track = Some(ctx.store.cache_track(track)?);
+                        }
+                    }
+                    Ok(page)
+                };
+                let page = match ctx.provider_reads.as_ref() {
+                    Some(reads) => reads.run(args.request_id, run).await,
+                    None => run().await,
+                }
+                .map_err(failed)?;
+                safe_json(page)
+            }
+            "poll_search_source" => {
+                let search_id = crate::args::str_arg(&a, "searchId", 300)?;
+                let source_id = crate::args::str_arg(&a, "sourceId", 80)?;
+                safe_json(
+                    burrata_providers::discovery::poll_search_source(
+                        &discovery(ctx),
+                        &search_id,
+                        &source_id,
+                    )
+                    .await
+                    .map_err(failed)?,
+                )
+            }
+            "set_favorite" => {
+                let track: Track = parse(a.get("track").unwrap_or(&Value::Null))?;
+                let value = a
+                    .get("value")
+                    .and_then(Value::as_bool)
+                    .ok_or_else(|| CommandError::invalid_argument("value must be a boolean"))?;
+                let _guard = ctx.mutations.lock().await;
+                let store = ctx.store.clone();
+                let acquisition = ctx.acquisition.clone();
+                tokio::task::spawn_blocking(move || {
+                    let _library_write = store.try_library_write()?;
+                    burrata_providers::playlist_preferences::set_favorite_membership(
+                        &store, &track, value,
+                    )?;
+                    if value {
+                        burrata_providers::source_preparation::schedule(acquisition, vec![track]);
+                    }
+                    Ok::<(), String>(())
+                })
+                .await
+                .map_err(failed)?
+                .map_err(failed)?;
+                ctx.notify_library();
+                Ok(Value::Null)
+            }
+            "create_collection" => {
+                let name = crate::args::str_arg(&a, "name", 300)?;
+                let _guard = ctx.mutations.lock().await;
+                let _library_write = ctx.store.try_library_write().map_err(failed)?;
+                let collection = ctx.store.create_collection(&name).map_err(failed)?;
+                ctx.notify_library();
+                to_json(collection)
+            }
+            "rename_collection" => {
+                let id = crate::args::str_arg(&a, "collectionId", 300)?;
+                let name = crate::args::str_arg(&a, "name", 300)?;
+                let edit = playlist_edit(ctx)?;
+                let _guard = ctx.mutations.lock().await;
+                let _library_write = ctx.store.try_library_write().map_err(failed)?;
+                let target = edit
+                    .ensure_editable_collection(&ctx.store, &id)
+                    .map_err(failed)?;
+                let collection = ctx
+                    .store
+                    .rename_collection(&target, &name)
+                    .map_err(failed)?;
+                ctx.notify_library();
+                to_json(collection)
+            }
+            "delete_collection" => {
+                let id = crate::args::str_arg(&a, "collectionId", 300)?;
+                let _guard = ctx.mutations.lock().await;
+                let _library_write = ctx.store.try_library_write().map_err(failed)?;
+                let collection = ctx.store.delete_collection(&id).map_err(failed)?;
+                ctx.notify_library();
+                to_json(collection)
+            }
+            "remove_from_collection" => {
+                let id = crate::args::str_arg(&a, "collectionId", 300)?;
+                let track_ids = crate::args::string_array(&a, "trackIds", 5000)?;
+                let edit = playlist_edit(ctx)?;
+                let _guard = ctx.mutations.lock().await;
+                let _library_write = ctx.store.try_library_write().map_err(failed)?;
+                let target = edit
+                    .ensure_editable_collection(&ctx.store, &id)
+                    .map_err(failed)?;
+                ctx.store
+                    .remove_from_collection(&target, &track_ids)
+                    .map_err(failed)?;
+                burrata_providers::playlist_preferences::resync_favorite_flags_after_collection_change(
+                    &ctx.store, &target,
+                )
+                .map_err(failed)?;
+                ctx.notify_library();
+                Ok(json!(target))
+            }
+            "save_sidebar_layout" => {
+                let layout = parse(a.get("layout").unwrap_or(&Value::Null))?;
+                let _guard = ctx.mutations.lock().await;
+                let saved =
+                    burrata_providers::sidebar_layout::save(&ctx.store, layout).map_err(failed)?;
+                to_json(saved)
+            }
+            "playback_command" => {
+                let mut command = a
+                    .get("command")
+                    .cloned()
+                    .filter(Value::is_object)
+                    .ok_or_else(|| CommandError::invalid_argument("command must be an object"))?;
+                resolve_queue_sources(&ctx.store, &mut command);
+                let result = native(ctx)?.execute(command).await.map_err(failed)?;
+                let mut result = result;
+                strip_native_playback_fields(&mut result);
+                Ok(result)
+            }
+            other => Err(CommandError::new(
+                ErrorCode::UnknownTool,
+                format!("Unknown tool: {other}"),
+            )),
+        }
+    })
+}
+
+fn native_or_any(
+    ctx: &ServiceCtx,
+) -> Result<&burrata_engine::playback::PlaybackService, CommandError> {
+    ctx.playback.as_deref().ok_or_else(|| {
+        CommandError::new(
+            ErrorCode::Unsupported,
+            "Playback is unavailable on this host",
+        )
+    })
+}
+
+fn playlist_edit(
+    ctx: &ServiceCtx,
+) -> Result<std::sync::Arc<dyn crate::PlaylistEditHost>, CommandError> {
+    ctx.playlist_edit
+        .clone()
+        .ok_or_else(|| CommandError::failed("Playlist editing is unavailable"))
+}

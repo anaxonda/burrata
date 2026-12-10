@@ -37,6 +37,9 @@ pub struct ServiceCtx {
     pub playlist_edit: Option<Arc<dyn crate::PlaylistEditHost>>,
     pub playlist_export: Option<Arc<dyn crate::PlaylistExportHost>>,
     pub release_downloads: Option<Arc<dyn crate::ReleaseDownloadHost>>,
+    /// Long-lived discovery service (search sessions survive between calls);
+    /// when absent each call builds a fresh one.
+    pub discovery: Option<Arc<burrata_providers::discovery::DiscoveryService>>,
     /// Live webview bridge; absent on a headless host.
     pub ui_bridge: Option<Arc<dyn crate::UiBridge>>,
     pub youtube_support: Option<Arc<dyn crate::YouTubeSupportHost>>,

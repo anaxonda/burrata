@@ -21,6 +21,7 @@ mod radio;
 mod remote;
 mod settings;
 mod ui;
+mod webui;
 
 type Call =
     for<'a> fn(&'a ServiceCtx, &'a str, Value) -> BoxFuture<'a, Result<Value, CommandError>>;
@@ -43,6 +44,7 @@ const GROUPS: &[(&[&str], Call)] = &[
     (misc::NAMES, misc::call),
     (notes::NAMES, notes::call),
     (ui::NAMES, ui::call),
+    (webui::NAMES, webui::call),
 ];
 
 /// Whether `name` has been migrated to a service handler.
