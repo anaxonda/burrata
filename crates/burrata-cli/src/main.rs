@@ -208,6 +208,197 @@ fn interpret_call(status: u16, body: &Value) -> Result<Value, String> {
     }
 }
 
+// ---------- Event stream (SSE) ----------
+
+/// Incremental Server-Sent Events parser: feed raw body bytes, get the
+/// `data:` payload of every completed event (blank-line terminated). Comment
+/// lines (`:heartbeat`), `id:` and `event:` fields are ignored; multi-line data
+/// is joined with `\n` per the SSE spec.
+#[derive(Default)]
+struct SseParser {
+    buffer: Vec<u8>,
+    data: Vec<String>,
+}
+
+impl SseParser {
+    fn feed(&mut self, bytes: &[u8]) -> Vec<String> {
+        self.buffer.extend_from_slice(bytes);
+        let mut out = Vec::new();
+        while let Some(end) = self.buffer.iter().position(|b| *b == b'\n') {
+            let mut line: Vec<u8> = self.buffer.drain(..=end).collect();
+            line.pop();
+            if line.last() == Some(&b'\r') {
+                line.pop();
+            }
+            let line = String::from_utf8_lossy(&line);
+            if line.is_empty() {
+                if !self.data.is_empty() {
+                    out.push(self.data.join("\n"));
+                    self.data.clear();
+                }
+            } else if let Some(rest) = line.strip_prefix("data:") {
+                self.data
+                    .push(rest.strip_prefix(' ').unwrap_or(rest).to_string());
+            }
+        }
+        out
+    }
+}
+
+/// Decode `Transfer-Encoding: chunked` incrementally.
+#[derive(Default)]
+struct ChunkDecoder {
+    buffer: Vec<u8>,
+    done: bool,
+}
+
+impl ChunkDecoder {
+    fn feed(&mut self, bytes: &[u8]) -> Vec<u8> {
+        self.buffer.extend_from_slice(bytes);
+        let mut out = Vec::new();
+        while !self.done {
+            let Some(eol) = self.buffer.windows(2).position(|w| w == b"\r\n") else {
+                break;
+            };
+            let size_text = String::from_utf8_lossy(&self.buffer[..eol]).into_owned();
+            let Ok(size) =
+                usize::from_str_radix(size_text.split(';').next().unwrap_or("").trim(), 16)
+            else {
+                self.done = true;
+                break;
+            };
+            if size == 0 {
+                self.done = true;
+                break;
+            }
+            if self.buffer.len() < eol + 2 + size + 2 {
+                break;
+            }
+            out.extend_from_slice(&self.buffer[eol + 2..eol + 2 + size]);
+            self.buffer.drain(..eol + 2 + size + 2);
+        }
+        out
+    }
+}
+
+/// One output line for an event JSON.
+fn format_event_line(data: &str, format: Format) -> String {
+    match (format, serde_json::from_str::<Value>(data)) {
+        (Format::Json, _) => data.to_string(),
+        (_, Ok(v)) => format!(
+            "{} {} {}",
+            v["seq"],
+            v["name"].as_str().unwrap_or("?"),
+            v["payload"]
+        ),
+        (_, Err(_)) => data.to_string(),
+    }
+}
+
+fn events_path(names: Option<&str>) -> Result<String, String> {
+    let mut path = "/events".to_string();
+    if let Some(names) = names {
+        if !names
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "-_.:,*/".contains(c))
+        {
+            return Err("--names may only contain letters, digits and - _ . : , * /".into());
+        }
+        path.push_str(&format!("?names={names}"));
+    }
+    Ok(path)
+}
+
+/// Stream `GET /events` and print one line per event until the server closes
+/// the connection or the process is interrupted (Ctrl-C ends the process).
+fn stream_events(
+    ep: &Endpoint,
+    token: &str,
+    names: Option<&str>,
+    format: Format,
+) -> Result<(), CliError> {
+    let path = events_path(names)?;
+    let addr: SocketAddr = (ep.host.as_str(), ep.port)
+        .to_socket_addrs()
+        .map_err(|_| CliError::Unreachable(NOT_RUNNING.to_string()))?
+        .find(|a| a.ip().is_loopback())
+        .ok_or("no loopback address for automation host")?;
+    let mut stream = TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT)
+        .map_err(|_| CliError::Unreachable(NOT_RUNNING.to_string()))?;
+    let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
+    // The server sends a heartbeat every ~15 s; silence for a minute means a dead peer.
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(60)));
+    let request = format!(
+        "GET {}{path} HTTP/1.1\r\nHost: {}:{}\r\nAuthorization: Bearer {token}\r\nAccept: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n",
+        ep.base_path, ep.host, ep.port
+    );
+    stream
+        .write_all(request.as_bytes())
+        .map_err(|e| CliError::Unreachable(format!("request failed: {}", e.kind())))?;
+    let mut head = Vec::new();
+    let mut chunked = false;
+    let mut decoder = ChunkDecoder::default();
+    let mut parser = SseParser::default();
+    let mut header_done = false;
+    let stdout = std::io::stdout();
+    let mut buf = [0u8; 8192];
+    loop {
+        let n = match stream.read(&mut buf) {
+            Ok(0) => return Ok(()),
+            Ok(n) => n,
+            Err(e) => {
+                return Err(CliError::Unreachable(format!(
+                    "event stream failed: {}",
+                    e.kind()
+                )))
+            }
+        };
+        let mut body: Vec<u8> = Vec::new();
+        if header_done {
+            body.extend_from_slice(&buf[..n]);
+        } else {
+            head.extend_from_slice(&buf[..n]);
+            let Some(split) = head.windows(4).position(|w| w == b"\r\n\r\n") else {
+                if head.len() > 64 * 1024 {
+                    return Err(CliError::Unreachable("malformed HTTP response".into()));
+                }
+                continue;
+            };
+            let text = String::from_utf8_lossy(&head[..split]).to_ascii_lowercase();
+            let status: u16 = text
+                .lines()
+                .next()
+                .and_then(|l| l.split_whitespace().nth(1))
+                .and_then(|s| s.parse().ok())
+                .ok_or_else(|| CliError::Unreachable("malformed HTTP status".into()))?;
+            if status == 401 {
+                return Err(CliError::Tool(
+                    "unauthorized: the automation credentials were rejected".into(),
+                ));
+            }
+            if status != 200 {
+                return Err(CliError::Tool(format!(
+                    "event stream refused: HTTP {status} (does this Burrata build support events?)"
+                )));
+            }
+            chunked = text.contains("transfer-encoding: chunked");
+            header_done = true;
+            body.extend_from_slice(&head[split + 4..]);
+        }
+        let body = if chunked { decoder.feed(&body) } else { body };
+        for data in parser.feed(&body) {
+            let mut out = stdout.lock();
+            if writeln!(out, "{}", format_event_line(&data, format)).is_err() {
+                return Ok(()); // closed pipe
+            }
+            let _ = out.flush();
+        }
+        if chunked && decoder.done {
+            return Ok(());
+        }
+    }
+}
+
 // ---------- Errors ----------
 
 /// Exit codes: 0 ok, 2 usage, 3 app unreachable, 4 tool error.
@@ -386,6 +577,7 @@ enum Action {
     Help,
     Tools,
     Now,
+    Events(Option<String>),
     Call(Call),
     Query(Query),
     Artist(ArtistReq),
@@ -436,6 +628,9 @@ mutating or library-caching commands (refused with --read-only; release, artist 
   play | pause | next | prev | volume <0-100> | radio play <id>
 other:
   tools                       list automation tools
+  events [--names a,b]        stream app events (Server-Sent Events) until Ctrl-C;
+                              --format json prints each event as one JSON line,
+                              compact (default) prints `seq name payload`
   call <tool> [--json JSON] [--arg key=value ...]
   help
 exit codes: 0 ok, 2 usage, 3 app not running/unreachable, 4 tool error";
@@ -662,6 +857,13 @@ fn parse_command(cmd: &str, rest: &[String], g: &Globals) -> Result<Action, Stri
         "help" | "--help" | "-h" => Action::Help,
         "tools" => Action::Tools,
         "now" => Action::Now,
+        "events" => {
+            let o = parse_opts(rest, &["--names"], &[])?;
+            if !o.pos.is_empty() {
+                return Err("events takes no arguments".into());
+            }
+            Action::Events(o.vals.get("--names").cloned())
+        }
         "call" => {
             let tool = rest.first().ok_or("call needs a tool name")?.clone();
             let (mut json_arg, mut kvs) = (None, Vec::new());
@@ -1876,6 +2078,9 @@ fn run() -> Result<(), CliError> {
                 }
             }
         }
+        Action::Events(names) => {
+            stream_events(&ep, &token, names.as_deref(), g.format)?;
+        }
         Action::Now => {
             // playback_state needs control scope; a read-only credential falls back to status.
             let call = if g.read_only {
@@ -2059,6 +2264,52 @@ mod tests {
         assert!(interpret_call(401, &json!({}))
             .unwrap_err()
             .contains("unauthorized"));
+    }
+
+    #[test]
+    fn sse_parser_frames_events_across_arbitrary_splits() {
+        let wire = b":heartbeat\n\nid: 1\ndata: {\"seq\":1,\"name\":\"a\"}\n\nid: 2\r\ndata: line1\r\ndata:line2\r\n\r\n:hb\n\n";
+        let mut whole = SseParser::default();
+        let all = whole.feed(wire);
+        assert_eq!(all, vec!["{\"seq\":1,\"name\":\"a\"}", "line1\nline2"]);
+        // Same result with one byte at a time.
+        let mut split = SseParser::default();
+        let mut got = Vec::new();
+        for b in wire {
+            got.extend(split.feed(&[*b]));
+        }
+        assert_eq!(got, all);
+        // An unterminated event is not emitted.
+        assert!(SseParser::default().feed(b"data: partial\n").is_empty());
+    }
+
+    #[test]
+    fn chunk_decoder_handles_split_chunks_and_terminator() {
+        let mut d = ChunkDecoder::default();
+        let mut out = d.feed(b"5\r\nhel");
+        out.extend(d.feed(b"lo\r\n3;ext\r\n wo\r\n"));
+        assert_eq!(out, b"hello wo");
+        assert!(!d.done);
+        assert!(d.feed(b"0\r\n\r\n").is_empty());
+        assert!(d.done);
+    }
+
+    #[test]
+    fn events_command_parsing_and_formatting() {
+        assert_eq!(action_of(&["events"]), Action::Events(None));
+        assert_eq!(
+            action_of(&["events", "--names", "a,b"]),
+            Action::Events(Some("a,b".into()))
+        );
+        assert!(parse_args(&s(&["events", "extra"]), None).is_err());
+        assert!(!is_mutating(&Action::Events(None)));
+        assert_eq!(events_path(None).unwrap(), "/events");
+        assert_eq!(events_path(Some("a,dl-*")).unwrap(), "/events?names=a,dl-*");
+        assert!(events_path(Some("a&b=1")).is_err());
+        let data = r#"{"seq":3,"name":"x","payload":{"k":1},"atUnixMs":9}"#;
+        assert_eq!(format_event_line(data, Format::Compact), r#"3 x {"k":1}"#);
+        assert_eq!(format_event_line(data, Format::Json), data);
+        assert_eq!(format_event_line("not json", Format::Compact), "not json");
     }
 
     #[test]

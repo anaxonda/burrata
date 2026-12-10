@@ -1,0 +1,348 @@
+//! HTTP adapters for the [`EventBus`]: Server-Sent Events and WebSocket.
+//!
+//! Routes (mounted by the app next to the automation routes; the caller
+//! supplies the same bearer authentication as `/v1/call`, and any valid
+//! credential, including the read-only one, may subscribe):
+//! - `GET /v1/events` (alias `/automation/events`): `text/event-stream`
+//! - `GET /v1/events/ws` (alias `/automation/events/ws`): WebSocket
+//!
+//! Query: `names=a,b` (exact names or `prefix*`), `since=<seq>` (replay from
+//! the in-memory ring; the SSE `Last-Event-ID` header is used when `since` is
+//! absent). Every message is the JSON `{seq,name,payload,atUnixMs}`; a slow
+//! consumer sees `{"name":"lagged",...}` (see [`crate::BusMessage`]).
+//! Heartbeat: an SSE comment line / WebSocket ping every [`HEARTBEAT`].
+
+use crate::events::{BusMessage, EventBus, NameFilter, Subscription};
+use axum::{
+    extract::{
+        ws::{Message, WebSocket, WebSocketUpgrade},
+        Query, Request, State,
+    },
+    http::{header, HeaderMap, StatusCode},
+    middleware::Next,
+    response::{
+        sse::{Event, KeepAlive, Sse},
+        IntoResponse, Response,
+    },
+    routing::get,
+    Json, Router,
+};
+use serde::Deserialize;
+use serde_json::json;
+use std::convert::Infallible;
+use std::sync::Arc;
+use std::time::Duration;
+
+pub const HEARTBEAT: Duration = Duration::from_secs(15);
+
+/// Returns true when the request carries valid automation credentials.
+pub type Authenticator = Arc<dyn Fn(&HeaderMap) -> bool + Send + Sync>;
+
+#[derive(Clone)]
+struct State_ {
+    bus: Arc<EventBus>,
+    heartbeat: Duration,
+}
+
+#[derive(Deserialize)]
+struct EventsQuery {
+    names: Option<String>,
+    since: Option<u64>,
+}
+
+pub fn router(bus: Arc<EventBus>, auth: Authenticator) -> Router {
+    router_with_heartbeat(bus, auth, HEARTBEAT)
+}
+
+pub fn router_with_heartbeat(
+    bus: Arc<EventBus>,
+    auth: Authenticator,
+    heartbeat: Duration,
+) -> Router {
+    Router::new()
+        .route("/v1/events", get(sse))
+        .route("/v1/events/ws", get(ws))
+        .route("/automation/events", get(sse))
+        .route("/automation/events/ws", get(ws))
+        // Auth is a layer so it runs before any extractor (an anonymous
+        // non-upgrade probe of the WebSocket route must still see 401).
+        .layer(axum::middleware::from_fn_with_state(
+            auth,
+            |State(auth): State<Authenticator>, request: Request, next: Next| async move {
+                if auth(request.headers()) {
+                    next.run(request).await
+                } else {
+                    unauthorized()
+                }
+            },
+        ))
+        .with_state(State_ { bus, heartbeat })
+}
+
+fn unauthorized() -> Response {
+    (
+        StatusCode::UNAUTHORIZED,
+        Json(json!({"error":{"code":"UNAUTHORIZED","message":"Unauthorized"}})),
+    )
+        .into_response()
+}
+
+fn subscribe(state: &State_, headers: &HeaderMap, query: &EventsQuery) -> Subscription {
+    let since = query.since.or_else(|| {
+        headers
+            .get("last-event-id")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.trim().parse().ok())
+    });
+    state
+        .bus
+        .subscribe(since, NameFilter::parse(query.names.as_deref()))
+}
+
+async fn sse(
+    State(state): State<State_>,
+    headers: HeaderMap,
+    Query(query): Query<EventsQuery>,
+) -> Response {
+    let subscription = subscribe(&state, &headers, &query);
+    let stream = futures_util::stream::unfold(subscription, |mut sub| async move {
+        let message = sub.next().await?;
+        Some((Ok::<Event, Infallible>(sse_event(&message)), sub))
+    });
+    let mut response = Sse::new(stream)
+        .keep_alive(KeepAlive::new().interval(state.heartbeat).text("heartbeat"))
+        .into_response();
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, "no-cache".parse().unwrap());
+    response
+}
+
+/// `id: <seq>` (events only) + `data: <json>`.
+fn sse_event(message: &BusMessage) -> Event {
+    let event = Event::default().data(message.to_json().to_string());
+    match message.seq() {
+        Some(seq) => event.id(seq.to_string()),
+        None => event,
+    }
+}
+
+async fn ws(
+    State(state): State<State_>,
+    headers: HeaderMap,
+    Query(query): Query<EventsQuery>,
+    upgrade: WebSocketUpgrade,
+) -> Response {
+    let subscription = subscribe(&state, &headers, &query);
+    let heartbeat = state.heartbeat;
+    upgrade.on_upgrade(move |socket| ws_loop(socket, subscription, heartbeat))
+}
+
+async fn ws_loop(mut socket: WebSocket, mut sub: Subscription, heartbeat: Duration) {
+    let mut ticker = tokio::time::interval(heartbeat);
+    ticker.tick().await;
+    loop {
+        tokio::select! {
+            message = sub.next() => {
+                let Some(message) = message else { break };
+                let text = message.to_json().to_string();
+                if socket.send(Message::Text(text.into())).await.is_err() {
+                    break;
+                }
+            }
+            _ = ticker.tick() => {
+                if socket.send(Message::Ping(Vec::new().into())).await.is_err() {
+                    break;
+                }
+            }
+            incoming = socket.recv() => {
+                // Subscriptions are one-way; pongs and text are ignored,
+                // close or a broken connection ends the stream.
+                match incoming {
+                    None | Some(Err(_)) | Some(Ok(Message::Close(_))) => break,
+                    Some(Ok(_)) => {}
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use burrata_core::event_sink::EventSink;
+    use serde_json::Value;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpStream;
+
+    const FULL: &str = "full-token";
+    const READ: &str = "read-token";
+
+    fn auth() -> Authenticator {
+        Arc::new(|headers: &HeaderMap| {
+            let token = headers
+                .get(header::AUTHORIZATION)
+                .and_then(|v| v.to_str().ok())
+                .and_then(|v| v.strip_prefix("Bearer "));
+            matches!(token, Some(FULL) | Some(READ))
+        })
+    }
+
+    async fn serve(bus: Arc<EventBus>, heartbeat: Duration) -> std::net::SocketAddr {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app = router_with_heartbeat(bus, auth(), heartbeat);
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        addr
+    }
+
+    async fn open(addr: std::net::SocketAddr, request: &str) -> TcpStream {
+        let mut stream = TcpStream::connect(addr).await.unwrap();
+        stream.write_all(request.as_bytes()).await.unwrap();
+        stream
+    }
+
+    fn get_request(path: &str, token: Option<&str>, extra: &str) -> String {
+        let auth = token
+            .map(|t| format!("Authorization: Bearer {t}\r\n"))
+            .unwrap_or_default();
+        format!("GET {path} HTTP/1.1\r\nHost: localhost\r\n{auth}{extra}Connection: close\r\n\r\n")
+    }
+
+    /// Read until `needle` appears (or fail after 3 s).
+    async fn read_until(stream: &mut TcpStream, needle: &str) -> String {
+        let mut collected = Vec::new();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        loop {
+            if String::from_utf8_lossy(&collected).contains(needle) {
+                return String::from_utf8_lossy(&collected).into_owned();
+            }
+            let mut buffer = [0u8; 4096];
+            let n = tokio::time::timeout_at(deadline, stream.read(&mut buffer))
+                .await
+                .unwrap_or_else(|_| {
+                    panic!(
+                        "timed out waiting for {needle:?}; got {:?}",
+                        String::from_utf8_lossy(&collected)
+                    )
+                })
+                .unwrap();
+            assert!(n > 0, "closed before {needle:?}");
+            collected.extend_from_slice(&buffer[..n]);
+        }
+    }
+
+    #[tokio::test]
+    async fn events_require_a_bearer_token() {
+        let bus = EventBus::new(None);
+        let addr = serve(bus, HEARTBEAT).await;
+        for (path, token) in [
+            ("/v1/events", None),
+            ("/v1/events", Some("wrong")),
+            ("/automation/events", None),
+            ("/v1/events/ws", None),
+        ] {
+            let mut stream = open(addr, &get_request(path, token, "")).await;
+            let mut raw = String::new();
+            stream.read_to_string(&mut raw).await.unwrap();
+            assert!(raw.starts_with("HTTP/1.1 401"), "{path}: {raw}");
+            assert!(raw.contains("UNAUTHORIZED"));
+        }
+    }
+
+    #[tokio::test]
+    async fn read_token_streams_sse_with_framing_filter_and_replay() {
+        let bus = EventBus::new(None);
+        bus.emit_json("old", json!({"n": 1}));
+        bus.emit_json("keep", json!({"n": 2}));
+        bus.emit_json("skip", json!({"n": 3}));
+        let addr = serve(bus.clone(), HEARTBEAT).await;
+        let mut stream = open(
+            addr,
+            &get_request("/v1/events?names=keep,live&since=1", Some(READ), ""),
+        )
+        .await;
+        let head = read_until(&mut stream, "id: 2\n").await;
+        assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+        assert!(head
+            .to_lowercase()
+            .contains("content-type: text/event-stream"));
+        bus.emit_json("live", json!({"n": 4}));
+        let body = read_until(&mut stream, "id: 4\n").await;
+        // Replayed `keep` (seq 2) then live (seq 4); `old` and `skip` filtered/older.
+        let all = format!("{head}{body}");
+        assert!(
+            !all.contains("\"old\"") && !all.contains("\"skip\""),
+            "{all}"
+        );
+        let data: Vec<Value> = all
+            .lines()
+            .filter_map(|l| l.strip_prefix("data: "))
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(data.len(), 2, "{all}");
+        assert_eq!(data[0]["seq"], 2);
+        assert_eq!(data[0]["name"], "keep");
+        assert_eq!(data[0]["payload"], json!({"n": 2}));
+        assert!(data[0]["atUnixMs"].as_i64().unwrap() > 0);
+        assert_eq!(data[1]["name"], "live");
+        // Each frame is a `data:` line plus an `id:` line, ended by a blank line.
+        assert!(all.contains("\"seq\":2}\nid: 2\n\n"), "{all}");
+        assert!(all.contains("\"seq\":4}\nid: 4\n\n"), "{all}");
+    }
+
+    #[tokio::test]
+    async fn last_event_id_header_resumes_and_heartbeats_arrive() {
+        let bus = EventBus::new(None);
+        bus.emit_json("a", json!(1));
+        bus.emit_json("b", json!(2));
+        let addr = serve(bus, Duration::from_millis(100)).await;
+        let mut stream = open(
+            addr,
+            &get_request("/v1/events", Some(FULL), "Last-Event-ID: 1\r\n"),
+        )
+        .await;
+        let text = read_until(&mut stream, "id: 2\n").await;
+        assert!(!text.contains("id: 1\n"), "{text}");
+        let beat = read_until(&mut stream, "heartbeat").await;
+        assert!(beat.contains("heartbeat"), "{beat}");
+    }
+
+    #[tokio::test]
+    async fn websocket_streams_text_frames_after_authenticated_upgrade() {
+        let bus = EventBus::new(None);
+        let addr = serve(bus.clone(), HEARTBEAT).await;
+        let upgrade = "Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n";
+        // Unauthenticated upgrade is refused before switching protocols.
+        let mut denied = open(addr, &get_request("/v1/events/ws", None, upgrade)).await;
+        let mut raw = String::new();
+        denied.read_to_string(&mut raw).await.unwrap();
+        assert!(raw.starts_with("HTTP/1.1 401"), "{raw}");
+        // `Connection: close` would end the upgrade; send it by hand.
+        let request = format!(
+            "GET /v1/events/ws?names=hi HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {READ}\r\n{upgrade}\r\n"
+        );
+        let mut stream = open(addr, &request).await;
+        let head = read_until(&mut stream, "\r\n\r\n").await;
+        assert!(head.starts_with("HTTP/1.1 101"), "{head}");
+        assert!(head.contains("s3pPLMBiTxaQ9kYGzzhZRbK+xOo="), "{head}");
+        bus.emit_json("other", json!(0));
+        bus.emit_json("hi", json!({"x": 1}));
+        // Server frames are unmasked: 0x81, len (< 126), payload.
+        let mut header = [0u8; 2];
+        tokio::time::timeout(Duration::from_secs(3), stream.read_exact(&mut header))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(header[0], 0x81);
+        let mut payload = vec![0u8; (header[1] & 0x7f) as usize];
+        assert!(header[1] & 0x7f < 126);
+        stream.read_exact(&mut payload).await.unwrap();
+        let message: Value = serde_json::from_slice(&payload).unwrap();
+        assert_eq!(message["name"], "hi");
+        assert_eq!(message["seq"], 2);
+        assert_eq!(message["payload"], json!({"x": 1}));
+    }
+}

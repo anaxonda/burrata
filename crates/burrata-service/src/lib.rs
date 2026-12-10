@@ -15,6 +15,8 @@ mod ctx;
 mod dispatch;
 mod effects;
 mod error;
+pub mod events;
+pub mod events_http;
 mod frontend;
 pub mod handlers;
 mod hosts;
@@ -30,6 +32,9 @@ pub use dispatch::{
 };
 pub use effects::{Effect, Effects};
 pub use error::{CommandError, ErrorCode};
+pub use events::{
+    BusEvent, BusMessage, EventBus, NameFilter, Subscription, REPLAY_RING, SUBSCRIBER_BUFFER,
+};
 pub use frontend::PlaybackFrontend;
 pub use hosts::{
     ArtistLinkHost, AutoTagHost, BrowserHost, CollectionImportHost, PlaylistEnrichmentHost,
