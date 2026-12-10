@@ -283,6 +283,11 @@ pub fn resolve_target(store: &Store, a: &Value) -> Result<NoteTarget, CommandErr
                 .ok_or_else(|| CommandError::invalid_argument("playlistId is required"))?;
             playlist_target(store, &id)?
         }
+        _ if explicit.is_some() && text(a, "playlistId", 300)?.is_none() => NoteTarget {
+            kind,
+            key: explicit.unwrap_or_default(),
+            label: String::new(),
+        },
         _ => {
             let playlist_id = text(a, "playlistId", 300)?
                 .ok_or_else(|| CommandError::invalid_argument("playlistId is required"))?;

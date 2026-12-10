@@ -1,0 +1,45 @@
+// @vitest-environment jsdom
+// @ts-expect-error Use Svelte's browser runtime.
+import { mount, unmount, tick } from "../node_modules/svelte/src/index-client.js";
+import { afterEach, expect, it, vi } from "vitest";
+// @ts-expect-error Use Svelte browser runtime for lifecycle hooks.
+vi.mock("svelte", async () => await import("../node_modules/svelte/src/index-client.js"));
+const callMock = vi.fn();
+vi.mock("./lib/api", () => ({ call: (...args: unknown[]) => callMock(...args) }));
+import LibraryNotes from "./LibraryNotes.svelte";
+import { OPEN_NOTE_EDITOR } from "./lib/note-editor";
+
+let instance: ReturnType<typeof mount> | undefined;
+afterEach(async () => { if (instance) await unmount(instance); instance = undefined; document.body.innerHTML = ""; callMock.mockReset(); });
+const settle = async () => { for (let i = 0; i < 4; i++) { await new Promise(resolve => setTimeout(resolve, 0)); await tick(); } };
+const note = (id: string, targetKind: string, label: string, body: string) => ({ id, targetKind, targetKey: `key-${id}`, targetLabel: label, body, createdAt: "", updatedAt: "" });
+
+it("lists notes with their level, filters through the backend, edits and confirms deletion", async () => {
+  const items = [note("n1", "track", "Marea — Fred again..", "**great** drop"), note("n2", "playlist", "Night drive", "for driving")];
+  callMock.mockImplementation(async (command: string) => command === "notes_list" ? { notes: items, total: 2, nextCursor: null } : { deleted: true });
+  const onQuery = vi.fn();
+  instance = mount(LibraryNotes, { target: document.body, props: { query: "drop", onQuery } });
+  await settle();
+  expect(callMock).toHaveBeenCalledWith("notes_list", { args: { query: "drop", limit: 50 } });
+  expect([...document.querySelectorAll("li header strong")].map(node => node.textContent)).toEqual(["Marea — Fred again..", "Night drive"]);
+  expect([...document.querySelectorAll(".kind")].map(node => node.textContent)).toEqual(["This track", "Playlist"]);
+  expect(document.querySelector("li .note-body strong")?.textContent).toBe("great");
+
+  const select = document.querySelector<HTMLSelectElement>('[aria-label="Note type"]')!;
+  select.value = "album"; select.dispatchEvent(new Event("change", { bubbles: true }));
+  await settle();
+  expect(callMock).toHaveBeenCalledWith("notes_list", { args: { kind: "album", query: "drop", limit: 50 } });
+
+  const opened = vi.fn();
+  window.addEventListener(OPEN_NOTE_EDITOR, opened);
+  document.querySelector<HTMLButtonElement>(".actions button")!.click();
+  expect(opened.mock.calls[0]![0].detail.target).toMatchObject({ kind: "track", args: { targetKey: "key-n1" } });
+  window.removeEventListener(OPEN_NOTE_EDITOR, opened);
+
+  const remove = document.querySelector<HTMLButtonElement>(".actions .danger")!;
+  remove.click(); await tick();
+  expect(remove.textContent).toBe("Confirm delete");
+  expect(callMock).not.toHaveBeenCalledWith("notes_delete", expect.anything());
+  remove.click(); await settle();
+  expect(callMock).toHaveBeenCalledWith("notes_delete", { args: { kind: "track", targetKey: "key-n1" } });
+});

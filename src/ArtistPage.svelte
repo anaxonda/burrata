@@ -9,6 +9,7 @@
   import { biographyResolutionId, mergeBiographyEntities, resolveBiographyEntities } from "./lib/artist-biography-entities";
   import { groupRelationships, providerStatusChips, relationshipProviderName } from "./lib/artist-relationships";
   import { call } from "./lib/api";
+  import NoteCard from "./NoteCard.svelte";
   import SaveArtistButton from "./SaveArtistButton.svelte";
   import { completeLibraryAlbumTrackCount } from "./lib/library";
   import { IncompleteAlbumTracklistError } from "./lib/catalog-tracklist";
@@ -2103,6 +2104,7 @@
       {/each}
     </nav>
     {#if section === "overview"}
+      {#if selectedArtist?.name}<NoteCard kind="artist" label={selectedArtist.name} args={{ artist: selectedArtist.name }} heading="Artist note" addLabel="Add artist note" />{/if}
       {@const lastfmCoverage = profile?.sourceCoverage?.find(coverage => coverage.provider === "lastfm")}
       {@const topSortSources = topProvider === "lastfm" ? ["lastfm-top-tracks"] : [topProvider === "youtube-music" ? "youtube" : "spotify"]}
       {#if profile || topProvider === "youtube-music"}

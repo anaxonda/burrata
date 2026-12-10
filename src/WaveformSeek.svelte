@@ -6,9 +6,12 @@
   import { waveformStatus, type WaveformSnapshot } from "./lib/waveform-data";
   import { detectionMarkers } from "./lib/detection-markers";
   import type { DetectedTrackObservation } from "./lib/playing-track-detection";
+  import SeekNoteAnchors from "./SeekNoteAnchors.svelte";
+  import type { NoteAnchor } from "./lib/notes";
   import { bookmarkMarkerTitle, contextMenuSeekPosition, visibleBookmarkMarkers, type SeekBookmarkMarker, type SeekBookmarkRequest } from "./lib/track-bookmarks";
 
-  let { position, duration, disabled, onSeek, waveform = null, generation, trackId, detections = [], detectionSourceOffset = 0, playing = false, playbackIdentity = null, seekIdentity, bookmarks = [], onBookmarkRequest }: {
+  let { position, duration, disabled, onSeek, waveform = null, generation, trackId, detections = [], detectionSourceOffset = 0, playing = false, playbackIdentity = null, seekIdentity, bookmarks = [], noteAnchors = [], onBookmarkRequest }: {
+    noteAnchors?: NoteAnchor[];
     bookmarks?: SeekBookmarkMarker[];
     onBookmarkRequest?: (request: SeekBookmarkRequest) => void;
     playing?: boolean;
@@ -143,6 +146,7 @@
     {#each bookmarkMarkers as bookmark (bookmark.id)}
       <button type="button" class="bookmark-marker" style={`left:${100 * Math.min(bookmark.positionSeconds, duration) / duration}%`} aria-label={`Bookmark ${bookmark.name} at ${timeLabel(bookmark.positionSeconds)}`} title={bookmarkMarkerTitle(bookmark)} disabled={disabled} onclick={() => onSeek(bookmark.positionSeconds)} oncontextmenu={(event) => bookmarkContextMenu(event, bookmark)}></button>
     {/each}
+    <SeekNoteAnchors anchors={noteAnchors} {duration} {disabled} {onSeek} />
     {#if previewPosition !== null && !disabled}
       <span class="waveform-hover-guide" style={`left:${100 * previewPosition / duration}%`} aria-hidden="true"></span>
       <span class="waveform-hover-time" style={`left:clamp(32px, ${100 * previewPosition / duration}%, calc(100% - 32px))`} aria-hidden="true">{timeLabel(previewPosition)}</span>

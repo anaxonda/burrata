@@ -16,6 +16,9 @@ export type Note = {
   level?: string;
 };
 
+/** A track note pinned to a time on the progress bar. */
+export type NoteAnchor = { id: string; positionSeconds: number; body: string };
+
 export type NoteMarkerSet = { entry: boolean; track: boolean; album: boolean; artist: boolean };
 export const NO_MARKERS: NoteMarkerSet = { entry: false, track: false, album: false, artist: false };
 
@@ -75,10 +78,28 @@ export function noteRowRef(track: Track, position?: number): NoteRowRef {
 export async function noteMarkers(rows: NoteRowRef[], playlistId?: string | null): Promise<NoteMarkerSet[]> {
   return (await call<NoteMarkerSet[]>("notes_markers", { rows, playlistId: playlistId ?? null })) ?? [];
 }
-export const noteStack = (args: Record<string, unknown>) => call<{ notes: Note[] }>("notes_get", { args });
-export const noteFor = (args: Record<string, unknown>) => call<{ note: Note | null; kind: NoteKind; targetKey: string }>("notes_get", { args });
-export const listNotes = (args: { kind?: NoteKind; query?: string; limit?: number; cursor?: string } = {}) =>
-  call<{ notes: Note[]; total: number; nextCursor: string | null }>("notes_list", { args });
+export async function noteStack(args: Record<string, unknown>) {
+  return call<{ notes: Note[] }>("notes_get", { args });
+}
+export async function noteFor(args: Record<string, unknown>) {
+  return call<{ note: Note | null; kind: NoteKind; targetKey: string }>("notes_get", { args });
+}
+export async function listNotes(args: { kind?: NoteKind; query?: string; limit?: number; cursor?: string } = {}) {
+  return call<{ notes: Note[]; total: number; nextCursor: string | null }>("notes_list", { args });
+}
+
+/** Ids of every playlist that has a note (for sidebar badges). */
+export async function notedPlaylistIds(): Promise<Set<string>> {
+  const ids = new Set<string>();
+  let cursor: string | undefined;
+  for (let page = 0; page < 20; page++) {
+    const result = await listNotes({ kind: "playlist", limit: 100, ...(cursor ? { cursor } : {}) });
+    for (const note of result?.notes ?? []) ids.add(note.targetKey);
+    if (!result?.nextCursor) break;
+    cursor = result.nextCursor;
+  }
+  return ids;
+}
 
 export function notifyNotesChanged() {
   window.dispatchEvent(new CustomEvent(NOTES_CHANGED_EVENT));
@@ -176,4 +197,12 @@ export function parseNoteMarkdown(body: string): NoteBlock[] {
 export function noteSummary(body: string, max = 140): string {
   const plain = body.replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/[*_`#>]+/g, "").replace(/^\s*[-+]\s+/gm, "").replace(/\s+/g, " ").trim();
   return plain.length > max ? `${plain.slice(0, max - 1)}…` : plain;
+}
+
+/** Anchored track notes of a note stack, in time order. */
+export function noteAnchors(notes: readonly Note[]): NoteAnchor[] {
+  return notes
+    .filter(note => note.targetKind === "track" && typeof note.positionSeconds === "number" && Number.isFinite(note.positionSeconds) && note.positionSeconds >= 0)
+    .map(note => ({ id: note.id, positionSeconds: note.positionSeconds as number, body: note.body }))
+    .sort((left, right) => left.positionSeconds - right.positionSeconds);
 }

@@ -259,6 +259,8 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import { type SeekBookmarkMarker, type SeekBookmarkRequest, type TrackBookmark } from "./lib/track-bookmarks";
   import SeekBookmarkMenu from "./SeekBookmarkMenu.svelte";
   import NoteEditorHost from "./NoteEditorHost.svelte";
+  import NoteCard from "./NoteCard.svelte";
+  import { NOTES_CHANGED_EVENT, noteAnchors as noteAnchorsOf, noteStack, type NoteAnchor } from "./lib/notes";
   import { findPlayingCover } from "./lib/playing-cover";
   import TrackMenu from "./TrackMenu.svelte";
   import ActionMenu from "./ActionMenu.svelte";
@@ -4802,6 +4804,22 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     void call<TrackBookmark[]>("list_track_bookmarks", { track }).then(items => {
       if (token === bookmarkLoadToken && Array.isArray(items)) playingBookmarks = items;
     }).catch(() => {});
+  });
+  // Time-anchored notes of the playing track, shown on the progress bar.
+  let playingNoteAnchors = $state<NoteAnchor[]>([]);
+  let noteAnchorRevision = $state(0);
+  onMount(() => {
+    const refresh = () => noteAnchorRevision++;
+    window.addEventListener(NOTES_CHANGED_EVENT, refresh);
+    return () => window.removeEventListener(NOTES_CHANGED_EVENT, refresh);
+  });
+  $effect(() => {
+    void noteAnchorRevision;
+    const track = playingTrack;
+    if (!track || !desktop() || isStationPlaybackTrack(track)) { playingNoteAnchors = []; return; }
+    let current = true;
+    void noteStack({ trackId: track.id }).then(result => { if (current) playingNoteAnchors = noteAnchorsOf(result?.notes ?? []); }).catch(() => { if (current) playingNoteAnchors = []; });
+    return () => { current = false; };
   });
   function announceBookmarksChanged() {
     window.dispatchEvent(new Event("track-bookmarks-changed"));
@@ -10222,7 +10240,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     {/if}
     {#if view === "library"}
       <nav class="library-view-tabs section-switcher" aria-label="Library views">
-        {#each [["tracks", "Tracks"], ["artists", "Artists"], ["albums", "Albums"], ["works", "Composers"], ["bookmarks", "Bookmarks"]] as [tab, label]}
+        {#each [["tracks", "Tracks"], ["artists", "Artists"], ["albums", "Albums"], ["works", "Composers"], ["bookmarks", "Bookmarks"], ["notes", "Notes"]] as [tab, label]}
           <button aria-pressed={libraryBrowser.tab === tab} onclick={() => switchLibraryTab(tab as LibraryBrowserState["tab"])}>{label}</button>
         {/each}
       </nav>
@@ -10866,6 +10884,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
           <p class="playlist-creator">By {#if currentPlaylistCreator.ownerUrl}<button class="creator-profile-link" title="Browse Spotify creator playlists" onclick={() => void openCurrentPlaylistCreator()}>{currentPlaylistCreator.ownerName || currentPlaylistCreator.ownerId} ↗</button>{:else}{currentPlaylistCreator.ownerName || currentPlaylistCreator.ownerId}{/if}</p>
         {/if}
         {#if playlistHeroVisible}<p class="playlist-summary">{playlistHeroCount.toLocaleString()} tracks</p>{/if}
+        {#if view === "collections" && collectionId}<NoteCard kind="playlist" label={pageHeading} args={{ playlistId: collectionId }} heading="About this playlist" addLabel="Add playlist note" />{/if}
         </div>
       </div>
       {#if playlistHeroVisible && playlistHeroArtwork[0]}<img class="playlist-ambient" src={playlistHeroArtwork[0]} alt="" aria-hidden="true" />{/if}
@@ -11442,13 +11461,13 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
             disabled={!nativeSnapshot?.canSeek}
             generation={waveformGeneration} trackId={waveformTrackId} waveform={playbackWaveformForDisplay}
             detections={playbackDetectionMarkers} detectionSourceOffset={playbackDetectionMarkerSourceOffset}
-            bookmarks={playingBookmarkMarkers} onBookmarkRequest={playingTrack && desktop() ? (request) => seekBookmarkRequest = request : undefined}
+            bookmarks={playingBookmarkMarkers} noteAnchors={playingNoteAnchors} onBookmarkRequest={playingTrack && desktop() ? (request) => seekBookmarkRequest = request : undefined}
             onSeek={(value) => void seekPlayer(value)} />
         {:else}
           <SeekSlider position={playerPosition} duration={playerDuration} playing={!paused && !bufferingAudio} playbackIdentity={`${seekIdentity}:${nativeSnapshot?.generation}:${seekSerial}`} {seekIdentity}
             disabled={!nativeSnapshot?.canSeek}
             detections={playbackDetectionMarkers} detectionSourceOffset={playbackDetectionMarkerSourceOffset}
-            bookmarks={playingBookmarkMarkers} onBookmarkRequest={playingTrack && desktop() ? (request) => seekBookmarkRequest = request : undefined}
+            bookmarks={playingBookmarkMarkers} noteAnchors={playingNoteAnchors} onBookmarkRequest={playingTrack && desktop() ? (request) => seekBookmarkRequest = request : undefined}
             onSeek={(value) => void seekPlayer(value)} />
         {/if}
         <span class="time">{time(playerDuration)}</span>
