@@ -80,13 +80,17 @@ export function seekInteraction(
       hover = seekPreviewTime(event.clientX, left, width, duration());
     },
     pointerLeave() { if (!dragging) hover = null; },
-    pointerDown(event: PointerEvent & { currentTarget: HTMLInputElement }) {
+    pointerDown(_event: PointerEvent & { currentTarget: HTMLInputElement }) {
       if (disabled()) return;
       clearPending();
       owner = { identity: identity() };
       dragging = true;
       addGlobalListeners();
-      try { event.currentTarget.setPointerCapture(event.pointerId); } catch { /* capture can fail on WebKitGTK; global listeners cover release */ }
+      // Do NOT setPointerCapture here. The element is a native <input type="range">: WebKit tracks the
+      // thumb drag by capturing mouse events on the shadow-DOM thumb, and DOM pointer capture on the
+      // host input retargets every later mousemove away from the thumb, so the value freezes at the
+      // press position (click seeks, drag never follows). The native drag already keeps receiving
+      // moves/release outside the bar; the window-level listeners above end the gesture on release.
     },
     input(event: Event & { currentTarget: HTMLInputElement }) {
       if (!dragging && !disabled()) owner = { identity: identity() };

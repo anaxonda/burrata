@@ -43,6 +43,24 @@ it("commits the current drag target if pointer capture is unexpectedly lost", as
   input.dispatchEvent(new Event("lostpointercapture", {bubbles:true}));
   expect(onSeek).toHaveBeenCalledExactlyOnceWith(42);
 });
+it("never takes DOM pointer capture on the native range input (it freezes the WebKit thumb drag)", async () => {
+  const {input,onSeek} = render();
+  input.dispatchEvent(new Event("pointerdown", {bubbles:true}));
+  expect(input.setPointerCapture).not.toHaveBeenCalled();
+  for (const value of [10,40,75]) { input.value=String(value); input.dispatchEvent(new Event("input", {bubbles:true})); await tick(); }
+  expect(onSeek).not.toHaveBeenCalled();
+  input.dispatchEvent(new Event("pointerup", {bubbles:true}));
+  expect(onSeek).toHaveBeenCalledExactlyOnceWith(75);
+});
+it("ends a drag released outside the bar at the last dragged value", async () => {
+  const {input,onSeek} = render();
+  input.dispatchEvent(new Event("pointerdown", {bubbles:true}));
+  input.value = "60"; input.dispatchEvent(new Event("input", {bubbles:true}));
+  await tick();
+  window.dispatchEvent(new Event("pointerup"));
+  window.dispatchEvent(new Event("pointerup"));
+  expect(onSeek).toHaveBeenCalledExactlyOnceWith(60);
+});
 it("debounces keyboard scrubbing and cancels pending work on destruction", async () => {
   vi.useFakeTimers();
   const {input,onSeek} = render();
