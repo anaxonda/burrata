@@ -1,0 +1,275 @@
+//! Network listen: HTTPS only, with a self-signed certificate generated on
+//! first run.
+//!
+//! The certificate and key live in `DATA_DIR/tls/` (`cert.pem`, `key.pem`
+//! owner-only, `fingerprint.txt`). Clients do not trust a CA: they pin the
+//! certificate's SHA-256 fingerprint, which the daemon prints at startup and
+//! `burrata-daemon fingerprint` shows at any time. The certificate is never
+//! regenerated unless the `tls` directory is deleted (a new one means a new
+//! fingerprint to pair with).
+use hyper_util::{rt::TokioIo, service::TowerToHyperService};
+use rustls::{
+    pki_types::{pem::PemObject, CertificateDer, PrivateKeyDer},
+    ServerConfig,
+};
+use sha2::{Digest, Sha256};
+use std::{
+    net::SocketAddr,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
+use tokio::{net::TcpListener, sync::watch, task::JoinSet};
+use tokio_rustls::TlsAcceptor;
+
+pub const TLS_DIR: &str = "tls";
+const CERT_FILE: &str = "cert.pem";
+const KEY_FILE: &str = "key.pem";
+const FINGERPRINT_FILE: &str = "fingerprint.txt";
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+
+pub struct TlsIdentity {
+    pub fingerprint: String,
+    pub cert_path: PathBuf,
+    config: Arc<ServerConfig>,
+}
+
+impl TlsIdentity {
+    pub fn acceptor(&self) -> TlsAcceptor {
+        TlsAcceptor::from(self.config.clone())
+    }
+}
+
+/// `AB:CD:...` (uppercase hex pairs) of the SHA-256 of a DER certificate.
+pub fn fingerprint_of(der: &[u8]) -> String {
+    Sha256::digest(der)
+        .iter()
+        .map(|byte| format!("{byte:02X}"))
+        .collect::<Vec<_>>()
+        .join(":")
+}
+
+/// Accepts `SHA256:AB:CD..`, `ab:cd..`, or bare hex, in any case.
+pub fn normalize_fingerprint(text: &str) -> Option<String> {
+    let text = text.trim();
+    let text = text
+        .strip_prefix("SHA256:")
+        .or_else(|| text.strip_prefix("sha256:"))
+        .unwrap_or(text);
+    let hex: String = text.chars().filter(|c| !matches!(c, ':' | ' ')).collect();
+    if hex.len() != 64 || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    let hex = hex.to_ascii_uppercase();
+    Some(
+        hex.as_bytes()
+            .chunks(2)
+            .map(|pair| std::str::from_utf8(pair).unwrap_or(""))
+            .collect::<Vec<_>>()
+            .join(":"),
+    )
+}
+
+/// Subject alternative names for a new certificate: loopback, the listen IP
+/// when it is specific, the host name, and `extra` (`--tls-san`).
+pub fn default_sans(listen: SocketAddr, extra: &[String]) -> Vec<String> {
+    let mut sans = vec![
+        "localhost".to_owned(),
+        "127.0.0.1".to_owned(),
+        "::1".to_owned(),
+    ];
+    if !listen.ip().is_unspecified() {
+        sans.push(listen.ip().to_string());
+    }
+    if let Some(host) = std::env::var("HOSTNAME")
+        .ok()
+        .or_else(|| std::fs::read_to_string("/etc/hostname").ok())
+        .map(|host| host.trim().to_owned())
+        .filter(|host| !host.is_empty() && !host.contains(char::is_whitespace))
+    {
+        sans.push(host);
+    }
+    sans.extend(extra.iter().cloned());
+    sans.sort();
+    sans.dedup();
+    sans
+}
+
+fn write_private(path: &Path, text: &str) -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        use std::{io::Write, os::unix::fs::OpenOptionsExt};
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(true)
+            .write(true)
+            .mode(0o600)
+            .open(path)
+            .map_err(|error| format!("cannot write {}: {error}", path.display()))?;
+        file.write_all(text.as_bytes())
+            .map_err(|error| format!("cannot write {}: {error}", path.display()))
+    }
+    #[cfg(not(unix))]
+    std::fs::write(path, text).map_err(|error| format!("cannot write {}: {error}", path.display()))
+}
+
+/// Generate the certificate on first run, then load it.
+pub fn load_or_create(data_dir: &Path, sans: Vec<String>) -> Result<TlsIdentity, String> {
+    let dir = data_dir.join(TLS_DIR);
+    let cert_path = dir.join(CERT_FILE);
+    let key_path = dir.join(KEY_FILE);
+    if !cert_path.exists() || !key_path.exists() {
+        std::fs::create_dir_all(&dir)
+            .map_err(|error| format!("cannot create {}: {error}", dir.display()))?;
+        let key = rcgen::KeyPair::generate().map_err(|error| error.to_string())?;
+        let mut params = rcgen::CertificateParams::new(sans).map_err(|error| error.to_string())?;
+        params
+            .distinguished_name
+            .push(rcgen::DnType::CommonName, "Burrata daemon");
+        let cert = params
+            .self_signed(&key)
+            .map_err(|error| error.to_string())?;
+        // Key first: a crash between the two leaves no cert without a key.
+        write_private(&key_path, &key.serialize_pem())?;
+        write_private(&cert_path, &cert.pem())?;
+        write_private(
+            &dir.join(FINGERPRINT_FILE),
+            &format!("{}\n", fingerprint_of(cert.der())),
+        )?;
+    }
+    let cert = CertificateDer::from_pem_file(&cert_path)
+        .map_err(|error| format!("cannot read {}: {error}", cert_path.display()))?;
+    let key = PrivateKeyDer::from_pem_file(&key_path)
+        .map_err(|error| format!("cannot read {}: {error}", key_path.display()))?;
+    let fingerprint = fingerprint_of(cert.as_ref());
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let mut config = ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(|error| error.to_string())?
+        .with_no_client_auth()
+        .with_single_cert(vec![cert], key)
+        .map_err(|error| format!("invalid TLS certificate or key: {error}"))?;
+    config.alpn_protocols = vec![b"http/1.1".to_vec()];
+    Ok(TlsIdentity {
+        fingerprint,
+        cert_path,
+        config: Arc::new(config),
+    })
+}
+
+/// The fingerprint of an existing certificate (for `burrata-daemon fingerprint`).
+pub fn read_fingerprint(data_dir: &Path) -> Result<String, String> {
+    let cert_path = data_dir.join(TLS_DIR).join(CERT_FILE);
+    let cert = CertificateDer::from_pem_file(&cert_path).map_err(|_| {
+        format!(
+            "no certificate at {} (it is created the first time the daemon listens on the network)",
+            cert_path.display()
+        )
+    })?;
+    Ok(fingerprint_of(cert.as_ref()))
+}
+
+/// Serve `app` over TLS (HTTP/1.1, WebSocket upgrades allowed) until `stop`.
+/// Open connections get `grace` to finish, then are dropped.
+pub async fn serve(
+    listener: TcpListener,
+    app: axum::Router,
+    acceptor: TlsAcceptor,
+    mut stop: watch::Receiver<bool>,
+    grace: Duration,
+) {
+    let mut connections = JoinSet::new();
+    loop {
+        tokio::select! {
+            accepted = listener.accept() => {
+                let Ok((tcp, _)) = accepted else {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                    continue;
+                };
+                let acceptor = acceptor.clone();
+                let app = app.clone();
+                connections.spawn(async move {
+                    let Ok(Ok(tls)) = tokio::time::timeout(HANDSHAKE_TIMEOUT, acceptor.accept(tcp)).await else {
+                        return;
+                    };
+                    let connection = hyper::server::conn::http1::Builder::new()
+                        .serve_connection(TokioIo::new(tls), TowerToHyperService::new(app))
+                        .with_upgrades();
+                    let _ = connection.await;
+                });
+                // Reap finished connections so the set stays small.
+                while connections.try_join_next().is_some() {}
+            }
+            _ = async { let _ = stop.wait_for(|stopped| *stopped).await; } => break,
+        }
+    }
+    let _ = tokio::time::timeout(grace, async {
+        while connections.join_next().await.is_some() {}
+    })
+    .await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fingerprints_normalize() {
+        let der = b"certificate bytes";
+        let fingerprint = fingerprint_of(der);
+        assert_eq!(fingerprint.len(), 64 + 31);
+        let bare = fingerprint.replace(':', "").to_ascii_lowercase();
+        assert_eq!(
+            normalize_fingerprint(&bare).as_deref(),
+            Some(fingerprint.as_str())
+        );
+        assert_eq!(
+            normalize_fingerprint(&format!("SHA256:{fingerprint}")).as_deref(),
+            Some(fingerprint.as_str())
+        );
+        assert_eq!(normalize_fingerprint("abc"), None);
+        assert_eq!(normalize_fingerprint(&"zz".repeat(32)), None);
+    }
+
+    #[test]
+    fn the_certificate_is_created_once_and_reused() {
+        let dir = tempfile::tempdir().unwrap();
+        let first =
+            load_or_create(dir.path(), vec!["localhost".into(), "10.1.2.3".into()]).unwrap();
+        let second = load_or_create(dir.path(), vec!["other.example".into()]).unwrap();
+        assert_eq!(
+            first.fingerprint, second.fingerprint,
+            "no silent regeneration"
+        );
+        assert_eq!(read_fingerprint(dir.path()).unwrap(), first.fingerprint);
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join(TLS_DIR).join(FINGERPRINT_FILE))
+                .unwrap()
+                .trim(),
+            first.fingerprint
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(dir.path().join(TLS_DIR).join(KEY_FILE))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        assert!(read_fingerprint(tempfile::tempdir().unwrap().path()).is_err());
+    }
+
+    #[test]
+    fn sans_include_loopback_and_the_listen_ip() {
+        let sans = default_sans("192.168.1.5:8787".parse().unwrap(), &["nas.lan".into()]);
+        for expected in ["localhost", "127.0.0.1", "192.168.1.5", "nas.lan"] {
+            assert!(
+                sans.iter().any(|san| san == expected),
+                "{expected}: {sans:?}"
+            );
+        }
+        let wildcard = default_sans("0.0.0.0:8787".parse().unwrap(), &[]);
+        assert!(!wildcard.iter().any(|san| san == "0.0.0.0"));
+    }
+}

@@ -33,7 +33,7 @@ pub mod wait;
 
 pub use ctx::ServiceCtx;
 pub use dispatch::{
-    AuditGuard, BoxFuture, CallCtx, Handler, IdempotencyCache, Principal, Request,
+    canonical, AuditGuard, BoxFuture, CallCtx, Handler, IdempotencyCache, Principal, Request,
     IDEMPOTENCY_KEY_MAX, IDEMPOTENCY_MAX_ENTRIES, IDEMPOTENCY_TTL,
 };
 pub use effects::{Effect, Effects};

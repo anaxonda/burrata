@@ -1,0 +1,37 @@
+# systemd user unit for the headless Burrata daemon.
+#
+# Install:
+#   install -Dm755 burrata-daemon ~/.local/bin/burrata-daemon
+#   install -Dm644 burrata-daemon.service ~/.config/systemd/user/burrata-daemon.service
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now burrata-daemon
+#   loginctl enable-linger "$USER"        # keep it running when logged out
+#
+# Network access is off until you set "listen" (and optionally "remoteManage")
+# in ~/.local/share/org.burrata.daemon/daemon.json; see docs/daemon.md.
+[Unit]
+Description=Burrata headless daemon
+Documentation=https://github.com/burrata/burrata/blob/main/docs/daemon.md
+After=network-online.target sound.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/burrata-daemon
+Restart=on-failure
+RestartSec=3
+# SIGTERM is a graceful stop (queue checkpointed, discovery files removed).
+TimeoutStopSec=15
+# The daemon owns ~/.local/share/org.burrata.daemon and never touches the
+# desktop app's data. Tighten what it can reach otherwise.
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ReadWritePaths=%h/.local/share/org.burrata.daemon %h/Music
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+
+[Install]
+WantedBy=default.target

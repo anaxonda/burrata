@@ -452,6 +452,39 @@ jobs:
           include-hidden-files: true
           if-no-files-found: ignore
           retention-days: 30
+      - name: Build and package the headless daemon (Linux x64)
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+          TARGET: ${{ matrix.target }}
+          RUSTC_WRAPPER: sccache
+          SCCACHE_GHA_ENABLED: "true"
+          CARGO_INCREMENTAL: "0"
+        run: |
+          set -euo pipefail
+          cargo build --release --locked --target "$TARGET" -p burrata-daemon -p burrata-cli
+          out=daemon-artifacts
+          name="burrata-daemon-linux-x64-${RELEASE_TAG#v}"
+          rm -rf "$out"
+          mkdir -p "$out/$name"
+          for bin in burrata-daemon burrata-cli; do
+            cp "target/$TARGET/release/$bin" "$out/$name/" 2>/dev/null || cp "src-tauri/target/$TARGET/release/$bin" "$out/$name/"
+          done
+          cp packaging/burrata-daemon.service docs/daemon.md LICENSE "$out/$name/"
+          "$out/$name/burrata-daemon" --version
+          tar -C "$out" -czf "$out/$name.tar.gz" "$name"
+          rm -rf "$out/$name"
+          (cd "$out" && sha256sum "$name.tar.gz" > "$name.tar.gz.sha256")
+      - uses: actions/upload-artifact@v7
+        if: runner.os == 'Linux'
+        with:
+          # Deliberately not "burrata-*": the draft job assembles exactly the
+          # installer artifacts matching that pattern.
+          name: daemon-linux-x64-${{ needs.prepare.outputs.commit }}
+          path: daemon-artifacts/
+          if-no-files-found: error
+          retention-days: 30
       - name: Collect installers, provenance, and checksums
         shell: bash
         env:

@@ -38,10 +38,43 @@ pub const HEARTBEAT: Duration = Duration::from_secs(15);
 /// Returns true when the request carries valid automation credentials.
 pub type Authenticator = Arc<dyn Fn(&HeaderMap) -> bool + Send + Sync>;
 
+/// What leaves the host on the stream.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Privacy {
+    /// Loopback clients (the app's own automation surface): native playback
+    /// state events (`native-playback-*`) carry the whole queue, so their
+    /// local file paths and signed or private URLs are removed. Other events
+    /// pass unchanged.
+    Local,
+    /// Network clients: every event payload is stripped of local paths and
+    /// signed or private URLs.
+    Remote,
+}
+
+impl Privacy {
+    /// The wire JSON of `message` with private fields removed.
+    pub fn wire(self, message: &BusMessage) -> serde_json::Value {
+        let mut json = message.to_json();
+        let strip = match self {
+            Privacy::Remote => true,
+            Privacy::Local => json["name"]
+                .as_str()
+                .is_some_and(|name| name.starts_with("native-playback-")),
+        };
+        if strip {
+            if let Some(payload) = json.get_mut("payload") {
+                crate::tracks::strip_native_playback_fields(payload);
+            }
+        }
+        json
+    }
+}
+
 #[derive(Clone)]
 struct State_ {
     bus: Arc<EventBus>,
     heartbeat: Duration,
+    privacy: Privacy,
 }
 
 #[derive(Deserialize)]
@@ -58,6 +91,15 @@ pub fn router_with_heartbeat(
     bus: Arc<EventBus>,
     auth: Authenticator,
     heartbeat: Duration,
+) -> Router {
+    router_with(bus, auth, heartbeat, Privacy::Local)
+}
+
+pub fn router_with(
+    bus: Arc<EventBus>,
+    auth: Authenticator,
+    heartbeat: Duration,
+    privacy: Privacy,
 ) -> Router {
     Router::new()
         .route("/v1/events", get(sse))
@@ -76,7 +118,11 @@ pub fn router_with_heartbeat(
                 }
             },
         ))
-        .with_state(State_ { bus, heartbeat })
+        .with_state(State_ {
+            bus,
+            heartbeat,
+            privacy,
+        })
 }
 
 fn unauthorized() -> Response {
@@ -105,9 +151,10 @@ async fn sse(
     Query(query): Query<EventsQuery>,
 ) -> Response {
     let subscription = subscribe(&state, &headers, &query);
-    let stream = futures_util::stream::unfold(subscription, |mut sub| async move {
+    let privacy = state.privacy;
+    let stream = futures_util::stream::unfold(subscription, move |mut sub| async move {
         let message = sub.next().await?;
-        Some((Ok::<Event, Infallible>(sse_event(&message)), sub))
+        Some((Ok::<Event, Infallible>(sse_event(&message, privacy)), sub))
     });
     let mut response = Sse::new(stream)
         .keep_alive(KeepAlive::new().interval(state.heartbeat).text("heartbeat"))
@@ -119,8 +166,8 @@ async fn sse(
 }
 
 /// `id: <seq>` (events only) + `data: <json>`.
-fn sse_event(message: &BusMessage) -> Event {
-    let event = Event::default().data(message.to_json().to_string());
+fn sse_event(message: &BusMessage, privacy: Privacy) -> Event {
+    let event = Event::default().data(privacy.wire(message).to_string());
     match message.seq() {
         Some(seq) => event.id(seq.to_string()),
         None => event,
@@ -135,17 +182,23 @@ async fn ws(
 ) -> Response {
     let subscription = subscribe(&state, &headers, &query);
     let heartbeat = state.heartbeat;
-    upgrade.on_upgrade(move |socket| ws_loop(socket, subscription, heartbeat))
+    let privacy = state.privacy;
+    upgrade.on_upgrade(move |socket| ws_loop(socket, subscription, heartbeat, privacy))
 }
 
-async fn ws_loop(mut socket: WebSocket, mut sub: Subscription, heartbeat: Duration) {
+async fn ws_loop(
+    mut socket: WebSocket,
+    mut sub: Subscription,
+    heartbeat: Duration,
+    privacy: Privacy,
+) {
     let mut ticker = tokio::time::interval(heartbeat);
     ticker.tick().await;
     loop {
         tokio::select! {
             message = sub.next() => {
                 let Some(message) = message else { break };
-                let text = message.to_json().to_string();
+                let text = privacy.wire(&message).to_string();
                 if socket.send(Message::Text(text.into())).await.is_err() {
                     break;
                 }
@@ -232,6 +285,43 @@ mod tests {
             assert!(n > 0, "closed before {needle:?}");
             collected.extend_from_slice(&buffer[..n]);
         }
+    }
+
+    #[tokio::test]
+    async fn privacy_strips_paths_and_private_urls() {
+        let bus = EventBus::new(None);
+        let state = json!({
+            "status":"playing",
+            "queue":[{"title":"A","localPath":"/home/me/a.flac","artwork":"file:///home/me/a.jpg",
+                      "stream":"https://cdn.example/a?sig=abc"}],
+            "cover":"https://cdn.example/cover.jpg"
+        });
+        bus.emit_json("native-playback-state", state.clone());
+        bus.emit_json(
+            "library-changed",
+            json!({"importPath":"/home/me/music","n":1}),
+        );
+        let mut sub = bus.subscribe(Some(0), NameFilter::parse(None));
+        let playback = sub.next().await.unwrap();
+        let library = sub.next().await.unwrap();
+        for privacy in [Privacy::Local, Privacy::Remote] {
+            let wire = privacy.wire(&playback).to_string();
+            assert!(!wire.contains("/home/me"), "{privacy:?}: {wire}");
+            assert!(
+                !wire.contains("sig=abc") && !wire.contains("file://"),
+                "{wire}"
+            );
+            assert!(wire.contains("cdn.example/cover.jpg") && wire.contains("playing"));
+        }
+        // Local clients keep other events as they are; network clients get
+        // every payload stripped.
+        assert!(Privacy::Local
+            .wire(&library)
+            .to_string()
+            .contains("/home/me/music"));
+        let remote = Privacy::Remote.wire(&library);
+        assert!(!remote.to_string().contains("/home/me"));
+        assert_eq!(remote["payload"]["n"], 1);
     }
 
     #[tokio::test]

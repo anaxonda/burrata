@@ -7,6 +7,7 @@
 //! (defaults read+control, not manage), and read tokens may not request the
 //! private `query_tracks` fields. The daemon never drives a UI, so UI-driving
 //! commands are not listed and answer `UNSUPPORTED`.
+use crate::remote::RemoteAudit;
 use burrata_service::{
     events::{EventBus, NameFilter},
     handlers,
@@ -25,6 +26,8 @@ pub struct DaemonService {
     pub ctx: ServiceCtx,
     pub idempotency: IdempotencyCache,
     audit: Audit,
+    /// Every call that arrived over the network, with the token's name.
+    pub remote_audit: RemoteAudit,
     started: Instant,
     bus: Arc<EventBus>,
 }
@@ -37,11 +40,12 @@ fn unsupported(what: &str) -> CommandError {
 }
 
 impl DaemonService {
-    pub fn new(ctx: ServiceCtx, bus: Arc<EventBus>) -> Arc<Self> {
+    pub fn new(ctx: ServiceCtx, bus: Arc<EventBus>, data_dir: &std::path::Path) -> Arc<Self> {
         Arc::new(Self {
             ctx,
             idempotency: IdempotencyCache::new(),
             audit: Audit::default(),
+            remote_audit: RemoteAudit::with_file(data_dir.join(crate::remote::REMOTE_AUDIT_FILE)),
             started: Instant::now(),
             bus,
         })
@@ -126,7 +130,7 @@ impl DaemonService {
                 .ok_or_else(|| CommandError::invalid_argument("limit must be 1 to 1000"))?
                 as usize,
         };
-        Ok(json!({"items":self.audit.latest(limit)?}))
+        Ok(json!({"items":self.audit.latest(limit)?,"remote":self.remote_audit.latest(limit)}))
     }
 }
 

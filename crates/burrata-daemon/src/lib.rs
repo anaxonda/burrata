@@ -12,7 +12,10 @@ pub mod hooks;
 pub mod hosts;
 pub mod http;
 pub mod playback;
+pub mod remote;
+pub mod remote_http;
 pub mod service;
+pub mod tls;
 pub mod tokens;
 
 use burrata_core::event_sink::EventSink;
@@ -43,10 +46,17 @@ pub(crate) const LOCK_FILE: &str = "daemon.lock";
 pub struct DaemonConfig {
     pub data_dir: PathBuf,
     pub listen: SocketAddr,
-    /// Non-loopback listen addresses are refused unless this is set. Network
-    /// auth tiers (pairing, TLS, remote manage) arrive in step T; until then
-    /// the two bearer tokens are the only protection.
+    /// Non-loopback listen addresses are refused unless this is set (the
+    /// daemon config file's `listen` counts as consent). A network listen is
+    /// HTTPS only, with device tokens; see [`remote`] and [`tls`]. A
+    /// loopback-only HTTP listener always runs next to it for the local
+    /// discovery files and the CLI.
     pub allow_network: bool,
+    /// Config `remoteManage`: remote clients may call manage tools (and, with
+    /// an admin token, two-step deletions). Default false.
+    pub remote_manage: bool,
+    /// Extra subject alternative names for a newly generated certificate.
+    pub tls_sans: Vec<String>,
     /// Construct the native playback engine (cheap; the audio device is only
     /// opened when something plays).
     pub start_playback: bool,
@@ -58,6 +68,8 @@ impl DaemonConfig {
             data_dir,
             listen: DEFAULT_LISTEN.parse().expect("default listen address"),
             allow_network: false,
+            remote_manage: false,
+            tls_sans: Vec::new(),
             start_playback: true,
         }
     }
@@ -78,8 +90,41 @@ pub fn default_data_dir() -> Option<PathBuf> {
     base.map(|base| base.join("org.burrata.daemon"))
 }
 
+/// `DATA_DIR/daemon.json`, all fields optional.
+#[derive(Debug, Default, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FileConfig {
+    /// Listen address; a non-loopback value enables the HTTPS network listener.
+    pub listen: Option<String>,
+    /// Allow remote manage-scope calls and admin-token deletions (default false).
+    #[serde(default)]
+    pub remote_manage: bool,
+    /// Extra certificate names (host names or IPs).
+    #[serde(default)]
+    pub tls_sans: Vec<String>,
+}
+
+impl FileConfig {
+    pub const FILE: &'static str = "daemon.json";
+
+    pub fn load(data_dir: &Path) -> Result<Self, String> {
+        let path = data_dir.join(Self::FILE);
+        match std::fs::read(&path) {
+            Ok(bytes) => serde_json::from_slice(&bytes)
+                .map_err(|error| format!("{} is invalid: {error}", path.display())),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(error) => Err(format!("cannot read {}: {error}", path.display())),
+        }
+    }
+}
+
 pub struct RunningDaemon {
+    /// The loopback HTTP listener (discovery files, the local CLI).
     pub addr: SocketAddr,
+    /// The HTTPS listener, when the daemon listens on the network.
+    pub network_addr: Option<SocketAddr>,
+    /// Certificate fingerprint clients pin (`AB:CD:...`), when networked.
+    pub tls_fingerprint: Option<String>,
     pub data_dir: PathBuf,
     pub service: Arc<DaemonService>,
     pub bus: Arc<EventBus>,
@@ -87,6 +132,7 @@ pub struct RunningDaemon {
     pub devices: Arc<tokens::TokenStore>,
     shutdown: watch::Sender<bool>,
     server: JoinHandle<()>,
+    network_server: Option<JoinHandle<()>>,
     _lock: File,
 }
 
@@ -96,6 +142,9 @@ impl RunningDaemon {
     pub async fn shutdown(self) {
         let _ = self.shutdown.send(true);
         let _ = self.server.await;
+        if let Some(network) = self.network_server {
+            let _ = network.await;
+        }
         // Persist the queue and position (writes are otherwise coalesced).
         if let Some(playback) = &self.service.ctx.playback {
             let playback = playback.clone();
@@ -126,9 +175,10 @@ fn lock_data_dir(data_dir: &Path) -> Result<File, String> {
 
 /// Open everything and start serving. Must run inside a Tokio runtime.
 pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
-    if !config.listen.ip().is_loopback() && !config.allow_network {
+    let networked = !config.listen.ip().is_loopback();
+    if networked && !config.allow_network {
         return Err(format!(
-            "refusing to listen on {}: not a loopback address (pass --allow-network to accept this; there is no TLS or pairing yet)",
+            "refusing to listen on {}: not a loopback address (pass --allow-network, or set listen in daemon.json, to serve HTTPS to the network with device tokens)",
             config.listen
         ));
     }
@@ -221,7 +271,7 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         playback,
         playback_frontend,
     };
-    let service = DaemonService::new(ctx, bus.clone());
+    let service = DaemonService::new(ctx, bus.clone(), &data_dir);
     let tokens = discovery::load_or_create_tokens(&data_dir);
     let devices = Arc::new(tokens::TokenStore::open(&data_dir)?);
     let app = http::router(
@@ -231,13 +281,53 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         devices.clone(),
     );
 
-    let listener = tokio::net::TcpListener::bind(config.listen)
+    // Loopback listener: plain HTTP for the discovery files and the local CLI.
+    // With a network listen it binds its own ephemeral port; the configured
+    // address then serves HTTPS only.
+    let local_bind = if networked {
+        "127.0.0.1:0".parse().expect("loopback address")
+    } else {
+        config.listen
+    };
+    let listener = tokio::net::TcpListener::bind(local_bind)
         .await
-        .map_err(|error| format!("cannot listen on {}: {error}", config.listen))?;
+        .map_err(|error| format!("cannot listen on {local_bind}: {error}"))?;
     let addr = listener.local_addr().map_err(|error| error.to_string())?;
+    let (shutdown, mut stop) = watch::channel(false);
+
+    let mut network_addr = None;
+    let mut tls_fingerprint = None;
+    let mut network_server = None;
+    if networked {
+        let identity = tls::load_or_create(
+            &data_dir,
+            tls::default_sans(config.listen, &config.tls_sans),
+        )?;
+        let network = tokio::net::TcpListener::bind(config.listen)
+            .await
+            .map_err(|error| format!("cannot listen on {}: {error}", config.listen))?;
+        network_addr = Some(network.local_addr().map_err(|error| error.to_string())?);
+        tls_fingerprint = Some(identity.fingerprint.clone());
+        let remote_app = remote_http::router(
+            service.clone(),
+            bus.clone(),
+            devices.clone(),
+            remote::RemotePolicy {
+                remote_manage: config.remote_manage,
+            },
+        );
+        let acceptor = identity.acceptor();
+        let stop = stop.clone();
+        network_server = Some(tokio::spawn(tls::serve(
+            network,
+            remote_app,
+            acceptor,
+            stop,
+            SHUTDOWN_GRACE,
+        )));
+    }
     discovery::write(&data_dir, addr, &tokens)?;
 
-    let (shutdown, mut stop) = watch::channel(false);
     let mut serve_stop = stop.clone();
     let server = tokio::spawn(async move {
         let serve = axum::serve(listener, app).with_graceful_shutdown(async move {
@@ -260,6 +350,8 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
     });
     Ok(RunningDaemon {
         addr,
+        network_addr,
+        tls_fingerprint,
         data_dir,
         service,
         bus,
@@ -267,6 +359,7 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         devices,
         shutdown,
         server,
+        network_server,
         _lock: lock,
     })
 }

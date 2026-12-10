@@ -17,6 +17,10 @@ pub struct ToolCall {
     /// Envelope-level replay key, see [`crate::IdempotencyCache`].
     #[serde(default, rename = "idempotencyKey")]
     pub idempotency_key: Value,
+    /// Second step of a remote deletion: the token a `dryRun` of the same
+    /// call returned. Ignored by local surfaces.
+    #[serde(default, rename = "confirmationToken")]
+    pub confirmation_token: Value,
 }
 
 impl ToolCall {
@@ -39,6 +43,21 @@ impl ToolCall {
             }
         };
         Ok((dry_run, key))
+    }
+}
+
+impl ToolCall {
+    /// The envelope `confirmationToken` (absent or null: none).
+    pub fn confirmation(&self) -> Result<Option<String>, CommandError> {
+        match &self.confirmation_token {
+            Value::Null => Ok(None),
+            Value::String(value) if !value.is_empty() && value.len() <= 128 => {
+                Ok(Some(value.clone()))
+            }
+            _ => Err(CommandError::invalid_argument(
+                "confirmationToken must be a non-empty string",
+            )),
+        }
     }
 }
 

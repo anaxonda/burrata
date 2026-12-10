@@ -239,7 +239,7 @@ impl Drop for ClaimGuard<'_> {
 }
 
 /// Key-order independent text form of the arguments.
-fn canonical(value: &Value) -> String {
+pub fn canonical(value: &Value) -> String {
     fn sorted(value: &Value) -> Value {
         match value {
             Value::Object(map) => {

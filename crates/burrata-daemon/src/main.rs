@@ -1,4 +1,4 @@
-use burrata_daemon::{default_data_dir, start, DaemonConfig, DEFAULT_LISTEN};
+use burrata_daemon::{default_data_dir, start, DaemonConfig, FileConfig, DEFAULT_LISTEN};
 use std::{net::SocketAddr, path::PathBuf, process::ExitCode};
 
 const HELP: &str = "burrata-daemon: headless Burrata automation server
@@ -6,6 +6,7 @@ const HELP: &str = "burrata-daemon: headless Burrata automation server
 USAGE:
     burrata-daemon [OPTIONS]
     burrata-daemon [--data-dir DIR] token create|list|revoke ...   (device tokens)
+    burrata-daemon [--data-dir DIR] fingerprint                    (TLS certificate fingerprint)
 
 OPTIONS:
     --data-dir DIR      daemon data directory (store, history, discovery files).
@@ -13,11 +14,22 @@ OPTIONS:
                         under the user data dir), never the desktop app's.
     --listen ADDR       address to serve on (default 127.0.0.1:0, an ephemeral
                         loopback port; the port is written to automation.json)
-    --allow-network     accept a non-loopback --listen address (no TLS or
-                        pairing yet: only the two bearer tokens protect it)
+    --allow-network     accept a non-loopback --listen address. The network
+                        listener serves HTTPS only (self-signed certificate
+                        created on first run; its SHA-256 fingerprint is
+                        printed so clients can pin it) and accepts only
+                        device tokens from `token create`. A loopback HTTP
+                        listener still serves the local discovery files.
+    --tls-san NAME      extra certificate name (host or IP), repeatable;
+                        only used when the certificate is first created
     --no-playback       do not construct the native playback engine
     -h, --help          print this help
     -V, --version       print the version
+
+DATA_DIR/daemon.json (optional): {\"listen\": \"0.0.0.0:8787\",
+\"remoteManage\": false, \"tlsSans\": [\"nas.lan\"]}. A non-loopback listen there counts as --allow-network;
+remoteManage (default false) lets manage/admin device tokens call manage tools
+and admin tokens run two-step deletions. Catastrophic actions are never remote.
 
 The API is the desktop app's automation API (/v1/tools, /v1/commands,
 /v1/call, /v1/events, /v1/events/ws and the /automation/* aliases). Use
@@ -28,12 +40,14 @@ Commands that need the desktop window answer UNSUPPORTED.
 enum Parsed {
     Run(DaemonConfig),
     Token(PathBuf, Vec<String>),
+    Fingerprint(PathBuf),
     Exit(ExitCode),
 }
 
 fn parse(args: impl Iterator<Item = String>) -> Result<Parsed, String> {
     let mut data_dir: Option<PathBuf> = None;
-    let mut listen: SocketAddr = DEFAULT_LISTEN.parse().expect("default listen");
+    let mut listen: Option<SocketAddr> = None;
+    let mut tls_sans: Vec<String> = Vec::new();
     let mut allow_network = false;
     let mut start_playback = true;
     let mut args = args;
@@ -53,14 +67,22 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Parsed, String> {
                 ))
             }
             "--listen" => {
-                listen = args
-                    .next()
-                    .ok_or("--listen needs a value")?
-                    .parse()
-                    .map_err(|_| "--listen must be an address like 127.0.0.1:8787")?
+                listen = Some(
+                    args.next()
+                        .ok_or("--listen needs a value")?
+                        .parse()
+                        .map_err(|_| "--listen must be an address like 127.0.0.1:8787")?,
+                )
             }
             "--allow-network" => allow_network = true,
+            "--tls-san" => tls_sans.push(args.next().ok_or("--tls-san needs a value")?),
             "--no-playback" => start_playback = false,
+            "fingerprint" => {
+                let data_dir = data_dir
+                    .or_else(default_data_dir)
+                    .ok_or("cannot determine a data directory; pass --data-dir")?;
+                return Ok(Parsed::Fingerprint(data_dir));
+            }
             "token" => {
                 let data_dir = data_dir
                     .or_else(default_data_dir)
@@ -73,9 +95,25 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Parsed, String> {
     let data_dir = data_dir
         .or_else(default_data_dir)
         .ok_or("cannot determine a data directory; pass --data-dir")?;
+    let file = FileConfig::load(&data_dir)?;
+    let file_listen: Option<SocketAddr> = file
+        .listen
+        .as_deref()
+        .map(|text| {
+            text.parse()
+                .map_err(|_| "listen in daemon.json must be an address like 0.0.0.0:8787")
+        })
+        .transpose()?;
     let mut config = DaemonConfig::new(data_dir);
-    config.listen = listen;
-    config.allow_network = allow_network;
+    // The command line wins; a non-loopback listen from the config file is
+    // the operator's consent to serve the network.
+    config.listen = listen
+        .or(file_listen)
+        .unwrap_or_else(|| DEFAULT_LISTEN.parse().expect("default listen"));
+    config.allow_network = allow_network || (listen.is_none() && file_listen.is_some());
+    config.remote_manage = file.remote_manage;
+    tls_sans.extend(file.tls_sans);
+    config.tls_sans = tls_sans;
     config.start_playback = start_playback;
     Ok(Parsed::Run(config))
 }
@@ -99,6 +137,18 @@ async fn main() -> ExitCode {
     let config = match parse(std::env::args().skip(1)) {
         Ok(Parsed::Run(config)) => config,
         Ok(Parsed::Exit(code)) => return code,
+        Ok(Parsed::Fingerprint(data_dir)) => {
+            return match burrata_daemon::tls::read_fingerprint(&data_dir) {
+                Ok(fingerprint) => {
+                    println!("SHA256:{fingerprint}");
+                    ExitCode::SUCCESS
+                }
+                Err(message) => {
+                    eprintln!("burrata-daemon: {message}");
+                    ExitCode::FAILURE
+                }
+            };
+        }
         Ok(Parsed::Token(data_dir, args)) => {
             return match burrata_daemon::admin::run_token_command(&data_dir, &args) {
                 Ok(text) => {
@@ -125,10 +175,15 @@ async fn main() -> ExitCode {
         }
     };
     eprintln!(
-        "burrata-daemon listening on http://{} (data dir {})",
+        "burrata-daemon listening on http://{} (loopback; data dir {})",
         daemon.addr,
         daemon.data_dir.display()
     );
+    if let (Some(addr), Some(fingerprint)) = (daemon.network_addr, &daemon.tls_fingerprint) {
+        eprintln!("burrata-daemon serving https://{addr} to the network (device tokens only)");
+        eprintln!("burrata-daemon TLS certificate fingerprint (pin this in clients):");
+        eprintln!("SHA256:{fingerprint}");
+    }
     termination().await;
     eprintln!("burrata-daemon: shutting down");
     daemon.shutdown().await;

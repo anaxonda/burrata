@@ -18,6 +18,8 @@ pub enum ErrorCode {
     OperationFailed,
     PermissionDenied,
     RateLimited,
+    RemoteForbidden,
+    ConfirmationRequired,
     ResponseTooLarge,
     StaleQueueUi,
     Timeout,
@@ -29,7 +31,7 @@ pub enum ErrorCode {
 }
 
 impl ErrorCode {
-    pub const ALL: [ErrorCode; 20] = [
+    pub const ALL: [ErrorCode; 22] = [
         ErrorCode::Busy,
         ErrorCode::Cancelled,
         ErrorCode::FrontendNotReady,
@@ -42,6 +44,8 @@ impl ErrorCode {
         ErrorCode::OperationFailed,
         ErrorCode::PermissionDenied,
         ErrorCode::RateLimited,
+        ErrorCode::RemoteForbidden,
+        ErrorCode::ConfirmationRequired,
         ErrorCode::ResponseTooLarge,
         ErrorCode::StaleQueueUi,
         ErrorCode::Timeout,
@@ -66,6 +70,8 @@ impl ErrorCode {
             ErrorCode::OperationFailed => "OPERATION_FAILED",
             ErrorCode::PermissionDenied => "PERMISSION_DENIED",
             ErrorCode::RateLimited => "RATE_LIMITED",
+            ErrorCode::RemoteForbidden => "REMOTE_FORBIDDEN",
+            ErrorCode::ConfirmationRequired => "CONFIRMATION_REQUIRED",
             ErrorCode::ResponseTooLarge => "RESPONSE_TOO_LARGE",
             ErrorCode::StaleQueueUi => "STALE_QUEUE_UI",
             ErrorCode::Timeout => "TIMEOUT",

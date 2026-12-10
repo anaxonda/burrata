@@ -1,0 +1,301 @@
+//! The HTTPS listener's routes: the same automation API as [`crate::http`],
+//! for network clients.
+//!
+//! Differences from the loopback listener: the discovery tokens are not
+//! accepted (only minted device tokens), there is no `Origin` rule (tokens are
+//! sent explicitly, never ambient), the token's tier and the remote policy
+//! ([`crate::remote`]) filter listings and gate calls, deletions are two-step,
+//! the event streams are stripped of local paths and private URLs, and every
+//! call is audited with the token's name. `/v1/tokens` is not mounted.
+use crate::{
+    remote::{Confirmations, RemoteAudit, RemotePolicy, Verdict},
+    service::DaemonService,
+    tokens::{Device, Tier, TokenStore},
+};
+use axum::{
+    extract::{DefaultBodyLimit, State},
+    http::{header, HeaderMap, StatusCode},
+    response::IntoResponse,
+    routing::{get, post},
+    Json, Router,
+};
+use burrata_service::{
+    catalog, envelope, envelope::ToolCall, events::EventBus, events_http, CommandError, ErrorCode,
+    Principal, Request,
+};
+use serde_json::{json, Value};
+use std::sync::Arc;
+
+const REQUEST_BODY_LIMIT: usize =
+    burrata_providers::discovery::MAX_DISCOVERY_CURSOR_LENGTH + 64 * 1024;
+
+#[derive(Clone)]
+struct RemoteState {
+    service: Arc<DaemonService>,
+    devices: Arc<TokenStore>,
+    policy: RemotePolicy,
+    confirmations: Arc<Confirmations>,
+}
+
+pub fn router(
+    service: Arc<DaemonService>,
+    bus: Arc<EventBus>,
+    devices: Arc<TokenStore>,
+    policy: RemotePolicy,
+) -> Router {
+    let events_devices = devices.clone();
+    let auth: events_http::Authenticator = Arc::new(move |headers| {
+        bearer(headers).is_some_and(|t| events_devices.authenticate(t).is_some())
+    });
+    Router::new()
+        .route("/automation/tools", get(list_tools))
+        .route("/automation/call", post(call_tool))
+        .route("/v1/tools", get(list_tools))
+        .route("/v1/call", post(call_tool))
+        .route("/v1/commands", get(list_commands))
+        .with_state(RemoteState {
+            service,
+            devices,
+            policy,
+            confirmations: Arc::new(Confirmations::default()),
+        })
+        .layer(DefaultBodyLimit::max(REQUEST_BODY_LIMIT))
+        .merge(events_http::router_with(
+            bus,
+            auth,
+            events_http::HEARTBEAT,
+            events_http::Privacy::Remote,
+        ))
+}
+
+fn bearer(headers: &HeaderMap) -> Option<&str> {
+    headers
+        .get(header::AUTHORIZATION)?
+        .to_str()
+        .ok()?
+        .strip_prefix("Bearer ")
+}
+
+fn device(state: &RemoteState, headers: &HeaderMap) -> Option<Device> {
+    state.devices.authenticate(bearer(headers)?)
+}
+
+fn unauthorized_list() -> (StatusCode, Json<Value>) {
+    (
+        StatusCode::UNAUTHORIZED,
+        Json(envelope::unauthorized_list_body()),
+    )
+}
+
+fn listing(state: &RemoteState, headers: &HeaderMap, detailed: bool) -> (StatusCode, Json<Value>) {
+    let Some(device) = device(state, headers) else {
+        return unauthorized_list();
+    };
+    let tools: Vec<Value> = catalog::registry()
+        .list()
+        .iter()
+        .filter(|spec| !spec.drives_ui() && state.policy.visible(device.tier, spec))
+        .map(|spec| {
+            if detailed {
+                spec.command_definition()
+            } else {
+                spec.tool_definition()
+            }
+        })
+        .collect();
+    (StatusCode::OK, Json(json!({"tools":tools})))
+}
+
+async fn list_tools(State(state): State<RemoteState>, headers: HeaderMap) -> impl IntoResponse {
+    listing(&state, &headers, false)
+}
+
+async fn list_commands(State(state): State<RemoteState>, headers: HeaderMap) -> impl IntoResponse {
+    listing(&state, &headers, true)
+}
+
+fn principal_for(tier: Tier) -> Principal {
+    if tier == Tier::Read {
+        Principal::ReadOnly
+    } else {
+        Principal::Full
+    }
+}
+
+/// The call after the gate: dispatch (or the first step of a deletion).
+async fn gated_call(
+    state: &RemoteState,
+    device: &Device,
+    call: &ToolCall,
+    dry_run: bool,
+    idempotency_key: Option<String>,
+) -> Result<Value, CommandError> {
+    let confirmation = call.confirmation()?;
+    if idempotency_key
+        .as_ref()
+        .is_some_and(|key| key.len() + device.id.len() + 1 > burrata_service::IDEMPOTENCY_KEY_MAX)
+    {
+        return Err(CommandError::invalid_argument(
+            "idempotencyKey is too long for a network client (at most 119 characters)",
+        ));
+    }
+    // Catastrophic actions are refused by name, whether or not this build
+    // knows a command of that name.
+    if crate::remote::is_catastrophic(&call.name) {
+        return Err(CommandError::new(
+            ErrorCode::RemoteForbidden,
+            format!(
+                "{} is never available to remote clients; run it on the device",
+                call.name
+            ),
+        ));
+    }
+    let spec = catalog::registry().lookup(&call.name);
+    let mut preview_needed = false;
+    if let Some(spec) = spec {
+        let verdict = state.policy.check(device.tier, spec)?;
+        // Network clients never get local paths or provenance, whatever tier.
+        if spec.name == "query_tracks" {
+            burrata_service::policy::check_query_tracks(Principal::ReadOnly, &call.arguments)?;
+        }
+        if verdict == Verdict::NeedsConfirmation {
+            if dry_run {
+                preview_needed = true;
+            } else {
+                state.confirmations.consume(
+                    confirmation.as_deref(),
+                    device,
+                    &call.name,
+                    &call.arguments,
+                )?;
+            }
+        }
+    }
+    let request = |dry_run: bool| Request {
+        name: call.name.clone(),
+        arguments: call.arguments.clone(),
+        principal: principal_for(device.tier),
+        dry_run,
+        // Replay caches are keyed per principal class, so scope the key to
+        // the device: one device's key never replays another's result.
+        idempotency_key: idempotency_key
+            .as_ref()
+            .map(|key| format!("{}:{key}", device.id)),
+    };
+    if preview_needed {
+        let spec = spec.expect("a deletion has a spec");
+        let preview = if spec.dry_run {
+            Some(
+                catalog::registry()
+                    .dispatch(
+                        state.service.as_ref(),
+                        &state.service.idempotency,
+                        request(true),
+                    )
+                    .await?,
+            )
+        } else {
+            None
+        };
+        let token = state
+            .confirmations
+            .issue(device, &call.name, &call.arguments);
+        return Ok(json!({
+            "dryRun": true,
+            "requiresConfirmation": true,
+            "tool": call.name,
+            "confirmationToken": token,
+            "expiresInSeconds": crate::remote::CONFIRMATION_TTL.as_secs(),
+            "preview": preview,
+            "next": "repeat the call without dryRun and with this confirmationToken to delete"
+        }));
+    }
+    let mut result = catalog::registry()
+        .dispatch(
+            state.service.as_ref(),
+            &state.service.idempotency,
+            request(dry_run),
+        )
+        .await?;
+    if call.name == "get_capabilities" {
+        narrow_capabilities(state, device, &mut result);
+    }
+    Ok(result)
+}
+
+fn narrow_capabilities(state: &RemoteState, device: &Device, result: &mut Value) {
+    if let Some(tools) = result["tools"].as_array_mut() {
+        tools.retain(|tool| {
+            tool["name"]
+                .as_str()
+                .and_then(|name| catalog::registry().lookup(name))
+                .is_some_and(|spec| state.policy.visible(device.tier, spec))
+        });
+    }
+    result["credentialScope"] = json!(device.tier.as_str());
+    result["remote"] = json!(true);
+    result["remoteManage"] = json!(state.policy.remote_manage);
+}
+
+async fn call_tool(
+    State(state): State<RemoteState>,
+    headers: HeaderMap,
+    call: Result<Json<ToolCall>, axum::extract::rejection::JsonRejection>,
+) -> impl IntoResponse {
+    let Some(device) = device(&state, &headers) else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(envelope::unauthorized_call_body()),
+        );
+    };
+    let call = match call {
+        Ok(Json(call)) => call,
+        Err(rejection) => {
+            let error = CommandError::invalid_argument(rejection.body_text());
+            state
+                .service
+                .remote_audit
+                .record(&device, "?", false, error.code.as_str(), true);
+            return (
+                rejection.status(),
+                Json(envelope::command_error_response(&error, None)),
+            );
+        }
+    };
+    let name = call.name.clone();
+    let (dry_run, key) = match call.options() {
+        Ok(options) => options,
+        Err(error) => {
+            state
+                .service
+                .remote_audit
+                .record(&device, &name, false, error.code.as_str(), true);
+            return (
+                StatusCode::OK,
+                Json(envelope::command_error_response(&error, Some(&name))),
+            );
+        }
+    };
+    let outcome = gated_call(&state, &device, &call, dry_run, key).await;
+    let (code, durable) = match &outcome {
+        Ok(value) if value["requiresConfirmation"] == json!(true) => ("CONFIRMATION_ISSUED", true),
+        Ok(_) => (
+            "OK",
+            // Reads stay in the ring; anything that can change state is also
+            // written to the durable log.
+            catalog::registry()
+                .lookup(&name)
+                .is_none_or(|spec| spec.scope != burrata_service::Scope::Read),
+        ),
+        Err(error) => (error.code.as_str(), true),
+    };
+    state
+        .service
+        .remote_audit
+        .record(&device, &name, dry_run, code, durable);
+    let response = match outcome {
+        Ok(result) => envelope::success_response(result),
+        Err(error) => envelope::command_error_response(&error, Some(&name)),
+    };
+    (StatusCode::OK, Json(response))
+}

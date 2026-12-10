@@ -129,3 +129,53 @@ fn sigterm_stops_gracefully() {
 fn sigint_stops_gracefully() {
     signal_and_wait("INT");
 }
+
+/// A non-loopback `listen` in daemon.json is consent to serve the network:
+/// HTTPS with a fresh certificate whose fingerprint is printed and available
+/// through `burrata-daemon fingerprint`.
+#[cfg(unix)]
+#[test]
+fn config_listen_serves_https_and_prints_the_fingerprint() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("daemon.json"),
+        r#"{"listen":"0.0.0.0:0","remoteManage":false}"#,
+    )
+    .unwrap();
+    let mut child = daemon(&["--no-playback", "--data-dir", dir.path().to_str().unwrap()])
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    wait_for_file(&dir.path().join("automation.json"), &mut child);
+    let mut lines = BufReader::new(child.stderr.take().unwrap()).lines();
+    let mut printed = None;
+    for line in lines.by_ref().take(8) {
+        let line = line.unwrap();
+        if let Some(fingerprint) = line.strip_prefix("SHA256:") {
+            printed = Some(fingerprint.to_owned());
+            break;
+        }
+    }
+    let printed = printed.expect("fingerprint printed at startup");
+    let shown = daemon(&["--data-dir", dir.path().to_str().unwrap(), "fingerprint"])
+        .output()
+        .unwrap();
+    assert!(shown.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&shown.stdout).trim(),
+        format!("SHA256:{printed}")
+    );
+    let _ = Command::new("kill")
+        .args(["-TERM", &child.id().to_string()])
+        .status();
+    assert!(child.wait().unwrap().success());
+    // Without a certificate there is nothing to show.
+    let empty = tempfile::tempdir().unwrap();
+    assert!(
+        !daemon(&["--data-dir", empty.path().to_str().unwrap(), "fingerprint"])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+}
