@@ -4328,29 +4328,85 @@ impl Store {
         Option<SortAvailabilityState>,
         bool,
     )> {
-        #[cfg(test)]
-        let profile_enabled = std::env::var_os("BURRATA_AVAILABILITY_PROFILE").is_some();
-        #[cfg(test)]
-        let profile_started = profile_enabled.then(std::time::Instant::now);
-        #[cfg(test)]
-        let lock_started = profile_enabled.then(std::time::Instant::now);
-        let conn = self.lock_connection()?;
-        #[cfg(test)]
-        let lock_wait_micros = lock_started.map_or(0, |started| started.elapsed().as_micros());
-        let provider = if view == "library" {
-            provider
-                .map(str::trim)
-                .filter(|value| !value.is_empty() && *value != "all")
-                .filter(|value| {
-                    matches!(*value, "local" | "personal")
-                        || server_library::SourceSelection::for_library_source(value).is_some()
-                })
-        } else {
-            provider
-        };
-        let include_server_catalog = matches!(view, "library" | "works")
-            && !matches!(provider, Some("personal" | "saved" | "__saved__"))
-            && server_library::has_visible_catalog(&conn)?;
+        self.track_page_rows_filtered_impl(
+            view,
+            collection_id,
+            limit,
+            offset,
+            query,
+            sort_field,
+            direction,
+            min_duration_seconds,
+            max_duration_seconds,
+            availability,
+            provider,
+            added_from,
+            hydrate_tracks,
+            include_sort_availability,
+            allow_sort_pending,
+            false,
+        )
+    }
+    /// Test oracle: the previous behaviour, with the effective-metadata
+    /// materialization running on the writer connection.
+    #[cfg(test)]
+    fn track_page_rows_filtered_legacy(
+        &self,
+        view: &str,
+        collection_id: Option<&str>,
+        limit: usize,
+        offset: usize,
+        query: Option<&str>,
+        sort_field: Option<&str>,
+        direction: Option<&str>,
+        min_duration_seconds: Option<u32>,
+        max_duration_seconds: Option<u32>,
+        availability: Option<&str>,
+        provider: Option<&str>,
+        added_from: Option<&str>,
+        hydrate_tracks: bool,
+        include_sort_availability: bool,
+        allow_sort_pending: bool,
+    ) -> Result<(
+        Vec<TrackPageRow>,
+        usize,
+        Option<SortAvailabilityState>,
+        bool,
+    )> {
+        self.track_page_rows_filtered_impl(
+            view,
+            collection_id,
+            limit,
+            offset,
+            query,
+            sort_field,
+            direction,
+            min_duration_seconds,
+            max_duration_seconds,
+            availability,
+            provider,
+            added_from,
+            hydrate_tracks,
+            include_sort_availability,
+            allow_sort_pending,
+            true,
+        )
+    }
+    /// The expensive read/decode/hydrate work for a page runs on a WAL reader
+    /// into plain Rust structures; the writer mutex is then held only to bulk
+    /// insert the small TEMP relations and run the final page SQL.
+    fn page_prematerialize(
+        &self,
+        conn: &Connection,
+        provider: Option<&str>,
+        availability: Option<&str>,
+        sort_field: Option<&str>,
+        query: Option<&str>,
+        min_duration_seconds: Option<u32>,
+        max_duration_seconds: Option<u32>,
+        include_sort_availability: bool,
+        allow_sort_pending: bool,
+    ) -> Result<PagePrematerialized> {
         let needs_effective_metadata = query.is_some_and(|value| !value.trim().is_empty())
             || min_duration_seconds.is_some()
             || max_duration_seconds.is_some()
@@ -4367,6 +4423,9 @@ impl Store {
                     "title" | "artist" | "album" | "releaseDate" | "bpm" | "key"
                 )
             });
+        let mut out = PagePrematerialized::default();
+        #[cfg(test)]
+        let profile_enabled = std::env::var_os("BURRATA_AVAILABILITY_PROFILE").is_some();
         #[cfg(test)]
         let projection_pending_started = profile_enabled.then(std::time::Instant::now);
         if allow_sort_pending && needs_cached_projection {
@@ -4384,25 +4443,18 @@ impl Store {
                         serde_json::json!({"elapsedMicros":started.elapsed().as_micros(),"pending":true,"sortField":sort_field})
                     );
                 }
-                let availability = (include_sort_availability && offset == 0)
-                    .then_some(SortAvailabilityState::Pending);
-                return Ok((Vec::new(), 0, availability, true));
+                out.pending = true;
+                return Ok(out);
             }
         }
         #[cfg(test)]
-        let projection_pending_micros =
-            projection_pending_started.map_or(0, |started| started.elapsed().as_micros());
-        // Match hydrate's filesystem-backed availability instead of treating stale
-        // local_assets rows as playable. This temporary set is shared by every
-        // filter and count in this page query.
-        conn.execute_batch("CREATE TEMP TABLE IF NOT EXISTS page_local_recordings(recording_id TEXT PRIMARY KEY); DELETE FROM page_local_recordings;").map_err(err)?;
-        conn.execute_batch("CREATE TEMP TABLE IF NOT EXISTS page_effective_metadata(id TEXT PRIMARY KEY,metadata TEXT NOT NULL,sort_mask INTEGER NOT NULL); DELETE FROM page_effective_metadata;").map_err(err)?;
-        // Local asset metadata and completed analyses can supply fields that
-        // hydrate exposes in the UI. Materialize only asset-backed listings so
-        // filtering and sorting see those same effective values before LIMIT.
+        {
+            out.projection_pending_micros =
+                projection_pending_started.map_or(0, |started| started.elapsed().as_micros());
+        }
         #[cfg(test)]
         let asset_discovery_started = profile_enabled.then(std::time::Instant::now);
-        let has_local_assets = if needs_effective_metadata || include_sort_availability {
+        out.has_local_assets = if needs_effective_metadata || include_sort_availability {
             conn.query_row(
                 "SELECT EXISTS(SELECT 1 FROM local_assets LIMIT 1)",
                 [],
@@ -4412,14 +4464,10 @@ impl Store {
         } else {
             false
         };
-        let asset_backed = if has_local_assets
+        let asset_backed = if out.has_local_assets
             && (needs_effective_metadata || include_sort_availability)
         {
             let only_multiple_assets = if allow_sort_pending {
-                // Single-asset rows have a canonical projection persisted by
-                // bounded backfill. Discover multi-asset recordings by ID
-                // first, so the outer materialization query never aggregates
-                // their (potentially large) payload JSON for every cached row.
                 multiple_stale_asset_recordings_sql(
                     crate::track_sort_sql::AVAILABILITY_MASK_REVISION,
                 )
@@ -4451,16 +4499,201 @@ impl Store {
             Vec::new()
         };
         #[cfg(test)]
-        let asset_discovery_micros =
-            asset_discovery_started.map_or(0, |started| started.elapsed().as_micros());
-        #[cfg(test)]
-        let asset_listing_count = asset_backed.len();
+        {
+            out.asset_discovery_micros =
+                asset_discovery_started.map_or(0, |started| started.elapsed().as_micros());
+            out.asset_listing_count = asset_backed.len();
+        }
         #[cfg(test)]
         let asset_hydration_started = profile_enabled.then(std::time::Instant::now);
+        for (id, raw, manual, favorite, disposition, asset_count, asset_payload, has_analysis) in
+            asset_backed
+        {
+            #[cfg(test)]
+            let hydrate_started = profile_enabled.then(std::time::Instant::now);
+            let decoded: Track = decode(raw)?;
+            let track = if let Some(track) = fast_asset_sort_track(
+                &decoded,
+                &manual,
+                favorite,
+                disposition,
+                asset_count,
+                &asset_payload,
+                has_analysis,
+            )? {
+                track
+            } else {
+                hydrate(self.hooks.as_ref(), conn, decoded)?
+            };
+            #[cfg(test)]
+            if let Some(started) = hydrate_started {
+                out.asset_decode_hydrate_micros += started.elapsed().as_micros();
+            }
+            #[cfg(test)]
+            let mask_started = profile_enabled.then(std::time::Instant::now);
+            // The temporary page relation is only read by filter/sort SQL.
+            // Keep that JSON limited to the fields those expressions inspect;
+            // the selected page rows still hydrate from the original metadata.
+            let effective = sort_metadata_projection(&track);
+            let fields = crate::track_sort_sql::available_fields(&effective);
+            let serialized = serde_json::to_string(&effective).map_err(err)?;
+            out.effective.push((
+                id,
+                serialized,
+                crate::track_sort_sql::pack_available_fields(&fields),
+            ));
+            #[cfg(test)]
+            if let Some(started) = mask_started {
+                out.asset_mask_serialize_insert_micros += started.elapsed().as_micros();
+            }
+        }
         #[cfg(test)]
-        let mut asset_decode_hydrate_micros = 0_u128;
+        {
+            out.asset_hydration_micros =
+                asset_hydration_started.map_or(0, |started| started.elapsed().as_micros());
+        }
         #[cfg(test)]
-        let mut asset_mask_serialize_insert_micros = 0_u128;
+        let local_presence_started = profile_enabled.then(std::time::Instant::now);
+        if availability.is_some_and(|value| matches!(value, "local" | "not-local" | "missing"))
+            || provider == Some("local")
+        {
+            let mut stmt = conn
+                .prepare("SELECT recording_id,path FROM local_assets ORDER BY rowid")
+                .map_err(err)?;
+            let rows = stmt
+                .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+                .map_err(err)?;
+            for row in rows {
+                let (recording_id, path) = row.map_err(err)?;
+                if Path::new(&path).is_file() {
+                    out.local_recordings.push(recording_id);
+                }
+            }
+        }
+        #[cfg(test)]
+        {
+            out.local_presence_micros =
+                local_presence_started.map_or(0, |started| started.elapsed().as_micros());
+        }
+        Ok(out)
+    }
+    fn track_page_rows_filtered_impl(
+        &self,
+        view: &str,
+        collection_id: Option<&str>,
+        limit: usize,
+        offset: usize,
+        query: Option<&str>,
+        sort_field: Option<&str>,
+        direction: Option<&str>,
+        min_duration_seconds: Option<u32>,
+        max_duration_seconds: Option<u32>,
+        availability: Option<&str>,
+        provider: Option<&str>,
+        added_from: Option<&str>,
+        hydrate_tracks: bool,
+        include_sort_availability: bool,
+        allow_sort_pending: bool,
+        #[allow(unused_variables)] legacy_writer_materialization: bool,
+    ) -> Result<(
+        Vec<TrackPageRow>,
+        usize,
+        Option<SortAvailabilityState>,
+        bool,
+    )> {
+        #[cfg(test)]
+        let profile_enabled = std::env::var_os("BURRATA_AVAILABILITY_PROFILE").is_some();
+        #[cfg(test)]
+        let profile_started = profile_enabled.then(std::time::Instant::now);
+        if catalog_request_is_read_only() {
+            return Err("This catalog request is read-only".into());
+        }
+        let provider = if view == "library" {
+            provider
+                .map(str::trim)
+                .filter(|value| !value.is_empty() && *value != "all")
+                .filter(|value| {
+                    matches!(*value, "local" | "personal")
+                        || server_library::SourceSelection::for_library_source(value).is_some()
+                })
+        } else {
+            provider
+        };
+        let pre_args = (
+            provider,
+            availability,
+            sort_field,
+            query,
+            min_duration_seconds,
+            max_duration_seconds,
+            include_sort_availability,
+            allow_sort_pending,
+        );
+        let prematerialized = {
+            #[cfg(test)]
+            let legacy_guard = legacy_writer_materialization
+                .then(|| self.lock_connection())
+                .transpose()?;
+            #[cfg(test)]
+            let reader_guard = if legacy_guard.is_none() {
+                Some(self.lock_read_connection()?)
+            } else {
+                None
+            };
+            #[cfg(not(test))]
+            let reader_guard = self.lock_read_connection()?;
+            #[cfg(test)]
+            let pre_conn: &Connection = match (&legacy_guard, &reader_guard) {
+                (Some(guard), _) => guard,
+                (_, Some(guard)) => guard,
+                _ => unreachable!(),
+            };
+            #[cfg(not(test))]
+            let pre_conn: &Connection = &reader_guard;
+            self.page_prematerialize(
+                pre_conn, pre_args.0, pre_args.1, pre_args.2, pre_args.3, pre_args.4, pre_args.5,
+                pre_args.6, pre_args.7,
+            )?
+        };
+        if prematerialized.pending {
+            let availability = (include_sort_availability && offset == 0)
+                .then_some(SortAvailabilityState::Pending);
+            return Ok((Vec::new(), 0, availability, true));
+        }
+        #[cfg(test)]
+        let lock_started = profile_enabled.then(std::time::Instant::now);
+        let conn = self.lock_connection()?;
+        #[cfg(test)]
+        let lock_wait_micros = lock_started.map_or(0, |started| started.elapsed().as_micros());
+        let include_server_catalog = matches!(view, "library" | "works")
+            && !matches!(provider, Some("personal" | "saved" | "__saved__"))
+            && server_library::has_visible_catalog(&conn)?;
+        let PagePrematerialized {
+            has_local_assets,
+            effective: effective_rows,
+            local_recordings,
+            #[cfg(test)]
+            projection_pending_micros,
+            #[cfg(test)]
+            asset_discovery_micros,
+            #[cfg(test)]
+            asset_listing_count,
+            #[cfg(test)]
+            asset_hydration_micros,
+            #[cfg(test)]
+            asset_decode_hydrate_micros,
+            #[cfg(test)]
+            asset_mask_serialize_insert_micros,
+            #[cfg(test)]
+            local_presence_micros,
+            ..
+        } = prematerialized;
+        // Match hydrate's filesystem-backed availability instead of treating stale
+        // local_assets rows as playable. This temporary set is shared by every
+        // filter and count in this page query.
+        conn.execute_batch("CREATE TEMP TABLE IF NOT EXISTS page_local_recordings(recording_id TEXT PRIMARY KEY); DELETE FROM page_local_recordings;").map_err(err)?;
+        conn.execute_batch("CREATE TEMP TABLE IF NOT EXISTS page_effective_metadata(id TEXT PRIMARY KEY,metadata TEXT NOT NULL,sort_mask INTEGER NOT NULL); DELETE FROM page_effective_metadata;").map_err(err)?;
+        let has_page_effective_metadata = has_local_assets && !effective_rows.is_empty();
         conn.execute_batch("SAVEPOINT page_effective_metadata_materialize")
             .map_err(err)?;
         let materialize_result = (|| -> Result<()> {
@@ -4469,56 +4702,14 @@ impl Store {
                     "INSERT OR REPLACE INTO page_effective_metadata(id,metadata,sort_mask) VALUES(?1,?2,?3)",
                 )
                 .map_err(err)?;
-            for (
-                id,
-                raw,
-                manual,
-                favorite,
-                disposition,
-                asset_count,
-                asset_payload,
-                has_analysis,
-            ) in asset_backed
-            {
-                #[cfg(test)]
-                let hydrate_started = profile_enabled.then(std::time::Instant::now);
-                let decoded: Track = decode(raw)?;
-                let track = if let Some(track) = fast_asset_sort_track(
-                    &decoded,
-                    &manual,
-                    favorite,
-                    disposition,
-                    asset_count,
-                    &asset_payload,
-                    has_analysis,
-                )? {
-                    track
-                } else {
-                    hydrate(self.hooks.as_ref(), &conn, decoded)?
-                };
-                #[cfg(test)]
-                if let Some(started) = hydrate_started {
-                    asset_decode_hydrate_micros += started.elapsed().as_micros();
-                }
-                #[cfg(test)]
-                let mask_started = profile_enabled.then(std::time::Instant::now);
-                // The temporary page relation is only read by filter/sort SQL.
-                // Keep that JSON limited to the fields those expressions inspect;
-                // the selected page rows still hydrate from the original metadata.
-                let effective = sort_metadata_projection(&track);
-                let fields = crate::track_sort_sql::available_fields(&effective);
-                let serialized = serde_json::to_string(&effective).map_err(err)?;
-                insert
-                    .execute(params![
-                        id,
-                        serialized,
-                        crate::track_sort_sql::pack_available_fields(&fields)
-                    ])
-                    .map_err(err)?;
-                #[cfg(test)]
-                if let Some(started) = mask_started {
-                    asset_mask_serialize_insert_micros += started.elapsed().as_micros();
-                }
+            for (id, serialized, mask) in &effective_rows {
+                insert.execute(params![id, serialized, mask]).map_err(err)?;
+            }
+            let mut insert_local = conn
+                .prepare("INSERT OR IGNORE INTO page_local_recordings(recording_id) VALUES(?1)")
+                .map_err(err)?;
+            for recording_id in &local_recordings {
+                insert_local.execute([recording_id]).map_err(err)?;
             }
             Ok(())
         })();
@@ -4538,51 +4729,15 @@ impl Store {
                 });
             }
         }
-        #[cfg(test)]
-        let asset_hydration_micros =
-            asset_hydration_started.map_or(0, |started| started.elapsed().as_micros());
-        // In pending-aware reads this relation contains only dynamic
-        // multi-asset rows. If it is empty, use persisted single-asset
-        // projections/masks directly and skip a pointless per-listing lookup.
-        let has_page_effective_metadata = if has_local_assets {
-            conn.query_row(
-                "SELECT EXISTS(SELECT 1 FROM page_effective_metadata LIMIT 1)",
-                [],
-                |row| row.get::<_, bool>(0),
-            )
-            .map_err(err)?
-        } else {
-            false
-        };
-        #[cfg(test)]
-        let local_presence_started = profile_enabled.then(std::time::Instant::now);
         if availability.is_some_and(|value| matches!(value, "local" | "not-local" | "missing"))
             || provider == Some("local")
         {
-            let mut stmt = conn
-                .prepare("SELECT recording_id,path FROM local_assets ORDER BY rowid")
-                .map_err(err)?;
-            let rows = stmt
-                .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
-                .map_err(err)?;
-            let mut insert = conn
-                .prepare("INSERT OR IGNORE INTO page_local_recordings(recording_id) VALUES(?1)")
-                .map_err(err)?;
-            for row in rows {
-                let (recording_id, path) = row.map_err(err)?;
-                if Path::new(&path).is_file() {
-                    insert.execute([recording_id]).map_err(err)?;
-                }
-            }
             local_matches::populate_available(
                 self.hooks.as_ref(),
                 &conn,
                 &current_matching_settings(&conn),
             )?;
         }
-        #[cfg(test)]
-        let local_presence_micros =
-            local_presence_started.map_or(0, |started| started.elapsed().as_micros());
         if view == "collection" {
             let active: bool = conn
                 .query_row(
@@ -9597,6 +9752,28 @@ fn stale_projection_recordings_sql(revision: i64) -> String {
     format!(
         "SELECT DISTINCT l.recording_id FROM catalog_listings AS l INDEXED BY {index_name} WHERE ({predicate})"
     )
+}
+
+#[derive(Default)]
+struct PagePrematerialized {
+    pending: bool,
+    has_local_assets: bool,
+    effective: Vec<(String, String, i64)>,
+    local_recordings: Vec<String>,
+    #[cfg(test)]
+    projection_pending_micros: u128,
+    #[cfg(test)]
+    asset_discovery_micros: u128,
+    #[cfg(test)]
+    asset_listing_count: usize,
+    #[cfg(test)]
+    asset_hydration_micros: u128,
+    #[cfg(test)]
+    asset_decode_hydrate_micros: u128,
+    #[cfg(test)]
+    asset_mask_serialize_insert_micros: u128,
+    #[cfg(test)]
+    local_presence_micros: u128,
 }
 
 fn projection_pending_single_asset_sql(revision: i64) -> String {
@@ -18519,6 +18696,154 @@ mod tests {
             processing: "managed copy".into(),
             track: track.clone(),
         }
+    }
+
+    #[test]
+    fn page_rows_reader_materialization_matches_writer_oracle() {
+        let (dir, store) = db();
+        let mut sources = Vec::new();
+        for index in 0..8 {
+            let mut source = track(&format!("oracle-{index}"), "");
+            source.title = format!("Needle {}", (index * 5) % 8);
+            source.artist = format!("Artist {}", index % 3);
+            source.album = Some(format!("Album {}", index % 2));
+            source.duration_seconds = Some(100.0 + index as f64 * 20.0);
+            store.save_track(&source).unwrap();
+            if index < 6 {
+                let path = dir.path().join(format!("oracle-{index}.flac"));
+                if index != 4 {
+                    std::fs::write(&path, b"fixture").unwrap();
+                }
+                let mut tags = source.clone();
+                tags.bpm = (index % 2 == 0).then_some(90. + index as f64);
+                tags.key = (index % 3 == 0).then(|| "8A".into());
+                store
+                    .save_asset(&asset(
+                        &format!("oracle-asset-{index}"),
+                        &tags,
+                        &path,
+                        &format!("oracle-hash-{index}"),
+                    ))
+                    .unwrap();
+                if index == 1 {
+                    let second = dir.path().join("oracle-1b.flac");
+                    std::fs::write(&second, b"second").unwrap();
+                    let mut tags = source.clone();
+                    tags.bpm = Some(150.);
+                    store
+                        .save_asset(&asset("oracle-asset-1b", &tags, &second, "oracle-hash-1b"))
+                        .unwrap();
+                }
+            }
+            sources.push(source);
+        }
+        store.set_favorite(&sources[2], true).unwrap();
+        store.set_favorite(&sources[5], true).unwrap();
+        type Page = (
+            Vec<(String, Option<i64>, Option<serde_json::Value>)>,
+            usize,
+            Option<serde_json::Value>,
+            bool,
+        );
+        let normalize = |result: (
+            Vec<TrackPageRow>,
+            usize,
+            Option<SortAvailabilityState>,
+            bool,
+        )|
+         -> Page {
+            (
+                result
+                    .0
+                    .into_iter()
+                    .map(|row| {
+                        (
+                            row.listing_id,
+                            row.playlist_position,
+                            row.track.map(|t| serde_json::to_value(t).unwrap()),
+                        )
+                    })
+                    .collect(),
+                result.1,
+                result.2.map(|state| serde_json::to_value(state).unwrap()),
+                result.3,
+            )
+        };
+        let mut compared = 0;
+        for phase in 0..2 {
+            if phase == 1 {
+                while store.backfill_sort_availability_batch(20).unwrap() != 0 {}
+            }
+            for view in ["library", "favorites"] {
+                for sort in [
+                    None,
+                    Some("title"),
+                    Some("artist"),
+                    Some("album"),
+                    Some("bpm"),
+                    Some("key"),
+                    Some("duration"),
+                    Some("dateAdded"),
+                    Some("sourceOrder"),
+                ] {
+                    for direction in ["asc", "desc"] {
+                        for (query, min, max, availability, provider) in [
+                            (None, None, None, None, None),
+                            (Some("needle"), None, None, None, None),
+                            (Some("artist 1"), None, None, None, None),
+                            (None, Some(120), Some(200), None, None),
+                            (None, None, None, Some("local"), None),
+                            (None, None, None, Some("not-local"), None),
+                            (None, None, None, Some("missing"), None),
+                            (None, None, None, None, Some("local")),
+                        ] {
+                            for (hydrate, include, pending) in [
+                                (true, false, false),
+                                (true, true, true),
+                                (false, true, false),
+                            ] {
+                                for (limit, offset) in [(3, 0), (3, 3), (50, 0)] {
+                                    let args = |legacy: bool| {
+                                        let f = if legacy {
+                                            Store::track_page_rows_filtered_legacy
+                                        } else {
+                                            Store::track_page_rows_filtered
+                                        };
+                                        f(
+                                            &store,
+                                            view,
+                                            None,
+                                            limit,
+                                            offset,
+                                            query,
+                                            sort,
+                                            Some(direction),
+                                            min,
+                                            max,
+                                            availability,
+                                            provider,
+                                            None,
+                                            hydrate,
+                                            include,
+                                            pending,
+                                        )
+                                        .map(normalize)
+                                        .map_err(|e| e.to_string())
+                                    };
+                                    assert_eq!(
+                                        args(false),
+                                        args(true),
+                                        "phase={phase} view={view} sort={sort:?} dir={direction} query={query:?} min={min:?} availability={availability:?} provider={provider:?} hydrate={hydrate} include={include} pending={pending} limit={limit} offset={offset}"
+                                    );
+                                    compared += 1;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(compared > 1000);
     }
 
     #[test]
