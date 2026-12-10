@@ -319,18 +319,6 @@ fn complete_release_setup(state: State<'_, AppState>, radio_recognition: bool) -
         .set_json_preference("releaseSetupComplete.v1", &serde_json::json!(true))
 }
 #[tauri::command]
-async fn get_radio_recognition(state: State<'_, AppState>) -> Result<bool> {
-    let store = state.store.clone();
-    tokio::task::spawn_blocking(move || {
-        Ok(store
-            .get_json_preference("radioRecognitionEnabled.v1")?
-            .and_then(|value| value.as_bool())
-            .unwrap_or(true))
-    })
-    .await
-    .map_err(|error| error.to_string())?
-}
-#[tauri::command]
 fn set_radio_recognition(state: State<'_, AppState>, enabled: bool) -> Result<()> {
     state
         .store
@@ -610,10 +598,6 @@ mod launch_spotify_link_tests {
     }
 }
 
-#[tauri::command]
-fn get_browser_install_status() -> install_integration::InstallStatus {
-    install_integration::status()
-}
 #[tauri::command]
 fn register_browser_host(app: tauri::AppHandle) -> Result<install_integration::InstallStatus> {
     install_integration::register(&release_resource_root(&app)?)
@@ -1039,10 +1023,6 @@ async fn open_in_mpv(
         &state.store.settings()?.yt_dlp_path,
     )
     .await
-}
-#[tauri::command]
-async fn get_radio_metadata(station_id: String) -> Result<radio::RadioMetadata> {
-    radio::get_radio_metadata(station_id).await
 }
 
 #[tauri::command]
@@ -1729,15 +1709,6 @@ async fn cancel_directory_browser_scan(
 }
 
 #[tauri::command]
-async fn list_local_playlists(
-    state: State<'_, AppState>,
-) -> Result<Vec<playlist_files::LocalPlaylistFile>> {
-    let store = state.store.clone();
-    tokio::task::spawn_blocking(move || playlist_files::list_local_playlists(&store.settings()?))
-        .await
-        .map_err(|e| e.to_string())?
-}
-#[tauri::command]
 async fn scan_local_playlists(
     state: State<'_, AppState>,
 ) -> Result<playlist_files::LocalPlaylistScan> {
@@ -1887,7 +1858,6 @@ fn set_favorites_playlist(
 ) -> Result<playlist_preferences::PlaylistPreferences> {
     playlist_preferences::set_favorites_playlist(&state.store, &collection_id)
 }
-#[tauri::command]
 async fn set_favorite_membership(
     state: State<'_, AppState>,
     track: Track,
@@ -2021,21 +1991,6 @@ fn record_playback(
         .record_enriched(&state.store, &session_id, &provider, &track, chapter)
 }
 #[tauri::command]
-async fn list_playback_history(
-    state: State<'_, AppState>,
-    limit: Option<u32>,
-    offset: Option<u32>,
-) -> Result<Vec<playback_history::PlaybackHistoryEntry>> {
-    // Store reads run on the blocking pool so lock waits never freeze the main thread.
-    let store = state.store.clone();
-    let history = state.history.clone();
-    tokio::task::spawn_blocking(move || {
-        history.list_enriched(&store, limit.unwrap_or(100), offset.unwrap_or(0))
-    })
-    .await
-    .map_err(|error| error.to_string())?
-}
-#[tauri::command]
 async fn search_playback_history(
     state: State<'_, AppState>,
     options: playback_history::PlaybackHistorySearchOptions,
@@ -2105,14 +2060,6 @@ fn save_audio_match(
         track.id = format!("{}:{}", track.provider, track.provider_id);
     }
     state.store.save_audio_match(&track, &candidate)
-}
-#[tauri::command]
-async fn inspect_chapters(
-    state: State<'_, AppState>,
-    track: Track,
-    candidate: Candidate,
-) -> Result<Vec<Chapter>> {
-    acquisition::inspect_chapters(&track, &candidate, &state.store.settings()?).await
 }
 #[tauri::command]
 async fn enrich_chapters(state: State<'_, AppState>, candidate: Candidate) -> Result<Candidate> {
@@ -4798,18 +4745,6 @@ fn automation_identify_complete(
 }
 
 #[tauri::command]
-fn automation_queued_playback_accept(
-    state: State<'_, AppState>,
-    operation_id: String,
-    request_id: String,
-    receipt: serde_json::Value,
-    playback: serde_json::Value,
-) -> serde_json::Value {
-    state
-        .automation
-        .accept_queued_playback(&operation_id, &request_id, receipt, playback)
-}
-#[tauri::command]
 fn automation_queued_playback_update(
     state: State<'_, AppState>,
     operation_id: String,
@@ -4820,13 +4755,6 @@ fn automation_queued_playback_update(
     state
         .automation
         .update_queued_playback(&operation_id, &request_id, &status, detail)
-}
-#[tauri::command]
-fn automation_queued_playback_status(
-    state: State<'_, AppState>,
-    operation_id: String,
-) -> serde_json::Value {
-    state.automation.queued_playback_status(&operation_id)
 }
 #[tauri::command]
 fn automation_playback_complete(
@@ -8437,156 +8365,12 @@ fn stream_media_cache_lookup_track(
     }
 }
 
-fn playback_candidate_search_needed(native_enabled: bool, track: &Track) -> bool {
-    !native_enabled
-        && !matches!(track.provider.as_str(), "radio" | "youtube" | "soundcloud")
-        && track.local_path.is_none()
-        && track.playback_range.is_none()
-}
-fn check_playback_candidate_search_budget(
-    cancelled: bool,
-    deadline: playback_sources::PlaybackDeadline,
-) -> Result<()> {
-    if cancelled {
-        return Err("Playback candidate preparation cancelled".into());
-    }
-    if deadline.remaining().is_zero() {
-        return Err("Playback candidate preparation deadline expired".into());
-    }
-    Ok(())
-}
-
 fn playback_trace_is_enabled(value: Option<&str>) -> bool {
     value == Some("1")
 }
 
-fn upcoming_candidate_search_trace_payload(
-    phase: &'static str,
-    request_id: &str,
-    provider: &str,
-    elapsed_ms: u128,
-    details: serde_json::Value,
-) -> serde_json::Value {
-    let provider = match provider {
-        "youtube" | "soundcloud" | "monochrome" | "bandcamp" => provider,
-        _ => "other",
-    };
-    serde_json::json!({
-        "resolutionId":request_id,
-        "nativeOperationId":null,
-        "nativeSeekOperationId":null,
-        "webviewGeneration":null,
-        "sharedLookupId":null,
-        "atUnixMs":chrono::Utc::now().timestamp_millis(),
-        "elapsedMs":elapsed_ms,
-        "phase":phase,
-        "provider":provider,
-        "details":details
-    })
-}
-
-fn emit_upcoming_candidate_search_trace(
-    enabled: bool,
-    phase: &'static str,
-    request_id: &str,
-    provider: &str,
-    elapsed_ms: u128,
-    details: impl FnOnce() -> serde_json::Value,
-) {
-    if !enabled {
-        return;
-    }
-    let payload =
-        upcoming_candidate_search_trace_payload(phase, request_id, provider, elapsed_ms, details());
-    eprintln!("burrata_playback_phase {}", payload);
-}
-
 // Queue-owned identity facts and raw candidate search only: no audio extraction,
 // expiring URL resolution, probing or foreground deadline changes.
-#[tauri::command]
-async fn warm_playback_candidate_search(
-    state: State<'_, AppState>,
-    track: Track,
-    request_id: String,
-) -> Result<()> {
-    let deadline = playback_sources::PlaybackDeadline::after(std::time::Duration::from_secs(8));
-    let trace_enabled =
-        playback_trace_is_enabled(std::env::var("BURRATA_PLAYBACK_TRACE").ok().as_deref());
-    let trace_request_id = trace_enabled.then(|| request_id.clone());
-    let guard = state.provider_reads.begin(request_id)?;
-    let cancel = guard.cancellation();
-    if *cancel.borrow() {
-        return Err("Playback candidate preparation cancelled".into());
-    }
-    if !playback_candidate_search_needed(state.playback.native_enabled(), &track) {
-        return Ok(());
-    }
-    let settings = state.store.settings()?;
-    check_playback_candidate_search_budget(*cancel.borrow(), deadline)?;
-    if playback_sources::source_resolution_is_pinned(&track, false, &settings, true) {
-        return Ok(());
-    }
-    let provider = match settings.preferred_streaming_source.as_str() {
-        "youtube" | "soundcloud" | "monochrome" => settings.preferred_streaming_source.clone(),
-        _ => "youtube".to_owned(),
-    };
-    let started = std::time::Instant::now();
-    if let Some(trace_request_id) = trace_request_id.as_deref() {
-        emit_upcoming_candidate_search_trace(
-            trace_enabled,
-            "upcoming_candidate_search_start",
-            trace_request_id,
-            &provider,
-            0,
-            || serde_json::json!({"requestId":trace_request_id}),
-        );
-    }
-    let trace = playback_sources::SourceTrace::new(trace_request_id.clone(), None, None);
-    let search = crate::playback::warm_upcoming_playback_identity(
-        &state.acquisition,
-        &state.store,
-        &track,
-        &settings,
-        std::slice::from_ref(&provider),
-        cancel.clone(),
-        deadline,
-        &trace,
-    )
-    .await;
-    let elapsed_ms = started.elapsed().as_millis();
-    let (ok, result_count, cancelled, deadline_expired) = match &search {
-        Ok(found) => (true, Some(*found), false, false),
-        Err(error) => (
-            false,
-            None,
-            error == "Cancelled",
-            deadline.remaining().is_zero(),
-        ),
-    };
-    if let Some(trace_request_id) = trace_request_id.as_deref() {
-        emit_upcoming_candidate_search_trace(
-            trace_enabled,
-            "upcoming_candidate_search_end",
-            trace_request_id,
-            &provider,
-            elapsed_ms,
-            || {
-                serde_json::json!({
-                    "requestId":trace_request_id,
-                    "ok":ok,
-                    "resultCount":result_count,
-                    "cancelled":cancelled,
-                    "deadline":deadline_expired
-                })
-            },
-        );
-    }
-    search?;
-    // Keep the guard alive until the search settles so cancellation reaches the
-    // loader, releases its cache gate and never drops an independent waiter.
-    drop(guard);
-    Ok(())
-}
 
 /// Persist the user's explicit "Play anyway" choice of the source offered
 /// for a failed recording. The choice is user-chosen, not verified.
@@ -8602,10 +8386,6 @@ fn choose_play_anyway_source(
 }
 
 /// Forget a "Play anyway" choice so the recording is searched again.
-#[tauri::command]
-fn clear_user_chosen_playback_source(state: State<'_, AppState>, track_id: String) -> Result<()> {
-    state.store.clear_user_chosen_playback_source(&track_id)
-}
 
 /// Progress of the background enrichment of tracks in user-created playlists.
 #[tauri::command]
@@ -8650,89 +8430,6 @@ fn prepare_search_result_sources(state: State<'_, AppState>, tracks: Vec<Track>)
 // playing. AcquisitionManager retains the playable stream in its bounded,
 // expiry-aware cache; playback resolution still obtains a fresh URL at handoff
 // whenever the signed URL has expired or its TTL is unknown.
-#[tauri::command]
-async fn prepare_upcoming_playback_source(
-    state: State<'_, AppState>,
-    track: Track,
-    request_id: String,
-    handoff_in_ms: u64,
-) -> Result<()> {
-    let trace_enabled =
-        playback_trace_is_enabled(std::env::var("BURRATA_PLAYBACK_TRACE").ok().as_deref());
-    let trace_request_id = trace_enabled.then(|| request_id.clone());
-    let operation_id = format!("preparation:webview:{request_id}");
-    let guard = state.provider_reads.begin(request_id)?;
-    let cancel = guard.cancellation();
-    if *cancel.borrow() {
-        return Err("Upcoming playback preparation cancelled".into());
-    }
-    if !playback_candidate_search_needed(state.playback.native_enabled(), &track) {
-        return Ok(());
-    }
-    let settings = state.store.settings()?;
-    if playback_sources::source_resolution_is_pinned(&track, false, &settings, true) {
-        return Ok(());
-    }
-    let budget = handoff_in_ms.clamp(
-        50,
-        playback_sources::NEXT_SOURCE_DISCOVERY_BUDGET.as_millis() as u64,
-    );
-    let handoff = tokio::time::Instant::now() + std::time::Duration::from_millis(budget);
-    let started = std::time::Instant::now();
-    let preferred = settings.preferred_streaming_source.as_str();
-    if let Some(trace_request_id) = trace_request_id.as_deref() {
-        emit_upcoming_candidate_search_trace(
-            trace_enabled,
-            "upcoming_source_preparation_start",
-            trace_request_id,
-            preferred,
-            0,
-            || {
-                serde_json::json!({
-                    "requestId":trace_request_id,
-                    "preparationKind":"validated_playable_source",
-                    "budgetMs":budget,
-                })
-            },
-        );
-    }
-    let resolution = playback_sources::resolve_for_preload_until(
-        &state.store,
-        &state.acquisition,
-        &track,
-        None,
-        cancel.clone(),
-        operation_id,
-        playback_sources::PreloadResolution::Scheduled { handoff },
-    )
-    .await;
-    let elapsed_ms = started.elapsed().as_millis();
-    let prepared_provider = resolution
-        .as_ref()
-        .ok()
-        .and_then(|resolved| resolved.candidate.as_ref())
-        .map(|candidate| candidate.provider.as_str())
-        .unwrap_or(preferred);
-    if let Some(trace_request_id) = trace_request_id.as_deref() {
-        emit_upcoming_candidate_search_trace(
-            trace_enabled,
-            "upcoming_source_preparation_end",
-            trace_request_id,
-            prepared_provider,
-            elapsed_ms,
-            || {
-                serde_json::json!({
-                    "requestId":trace_request_id,
-                    "preparationKind":"validated_playable_source",
-                    "ok":resolution.is_ok(),
-                    "cancelled":resolution.as_ref().is_err_and(|error| error == "Cancelled"),
-                    "deadline":resolution.as_ref().is_err_and(|error| error.contains("deadline")),
-                })
-            },
-        );
-    }
-    resolution.map(|_| ())
-}
 
 #[tauri::command]
 async fn warm_track_previews(state: State<'_, AppState>, tracks: Vec<Track>) -> Result<()> {
@@ -9284,12 +8981,6 @@ async fn get_settings(state: State<'_, AppState>) -> Result<Settings> {
     tokio::task::spawn_blocking(move || store.settings())
         .await
         .map_err(|error| error.to_string())?
-}
-#[tauri::command]
-async fn get_live_bpm(
-    state: State<'_, AppState>,
-) -> Result<Option<playback::LiveBpmPlaybackEstimate>> {
-    state.playback.live_bpm().await
 }
 #[tauri::command]
 async fn get_live_playback_estimates(
@@ -9929,41 +9620,6 @@ async fn list_assets(state: State<'_, AppState>) -> Result<Vec<LocalAsset>> {
         .map_err(|error| error.to_string())?
 }
 #[tauri::command]
-async fn preview_download_reorganization(
-    state: State<'_, AppState>,
-) -> Result<Vec<media::DownloadMovePreview>> {
-    let store = state.store.clone();
-    tokio::task::spawn_blocking(move || {
-        let settings = store.settings()?;
-        media::preview_registered_download_moves(&store, &settings)
-    })
-    .await
-    .map_err(|error| error.to_string())?
-}
-#[tauri::command]
-async fn apply_download_reorganization(
-    state: State<'_, AppState>,
-    request: media::DownloadMoveRequest,
-) -> Result<()> {
-    let guard = media::lock_asset_retag(&request.asset_id).await;
-    let playback = state.playback.clone();
-    let store = state.store.clone();
-    tokio::task::spawn_blocking(move || {
-        let _guard = guard;
-        let snapshot = playback.snapshot();
-        if matches!(
-            snapshot["status"].as_str(),
-            Some("playing" | "buffering" | "paused" | "resolving")
-        ) {
-            return Err("Stop playback before moving a download".into());
-        }
-        let settings = store.settings()?;
-        media::apply_download_move(&store, &settings, request)
-    })
-    .await
-    .map_err(|error| error.to_string())?
-}
-#[tauri::command]
 async fn get_asset_by_id(
     state: State<'_, AppState>,
     asset_id: String,
@@ -10575,25 +10231,6 @@ async fn resolve_portable_playback_candidate(
     .await
 }
 #[tauri::command]
-fn preview_playlist_mirror_migration(
-    state: State<'_, AppState>,
-    collection_id: String,
-) -> Result<playlist_sync::PlaylistMirrorMigrationPreview> {
-    playlist_sync::preview_playlist_mirror_migration(
-        &state.store,
-        &state.store.settings()?,
-        &collection_id,
-    )
-}
-#[tauri::command]
-fn migrate_playlist_mirror_v1(
-    state: State<'_, AppState>,
-    collection_id: String,
-    expected_source_hash: String,
-) -> Result<String> {
-    playlist_sync::migrate_playlist_mirror_v1(&state.store, &collection_id, &expected_source_hash)
-}
-#[tauri::command]
 fn preview_history_playlist_export(
     state: State<'_, AppState>,
     options: portable_playlist::PlaylistExportOptions,
@@ -10647,34 +10284,8 @@ fn resume_reviewed_restored_playlist_sync(
     )
 }
 #[tauri::command]
-fn resume_history_playlist_mirror(state: State<'_, AppState>) -> Result<String> {
-    playlist_sync::resume_history_mirror(&state.store, &state.history, &state.store.settings()?)
-}
-#[tauri::command]
-fn export_playlist(state: State<'_, AppState>, collection_id: String) -> Result<String> {
-    playlist_sync::export_playlist_path(&state.store, &state.store.settings()?, &collection_id)
-}
-#[tauri::command]
 fn resume_playlist_mirror(state: State<'_, AppState>, collection_id: String) -> Result<String> {
     playlist_sync::resume_playlist_mirror(&state.store, &state.store.settings()?, &collection_id)
-}
-#[tauri::command]
-fn copy_playlist(state: State<'_, AppState>, collection_id: String) -> Result<Collection> {
-    let _library_write = state.store.try_library_write()?;
-    let id = playlist_sync::ensure_editable_collection(&state.store, &collection_id)?;
-    state
-        .store
-        .list_collections()?
-        .into_iter()
-        .find(|item| item.id == id)
-        .ok_or("Playlist not found".into())
-}
-#[tauri::command]
-fn export_mixxx_playlist(
-    state: State<'_, AppState>,
-    collection_id: String,
-) -> Result<playlist_sync::MixxxPlaylistExport> {
-    playlist_sync::export_mixxx_playlist(&state.store, &state.store.settings()?, &collection_id)
 }
 #[tauri::command]
 fn move_playlist_entry(
@@ -11434,20 +11045,19 @@ pub fn run() {
             apply_backup_settings,
             list_track_files,list_track_info_files,locate_missing_track_file,remove_missing_track_file_record,set_preferred_track_file,set_remote_playlist_write_sync_enabled,remote_playlist_connection_status,connect_remote_playlist_provider,disconnect_remote_playlist_provider,list_remote_playlists,browse_remote_playlist,browse_youtube_channel_videos,browse_remote_artist,browse_remote_artist_tracks,browse_remote_album_tracks,browse_spotify_track,prepare_spotify_recording_crosswalk,search_remote_playlists,cancel_remote_read,repair_spotify_durations_public,cancel_public_spotify_duration_repair,public_spotify_duration_repair_running,list_remote_playlist_bindings,import_remote_playlists,get_remote_playlist_import_job,cancel_remote_playlist_import,refresh_remote_playlist_binding,get_remote_playlist_sync_preview,search_remote_playlist_writeback_candidates,apply_remote_playlist_sync_preview,get_managed_provider_session_status,start_managed_provider_login,start_managed_provider_background,stop_managed_provider_session,confirm_managed_provider_account,create_verification_playlist,create_youtube_handoff_pairing_code,
             inspect_backup, consume_import_drop, create_backup, estimate_backup, get_backup_job, get_active_backup_job, cancel_backup_job, restore_backup, get_restore_work_policy, review_restored_automatic_work, choose_backup_restore_root, get_backup_schedule, set_backup_schedule, choose_backup_schedule_destination, get_backup_frontend_preferences, ack_backup_frontend_preferences, get_backup_playback_restore, ack_backup_playback_restore,
-            get_release_setup, complete_release_setup, check_library_files, pick_directory, preview_relocate_assets, relocate_assets, undo_relocate_assets, get_relocate_assets_undo, repair_soulseek_metadata, get_radio_recognition, set_radio_recognition, choose_music_directory,
+            get_release_setup, complete_release_setup, check_library_files, pick_directory, preview_relocate_assets, relocate_assets, undo_relocate_assets, get_relocate_assets_undo, repair_soulseek_metadata,  set_radio_recognition, choose_music_directory,
             migrate_native_playback, get_playback_snapshot, playback_command,
-            get_browser_install_status, register_browser_host, unregister_browser_host,
+             register_browser_host, unregister_browser_host,
             get_subsonic_status, connect_subsonic, disconnect_subsonic, set_subsonic_preferences,
             browse_subsonic, get_subsonic_track_artwork, refresh_subsonic, seed_subsonic,
             get_jellyfin_status, connect_jellyfin, disconnect_jellyfin, refresh_jellyfin, set_jellyfin_preferences, browse_jellyfin, get_jellyfin_track_artwork,
             youtube_support_status,youtube_support_check,youtube_support_update,youtube_support_rollback,youtube_support_diagnose,
             get_radio_stations, rename_radio_station,  resolve_radio_station_artwork, resolve_radio_station_artwork_large, take_launch_spotify_link, get_station_details, poll_radio_station, identify_radio_station, get_mpv_status, open_in_mpv,
             search_radio_stations, add_radio_station, add_custom_radio_station, edit_radio_station_url, get_radio_playlist_option, set_radio_playlist_option, list_radio_playlist_targets, remove_radio_station,
-            get_radio_metadata,
-            get_sidebar_layout,
+             get_sidebar_layout,
             save_sidebar_layout,
             list_search_sources, register_chapter_track, search_source, catalog_artist_crosswalk, catalog_artist_corroborate, get_artist_overrides, set_artist_override, catalog_artist_suggestions, catalog_search_identity_links, catalog_search_release_links, catalog_search_verified_playback_links, poll_search_source, inspect_youtube_source, enrich_search_result, get_autotag_jobs, get_autotag_settings, save_autotag_settings, retry_autotag, repair_download_source_tags, review_autotag_candidate, apply_autotag_review, apply_recognition_review,
-            get_browser_status, get_automation_status, set_automation_permissions, automation_playback_state, automation_playback_complete, automation_queued_playback_accept, automation_queued_playback_update, automation_queued_playback_status, automation_identify_complete, set_automation_frontend_ready, automation_layout_complete, automation_search_ui_complete, automation_search_controls_complete, automation_player_panel_complete, automation_ui_navigation_complete,
+            get_browser_status, get_automation_status, set_automation_permissions, automation_playback_state, automation_playback_complete,  automation_queued_playback_update,  automation_identify_complete, set_automation_frontend_ready, automation_layout_complete, automation_search_ui_complete, automation_search_controls_complete, automation_player_panel_complete, automation_ui_navigation_complete,
             request_browser_import,
             import_collection_url,
             preview_collection_import,
@@ -11511,14 +11121,11 @@ pub fn run() {
             find_download_candidates,
             resolve_candidate_audio,
             warm_track_previews,
-            warm_playback_candidate_search,
-            choose_play_anyway_source,
+             choose_play_anyway_source,
             get_playlist_enrichment_status,
             set_playlist_enrichment_enabled,
-            clear_user_chosen_playback_source,
-            prepare_search_result_sources,
-            prepare_upcoming_playback_source,
-            load_youtube_video_description,
+             prepare_search_result_sources,
+             load_youtube_video_description,
             inspect_candidate,
             assess_download_candidate,
             enqueue_download,
@@ -11529,8 +11136,7 @@ pub fn run() {
             retry_download,
             list_jobs,
             get_settings,
-            get_live_bpm,
-            get_live_playback_estimates,
+             get_live_playback_estimates,
             get_playback_waveform,
             get_cached_stream_analysis,
             get_playback_diagnostics_status,
@@ -11543,9 +11149,7 @@ pub fn run() {
             save_settings, reset_application_settings, factory_reset, get_factory_reset_status, ack_factory_reset,
             check_dependencies,
             list_assets,
-            preview_download_reorganization,
-            apply_download_reorganization,
-            media::organize::preview_organize_downloads,
+             media::organize::preview_organize_downloads,
             media::organize::start_organize_downloads,
             media::organize::get_organize_downloads,
             media::organize::cancel_organize_downloads,
@@ -11568,12 +11172,10 @@ pub fn run() {
             read_analysis_cache_record, write_analysis_cache_record,
             import_local_file, apply_local_audio_import,
             export_mp3,
-            export_playlist, export_mixxx_playlist, resume_playlist_mirror, copy_playlist, move_playlist_entry,
+              resume_playlist_mirror,  move_playlist_entry,
             get_playlist_hierarchy, save_playlist_hierarchy, place_imported_playlist_items, preview_portable_playlist_export,
             render_portable_playlist_export, export_portable_playlist, preview_portable_playlist_import,
-            apply_portable_playlist_import, resolve_portable_playback_candidate, preview_playlist_mirror_migration, migrate_playlist_mirror_v1,
-            preview_history_playlist_export, render_history_playlist_export, get_history_mirror_options, set_history_mirror_options, preview_restored_playlist_sync, resume_reviewed_restored_playlist_sync, resume_history_playlist_mirror,
-            get_playlist_mirror_options, set_playlist_mirror_options,
+            apply_portable_playlist_import, resolve_portable_playback_candidate,  preview_history_playlist_export, render_history_playlist_export, get_history_mirror_options, set_history_mirror_options, preview_restored_playlist_sync, resume_reviewed_restored_playlist_sync,  get_playlist_mirror_options, set_playlist_mirror_options,
             open_in_file_manager,
             open_external_url
             ,get_connections, save_connections, test_connections, get_managed_slskd_download_settings, save_managed_slskd_download_settings, get_slskd_shares, rescan_slskd_shares, add_managed_slskd_share, remove_managed_slskd_share, translate_current_track_lyrics, lookup_media_context,
@@ -11581,11 +11183,10 @@ pub fn run() {
             search_artists, search_albums, resolve_track_album, get_cached_track_album, remember_track_album_choice, verify_spotify_album_membership, get_artist_artwork, get_lastfm_top_track_artwork, cached_spotify_artist_ref, resolve_bandcamp_artist_alias, get_artist_profile, resolve_artist_biography_entities, get_artist_releases, get_artist_discography, get_release_editions, get_release_tracks, save_library_tracks,
             get_artist_tracks, get_artist_top_tracks, set_now_playing_fullscreen, get_artist_collaborations, get_musicbrainz_recording_credits, resolve_classical_work_composer, resolve_recording_metadata,
             list_directory_browser_roots, list_directory_browser_children, choose_directory_browser_root, add_directory_browser_root, remove_directory_browser_root, browse_directory_browser, start_directory_browser_sort_availability, get_directory_browser_sort_availability, cancel_directory_browser_sort_availability, start_directory_browser_scan, get_directory_browser_scan, cancel_directory_browser_scan,
-            import_onetagger_discogs, list_local_playlists, import_local_playlist,
+            import_onetagger_discogs,  import_local_playlist,
             analyze_local_assets, get_analysis_status, start_selected_asset_analysis, get_selected_asset_analysis, cancel_selected_asset_analysis, apply_selected_asset_analysis, start_selected_stream_analysis, start_stream_media_analysis, get_cached_stream_media_analysis, get_selected_stream_analysis, cancel_selected_stream_analysis, apply_selected_stream_analysis, scan_local_playlists, sync_playlists, playlist_watcher_running,
-            get_radio_song_track,set_playlist_shortcut_binding,get_playlist_preferences,set_playlist_shortcut,set_favorites_playlist,set_favorite_membership,get_radio_history_setting,set_radio_history_setting,record_radio_history,
-            record_playback, list_playback_history, search_playback_history, get_track_library_summary, clear_playback_history, inspect_chapters,
-            enrich_chapters, cache_artwork, cache_asset_artwork, artwork_display::read_cached_artwork_display, get_song_radio
+            get_radio_song_track,set_playlist_shortcut_binding,get_playlist_preferences,set_playlist_shortcut,set_favorites_playlist, get_radio_history_setting,set_radio_history_setting,record_radio_history,
+            record_playback,  search_playback_history, get_track_library_summary, clear_playback_history,  enrich_chapters, cache_artwork, cache_asset_artwork, artwork_display::read_cached_artwork_display, get_song_radio
             ]);
             // Diagnostic only: synchronous commands run inside this call on the
             // main thread, so a slow one here is UI-freezing work to move off it.
@@ -11806,66 +11407,11 @@ mod playback_candidate_prefetch_tests {
     }
 
     #[test]
-    fn upcoming_trace_opt_in_is_exact_and_payload_is_redacted() {
+    fn playback_trace_opt_in_is_exact() {
         assert!(playback_trace_is_enabled(Some("1")));
         for value in [None, Some("0"), Some("true"), Some("")] {
             assert!(!playback_trace_is_enabled(value));
         }
-        let payload = upcoming_candidate_search_trace_payload(
-            "upcoming_candidate_search_end",
-            "9c7d5b83-b3a5-46ca-b3da-d5be420d8472",
-            "youtube",
-            24,
-            serde_json::json!({"requestId":"9c7d5b83-b3a5-46ca-b3da-d5be420d8472","ok":true,"resultCount":3,"cancelled":false,"deadline":false}),
-        );
-        assert_eq!(payload["provider"], "youtube");
-        assert_eq!(payload["details"]["resultCount"], 3);
-        for forbidden in ["title", "query", "url", "candidateId", "cacheKey"] {
-            assert!(payload.get(forbidden).is_none());
-            assert!(payload["details"].get(forbidden).is_none());
-        }
-        assert!(!payload.to_string().contains("Magalenha"));
-        assert!(!payload.to_string().contains("qySa2Xtq0kU"));
-    }
-
-    #[test]
-    fn native_and_direct_local_radio_paths_do_not_start_speculative_search() {
-        let track = Track {
-            provider: "spotify".into(),
-            ..Track::default()
-        };
-        assert!(playback_candidate_search_needed(false, &track));
-        assert!(!playback_candidate_search_needed(true, &track));
-        let local = Track {
-            local_path: Some("/music/a.flac".into()),
-            ..track.clone()
-        };
-        assert!(!playback_candidate_search_needed(false, &local));
-        for provider in ["youtube", "soundcloud"] {
-            let direct = Track {
-                provider: provider.into(),
-                ..track.clone()
-            };
-            assert!(!playback_candidate_search_needed(false, &direct));
-        }
-        let radio = Track {
-            provider: "radio".into(),
-            ..track
-        };
-        assert!(!playback_candidate_search_needed(false, &radio));
-    }
-    #[tokio::test]
-    async fn settings_elapsed_time_and_early_cancellation_do_not_restart_prefetch_budget() {
-        let deadline = playback_sources::PlaybackDeadline::after(std::time::Duration::from_secs(8));
-        assert!(check_playback_candidate_search_budget(false, deadline).is_ok());
-        assert!(check_playback_candidate_search_budget(true, deadline).is_err());
-        let expired = playback_sources::PlaybackDeadline::at(
-            tokio::time::Instant::now() - std::time::Duration::from_millis(1),
-        );
-        assert!(check_playback_candidate_search_budget(false, expired).is_err());
-        assert!(check_playback_candidate_search_budget(false, expired)
-            .unwrap_err()
-            .contains("deadline"));
     }
 }
 
