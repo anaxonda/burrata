@@ -1030,6 +1030,31 @@ describe("SearchPanel", () => {
     expect(requests.some(request => request.sourceIds.includes("soundcloud"))).toBe(!exact);
   });
 
+  it("sends the Uploaded filter for YouTube Videos searches and sorts by upload date", async () => {
+    const row = (id: string, uploadDateIso?: string) => ({ id: `youtube:${id}`, sourceId: "youtube", kind: "video", title: id, url: `https://www.youtube.com/watch?v=${id}`,
+      track: { id: `youtube:${id}`, provider: "youtube", providerId: id, sourceUrl: `https://www.youtube.com/watch?v=${id}`, title: id, artist: "", favorite: false, provenance: uploadDateIso ? { uploadDateIso, uploadDateApproximate: true } : {} } });
+    const searchSource = vi.fn(async (_request: { sourceIds: string[]; uploaded?: string }) => ({ complete: true, results: [row("aaaaaaaaaaa"), row("bbbbbbbbbbb", "2023-01-01")] }));
+    const target = render({ initialSources: ["youtube"], searchSource, availableSources: [
+      { id: "youtube", name: "YouTube", enabled: true, kinds: ["video", "set"] },
+    ] });
+    await settle();
+    [...target.querySelectorAll<HTMLButtonElement>(".filters button")].find(button => button.textContent?.trim() === "Videos / Sets")!.click();
+    const input = target.querySelector<HTMLInputElement>('[aria-label="Search music"]')!;
+    input.value = "fred again";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    target.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await settle();
+    expect(searchSource.mock.calls.every(([request]) => request.uploaded === undefined)).toBe(true);
+    const uploaded = target.querySelector<HTMLSelectElement>('[aria-label="Uploaded since"]')!;
+    uploaded.value = "week";
+    uploaded.dispatchEvent(new Event("change", { bubbles: true }));
+    await settle();
+    expect(searchSource.mock.calls[searchSource.mock.calls.length - 1][0].uploaded).toBe("week");
+    const release = [...target.querySelectorAll<HTMLOptionElement>('[aria-label="Sort loaded tracks"] option')].find(option => option.value === "releaseDate")!;
+    expect(release.disabled).toBe(false);
+    expect(target.textContent).toContain("~");
+  });
+
   it.each(["Artists","Albums"])("shows Bandcamp %s results with the supported actions", async label => {
     const kind=label==="Artists"?"artist":"album";
     const url=kind==="artist"?"https://fixture.bandcamp.com/":"https://fixture.bandcamp.com/album/record";

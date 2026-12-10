@@ -97,3 +97,68 @@ export function attachEditionFallbacks(
     return { ...track, provenance: { ...base, editionFallbacks: fallbacks.slice(0, MAX_EDITION_FALLBACKS) } };
   });
 }
+
+export interface PlayingEditionView {
+  /** Identifiers that name this edition (release id, source URL, browse id). */
+  ids: readonly string[];
+  tracks: readonly Track[];
+}
+
+function provenanceReleaseIds(track: Track): string[] {
+  const provenance = track.provenance as { releaseId?: unknown; albumBrowseId?: unknown } | null;
+  return [provenance?.releaseId, provenance?.albumBrowseId].filter((id): id is string => typeof id === "string" && id.length > 0);
+}
+
+function foldedPrimaryArtist(track: Track): string {
+  return foldedTitle((track.artist ?? "").split(/\s*(?:,|&|;|\/|\bfeat\.?|\bft\.?|\bwith\b)\s*/i)[0] ?? "");
+}
+
+function rowPosition(track: Track): number | undefined {
+  const provenance = track.provenance as { position?: unknown; positionScope?: unknown } | null;
+  if (typeof track.trackNumber === "number") return track.trackNumber;
+  return provenance?.positionScope === "album" && typeof provenance.position === "number" ? provenance.position : undefined;
+}
+
+/** Same recording by ISRC, or by folded title + primary artist (+ album and position when both sides know them). */
+export function sameRecordingIdentity(left: Track, right: Track): boolean {
+  if (left.isrc && right.isrc) return left.isrc.toUpperCase() === right.isrc.toUpperCase();
+  const title = foldedTitle(left.title);
+  if (!title || title !== foldedTitle(right.title)) return false;
+  const artist = foldedPrimaryArtist(left);
+  if (!artist || artist !== foldedPrimaryArtist(right)) return false;
+  if (left.album && right.album && foldedTitle(left.album) !== foldedTitle(right.album)) return false;
+  const leftPosition = rowPosition(left), rightPosition = rowPosition(right);
+  if (leftPosition !== undefined && rightPosition !== undefined && leftPosition !== rightPosition) return false;
+  return true;
+}
+
+/**
+ * Whether the playing track is the row at `rowIndex` of an artist-page release list.
+ * Playback usually runs from a different edition (e.g. YouTube Music) than the one
+ * displayed, so ids differ: map via the playing track's release/browse id to the
+ * edition it came from, then by album position; otherwise match the recording.
+ */
+export function isCurrentAlbumRow(
+  playing: Track | null | undefined,
+  rowTracks: readonly Track[],
+  rowIndex: number,
+  editions: readonly PlayingEditionView[],
+): boolean {
+  const row = rowTracks[rowIndex];
+  if (!playing || !row) return false;
+  if (row.id === playing.id && !playing.playbackRange) return true;
+  const releaseIds = provenanceReleaseIds(playing);
+  if (releaseIds.length) {
+    for (const edition of editions) {
+      const named = edition.ids.some(id => releaseIds.includes(id))
+        || edition.tracks.some(track => provenanceReleaseIds(track).some(id => releaseIds.includes(id)));
+      if (!named) continue;
+      const playingIndex = edition.tracks.findIndex(track => track.id === playing.id);
+      if (playingIndex < 0) continue;
+      if (edition.tracks === rowTracks) return playingIndex === rowIndex;
+      const mapped = matchingAlbumTrackIndex(edition.tracks, playingIndex, rowTracks);
+      if (mapped >= 0) return mapped === rowIndex;
+    }
+  }
+  return sameRecordingIdentity(row, playing);
+}

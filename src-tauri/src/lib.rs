@@ -4260,6 +4260,7 @@ async fn search_source(
     search_id: Option<String>,
     request_id: Option<String>,
     exact_video_url: Option<bool>,
+    uploaded: Option<String>,
 ) -> Result<discovery::DiscoveryPage> {
     state
         .provider_reads
@@ -4274,6 +4275,7 @@ async fn search_source(
                 isrc,
                 search_id,
                 exact_video_url.unwrap_or_default(),
+                uploaded,
             )
             .await?;
             for result in &mut page.results {

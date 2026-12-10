@@ -11,7 +11,8 @@
   import type { Candidate, Chapter, Track } from "./lib/types";
   import { isPlaceholderChapterTitle, validChapterRange } from "./lib/chapters";
   import { call, desktop } from "./lib/api";
-  import { filterTracks, parseDurationBound, sortTracks, type SortDirection, type TrackSortField } from "./lib/track-sort";
+  import { UPLOADED_FILTERS, compactUploadAge, trackUploadDate, uploadedRequestValue, type UploadedFilter } from "./lib/youtube-upload";
+  import { filterTracks, hasComparableTrackSortValue, parseDurationBound, sortTracks, type SortDirection, type TrackSortField } from "./lib/track-sort";
   import { trackSortAvailabilityForSources, trackSortOptionLabelForSources } from "./lib/track-sort-availability";
   import { safeArtworkUrl, safeArtworkUrls } from "./lib/artwork-url";
   import { musicBrainzCover } from "./lib/catalog-artwork";
@@ -71,7 +72,7 @@
     navigationSnapshotKey?: string | null;
     startupReadStorage?: Pick<Storage, "getItem">;
     query?: string; initialSources?: string[]; availableSources?: { id: string; name: string; kinds?: string[]; enabled?: boolean; detail?: string }[]; sourceCapabilities?: Record<string, boolean | string>;
-    searchSource?: (request: { query: string; sourceIds: string[]; kinds: string[]; cursor?: string | null; limit: number; exactVideoUrl?: boolean }) => Promise<SearchPage>;
+    searchSource?: (request: { query: string; sourceIds: string[]; kinds: string[]; cursor?: string | null; limit: number; exactVideoUrl?: boolean; uploaded?: string }) => Promise<SearchPage>;
     enrichSource?: (url: string) => Promise<Candidate>;
     enrichTrack?: (track: Track) => Promise<Track>;
     onArtist?: (artist: ArtistRef, name?: string, linkedArtistRefs?: readonly ArtistRef[], artworkUrl?: string | null) => void; searchArtists?: (query: string) => Promise<ArtistSearchResult[]>; federatedArtistSuggestions?: (query: string, signal: AbortSignal, publish: (rows: readonly FederatedArtistSuggestion[]) => void) => Promise<void>; searchSuggestionsEnabled?: boolean; onArtistTrack?: (track: Track) => void; onAlbum?: (album: ArtistReleaseRef) => void; onSearchAlbumYouTube?: (title: string, artist?: string | null) => void; onDownloadAlbum?: (release: ArtistReleaseRef) => void | Promise<void>; onSearchAlbumSoulseek?: (release: ArtistReleaseRef) => void; onTrackAlbum?: (track: Track, fromLibrary?: boolean) => void | Promise<void>;
@@ -212,6 +213,7 @@
   let collectedSort = $state<TrackSortField>("sourceOrder");
   let collectedDirection = $state<SortDirection>("asc");
   let minimumDuration = $state("");
+  let uploadedFilter = $state<UploadedFilter>("any");
   let maximumDuration = $state("");
 
   $effect(() => {
@@ -804,7 +806,8 @@
     const activeSources = activeSourceIds();
     const exactVideoUrl = !cursor && kind === "videos" && sourceId === "youtube"
       && activeSources.length === 1 && activeSources[0] === "youtube";
-    const policy = exactVideoUrl ? { exactVideoUrl } : {};
+    const uploaded = kind === "videos" && sourceId === "youtube" ? uploadedRequestValue(uploadedFilter) : undefined;
+    const policy = { ...(exactVideoUrl ? { exactVideoUrl } : {}), ...(uploaded ? { uploaded } : {}) };
     if (searchSource) return searchSource({ query, sourceIds: [sourceId], kinds: requestedKinds(), cursor, limit, ...policy });
     const args = { query, sourceIds: [sourceId], kinds: requestedKinds(), cursor: cursor ?? null, limit, ...policy };
     // Soulseek creates a separately polled job; its dedicated cancellation command owns that lifecycle.
@@ -1114,6 +1117,8 @@
   const loadedSortSources = $derived(displayedSources.map(source => source.id));
   const loadedSortIncomplete = $derived(Object.values(cursors).some(Boolean) || Object.values(overflowRows).some(rows => rows.length > 0));
   const loadedSortAvailability = $derived(trackSortAvailabilityForSources(loadedDatasetTracks, loadedSortSources, loadedSortIncomplete));
+  // A video/set tab can only sort by date when at least one loaded row carries one, even while more pages may load.
+  const releaseDateSortAvailable = $derived(loadedSortAvailability.releaseDate && !(kind === "videos" && loadedDatasetTracks.length > 0 && !loadedDatasetTracks.some(track => hasComparableTrackSortValue(track, "releaseDate"))));
   const collectedTrackCount = $derived(displayedSources.reduce((total, source) => total + (rowsBySource[source.id] ?? []).filter(row => Boolean(row.track)).length, 0));
   const displayedRowsBySource = $derived.by(() => Object.fromEntries(displayedSources.map(source => {
     const rows = rowsBySource[source.id] ?? [];
@@ -1915,6 +1920,10 @@
       if (album) onAlbum(album);
     }
   }
+  function uploadAgeLabel(track: Track): string | null {
+    const upload = trackUploadDate(track);
+    return upload ? compactUploadAge(upload) : null;
+  }
   function detailLines(track: Track) {
     const provenance = track.provenance && typeof track.provenance === "object" ? track.provenance as Record<string, unknown> : {};
     const metadata = provenance.sourceMetadata && typeof provenance.sourceMetadata === "object" ? provenance.sourceMetadata as Record<string, unknown> : {};
@@ -2159,7 +2168,7 @@
     <fieldset class="track-controls">
       <legend class="sr-only">Loaded track controls</legend>
     <div class="collection-controls" role="group" aria-label="Loaded track ordering">
-    <label>Sort <select aria-label="Sort loaded tracks" bind:value={collectedSort}><option value="sourceOrder">Source order</option><option value="title" disabled={!loadedSortAvailability.title}>{trackSortOptionLabelForSources(loadedSortAvailability, "title", "Title", loadedSortSources)}</option><option value="artist" disabled={!loadedSortAvailability.artist}>{trackSortOptionLabelForSources(loadedSortAvailability, "artist", "Artist", loadedSortSources)}</option><option value="album" disabled={!loadedSortAvailability.album}>{trackSortOptionLabelForSources(loadedSortAvailability, "album", "Album", loadedSortSources)}</option><option value="duration" disabled={!loadedSortAvailability.duration}>{trackSortOptionLabelForSources(loadedSortAvailability, "duration", "Duration", loadedSortSources)}</option><option value="releaseDate" disabled={!loadedSortAvailability.releaseDate}>{trackSortOptionLabelForSources(loadedSortAvailability, "releaseDate", "Release date", loadedSortSources)}</option><option value="dateAdded" disabled={!loadedSortAvailability.dateAdded}>{trackSortOptionLabelForSources(loadedSortAvailability, "dateAdded", "Date added", loadedSortSources)}</option><option value="bpm" disabled={!loadedSortAvailability.bpm}>{trackSortOptionLabelForSources(loadedSortAvailability, "bpm", "BPM", loadedSortSources)}</option><option value="key" disabled={!loadedSortAvailability.key}>{trackSortOptionLabelForSources(loadedSortAvailability, "key", "Key", loadedSortSources)}</option><option value="plays" disabled={!loadedSortAvailability.plays}>{trackSortOptionLabelForSources(loadedSortAvailability, "plays", "Plays", loadedSortSources)}</option><option value="views" disabled={!loadedSortAvailability.views}>{trackSortOptionLabelForSources(loadedSortAvailability, "views", "Views", loadedSortSources)}</option></select></label>
+    <label>Sort <select aria-label="Sort loaded tracks" bind:value={collectedSort}><option value="sourceOrder">Source order</option><option value="title" disabled={!loadedSortAvailability.title}>{trackSortOptionLabelForSources(loadedSortAvailability, "title", "Title", loadedSortSources)}</option><option value="artist" disabled={!loadedSortAvailability.artist}>{trackSortOptionLabelForSources(loadedSortAvailability, "artist", "Artist", loadedSortSources)}</option><option value="album" disabled={!loadedSortAvailability.album}>{trackSortOptionLabelForSources(loadedSortAvailability, "album", "Album", loadedSortSources)}</option><option value="duration" disabled={!loadedSortAvailability.duration}>{trackSortOptionLabelForSources(loadedSortAvailability, "duration", "Duration", loadedSortSources)}</option><option value="releaseDate" disabled={!releaseDateSortAvailable} title={releaseDateSortAvailable ? undefined : "No dates for these results"}>{trackSortOptionLabelForSources(loadedSortAvailability, "releaseDate", "Release date", loadedSortSources)}</option><option value="dateAdded" disabled={!loadedSortAvailability.dateAdded}>{trackSortOptionLabelForSources(loadedSortAvailability, "dateAdded", "Date added", loadedSortSources)}</option><option value="bpm" disabled={!loadedSortAvailability.bpm}>{trackSortOptionLabelForSources(loadedSortAvailability, "bpm", "BPM", loadedSortSources)}</option><option value="key" disabled={!loadedSortAvailability.key}>{trackSortOptionLabelForSources(loadedSortAvailability, "key", "Key", loadedSortSources)}</option><option value="plays" disabled={!loadedSortAvailability.plays}>{trackSortOptionLabelForSources(loadedSortAvailability, "plays", "Plays", loadedSortSources)}</option><option value="views" disabled={!loadedSortAvailability.views}>{trackSortOptionLabelForSources(loadedSortAvailability, "views", "Views", loadedSortSources)}</option></select></label>
     <button type="button" aria-label="Toggle loaded track sort direction" onclick={() => collectedDirection = collectedDirection === "asc" ? "desc" : "asc"}>{collectedDirection === "asc" ? "Ascending" : "Descending"}</button>
 
 
@@ -2167,6 +2176,7 @@
       <details class="loaded-track-filters"><summary class="dropdown-trigger" aria-label={`Search filters and playback options${minimumDuration.trim() || maximumDuration.trim() || downloadAvailability !== "all" ? ", active duration filters" : ""}`}>Filters &amp; playback{#if minimumDuration.trim() || maximumDuration.trim() || downloadAvailability !== "all"} <span class="active-filter-indicator">· Active</span>{/if}</summary><div class="loaded-filter-fields dropdown-menu">
     {#if onQueueTracks}<label class="continue-setting"><input type="checkbox" aria-label="Automatically queue newly loaded search results" checked={autoQueueSearchResults} onchange={(event) => setAutoQueueSearchResults(event.currentTarget.checked)} /> Automatically queue newly loaded results</label>{/if}
     <TrackDownloadFilter bind:value={downloadAvailability} />
+    {#if kind === "videos" && searchMode === "online" && activeSourceIds().includes("youtube")}<label>Uploaded <select aria-label="Uploaded since" value={uploadedFilter} onchange={(event) => { uploadedFilter = event.currentTarget.value as UploadedFilter; if (submitted) void runSearch(); }}>{#each UPLOADED_FILTERS as option}<option value={option.id}>{option.label}</option>{/each}</select></label>{/if}
     <label>Min duration <input aria-label="Minimum loaded track duration" type="text" inputmode="decimal" placeholder="seconds or mm:ss" value={minimumDuration} oninput={(event) => minimumDuration = event.currentTarget.value} /></label>
     <label>Max duration <input aria-label="Maximum loaded track duration" type="text" inputmode="decimal" placeholder="seconds or mm:ss" value={maximumDuration} oninput={(event) => maximumDuration = event.currentTarget.value} /></label>
       </div></details>
@@ -2253,7 +2263,7 @@
                 {#if bandcampAliasUrl(row)}<a href={bandcampAliasUrl(row)} target="_blank" rel="noreferrer">Open Bandcamp source ↗</a>{/if}
                 {#if track}
                   {#if onPlaylistTracks && searchSelectionMode}<label class="search-track-select"><input type="checkbox" aria-label={`Select ${track.title} for playlist`} checked={isSearchTrackSelected(row)} onchange={() => toggleSelectedSearchTrack(row)} />Select</label>{/if}
-                  <div class="compact-track"><TrackList {showProviderCounts} showLibraryStatus libraryMembership={searchLibraryMembership} showUpcomingAvailability={searchMode === "online" && row.sourceId === "youtube"} tracks={[track]} videoDescription={row.sourceId === "youtube" && row.kind === "video" ? boundedDescription((row.data as { description?: unknown } | null)?.description) : null} presentation="playlist" fixedRowHeight={searchTrackHeight} position={() => rows.slice(0, _index + 1).filter(item => item.track).length} listLabel={`${providerName} track result`} onPlay={() => playSearchResult(track, row.sourceId, row)} onDownload={onDownload} onFavorite={onFavorite} onNext={onNext ? (item) => onNext(queueSearchTrack(item, row)) : undefined} onQueue={onQueue ? (item) => onQueue(queueSearchTrack(item, row)) : undefined} onArtist={onArtistTrack} onAlbum={onTrackAlbum ? (item) => onTrackAlbum(item, searchMode === "library" && row.sourceId === "library") : undefined} onContext={onContext ? (item, event) => openResultActions(item, row, event) : undefined} onInfo={() => { expanded = { ...expanded, [identity(row)]: !expanded[identity(row)] }; }} meta={() => [providerName, playbackRow.sourceId !== row.sourceId ? `Play from ${sourceName(playbackRow.sourceId)}` : track.provider === "slskd" ? "Download to play" : null, track.releaseDate, track.durationSeconds ? `${Math.floor(track.durationSeconds / 60)}:${String(Math.floor(track.durationSeconds % 60)).padStart(2, "0")}` : null].filter(Boolean).join(" · ")} playingTrack={playbackDisplayTrack(playingTrack, playingTrackId, track, alternatives)} bufferingTrack={playbackDisplayTrack(bufferingTrack, bufferingTrackId, track, alternatives)} {playingTrackId} {bufferingTrackId} {paused} /></div>
+                  <div class="compact-track"><TrackList {showProviderCounts} showLibraryStatus libraryMembership={searchLibraryMembership} showUpcomingAvailability={searchMode === "online" && row.sourceId === "youtube"} tracks={[track]} videoDescription={row.sourceId === "youtube" && row.kind === "video" ? boundedDescription((row.data as { description?: unknown } | null)?.description) : null} presentation="playlist" fixedRowHeight={searchTrackHeight} position={() => rows.slice(0, _index + 1).filter(item => item.track).length} listLabel={`${providerName} track result`} onPlay={() => playSearchResult(track, row.sourceId, row)} onDownload={onDownload} onFavorite={onFavorite} onNext={onNext ? (item) => onNext(queueSearchTrack(item, row)) : undefined} onQueue={onQueue ? (item) => onQueue(queueSearchTrack(item, row)) : undefined} onArtist={onArtistTrack} onAlbum={onTrackAlbum ? (item) => onTrackAlbum(item, searchMode === "library" && row.sourceId === "library") : undefined} onContext={onContext ? (item, event) => openResultActions(item, row, event) : undefined} onInfo={() => { expanded = { ...expanded, [identity(row)]: !expanded[identity(row)] }; }} meta={() => [providerName, playbackRow.sourceId !== row.sourceId ? `Play from ${sourceName(playbackRow.sourceId)}` : track.provider === "slskd" ? "Download to play" : null, track.releaseDate, uploadAgeLabel(track), track.durationSeconds ? `${Math.floor(track.durationSeconds / 60)}:${String(Math.floor(track.durationSeconds % 60)).padStart(2, "0")}` : null].filter(Boolean).join(" · ")} playingTrack={playbackDisplayTrack(playingTrack, playingTrackId, track, alternatives)} bufferingTrack={playbackDisplayTrack(bufferingTrack, bufferingTrackId, track, alternatives)} {playingTrackId} {bufferingTrackId} {paused} /></div>
                   {@const cachedChapterState = chapterState(row)}
                   {@const pendingRecordingCredits = row.sourceId === "musicbrainz" ? recordingCredits[track.providerId] : undefined}
                   {#if canLookUpChapters(row) && cachedChapterState && typeof cachedChapterState === "object"}
