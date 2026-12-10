@@ -135,3 +135,36 @@ it("keeps the browser context menu when bookmarks are unavailable", async () => 
   expect(menu.defaultPrevented).toBe(false);
   expect(document.querySelector(".bookmark-marker")).toBeNull();
 });
+it("ends the drag when the pointer is released outside the element", async () => {
+  const {input,onSeek} = render();
+  input.dispatchEvent(new Event("pointerdown", {bubbles:true}));
+  input.value = "55"; input.dispatchEvent(new Event("input", {bubbles:true})); await tick();
+  window.dispatchEvent(new Event("pointerup"));
+  expect(onSeek).toHaveBeenCalledExactlyOnceWith(55);
+  window.dispatchEvent(new Event("pointerup"));
+  expect(onSeek).toHaveBeenCalledTimes(1);
+  // later pointer movement no longer drags
+  input.value = "70"; input.dispatchEvent(new Event("input", {bubbles:true})); await tick();
+  expect(onSeek).toHaveBeenCalledTimes(1);
+});
+it("ends the drag on window blur and on a buttonless pointermove", async () => {
+  let {input,onSeek} = render();
+  input.dispatchEvent(new Event("pointerdown", {bubbles:true}));
+  input.value = "12"; input.dispatchEvent(new Event("input", {bubbles:true})); await tick();
+  window.dispatchEvent(new Event("blur"));
+  expect(onSeek).toHaveBeenCalledExactlyOnceWith(12);
+  await unmount(instance); document.body.innerHTML = "";
+  ({input,onSeek} = render());
+  input.dispatchEvent(new Event("pointerdown", {bubbles:true}));
+  input.value = "33"; input.dispatchEvent(new Event("input", {bubbles:true})); await tick();
+  document.body.dispatchEvent(new MouseEvent("pointermove", {bubbles:true,buttons:0}));
+  expect(onSeek).toHaveBeenCalledExactlyOnceWith(33);
+});
+it("cancels the drag on window pointercancel", async () => {
+  const {input,onSeek} = render();
+  input.dispatchEvent(new Event("pointerdown", {bubbles:true}));
+  input.value = "44"; input.dispatchEvent(new Event("input", {bubbles:true})); await tick();
+  window.dispatchEvent(new Event("pointercancel"));
+  window.dispatchEvent(new Event("pointerup"));
+  expect(onSeek).not.toHaveBeenCalled();
+});

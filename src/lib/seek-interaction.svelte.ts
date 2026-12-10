@@ -32,16 +32,47 @@ export function seekInteraction(
     lastIdentity = currentIdentity;
   });
 
+  function removeGlobalListeners() {
+    if (typeof window === "undefined") return;
+    window.removeEventListener("pointerup", onGlobalUp, true);
+    window.removeEventListener("pointercancel", onGlobalCancel, true);
+    window.removeEventListener("pointermove", onGlobalMove, true);
+    window.removeEventListener("blur", onGlobalUp);
+    document.removeEventListener("visibilitychange", onVisibility);
+  }
+  function addGlobalListeners() {
+    if (typeof window === "undefined") return;
+    removeGlobalListeners();
+    window.addEventListener("pointerup", onGlobalUp, true);
+    window.addEventListener("pointercancel", onGlobalCancel, true);
+    window.addEventListener("pointermove", onGlobalMove, true);
+    window.addEventListener("blur", onGlobalUp);
+    document.addEventListener("visibilitychange", onVisibility);
+  }
+  // Safety net: if the release happens off the element (pointer capture failed or lost),
+  // the gesture must still end. All handlers are idempotent via the `dragging` flag.
+  function onGlobalUp() { if (dragging) commit(); }
+  function onGlobalCancel() { if (dragging) cancel(); }
+  function onGlobalMove(event: PointerEvent) { if (dragging && event.buttons === 0) commit(); }
+  function onVisibility() { if (dragging && document.visibilityState === "hidden") commit(); }
+
+  function cancel() {
+    dragging = false;
+    removeGlobalListeners();
+    clearPending();
+  }
+
   function commit() {
     const position = isCurrent() && target !== null && Number.isFinite(target)
       ? Math.max(0, Math.min(duration() || 1, target))
       : null;
     dragging = false;
+    removeGlobalListeners();
     clearPending();
     if (position !== null) seek(position);
   }
 
-  onDestroy(() => clearTimeout(timer));
+  onDestroy(() => { clearTimeout(timer); removeGlobalListeners(); });
 
   return {
     get target() { return target; },
@@ -57,7 +88,8 @@ export function seekInteraction(
       clearPending();
       owner = { identity: identity() };
       dragging = true;
-      event.currentTarget.setPointerCapture(event.pointerId);
+      addGlobalListeners();
+      try { event.currentTarget.setPointerCapture(event.pointerId); } catch { /* capture can fail on WebKitGTK; global listeners cover release */ }
     },
     input(event: Event & { currentTarget: HTMLInputElement }) {
       if (!dragging && !disabled()) owner = { identity: identity() };
@@ -68,9 +100,6 @@ export function seekInteraction(
     },
     commit,
     lostPointerCapture() { if (dragging) commit(); },
-    cancel() {
-      dragging = false;
-      clearPending();
-    },
+    cancel,
   };
 }
