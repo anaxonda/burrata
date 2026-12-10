@@ -149,7 +149,7 @@ fn prune_orphan_entry_notes(conn: &Connection) -> Result<usize> {
     Ok(removed)
 }
 
-fn like_pattern(query: &str) -> String {
+pub(super) fn like_pattern(query: &str) -> String {
     let mut pattern = String::from("%");
     for c in query.to_lowercase().chars() {
         if matches!(c, '%' | '_' | '\\') {
@@ -542,6 +542,38 @@ mod tests {
             .unwrap();
         assert_eq!(page.total, 1);
         assert!(store.get_note("playlist", &playlist.id).unwrap().is_some());
+    }
+
+    #[test]
+    fn library_search_finds_tracks_by_note_text() {
+        let (_dir, store) = store();
+        let found = track("aaaaaaaaaaa");
+        let other = track("bbbbbbbbbbb");
+        store.save_track(&found).unwrap();
+        store.save_track(&other).unwrap();
+        let recording = store.recording_id(&found.id).unwrap();
+        store
+            .set_note("track", &recording, "", "perfect for rainy sunrise", None)
+            .unwrap();
+        let (rows, total) = store
+            .search_library_tracks(&["sunrise".into()], 10, 0)
+            .unwrap();
+        assert_eq!((total, rows.len()), (1, 1));
+        assert_eq!(rows[0].id, found.id);
+        assert_eq!(
+            store
+                .search_library_tracks(&["rainy".into(), "sunrise".into()], 10, 0)
+                .unwrap()
+                .1,
+            1
+        );
+        assert_eq!(
+            store
+                .search_library_tracks(&["nothing".into()], 10, 0)
+                .unwrap()
+                .1,
+            0
+        );
     }
 
     #[test]

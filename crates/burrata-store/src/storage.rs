@@ -5646,6 +5646,36 @@ impl Store {
                 }
             }
         }
+        // Track notes are searchable too: a library track whose note contains
+        // every term is a result, ranked below metadata matches.
+        if !terms.is_empty() {
+            let note_filter = terms
+                .iter()
+                .map(|_| "lower(n.body) LIKE ? ESCAPE '\\'")
+                .collect::<Vec<_>>()
+                .join(" AND ");
+            let note_sql = format!(
+                "SELECT l.rowid FROM notes n JOIN catalog_listings l ON l.id=l.recording_id AND l.recording_id=n.target_key
+                 WHERE n.target_kind='track' AND {membership} AND {note_filter}"
+            );
+            let patterns = terms
+                .iter()
+                .map(|term| notes::like_pattern(term))
+                .collect::<Vec<_>>();
+            let mut stmt = conn.prepare(&note_sql).map_err(err)?;
+            let rowids = stmt
+                .query_map(rusqlite::params_from_iter(patterns.iter()), |row| {
+                    row.get::<_, i64>(0)
+                })
+                .map_err(err)?
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .map_err(err)?;
+            for rowid in rowids {
+                if !ranked.iter().any(|(_, existing)| *existing == rowid) {
+                    ranked.push((0, rowid));
+                }
+            }
+        }
         ranked.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.cmp(&a.1)));
         let total = ranked.len();
         let page = ranked
