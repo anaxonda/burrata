@@ -118,6 +118,33 @@ describe("ReleaseSetup", () => {
     expect(callMock.mock.calls.some(([command]) => command === "youtube_support_diagnose" || command === "youtube_support_update")).toBe(false);
   });
 
+  it("shows the cached check, suspicion, and saves the automatic update setting", async () => {
+    const status = { ...youtube, updateAvailable: true, latestVersion: "2026.12.01", lastCheckedAtMs: Date.now() - 2 * 3_600_000, lastCheckMessage: "A newer yt-dlp release is available.", autoUpdate: true, suspectOutdated: true };
+    callMock.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+      if (command === "get_release_setup") return setup({ setupComplete: true });
+      if (command === "youtube_support_status") return status;
+      if (command === "youtube_support_set_auto_update") return { ...status, autoUpdate: args?.enabled };
+      throw new Error(`Unexpected command ${command}`);
+    });
+    const target = render({ category: "advanced" }); await settle();
+    expect(target.textContent).toContain("yt-dlp may be out of date");
+    expect(target.textContent).toContain("Last checked 2 hours ago: yt-dlp 2026.12.01 is available.");
+    const toggle = [...target.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')].find(item => item.closest("label")?.textContent?.includes("updated automatically"))!;
+    expect(toggle.checked).toBe(true);
+    toggle.click(); await settle();
+    expect(callMock).toHaveBeenCalledWith("youtube_support_set_auto_update", { enabled: false });
+    expect(toggle.checked).toBe(false);
+  });
+
+  it("applies pushed youtube-support-state events", async () => {
+    callMock.mockImplementation(async (command: string) => command === "get_release_setup" ? setup({ setupComplete: true }) : youtube);
+    const target = render({ category: "advanced" }); await settle();
+    expect(target.textContent).toContain("Not checked yet");
+    const push = listenMock.mock.calls.find(([event]) => event === "youtube-support-state")![1];
+    push({ payload: { ...youtube, updateAvailable: false, lastCheckedAtMs: Date.now(), lastCheckMessage: "yt-dlp is up to date." } }); await settle();
+    expect(target.textContent).toContain("Last checked just now: yt-dlp is up to date.");
+  });
+
   it.each([
     ["managed", "Installed version: yt-dlp 2026.10.26", "recorded during installation"],
     ["bundled", "Installed version: Unknown", "couldn’t verify the yt-dlp version"],
@@ -196,7 +223,8 @@ describe("ReleaseSetup", () => {
     let operationId = "";
     let finishUpdate!: (value: unknown) => void;
     let onProgress!: (event: { payload: unknown }) => void;
-    listenMock.mockImplementationOnce(async (_event, callback) => {
+    listenMock.mockImplementation(async (event, callback) => {
+      if (event !== "youtube-support-update-progress") return () => {};
       onProgress = callback;
       return stop;
     });

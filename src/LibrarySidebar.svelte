@@ -37,6 +37,7 @@
     onSource,
     onImport,
     onSettings,
+    settingsBadge = false,
     activeJobs = 0,
     width = 200,
     compact = false,
@@ -71,6 +72,8 @@
     onSource: (provider: string) => void;
     onImport: () => void;
     onSettings: () => void;
+    /** An update needs attention in Settings (for example YouTube support). */
+    settingsBadge?: boolean;
     onDownloads?: () => void;
     activeJobs?: number;
     width?: number;
@@ -416,8 +419,8 @@
     <div class="library-brand" aria-label="Burrata">
       <img class="brand-mark" src={burrataLogo} alt="" width="30" height="30" /><span>burrata</span>
     </div>
-    <button type="button" class="header-settings" class:active={view === "settings"} title="Settings" aria-label="Settings" onclick={() => { onSettings(); closeDrawer(); }}>
-      <span aria-hidden="true">⚙</span>
+    <button type="button" class="header-settings" class:active={view === "settings"} title={settingsBadge ? "Settings: an update is available" : "Settings"} aria-label={settingsBadge ? "Settings, update available" : "Settings"} onclick={() => { onSettings(); closeDrawer(); }}>
+      <span aria-hidden="true">⚙</span>{#if settingsBadge}<span class="settings-badge" aria-hidden="true"></span>{/if}
     </button>
     {#if onToggleCollapsed || compact}
       <button bind:this={toggleButton} type="button" class="rail-toggle" aria-label={toggleLabel}
@@ -585,7 +588,8 @@
     font-weight: 760;
     letter-spacing: -0.8px;
   }
-  .header-settings { display:grid;place-items:center;flex:none;width:34px;height:34px;padding:0;border:1px solid transparent;border-radius:8px;background:transparent;color:var(--muted);font-size:18px; }
+  .header-settings { position:relative;display:grid;place-items:center;flex:none;width:34px;height:34px;padding:0;border:1px solid transparent;border-radius:8px;background:transparent;color:var(--muted);font-size:18px; }
+  .settings-badge { position:absolute;top:4px;right:4px;width:8px;height:8px;border-radius:50%;background:var(--accent);box-shadow:0 0 0 2px var(--surface,transparent); }
   .header-settings:hover { background:var(--raised);color:var(--text); }
   .header-settings.active { background:var(--raised);color:var(--accent); }
   .header-settings:focus-visible { outline:2px solid var(--accent);outline-offset:2px; }

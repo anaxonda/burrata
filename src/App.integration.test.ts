@@ -10717,6 +10717,27 @@ describe("native playback frontend", () => {
     expect(document.querySelector(".player-error")).toBeNull();
   });
 
+  it("updates YouTube support from the failure banner and retries the track", async () => {
+    const failed=makeNativeSnapshot({revision:1,generation:7,status:"failed",trackId:savedTrack.id,track:savedTrack,queue:[savedTrack],currentIndex:0,diagnostics:{lastSourceFailure:{trackId:savedTrack.id,title:savedTrack.title,artist:savedTrack.artist,reason:"Audio source access was denied; refresh or choose another source",needsYtDlpUpdate:true}}});
+    mountNative(failed);await settle();
+    const action=document.querySelector<HTMLButtonElement>(".player-error-update")!;
+    expect(action.textContent).toBe("Update YouTube support");
+    mocks.call.mockClear();
+    const base=mocks.call.getMockImplementation()!;
+    mocks.call.mockImplementation(async (name:string,args?:unknown)=>{
+      if(name==="youtube_support_check")return {available:true,version:"2026.12.01"};
+      if(name==="youtube_support_update")return {activeVersion:"2026.12.01"};
+      return base(name,args);
+    });
+    action.click();await settle();
+    const names=mocks.call.mock.calls.map(([name])=>name);
+    expect(names.indexOf("youtube_support_check")).toBeGreaterThanOrEqual(0);
+    expect(names.indexOf("youtube_support_update")).toBeGreaterThan(names.indexOf("youtube_support_check"));
+    expect(mocks.call).toHaveBeenCalledWith("youtube_support_check",{channel:"stable"});
+    expect(mocks.call).toHaveBeenCalledWith("playback_command",{command:expect.objectContaining({action:"resume"})});
+    expect(document.body.textContent).toContain("YouTube support updated to yt-dlp 2026.12.01.");
+  });
+
   it("dismisses a playback error without controlling playback and shows a new failure", async () => {
     const failed=makeNativeSnapshot({revision:1,generation:7,status:"failed",diagnostics:{lastSourceFailure:{trackId:savedTrack.id,title:savedTrack.title,artist:savedTrack.artist,reason:"Source unavailable"}}});
     mountNative(failed);await settle();mocks.call.mockClear();

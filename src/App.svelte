@@ -255,6 +255,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   let selectionAnchorId=$state<string|null>(null);
 
   import { OPEN_CREDIT_ARTIST, sharedTrackContextName, shortArtistCredit, youtubeFeaturedArtist } from "./lib/track-display";
+  import { youtubeOutcomeMessage, youtubeProgressLabel, youtubeSupportNeedsAttention, updateYoutubeSupport, type YoutubeSupportStatus, type YoutubeUpdateProgress } from "./lib/youtube-support";
   import { failureNeedsYtDlpUpdate, failureOffersAnotherSource, plainSkipMessage, playAnywayDescription, playAnywayOffer } from "./lib/playback-notices";
   import { type SeekBookmarkMarker, type SeekBookmarkRequest, type TrackBookmark } from "./lib/track-bookmarks";
   import SeekBookmarkMenu from "./SeekBookmarkMenu.svelte";
@@ -2518,6 +2519,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
   const currentFailureYouTubeQuery = $derived(failedRecordingSearch(nativeSnapshot?.diagnostics?.lastSourceFailure));
   const skippedFailureYouTubeQuery = $derived(failedRecordingSearch(nativeSnapshot?.diagnostics?.lastSkippedTrackFailure));
   let skipNoticeNeedsYtDlp = $state(false);
+  let snapshotSkippedTrackId: string | null = null;
   let skipNoticePlayAnyway = $state<{trackId:string;offer:PlayAnywayOffer}|null>(null);
   let playAnywayBusy = $state(false);
   const playerErrorPlayAnyway = $derived.by(() => {
@@ -2546,6 +2548,40 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       playAnywayBusy = false;
     }
   }
+  // YouTube support (yt-dlp) state: pushed by the backend after every check,
+  // automatic install and manual change.
+  let ytSupport = $state<YoutubeSupportStatus | null>(null);
+  let ytUpdateBusy = $state(false);
+  let ytUpdateProgress = $state<YoutubeUpdateProgress | null>(null);
+  const ytSupportBadge = $derived(youtubeSupportNeedsAttention(ytSupport));
+  const ytUpdateLabel = $derived(ytUpdateBusy ? youtubeProgressLabel(ytUpdateProgress) : "Update YouTube support");
+  onMount(() => {
+    if (!desktop()) return;
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    void listen<YoutubeSupportStatus>("youtube-support-state", ({ payload }) => { ytSupport = payload; })
+      .then(stop => { if (disposed) stop(); else unlisten = stop; }).catch(() => {});
+    return () => { disposed = true; unlisten?.(); };
+  });
+  /** Check, install the stable release, then retry what failed. No trip through Settings. */
+  async function updateYoutubeSupportAndRetry(retry: () => void) {
+    if (ytUpdateBusy) return;
+    ytUpdateBusy = true;
+    ytUpdateProgress = { stage: "checking" };
+    try {
+      const outcome = await updateYoutubeSupport({ call, listen, onProgress: progress => { ytUpdateProgress = progress; } });
+      setNotice(youtubeOutcomeMessage(outcome), outcome.kind === "failed" ? "persistent" : "transient");
+      if (outcome.kind === "updated") retry();
+    } finally {
+      ytUpdateBusy = false;
+      ytUpdateProgress = null;
+    }
+  }
+  function retrySkippedTrack() {
+    const trackId = snapshotSkippedTrackId;
+    const index = trackId ? queueTracks.findIndex(track => track.id === trackId) : -1;
+    if (index >= 0) playQueueIndex(index);
+  }
   function openYtDlpTroubleshooting() {
     showFullNowPlaying = false;
     settingsCategory = "advanced";
@@ -2564,7 +2600,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       const skippedMessage=nativeSkipMessage(skippedFailure);
       const isNew=skippedMessage!==lastSkippedTrackFailureKey;
       lastSkippedTrackFailureKey=skippedMessage;
-      skipNoticeNeedsYtDlp=failureNeedsYtDlpUpdate(skippedFailure);
+      skipNoticeNeedsYtDlp=failureNeedsYtDlpUpdate(skippedFailure);snapshotSkippedTrackId=skippedFailure.trackId??null;
       {const offer=playAnywayOffer(skippedFailure);skipNoticePlayAnyway=offer&&skippedFailure.trackId?{trackId:skippedFailure.trackId,offer}:null;}
       if(!failure && isNew)setNotice(skippedMessage, "persistent", "playbackSkip");
     }else {lastSkippedTrackFailureKey="";skipNoticeNeedsYtDlp=false;skipNoticePlayAnyway=null;clearPlaybackSkipNotice();}
@@ -10075,7 +10111,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
           <div class="banner error player-error" role="alert">
             <span>{missingDownloadPlaybackFailure ? "Your downloaded file is no longer on disk, and no matching online source was found." : awaitingPremiere ? FIXED_RESOLVER_FAILURES.youtubePremierePending : exactYoutubeTerminalMessage || (playingTrack ? `Could not play ${playingTrack.title}.` : "Playback unavailable.")}</span>
             <div class="player-error-actions">
-              {#if failureNeedsYtDlpUpdate(nativeSnapshot?.diagnostics?.lastSourceFailure)}<button class="player-error-update" type="button" onclick={openYtDlpTroubleshooting}>Update yt-dlp</button>{/if}
+              {#if failureNeedsYtDlpUpdate(nativeSnapshot?.diagnostics?.lastSourceFailure)}<button class="player-error-update" type="button" disabled={ytUpdateBusy} onclick={() => void updateYoutubeSupportAndRetry(() => { if (playingTrack) void nativeCommand({action:"resume"}); })}>{ytUpdateLabel}</button>{/if}
               {#if currentFailureAnotherSource && !currentFailureYouTubeQuery}<button type="button" class="choose-another-source" onclick={() => void openRegularYouTubeSearch(currentFailureAnotherSource)}>Choose another source</button>{/if}
               {#if playerErrorPlayAnyway}{@const choice = playerErrorPlayAnyway}<button class="player-error-play-anyway" type="button" disabled={playAnywayBusy} title={playAnywayDescription(choice.offer)} onclick={() => void playAnyway(choice.trackId, choice.offer, false)}>Play anyway</button>{/if}
               {#if missingDownloadPlaybackFailure && playingTrack}
@@ -10100,7 +10136,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       {#if floatingNotice}
         <div class="banner notice" role="status" onmouseenter={() => noticeHeld = true} onmouseleave={() => noticeHeld = false} onfocusin={() => noticeHeld = true} onfocusout={() => noticeHeld = false}>
           <span>{notice}</span>
-          {#if noticeState.owner === "playbackSkip" && skipNoticeNeedsYtDlp}<button type="button" onclick={openYtDlpTroubleshooting}>Update yt-dlp</button>{/if}
+          {#if noticeState.owner === "playbackSkip" && skipNoticeNeedsYtDlp}<button type="button" disabled={ytUpdateBusy} onclick={() => void updateYoutubeSupportAndRetry(retrySkippedTrack)}>{ytUpdateLabel}</button>{/if}
           {#if noticeState.owner === "playbackSkip" && skippedFailureYouTubeQuery}<button type="button" onclick={() => void openRegularYouTubeSearch(skippedFailureYouTubeQuery)}>Search YouTube</button>{/if}
           {#if noticeState.owner === "queueUndo" && queueUndoToken}<button type="button" onclick={() => void undoQueueReplacement()}>Undo</button>{/if}
           {#if noticeState.owner === "playbackSkip" && skippedFailureAnotherSource}<button type="button" class="choose-another-source" onclick={() => void openRegularYouTubeSearch(skippedFailureAnotherSource)}>Choose another source</button>{/if}
@@ -10145,7 +10181,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     onNavigate={(next) => { if (next === "library") { if (view === "library" && (libraryBrowser.tab !== "tracks" || libraryBrowser.entity)) navigateLibraryBrowser(initialLibraryBrowserState()); if (view !== "library" || librarySource !== "all") void chooseLibrarySource("all"); } else if (view !== next || (next === "search" && searchRelease)) void navigate(next as View); }}
     onPlaylist={(id) => void openPlaylist(id)} onPlaylistContext={(id, event) => { const collection = namedCollections.find(item => item.id === id)??(["favorites","history"].includes(id)?{id,name:sidebarLayout.names?.[id]??(id==="favorites"?"Liked Songs":"History"),trackCount:0}:null); if (collection) playlistActions = { collection, anchor: { x: event.clientX, y: event.clientY } }; }} onSource={(source) => source === "spotify" || source === "youtube" ? void searchProviderPlaylists(source) : void browseProviderCharts(source)}
     sections={sidebarLayout.sections} assignments={sidebarLayout.assignments} onCreateSection={createSection} onRenameSection={renameSection} onDeleteSection={deleteSection} onMovePlaylist={movePlaylistToSection} onCreatePlaylist={(sectionId)=>void createNewPlaylist(sectionId)}
-    onImport={() => void createNewPlaylist()} onSettings={() => void navigate("settings")} onDownloads={() => { openPlayerPanel("downloads"); void refreshJobs(); }}
+    onImport={() => void createNewPlaylist()} onSettings={() => void navigate("settings")} settingsBadge={ytSupportBadge} onDownloads={() => { openPlayerPanel("downloads"); void refreshJobs(); }}
     activeJobs={jobs.filter((job) => !["completed", "failed", "cancelled", "waiting_for_source", "interrupted"].includes(job.state)).length} />
   <main id="main-content" data-view={view} tabindex="-1" inert={showFullNowPlaying}>
     {#if workspaceTabs.length > 1}
@@ -10280,7 +10316,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       </section>
     {:else if view === "settings"}
       <section class="settings" aria-label="Settings">
-        <SettingsNavigation active={settingsCategory} desktop={desktop()} {soulseekConfigured} onchange={(category, target) => void openSettingsCategory(category, target)} />
+        <SettingsNavigation active={settingsCategory} desktop={desktop()} {soulseekConfigured} troubleshootingBadge={ytSupportBadge} onchange={(category, target) => void openSettingsCategory(category, target)} />
         {#if settingsCategory === "general"}
         <section class="settings-group" aria-labelledby="appearance-settings-title">
           <h2 id="appearance-settings-title">Appearance</h2>
