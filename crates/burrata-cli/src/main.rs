@@ -28,6 +28,9 @@ struct Endpoint {
     host: String,
     port: u16,
     base_path: String,
+    /// SHA-256 of the daemon's certificate; `Some` means HTTPS to a remote
+    /// daemon, pinned instead of CA-verified.
+    pin: Option<[u8; 32]>,
 }
 
 fn parse_endpoint(url: &str) -> Result<Endpoint, String> {
@@ -65,7 +68,221 @@ fn parse_endpoint(url: &str) -> Result<Endpoint, String> {
         host,
         port,
         base_path: path.trim_end_matches('/').to_string(),
+        pin: None,
     })
+}
+
+/// Parse a `--fingerprint` value (`SHA256:AB:CD..`, colon-separated or bare hex).
+fn parse_fingerprint(text: &str) -> Result<[u8; 32], String> {
+    let text = text.trim();
+    let text = text
+        .strip_prefix("SHA256:")
+        .or_else(|| text.strip_prefix("sha256:"))
+        .unwrap_or(text);
+    let hex: String = text.chars().filter(|c| !matches!(c, ':' | ' ')).collect();
+    if hex.len() != 64 || !hex.is_ascii() {
+        return Err("--fingerprint must be a SHA-256 value (64 hex digits)".into());
+    }
+    let mut out = [0u8; 32];
+    for (i, byte) in out.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16)
+            .map_err(|_| "--fingerprint must be hexadecimal")?;
+    }
+    Ok(out)
+}
+
+/// `--url https://host:port[/path]` plus the pinned fingerprint. Plain http
+/// is refused for remote hosts; there is no CA trust, only the pin.
+fn parse_remote_endpoint(url: &str, pin: Option<[u8; 32]>) -> Result<Endpoint, String> {
+    if url.starts_with("http://") {
+        return parse_endpoint(url);
+    }
+    let rest = url
+        .strip_prefix("https://")
+        .ok_or("--url must start with https:// (or http:// for loopback)")?;
+    let pin = pin.ok_or("--fingerprint SHA256:... is required for an https daemon (the certificate is self-signed and pinned)")?;
+    let (authority, path) = match rest.find('/') {
+        Some(i) => (&rest[..i], &rest[i..]),
+        None => (rest, ""),
+    };
+    if authority.contains('@') || path.contains('?') || path.contains('#') || authority.is_empty() {
+        return Err("--url has unexpected components".into());
+    }
+    let (host, port) = if let Some(v6) = authority.strip_prefix('[') {
+        let (h, tail) = v6.split_once(']').ok_or("invalid --url")?;
+        (h.to_string(), tail.strip_prefix(':'))
+    } else {
+        match authority.rsplit_once(':') {
+            Some((h, p)) => (h.to_string(), Some(p)),
+            None => (authority.to_string(), None),
+        }
+    };
+    let port = match port {
+        Some(p) => p.parse::<u16>().map_err(|_| "invalid port in --url")?,
+        None => 443,
+    };
+    let base_path = if path.is_empty() || path == "/" {
+        "/automation".to_string()
+    } else {
+        path.trim_end_matches('/').to_string()
+    };
+    Ok(Endpoint {
+        host,
+        port,
+        base_path,
+        pin: Some(pin),
+    })
+}
+
+// ---------- Connection (plain loopback or pinned TLS) ----------
+
+enum Conn {
+    Plain(TcpStream),
+    Tls(Box<rustls::StreamOwned<rustls::ClientConnection, TcpStream>>),
+}
+
+impl Read for Conn {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        match self {
+            Conn::Plain(s) => s.read(buf),
+            Conn::Tls(s) => match s.read(buf) {
+                // A peer that closes without close_notify after `Connection: close`.
+                Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => Ok(0),
+                other => other,
+            },
+        }
+    }
+}
+
+impl Write for Conn {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        match self {
+            Conn::Plain(s) => s.write(buf),
+            Conn::Tls(s) => s.write(buf),
+        }
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        match self {
+            Conn::Plain(s) => s.flush(),
+            Conn::Tls(s) => s.flush(),
+        }
+    }
+}
+
+/// Accepts exactly the certificate whose SHA-256 matches the pin. Handshake
+/// signatures are still verified, so the peer must hold the pinned key.
+#[derive(Debug)]
+struct PinVerifier {
+    pin: [u8; 32],
+    provider: std::sync::Arc<rustls::crypto::CryptoProvider>,
+}
+
+impl rustls::client::danger::ServerCertVerifier for PinVerifier {
+    fn verify_server_cert(
+        &self,
+        end_entity: &rustls::pki_types::CertificateDer<'_>,
+        _intermediates: &[rustls::pki_types::CertificateDer<'_>],
+        _server_name: &rustls::pki_types::ServerName<'_>,
+        _ocsp: &[u8],
+        _now: rustls::pki_types::UnixTime,
+    ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
+        use sha2::{Digest, Sha256};
+        let seen = Sha256::digest(end_entity.as_ref());
+        if seen.as_slice() == self.pin {
+            Ok(rustls::client::danger::ServerCertVerified::assertion())
+        } else {
+            Err(rustls::Error::InvalidCertificate(
+                rustls::CertificateError::ApplicationVerificationFailure,
+            ))
+        }
+    }
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &rustls::pki_types::CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls12_signature(
+            message,
+            cert,
+            dss,
+            &self.provider.signature_verification_algorithms,
+        )
+    }
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &rustls::pki_types::CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls13_signature(
+            message,
+            cert,
+            dss,
+            &self.provider.signature_verification_algorithms,
+        )
+    }
+    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+        self.provider
+            .signature_verification_algorithms
+            .supported_schemes()
+    }
+}
+
+fn tls_client_config(pin: [u8; 32]) -> Result<std::sync::Arc<rustls::ClientConfig>, String> {
+    let provider = std::sync::Arc::new(rustls::crypto::ring::default_provider());
+    let mut config = rustls::ClientConfig::builder_with_provider(provider.clone())
+        .with_safe_default_protocol_versions()
+        .map_err(|e| e.to_string())?
+        .dangerous()
+        .with_custom_certificate_verifier(std::sync::Arc::new(PinVerifier { pin, provider }))
+        .with_no_client_auth();
+    config.alpn_protocols = vec![b"http/1.1".to_vec()];
+    Ok(std::sync::Arc::new(config))
+}
+
+/// Connect to the endpoint: loopback TCP, or TCP + pinned TLS for a remote one.
+fn connect(ep: &Endpoint) -> Result<Conn, CliError> {
+    let unreachable = |msg: String| CliError::Unreachable(msg);
+    let addrs = (ep.host.as_str(), ep.port)
+        .to_socket_addrs()
+        .map_err(|_| unreachable(NOT_RUNNING.to_string()))?;
+    let addr: SocketAddr = match ep.pin {
+        None => addrs
+            .into_iter()
+            .find(|a| a.ip().is_loopback())
+            .ok_or_else(|| unreachable("no loopback address for automation host".into()))?,
+        Some(_) => addrs
+            .into_iter()
+            .next()
+            .ok_or_else(|| unreachable(format!("cannot resolve {}", ep.host)))?,
+    };
+    let tcp = TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT)
+        .map_err(|_| unreachable(NOT_RUNNING.to_string()))?;
+    let _ = tcp.set_write_timeout(Some(IO_TIMEOUT));
+    let _ = tcp.set_read_timeout(Some(IO_TIMEOUT));
+    let Some(pin) = ep.pin else {
+        return Ok(Conn::Plain(tcp));
+    };
+    let name = rustls::pki_types::ServerName::try_from(ep.host.clone())
+        .map_err(|_| unreachable("invalid host name in --url".into()))?;
+    let connection =
+        rustls::ClientConnection::new(tls_client_config(pin).map_err(unreachable)?, name)
+            .map_err(|e| unreachable(e.to_string()))?;
+    let mut stream = rustls::StreamOwned::new(connection, tcp);
+    // Finish the handshake now so a pin mismatch is reported clearly.
+    while stream.conn.is_handshaking() {
+        stream
+            .conn
+            .complete_io(&mut stream.sock)
+            .map_err(|_| {
+                unreachable(
+                    "TLS handshake failed: the daemon's certificate does not match --fingerprint (or it is not a Burrata daemon)"
+                        .into(),
+                )
+            })?;
+    }
+    Ok(Conn::Tls(Box::new(stream)))
 }
 
 fn parse_discovery(bytes: &[u8]) -> Result<(Endpoint, String), String> {
@@ -91,6 +308,31 @@ fn default_data_dir() -> Option<PathBuf> {
     Some(base.join("org.burrata.discovery"))
 }
 
+/// `--url` + `--token-file` (+ `--fingerprint` for https).
+fn remote_endpoint(url: &str, g: &Globals) -> Result<(Endpoint, String), CliError> {
+    let pin = g
+        .fingerprint
+        .as_deref()
+        .map(parse_fingerprint)
+        .transpose()
+        .map_err(CliError::Usage)?;
+    let ep = parse_remote_endpoint(url, pin).map_err(CliError::Usage)?;
+    let file = g
+        .token_file
+        .as_ref()
+        .ok_or_else(|| CliError::Usage("--url needs --token-file".into()))?;
+    let token = std::fs::read_to_string(file)
+        .map_err(|e| CliError::Usage(format!("cannot read the token file: {}", e.kind())))?
+        .trim()
+        .to_string();
+    if token.is_empty() || token.contains(char::is_whitespace) {
+        return Err(CliError::Usage(
+            "the token file does not hold a token".into(),
+        ));
+    }
+    Ok((ep, token))
+}
+
 fn resolve_endpoint(data_dir: &Path, read_only: bool) -> Result<(Endpoint, String), String> {
     let name = if read_only {
         "automation-read.json"
@@ -110,15 +352,7 @@ fn http(
     path: &str,
     body: Option<&Value>,
 ) -> Result<(u16, Value), String> {
-    let addr: SocketAddr = (ep.host.as_str(), ep.port)
-        .to_socket_addrs()
-        .map_err(|_| NOT_RUNNING.to_string())?
-        .find(|a| a.ip().is_loopback())
-        .ok_or("no loopback address for automation host")?;
-    let mut stream =
-        TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT).map_err(|_| NOT_RUNNING.to_string())?;
-    let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
-    let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
+    let mut stream = connect(ep).map_err(|e| e.message().to_string())?;
     let payload = body.map(|b| b.to_string()).unwrap_or_default();
     let mut req = format!(
         "{method} {}{path} HTTP/1.1\r\nHost: {}:{}\r\nAuthorization: Bearer {token}\r\nAccept: application/json\r\nConnection: close\r\n",
@@ -318,16 +552,7 @@ fn stream_events(
     format: Format,
 ) -> Result<(), CliError> {
     let path = events_path(names)?;
-    let addr: SocketAddr = (ep.host.as_str(), ep.port)
-        .to_socket_addrs()
-        .map_err(|_| CliError::Unreachable(NOT_RUNNING.to_string()))?
-        .find(|a| a.ip().is_loopback())
-        .ok_or("no loopback address for automation host")?;
-    let mut stream = TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT)
-        .map_err(|_| CliError::Unreachable(NOT_RUNNING.to_string()))?;
-    let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
-    // The server sends a heartbeat every ~15 s; silence for a minute means a dead peer.
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(60)));
+    let mut stream = connect(ep)?;
     let request = format!(
         "GET {}{path} HTTP/1.1\r\nHost: {}:{}\r\nAuthorization: Bearer {token}\r\nAccept: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n",
         ep.base_path, ep.host, ep.port
@@ -589,6 +814,9 @@ struct Globals {
     raw: bool,
     read_only: bool,
     data_dir: Option<PathBuf>,
+    url: Option<String>,
+    token_file: Option<PathBuf>,
+    fingerprint: Option<String>,
     format: Format,
     fields: Option<Vec<String>>,
     limit: Option<u64>,
@@ -608,6 +836,9 @@ global options:
   --raw                         print the untouched tool result as one JSON line
   --read-only                   use the read-scoped credential; refuse mutating commands
   --data-dir DIR                discovery directory (or BURRATA_DATA_DIR)
+  --url https://HOST:PORT       talk to a remote burrata-daemon instead of the local one;
+  --token-file F                needs a device token file (burrata-daemon token create --out)
+  --fingerprint SHA256:AB:..    and the pinned certificate fingerprint (burrata-daemon fingerprint)
 data commands (read-only):
   library [QUERY] [--view library|favorites|shortlist|collections] [--collection ID]
           [--sort FIELD[:asc|desc]] [--availability all|local|not-local|missing]
@@ -831,6 +1062,9 @@ fn parse_args(args: &[String], env_data_dir: Option<String>) -> Result<Parsed, S
         raw: false,
         read_only: false,
         data_dir: env_data_dir.filter(|s| !s.is_empty()).map(PathBuf::from),
+        url: None,
+        token_file: None,
+        fingerprint: None,
         format: Format::Compact,
         fields: None,
         limit: None,
@@ -844,6 +1078,15 @@ fn parse_args(args: &[String], env_data_dir: Option<String>) -> Result<Parsed, S
             "--read-only" => g.read_only = true,
             "--data-dir" => {
                 g.data_dir = Some(PathBuf::from(it.next().ok_or("--data-dir needs a value")?))
+            }
+            "--url" => g.url = Some(it.next().ok_or("--url needs a value")?.clone()),
+            "--token-file" => {
+                g.token_file = Some(PathBuf::from(
+                    it.next().ok_or("--token-file needs a value")?,
+                ))
+            }
+            "--fingerprint" => {
+                g.fingerprint = Some(it.next().ok_or("--fingerprint needs a value")?.clone())
             }
             "--format" => g.format = parse_format(it.next().ok_or("--format needs a value")?)?,
             "--fields" => {
@@ -2092,12 +2335,22 @@ fn run() -> Result<(), CliError> {
         }
         _ => {}
     }
-    let dir = g
-        .data_dir
-        .clone()
-        .or_else(default_data_dir)
-        .ok_or("cannot determine data directory; use --data-dir")?;
-    let (ep, token) = resolve_endpoint(&dir, g.read_only).map_err(CliError::Unreachable)?;
+    let (ep, token) = if let Some(url) = &g.url {
+        let (ep, token) = remote_endpoint(url, &g)?;
+        (ep, token)
+    } else {
+        if g.token_file.is_some() || g.fingerprint.is_some() {
+            return Err(CliError::Usage(
+                "--token-file and --fingerprint need --url".into(),
+            ));
+        }
+        let dir = g
+            .data_dir
+            .clone()
+            .or_else(default_data_dir)
+            .ok_or("cannot determine data directory; use --data-dir")?;
+        resolve_endpoint(&dir, g.read_only).map_err(CliError::Unreachable)?
+    };
     match p.action {
         Action::Help => {}
         Action::Tools => {
@@ -2277,7 +2530,8 @@ mod tests {
             Endpoint {
                 host: "127.0.0.1".into(),
                 port: 43123,
-                base_path: "/automation".into()
+                base_path: "/automation".into(),
+                pin: None
             }
         );
         assert_eq!(tok, "fixture-token");
@@ -2784,5 +3038,45 @@ mod tests {
     fn missing_discovery_reports_not_running() {
         let e = resolve_endpoint(Path::new("/nonexistent-burrata-dir"), false).unwrap_err();
         assert_eq!(e, NOT_RUNNING);
+    }
+}
+
+#[cfg(test)]
+mod remote_tests {
+    use super::*;
+
+    const FP: &str = "SHA256:00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF";
+
+    #[test]
+    fn fingerprints_parse_in_every_form() {
+        let pin = parse_fingerprint(FP).unwrap();
+        assert_eq!(pin[0], 0x00);
+        assert_eq!(pin[15], 0xFF);
+        let bare: String = FP
+            .trim_start_matches("SHA256:")
+            .replace(':', "")
+            .to_lowercase();
+        assert_eq!(parse_fingerprint(&bare).unwrap(), pin);
+        assert!(parse_fingerprint("abc").is_err());
+        assert!(parse_fingerprint(&"zz".repeat(32)).is_err());
+    }
+
+    #[test]
+    fn remote_urls_need_https_and_a_pin() {
+        let pin = parse_fingerprint(FP).unwrap();
+        let ep = parse_remote_endpoint("https://nas.lan:8787", Some(pin)).unwrap();
+        assert_eq!(
+            (ep.host.as_str(), ep.port, ep.base_path.as_str()),
+            ("nas.lan", 8787, "/automation")
+        );
+        assert_eq!(ep.pin, Some(pin));
+        assert!(parse_remote_endpoint("https://nas.lan:8787", None).is_err());
+        assert!(parse_remote_endpoint("http://nas.lan:8787", Some(pin)).is_err());
+        assert!(parse_remote_endpoint("ftp://x", Some(pin)).is_err());
+        assert!(parse_remote_endpoint("https://u@nas.lan", Some(pin)).is_err());
+        assert!(parse_remote_endpoint("http://127.0.0.1:9/automation", None)
+            .unwrap()
+            .pin
+            .is_none());
     }
 }
