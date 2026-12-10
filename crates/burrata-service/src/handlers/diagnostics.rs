@@ -348,12 +348,13 @@ fn explain_playback_failure(
                     "sourcePageUrl":row["sourcePageUrl"],"accepted":row["accepted"],"gate":row["gate"],
                     "action":row["sharedAction"],"reasons":row["sharedReasons"]})
             }).collect::<Vec<_>>()).unwrap_or_default()
-        } else if matches!(event.phase.as_str(), "extract_and_validate_start" | "extract_and_validate_end" | "full_identity_check" | "resolved_recording_assessment" | "provider_attempt") {
+        } else if matches!(event.phase.as_str(), "extract_and_validate_start" | "extract_and_validate_end" | "full_identity_check" | "resolved_recording_assessment" | "audio_fingerprint_verification" | "provider_attempt") {
             vec![json!({"stage":event.phase,"provider":event.provider,"elapsedMs":event.elapsed_ms,
                 "sourcePageUrl":event.details.get("sourcePageUrl"),"sourceFingerprint":event.details.get("sourceFingerprint"),
                 "ok":event.details.get("ok"),"category":event.details.get("category"),
                 "attemptPhase":event.details.get("attemptPhase"),"action":event.details.get("sharedAction"),
-                "reasons":event.details.get("sharedReasons"),"reason":event.details.get("reason"),"proofKind":event.details.get("proofKind")})]
+                "reasons":event.details.get("sharedReasons"),"reason":event.details.get("reason"),"proofKind":event.details.get("proofKind"),
+                "fingerprintOutcome":event.details.get("fingerprintOutcome")})]
         } else { Vec::new() };
         rows
     }).collect::<Vec<_>>();
