@@ -1,0 +1,222 @@
+//! Headless implementations of the host seams the lower crates define.
+//!
+//! The desktop app answers these with webview, auto-tagger and playback-owner
+//! state. A daemon has none of that, so each seam answers "not available" in
+//! the shape the library expects (no fingerprint stamp, no tagger queue,
+//! staged recognition unavailable, no media servers) rather than failing.
+use async_trait::async_trait;
+use burrata_core::{
+    models::{Candidate, LocalAsset, Settings, Track},
+    playback_failure::FailureCategory,
+    recording_match::{MatchAssessment, MatchLevel},
+};
+use burrata_engine::{
+    analysis::AnalysisHost,
+    host::{EngineHost, NativeAudioTransport},
+};
+use burrata_providers::{
+    acquisition::AcquisitionManager,
+    acquisition_host::{AcquisitionHost, ExplicitAac, ExplicitAacFailure, StagedVerification},
+    isrc_crosswalk::CrosswalkRecording,
+    media::KeyAnalyzer,
+    playback_sources_host::{MediaServerPlayback, PlaybackSourcesHost},
+    trace_sink::{SourceTraceSink, TraceHandle},
+};
+use burrata_store::storage::Store;
+use std::{path::Path, sync::Arc, time::Duration};
+use tokio::sync::watch;
+
+/// Acquisition seam without a playback owner, tagger or analysis queue.
+///
+/// TODO (step T): `queue_autotag`/`queue_analysis` should reach the daemon's own
+/// managers once the tagger is constructible without the app; staged
+/// recognition (`staged_recognition`) and the YouTube explicit-AAC transport
+/// are app-side.
+pub struct HeadlessAcquisitionHost;
+
+#[async_trait]
+impl AcquisitionHost for HeadlessAcquisitionHost {
+    fn key_analyzer(&self) -> Arc<dyn KeyAnalyzer> {
+        burrata_engine::key_analyzer::native()
+    }
+    fn new_source_trace(&self) -> TraceHandle {
+        Arc::new(HeadlessTrace)
+    }
+    fn stamp_registered_asset_fingerprint(
+        &self,
+        _: &Store,
+        _: &mut LocalAsset,
+    ) -> Result<bool, String> {
+        Ok(false)
+    }
+    fn queue_autotag(&self, _: &str) {}
+    fn queue_analysis(&self, _: Vec<String>) {}
+    async fn verify_staged_file(
+        &self,
+        _: &Store,
+        _: &Track,
+        _: &Track,
+        _: &tempfile::TempDir,
+        _: &Path,
+        _: bool,
+        _: MatchLevel,
+        _: &watch::Receiver<bool>,
+    ) -> Result<Box<dyn StagedVerification>, String> {
+        Err("Staged recognition is unavailable in the headless daemon".into())
+    }
+    fn playback_sources(&self) -> Arc<dyn PlaybackSourcesHost> {
+        Arc::new(HeadlessSourcesHost)
+    }
+    async fn resolve_explicit_aac(
+        &self,
+        _: &str,
+        _: u64,
+        _: watch::Receiver<bool>,
+    ) -> Result<ExplicitAac, ExplicitAacFailure> {
+        Err(ExplicitAacFailure {
+            code: "HOST_UNAVAILABLE",
+            stage: "host",
+        })
+    }
+}
+
+/// Playback resolver environment: nothing paused, no media servers, no
+/// playlist-sync candidates, no Deezer enrichment, no managed YouTube helper.
+pub struct HeadlessSourcesHost;
+
+#[async_trait]
+impl PlaybackSourcesHost for HeadlessSourcesHost {
+    fn background_source_preparation_paused(&self, _: &Store) -> bool {
+        false
+    }
+    fn record_failure(&self, _: &str, _: &str, _: &str, _: FailureCategory, _: &str) {}
+    fn media_server(
+        &self,
+        _: &AcquisitionManager,
+        _: &str,
+    ) -> Option<Arc<dyn MediaServerPlayback>> {
+        None
+    }
+    async fn resolve_portable_candidate(
+        &self,
+        _: &Store,
+        _: &AcquisitionManager,
+        _: &Track,
+        _: &Settings,
+        _: watch::Receiver<bool>,
+    ) -> Result<Option<Candidate>, String> {
+        Ok(None)
+    }
+    async fn enrich_deezer_search_track(
+        &self,
+        _: &Track,
+        _: tokio::time::Instant,
+    ) -> Option<(Track, CrosswalkRecording)> {
+        None
+    }
+    async fn find_deezer_release_recording(
+        &self,
+        _: &Track,
+        _: tokio::time::Instant,
+    ) -> Option<CrosswalkRecording> {
+        None
+    }
+    fn ensure_youtube_provider(
+        &self,
+    ) -> Option<std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>> {
+        None
+    }
+}
+
+/// Source-trace sink that records nothing.
+pub struct HeadlessTrace;
+
+impl SourceTraceSink for HeadlessTrace {
+    fn event(&self, _: &'static str, _: &str, _: serde_json::Value) {}
+    fn remember_fresh_exact_catalog_track(&self, _: &Track, _: Track) -> bool {
+        false
+    }
+    fn remember_fresh_exact_alias_track(&self, _: &Track, _: Track) -> bool {
+        false
+    }
+    fn event_scoped(&self, _: &'static str, _: serde_json::Value) {}
+    fn is_enabled(&self) -> bool {
+        false
+    }
+    fn exact_release_projection(&self) -> bool {
+        false
+    }
+    fn alternate_youtube_client(&self) -> bool {
+        false
+    }
+    fn skip_youtube_forbidden_retry(&self) -> bool {
+        false
+    }
+    fn elapsed_ms(&self) -> u128 {
+        0
+    }
+    fn can_spend_extraction_for(&self, _: &str) -> bool {
+        true
+    }
+    fn try_spend_extraction_for(&self, _: &str) -> bool {
+        true
+    }
+    fn isrc_crosswalk_query(&self, _: &Track) -> Option<String> {
+        None
+    }
+    fn lastfm_catalog_retrieval_query(&self) -> Option<String> {
+        None
+    }
+    fn playback_release_retrieval_query(&self, _: &Track) -> Option<String> {
+        None
+    }
+    fn provider_search_timeout(&self, _: &str) -> Option<Duration> {
+        None
+    }
+    fn remember_lastfm_catalog_leads(&self, _: &Track, _: &[Candidate]) {}
+    fn verified_search_titles(&self) -> Vec<String> {
+        Vec::new()
+    }
+    fn record_resolved_assessment(&self, _: &str, _: &MatchAssessment) {}
+    fn with_event_provider(&self, _: &str) -> TraceHandle {
+        Arc::new(HeadlessTrace)
+    }
+    fn with_shared_lookup(&self, _: uuid::Uuid) -> TraceHandle {
+        Arc::new(HeadlessTrace)
+    }
+    fn resolution_id(&self) -> uuid::Uuid {
+        uuid::Uuid::nil()
+    }
+    fn fresh_exact_alias_track(&self, _: &Track) -> Option<Track> {
+        None
+    }
+    fn to_handle(&self) -> TraceHandle {
+        Arc::new(HeadlessTrace)
+    }
+}
+
+/// Automatic analysis is always allowed: the daemon has no restore-review
+/// pause (the app's `restore_work_policy` is app-side; TODO step T).
+pub struct HeadlessAnalysisHost;
+
+impl AnalysisHost for HeadlessAnalysisHost {
+    fn automatic_analysis_allowed(&self, _: &Store) -> bool {
+        true
+    }
+}
+
+/// Engine host without a webview: no buffered-audio relay and no artwork
+/// cache (TODO step T: daemon-served artwork and the audio proxy endpoint).
+pub struct HeadlessEngineHost;
+
+impl EngineHost for HeadlessEngineHost {
+    fn native_audio_transport(&self) -> Option<Arc<dyn NativeAudioTransport>> {
+        None
+    }
+    fn cache_artwork(
+        &self,
+        _: String,
+    ) -> futures_util::future::BoxFuture<'static, Result<String, String>> {
+        Box::pin(async { Err("Artwork caching is unavailable in the headless daemon".into()) })
+    }
+}

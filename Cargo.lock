@@ -528,8 +528,12 @@ dependencies = [
 name = "burrata-cli"
 version = "0.1.0"
 dependencies = [
+ "burrata-core",
+ "burrata-daemon",
  "serde",
  "serde_json",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]
@@ -545,6 +549,28 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "tokio",
+ "url",
+ "uuid",
+]
+
+[[package]]
+name = "burrata-daemon"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "axum",
+ "burrata-core",
+ "burrata-engine",
+ "burrata-providers",
+ "burrata-service",
+ "burrata-store",
+ "chrono",
+ "futures-util",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "tempfile",
  "tokio",
  "url",
  "uuid",

@@ -1,0 +1,39 @@
+[package]
+name = "burrata-daemon"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+publish = false
+description = "Headless Burrata daemon: the automation HTTP API without a webview"
+
+[lib]
+name = "burrata_daemon"
+path = "src/lib.rs"
+
+[[bin]]
+name = "burrata-daemon"
+path = "src/main.rs"
+
+# Tauri-free by construction: core/store/providers/engine/service plus
+# axum/tokio. `tests/dependency_tree.rs` fails if tauri, wry, webkit2gtk or
+# gtk ever appear in the dependency tree.
+[dependencies]
+burrata-core.workspace = true
+burrata-store.workspace = true
+burrata-providers.workspace = true
+burrata-engine.workspace = true
+burrata-service.workspace = true
+async-trait = "0.1"
+axum = { version = "0.8", features = ["ws"] }
+chrono.workspace = true
+futures-util = "0.3"
+serde.workspace = true
+serde_json.workspace = true
+tempfile = "3"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "net", "sync", "time"] }
+url = "2"
+uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+reqwest = { version = "0.12", features = ["json", "stream", "rustls-tls"], default-features = false }
+tempfile = "3"
