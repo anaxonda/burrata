@@ -4478,6 +4478,7 @@ impl Store {
         max_duration_seconds: Option<u32>,
         include_sort_availability: bool,
         allow_sort_pending: bool,
+        read_only: bool,
     ) -> Result<PagePrematerialized> {
         let needs_effective_metadata = query.is_some_and(|value| !value.trim().is_empty())
             || min_duration_seconds.is_some()
@@ -4594,6 +4595,16 @@ impl Store {
                 has_analysis,
             )? {
                 track
+            } else if read_only {
+                match hydrate_read_only(self.hooks.as_ref(), conn, decoded)? {
+                    Some(track) => track,
+                    // File-reuse matching writes TEMP state and needs writer-only
+                    // SQL functions: redo this page on the writer connection.
+                    None => {
+                        out.needs_writer = true;
+                        return Ok(out);
+                    }
+                }
             } else {
                 hydrate(self.hooks.as_ref(), conn, decoded)?
             };
@@ -4667,7 +4678,7 @@ impl Store {
         hydrate_tracks: bool,
         include_sort_availability: bool,
         allow_sort_pending: bool,
-        #[allow(unused_variables)] legacy_writer_materialization: bool,
+        legacy_writer_materialization: bool,
     ) -> Result<(
         Vec<TrackPageRow>,
         usize,
@@ -4703,34 +4714,26 @@ impl Store {
             allow_sort_pending,
         );
         let prematerialized = {
-            #[cfg(test)]
-            let legacy_guard = legacy_writer_materialization
-                .then(|| self.lock_connection())
-                .transpose()?;
-            #[cfg(test)]
-            let reader_guard = if legacy_guard.is_none() {
-                Some(self.lock_read_connection()?)
-            } else {
+            // The reader pool is query-only: it never writes. A page that
+            // needs a write (file-reuse matching) is redone on the writer.
+            let mut result = if legacy_writer_materialization {
                 None
+            } else {
+                let reader = self.lock_read_connection()?;
+                let first = self.page_prematerialize(
+                    &reader, pre_args.0, pre_args.1, pre_args.2, pre_args.3, pre_args.4,
+                    pre_args.5, pre_args.6, pre_args.7, true,
+                )?;
+                (!first.needs_writer).then_some(first)
             };
-            // Hot fix: page materialisation may backfill sort projections
-            // (a write), which fails on the query-only reader pool with
-            // "attempt to write a readonly database" and empties the list.
-            // Use the writer until the reader path is made write-free.
-            #[cfg(not(test))]
-            let reader_guard = self.lock_connection()?;
-            #[cfg(test)]
-            let pre_conn: &Connection = match (&legacy_guard, &reader_guard) {
-                (Some(guard), _) => guard,
-                (_, Some(guard)) => guard,
-                _ => unreachable!(),
-            };
-            #[cfg(not(test))]
-            let pre_conn: &Connection = &reader_guard;
-            self.page_prematerialize(
-                pre_conn, pre_args.0, pre_args.1, pre_args.2, pre_args.3, pre_args.4, pre_args.5,
-                pre_args.6, pre_args.7,
-            )?
+            if result.is_none() {
+                let writer = self.lock_connection()?;
+                result = Some(self.page_prematerialize(
+                    &writer, pre_args.0, pre_args.1, pre_args.2, pre_args.3, pre_args.4,
+                    pre_args.5, pre_args.6, pre_args.7, false,
+                )?);
+            }
+            result.expect("prematerialized page")
         };
         if prematerialized.pending {
             let availability = (include_sort_availability && offset == 0)
@@ -9838,6 +9841,8 @@ fn stale_projection_recordings_sql(revision: i64) -> String {
 #[derive(Default)]
 struct PagePrematerialized {
     pending: bool,
+    /// The read-only pass met work that must write; redo it on the writer.
+    needs_writer: bool,
     has_local_assets: bool,
     effective: Vec<(String, String, i64)>,
     local_recordings: Vec<String>,
@@ -11198,8 +11203,35 @@ fn recover_asset_duration(track: &mut Track, asset: &LocalAsset) {
 fn hydrate(hooks: &dyn crate::hooks::StoreHooks, conn: &Connection, track: Track) -> Result<Track> {
     let values: RecordingHydration = conn.query_row("SELECT r.favorite,r.disposition,r.manual_metadata FROM recordings r JOIN catalog_listings l ON l.recording_id=r.id WHERE l.id=?1", [&track.id], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).map_err(err)?;
     let (track, manual) = apply_hydration_metadata(track, values)?;
-    let selected = load_hydration_asset(hooks, conn, &track)?;
+    let selected = match load_hydration_asset(hooks, conn, &track, true)? {
+        HydrationAsset::Found(selected) => selected,
+        HydrationAsset::NeedsWriter => unreachable!("writer hydration always matches files"),
+    };
     finish_hydration(hooks, track, manual, selected)
+}
+
+/// Hydration for a connection that must not write (the query-only reader
+/// pool). File-reuse matching needs TEMP tables and app SQL functions that
+/// exist only on the writer, so `None` means the caller must hydrate on the
+/// writer instead.
+fn hydrate_read_only(
+    hooks: &dyn crate::hooks::StoreHooks,
+    conn: &Connection,
+    track: Track,
+) -> Result<Option<Track>> {
+    let values: RecordingHydration = conn.query_row("SELECT r.favorite,r.disposition,r.manual_metadata FROM recordings r JOIN catalog_listings l ON l.recording_id=r.id WHERE l.id=?1", [&track.id], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).map_err(err)?;
+    let (track, manual) = apply_hydration_metadata(track, values)?;
+    match load_hydration_asset(hooks, conn, &track, false)? {
+        HydrationAsset::Found(selected) => {
+            finish_hydration(hooks, track, manual, selected).map(Some)
+        }
+        HydrationAsset::NeedsWriter => Ok(None),
+    }
+}
+
+enum HydrationAsset {
+    Found(Option<SelectedHydrationAsset>),
+    NeedsWriter,
 }
 
 fn apply_hydration_metadata(
@@ -11249,7 +11281,8 @@ fn load_hydration_asset(
     hooks: &dyn crate::hooks::StoreHooks,
     conn: &Connection,
     request: &Track,
-) -> Result<Option<SelectedHydrationAsset>> {
+    allow_local_match: bool,
+) -> Result<HydrationAsset> {
     let listing_id = request.id.as_str();
     let mut asset_stmt = conn
         .prepare("SELECT id,path,hash,payload FROM local_assets WHERE recording_id=(SELECT recording_id FROM catalog_listings WHERE id=?1) ORDER BY rowid ASC")
@@ -11278,10 +11311,13 @@ fn load_hydration_asset(
     );
     let row = select_hydration_asset(&eligible, preferred.as_deref());
     if row.as_ref().is_none_or(|row| !Path::new(&row.1).is_file()) {
+        if !allow_local_match {
+            return Ok(HydrationAsset::NeedsWriter);
+        }
         if let Some(selected) =
             local_matches::selected(hooks, conn, request, &current_matching_settings(conn))?
         {
-            return Ok(Some(selected));
+            return Ok(HydrationAsset::Found(Some(selected)));
         }
     }
     row.map(|row| {
@@ -11290,7 +11326,7 @@ fn load_hydration_asset(
             params![row.0, row.2], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         ).optional().map_err(err)?;
         Ok((row, analysis, false))
-    }).transpose()
+    }).transpose().map(HydrationAsset::Found)
 }
 
 fn current_matching_settings(conn: &Connection) -> Settings {
@@ -18826,6 +18862,106 @@ mod tests {
             processing: "managed copy".into(),
             track: track.clone(),
         }
+    }
+
+    #[test]
+    fn reader_page_path_never_writes_and_falls_back_for_file_reuse_matching() {
+        let (dir, store) = db();
+        {
+            let reader = store.read_connections[0].lock().unwrap();
+            let query_only: i64 = reader
+                .query_row("PRAGMA query_only", [], |row| row.get(0))
+                .unwrap();
+            assert_eq!(query_only, 1, "test reader must match production");
+        }
+        // A catalog track whose managed files are gone: hydration must look
+        // for a reusable file, which needs writer-only state.
+        let mut source = track("reuse", "");
+        source.provider = "spotify".into();
+        source.id = "spotify:reuse".into();
+        source.title = "Needle".into();
+        source.duration_seconds = Some(180.0);
+        store.save_track(&source).unwrap();
+        for name in ["a", "b"] {
+            let path = dir.path().join(format!("gone-{name}.flac"));
+            store
+                .save_asset(&asset(&format!("reuse-{name}"), &source, &path, name))
+                .unwrap();
+        }
+        // One stale single-asset projection puts the store in the
+        // "projection pending / backfill needed" state.
+        let mut single = track("single", "");
+        single.title = "Needle Two".into();
+        store.save_track(&single).unwrap();
+        let single_path = dir.path().join("single.flac");
+        std::fs::write(&single_path, b"one").unwrap();
+        store
+            .save_asset(&asset("single-asset", &single, &single_path, "single-hash"))
+            .unwrap();
+        let rows = |pending: bool, legacy: bool| {
+            let f = if legacy {
+                Store::track_page_rows_filtered_legacy
+            } else {
+                Store::track_page_rows_filtered
+            };
+            f(
+                &store,
+                "library",
+                None,
+                50,
+                0,
+                Some("needle"),
+                Some("title"),
+                Some("asc"),
+                None,
+                None,
+                None,
+                None,
+                None,
+                false,
+                true,
+                true,
+                pending,
+            )
+            .unwrap()
+        };
+        // Sort projections are not backfilled yet: the pending-tolerant call
+        // reports pending, the strict call still returns rows.
+        let tolerant = rows(true, false);
+        assert!(tolerant.0.is_empty() && tolerant.3);
+        let strict = rows(false, false);
+        let oracle = rows(false, true);
+        assert_eq!(strict.0.len(), 2);
+        assert_eq!(
+            strict
+                .0
+                .iter()
+                .map(|r| r.listing_id.clone())
+                .collect::<Vec<_>>(),
+            oracle
+                .0
+                .iter()
+                .map(|r| r.listing_id.clone())
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(strict.1, oracle.1);
+        while store.backfill_sort_availability_batch(20).unwrap() != 0 {}
+        let settled = rows(true, false);
+        let settled_oracle = rows(true, true);
+        assert_eq!(settled.0.len(), 2);
+        assert_eq!(
+            settled
+                .0
+                .iter()
+                .map(|r| r.listing_id.clone())
+                .collect::<Vec<_>>(),
+            settled_oracle
+                .0
+                .iter()
+                .map(|r| r.listing_id.clone())
+                .collect::<Vec<_>>()
+        );
+        assert!(!settled.3);
     }
 
     #[test]
