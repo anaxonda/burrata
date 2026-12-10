@@ -4,8 +4,10 @@
   import { formatSeekTime } from "./lib/seek-preview";
   import { detectionMarkers } from "./lib/detection-markers";
   import type { DetectedTrackObservation } from "./lib/playing-track-detection";
+  import SeekNoteAnchors from "./SeekNoteAnchors.svelte";
+  import type { NoteAnchor } from "./lib/notes";
   import { bookmarkMarkerTitle, contextMenuSeekPosition, visibleBookmarkMarkers, type SeekBookmarkMarker, type SeekBookmarkRequest } from "./lib/track-bookmarks";
-  let { position, duration, disabled, onSeek, detections = [], detectionSourceOffset = 0, playing = false, playbackIdentity = null, seekIdentity, bookmarks = [], onBookmarkRequest }: {position:number;duration:number;disabled:boolean;onSeek:(value:number)=>void;detections?:DetectedTrackObservation[];detectionSourceOffset?:number;playing?:boolean;playbackIdentity?:unknown;seekIdentity?:unknown;bookmarks?:SeekBookmarkMarker[];onBookmarkRequest?:(request:SeekBookmarkRequest)=>void} = $props();
+  let { position, duration, disabled, onSeek, detections = [], detectionSourceOffset = 0, playing = false, playbackIdentity = null, seekIdentity, bookmarks = [], noteAnchors = [], onBookmarkRequest }: {noteAnchors?:NoteAnchor[];position:number;duration:number;disabled:boolean;onSeek:(value:number)=>void;detections?:DetectedTrackObservation[];detectionSourceOffset?:number;playing?:boolean;playbackIdentity?:unknown;seekIdentity?:unknown;bookmarks?:SeekBookmarkMarker[];onBookmarkRequest?:(request:SeekBookmarkRequest)=>void} = $props();
   const animated = smoothPlaybackPosition(() => ({ position, duration, playing, identity: playbackIdentity }));
   const gesture = seekInteraction(() => seekIdentity ?? playbackIdentity, () => disabled, () => duration, value => onSeek(value));
   const previewPosition = $derived(gesture.preview);
@@ -31,6 +33,7 @@
 {#each bookmarkMarkers as bookmark (bookmark.id)}
   <button type="button" class="bookmark-marker" style={`left:${100 * Math.min(bookmark.positionSeconds, duration) / duration}%`} aria-label={`Bookmark ${bookmark.name} at ${formatSeekTime(bookmark.positionSeconds)}`} title={bookmarkMarkerTitle(bookmark)} disabled={disabled} onclick={() => onSeek(bookmark.positionSeconds)} oncontextmenu={(event) => bookmarkContextMenu(event, bookmark)}></button>
 {/each}
+<SeekNoteAnchors anchors={noteAnchors} {duration} {disabled} {onSeek} />
 <input class="seek" type="range" min="0" max={duration || 1} step="0.1"
   value={gesture.target ?? animated.value} {disabled} aria-label="Playback position"
   aria-valuetext={`${formatSeekTime(gesture.target ?? position)} of ${formatSeekTime(duration)}`}

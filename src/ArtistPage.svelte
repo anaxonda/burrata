@@ -9,6 +9,9 @@
   import { biographyResolutionId, mergeBiographyEntities, resolveBiographyEntities } from "./lib/artist-biography-entities";
   import { groupRelationships, providerStatusChips, relationshipProviderName } from "./lib/artist-relationships";
   import { call } from "./lib/api";
+  import NoteCard from "./NoteCard.svelte";
+  import AlbumNoteBadge from "./AlbumNoteBadge.svelte";
+  import { NOTES_CHANGED_EVENT, notedTrackIds } from "./lib/notes";
   import SaveArtistButton from "./SaveArtistButton.svelte";
   import { completeLibraryAlbumTrackCount } from "./lib/library";
   import { IncompleteAlbumTracklistError } from "./lib/catalog-tracklist";
@@ -1496,6 +1499,24 @@
     if (target && generation === requestGeneration) await onPlayTrack?.(target.tracks[0], target.tracks, 0);
   }
 
+  // "Has note" filter for the Tracks and Discography track lists.
+  let notedOnly = $state(false);
+  let notedIds = $state(new Set<string>());
+  let notedRevision = $state(0);
+  $effect(() => {
+    const refresh = () => notedRevision++;
+    window.addEventListener(NOTES_CHANGED_EVENT, refresh);
+    return () => window.removeEventListener(NOTES_CHANGED_EVENT, refresh);
+  });
+  $effect(() => {
+    void notedRevision;
+    if (!notedOnly) return;
+    const all = [...(tracks?.items ?? []), ...Object.values(releaseTrackCache).flat()];
+    let current = true;
+    void notedTrackIds(all, { includeAlbum: true }).then(ids => { if (current) notedIds = ids; }).catch(() => {});
+    return () => { current = false; };
+  });
+  const hasNoteVisible = (track: Track) => !notedOnly || notedIds.has(track.id);
   function filteredReleaseOccurrences(source: Track[]): { track: Track; sourceIndex: number }[] {
     const minimum = parseDurationBound(releaseTrackMinDuration), maximum = parseDurationBound(releaseTrackMaxDuration);
     const occurrences = source.map((track, sourceIndex) => ({ track, sourceIndex, sortTrack: { ...track } }));
@@ -1510,7 +1531,7 @@
     return sortTracks(filtered, releaseTrackSort, releaseTrackSortDirection).map(sortTrack => {
       const occurrence = bySortTrack.get(sortTrack)!;
       return { track: occurrence.track, sourceIndex: occurrence.sourceIndex };
-    });
+    }).filter(row => hasNoteVisible(row.track));
   }
 
   function playingEditionViews(editions: ArtistReleaseRef[], release: ArtistReleaseRef) {
@@ -1633,7 +1654,7 @@
       ...(maximum === null ? {} : { maxDurationSeconds: maximum }),
     });
     const bySortTrack = new Map(items.map(row => [row.sortTrack, row]));
-    return sortTracks(filtered, trackSort, trackSortDirection).map(row => { const item = bySortTrack.get(row)!; return { track: item.track, sourceIndex: item.sourceIndex }; });
+    return sortTracks(filtered, trackSort, trackSortDirection).map(row => { const item = bySortTrack.get(row)!; return { track: item.track, sourceIndex: item.sourceIndex }; }).filter(row => hasNoteVisible(row.track));
   });
   const visibleSourceTracks = $derived(visibleSourceOccurrences.map(row => row.track));
 
@@ -2103,6 +2124,7 @@
       {/each}
     </nav>
     {#if section === "overview"}
+      {#if selectedArtist?.name}<NoteCard kind="artist" label={selectedArtist.name} args={{ artist: selectedArtist.name }} heading="Artist note" addLabel="Add artist note" />{/if}
       {@const lastfmCoverage = profile?.sourceCoverage?.find(coverage => coverage.provider === "lastfm")}
       {@const topSortSources = topProvider === "lastfm" ? ["lastfm-top-tracks"] : [topProvider === "youtube-music" ? "youtube" : "spotify"]}
       {#if profile || topProvider === "youtube-music"}
@@ -2239,6 +2261,7 @@
           playDisabled={!getReleaseTracks || !onPlayTrack || !playbackEditions.length} onPlay={() => void playRelease(playbackEditions)}
           onTracks={() => void toggleRelease(group)}>
           {#snippet metadata()}
+            {#if selectedArtist}<AlbumNoteBadge artist={selectedArtist.name} album={displayTitle} />{/if}
             {#if sharedRow}
               <span class="album-provider-icons" aria-label="Album sources">
                 {#each editionProviders as provider (provider)}
@@ -2307,7 +2330,7 @@
               {@const visibleReleaseTracks = visibleReleaseOccurrences.map(row => row.track)}
               {@const releaseAvailability = trackSortAvailability(sourceTracks)}
               <div class="catalog-controls release-track-controls" aria-label="Loaded release tracks">
-                <input aria-label="Filter loaded release tracks" bind:value={releaseTrackQuery} placeholder="Filter loaded tracks" />
+                <input aria-label="Filter loaded release tracks" bind:value={releaseTrackQuery} placeholder="Filter loaded tracks" /><label class="notes-filter"><input type="checkbox" bind:checked={notedOnly} /> Has note</label>
                 <label>Sort loaded tracks
                   <select aria-label="Sort loaded release tracks" bind:value={releaseTrackSort}>
                     <option value="sourceOrder">Album order</option>
@@ -2367,7 +2390,7 @@
       </form>
       {#if catalogTrackQuery}<p class="muted" role="status">Catalog results for “{catalogTrackQuery}”</p>{/if}
       <p class="muted">{tracks?.source ?? "Loading source recordings…"} · {visibleSourceTracks.length} of {(tracks?.items ?? []).length} loaded recordings</p>
-      <div class="catalog-controls"><input bind:value={trackQuery} placeholder="Filter loaded tracks" aria-label="Filter loaded tracks" /><select bind:value={trackAvailability} aria-label="Track availability"><option value="all">All tracks</option><option value="on-device">On this device</option><option value="not-on-device">Not on this device</option></select><select bind:value={trackSort} aria-label="Sort tracks"><option value="sourceOrder">Source order</option><option value="title" disabled={!sortAvailability.title}>{trackSortOptionLabel(sortAvailability, "title", "Title")}</option><option value="artist" disabled={!sortAvailability.artist}>{trackSortOptionLabel(sortAvailability, "artist", "Artist")}</option><option value="album" disabled={!sortAvailability.album}>{trackSortOptionLabel(sortAvailability, "album", "Album")}</option><option value="duration" disabled={!sortAvailability.duration}>{trackSortOptionLabel(sortAvailability, "duration", "Duration")}</option><option value="releaseDate" disabled={!sortAvailability.releaseDate}>{trackSortOptionLabel(sortAvailability, "releaseDate", "Release date")}</option><option value="dateAdded" disabled={!sortAvailability.dateAdded}>{trackSortOptionLabel(sortAvailability, "dateAdded", "Date added")}</option><option value="bpm" disabled={!sortAvailability.bpm}>{trackSortOptionLabel(sortAvailability, "bpm", "BPM")}</option><option value="key" disabled={!sortAvailability.key}>{trackSortOptionLabel(sortAvailability, "key", "Key")}</option><option value="plays" disabled={!sortAvailability.plays}>{trackSortOptionLabel(sortAvailability, "plays", "Plays")}</option><option value="views" disabled={!sortAvailability.views}>{trackSortOptionLabel(sortAvailability, "views", "Views")}</option></select><select bind:value={trackSortDirection} aria-label="Sort direction"><option value="asc">Ascending</option><option value="desc">Descending</option></select><TrackDurationFilter bind:minDuration={trackMinDuration} bind:maxDuration={trackMaxDuration} minLabel="Minimum track duration" maxLabel="Maximum track duration" /></div>
+      <div class="catalog-controls"><input bind:value={trackQuery} placeholder="Filter loaded tracks" aria-label="Filter loaded tracks" /><select bind:value={trackAvailability} aria-label="Track availability"><option value="all">All tracks</option><option value="on-device">On this device</option><option value="not-on-device">Not on this device</option></select><select bind:value={trackSort} aria-label="Sort tracks"><option value="sourceOrder">Source order</option><option value="title" disabled={!sortAvailability.title}>{trackSortOptionLabel(sortAvailability, "title", "Title")}</option><option value="artist" disabled={!sortAvailability.artist}>{trackSortOptionLabel(sortAvailability, "artist", "Artist")}</option><option value="album" disabled={!sortAvailability.album}>{trackSortOptionLabel(sortAvailability, "album", "Album")}</option><option value="duration" disabled={!sortAvailability.duration}>{trackSortOptionLabel(sortAvailability, "duration", "Duration")}</option><option value="releaseDate" disabled={!sortAvailability.releaseDate}>{trackSortOptionLabel(sortAvailability, "releaseDate", "Release date")}</option><option value="dateAdded" disabled={!sortAvailability.dateAdded}>{trackSortOptionLabel(sortAvailability, "dateAdded", "Date added")}</option><option value="bpm" disabled={!sortAvailability.bpm}>{trackSortOptionLabel(sortAvailability, "bpm", "BPM")}</option><option value="key" disabled={!sortAvailability.key}>{trackSortOptionLabel(sortAvailability, "key", "Key")}</option><option value="plays" disabled={!sortAvailability.plays}>{trackSortOptionLabel(sortAvailability, "plays", "Plays")}</option><option value="views" disabled={!sortAvailability.views}>{trackSortOptionLabel(sortAvailability, "views", "Views")}</option></select><select bind:value={trackSortDirection} aria-label="Sort direction"><option value="asc">Ascending</option><option value="desc">Descending</option></select><TrackDurationFilter bind:minDuration={trackMinDuration} bind:maxDuration={trackMaxDuration} minLabel="Minimum track duration" maxLabel="Maximum track duration" /><label class="notes-filter"><input type="checkbox" bind:checked={notedOnly} /> Has note</label></div>
       <TrackList {showProviderCounts} showLibraryStatus presentation="playlist" tracks={visibleSourceTracks} selectionContext={`artist-source:${selectedArtist?.artist.provider}:${selectedArtist?.artist.id}:${tracks?.source ?? ""}:${catalogTrackQuery}`} selectionKeys={visibleSourceOccurrences.map(row => String(row.sourceIndex))} selectionTracks={tracks?.items ?? []} selectionTrackKeys={(tracks?.items ?? []).map((_, index) => String(index))} listLabel="Artist recordings" meta={track => track.releaseDate ?? "Date unknown"} onPlay={onPlayTrack} onDownload={onDownloadTrack} onFavorite={onFavoriteTrack} onNext={track => onQueueTracks?.([track], "next")} onQueue={track => onQueueTracks?.([track], "append")} onPlaylist={onAddTrackToPlaylist} {onAddSelectedToPlaylist} onQueueSelected={onQueueTracks ? items => onQueueTracks(items, "append") : undefined} onArtist={navigateTrackArtist} onAlbum={onTrackAlbum} onContext={onTrackContext} {playingTrack} {bufferingTrack} {playingTrackId} {bufferingTrackId} {paused} />
       {#if tracks && !visibleSourceTracks.length}<p class="muted">{tracks.items.length ? "No loaded tracks match these filters." : catalogTrackQuery ? "No catalog tracks match this title." : "No tracks have been returned by this source."}</p>{/if}
       {#if tracks?.nextCursor}<button class="secondary" onclick={() => void moreTracks()} disabled={busy}>Load more tracks</button>{/if}
@@ -2484,6 +2507,7 @@
   .release-pagination{display:flex;flex-wrap:wrap;align-items:center;gap:.35rem}
   .release-pagination:empty{display:none}
   .catalog-provider-details{font-size:.82rem;color:var(--muted)}.catalog-provider-details summary{cursor:pointer}.edition-select{margin:0}
+  .notes-filter{display:inline-flex;align-items:center;gap:.3rem;font-size:.82rem;color:var(--muted,#a3a8ae)}.notes-filter input{flex:0 0 auto;min-width:0}
   .catalog-controls{display:flex;gap:.55rem;align-items:center;flex-wrap:wrap;min-width:0}.catalog-controls input{flex:1;min-width:min(12rem,100%)}.catalog-controls select,.edition-select select{background:var(--input,#22262b);color:var(--text,#eee);border:1px solid var(--border,#383d43);border-radius:7px;padding:.6rem;max-width:100%;min-width:0}.catalog-count{margin-top:-.6rem}.edition-select{grid-column:1/-1;display:flex;align-items:center;gap:.5rem;font-size:.82rem;color:var(--muted,#a3a8ae);min-width:0}.edition-select select{flex:1}.source-track-details{font-size:.85rem;color:var(--muted,#a3a8ae)}
   .album-save-status{grid-column:1/-1;margin:0;font-size:.82rem}
   .release-tracklist{max-height:14rem;overflow:auto;padding-left:1.7rem}.release-tracklist li{padding:.3rem}.release-tracklist li.possible-match{font-weight:700;color:var(--accent,#67c3a5)}.release-tracklist small{display:block}.source-tags,.source-coverage{list-style:none;padding:0;margin:.5rem 0;display:flex;flex-direction:column;gap:.45rem}.source-tags li,.source-coverage li{display:flex;flex-wrap:wrap;gap:.45rem;align-items:baseline}.source-tags small,.source-coverage small{flex-basis:100%;padding-left:.2rem}.source-coverage li{padding:.35rem 0;border-bottom:1px solid var(--border,#383d43)}

@@ -10,6 +10,7 @@
   import PlaylistSections from "./PlaylistSections.svelte";
   import FolderTree from "./FolderTree.svelte";
   import ActionMenu from "./ActionMenu.svelte";
+  import { NOTES_CHANGED_EVENT, notedPlaylistIds } from "./lib/notes";
   import type { MenuAnchorRect } from "./lib/menu-geometry";
   import {PLAYLIST_SECTION_DRAG_TYPE,type PlaylistSection} from "./lib/playlist-sections";
   const downloadsId="00000000-0000-4000-8000-000000000001";
@@ -223,6 +224,14 @@
     const ids = collections.filter(item => item.trackCount > 0 && !isTopPlaylist(item.id)).map(item => item.id);
     untrack(() => void loadPlaylistArtwork(ids));
     return () => { artworkRequest++; };
+  });
+  let notedPlaylists = $state(new Set<string>());
+  onMount(() => {
+    let alive = true;
+    const loadNoted = () => { void notedPlaylistIds().then(ids => { if (alive) notedPlaylists = ids; }).catch(() => {}); };
+    loadNoted();
+    window.addEventListener(NOTES_CHANGED_EVENT, loadNoted);
+    return () => { alive = false; window.removeEventListener(NOTES_CHANGED_EVENT, loadNoted); };
   });
   onMount(() => {
     stationArtworkActive = true;
@@ -482,7 +491,7 @@
         {#each filteredPersonalCollections as collection (collection.id)}
           <button draggable="true" ondragstart={(event)=>dragPlaylist(event,collection.id)} class="playlist-card collection-card" class:active={activeCollectionId === collection.id} onclick={() => { onPlaylist(collection.id); closeDrawer(); }} oncontextmenu={(event) => { if (onPlaylistContext) { event.preventDefault(); onPlaylistContext(collection.id, event); closeDrawer(); } }}>
             <span class="playlist-glyph collection-glyph" class:liked={collection.id===favoritesPlaylistId} aria-hidden="true"><PlaylistArtwork coverUrl={collection.artworkUrl} urls={playlistArtwork[collection.id] ?? []} fallback={collection.id===favoritesPlaylistId?"♥":"▤"} /></span>
-            <span class="playlist-copy"><strong>{collection.name}</strong><small>{collection.trackCount} {collection.trackCount === 1 ? "track" : "tracks"}</small></span>
+            <span class="playlist-copy"><strong>{collection.name}{#if notedPlaylists.has(collection.id)}<span class="playlist-note-badge" role="img" aria-label="Has a note" title="Has a note">✎</span>{/if}</strong><small>{collection.trackCount} {collection.trackCount === 1 ? "track" : "tracks"}</small></span>
           </button>
         {/each}
       </div>
@@ -507,7 +516,7 @@
               {#each source.collections.filter(collection => matchesSourceCollection(collection, source.label)) as collection (collection.id)}
                 <button draggable="true" ondragstart={(event)=>dragPlaylist(event,collection.id)} class="playlist-card collection-card imported-card" class:active={activeCollectionId === collection.id} onclick={() => { onPlaylist(collection.id); closeDrawer(); }} oncontextmenu={(event) => { if (onPlaylistContext) { event.preventDefault(); onPlaylistContext(collection.id, event); closeDrawer(); } }}>
                   <span class="playlist-glyph collection-glyph" aria-hidden="true"><PlaylistArtwork coverUrl={collection.artworkUrl} urls={playlistArtwork[collection.id] ?? []} /></span>
-                  <span class="playlist-copy"><strong>{collection.name}</strong><small>{collection.trackCount} {collection.trackCount === 1 ? "track" : "tracks"}</small></span>
+                  <span class="playlist-copy"><strong>{collection.name}{#if notedPlaylists.has(collection.id)}<span class="playlist-note-badge" role="img" aria-label="Has a note" title="Has a note">✎</span>{/if}</strong><small>{collection.trackCount} {collection.trackCount === 1 ? "track" : "tracks"}</small></span>
                 </button>
               {/each}
               {#if call && (source.id === "spotify" || source.id === "youtube")}<AccountPlaylistSidebar provider={source.id} enabled={Boolean(showAccountPlaylists[source.id])} {call} importedUrls={browserImports.map(item => item.sourceUrl)} filter={playlistFilter} onOpen={(url) => {onRemotePlaylist(source.id as "spotify" | "youtube",url);closeDrawer();}} />{/if}
@@ -549,6 +558,7 @@
 </aside>
 
 <style>
+  .playlist-note-badge{margin-left:5px;color:#e0a030;font-size:10px;font-weight:400}
   .library-sidebar {
     position: relative;
     grid-row: 1;

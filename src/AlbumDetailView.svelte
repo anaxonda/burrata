@@ -7,6 +7,7 @@
   import { onDestroy } from "svelte";
   import { call } from "./lib/api";
   import TrackList from "./TrackList.svelte";
+  import NoteCard from "./NoteCard.svelte";
   import TrackDurationFilter from "./TrackDurationFilter.svelte";
   import MenuIcon from "./MenuIcon.svelte";
   import { classicalTrackListRows, type WorkProgramme } from "./lib/classical-works";
@@ -296,6 +297,7 @@
       {/if}
     {/snippet}
   </ArtistBanner>
+  {#if albumTracks[0]?.album}<NoteCard kind="album" label={metadata.title} args={{ trackId: albumTracks[0].id }} heading="Album note" addLabel="Add album note" />{/if}
   <h2 class="album-tracks-title">Tracks <span>{visibleCount}</span></h2>
   <div class="track-controls sticky-toolbar compact-track-filter-bar">
     <input aria-label="Filter tracks" placeholder="Filter tracks" value={filterValue} oninput={event => onFilterChange?.(event.currentTarget.value)} />

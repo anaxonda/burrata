@@ -1,0 +1,106 @@
+<script lang="ts">
+  import { onMount } from "svelte";
+  import NoteBody from "./NoteBody.svelte";
+  import { openNoteEditor } from "./lib/note-editor";
+  import { LEVEL_LABEL, NOTES_CHANGED_EVENT, listNotes, removeNote, type Note, type NoteKind } from "./lib/notes";
+
+  let { query = "", onQuery }: { query?: string; onQuery: (query: string) => void } = $props();
+
+  const KIND_FILTERS: { value: "" | NoteKind; label: string }[] = [
+    { value: "", label: "All notes" },
+    { value: "track", label: "Tracks" },
+    { value: "album", label: "Albums" },
+    { value: "artist", label: "Artists" },
+    { value: "playlist", label: "Playlists" },
+    { value: "playlist_entry", label: "Playlist entries" },
+  ];
+  const pageSize = 50;
+  let items = $state<Note[]>([]);
+  let total = $state(0);
+  let nextCursor = $state<string | null>(null);
+  let kind = $state<"" | NoteKind>("");
+  let loading = $state(false);
+  let error = $state("");
+  let confirmDelete = $state("");
+  let generation = 0;
+
+  async function load(append = false) {
+    const request = ++generation;
+    loading = true; error = "";
+    try {
+      const page = await listNotes({ ...(kind ? { kind } : {}), ...(query.trim() ? { query: query.trim() } : {}), limit: pageSize, ...(append && nextCursor ? { cursor: nextCursor } : {}) });
+      if (request !== generation) return;
+      const received = Array.isArray(page?.notes) ? page.notes : [];
+      items = append ? [...items, ...received] : received;
+      total = typeof page?.total === "number" ? page.total : items.length;
+      nextCursor = page?.nextCursor ?? null;
+    } catch (reason) {
+      if (request === generation) error = reason instanceof Error ? reason.message : String(reason);
+    } finally {
+      if (request === generation) loading = false;
+    }
+  }
+  $effect(() => {
+    void kind; const text = query;
+    const timer = setTimeout(() => void load(), import.meta.env.MODE === "test" ? 0 : 200);
+    return () => { clearTimeout(timer); generation++; void text; };
+  });
+  onMount(() => {
+    const refresh = () => void load();
+    window.addEventListener(NOTES_CHANGED_EVENT, refresh);
+    return () => window.removeEventListener(NOTES_CHANGED_EVENT, refresh);
+  });
+  const edit = (note: Note) => openNoteEditor({ target: { kind: note.targetKind, label: note.targetLabel || LEVEL_LABEL[note.targetKind], args: { targetKey: note.targetKey } } });
+  async function remove(note: Note) {
+    if (confirmDelete !== note.id) { confirmDelete = note.id; return; }
+    confirmDelete = "";
+    try { await removeNote({ kind: note.targetKind, targetKey: note.targetKey }); }
+    catch (reason) { error = reason instanceof Error ? reason.message : String(reason); }
+  }
+</script>
+
+<section class="library-notes" aria-label="Notes">
+  <div class="controls">
+    <input type="search" aria-label="Filter notes" placeholder="Search note text or names…" value={query} oninput={event => onQuery(event.currentTarget.value)} />
+    <select aria-label="Note type" bind:value={kind}>{#each KIND_FILTERS as filter (filter.value)}<option value={filter.value}>{filter.label}</option>{/each}</select>
+    <small>{items.length} of {total} notes</small>
+  </div>
+  {#if error}<p role="alert">{error}</p><button onclick={() => void load()}>Retry</button>{/if}
+  {#if loading && !items.length}<p role="status">Loading notes…</p>{/if}
+  {#if !loading && !error && !items.length}
+    <p>{query.trim() || kind ? "No notes match this filter." : "No notes yet. Use a track's ⋯ menu and choose Add note…"}</p>
+  {/if}
+  <ul>
+    {#each items as note (note.id)}
+      <li>
+        <header>
+          <span class={`kind kind-${note.targetKind}`}>{LEVEL_LABEL[note.targetKind]}</span>
+          <strong title={note.targetLabel}>{note.targetLabel || "Untitled target"}</strong>
+          <span class="actions">
+            <button type="button" onclick={() => edit(note)}>Edit</button>
+            <button type="button" class="danger" onclick={() => void remove(note)}>{confirmDelete === note.id ? "Confirm delete" : "Delete"}</button>
+          </span>
+        </header>
+        <NoteBody body={note.body} />
+      </li>
+    {/each}
+  </ul>
+  {#if nextCursor}<button disabled={loading} onclick={() => void load(true)}>Load more</button>{/if}
+</section>
+
+<style>
+  .library-notes{display:flex;flex-direction:column;gap:.75rem;min-width:0}
+  .controls{display:flex;flex-wrap:wrap;align-items:center;gap:.5rem}
+  .controls input{min-width:160px;flex:0 1 360px}
+  .controls small{color:var(--muted)}
+  ul{list-style:none;margin:0;padding:0;display:flex;flex-direction:column}
+  li{padding:.5rem .4rem;border-bottom:1px solid var(--line)}
+  li:hover{background:color-mix(in srgb,var(--raised) 72%,transparent)}
+  header{display:flex;align-items:baseline;gap:.6rem;min-width:0;margin-bottom:.2rem;font-size:13px}
+  header strong{min-width:0;flex:1 1 auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .kind{flex:none;padding:0 6px;border:1px solid var(--line);border-radius:999px;font-size:11px;color:var(--muted)}
+  .kind-track{color:#e0a030}.kind-playlist_entry{color:#4a90e2}.kind-album{color:#3fb8a8}.kind-artist{color:#c77dd6}
+  .actions{display:flex;gap:.25rem;flex:none}
+  .actions button{padding:0 6px;border:0;background:transparent;color:var(--accent);font-size:12px;cursor:pointer}
+  .actions .danger{color:var(--danger,#e79a93)}
+</style>

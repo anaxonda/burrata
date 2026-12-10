@@ -14,6 +14,8 @@
   import LibraryComposers from './LibraryComposers.svelte';
   import type { ComposerArtistTarget } from './lib/classical-library';
   import LibraryBookmarks from './LibraryBookmarks.svelte';
+  import LibraryNotes from './LibraryNotes.svelte';
+  import AlbumNoteBadge from './AlbumNoteBadge.svelte';
   import type { SeekBookmarkMarker, TrackBookmark } from './lib/track-bookmarks';
   import LocalAlbumMatch from './LocalAlbumMatch.svelte';
   import { parseDurationBound } from './lib/track-sort';
@@ -189,6 +191,7 @@
   }
   const worksView = $derived(browserState.tab === 'works' && !browserState.entity);
   const bookmarksView = $derived(browserState.tab === 'bookmarks' && !browserState.entity);
+  const notesView = $derived(browserState.tab === 'notes' && !browserState.entity);
   const familyProvider = $derived.by(() => {
     if (!browserState.familyListingId || !tracks.length) return null;
     const provider = tracks[0]?.provider;
@@ -402,7 +405,7 @@
     queryKey; trackActionGeneration++; trackActionPending = ''; trackActionError = '';
     resetListedAlbums();
     let timer: ReturnType<typeof setTimeout> | undefined;
-    if (!worksView && !bookmarksView) untrack(() => {
+    if (!worksView && !bookmarksView && !notesView) untrack(() => {
       const snapshot = { ...browserState };
       const typed = lastLoadedQuery !== null && snapshot.query !== lastLoadedQuery && snapshot.query.trim() !== '';
       lastLoadedQuery = snapshot.query;
@@ -412,7 +415,7 @@
     return () => { if (timer) clearTimeout(timer); generation++; trackActionGeneration++; trackActionPending = ''; resetListedAlbums(); };
   });
   onMount(() => {
-    const refresh = () => { if (worksView || bookmarksView) return; scopeRevision++; trackActionGeneration++; trackActionPending = ''; trackActionError = ''; resetListedAlbums(); void load({ ...browserState }); };
+    const refresh = () => { if (worksView || bookmarksView || notesView) return; scopeRevision++; trackActionGeneration++; trackActionPending = ''; trackActionError = ''; resetListedAlbums(); void load({ ...browserState }); };
     window.addEventListener('library-changed', refresh);
     // The backend rebuilt stale artists/albums in the background; show the new projection.
     window.addEventListener('library-entities-refreshed', refresh);
@@ -431,7 +434,9 @@
 </script>
 
 <section class="library-browser" aria-label="Saved library" bind:this={scrollElement} onscroll={() => onStateChange({ ...browserState, scroll: scrollElement.scrollTop })}>
-  {#if bookmarksView}
+  {#if notesView}
+    <LibraryNotes query={browserState.query} onQuery={query => change({ query })} />
+  {:else if bookmarksView}
     <LibraryBookmarks {call} {libraryServers} entitySource={browserState.entitySource} onEntitySource={entitySource => change({ entitySource })} query={browserState.query} onQuery={query => change({ query })} onPlayBookmark={bookmark => onPlayBookmark?.(bookmark)} {onSaveBookmark} />
   {:else if worksView}
     <LibraryComposers {call} {browserState} {libraryServers} {showCatalogProviderFilter} {onOpenComposerArtist} onStateChange={onStateChange}
@@ -536,6 +541,7 @@
               listedAlbumCount(edition), listedOwnership.label(edition.id), edition.explicitlySaved ? 'Saved album' : null,
               group.entries.length > 1 ? `${countLabel(group.entries.length, 'version')} · ${countLabel(sourceCount, 'source')}` : null,
             ].filter(Boolean).join(' · ')}</small>
+            {#if edition.artist && edition.name}<AlbumNoteBadge artist={edition.artist} album={edition.name} />{/if}
           {/snippet}
           {#snippet menu()}
             {#if group.entries.length > 1}

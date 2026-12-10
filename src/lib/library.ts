@@ -73,7 +73,7 @@ export function groupLibraryEntities(items: readonly LibraryEntity[]): LibraryEn
   return [...groups].map(([key, entries]) => ({ key, entries }));
 }
 export interface LibraryBrowserState {
-  tab: 'tracks' | 'artists' | 'albums' | 'works' | 'bookmarks' | 'subsonic';
+  tab: 'tracks' | 'artists' | 'albums' | 'works' | 'bookmarks' | 'notes' | 'subsonic';
   workKey?: string | null;
   /** Composers tab: the open composer identity (see classical-library.ts). */
   composerKey?: string | null;

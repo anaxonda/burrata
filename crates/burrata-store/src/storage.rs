@@ -33,6 +33,8 @@ pub mod local_albums;
 mod local_match_tests;
 #[path = "storage_local_matches.rs"]
 pub mod local_matches;
+#[path = "storage_notes.rs"]
+pub mod notes;
 #[path = "storage_playlist_artwork.rs"]
 mod playlist_artwork;
 #[path = "storage_server_library.rs"]
@@ -1722,6 +1724,7 @@ impl Store {
         }
         server_library::initialize(&conn)?;
         bookmarks::initialize(&conn)?;
+        notes::initialize(&conn)?;
         mark(crate::startup_phases::Phase::Migrations);
         backfill_asset_durations(&conn)?;
         // Cache budget checks and LRU eviction intentionally exclude library
@@ -5640,6 +5643,36 @@ impl Store {
                 };
                 if let Some(rank) = library_search_rank(&text, &terms) {
                     ranked.push((rank, rowid));
+                }
+            }
+        }
+        // Track notes are searchable too: a library track whose note contains
+        // every term is a result, ranked below metadata matches.
+        if !terms.is_empty() {
+            let note_filter = terms
+                .iter()
+                .map(|_| "lower(n.body) LIKE ? ESCAPE '\\'")
+                .collect::<Vec<_>>()
+                .join(" AND ");
+            let note_sql = format!(
+                "SELECT l.rowid FROM notes n JOIN catalog_listings l ON l.id=l.recording_id AND l.recording_id=n.target_key
+                 WHERE n.target_kind='track' AND {membership} AND {note_filter}"
+            );
+            let patterns = terms
+                .iter()
+                .map(|term| notes::like_pattern(term))
+                .collect::<Vec<_>>();
+            let mut stmt = conn.prepare(&note_sql).map_err(err)?;
+            let rowids = stmt
+                .query_map(rusqlite::params_from_iter(patterns.iter()), |row| {
+                    row.get::<_, i64>(0)
+                })
+                .map_err(err)?
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .map_err(err)?;
+            for rowid in rowids {
+                if !ranked.iter().any(|(_, existing)| *existing == rowid) {
+                    ranked.push((0, rowid));
                 }
             }
         }

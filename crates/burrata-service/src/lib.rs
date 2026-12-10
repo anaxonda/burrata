@@ -23,6 +23,7 @@ pub mod events_http;
 mod frontend;
 pub mod handlers;
 mod hosts;
+pub mod notes;
 pub mod policy;
 mod registry;
 pub mod shared;

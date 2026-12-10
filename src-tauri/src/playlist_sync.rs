@@ -1269,10 +1269,46 @@ fn portable_playlist_input_for_purpose(
     let tracks = store.list_tracks("collection", Some(collection_id))?;
     let mut input =
         portable_playlist_input_for_tracks_base(store, collection_id, collection.name, &tracks)?;
+    attach_user_notes(store, collection_id, purpose, &mut input)?;
     if purpose == crate::portable_playlist::PlaylistPurpose::LocalMirror {
         attach_local_mirror_resources(store, &mut input, &tracks)?;
     }
     Ok(input)
+}
+
+/// Carry the user's notes into the export: entry notes fill an entry's note
+/// (which the writer only emits when notes are included), and the playlist's
+/// note becomes its description unless a share-purpose export is requested.
+fn attach_user_notes(
+    store: &Store,
+    collection_id: &str,
+    purpose: crate::portable_playlist::PlaylistPurpose,
+    input: &mut crate::portable_playlist::PlaylistInput,
+) -> Result<()> {
+    let prefix = format!("{collection_id}/");
+    for note in store.list_playlist_entry_notes(collection_id)? {
+        let Some(occurrence) = note.target_key.strip_prefix(&prefix) else {
+            continue;
+        };
+        if let Some(entry) = input
+            .entries
+            .iter_mut()
+            .find(|entry| entry.id == occurrence && entry.note.is_none())
+        {
+            entry.note = Some(note.body);
+        }
+    }
+    if purpose != crate::portable_playlist::PlaylistPurpose::Share && input.description.is_none() {
+        if let Some(note) = store.get_note("playlist", collection_id)? {
+            // The portable format caps a description at 4 KiB.
+            let mut end = note.body.len().min(4000);
+            while !note.body.is_char_boundary(end) {
+                end -= 1;
+            }
+            input.description = Some(note.body[..end].to_owned());
+        }
+    }
+    Ok(())
 }
 
 fn portable_playlist_input_for_tracks(

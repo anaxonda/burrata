@@ -33,10 +33,10 @@ function render(props: Record<string, unknown> = {}) {
 
 describe("AlbumDetailView", () => {
   it("uses one evidence batch for an album count and track badges", async () => {
-    vi.mocked(call).mockResolvedValueOnce([
+    vi.mocked(call).mockImplementation(async (command: string) => command === "local_ownership" ? [
       { kind: "track", status: "owned", localAssetId: "a-local", copies: 2 },
       { kind: "track", status: "ambiguous" },
-    ]);
+    ] : undefined);
     const tracks = [trackA, trackB];
     const target = render({ albumTracks: tracks, trackListProps: { tracks } });
     await vi.waitFor(() => expect(target.textContent).toContain("1 of 2 owned"));
