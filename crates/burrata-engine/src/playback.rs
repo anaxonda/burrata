@@ -7012,6 +7012,7 @@ impl PlaybackService {
                 json!({
                     "windowSeconds":window_seconds,"generation":owner.generation,
                     "localSource":track.local_path.is_some(),
+                    "directOwnSource":burrata_providers::playback_sources::known_direct_youtube_source(&track),
                 }),
             );
             let mut updates = service.subscribe();
@@ -7019,7 +7020,9 @@ impl PlaybackService {
             // Use the full idle lead time to warm stable provider results.
             // This remains explicitly search/identity-only; the 45s deadline
             // does not authorize returning an old signed URL at handoff.
-            if !manual && track.local_path.is_none() && candidate.is_none() {
+            let direct_own_source =
+                burrata_providers::playback_sources::known_direct_youtube_source(&track);
+            if !manual && track.local_path.is_none() && candidate.is_none() && !direct_own_source {
                 let background_service = service.clone();
                 let background_track = track.clone();
                 let background_owner_cancel = cancel.clone();

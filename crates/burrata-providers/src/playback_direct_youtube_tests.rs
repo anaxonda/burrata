@@ -731,3 +731,78 @@ async fn pinned_caption_changes_do_not_relax_video_url_duration_or_presence_chec
         assert_eq!(calls.load(Ordering::SeqCst), 0, "{mismatch}");
     }
 }
+
+fn youtube_music_album_row() -> (Track, Candidate) {
+    let (_directory, _manager, mut track, mut candidate, _trace) = fixture();
+    track.title = "Hussle & Motivate".into();
+    track.artist = "Nipsey Hussle".into();
+    track.duration_seconds = Some(259.);
+    track.provenance = json!({"catalogProvider":"youtube-music","albumBrowseId":"MPREb_fixture"});
+    candidate.title = track.title.clone();
+    candidate.duration_seconds = track.duration_seconds;
+    (track, candidate)
+}
+
+#[test]
+fn known_youtube_music_video_id_is_a_direct_own_source_for_next_preparation() {
+    let (track, _) = youtube_music_album_row();
+    assert!(known_direct_youtube_source(&track));
+    // Identity-less rows and local files keep the search/identity gate.
+    let mut spotify = track.clone();
+    spotify.id = "spotify:abc".into();
+    spotify.provider = "spotify".into();
+    spotify.provider_id = "abc".into();
+    spotify.source_url = String::new();
+    assert!(!known_direct_youtube_source(&spotify));
+    let mut local = track.clone();
+    local.local_path = Some("/music/a.flac".into());
+    assert!(!known_direct_youtube_source(&local));
+    // Scheduled preparation gets the same bounded direct opportunity as a live start.
+    let started = tokio::time::Instant::now();
+    let handoff = started + Duration::from_secs(40);
+    let scheduled = SourceTrace::new(Some("preparation:fixture".into()), None, None)
+        .with_preload_resolution(PreloadResolution::Scheduled { handoff });
+    assert!(
+        explicit_youtube_direct_opportunity(&scheduled, PlaybackDeadline::at(handoff), true)
+            .is_some()
+    );
+}
+
+#[tokio::test]
+async fn next_preparation_direct_path_applies_the_long_video_rule_without_search() {
+    for (fresh, accepted) in [(259., true), (275., true), (469., false)] {
+        let (track, candidate) = youtube_music_album_row();
+        let (_directory, manager, _, _, _) = fixture();
+        let started = tokio::time::Instant::now();
+        let handoff = started + Duration::from_secs(40);
+        let trace = SourceTrace::new(Some("preparation:fixture".into()), None, None)
+            .with_preload_resolution(PreloadResolution::Scheduled { handoff });
+        let (_stop, cancel) = watch::channel(false);
+        let mut resolved = response();
+        resolved.audio.duration_seconds = Some(fresh);
+        resolved.audio.resolved_title = Some("Nipsey Hussle - Hussle & Motivate".into());
+        let validated = AtomicUsize::new(0);
+        let result = try_direct_youtube_explicit_with_opportunity(
+            &manager,
+            &track,
+            &candidate,
+            true,
+            cancel,
+            &trace,
+            PlaybackDeadline::at(handoff),
+            direct_youtube_opportunity_deadline,
+            move |_, _, _| async move { Ok(resolved) },
+            |audio, _, _, _| {
+                validated.fetch_add(1, Ordering::SeqCst);
+                async { Ok(audio) }
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(result.is_some(), accepted, "fresh {fresh}");
+        assert_eq!(
+            trace.overlong_pinned_rejected.load(Ordering::Relaxed),
+            !accepted
+        );
+    }
+}
