@@ -122,6 +122,24 @@ mod tests {
     }
 
     #[test]
+    fn ui_driving_commands_say_so_and_others_do_not() {
+        let ui: Vec<_> = registry().list().iter().filter(|s| s.drives_ui()).collect();
+        assert_eq!(ui.len(), 16);
+        for spec in ui {
+            assert!(
+                spec.description.starts_with(crate::UI_CONTROL_PREFIX),
+                "{} must start with the UI notice",
+                spec.name
+            );
+        }
+        assert!(registry()
+            .list()
+            .iter()
+            .filter(|s| !s.drives_ui())
+            .all(|s| !s.description.starts_with("Changes what the user sees")));
+    }
+
+    #[test]
     fn schemas_are_objects() {
         for spec in registry().list() {
             assert_eq!(spec.input_schema["type"], "object", "{}", spec.name);

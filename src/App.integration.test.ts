@@ -2934,6 +2934,15 @@ describe("saved recording navigation", () => {
     expect(mocks.call.mock.calls.some(([command]) => ["import_chart", "import_collection_url"].includes(String(command)))).toBe(false);
   });
 
+  it("tells the user when an agent drives the UI", async () => {
+    const instance = mount(App, { target: document.body });
+    unmountApp = () => { void unmount(instance); };
+    await settle();
+    eventHandlers.get("automation-ui-control")?.({event:"automation-ui-control",id:9,payload:{tool:"navigate_ui"}});
+    await settle();
+    expect(document.querySelector(".banner.notice")?.textContent).toContain("An agent is controlling the app");
+  });
+
   it("requeries an exact prefix when a cached row was deleted during refresh", async () => {
     savedChartTracks = [savedTrack, secondTrack];
     const instance = mount(App, { target: document.body });

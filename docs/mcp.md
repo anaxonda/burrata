@@ -88,6 +88,10 @@ Run the real-client transport and authentication regression tests with:
 npm run test:mcp
 ```
 
+### UI-driving tools are off by default
+
+Tools that act on the visible window (`search_ui`, `navigate_ui`, `capture_main_ui`, `inspect_playback_layout`, `resize_app_window`, `set_player_panel`, `interact_queue_ui`, the search-card tools, `play_search_result`, the loaded-release and loaded-playlist download tools and the provider login helpers) are hidden from `/automation/tools`, `/v1/tools`, `/v1/commands`, the MCP listing and `burrata-cli tools`, and calls to them fail with `UI_CONTROL_DISABLED`, unless the user turns on **Settings > Integrations > Allow agents to drive the UI** (setting `automationUiControl`, default off). Their descriptions start with "Changes what the user sees in the app; for data use discover_music, search_tracks or search_library." While one runs, the app shows "An agent is controlling the app". Qualification scripts that use these tools must enable the setting first. From a shell use `~/.local/bin/burrata-cli`, not the AppImage.
+
 ## Connect a client
 
 The snippets below show configuration only. They do not edit a client's configuration. Replace `/absolute/path/to/burrata` with the repository path where `npm install` has been run.

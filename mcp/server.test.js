@@ -78,6 +78,8 @@ test('stdio proxy registers app tools and forwards authenticated calls using the
 
   try {
     await client.connect(transport);
+    assert.match(client.getInstructions() ?? '', /burrata-cli/);
+    assert.match(client.getInstructions() ?? '', /Allow agents to drive the UI/);
     const listing = await client.listTools();
     assert.deepEqual(listing.tools.map((tool) => tool.name), ['library_search', 'get_bridge_status']);
     assert.deepEqual(listing.tools[0].inputSchema.required, ['query']);

@@ -1009,7 +1009,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
   setContext<FavoriteMembership>(FAVORITE_MEMBERSHIP, isFavorite);
   let shortcutSlot = $state<number|null>(null);
   let persistedMusicDirectory = $state("");
-  let automationPermissions = $state({ control: true, manage: false });
+  let automationPermissions = $state({ control: true, manage: false, uiControl: false });
   let playerHeight = $state(96);
   let playerWidth = $state(0);
   const playbarLayout = $derived(playbarTier(playerWidth));
@@ -5789,7 +5789,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     await call<PlaybackStateAck|undefined>("automation_playback_complete", { requestId: request.requestId, playback: envelope.playback, error: failure }).then(ack=>automationPlaybackPublisher.acknowledge(envelope,ack)).catch(() => {});
   }
   async function saveAutomationPermissions() {
-    await run(async () => { const result = await call<{permissions: {control: boolean; manage: boolean}}>("set_automation_permissions", { ...automationPermissions }); automationPermissions = result.permissions; });
+    await run(async () => { const result = await call<{permissions: {control: boolean; manage: boolean; uiControl?: boolean}}>("set_automation_permissions", { ...automationPermissions }); automationPermissions = { ...automationPermissions, ...result.permissions }; });
   }
   function openPlayerPanel(panel: "info" | "queue" | "downloads" | null, track?: Track) {
     if (panel === "downloads") showFullNowPlaying = false;
@@ -9662,8 +9662,9 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
         radioStations=stations;
         if(!stations.some(station=>station.id===selectedRadioStationId))selectedRadioStationId=stations[0]?.id??"";
       });
+      register<unknown>("automation-ui-control", () => setNotice("An agent is controlling the app"));
       register<unknown>("automation-library-changed", () => { void refreshRemotePlaylistBindings(); void call<typeof browserImports>("list_browser_imports").then(value => browserImports = value).catch(() => {}); void refreshFavorites().catch(()=>{}); void runPeriodicPlaylistSyncFallback(() => call<boolean>("playlist_watcher_running"), syncMirrors); requestLocalPrefixRefresh(undefined, true); });
-      deferred(() => void call<{permissions: {control: boolean; manage: boolean}}>("get_automation_status").then((status) => { if (status?.permissions) automationPermissions = status.permissions; }).catch(() => {}));
+      deferred(() => void call<{permissions: {control: boolean; manage: boolean; uiControl?: boolean}}>("get_automation_status").then((status) => { if (status?.permissions) automationPermissions = { ...automationPermissions, ...status.permissions }; }).catch(() => {}));
 
       register<{ assetId: string; inputHash?: string; version?: number; status: string; bpm?: number | null; key?: string | null; error?: string; payload?: Record<string, unknown> | null }>("analysis-progress", (status) => {
         analysisStatuses = [...analysisStatuses.filter((item) => item.assetId !== status.assetId), status];
@@ -10486,6 +10487,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
           <div id="assistant-permissions-settings">
             <SettingRow label="Allow playback and playlist changes"><input type="checkbox" class="setting-switch" bind:checked={automationPermissions.control} onchange={()=>void saveAutomationPermissions()} /></SettingRow>
             <SettingRow label="Allow downloads and audio analysis"><input type="checkbox" class="setting-switch" bind:checked={automationPermissions.manage} onchange={()=>void saveAutomationPermissions()} /></SettingRow>
+            <SettingRow label="Allow agents to drive the UI"><input type="checkbox" class="setting-switch" bind:checked={automationPermissions.uiControl} onchange={()=>void saveAutomationPermissions()} /></SettingRow>
           </div>
         </ReleaseSetup>
         {:else if settingsCategory === "advanced"}

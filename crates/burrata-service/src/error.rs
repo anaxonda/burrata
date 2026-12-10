@@ -25,10 +25,11 @@ pub enum ErrorCode {
     Unauthorized,
     UnknownTool,
     Unsupported,
+    UiControlDisabled,
 }
 
 impl ErrorCode {
-    pub const ALL: [ErrorCode; 19] = [
+    pub const ALL: [ErrorCode; 20] = [
         ErrorCode::Busy,
         ErrorCode::Cancelled,
         ErrorCode::FrontendNotReady,
@@ -48,6 +49,7 @@ impl ErrorCode {
         ErrorCode::Unauthorized,
         ErrorCode::UnknownTool,
         ErrorCode::Unsupported,
+        ErrorCode::UiControlDisabled,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -71,6 +73,7 @@ impl ErrorCode {
             ErrorCode::Unauthorized => "UNAUTHORIZED",
             ErrorCode::UnknownTool => "UNKNOWN_TOOL",
             ErrorCode::Unsupported => "UNSUPPORTED",
+            ErrorCode::UiControlDisabled => "UI_CONTROL_DISABLED",
         }
     }
 

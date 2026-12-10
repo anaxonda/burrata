@@ -43,4 +43,4 @@ pub use hosts::{
     YouTubeSupportHost,
 };
 pub use registry::{Registry, RegistryError};
-pub use spec::{CommandSpec, Scope, Surfaces, DEFAULT_TIMEOUT_MS};
+pub use spec::{CommandSpec, Scope, Surfaces, DEFAULT_TIMEOUT_MS, UI_CONTROL_PREFIX};

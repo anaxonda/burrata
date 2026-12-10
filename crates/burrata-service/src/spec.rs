@@ -90,7 +90,17 @@ pub struct CommandSpec {
     pub timeout_ms: u32,
 }
 
+/// Description prefix of every command that drives the visible UI.
+pub const UI_CONTROL_PREFIX: &str =
+    "Changes what the user sees in the app; for data use discover_music, search_tracks or search_library.";
+
 impl CommandSpec {
+    /// True when the command acts on the user's visible window. Surfaces hide
+    /// these, and refuse calls to them, unless the user allows UI control.
+    pub fn drives_ui(&self) -> bool {
+        self.effects.contains(crate::Effect::UiBridge)
+    }
+
     pub fn new(name: impl Into<String>, description: impl Into<String>, scope: Scope) -> Self {
         Self {
             name: name.into(),

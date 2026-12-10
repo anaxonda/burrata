@@ -202,8 +202,13 @@ async function callAppTool(name, args, discoveryPath, toolTimeouts) {
   }
 }
 
+export const SERVER_INSTRUCTIONS =
+  'Burrata music app. For music data use discover_music, search_tracks, search_library, get_playlist, get_release_tracks and get_remote_album_tracks; they never change what the user sees. ' +
+  'UI tools (search_ui, navigate_ui and similar, described as "Changes what the user sees in the app") are hidden unless the user enables "Allow agents to drive the UI" in Burrata settings. ' +
+  'From a shell use ~/.local/bin/burrata-cli (for example `burrata-cli tools`); do not run the AppImage as a CLI (it needs --appimage-extract-and-run).';
+
 export function createServer(tools, discoveryPath = defaultDiscoveryPath()) {
-  const server = new McpServer({ name: 'burrata', version: VERSION });
+  const server = new McpServer({ name: 'burrata', version: VERSION }, { instructions: SERVER_INSTRUCTIONS });
   const toolTimeouts = Object.fromEntries(tools.filter((tool) => Number.isInteger(tool.timeoutMs)).map((tool) => [tool.name, tool.timeoutMs]));
   for (const tool of tools) {
     if (tool.name === BRIDGE_STATUS_TOOL) continue;

@@ -52,6 +52,14 @@ use tokio::sync::oneshot;
 use uuid::Uuid;
 
 const PERMISSIONS_KEY: &str = "automation.permissions.v1";
+/// Setting: let agents drive the visible UI (UiBridge tools). Off by default.
+const UI_CONTROL_KEY: &str = "automationUiControl";
+/// Steering text for agents, returned by `get_capabilities` and mirrored in the
+/// MCP server instructions (mcp/server.js).
+const CAPABILITIES_GUIDANCE: &str = "Use data tools (discover_music, search_tracks, search_library, get_playlist, get_release_tracks, get_remote_album_tracks) for music data; they never change what the user sees. UI tools (search_ui, navigate_ui and similar) change the visible app and are off unless the user enables \"Allow agents to drive the UI\". From a shell, use ~/.local/bin/burrata-cli (not the AppImage; it needs --appimage-extract-and-run to run as a CLI).";
+
+/// Event the webview shows as a brief "An agent is controlling the app" notice.
+pub const UI_CONTROL_EVENT: &str = "automation-ui-control";
 const MAX_PAGE: usize = 100;
 const AUTOMATION_REQUEST_BODY_LIMIT: usize =
     crate::discovery::MAX_DISCOVERY_CURSOR_LENGTH + 64 * 1024;
@@ -4817,18 +4825,38 @@ impl AutomationService {
             )
             .map_err(|e| e.to_string())
     }
-    pub fn set_permission_values(&self, control: bool, manage: bool) -> Result<Value, String> {
+    /// Whether the user allows agents to drive the visible UI.
+    pub fn ui_control_enabled(&self) -> bool {
+        matches!(
+            self.store.get_json_preference(UI_CONTROL_KEY),
+            Ok(Some(Value::Bool(true)))
+        )
+    }
+    pub fn set_ui_control(&self, enabled: bool) -> Result<(), String> {
+        self.store
+            .set_json_preference(UI_CONTROL_KEY, &json!(enabled))
+            .map_err(|e| e.to_string())
+    }
+    pub fn set_permission_values(
+        &self,
+        control: bool,
+        manage: bool,
+        ui_control: Option<bool>,
+    ) -> Result<Value, String> {
         self.set_permissions(AutomationPermissions {
             read: true,
             control,
             manage,
         })?;
+        if let Some(enabled) = ui_control {
+            self.set_ui_control(enabled)?;
+        }
         Ok(self.status())
     }
     pub fn status(&self) -> Value {
         let p = self.permissions().unwrap_or_default();
         let state = self.playback_snapshot();
-        let mut status = json!({"running":true,"permissions":{"read":p.read,"control":p.control,"manage":p.manage},"playback":state.clone()});
+        let mut status = json!({"running":true,"permissions":{"read":p.read,"control":p.control,"manage":p.manage,"uiControl":self.ui_control_enabled()},"playback":state.clone()});
         if let Ok(settings) = self.store.settings() {
             insert_automation_matching_level(&mut status, &settings);
         }
@@ -6461,13 +6489,16 @@ impl AutomationService {
             }),
             None => None,
         };
+        let ui_control = self.ui_control_enabled();
         let tools = tool_definitions()
             .iter()
+            .filter(|tool| ui_control || !tool["name"].as_str().is_some_and(drives_ui))
             .map(|tool| json!({"name":tool["name"],"scope":tool["scope"]}))
             .collect::<Vec<_>>();
         Ok(
             json!({"contractVersion":1,"schemaVersion":1,"playbackPublisherProtocol":PLAYBACK_PUBLISHER_PROTOCOL,
-            "tools":tools, "features":{"managedSessions":managed,"soulseekConfigured":soulseek,"youtubeSupportVersion":youtube_support}}),
+            "tools":tools, "guidance":CAPABILITIES_GUIDANCE,
+            "features":{"managedSessions":managed,"soulseekConfigured":soulseek,"youtubeSupportVersion":youtube_support,"uiControl":ui_control}}),
         )
     }
 
@@ -7363,6 +7394,9 @@ async fn list_tools(
     };
     let mut tools = tool_definitions();
     tools.retain(|tool| scope.allows(tool["scope"].as_str()));
+    if !s.ui_control_enabled() {
+        tools.retain(|tool| !tool["name"].as_str().is_some_and(drives_ui));
+    }
     (StatusCode::OK, Json(json!({"tools":tools})))
 }
 /// Opt-in detailed listing: every tool definition plus effects, surfaces,
@@ -7381,10 +7415,12 @@ async fn list_commands(
             }.payload(None)})),
         );
     };
+    let ui_control = s.ui_control_enabled();
     let commands: Vec<Value> = burrata_service::catalog::registry()
         .list()
         .iter()
         .filter(|spec| scope.principal().allows(Some(spec.scope)))
+        .filter(|spec| ui_control || !spec.drives_ui())
         .map(burrata_service::CommandSpec::command_definition)
         .collect();
     (StatusCode::OK, Json(json!({"tools":commands})))
@@ -7444,6 +7480,12 @@ impl burrata_service::Handler for AutomationService {
             }
             .into());
         }
+        if spec.drives_ui() && !self.ui_control_enabled() {
+            return Err(burrata_service::CommandError::new(
+                burrata_service::ErrorCode::UiControlDisabled,
+                "Agents may not drive the app's UI. Use discover_music, search_tracks or search_library for data, or ask the user to turn on \"Allow agents to drive the UI\" in Settings > Automation.",
+            ));
+        }
         Ok(())
     }
 
@@ -7463,6 +7505,9 @@ impl burrata_service::Handler for AutomationService {
                 if let Some(object) = arguments.as_object_mut() {
                     object.insert("dryRun".into(), json!(true));
                 }
+            }
+            if spec.drives_ui() {
+                let _ = self.emit_event(UI_CONTROL_EVENT, json!({"tool": spec.name}));
             }
             self.execute(&spec.name, arguments)
                 .await
@@ -7545,6 +7590,12 @@ fn insert_automation_matching_level(status: &mut Value, settings: &Settings) {
     }
 }
 
+fn drives_ui(name: &str) -> bool {
+    burrata_service::catalog::registry()
+        .lookup(name)
+        .is_some_and(burrata_service::CommandSpec::drives_ui)
+}
+
 /// Every automation tool as `/automation/tools` publishes it, in registry
 /// order. The metadata lives in `burrata-service` (`data/commands.json`).
 fn tool_definitions() -> Vec<Value> {
@@ -7558,6 +7609,30 @@ fn tool_definitions() -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ui_driving_tools_are_identified_from_registry_effects() {
+        for name in [
+            "search_ui",
+            "navigate_ui",
+            "capture_main_ui",
+            "resize_app_window",
+        ] {
+            assert!(drives_ui(name), "{name}");
+        }
+        for name in [
+            "search_library",
+            "discover_music",
+            "get_playlist",
+            "no_such_tool",
+        ] {
+            assert!(!drives_ui(name), "{name}");
+        }
+        assert_eq!(
+            burrata_service::ErrorCode::UiControlDisabled.as_str(),
+            "UI_CONTROL_DISABLED"
+        );
+    }
 
     /// `/automation/tools` is served from the burrata-service registry. The
     /// fixture was generated from the pre-registry `tool_definitions()`

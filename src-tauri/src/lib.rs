@@ -4478,8 +4478,11 @@ fn set_automation_permissions(
     state: State<'_, AppState>,
     control: bool,
     manage: bool,
+    ui_control: Option<bool>,
 ) -> Result<serde_json::Value> {
-    state.automation.set_permission_values(control, manage)
+    state
+        .automation
+        .set_permission_values(control, manage, ui_control)
 }
 #[tauri::command]
 async fn migrate_native_playback(
