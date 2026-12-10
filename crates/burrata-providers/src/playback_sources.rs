@@ -12892,6 +12892,26 @@ async fn audio_fingerprint_rescue(
     if !crate::acoustid_verification::metadata_only_blockers(&rejection.assessment) {
         return None;
     }
+    // An official release placed at the requested album slot with the
+    // requested runtime is exact proof; no fingerprint lookup is needed.
+    if !trace.release_recovery_nomination
+        && policy_matching::official_release_proof(track, &rejection)
+    {
+        if let Some(proof) = policy_matching::accept_with_official_release(
+            track,
+            candidate,
+            rejection.clone(),
+            settings.matching_level,
+            Some(store),
+        ) {
+            trace.event(
+                "official_release_proof",
+                &candidate.provider,
+                json!({"sourceFingerprint": source_diagnostic_fingerprint(candidate)}),
+            );
+            return Some(proof);
+        }
+    }
     let started = Instant::now();
     // Keep the usual fallback reserve for the next candidate or provider.
     let reserve = if trace.release_recovery_nomination {
