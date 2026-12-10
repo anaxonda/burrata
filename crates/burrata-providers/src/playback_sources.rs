@@ -5299,7 +5299,10 @@ async fn resolve_inner_prepared_ordinary_primary(
         // Other saved links keep the existing delayed parallel fallback.
         let own_source = candidate_is_own_provider_source(track, &linked);
         let linked_deadline = if own_source && deadline.remaining() > Duration::from_secs(4) {
-            PlaybackDeadline::at(deadline.cap(deadline.remaining() / 2))
+            PlaybackDeadline::at(deadline.cap(own_source_first_attempt_budget(
+                deadline.remaining(),
+                linked.provider == "youtube",
+            )))
         } else {
             deadline
         };
@@ -5595,6 +5598,18 @@ async fn resolve_ordinary_streaming_sources(
 /// be accessed, instead of reporting that no audio results were found.
 pub const SOURCE_ACCESS_REFUSED: &str =
     "YouTube refused the audio stream; retry or choose another source";
+/// One slow default-client extraction must not take half the startup deadline:
+/// the alternate-client retry and the search fallback need their own time.
+const OWN_SOURCE_YOUTUBE_FIRST_ATTEMPT_MAX: Duration = Duration::from_secs(7);
+
+fn own_source_first_attempt_budget(remaining: Duration, youtube: bool) -> Duration {
+    let half = remaining / 2;
+    if youtube {
+        half.min(OWN_SOURCE_YOUTUBE_FIRST_ATTEMPT_MAX)
+    } else {
+        half
+    }
+}
 const OWN_SOURCE_RETRY_DELAY: Duration = Duration::from_secs(1);
 const OWN_SOURCE_RETRY_MAX: Duration = Duration::from_secs(5);
 /// Startup time that must remain for the search fallback after the retry.
@@ -14096,6 +14111,33 @@ mod tests {
         ] {
             assert!(!own_source_fast_retry_eligible(error), "{error}");
         }
+    }
+
+    #[test]
+    fn own_youtube_first_attempt_leaves_room_for_the_alternate_client_retry() {
+        // Real 20 s startup: the first client attempt is bounded at 7 s, so the
+        // alternate-client retry still gets its full 5 s after the delay and
+        // the 6 s fallback reserve (13 s - 1 s - 6 s = 6 s available).
+        let first = own_source_first_attempt_budget(Duration::from_secs(20), true);
+        assert_eq!(first, Duration::from_secs(7));
+        assert_eq!(
+            own_source_retry_budget(Duration::from_secs(20) - first),
+            Some(Duration::from_secs(5))
+        );
+        // Other providers and short deadlines keep the half-deadline rule.
+        assert_eq!(
+            own_source_first_attempt_budget(Duration::from_secs(20), false),
+            Duration::from_secs(10)
+        );
+        assert_eq!(
+            own_source_first_attempt_budget(Duration::from_secs(10), true),
+            Duration::from_secs(5)
+        );
+        // Previously a 10 s first attempt left only 3 s for the retry.
+        assert_eq!(
+            own_source_retry_budget(Duration::from_secs(10)),
+            Some(Duration::from_secs(3))
+        );
     }
 
     #[test]
