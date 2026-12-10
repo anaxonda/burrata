@@ -1,0 +1,75 @@
+<script lang="ts">
+  import { modalDialog } from "./lib/modal-dialog";
+  import { untrack } from "svelte";
+  import { enrichmentFieldList, enrichmentLooksLike, enrichmentSourceName, type EnrichmentItem } from "./lib/youtube-enrichment";
+  type NativeCall = <T = unknown>(command: string, args?: Record<string, unknown>) => Promise<T>;
+  type Page = { items: EnrichmentItem[]; total: number };
+  let { open = false, call, onClose = () => {}, onChanged = () => {} }: {
+    open?: boolean; call: NativeCall; onClose?: () => void; onChanged?: () => void;
+  } = $props();
+  let suggested = $state<Page>({ items: [], total: 0 });
+  let applied = $state<Page>({ items: [], total: 0 });
+  let busy = $state(false);
+  let error = $state("");
+  let epoch = 0;
+  async function page(status: string): Promise<Page> {
+    const response = await call<Partial<Page>>("list_enrichment_suggestions", { status, limit: 50, offset: 0 });
+    return { items: Array.isArray(response?.items) ? response.items : [], total: Number(response?.total) || 0 };
+  }
+  async function load() {
+    const mine = ++epoch;
+    busy = true; error = "";
+    try {
+      const [next, done] = await Promise.all([page("suggested"), page("applied")]);
+      if (mine === epoch) { suggested = next; applied = done; }
+    } catch (failure) { if (mine === epoch) error = failure instanceof Error ? failure.message : String(failure); }
+    finally { if (mine === epoch) busy = false; }
+  }
+  $effect(() => { if (!open) { epoch++; return; } untrack(() => void load()); });
+  async function act(command: string, item: EnrichmentItem) {
+    if (busy) return;
+    busy = true; error = "";
+    try { await call(command, { trackId: item.trackId }); onChanged(); }
+    catch (failure) { error = failure instanceof Error ? failure.message : String(failure); }
+    busy = false;
+    await load();
+  }
+  const label = (item: EnrichmentItem) => item.track?.title ?? item.trackId;
+</script>
+{#if open}
+  <dialog use:modalDialog={onClose} class="enrichment-review" aria-modal="true" aria-labelledby="enrichment-review-title">
+    <header>
+      <div><h2 id="enrichment-review-title">Review catalog suggestions</h2>
+        <p>YouTube videos without artist or album information. Strong matches were filled in automatically and can be undone; the rest wait here for your decision.</p></div>
+      <button type="button" aria-label="Close suggestions review" onclick={onClose}>Close</button>
+    </header>
+    {#if error}<p class="enrichment-error" role="alert">{error}</p>{/if}
+    {#if busy && !suggested.items.length && !applied.items.length}<p role="status">Loading suggestions…</p>{/if}
+    <h3>Suggestions ({suggested.total})</h3>
+    {#if suggested.items.length}
+      <ul aria-label="Pending suggestions">{#each suggested.items as item (item.trackId)}
+        <li><span><strong>{label(item)}</strong><small>Looks like {enrichmentLooksLike(item.match)} · {enrichmentSourceName(item.match?.source)}</small></span>
+          <button type="button" disabled={busy} onclick={() => void act("accept_enrichment_suggestion", item)}>Accept</button>
+          <button type="button" disabled={busy} onclick={() => void act("dismiss_enrichment_suggestion", item)}>Dismiss</button></li>
+      {/each}</ul>
+    {:else if !busy}<p class="enrichment-empty">No suggestions are waiting.</p>{/if}
+    <h3>Filled automatically ({applied.total})</h3>
+    {#if applied.items.length}
+      <ul aria-label="Automatically filled">{#each applied.items as item (item.trackId)}
+        <li><span><strong>{label(item)}</strong><small>Filled {enrichmentFieldList(item.changes)} · {enrichmentSourceName(item.match?.source)}</small></span>
+          <button type="button" disabled={busy} onclick={() => void act("undo_enrichment", item)}>Undo</button></li>
+      {/each}</ul>
+    {:else if !busy}<p class="enrichment-empty">Nothing has been filled automatically.</p>{/if}
+  </dialog>
+{/if}
+<style>
+  .enrichment-review::backdrop{background:#0009}
+  .enrichment-review{box-sizing:border-box;width:min(720px,calc(100vw - 32px));max-height:min(88vh,900px);overflow:auto;padding:1rem;border:1px solid var(--line,#454a50);border-radius:12px;background:var(--panel,#1d2024);color:inherit}
+  .enrichment-review header{display:flex;justify-content:space-between;gap:1rem;align-items:start}
+  .enrichment-review h2{margin:.1rem 0 .35rem;font-size:1.2rem}.enrichment-review h3{font-size:1rem;margin:1rem 0 .3rem}
+  .enrichment-review header p,.enrichment-empty{margin:.25rem 0;color:var(--muted,#a3a8ae);font-size:.88rem}
+  .enrichment-review ul{list-style:none;margin:.3rem 0;padding:0}
+  .enrichment-review li{display:flex;gap:.45rem;align-items:center;padding:.5rem 0;border-bottom:1px solid var(--line,#454a50)}
+  .enrichment-review li span{flex:1;display:grid;gap:.1rem}.enrichment-review li small{color:var(--muted,#a3a8ae)}
+  .enrichment-error{color:var(--danger,#ff8c8c)}
+</style>

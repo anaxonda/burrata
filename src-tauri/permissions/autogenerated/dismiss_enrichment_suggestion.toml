@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-dismiss-enrichment-suggestion"
+description = "Enables the dismiss_enrichment_suggestion command without any pre-configured scope."
+commands.allow = ["dismiss_enrichment_suggestion"]
+
+[[permission]]
+identifier = "deny-dismiss-enrichment-suggestion"
+description = "Denies the dismiss_enrichment_suggestion command without any pre-configured scope."
+commands.deny = ["dismiss_enrichment_suggestion"]

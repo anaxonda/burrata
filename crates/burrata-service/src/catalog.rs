@@ -85,7 +85,7 @@ mod tests {
     #[test]
     fn bundled_catalog_loads_with_unique_names() {
         let registry = load().unwrap();
-        assert_eq!(registry.len(), 163);
+        assert_eq!(registry.len(), 168);
         assert!(std::ptr::eq(registry_ref(), registry_ref()));
     }
 
@@ -99,8 +99,8 @@ mod tests {
         for spec in registry().list() {
             *counts.entry(spec.scope.as_str()).or_default() += 1;
         }
-        assert_eq!(counts["read"], 85);
-        assert_eq!(counts["control"], 55);
+        assert_eq!(counts["read"], 86);
+        assert_eq!(counts["control"], 59);
         assert_eq!(counts["manage"], 23);
     }
 
@@ -199,6 +199,7 @@ mod tests {
             overrides,
             BTreeMap::from([
                 ("create_verification_playlist", 110_000),
+                ("enrich_youtube_track", 120_000),
                 ("preview_collection_import", 120_000),
                 ("repair_spotify_durations_public", 75_000),
                 ("retry_import_failures", 120_000),

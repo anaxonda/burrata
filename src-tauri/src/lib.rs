@@ -227,6 +227,7 @@ mod youtube_direct_pair_tests;
 mod youtube_direct_pcm_tests;
 use burrata_providers::youtube_download_recovery;
 pub use burrata_providers::youtube_music;
+use burrata_providers::youtube_enrichment_apply;
 #[path = "providers/identity/youtube_recording_metadata.rs"]
 pub(crate) mod youtube_recording_metadata;
 pub mod youtube_support;
@@ -3205,6 +3206,12 @@ async fn save_library_tracks(
     let saved_track_ids = tokio::task::spawn_blocking(move || store.save_library_tracks(&tracks))
         .await
         .map_err(|error| error.to_string())??;
+    for track in to_prepare
+        .iter()
+        .filter(|track| youtube_enrichment::needs_enrichment(track))
+    {
+        youtube_enrichment_runner::request(&track.id);
+    }
     source_preparation::schedule(state.acquisition.clone(), to_prepare);
     Ok(SaveLibraryTracksResult {
         saved_count: saved_track_ids.len(),
@@ -5116,6 +5123,129 @@ async fn enrich_import_track(
     track_id: String,
 ) -> Result<serde_json::Value> {
     collection_imports::enrich(&state.store, &track_id).await
+}
+#[tauri::command]
+async fn list_enrichment_suggestions(
+    state: State<'_, AppState>,
+    status: Option<String>,
+    track_id: Option<String>,
+    limit: Option<usize>,
+    offset: Option<usize>,
+) -> Result<serde_json::Value> {
+    let store = state.store.clone();
+    let mut args = serde_json::json!({});
+    if let Some(status) = status {
+        args["state"] = status.into();
+    }
+    if let Some(track_id) = track_id {
+        args["trackId"] = track_id.into();
+    }
+    if let Some(limit) = limit {
+        args["limit"] = limit.into();
+    }
+    if let Some(offset) = offset {
+        args["offset"] = offset.into();
+    }
+    tokio::task::spawn_blocking(move || {
+        burrata_service::handlers::catalog_enrichment::list(&store, &args)
+            .map_err(|error| error.to_string())
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+async fn run_enrichment_decision(
+    app: &tauri::AppHandle,
+    store: Arc<Store>,
+    track_id: String,
+    decision: fn(
+        &Store,
+        &str,
+    ) -> std::result::Result<
+        burrata_store::storage::enrichment::EnrichmentRecord,
+        String,
+    >,
+) -> Result<serde_json::Value> {
+    let result = tokio::task::spawn_blocking(move || {
+        let record = decision(&store, &track_id)?;
+        Ok::<_, String>(burrata_service::handlers::catalog_enrichment::describe(
+            &store, &record,
+        ))
+    })
+    .await
+    .map_err(|error| error.to_string())??;
+    let _ = app.emit(
+        "automation-library-changed",
+        serde_json::json!({"at":chrono::Utc::now().to_rfc3339()}),
+    );
+    Ok(result)
+}
+#[tauri::command]
+async fn accept_enrichment_suggestion(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    track_id: String,
+) -> Result<serde_json::Value> {
+    run_enrichment_decision(
+        &app,
+        state.store.clone(),
+        track_id,
+        youtube_enrichment_apply::accept,
+    )
+    .await
+}
+#[tauri::command]
+async fn dismiss_enrichment_suggestion(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    track_id: String,
+) -> Result<serde_json::Value> {
+    run_enrichment_decision(
+        &app,
+        state.store.clone(),
+        track_id,
+        youtube_enrichment_apply::dismiss,
+    )
+    .await
+}
+#[tauri::command]
+async fn undo_enrichment(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    track_id: String,
+) -> Result<serde_json::Value> {
+    run_enrichment_decision(
+        &app,
+        state.store.clone(),
+        track_id,
+        youtube_enrichment_apply::undo,
+    )
+    .await
+}
+#[tauri::command]
+async fn enrich_youtube_track(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    track_id: String,
+) -> Result<serde_json::Value> {
+    use youtube_enrichment_apply::Outcome;
+    let outcome =
+        youtube_enrichment_apply::enrich_track(&state.discovery, &state.store, &track_id, true)
+            .await?;
+    let (kind, record) = match outcome {
+        Outcome::Applied(record) => ("applied", record),
+        Outcome::Suggested(record) => ("suggested", record),
+        Outcome::NoMatch(record) => ("noMatch", record),
+        Outcome::Kept(record) => ("kept", record),
+    };
+    if kind == "applied" {
+        let _ = app.emit(
+            "automation-library-changed",
+            serde_json::json!({"at":chrono::Utc::now().to_rfc3339()}),
+        );
+    }
+    let mut value = burrata_service::handlers::catalog_enrichment::describe(&state.store, &record);
+    value["outcome"] = kind.into();
+    Ok(value)
 }
 #[tauri::command]
 fn set_import_playback_mode(
@@ -11153,6 +11283,11 @@ pub fn run() {
             apply_collection_import,
             retry_import_failures,
             enrich_import_track,
+            list_enrichment_suggestions,
+            accept_enrichment_suggestion,
+            dismiss_enrichment_suggestion,
+            undo_enrichment,
+            enrich_youtube_track,
             set_import_playback_mode,
             list_browser_imports,
             load_browser_import,

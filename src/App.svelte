@@ -129,6 +129,7 @@
     } else await browseArtistProvider(entry.kind === "artist" ? entry.name : entry.artist, "musicbrainz");
   }
   import LibraryCleanup from "./LibraryCleanup.svelte";
+  import EnrichmentReview from "./EnrichmentReview.svelte";
   import type { BackupInspection, BackupMediaEstimate, BackupMediaRootPreview, BackupProgress, BackupSchedule, SettingsImportPreview, SettingsImportSelection } from "./BackupRestore.svelte";
   import type { ImportChoice } from "./ImportHub.svelte";
   import type { DirectoryBrowserLocation, DirectoryBrowserSnapshot } from "./DirectoryBrowser.svelte";
@@ -145,6 +146,7 @@
   import { respondToBackupCheckpoint, type BackupCheckpointRequest } from "./lib/backup-checkpoint";
   import { startRestoreAndWaitForCompletion } from "./lib/restore-job";
   let showLibraryCleanup = $state(false);
+  let showEnrichmentReview = $state(false);
 
   import {dispatchQueueUi,queueUiMoves,type QueueUiAction,type QueueUiResult} from './lib/queue-ui-automation';
 
@@ -10695,6 +10697,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
           >
         {:else if view === "library"}
           <button onclick={() => showLibraryCleanup = true}>Review unsorted entries</button>
+          <button onclick={() => showEnrichmentReview = true}>Review suggestions</button>
 
           {#if showCreatePlaylist}<input bind:value={newCollection} placeholder="New playlist name" aria-label="New playlist name" /><button disabled={!newCollection.trim()} onclick={() => void createCollection().then(() => (showCreatePlaylist = false))}>Create</button>{/if}
 
@@ -11554,6 +11557,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     </div>
   </footer>
   <LibraryCleanup open={showLibraryCleanup} {call} onClose={() => showLibraryCleanup=false} onRemoved={() => requestLocalPrefixRefresh(undefined,true)} />
+  <EnrichmentReview open={showEnrichmentReview} {call} onClose={() => showEnrichmentReview=false} onChanged={() => requestLocalPrefixRefresh(undefined,true)} />
 </div>
 
 {#if relocatePreview}
