@@ -100,6 +100,8 @@ def platform_environment(home: pathlib.Path, app_data: pathlib.Path) -> dict[str
     env = dict(os.environ)
     # The smoke profile runs beside any normal Burrata instead of handing off to it.
     env["BURRATA_MULTI_INSTANCE"] = "1"
+    # The smoke profile is fresh; its MCP check inspects the frontend layout (a UI tool).
+    env["BURRATA_AUTOMATION_UI_CONTROL"] = "1"
     env["TMPDIR"] = str(home / "tmp")
     env["TEMP"] = str(home / "tmp")
     env["TMP"] = str(home / "tmp")

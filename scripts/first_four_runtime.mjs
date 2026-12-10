@@ -20,7 +20,7 @@ if (name === 'resize_app_window' && (!Number.isFinite(args.width) || !Number.isF
 if (name === 'play_tracks' && (!Array.isArray(args.trackIds) || args.trackIds.some(id => !inventory.tracks.some(track => track.id === id)))) throw new Error('Playback is limited to generated synthetic tracks');
 const discovery = await readDiscovery(join(profile, 'data', 'automation.json'));
 const { response, payload } = await apiRequest(discovery, '/automation/call', { method: 'POST', body: JSON.stringify({ name, arguments: args }) }, { toolName: name });
-if (!response.ok || payload?.isError) throw new Error(`Qualification tool failed: ${name} (${response.status})`);
+if (!response.ok || payload?.isError) throw new Error(`Qualification tool failed: ${name} (${response.status}); UI tools need the app launched with BURRATA_AUTOMATION_UI_CONTROL=1`);
 const result = payload?.structuredContent?.result ?? payload?.structuredContent;
 if (name === 'capture_main_ui') {
   const png = payload?.content?.find(block => block.type === 'image' && block.mimeType === 'image/png');

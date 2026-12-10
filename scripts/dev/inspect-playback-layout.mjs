@@ -23,6 +23,7 @@ try {
   console.log(JSON.stringify({ viewport: layout.viewport, findings: layout.findings, footerHeight: layout.footerHeight }));
 } catch {
   console.error('Player layout inspection is unavailable. Check that the current desktop build is connected.');
+  console.error('UI tools need "Allow agents to drive the UI" (Settings > Integrations) or BURRATA_AUTOMATION_UI_CONTROL=1 when launching an isolated profile.');
   process.exitCode = 1;
 } finally {
   await client.close().catch(() => {});

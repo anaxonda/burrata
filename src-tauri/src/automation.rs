@@ -59,6 +59,7 @@ const UI_CONTROL_KEY: &str = "automationUiControl";
 const CAPABILITIES_GUIDANCE: &str = "Use data tools (discover_music, search_tracks, search_library, get_playlist, get_release_tracks, get_remote_album_tracks) for music data; they never change what the user sees. UI tools (search_ui, navigate_ui and similar) change the visible app and are off unless the user enables \"Allow agents to drive the UI\". From a shell, use ~/.local/bin/burrata-cli (not the AppImage; it needs --appimage-extract-and-run to run as a CLI).";
 
 /// Event the webview shows as a brief "An agent is controlling the app" notice.
+const UI_CONTROL_ENV: &str = "BURRATA_AUTOMATION_UI_CONTROL";
 pub const UI_CONTROL_EVENT: &str = "automation-ui-control";
 const MAX_PAGE: usize = 100;
 const AUTOMATION_REQUEST_BODY_LIMIT: usize =
@@ -4827,6 +4828,12 @@ impl AutomationService {
     }
     /// Whether the user allows agents to drive the visible UI.
     pub fn ui_control_enabled(&self) -> bool {
+        // Isolated qualification and smoke launches (fresh profiles) opt in
+        // through the process environment; nothing reachable over the
+        // automation API can set this.
+        if std::env::var(UI_CONTROL_ENV).as_deref() == Ok("1") {
+            return true;
+        }
         matches!(
             self.store.get_json_preference(UI_CONTROL_KEY),
             Ok(Some(Value::Bool(true)))

@@ -1054,7 +1054,7 @@ def main():
             'playbackDiagnosticsEnabledInPrivateProfile':settings.get('playbackDiagnosticsEnabled') is True,
             'directTrackObjectPlaybackQualification':'not_run'}
     try:
-        env=audio.private_env();sink='burrata_native_'+uuid.uuid4().hex[:8]
+        env=audio.private_env();env['BURRATA_AUTOMATION_UI_CONTROL']='1';sink='burrata_native_'+uuid.uuid4().hex[:8]
         module_id=run(['pactl','load-module','module-null-sink','sink_name='+sink,'rate=48000','channels=2'],env=env).stdout.decode().strip()
         env.update(XDG_DATA_HOME=str(profile/'data'),XDG_CONFIG_HOME=str(profile/'config'),XDG_CACHE_HOME=str(profile/'cache'),
             XDG_STATE_HOME=str(profile/'state'),BURRATA_APP_DATA=str(profile/'data/org.burrata.discovery'),

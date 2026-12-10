@@ -57,6 +57,7 @@ with sqlite3.connect(profile / 'data/org.burrata.discovery/burrata.sqlite') as d
         db.execute('INSERT INTO settings(key,value) VALUES(?,?)', (k, json.dumps(v)))
 env = os.environ.copy()
 env['LC_ALL'] = 'C'
+env['BURRATA_AUTOMATION_UI_CONTROL'] = '1'
 sink = 'burrata_resource_' + label
 run = lambda args: subprocess.check_output(args, env=env, text=True).strip()
 server = next((l.split(': ', 1)[1] for l in run(['pactl', 'info']).splitlines() if l.startswith('Server String: ')))

@@ -37,6 +37,7 @@ try {
   console.log(JSON.stringify({ width: image.width, height: image.height, bytes: png.length }));
 } catch {
   console.error('Main UI capture failed or output already exists. No desktop fallback was used.');
+  console.error('UI tools need "Allow agents to drive the UI" (Settings > Integrations) or BURRATA_AUTOMATION_UI_CONTROL=1 when launching an isolated profile.');
   process.exitCode = 1;
 } finally {
   await client.close().catch(() => {});

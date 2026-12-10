@@ -58,6 +58,14 @@ class NativeHostSmokeTests(unittest.TestCase):
                 smoke.native_host_check(pathlib.Path("fixture-resources"), "fixture-target", {})
 
 
+class UiControlEnvironmentTests(unittest.TestCase):
+    def test_fresh_smoke_profile_allows_ui_tools(self) -> None:
+        with tempfile.TemporaryDirectory() as root:
+            home = pathlib.Path(root)
+            env = smoke.platform_environment(home, home / "data")
+        self.assertEqual(env["BURRATA_AUTOMATION_UI_CONTROL"], "1")
+
+
 class CanonicalTempRootTests(unittest.TestCase):
     def test_symlinked_temp_root_resolves_before_app_launch(self) -> None:
         with tempfile.TemporaryDirectory(prefix="burrata-path-test-") as directory:

@@ -129,6 +129,8 @@ if [[ "$mode" == "isolated" || "$mode" == "isolated-profile" ]]; then
   fi
   # Isolated profiles run beside the user's app; don't hand off to its single instance.
   export BURRATA_MULTI_INSTANCE=1
+  # Isolated profile: the dev UI-control scripts need agents allowed to drive the UI.
+  export BURRATA_AUTOMATION_UI_CONTROL=1
   export XDG_CONFIG_HOME="$scratch_dir/config"
   export XDG_DATA_HOME="$scratch_dir/data"
   export XDG_CACHE_HOME="$scratch_dir/cache"

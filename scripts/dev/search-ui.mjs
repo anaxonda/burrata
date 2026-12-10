@@ -22,5 +22,6 @@ try {
   if (report.status !== 'complete') process.exitCode = 1;
 } catch {
   console.error('App-specific search control did not complete. No desktop input was used.');
+  console.error('UI tools need "Allow agents to drive the UI" (Settings > Integrations) or BURRATA_AUTOMATION_UI_CONTROL=1 when launching an isolated profile.');
   process.exitCode = 1;
 } finally { await client.close().catch(() => {}); }

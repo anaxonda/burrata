@@ -30,7 +30,7 @@ try {
   await client.connect(transport);
   const listing = await client.listTools();
   if (!['get_app_status', 'inspect_playback_layout'].every(name => listing.tools.some(tool => tool.name === name))) {
-    throw new Error('installed MCP registry is missing status or actual frontend inspection');
+    throw new Error('installed MCP registry is missing status or actual frontend inspection (the app must run with BURRATA_AUTOMATION_UI_CONTROL=1 or "Allow agents to drive the UI" on)');
   }
   let appStatus;
   while (Date.now() < deadline) {
