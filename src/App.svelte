@@ -4,6 +4,7 @@
     startupBackupReads?: BackupStartupReads;
   } = $props();
   import { beginBackupStartupReads, type BackupStartupReads } from "./lib/backup-startup-reads";
+  import { autoPage } from "./lib/auto-page";
   import { modalDialog } from "./lib/modal-dialog";
   import { browserCompanionStatus } from "./lib/browser-companion-status";
   import HeartIcon from "./HeartIcon.svelte";
@@ -10962,7 +10963,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
                       : "Save recordings or import local files to build your library."}
                 </p>
               </div>{/if}
-            {#if ["library","favorites","collections"].includes(view)&&tracks.length<localPageTotal}<div class="load-more-row"><button disabled={localPageLoading||localSortPending} onclick={()=>void loadLocalPage(true)}>{localSortPending?"Preparing sort…":localPageLoading?"Loading…":"Load more tracks"}</button></div>{/if}
+            {#if ["library","favorites","collections"].includes(view)&&tracks.length<localPageTotal}<div class="load-more-row" use:autoPage={{key:`${view}:${collectionId}:${tracks.length}:${localPageTotal}`,enabled:!localPageLoading&&!localSortPending,onMore:()=>loadLocalPage(true)}}><button disabled={localPageLoading||localSortPending} onclick={()=>void loadLocalPage(true)}>{localSortPending?"Preparing sort…":localPageLoading?"Loading…":"Load more tracks"}</button></div>{/if}
           </div>
           {#if view === "library" && selected && showTrackDetails}{@const asset = filesForTrack(selected)[0]}{#if asset}<div class="toolbar">
                 <span>{asset.finalCodec} · {asset.processing}</span>
