@@ -371,6 +371,8 @@ pub struct SourceTrace {
     native_startup: Option<NativeStartupResolution>,
     exact_album_audio_counterpart_attempt: bool,
     attempted_sources: std::sync::Arc<std::sync::Mutex<Vec<FailedPlaybackCandidate>>>,
+    /// A pinned exact-album video was rejected as far longer than the catalogue.
+    overlong_pinned_rejected: std::sync::Arc<std::sync::atomic::AtomicBool>,
     identity_rejected_sources: std::sync::Arc<std::sync::Mutex<Vec<FailedPlaybackCandidate>>>,
     other_failed_sources: std::sync::Arc<std::sync::Mutex<Vec<FailedPlaybackCandidate>>>,
     provider_attempts:
@@ -536,6 +538,7 @@ impl SourceTrace {
             native_startup: None,
             exact_album_audio_counterpart_attempt: false,
             attempted_sources: Default::default(),
+            overlong_pinned_rejected: Default::default(),
             identity_rejected_sources: Default::default(),
             other_failed_sources: Default::default(),
             provider_attempts: Default::default(),
@@ -3324,6 +3327,10 @@ pub async fn resolve_inner(
                 if let Some(provenance) = request.provenance.as_object_mut() {
                     provenance.remove("catalogProvider");
                 }
+                if trace.overlong_pinned_rejected.load(std::sync::atomic::Ordering::Relaxed) {
+                    // Rank an in-range YouTube Music song above music videos.
+                    request.provenance["playbackPreferMusicSong"] = json!(true);
+                }
                 let mut exclusions = failed.to_vec();
                 exclusions.push(FailedPlaybackCandidate {
                     provider: "youtube".into(),
@@ -5796,6 +5803,39 @@ fn exact_album_length_mismatch(
         .then_some((catalog, fresh))
 }
 
+/// A pinned exact-album video that runs far longer than the catalogue track
+/// (typically the official music video) is not the album recording. A range
+/// that trims the source (chapter/excerpt) keeps it acceptable.
+fn exact_album_overlong_mismatch(
+    track: &Track,
+    candidate: &Candidate,
+    audio: &acquisition::PreviewAudio,
+) -> Option<(f64, f64)> {
+    if track.playback_range.is_some() {
+        return None;
+    }
+    let (catalog, fresh) = exact_album_length_mismatch(track, candidate, audio)?;
+    (fresh - catalog > f64::max(15.0, catalog * 0.08)).then_some((catalog, fresh))
+}
+
+/// Records the length-mismatch trace and rejects an over-long pinned video so
+/// the caller falls through to the ordinary (unpinned) search.
+fn reject_exact_album_overlong(
+    trace: &SourceTrace,
+    track: &Track,
+    candidate: &Candidate,
+    audio: &acquisition::PreviewAudio,
+) -> Result<(), String> {
+    record_exact_album_length_mismatch(trace, track, candidate, audio);
+    if exact_album_overlong_mismatch(track, candidate, audio).is_some() {
+        trace
+            .overlong_pinned_rejected
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        return Err(SOURCE_IDENTITY_REJECTED.into());
+    }
+    Ok(())
+}
+
 fn record_exact_album_length_mismatch(
     trace: &SourceTrace,
     track: &Track,
@@ -6517,7 +6557,7 @@ where
             return Err("Direct source identity rejected".to_owned());
         }
         if pinned {
-            record_exact_album_length_mismatch(trace, track, candidate, &audio);
+            reject_exact_album_overlong(trace, track, candidate, &audio)?;
         }
         let audio = validate(audio, cancel.clone(), trace.clone(), opportunity).await?;
         // The parser caps this at both URL expiry and the player response TTL.
@@ -8855,7 +8895,7 @@ async fn resolve_serial(
                             return Err(SOURCE_IDENTITY_REJECTED.into());
                         }
                     } else if pinned {
-                        record_exact_album_length_mismatch(trace, track, &candidate, &audio);
+                        reject_exact_album_overlong(trace, track, &candidate, &audio)?;
                     }
                     if youtube_music_automatic_version_conflict(track, selected_candidate_present, audio.resolved_title.as_deref()) {
                         return Err(SOURCE_IDENTITY_REJECTED.into());
@@ -9241,9 +9281,7 @@ async fn resolve_serial(
                     {
                         Ok(audio) => {
                             if pinned {
-                                record_exact_album_length_mismatch(
-                                    trace, track, &candidate, &audio,
-                                );
+                                reject_exact_album_overlong(trace, track, &candidate, &audio)?;
                             }
                             if youtube_music_automatic_version_conflict(
                                 track,
@@ -15164,7 +15202,7 @@ mod tests {
 
         let counterpart_id = "rpCswezRrLs";
         for (fresh, cached, known_audio, expected_id, expected_label) in [
-            (274.0, false, false, id, Some(json!(274.0))),
+            (240.0, false, false, id, Some(json!(240.0))),
             (235.0, true, true, id, Some(Value::Null)),
             (237.0, true, false, counterpart_id, Some(Value::Null)),
             (237.1, true, false, id, None),
@@ -15262,6 +15300,153 @@ mod tests {
             assert_eq!(
                 trace.attempted_sources.lock().unwrap()[0].id,
                 format!("youtube:{expected_id}")
+            );
+        }
+    }
+
+    fn overlong_fixture(catalog: f64, fresh: f64) -> (Track, Candidate, acquisition::PreviewAudio) {
+        let id = "nhcDl3S5sXQ";
+        let track = Track {
+            id: format!("youtube:{id}"),
+            provider: "youtube".into(),
+            provider_id: id.into(),
+            source_url: format!("https://www.youtube.com/watch?v={id}"),
+            artist: "Nipsey Hussle".into(),
+            title: "Hussle & Motivate".into(),
+            duration_seconds: Some(catalog),
+            provenance: json!({"catalogProvider":"youtube-music","albumBrowseId":"MPREb_fixture"}),
+            ..Track::default()
+        };
+        let candidate = linked_candidate(&track).unwrap();
+        let audio = acquisition::PreviewAudio {
+            url: "https://fixture.invalid/audio".into(),
+            mime_type: "audio/webm".into(),
+            codec: Some("opus".into()),
+            bitrate_kbps: None,
+            duration_seconds: Some(fresh),
+            source_metadata: Some(json!({"provider":"youtube","artist":"Nipsey Hussle"})),
+            resolved_title: Some("Nipsey Hussle - Hussle & Motivate (Official Video)".into()),
+            resolved_provider_id: Some(id.into()),
+            chapters: None,
+            selected_format_id: None,
+            selected_format_has_video: false,
+            expected_content_length: None,
+            provider_session: None,
+            headers: vec![],
+        };
+        (track, candidate, audio)
+    }
+
+    #[test]
+    fn exact_album_overlong_music_video_is_rejected_but_tolerance_and_trim_are_kept() {
+        let trace = SourceTrace::new(None, None, None);
+        // Hussle & Motivate: 259 s catalogue, 469 s official video.
+        let (track, candidate, audio) = overlong_fixture(259.0, 469.0);
+        assert_eq!(
+            reject_exact_album_overlong(&trace, &track, &candidate, &audio),
+            Err(SOURCE_IDENTITY_REJECTED.to_owned())
+        );
+        // The failure falls through to the ordinary search and play-anyway.
+        assert!(youtube_music_fallback_error(SOURCE_IDENTITY_REJECTED));
+        // max(15 s, 8%): 259 s -> 279.72 s limit; 20 s over is accepted.
+        let (track, candidate, audio) = overlong_fixture(259.0, 279.0);
+        assert!(reject_exact_album_overlong(&trace, &track, &candidate, &audio).is_ok());
+        let (track, candidate, audio) = overlong_fixture(259.0, 280.0);
+        assert!(reject_exact_album_overlong(&trace, &track, &candidate, &audio).is_err());
+        // A short track uses the 15 s floor.
+        let (track, candidate, audio) = overlong_fixture(100.0, 114.0);
+        assert!(reject_exact_album_overlong(&trace, &track, &candidate, &audio).is_ok());
+        let (track, candidate, audio) = overlong_fixture(100.0, 116.0);
+        assert!(reject_exact_album_overlong(&trace, &track, &candidate, &audio).is_err());
+        // Shorter than the catalogue keeps the previous behaviour.
+        let (track, candidate, audio) = overlong_fixture(259.0, 120.0);
+        assert!(reject_exact_album_overlong(&trace, &track, &candidate, &audio).is_ok());
+        // A chapter/excerpt range that trims the long video is still accepted.
+        let (mut track, candidate, audio) = overlong_fixture(259.0, 469.0);
+        track.playback_range = Some(crate::models::PlaybackRange {
+            parent_track_id: "youtube:nhcDl3S5sXQ".into(),
+            chapter_id: "chapter-1".into(),
+            source_url: "https://www.youtube.com/watch?v=nhcDl3S5sXQ".into(),
+            start_time: 0.0,
+            end_time: 259.0,
+            parent_title: "Full album".into(),
+            parent_duration_seconds: Some(469.0),
+        });
+        assert!(reject_exact_album_overlong(&trace, &track, &candidate, &audio).is_ok());
+    }
+
+    #[test]
+    fn search_ranks_music_catalogue_song_within_three_seconds_above_official_video() {
+        let (mut track, _, _) = overlong_fixture(259.0, 469.0);
+        track.provenance = json!({});
+        let candidate = |id: &str, title: &str, duration: f64, song: bool| Candidate {
+            id: format!("youtube:{id}"),
+            provider: "youtube".into(),
+            title: title.into(),
+            url: format!("https://www.youtube.com/watch?v={id}"),
+            duration_seconds: Some(duration),
+            source_metadata: song.then(|| json!({"playbackMusicCatalogCandidate":true})),
+            ..Candidate::default()
+        };
+        let video = candidate(
+            "nhcDl3S5sXQ",
+            "Nipsey Hussle - Hussle & Motivate (Official Video)",
+            469.0,
+            false,
+        );
+        let atv = candidate("atvatvatv11", "Hussle & Motivate", 259.0, true);
+        let near_song = candidate("nearnear111", "Hussle & Motivate", 262.0, true);
+        let far_song = candidate("farfarfar111", "Hussle & Motivate", 264.0, true);
+        let rank = |c: &Candidate, accepted| {
+            policy_matching::candidate_music_song_rank(&track, c, accepted)
+        };
+        // Neutral without the marker set after an over-long pinned rejection.
+        assert_eq!(rank(&atv, true), 1);
+        assert_eq!(
+            policy_matching::candidate_music_video_penalty(&track, &video),
+            0
+        );
+        track.provenance["playbackPreferMusicSong"] = json!(true);
+        let rank = |c: &Candidate, accepted| {
+            policy_matching::candidate_music_song_rank(&track, c, accepted)
+        };
+        assert_eq!(rank(&atv, true), 0);
+        assert_eq!(rank(&near_song, true), 0);
+        assert_eq!(rank(&far_song, true), 1);
+        assert_eq!(rank(&video, true), 1);
+        assert_eq!(rank(&atv, false), 1);
+        let penalty = |c: &Candidate| policy_matching::candidate_music_video_penalty(&track, c);
+        assert_eq!(penalty(&video), 1);
+        assert_eq!(penalty(&atv), 0);
+        // Within 15 s of the catalogue the caption alone is not penalised.
+        let close_video = candidate(
+            "closeclose11",
+            "Hussle & Motivate (Official Video)",
+            265.0,
+            false,
+        );
+        assert_eq!(penalty(&close_video), 0);
+        for title in [
+            "A (Official Video)",
+            "A Official Music Video",
+            "A (video)",
+            "A MV",
+            "a mv version",
+        ] {
+            assert!(
+                policy_matching::title_looks_like_music_video(title),
+                "{title}"
+            );
+        }
+        for title in [
+            "Hussle & Motivate",
+            "Mvula",
+            "Official Audio",
+            "Video Games",
+        ] {
+            assert!(
+                !policy_matching::title_looks_like_music_video(title),
+                "{title}"
             );
         }
     }

@@ -1092,13 +1092,78 @@ pub fn candidate_order_reason(
     }
 }
 
+/// After an over-long pinned album video was rejected (`playbackPreferMusicSong`),
+/// an accepted YouTube Music catalogue song whose runtime is within 3 s of the
+/// request is the best possible source: rank it above every other candidate.
+/// Without the marker this rank is neutral.
+pub fn candidate_music_song_rank(track: &Track, candidate: &Candidate, accepted: bool) -> u8 {
+    let meta = candidate
+        .source_metadata
+        .as_ref()
+        .unwrap_or(&serde_json::Value::Null);
+    if track.provenance["playbackPreferMusicSong"] != true {
+        return 1;
+    }
+    let song = accepted && meta["playbackMusicCatalogCandidate"].as_bool() == Some(true);
+    let close = match (
+        track
+            .duration_seconds
+            .filter(|value| value.is_finite() && *value > 0.0),
+        candidate
+            .duration_seconds
+            .or(meta["catalogDurationSeconds"].as_f64())
+            .filter(|value| value.is_finite() && *value > 0.0),
+    ) {
+        (Some(expected), Some(actual)) => (expected - actual).abs() <= 3.0,
+        _ => false,
+    };
+    u8::from(!(song && close))
+}
+
+/// True for captions such as "(Official Video)", "Official Music Video",
+/// "(Video)" or a standalone "MV".
+pub fn title_looks_like_music_video(title: &str) -> bool {
+    let lower = title.to_lowercase();
+    lower.contains("official video")
+        || lower.contains("official music video")
+        || lower.contains("(video)")
+        || lower
+            .split(|c: char| !c.is_alphanumeric())
+            .any(|word| word == "mv")
+}
+
+/// Ordering penalty for music-video captions when the runtime also differs
+/// from the catalogue by more than 15 s.
+pub fn candidate_music_video_penalty(track: &Track, candidate: &Candidate) -> u8 {
+    if track.provenance["playbackPreferMusicSong"] != true {
+        return 0;
+    }
+    let meta = candidate
+        .source_metadata
+        .as_ref()
+        .unwrap_or(&serde_json::Value::Null);
+    let differs = match (
+        track
+            .duration_seconds
+            .filter(|value| value.is_finite() && *value > 0.0),
+        candidate
+            .duration_seconds
+            .or(meta["duration"].as_f64())
+            .filter(|value| value.is_finite() && *value > 0.0),
+    ) {
+        (Some(expected), Some(actual)) => (expected - actual).abs() > 15.0,
+        _ => false,
+    };
+    u8::from(differs && title_looks_like_music_video(&candidate.title))
+}
+
 pub fn priority(
     _track: &Track,
     candidate: &Candidate,
     result: CandidateGateResult,
     _level: MatchLevel,
 ) -> (
-    (u8, u8, u8, u8, u8),
+    (u8, u8, u8, u8, u8, u8, u8),
     (u8, u8, u8, u8, u64),
     (u8, u16, u8, u8, u8),
 ) {
@@ -1163,6 +1228,8 @@ pub fn priority(
     let plausibility = recording_match::search_plausibility_penalty(_track, candidate);
     (
         (
+            candidate_music_song_rank(_track, candidate, result.path.accepted()),
+            candidate_music_video_penalty(_track, candidate),
             gate_class,
             uploader_authority,
             runtime_agreement,
