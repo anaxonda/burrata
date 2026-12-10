@@ -316,7 +316,17 @@ pub fn applicable_notes(store: &Store, a: &Value) -> Result<Vec<Value>, CommandE
         .ok_or_else(|| CommandError::invalid_argument("trackId is required"))?;
     let playlist = match text(a, "playlistId", 300)? {
         Some(id) => {
-            let occurrence = occurrence_arg(store, &id, a)?;
+            // An entry note applies only if that entry holds this very track.
+            let occurrence = occurrence_arg(store, &id, a)?.filter(|occurrence| {
+                store
+                    .list_playlist_occurrences(&id)
+                    .map(|entries| {
+                        entries
+                            .iter()
+                            .any(|e| &e.occurrence_id == occurrence && e.listing_id == track.id)
+                    })
+                    .unwrap_or(false)
+            });
             Some((id, occurrence))
         }
         None => None,
@@ -606,6 +616,10 @@ mod tests {
             .collect();
         assert_eq!(order, STACK_ORDER);
         assert_eq!(notes[0]["level"], "Only in this playlist");
+        // A position holding a different track never yields its entry note.
+        let wrong =
+            json!({"trackId": "youtube:zzzzzzzzzzz", "playlistId": playlist.id, "position": 1});
+        assert!(applicable_notes(&store, &wrong).is_err());
         // The other occurrence of the same track has no entry note.
         let other = json!({"trackId": track.id, "playlistId": playlist.id, "position": 0});
         let order: Vec<String> = applicable_notes(&store, &other)
