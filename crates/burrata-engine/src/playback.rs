@@ -7747,11 +7747,7 @@ impl PlaybackService {
         };
         s.radio_now = metadata
             .as_ref()
-            .map(|m| {
-                let mut now = radio_now_playing_snapshot_value(&station, m);
-                now["occurrenceId"] = occurrence_id.clone().map_or(Value::Null, Value::String);
-                now
-            })
+            .map(|m| radio_now_for_event(&s.radio_now, &station, m, occurrence_id.as_deref()))
             .unwrap_or(Value::Null);
         s.radio_history = history;
         s.revision += 1;
@@ -8571,6 +8567,61 @@ fn update_radio_queue_occurrence(
     *current_identity = Some(identity);
     *current_occurrence_id = Some(occurrence_id.clone());
     Some(occurrence_id)
+}
+/// Build the next `radio_now`. A repeated station event for the song that is
+/// already showing must not discard richer data (cover, album, identifiers)
+/// learned from recognition or a lookup; a different song starts fresh.
+fn radio_now_for_event(
+    previous: &Value,
+    station: &burrata_providers::radio::RadioStation,
+    metadata: &burrata_providers::radio::RadioTrackMetadata,
+    occurrence_id: Option<&str>,
+) -> Value {
+    let merged = if same_radio_song(previous, metadata) {
+        serde_json::from_value::<burrata_providers::radio::RadioTrackMetadata>(
+            previous["metadata"].clone(),
+        )
+        .ok()
+        .map(|prev| merge_same_song_metadata(&prev, metadata))
+    } else {
+        None
+    };
+    let mut now = radio_now_playing_snapshot_value(station, merged.as_ref().unwrap_or(metadata));
+    now["occurrenceId"] = occurrence_id.map_or(Value::Null, |id| Value::String(id.to_owned()));
+    now
+}
+fn merge_same_song_metadata(
+    prev: &burrata_providers::radio::RadioTrackMetadata,
+    new: &burrata_providers::radio::RadioTrackMetadata,
+) -> burrata_providers::radio::RadioTrackMetadata {
+    let blank = |v: &Option<String>| v.as_deref().is_none_or(|s| s.trim().is_empty());
+    let mut merged = new.clone();
+    let mut inherited = false;
+    if blank(&merged.artwork_url) && !blank(&prev.artwork_url) {
+        merged.artwork_url = prev.artwork_url.clone();
+        inherited = true;
+    }
+    if blank(&merged.album) && !blank(&prev.album) {
+        merged.album = prev.album.clone();
+        inherited = true;
+    }
+    if blank(&merged.year) && !blank(&prev.year) {
+        merged.year = prev.year.clone();
+        inherited = true;
+    }
+    if merged.identifiers.is_none() && prev.identifiers.is_some() {
+        merged.identifiers = prev.identifiers.clone();
+        inherited = true;
+    }
+    if inherited {
+        // The kept fields describe the earlier (richer) observation.
+        merged.metadata_confidence = prev.metadata_confidence.clone();
+        merged.observed_at = prev.observed_at.clone().or(merged.observed_at);
+        if merged.source_url.is_empty() {
+            merged.source_url = prev.source_url.clone();
+        }
+    }
+    merged
 }
 fn same_radio_song(
     current: &Value,
@@ -16792,6 +16843,80 @@ mod tests {
         assert!(restored.queue[0].artist.is_empty());
         assert_eq!(restored.queue[1].artist, "No Viviré");
         assert_eq!(restored.queue[1].title, "Gipsy Kings");
+    }
+
+    fn radio_test_station() -> burrata_providers::radio::RadioStation {
+        serde_json::from_value(json!({"id":"station-1","name":"Test FM","streamUrl":"https://radio.example/stream","sourceUrl":"https://radio.example/"})).unwrap()
+    }
+    fn radio_test_metadata(
+        title: &str,
+        art: Option<&str>,
+    ) -> burrata_providers::radio::RadioTrackMetadata {
+        burrata_providers::radio::RadioTrackMetadata {
+            identifiers: None,
+            station_id: "station-1".into(),
+            artist: "Artist Name".into(),
+            title: title.into(),
+            album: None,
+            year: None,
+            artwork_url: art.map(str::to_owned),
+            source_url: String::new(),
+            observed_at: None,
+            metadata_confidence: "station".into(),
+        }
+    }
+
+    #[test]
+    fn recognized_artwork_survives_repeated_same_song_station_events() {
+        let station = radio_test_station();
+        let mut recognized = radio_test_metadata("Current Song", Some("https://img.example/c.jpg"));
+        recognized.album = Some("The Album".into());
+        recognized.identifiers = Some(Default::default());
+        recognized.metadata_confidence = "SongRec fingerprint".into();
+        let first = radio_now_for_event(&Value::Null, &station, &recognized, Some("occ-1"));
+        let bare = radio_test_metadata("current  SONG", None);
+        let again = radio_now_for_event(&first, &station, &bare, Some("occ-1"));
+        assert_eq!(again["metadata"]["artworkUrl"], "https://img.example/c.jpg");
+        assert_eq!(again["metadata"]["album"], "The Album");
+        assert!(again["metadata"]["identifiers"].is_object());
+        assert_eq!(
+            again["metadata"]["metadataConfidence"],
+            "SongRec fingerprint"
+        );
+        assert_eq!(again["occurrenceId"], "occ-1");
+        assert_eq!(again["track"]["artworkUrl"], "https://img.example/c.jpg");
+    }
+
+    #[test]
+    fn new_radio_song_does_not_inherit_previous_cover() {
+        let station = radio_test_station();
+        let first = radio_now_for_event(
+            &Value::Null,
+            &station,
+            &radio_test_metadata("Song A", Some("https://img.example/a.jpg")),
+            None,
+        );
+        let next =
+            radio_now_for_event(&first, &station, &radio_test_metadata("Song B", None), None);
+        assert!(next["metadata"]["artworkUrl"].is_null());
+        assert!(next["track"]["artworkUrl"].is_null());
+    }
+
+    #[test]
+    fn recognition_adds_artwork_to_already_current_radio_song() {
+        let station = radio_test_station();
+        let first = radio_now_for_event(
+            &Value::Null,
+            &station,
+            &radio_test_metadata("Current Song", None),
+            Some("occ"),
+        );
+        assert!(first["metadata"]["artworkUrl"].is_null());
+        let mut recognized = radio_test_metadata("Current Song", Some("https://img.example/c.jpg"));
+        recognized.album = Some("The Album".into());
+        let after = radio_now_for_event(&first, &station, &recognized, Some("occ"));
+        assert_eq!(after["metadata"]["artworkUrl"], "https://img.example/c.jpg");
+        assert_eq!(after["metadata"]["album"], "The Album");
     }
 
     #[test]
