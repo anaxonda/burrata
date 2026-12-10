@@ -28,6 +28,12 @@ pub struct FailureEntry {
     pub category: String,
     pub reason: String,
     pub at_unix_ms: i64,
+    /// Active yt-dlp version when the failure happened, if known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ytdlp_version: Option<String>,
+    /// Coarse extractor-failure label (never extractor text).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signature: Option<String>,
 }
 
 #[derive(Default)]
@@ -117,6 +123,8 @@ pub fn record(
     if category == burrata_core::playback_failure::FailureCategory::Cancelled {
         return;
     }
+    let signature =
+        burrata_core::ytdlp_health::signature_label(category, reason).map(str::to_owned);
     let category = serde_json::to_value(category)
         .ok()
         .and_then(|value| value.as_str().map(str::to_owned))
@@ -138,6 +146,10 @@ pub fn record(
         category,
         reason: clean(reason, MAX_REASON_CHARS),
         at_unix_ms: chrono::Utc::now().timestamp_millis(),
+        ytdlp_version: signature
+            .as_ref()
+            .and_then(|_| burrata_core::ytdlp_health::active_version()),
+        signature,
     };
     if let Ok(mut state) = log().lock() {
         state.push(entry);
@@ -167,6 +179,8 @@ mod tests {
             category: "no_match".into(),
             reason: "r".into(),
             at_unix_ms: index as i64,
+            ytdlp_version: None,
+            signature: None,
         }
     }
 

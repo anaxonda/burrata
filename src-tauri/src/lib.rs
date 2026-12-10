@@ -766,13 +766,34 @@ async fn youtube_support_status() -> Result<youtube_support::SupportStatus> {
     Ok(youtube_manager()?.status().await)
 }
 #[tauri::command]
-async fn youtube_support_check(channel: Option<String>) -> Result<youtube_support::UpdateCheck> {
-    match channel.as_deref().unwrap_or("recommended") {
+async fn youtube_support_check(
+    app: tauri::AppHandle,
+    channel: Option<String>,
+) -> Result<youtube_support::UpdateCheck> {
+    let result = match channel.as_deref().unwrap_or("recommended") {
         "recommended" => Ok(youtube_manager()?.check_recommended_update().await),
         "stable" => youtube_manager()?.check_stable_update().await,
         "nightly" => youtube_manager()?.check_advanced_update().await,
         _ => Err("Choose stable, recommended or nightly".into()),
+    };
+    emit_youtube_support_state(&app).await;
+    result
+}
+/// Tell the UI (badge, banners) that the cached update state changed.
+async fn emit_youtube_support_state(app: &tauri::AppHandle) {
+    if let Ok(manager) = youtube_manager() {
+        let _ = app.emit("youtube-support-state", manager.status().await);
     }
+}
+#[tauri::command]
+async fn youtube_support_set_auto_update(
+    app: tauri::AppHandle,
+    enabled: bool,
+) -> Result<youtube_support::SupportStatus> {
+    youtube_manager()?.set_auto_update(enabled);
+    let status = youtube_manager()?.status().await;
+    let _ = app.emit("youtube-support-state", &status);
+    Ok(status)
 }
 #[tauri::command]
 async fn youtube_support_update(
@@ -800,7 +821,7 @@ async fn youtube_support_update(
             );
         }
     };
-    match channel.as_deref().unwrap_or("recommended") {
+    let result = match channel.as_deref().unwrap_or("recommended") {
         "recommended" => youtube_manager()?.update_recommended().await,
         "stable" | "nightly"
             if !acquisition::uses_managed_ytdlp(&state.store.settings()?.yt_dlp_path) =>
@@ -810,7 +831,9 @@ async fn youtube_support_update(
         "stable" => youtube_manager()?.update_stable(progress).await,
         "nightly" => youtube_manager()?.update_advanced(progress).await,
         _ => Err("Choose stable, recommended or nightly".into()),
-    }
+    };
+    emit_youtube_support_state(&app).await;
+    result
 }
 #[tauri::command]
 async fn youtube_support_rollback(
@@ -11121,6 +11144,18 @@ pub fn run() {
                 });
             }
             playlist_enrichment::start(acquisition.clone());
+            {
+                let (store, playback, handle) = (store.clone(), playback.clone(), app.handle().clone());
+                let (downloads_store, setting_store) = (store.clone(), store.clone());
+                if let Some(manager) = youtube_support::global() {
+                    manager.spawn_update_scheduler(youtube_support::UpdateEnvironment {
+                        uses_managed: Box::new(move || setting_store.settings().map(|s| acquisition::uses_managed_ytdlp(&s.yt_dlp_path)).unwrap_or(false)),
+                        active_downloads: Box::new(move || downloads_store.list_jobs().map(|jobs| jobs.iter().any(|j| !matches!(j.state.as_str(), "completed" | "failed" | "cancelled"))).unwrap_or(true)),
+                        playback_starting: Box::new(move || matches!(playback.snapshot()["status"].as_str(), Some("resolving" | "buffering"))),
+                        changed: Box::new(move |status| { let _ = handle.emit("youtube-support-state", status); }),
+                    });
+                }
+            }
             app.manage(AppState { discovery, autotag, store, organize_download_jobs: Arc::default(), _profile_lock: profile_lock, profile_dir: dir, factory_reset_freeze: Arc::default(), backup_manager, import_drops, directory_browser, automation, playback, _system_media: system_media, #[cfg(target_os = "linux")] _mpris: mpris, local_audio, subsonic, jellyfin, webview_audio_transport, webview_audio_transcoder, acquisition, diagnostics: startup_diagnostics, browser, managed_provider_session, playback_provider_session_status, remote_playlists, preview_warmup_cancel:std::sync::Mutex::new(None), playback_resolution, startup_readiness, webview_identification: webview_identification::WebViewIdentification::default(), connections, artists, analysis, analysis_selection_jobs: analysis_selection::AnalysisSelectionJobs::new(), stream_analysis_selection_jobs: analysis_stream_selection::SelectedStreamAnalysisJobs::new(), loudness_analysis_jobs: Arc::default(), waveform_analysis_jobs: Arc::default(), history, playlist_watcher, provider_reads: Arc::new(provider_read_requests::ProviderReadRequests::default()), sort_availability_backfill, backup_frontend_preference_session_id });
             startup_mark("setup.end");
             Ok(())
@@ -11140,7 +11175,7 @@ pub fn run() {
             get_subsonic_status, connect_subsonic, disconnect_subsonic, set_subsonic_preferences,
             browse_subsonic, get_subsonic_track_artwork, refresh_subsonic, seed_subsonic,
             get_jellyfin_status, connect_jellyfin, disconnect_jellyfin, refresh_jellyfin, set_jellyfin_preferences, browse_jellyfin, get_jellyfin_track_artwork,
-            youtube_support_status,youtube_support_check,youtube_support_update,youtube_support_rollback,youtube_support_diagnose,
+            youtube_support_status,youtube_support_set_auto_update,youtube_support_check,youtube_support_update,youtube_support_rollback,youtube_support_diagnose,
             get_radio_stations, rename_radio_station,  resolve_radio_station_artwork, resolve_radio_station_artwork_large, take_launch_spotify_link, get_station_details, poll_radio_station, identify_radio_station, get_mpv_status, open_in_mpv,
             search_radio_stations, add_radio_station, add_custom_radio_station, edit_radio_station_url, get_radio_playlist_option, set_radio_playlist_option, list_radio_playlist_targets, remove_radio_station,
              get_sidebar_layout,

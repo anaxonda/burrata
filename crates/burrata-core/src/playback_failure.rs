@@ -722,12 +722,41 @@ pub const EXTRACTOR_TEMP_STORAGE_FULL: &str =
 pub const YOUTUBE_SUPPORT_OUTDATED: &str =
     "YouTube support may be out of date; update yt-dlp in Settings → Troubleshooting";
 
-pub fn extractor_challenge_failed(raw: &str) -> bool {
+/// Coarse label for the outdated-extractor signature in raw extractor output,
+/// if any. YouTube changed its player in a way the installed yt-dlp cannot
+/// follow: challenge solving, nsig, or the player/initial data not parsing.
+pub fn extractor_outdated_signature(raw: &str) -> Option<&'static str> {
     let lower = raw.to_ascii_lowercase();
-    lower.contains("signature solving failed")
+    if lower.contains("signature solving failed")
         || lower.contains("n challenge solving failed")
         || lower.contains("challenge solving failed")
         || (lower.contains("javascript runtime") && lower.contains("challenge"))
+    {
+        Some("challenge_solving")
+    } else if lower.contains("nsig extraction failed") {
+        Some("nsig")
+    } else if lower.contains("unable to extract player response")
+        || lower.contains("failed to extract any player response")
+    {
+        Some("player_response")
+    } else if lower.contains("unable to extract initial data")
+        || lower.contains("unable to extract yt initial data")
+    {
+        Some("initial_data")
+    } else if lower.contains("precondition check failed") {
+        Some("precondition")
+    } else {
+        None
+    }
+}
+
+pub fn extractor_challenge_failed(raw: &str) -> bool {
+    extractor_outdated_signature(raw).is_some()
+}
+
+/// Structured replacement for exact-string matching of the outdated message.
+pub fn needs_ytdlp_update(reason: &str) -> bool {
+    reason.trim() == YOUTUBE_SUPPORT_OUTDATED
 }
 
 pub fn safe_extractor_error(raw: &str) -> String {
@@ -886,6 +915,43 @@ mod tests {
                 "ERROR: unable to download video data: HTTP Error 403: Forbidden"
             ),
             super::YOUTUBE_SUPPORT_OUTDATED
+        );
+    }
+
+    #[test]
+    fn widened_outdated_signatures_are_recognised() {
+        for (raw, label) in [
+            (
+                "ERROR: [youtube] abc: nsig extraction failed: Some formats may be missing",
+                "nsig",
+            ),
+            (
+                "ERROR: [youtube] abc: Unable to extract player response",
+                "player_response",
+            ),
+            (
+                "ERROR: [youtube] abc: Failed to extract any player response",
+                "player_response",
+            ),
+            (
+                "ERROR: [youtube] abc: Unable to extract initial data; please report",
+                "initial_data",
+            ),
+            (
+                "ERROR: [youtube] abc: Precondition check failed",
+                "precondition",
+            ),
+        ] {
+            assert_eq!(extractor_outdated_signature(raw), Some(label), "{raw}");
+            assert_eq!(safe_extractor_error(raw), YOUTUBE_SUPPORT_OUTDATED, "{raw}");
+            assert!(needs_ytdlp_update(&safe_extractor_error(raw)));
+        }
+        assert_eq!(extractor_outdated_signature("Video unavailable"), None);
+        assert!(!needs_ytdlp_update("Audio source access was denied"));
+        // A private video stays private even with an extractor-looking message.
+        assert_ne!(
+            safe_extractor_error("ERROR: Private video. Unable to extract player response"),
+            YOUTUBE_SUPPORT_OUTDATED
         );
     }
 

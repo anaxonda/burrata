@@ -205,6 +205,8 @@ export interface NativePlaybackFailure {
   title: string;
   artist: string;
   reason: string;
+  /** Backend verdict: an outdated yt-dlp is the likely cause. */
+  needsYtDlpUpdate?: boolean;
   terminalMessage?: string;
   missingDownloadWithoutVerifiedSource?: boolean;
   playAnyway?: PlayAnywayOffer | null;

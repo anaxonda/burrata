@@ -73,6 +73,7 @@ const COMMANDS: &[&str] = &[
     "register_browser_host",
     "unregister_browser_host",
     "youtube_support_status",
+    "youtube_support_set_auto_update",
     "youtube_support_check",
     "youtube_support_update",
     "youtube_support_rollback",

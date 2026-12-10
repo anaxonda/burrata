@@ -6,8 +6,13 @@ import type { NativePlaybackFailure, PlayAnywayOffer } from "./types";
 export const YOUTUBE_SUPPORT_OUTDATED =
   "YouTube support may be out of date; update yt-dlp in Settings → Troubleshooting";
 
-export function failureNeedsYtDlpUpdate(reason: unknown): boolean {
-  return typeof reason === "string" && reason.trim() === YOUTUBE_SUPPORT_OUTDATED;
+/** Prefer the backend's structured flag; the fixed message is the legacy fallback. */
+export function failureNeedsYtDlpUpdate(failure: unknown): boolean {
+  if (typeof failure === "string") return failure.trim() === YOUTUBE_SUPPORT_OUTDATED;
+  if (!failure || typeof failure !== "object") return false;
+  const row = failure as { needsYtDlpUpdate?: unknown; reason?: unknown };
+  if (typeof row.needsYtDlpUpdate === "boolean") return row.needsYtDlpUpdate;
+  return typeof row.reason === "string" && row.reason.trim() === YOUTUBE_SUPPORT_OUTDATED;
 }
 
 /**

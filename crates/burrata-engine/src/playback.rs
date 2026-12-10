@@ -10269,8 +10269,21 @@ fn source_failure_snapshot(track: &Track, reason: &str) -> Value {
         "version": track.version.as_deref().map(|value| safe_failure_text(value, 120)),
         "durationSeconds": track.duration_seconds,
         "reason": safe_failure_text(reason, 250),
+        "needsYtDlpUpdate": failure_needs_ytdlp_update(reason),
         "playAnyway": burrata_providers::playback_sources::play_anyway_offer(&track.id),
     })
+}
+
+/// The failure is an outdated-extractor signature, or an extraction-class
+/// failure while the rolling detector currently suspects an outdated yt-dlp.
+pub fn failure_needs_ytdlp_update(reason: &str) -> bool {
+    use burrata_core::{playback_failure, ytdlp_health};
+    playback_failure::needs_ytdlp_update(reason)
+        || (ytdlp_health::suspect_outdated()
+            && ytdlp_health::is_extraction_class(
+                playback_failure::classify(reason).category,
+                reason,
+            ))
 }
 
 pub fn safe_failure_identity(raw: &str) -> Option<String> {

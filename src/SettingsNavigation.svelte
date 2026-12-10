@@ -1,10 +1,12 @@
 <script lang="ts">
   import { findSettings, settingsCategories, type SettingsCategory } from "./lib/settings-search";
 
-  let { active, desktop = true, soulseekConfigured = false, onchange }: {
+  let { active, desktop = true, soulseekConfigured = false, troubleshootingBadge = false, onchange }: {
     active: SettingsCategory;
     desktop?: boolean;
     soulseekConfigured?: boolean;
+    /** YouTube support has an update (or looks outdated): mark Troubleshooting. */
+    troubleshootingBadge?: boolean;
     onchange: (category: SettingsCategory, target?: string) => void;
   } = $props();
   let query = $state("");
@@ -62,12 +64,12 @@
 <nav class="settings-nav section-switcher" aria-label="Settings categories">
   <label class="category-picker">Settings category
     <select value={current} onchange={event => changeCategory(event.currentTarget.value as SettingsCategory)}>
-      {#each settingsCategories as category}<option value={category.id}>{category.label}</option>{/each}
+      {#each settingsCategories as category}<option value={category.id}>{category.label}{category.id === "advanced" && troubleshootingBadge ? " (update available)" : ""}</option>{/each}
     </select>
   </label>
   {#each settingsCategories as category}
     <button type="button" aria-current={current === category.id ? "page" : undefined}
-      onclick={() => changeCategory(category.id)}>{category.label}</button>
+      onclick={() => changeCategory(category.id)}>{category.label}{#if category.id === "advanced" && troubleshootingBadge}<span class="nav-badge" role="img" aria-label="update available"></span>{/if}</button>
   {/each}
 </nav>
 
@@ -105,6 +107,7 @@
     padding-bottom: 12px;
     margin-bottom: 18px;
   }
+  .nav-badge { display: inline-block; width: 8px; height: 8px; margin-left: 6px; border-radius: 50%; background: var(--accent); vertical-align: middle; }
   .category-picker { display: none; }
   @container settings-pane (max-width: 36rem) {
     .settings-nav > button { display: none; }

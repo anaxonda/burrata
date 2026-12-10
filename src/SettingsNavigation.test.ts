@@ -39,3 +39,13 @@ it("finds settings that moved into Integrations and Advanced sections", async ()
   expect(findSettings("wait for preferred source", true)).toEqual([]);
   expect(findSettings("backup", false)).toEqual([]);
 });
+
+it("marks Troubleshooting when YouTube support needs attention", () => {
+  const target = document.createElement("div");
+  const instance = mount(SettingsNavigation, { target, props: { active: "general", troubleshootingBadge: true, onchange: vi.fn() } });
+  const button = [...target.querySelectorAll<HTMLButtonElement>(".settings-nav > button")].find(item => item.textContent === "Troubleshooting")!;
+  expect(button.querySelector('[aria-label="update available"]')).not.toBeNull();
+  expect(target.querySelector("select")!.textContent).toContain("Troubleshooting (update available)");
+  expect([...target.querySelectorAll(".settings-nav > button")].filter(item => item.querySelector(".nav-badge"))).toHaveLength(1);
+  unmount(instance);
+});

@@ -23,6 +23,13 @@ use tokio::{
     sync::Mutex,
 };
 
+use burrata_core::{
+    ytdlp_health,
+    ytdlp_update_state::{
+        AutoInstallContext, CachedCheck, CheckTrigger, UpdateState, STARTUP_DELAY_SECS,
+    },
+};
+
 #[path = "youtube_provider_broker.rs"]
 mod provider_broker;
 pub(crate) use provider_broker::ProviderInvocation;
@@ -45,7 +52,22 @@ pub struct SupportStatus {
     pub managed_version: Option<String>,
     pub active_version: Option<String>,
     pub active_source: String,
+    /// From the cached stable check; `None` until a check has succeeded.
     pub update_available: Option<bool>,
+    #[serde(default)]
+    pub latest_version: Option<String>,
+    #[serde(default)]
+    pub last_checked_at_ms: Option<i64>,
+    #[serde(default)]
+    pub last_check_message: Option<String>,
+    /// Keep yt-dlp updated automatically (default on).
+    #[serde(default)]
+    pub auto_update: bool,
+    #[serde(default)]
+    pub auto_update_message: Option<String>,
+    /// Repeated extraction failures suggest the installed yt-dlp is outdated.
+    #[serde(default)]
+    pub suspect_outdated: bool,
     pub recommended_update: String,
     pub advanced_update: String,
     pub provider: ProviderStatus,
@@ -155,6 +177,17 @@ pub struct YouTubeSupportManager {
     last_used: Arc<AtomicU64>,
     update_lock: Arc<Mutex<()>>,
     provider_verified: Arc<AtomicBool>,
+    update_state: Arc<std::sync::Mutex<UpdateState>>,
+}
+
+/// What the background updater needs from the app.
+pub struct UpdateEnvironment {
+    /// The configured yt-dlp is the copy Burrata manages.
+    pub uses_managed: Box<dyn Fn() -> bool + Send + Sync>,
+    pub active_downloads: Box<dyn Fn() -> bool + Send + Sync>,
+    pub playback_starting: Box<dyn Fn() -> bool + Send + Sync>,
+    /// Called after every state change (check, install, setting).
+    pub changed: Box<dyn Fn(&SupportStatus) + Send + Sync>,
 }
 
 impl YouTubeSupportManager {
@@ -167,8 +200,10 @@ impl YouTubeSupportManager {
         helper_script: Option<PathBuf>,
         plugin_dir: Option<PathBuf>,
     ) -> Self {
+        let data_dir: PathBuf = data_dir.into();
+        let update_state = UpdateState::load(&data_dir.join("youtube-support"));
         Self {
-            data_dir: data_dir.into(),
+            data_dir,
             bundled_executable: bundled_executable.into(),
             node_executable,
             helper_script,
@@ -181,6 +216,7 @@ impl YouTubeSupportManager {
             last_used: Arc::new(AtomicU64::new(now_secs())),
             update_lock: Arc::new(Mutex::new(())),
             provider_verified: Arc::new(AtomicBool::new(false)),
+            update_state: Arc::new(std::sync::Mutex::new(update_state)),
         }
     }
 
@@ -258,19 +294,31 @@ impl YouTubeSupportManager {
             helper.is_some()
         };
         let provider_ok = self.provider_assets_ready();
+        ytdlp_health::set_active_version(active_version.clone());
+        let cached = self.update_state_snapshot();
         SupportStatus {
             bundled_version: bundled,
             managed_version: pointer
                 .filter(|pointer| pointer.version != "@bundled")
                 .map(|pointer| pointer.version),
-            active_version,
+            active_version: active_version.clone(),
             active_source: if managed.is_some() {
                 "managed"
             } else {
                 "bundled"
             }
             .into(),
-            update_available: None,
+            update_available: cached.update_available(active_version.as_deref()),
+            latest_version: cached
+                .last_check
+                .as_ref()
+                .filter(|check| check.ok)
+                .and_then(|check| check.latest_version.clone()),
+            last_checked_at_ms: cached.last_checked_ms(),
+            last_check_message: cached.last_check.as_ref().map(|check| check.message.clone()),
+            auto_update: cached.auto_update,
+            auto_update_message: cached.last_auto_install_message.clone(),
+            suspect_outdated: ytdlp_health::suspect_outdated(),
             recommended_update:
                 "Check the recommended update feed from Burrata's configured trusted GitHub release.".into(),
             advanced_update: "Check GitHub for the official yt-dlp nightly build.".into(),
@@ -329,8 +377,130 @@ impl YouTubeSupportManager {
         }
     }
 
+    /// Checks the stable channel and caches the outcome (also failures, so the
+    /// UI can show when it last tried) for `updateAvailable` and the scheduler.
     pub async fn check_stable_update(&self) -> Result<UpdateCheck, String> {
-        self.check_official_update(STABLE_REPO, "stable").await
+        let result = self.check_official_update(STABLE_REPO, "stable").await;
+        let now = chrono::Utc::now().timestamp_millis();
+        let cached = match &result {
+            Ok(check) => CachedCheck {
+                channel: "stable".into(),
+                latest_version: check.version.clone(),
+                published_at: check.published_at.clone(),
+                ok: true,
+                message: if check.available {
+                    "A newer yt-dlp release is available.".into()
+                } else {
+                    "yt-dlp is up to date.".into()
+                },
+                checked_at_ms: now,
+            },
+            Err(error) => CachedCheck {
+                channel: "stable".into(),
+                latest_version: None,
+                published_at: None,
+                ok: false,
+                message: format!("Could not check for updates: {error}"),
+                checked_at_ms: now,
+            },
+        };
+        self.mutate_update_state(|state| state.record_check(cached));
+        result
+    }
+
+    fn update_state_snapshot(&self) -> UpdateState {
+        self.update_state
+            .lock()
+            .map(|state| state.clone())
+            .unwrap_or_default()
+    }
+
+    fn mutate_update_state(&self, change: impl FnOnce(&mut UpdateState)) {
+        if let Ok(mut state) = self.update_state.lock() {
+            change(&mut state);
+            let _ = state.save(&self.managed_root());
+        }
+    }
+
+    /// Startup (+30 s), every 24 h and on suspicion (at most hourly) the
+    /// stable channel is checked; a newer release is installed automatically
+    /// when the setting is on and the app is idle. Never installs nightly.
+    pub fn spawn_update_scheduler(&self, env: UpdateEnvironment) {
+        let manager = self.clone();
+        let wake = Arc::new(tokio::sync::Notify::new());
+        let listener_wake = wake.clone();
+        ytdlp_health::set_suspect_listener(Arc::new(move || listener_wake.notify_one()));
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(STARTUP_DELAY_SECS)).await;
+            let _ = manager.status().await;
+            manager.update_cycle(&env, CheckTrigger::Startup).await;
+            // The tick also retries an install that was deferred while busy;
+            // the network is only touched when a check is due.
+            while !manager.exiting.load(Ordering::SeqCst) {
+                let trigger = tokio::select! {
+                    _ = wake.notified() => CheckTrigger::Suspicion,
+                    _ = tokio::time::sleep(Duration::from_secs(10 * 60)) => CheckTrigger::Periodic,
+                };
+                manager.update_cycle(&env, trigger).await;
+            }
+        });
+    }
+
+    async fn update_cycle(&self, env: &UpdateEnvironment, trigger: CheckTrigger) {
+        if self.exiting.load(Ordering::SeqCst) || !(env.uses_managed)() {
+            return;
+        }
+        let now = chrono::Utc::now().timestamp_millis();
+        if self.update_state_snapshot().check_due(trigger, now) {
+            let _ = self.check_stable_update().await;
+            (env.changed)(&self.status().await);
+        } else if trigger == CheckTrigger::Startup {
+            // Give the UI the cached state (badge, last check) without a request.
+            (env.changed)(&self.status().await);
+        }
+        self.auto_install_if_allowed(env).await;
+    }
+
+    async fn auto_install_if_allowed(&self, env: &UpdateEnvironment) {
+        let context = AutoInstallContext {
+            installed: ytdlp_health::active_version(),
+            managed: true,
+            active_downloads: (env.active_downloads)(),
+            playback_starting: (env.playback_starting)(),
+            channel: "stable".into(),
+        };
+        let now = chrono::Utc::now().timestamp_millis();
+        if !self
+            .update_state_snapshot()
+            .auto_install_allowed(&context, now)
+        {
+            return;
+        }
+        self.mutate_update_state(|state| {
+            state.last_auto_install_ms = Some(now);
+            state.last_auto_install_message = Some("Updating yt-dlp automatically…".into());
+        });
+        (env.changed)(&self.status().await);
+        // Same verified path as the manual update: checksums, compatibility
+        // probe and rollback to the previous version on failure.
+        let message = match self.update_stable(|_| {}).await {
+            Ok(status) => format!(
+                "Updated yt-dlp to {} automatically.",
+                status
+                    .active_version
+                    .as_deref()
+                    .unwrap_or("the latest release")
+            ),
+            Err(error) => {
+                format!("Automatic yt-dlp update failed; the previous version was kept: {error}")
+            }
+        };
+        self.mutate_update_state(|state| state.last_auto_install_message = Some(message));
+        (env.changed)(&self.status().await);
+    }
+
+    pub fn set_auto_update(&self, enabled: bool) {
+        self.mutate_update_state(|state| state.auto_update = enabled);
     }
 
     pub async fn check_advanced_update(&self) -> Result<UpdateCheck, String> {
@@ -428,10 +598,15 @@ impl YouTubeSupportManager {
 
     async fn stage_activate(&self, version: &str, bytes: &[u8]) -> Result<SupportStatus, String> {
         let manager = self;
-        self.stage_activate_with_probe(version, bytes, move |path| async move {
-            manager.probe_candidate(&path).await
-        })
-        .await
+        let status = self
+            .stage_activate_with_probe(version, bytes, move |path| async move {
+                manager.probe_candidate(&path).await
+            })
+            .await?;
+        // A working newer extractor ends any outdated-extractor suspicion.
+        ytdlp_health::set_active_version(status.active_version.clone());
+        ytdlp_health::clear_suspicion();
+        Ok(status)
     }
 
     async fn stage_activate_with_probe<F, Fut>(

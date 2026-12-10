@@ -18,6 +18,12 @@ describe("playback notices", () => {
     expect(failureNeedsYtDlpUpdate("YouTube support may be out of date")).toBe(false);
     expect(failureNeedsYtDlpUpdate(null)).toBe(false);
   });
+  it("prefers the structured needsYtDlpUpdate flag over message matching", () => {
+    expect(failureNeedsYtDlpUpdate({ reason: "Audio source access was denied", needsYtDlpUpdate: true })).toBe(true);
+    expect(failureNeedsYtDlpUpdate({ reason: YOUTUBE_SUPPORT_OUTDATED, needsYtDlpUpdate: false })).toBe(false);
+    expect(failureNeedsYtDlpUpdate({ reason: YOUTUBE_SUPPORT_OUTDATED })).toBe(true);
+    expect(failureNeedsYtDlpUpdate({ reason: "other" })).toBe(false);
+  });
   it("writes a plain skip message with a shortened artist", () => {
     expect(plainSkipMessage("Song", "A", "No playable audio match")).toBe("Couldn't play Song by A: No playable audio match.");
     expect(plainSkipMessage("Song", "A, B, C & D", "Gone.")).toBe("Couldn't play Song by A, B +2 more: Gone.");

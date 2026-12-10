@@ -5,6 +5,8 @@
   import { call, desktop, listen } from "./lib/api";
   import { browserCompanionStatus } from "./lib/browser-companion-status";
   import type { BrowserStatus } from "./lib/types";
+  import { lastCheckSummary, type YoutubeSupportStatus } from "./lib/youtube-support";
+  import { onMount } from "svelte";
 
   type BrowserInfo = { browser: string; installed: boolean };
   type InstallStatus = { browsers: BrowserInfo[] };
@@ -18,7 +20,7 @@
     usesManagedYtDlp?: boolean;
     minimumProfileReader?: string | null;
   };
-  type YoutubeStatus = {
+  type YoutubeStatus = YoutubeSupportStatus & {
     managedVersion: string | null;
     activeVersion: string | null;
     activeSource: "bundled" | "managed";
@@ -66,6 +68,22 @@
     } catch {
       availability[channel] = { checking: false, error: "Could not check for updates." };
     }
+  }
+
+  // The backend pushes its cached check / automatic-install state.
+  onMount(() => {
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    void listen<YoutubeStatus>("youtube-support-state", ({ payload }) => { if (youtube) youtube = { ...youtube, ...payload }; })
+      .then(stop => { if (disposed) stop(); else unlisten = stop; }).catch(() => {});
+    return () => { disposed = true; unlisten?.(); };
+  });
+  async function saveAutoUpdate(enabled: boolean) {
+    if (!youtube) return;
+    const previous = youtube.autoUpdate !== false;
+    youtube = { ...youtube, autoUpdate: enabled }; error = "";
+    try { youtube = { ...youtube, ...(await call<YoutubeStatus>("youtube_support_set_auto_update", { enabled })) }; }
+    catch (cause) { youtube = { ...youtube, autoUpdate: previous }; error = `Could not save the automatic update setting: ${String(cause)}`; }
   }
 
   let refreshEpoch = 0;
@@ -240,10 +258,19 @@
           {#if !youtube.activeVersion}
             <p>{recordedVersion ? "This version was recorded during installation. Burrata couldn’t verify the executable." : "Burrata couldn’t verify the yt-dlp version."}</p>
           {/if}
+          {#if youtube.suspectOutdated}
+            <p class="banner error" role="alert">Several YouTube videos failed to load while other sources worked. yt-dlp may be out of date.{#if youtube.updateAvailable} An update is available below.{/if}</p>
+          {:else if youtube.updateAvailable}
+            <p role="status">{youtube.latestVersion ? `yt-dlp ${youtube.latestVersion} is available.` : "A yt-dlp update is available."}</p>
+          {/if}
           <button class="primary" disabled={busy} aria-describedby="yt-dlp-stable-description" onclick={() => void updateYoutube("stable")}>Update yt-dlp</button>
           <p class="update-description" id="yt-dlp-stable-description">Installs a newer stable release when available.</p>
           {#if updateLabel("stable")}<p role="status">{updateLabel("stable")}</p>{/if}
           {#if availability.stable?.error}<button disabled={busy} onclick={() => void checkYoutube("stable")}>Check again</button>{/if}
+          <p class="update-description" id="yt-dlp-last-check">{lastCheckSummary(youtube)}</p>
+          <label class="auto-update"><input type="checkbox" checked={youtube.autoUpdate !== false} onchange={(event) => void saveAutoUpdate(event.currentTarget.checked)} /> Keep YouTube support updated automatically</label>
+          <p class="update-description">Installs verified stable releases in the background while Burrata is idle. Never installs nightly builds.</p>
+          {#if youtube.autoUpdateMessage}<p class="update-description" role="status">{youtube.autoUpdateMessage}</p>{/if}
         {/if}
         {#if updateProgress?.stage === "downloading"}
           {@const received = updateProgress.receivedBytes}
