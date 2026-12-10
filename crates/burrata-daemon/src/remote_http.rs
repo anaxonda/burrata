@@ -8,7 +8,7 @@
 //! the event streams are stripped of local paths and private URLs, and every
 //! call is audited with the token's name. `/v1/tokens` is not mounted.
 use crate::{
-    remote::{Confirmations, RemoteAudit, RemotePolicy, Verdict},
+    remote::{Confirmations, RemotePolicy, Verdict},
     service::DaemonService,
     tokens::{Device, Tier, TokenStore},
 };
@@ -29,36 +29,49 @@ use std::sync::Arc;
 const REQUEST_BODY_LIMIT: usize =
     burrata_providers::discovery::MAX_DISCOVERY_CURSOR_LENGTH + 64 * 1024;
 
+/// The gated, audited device-token API. One instance is shared by the network
+/// listener and by the loopback listener's cookie sessions, so both apply the
+/// same tiers, remote-manage rule and confirmation store.
 #[derive(Clone)]
-struct RemoteState {
+pub struct RemoteState {
     service: Arc<DaemonService>,
     devices: Arc<TokenStore>,
     policy: RemotePolicy,
     confirmations: Arc<Confirmations>,
 }
 
-pub fn router(
-    service: Arc<DaemonService>,
-    bus: Arc<EventBus>,
-    devices: Arc<TokenStore>,
-    policy: RemotePolicy,
-) -> Router {
-    let events_devices = devices.clone();
-    let auth: events_http::Authenticator = Arc::new(move |headers| {
-        bearer(headers).is_some_and(|t| events_devices.authenticate(t).is_some())
-    });
+impl RemoteState {
+    pub fn new(
+        service: Arc<DaemonService>,
+        devices: Arc<TokenStore>,
+        policy: RemotePolicy,
+    ) -> Self {
+        Self {
+            service,
+            devices,
+            policy,
+            confirmations: Arc::new(Confirmations::default()),
+        }
+    }
+
+    /// The device behind a bearer token or, for the served web UI, the
+    /// session cookie.
+    pub fn device(&self, headers: &HeaderMap) -> Option<Device> {
+        device(self, headers)
+    }
+}
+
+pub fn router(bus: Arc<EventBus>, state: RemoteState) -> Router {
+    let events_state = state.clone();
+    let auth: events_http::Authenticator =
+        Arc::new(move |headers| device(&events_state, headers).is_some());
     Router::new()
         .route("/automation/tools", get(list_tools))
         .route("/automation/call", post(call_tool))
         .route("/v1/tools", get(list_tools))
         .route("/v1/call", post(call_tool))
         .route("/v1/commands", get(list_commands))
-        .with_state(RemoteState {
-            service,
-            devices,
-            policy,
-            confirmations: Arc::new(Confirmations::default()),
-        })
+        .with_state(state)
         .layer(DefaultBodyLimit::max(REQUEST_BODY_LIMIT))
         .merge(events_http::router_with(
             bus,
@@ -77,7 +90,12 @@ fn bearer(headers: &HeaderMap) -> Option<&str> {
 }
 
 fn device(state: &RemoteState, headers: &HeaderMap) -> Option<Device> {
-    state.devices.authenticate(bearer(headers)?)
+    match bearer(headers) {
+        Some(token) => state.devices.authenticate(token),
+        None => state
+            .devices
+            .authenticate(&crate::web::session_cookie(headers)?),
+    }
 }
 
 fn unauthorized_list() -> (StatusCode, Json<Value>) {
@@ -112,6 +130,15 @@ async fn list_tools(State(state): State<RemoteState>, headers: HeaderMap) -> imp
 
 async fn list_commands(State(state): State<RemoteState>, headers: HeaderMap) -> impl IntoResponse {
     listing(&state, &headers, true)
+}
+
+/// `/v1/tools` and `/v1/commands` for the loopback listener's cookie sessions.
+pub fn listing_response(
+    state: &RemoteState,
+    headers: &HeaderMap,
+    detailed: bool,
+) -> (StatusCode, Json<Value>) {
+    listing(state, headers, detailed)
 }
 
 fn principal_for(tier: Tier) -> Principal {
@@ -242,12 +269,36 @@ async fn call_tool(
     headers: HeaderMap,
     call: Result<Json<ToolCall>, axum::extract::rejection::JsonRejection>,
 ) -> impl IntoResponse {
-    let Some(device) = device(&state, &headers) else {
+    call_response(&state, &headers, call).await
+}
+
+/// One `/v1/call`: also used by the loopback listener for cookie sessions.
+pub async fn call_response(
+    state: &RemoteState,
+    headers: &HeaderMap,
+    call: Result<Json<ToolCall>, axum::extract::rejection::JsonRejection>,
+) -> (StatusCode, Json<Value>) {
+    let Some(device) = device(state, headers) else {
         return (
             StatusCode::UNAUTHORIZED,
             Json(envelope::unauthorized_call_body()),
         );
     };
+    // A cookie is ambient: a cross-site form could send it. The custom header
+    // cannot be set by a plain form, and SameSite=Strict covers the rest.
+    if bearer(headers).is_none() && !crate::web::csrf_header_present(headers) {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(envelope::command_error_response(
+                &CommandError::new(
+                    ErrorCode::RemoteForbidden,
+                    "browser sessions must send the X-Burrata-Request: 1 header",
+                ),
+                None,
+            )),
+        );
+    }
+    let state = state.clone();
     let call = match call {
         Ok(Json(call)) => call,
         Err(rejection) => {

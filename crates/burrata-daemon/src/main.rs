@@ -7,6 +7,8 @@ USAGE:
     burrata-daemon [OPTIONS]
     burrata-daemon [--data-dir DIR] token create|list|revoke ...   (device tokens)
     burrata-daemon [--data-dir DIR] fingerprint                    (TLS certificate fingerprint)
+    burrata-daemon [--data-dir DIR] pair [--ttl SECONDS]           (pair a browser: QR + short code)
+    burrata-daemon [--data-dir DIR] guest create [--ttl SECONDS] [--network-wide]
 
 OPTIONS:
     --data-dir DIR      daemon data directory (store, history, discovery files).
@@ -23,6 +25,9 @@ OPTIONS:
     --tls-san NAME      extra certificate name (host or IP), repeatable;
                         only used when the certificate is first created
     --no-playback       do not construct the native playback engine
+    --web-ui DIR        serve the built web UI (the `dist` directory) at `/`
+                        on every listener; default: a `web` or `dist` directory
+                        next to the executable, when it has an index.html
     -h, --help          print this help
     -V, --version       print the version
 
@@ -41,6 +46,7 @@ enum Parsed {
     Run(DaemonConfig),
     Token(PathBuf, Vec<String>),
     Fingerprint(PathBuf),
+    Web(PathBuf, String, Vec<String>),
     Exit(ExitCode),
 }
 
@@ -50,6 +56,7 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Parsed, String> {
     let mut tls_sans: Vec<String> = Vec::new();
     let mut allow_network = false;
     let mut start_playback = true;
+    let mut web_ui: Option<PathBuf> = None;
     let mut args = args;
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -77,6 +84,15 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Parsed, String> {
             "--allow-network" => allow_network = true,
             "--tls-san" => tls_sans.push(args.next().ok_or("--tls-san needs a value")?),
             "--no-playback" => start_playback = false,
+            "--web-ui" => {
+                web_ui = Some(PathBuf::from(args.next().ok_or("--web-ui needs a value")?))
+            }
+            "pair" | "guest" => {
+                let data_dir = data_dir
+                    .or_else(default_data_dir)
+                    .ok_or("cannot determine a data directory; pass --data-dir")?;
+                return Ok(Parsed::Web(data_dir, arg, args.collect()));
+            }
             "fingerprint" => {
                 let data_dir = data_dir
                     .or_else(default_data_dir)
@@ -115,6 +131,7 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Parsed, String> {
     tls_sans.extend(file.tls_sans);
     config.tls_sans = tls_sans;
     config.start_playback = start_playback;
+    config.web_ui = web_ui.or_else(|| file.web_ui.map(PathBuf::from));
     Ok(Parsed::Run(config))
 }
 
@@ -141,6 +158,18 @@ async fn main() -> ExitCode {
             return match burrata_daemon::tls::read_fingerprint(&data_dir) {
                 Ok(fingerprint) => {
                     println!("SHA256:{fingerprint}");
+                    ExitCode::SUCCESS
+                }
+                Err(message) => {
+                    eprintln!("burrata-daemon: {message}");
+                    ExitCode::FAILURE
+                }
+            };
+        }
+        Ok(Parsed::Web(data_dir, command, args)) => {
+            return match burrata_daemon::admin::run_web_command(&data_dir, &command, &args) {
+                Ok(text) => {
+                    print!("{text}");
                     ExitCode::SUCCESS
                 }
                 Err(message) => {
@@ -183,6 +212,9 @@ async fn main() -> ExitCode {
         eprintln!("burrata-daemon serving https://{addr} to the network (device tokens only)");
         eprintln!("burrata-daemon TLS certificate fingerprint (pin this in clients):");
         eprintln!("SHA256:{fingerprint}");
+    }
+    if daemon.web.ui_dir.is_some() {
+        eprintln!("burrata-daemon serving the web UI; run `burrata-daemon pair` to pair a browser");
     }
     termination().await;
     eprintln!("burrata-daemon: shutting down");

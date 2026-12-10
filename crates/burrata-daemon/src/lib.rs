@@ -17,6 +17,7 @@ pub mod remote_http;
 pub mod service;
 pub mod tls;
 pub mod tokens;
+pub mod web;
 
 use burrata_core::event_sink::EventSink;
 use burrata_engine::{
@@ -60,6 +61,9 @@ pub struct DaemonConfig {
     /// Construct the native playback engine (cheap; the audio device is only
     /// opened when something plays).
     pub start_playback: bool,
+    /// Built web UI directory served at `/` (`--web-ui`, config `webUi`);
+    /// `None` falls back to a packaged `web`/`dist` next to the executable.
+    pub web_ui: Option<PathBuf>,
 }
 
 impl DaemonConfig {
@@ -71,6 +75,7 @@ impl DaemonConfig {
             remote_manage: false,
             tls_sans: Vec::new(),
             start_playback: true,
+            web_ui: None,
         }
     }
 }
@@ -102,6 +107,8 @@ pub struct FileConfig {
     /// Extra certificate names (host names or IPs).
     #[serde(default)]
     pub tls_sans: Vec<String>,
+    /// Directory of the built web UI to serve at `/`.
+    pub web_ui: Option<String>,
 }
 
 impl FileConfig {
@@ -130,6 +137,7 @@ pub struct RunningDaemon {
     pub bus: Arc<EventBus>,
     pub tokens: http::Tokens,
     pub devices: Arc<tokens::TokenStore>,
+    pub web: Arc<web::Web>,
     shutdown: watch::Sender<bool>,
     server: JoinHandle<()>,
     network_server: Option<JoinHandle<()>>,
@@ -274,12 +282,38 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
     let service = DaemonService::new(ctx, bus.clone(), &data_dir);
     let tokens = discovery::load_or_create_tokens(&data_dir);
     let devices = Arc::new(tokens::TokenStore::open(&data_dir)?);
+    let remote_state = remote_http::RemoteState::new(
+        service.clone(),
+        devices.clone(),
+        remote::RemotePolicy {
+            remote_manage: config.remote_manage,
+        },
+    );
+    let ui_dir = config
+        .web_ui
+        .clone()
+        .or_else(web::default_ui_dir)
+        .filter(|dir| dir.join("index.html").is_file());
+    let web = web::Web::new(
+        ui_dir,
+        data_dir.clone(),
+        devices.clone(),
+        config.remote_manage,
+    );
+    let loopback_tokens = Arc::new(tokens.clone());
     let app = http::router(
         service.clone(),
         bus.clone(),
         tokens.clone(),
         devices.clone(),
-    );
+        remote_state.clone(),
+    )
+    .merge(web::router(
+        web.clone(),
+        remote_state.clone(),
+        Some(loopback_tokens),
+        false,
+    ));
 
     // Loopback listener: plain HTTP for the discovery files and the local CLI.
     // With a network listen it binds its own ephemeral port; the configured
@@ -296,26 +330,24 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
     let (shutdown, mut stop) = watch::channel(false);
 
     let mut network_addr = None;
+    let mut advertised_sans = Vec::new();
     let mut tls_fingerprint = None;
     let mut network_server = None;
     if networked {
-        let identity = tls::load_or_create(
-            &data_dir,
-            tls::default_sans(config.listen, &config.tls_sans),
-        )?;
+        let sans = tls::default_sans(config.listen, &config.tls_sans);
+        let identity = tls::load_or_create(&data_dir, sans.clone())?;
+        advertised_sans = sans;
         let network = tokio::net::TcpListener::bind(config.listen)
             .await
             .map_err(|error| format!("cannot listen on {}: {error}", config.listen))?;
         network_addr = Some(network.local_addr().map_err(|error| error.to_string())?);
         tls_fingerprint = Some(identity.fingerprint.clone());
-        let remote_app = remote_http::router(
-            service.clone(),
-            bus.clone(),
-            devices.clone(),
-            remote::RemotePolicy {
-                remote_manage: config.remote_manage,
-            },
-        );
+        let remote_app = remote_http::router(bus.clone(), remote_state.clone()).merge(web::router(
+            web.clone(),
+            remote_state.clone(),
+            None,
+            true,
+        ));
         let acceptor = identity.acceptor();
         let stop = stop.clone();
         network_server = Some(tokio::spawn(tls::serve(
@@ -326,6 +358,7 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
             SHUTDOWN_GRACE,
         )));
     }
+    web.set_urls(web::advertised_urls(addr, network_addr, &advertised_sans));
     discovery::write(&data_dir, addr, &tokens)?;
 
     let mut serve_stop = stop.clone();
@@ -357,6 +390,7 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         bus,
         tokens,
         devices,
+        web,
         shutdown,
         server,
         network_server,

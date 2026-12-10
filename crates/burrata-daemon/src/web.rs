@@ -1,0 +1,1012 @@
+//! The browser surface of the daemon (step U1): the built web UI served at
+//! `/`, owner pairing by one-time code, guest sessions, cookie
+//! authentication and the read-scoped artwork route.
+//!
+//! Sessions are ordinary device tokens ([`crate::tokens`], stored hashed). A
+//! browser receives its token only as an `HttpOnly; SameSite=Strict` cookie
+//! (plus `Secure` on the HTTPS listener), so page scripts never read it.
+//! Because a cookie is ambient, every state-changing request authenticated
+//! by one must carry `X-Burrata-Request: 1` (a plain cross-site form cannot
+//! set it) and, when it has an `Origin`, that origin must be this host.
+//!
+//! - **Owner**: `burrata-daemon pair` mints a single-use code valid
+//!   [`DEFAULT_PAIR_TTL`]; redeeming it mints a `control` device token
+//!   (`manage` only when the daemon runs with `remoteManage`), so the usual
+//!   remote policy applies.
+//! - **Guest**: `burrata-daemon guest create` mints a share code (reusable
+//!   until it expires) or, with `--network-wide`, opens "anyone on this
+//!   network" for the same period. A guest session is a `read` token that
+//!   expires after [`GUEST_SESSION`]; it can browse the shared library and
+//!   fetch artwork, never change the server. A guest's queue, history, likes
+//!   and notes live in the browser (see `src/lib/guest-store.ts`).
+use crate::{
+    http::Tokens,
+    remote_http::RemoteState,
+    tokens::{Device, Tier, TokenStore},
+};
+use axum::{
+    body::Body,
+    extract::{Query, State},
+    http::{header, HeaderMap, HeaderValue, Method, StatusCode, Uri},
+    response::{IntoResponse, Response},
+    routing::{get, post},
+    Json, Router,
+};
+use burrata_service::auth;
+use chrono::Utc;
+use serde::Deserialize;
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::VecDeque,
+    path::{Component, Path, PathBuf},
+    sync::{Arc, Mutex, OnceLock},
+    time::{Duration, Instant},
+};
+use uuid::Uuid;
+
+pub const COOKIE: &str = "burrata_session";
+pub const CSRF_HEADER: &str = "x-burrata-request";
+pub const DEFAULT_PAIR_TTL: Duration = Duration::from_secs(5 * 60);
+pub const DEFAULT_GUEST_TTL: Duration = Duration::from_secs(60 * 60);
+pub const MAX_INVITE_TTL: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+pub const GUEST_SESSION: Duration = Duration::from_secs(12 * 60 * 60);
+const OWNER_SESSION: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+const MAX_GUEST_SESSIONS: usize = 200;
+const GUEST_PREFIX: &str = "guest-";
+const CODE_LEN: usize = 8;
+/// No I, L, O, 0 or 1: codes are typed from a screen.
+const CODE_ALPHABET: &[u8] = b"ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+/// Failed redemptions allowed per window before the endpoint locks.
+const MAX_FAILURES: usize = 8;
+const FAILURE_WINDOW: Duration = Duration::from_secs(60);
+const LOCKOUT: Duration = Duration::from_secs(60);
+
+pub const CONTENT_SECURITY_POLICY: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; media-src 'self' blob:; connect-src 'self'; font-src 'self' data:; frame-src 'none'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Role {
+    Owner,
+    Guest,
+}
+
+impl Role {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Role::Owner => "owner",
+            Role::Guest => "guest",
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum RedeemError {
+    Invalid,
+    /// Too many wrong codes recently.
+    Locked,
+}
+
+struct Invite {
+    code: String,
+    role: Role,
+    expires: Instant,
+    reusable: bool,
+}
+
+#[derive(Default)]
+struct InviteState {
+    invites: Vec<Invite>,
+    failures: VecDeque<Instant>,
+    locked_until: Option<Instant>,
+    open_guest_until: Option<Instant>,
+}
+
+/// One-time codes (in memory: a restart voids them).
+#[derive(Default)]
+pub struct Invitations(Mutex<InviteState>);
+
+fn random_code() -> String {
+    let mut code = String::with_capacity(CODE_LEN);
+    while code.len() < CODE_LEN {
+        for byte in Uuid::new_v4().as_bytes() {
+            // Reject the biased tail so every symbol is equally likely.
+            if (*byte as usize) < CODE_ALPHABET.len() * 8 && code.len() < CODE_LEN {
+                code.push(CODE_ALPHABET[*byte as usize % CODE_ALPHABET.len()] as char);
+            }
+        }
+    }
+    code
+}
+
+/// Upper-case, drop separators and spaces ("abcd-efgh" == "ABCDEFGH").
+pub fn normalize_code(text: &str) -> String {
+    text.chars()
+        .filter(char::is_ascii_alphanumeric)
+        .map(|c| c.to_ascii_uppercase())
+        .collect()
+}
+
+/// `ABCD-EFGH`, for display.
+pub fn display_code(code: &str) -> String {
+    format!("{}-{}", &code[..CODE_LEN / 2], &code[CODE_LEN / 2..])
+}
+
+impl Invitations {
+    fn lock(&self) -> std::sync::MutexGuard<'_, InviteState> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Mint a code. `reusable` codes (guest share links) stay valid until they
+    /// expire; others are consumed by their first redemption.
+    pub fn issue(&self, role: Role, ttl: Duration, reusable: bool) -> (String, Duration) {
+        self.issue_at(role, ttl, reusable, Instant::now())
+    }
+
+    pub fn issue_at(
+        &self,
+        role: Role,
+        ttl: Duration,
+        reusable: bool,
+        now: Instant,
+    ) -> (String, Duration) {
+        let ttl = ttl.min(MAX_INVITE_TTL);
+        let mut state = self.lock();
+        state.invites.retain(|invite| invite.expires > now);
+        let code = random_code();
+        state.invites.push(Invite {
+            code: code.clone(),
+            role,
+            expires: now + ttl,
+            reusable,
+        });
+        (code, ttl)
+    }
+
+    /// Allow guest sessions without a code ("anyone on this network") until
+    /// `ttl` from now.
+    pub fn open_guest_access(&self, ttl: Duration, now: Instant) {
+        self.lock().open_guest_until = Some(now + ttl.min(MAX_INVITE_TTL));
+    }
+
+    pub fn close_guest_access(&self) {
+        self.lock().open_guest_until = None;
+    }
+
+    pub fn guest_open(&self, now: Instant) -> bool {
+        self.lock()
+            .open_guest_until
+            .is_some_and(|until| until > now)
+    }
+
+    pub fn redeem(&self, text: &str) -> Result<Role, RedeemError> {
+        self.redeem_at(text, Instant::now())
+    }
+
+    pub fn redeem_at(&self, text: &str, now: Instant) -> Result<Role, RedeemError> {
+        let code = normalize_code(text);
+        let mut state = self.lock();
+        if state.locked_until.is_some_and(|until| until > now) {
+            return Err(RedeemError::Locked);
+        }
+        state.invites.retain(|invite| invite.expires > now);
+        let found = state.invites.iter().position(|invite| {
+            code.len() == CODE_LEN
+                && auth::constant_time_eq(invite.code.as_bytes(), code.as_bytes())
+        });
+        match found {
+            Some(index) => {
+                let role = state.invites[index].role;
+                if !state.invites[index].reusable {
+                    state.invites.remove(index);
+                }
+                Ok(role)
+            }
+            None => {
+                state.failures.push_back(now);
+                while state
+                    .failures
+                    .front()
+                    .is_some_and(|at| now.duration_since(*at) > FAILURE_WINDOW)
+                {
+                    state.failures.pop_front();
+                }
+                if state.failures.len() >= MAX_FAILURES {
+                    state.locked_until = Some(now + LOCKOUT);
+                    state.failures.clear();
+                    return Err(RedeemError::Locked);
+                }
+                Err(RedeemError::Invalid)
+            }
+        }
+    }
+}
+
+pub struct Web {
+    /// Built web UI (`dist/`), when one is configured or packaged.
+    pub ui_dir: Option<PathBuf>,
+    pub data_dir: PathBuf,
+    devices: Arc<TokenStore>,
+    pub invites: Invitations,
+    remote_manage: bool,
+    /// Base URLs clients can open, set once the listeners are bound.
+    urls: OnceLock<Vec<String>>,
+}
+
+impl Web {
+    pub fn new(
+        ui_dir: Option<PathBuf>,
+        data_dir: PathBuf,
+        devices: Arc<TokenStore>,
+        remote_manage: bool,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            ui_dir,
+            data_dir,
+            devices,
+            invites: Invitations::default(),
+            remote_manage,
+            urls: OnceLock::new(),
+        })
+    }
+
+    pub fn set_urls(&self, urls: Vec<String>) {
+        let _ = self.urls.set(urls);
+    }
+
+    pub fn urls(&self) -> Vec<String> {
+        self.urls.get().cloned().unwrap_or_default()
+    }
+
+    fn owner_tier(&self) -> Tier {
+        if self.remote_manage {
+            Tier::Manage
+        } else {
+            Tier::Control
+        }
+    }
+
+    /// Mint a browser session token for `role`; returns (token, max-age).
+    pub fn mint_session(&self, role: Role, label: &str) -> Result<(Device, String, u64), String> {
+        let suffix = &Uuid::new_v4().simple().to_string()[..6];
+        match role {
+            Role::Owner => {
+                let label: String = label.chars().filter(|c| !c.is_control()).take(32).collect();
+                let label = label.trim();
+                let name = if label.is_empty() {
+                    format!("Browser {suffix}")
+                } else {
+                    format!("{label} {suffix}")
+                };
+                let (info, token) = self.devices.create(&name, self.owner_tier())?;
+                Ok((
+                    Device {
+                        id: info.id,
+                        name: info.name,
+                        tier: info.tier,
+                    },
+                    token,
+                    OWNER_SESSION.as_secs(),
+                ))
+            }
+            Role::Guest => {
+                // Bound the store: drop the oldest guests beyond the cap.
+                let mut guests: Vec<_> = self
+                    .devices
+                    .list()?
+                    .into_iter()
+                    .filter(|info| info.name.starts_with(GUEST_PREFIX))
+                    .collect();
+                if guests.len() >= MAX_GUEST_SESSIONS {
+                    guests.sort_by_key(|info| info.created_at);
+                    for old in guests.iter().take(guests.len() + 1 - MAX_GUEST_SESSIONS) {
+                        let _ = self.devices.revoke(&old.id);
+                    }
+                }
+                let expires =
+                    Utc::now() + chrono::Duration::seconds(GUEST_SESSION.as_secs() as i64);
+                let (info, token) = self.devices.create_expiring(
+                    &format!("{GUEST_PREFIX}{suffix}"),
+                    Tier::Read,
+                    Some(expires),
+                )?;
+                Ok((
+                    Device {
+                        id: info.id,
+                        name: info.name,
+                        tier: info.tier,
+                    },
+                    token,
+                    GUEST_SESSION.as_secs(),
+                ))
+            }
+        }
+    }
+}
+
+pub fn role_of(device: &Device) -> Role {
+    if device.name.starts_with(GUEST_PREFIX) {
+        Role::Guest
+    } else {
+        Role::Owner
+    }
+}
+
+/// The session token in the `Cookie` header, if any.
+pub fn session_cookie(headers: &HeaderMap) -> Option<String> {
+    headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(';'))
+        .filter_map(|pair| pair.trim().split_once('='))
+        .find(|(name, _)| *name == COOKIE)
+        .map(|(_, value)| value.to_owned())
+        .filter(|value| !value.is_empty())
+}
+
+pub fn csrf_header_present(headers: &HeaderMap) -> bool {
+    headers
+        .get(CSRF_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value == "1")
+}
+
+/// `Origin`, when sent, must be this host (a browser sends it on POSTs).
+fn same_origin(headers: &HeaderMap) -> bool {
+    let Some(origin) = headers.get(header::ORIGIN) else {
+        return true;
+    };
+    let host = headers.get(header::HOST).and_then(|h| h.to_str().ok());
+    let origin = origin
+        .to_str()
+        .ok()
+        .and_then(|text| url::Url::parse(text).ok());
+    match (origin, host) {
+        (Some(origin), Some(host)) => {
+            // `host_str` keeps the brackets of an IPv6 literal, like `Host`.
+            let authority = match origin.port() {
+                Some(port) => format!("{}:{port}", origin.host_str().unwrap_or_default()),
+                None => origin.host_str().unwrap_or_default().to_owned(),
+            };
+            authority.eq_ignore_ascii_case(host)
+        }
+        _ => false,
+    }
+}
+
+fn set_cookie(token: &str, secure: bool, max_age: u64) -> HeaderValue {
+    let secure = if secure { "; Secure" } else { "" };
+    HeaderValue::from_str(&format!(
+        "{COOKIE}={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age={max_age}{secure}"
+    ))
+    .expect("token is ASCII")
+}
+
+fn clear_cookie(secure: bool) -> HeaderValue {
+    set_cookie("", secure, 0)
+}
+
+#[derive(Clone)]
+struct WebState {
+    web: Arc<Web>,
+    remote: RemoteState,
+    /// The two loopback discovery tokens, on the loopback listener only.
+    loopback: Option<Arc<Tokens>>,
+    secure: bool,
+}
+
+fn json_response(status: StatusCode, body: Value) -> Response {
+    (status, Json(body)).into_response()
+}
+
+fn error_response(status: StatusCode, code: &str, message: &str) -> Response {
+    json_response(status, json!({"error":{"code":code,"message":message}}))
+}
+
+/// The routes. `loopback` is `Some` on the loopback listener, which also
+/// mounts invitation creation (full discovery token only).
+pub fn router(
+    web: Arc<Web>,
+    remote: RemoteState,
+    loopback: Option<Arc<Tokens>>,
+    secure: bool,
+) -> Router {
+    let serves_ui = web.ui_dir.is_some();
+    let mut router = Router::new()
+        .route("/v1/web/status", get(status))
+        .route("/v1/web/session", get(session))
+        .route("/v1/web/pair", post(pair))
+        .route("/v1/web/logout", post(logout))
+        .route("/v1/assets/artwork", get(artwork));
+    if loopback.is_some() {
+        router = router.route("/v1/web/invitations", post(create_invitation));
+    }
+    if serves_ui {
+        router = router.fallback(static_files);
+    }
+    router.with_state(WebState {
+        web,
+        remote,
+        loopback,
+        secure,
+    })
+}
+
+async fn status(State(state): State<WebState>) -> Response {
+    json_response(
+        StatusCode::OK,
+        json!({
+            "ui": state.web.ui_dir.is_some(),
+            "guestOpen": state.web.invites.guest_open(Instant::now()),
+            "secure": state.secure,
+        }),
+    )
+}
+
+async fn session(State(state): State<WebState>, headers: HeaderMap) -> Response {
+    // Same origin rule as every cookie-authenticated request.
+    let Some(device) = state
+        .remote
+        .device(&headers)
+        .filter(|_| session_cookie(&headers).is_some() && same_origin(&headers))
+    else {
+        return error_response(StatusCode::UNAUTHORIZED, "UNAUTHORIZED", "Unauthorized");
+    };
+    json_response(
+        StatusCode::OK,
+        json!({
+            "role": role_of(&device).as_str(),
+            "name": device.name,
+            "tier": device.tier.as_str(),
+            "remoteManage": state.web.remote_manage,
+        }),
+    )
+}
+
+#[derive(Deserialize)]
+struct PairBody {
+    code: Option<String>,
+    /// Join as a guest without a code (only while "anyone on this network"
+    /// is open).
+    #[serde(default)]
+    guest: bool,
+    /// Optional browser label shown in `token list`.
+    name: Option<String>,
+}
+
+fn browser_request_ok(headers: &HeaderMap) -> Result<(), Response> {
+    if !csrf_header_present(headers) {
+        return Err(error_response(
+            StatusCode::FORBIDDEN,
+            "CSRF_HEADER_REQUIRED",
+            "send the X-Burrata-Request: 1 header",
+        ));
+    }
+    if !same_origin(headers) {
+        return Err(error_response(
+            StatusCode::FORBIDDEN,
+            "ORIGIN_MISMATCH",
+            "cross-origin request refused",
+        ));
+    }
+    Ok(())
+}
+
+async fn pair(
+    State(state): State<WebState>,
+    headers: HeaderMap,
+    body: Result<Json<PairBody>, axum::extract::rejection::JsonRejection>,
+) -> Response {
+    if let Err(refusal) = browser_request_ok(&headers) {
+        return refusal;
+    }
+    let Ok(Json(body)) = body else {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "INVALID_ARGUMENT",
+            "expected {\"code\": ...}",
+        );
+    };
+    let now = Instant::now();
+    let role = match body.code.as_deref().filter(|code| !code.trim().is_empty()) {
+        Some(code) => match state.web.invites.redeem_at(code, now) {
+            Ok(role) => role,
+            Err(RedeemError::Locked) => {
+                return error_response(
+                    StatusCode::TOO_MANY_REQUESTS,
+                    "PAIRING_LOCKED",
+                    "too many wrong codes; wait a minute and try again",
+                )
+            }
+            Err(RedeemError::Invalid) => {
+                return error_response(
+                    StatusCode::UNAUTHORIZED,
+                    "INVALID_CODE",
+                    "that code is wrong or has expired",
+                )
+            }
+        },
+        None if body.guest && state.web.invites.guest_open(now) => Role::Guest,
+        None => {
+            return error_response(
+                StatusCode::UNAUTHORIZED,
+                "INVALID_CODE",
+                "enter the pairing or guest code",
+            )
+        }
+    };
+    let minted = state
+        .web
+        .mint_session(role, body.name.as_deref().unwrap_or(""));
+    let (device, token, max_age) = match minted {
+        Ok(minted) => minted,
+        Err(message) => {
+            return error_response(StatusCode::INTERNAL_SERVER_ERROR, "FAILED", &message)
+        }
+    };
+    let mut response = json_response(
+        StatusCode::OK,
+        json!({
+            "role": role.as_str(),
+            "name": device.name,
+            "tier": device.tier.as_str(),
+        }),
+    );
+    response.headers_mut().insert(
+        header::SET_COOKIE,
+        set_cookie(&token, state.secure, max_age),
+    );
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
+}
+
+async fn logout(State(state): State<WebState>, headers: HeaderMap) -> Response {
+    if let Err(refusal) = browser_request_ok(&headers) {
+        return refusal;
+    }
+    // Only a cookie session logs out (a bearer token is not ours to revoke).
+    if !headers.contains_key(header::AUTHORIZATION) && session_cookie(&headers).is_some() {
+        if let Some(device) = state.remote.device(&headers) {
+            let _ = state.web.devices.revoke(&device.id);
+        }
+    }
+    let mut response = json_response(StatusCode::OK, json!({"loggedOut":true}));
+    response
+        .headers_mut()
+        .insert(header::SET_COOKIE, clear_cookie(state.secure));
+    response
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct InvitationBody {
+    role: String,
+    ttl_seconds: Option<u64>,
+    #[serde(default)]
+    network_wide: bool,
+}
+
+async fn create_invitation(
+    State(state): State<WebState>,
+    headers: HeaderMap,
+    body: Result<Json<InvitationBody>, axum::extract::rejection::JsonRejection>,
+) -> Response {
+    let full = state.loopback.as_ref().map(|tokens| tokens.full.as_str());
+    if !full.is_some_and(|token| auth::authorized(&headers, token, false)) {
+        return error_response(StatusCode::UNAUTHORIZED, "UNAUTHORIZED", "Unauthorized");
+    }
+    let Ok(Json(body)) = body else {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "INVALID_ARGUMENT",
+            "expected {\"role\":\"owner\"|\"guest\",...}",
+        );
+    };
+    let role = match body.role.as_str() {
+        "owner" => Role::Owner,
+        "guest" => Role::Guest,
+        _ => {
+            return error_response(
+                StatusCode::BAD_REQUEST,
+                "INVALID_ARGUMENT",
+                "role must be owner or guest",
+            )
+        }
+    };
+    let default_ttl = match role {
+        Role::Owner => DEFAULT_PAIR_TTL,
+        Role::Guest => DEFAULT_GUEST_TTL,
+    };
+    let ttl = body
+        .ttl_seconds
+        .map(Duration::from_secs)
+        .unwrap_or(default_ttl);
+    if ttl.is_zero() {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "INVALID_ARGUMENT",
+            "ttlSeconds must be positive",
+        );
+    }
+    if body.network_wide && role != Role::Guest {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "INVALID_ARGUMENT",
+            "networkWide applies to guest invitations only",
+        );
+    }
+    let now = Instant::now();
+    let (code, ttl) = state
+        .web
+        .invites
+        .issue_at(role, ttl, role == Role::Guest, now);
+    if body.network_wide {
+        state.web.invites.open_guest_access(ttl, now);
+    }
+    let urls = state.web.urls();
+    json_response(
+        StatusCode::OK,
+        json!({
+            "role": role.as_str(),
+            "code": code,
+            "display": display_code(&code),
+            "expiresInSeconds": ttl.as_secs(),
+            "singleUse": role == Role::Owner,
+            "networkWide": body.network_wide,
+            // Opening a URL with the fragment pairs without typing.
+            "links": urls.iter().map(|url| format!("{url}/#pair={code}")).collect::<Vec<_>>(),
+            "urls": urls,
+        }),
+    )
+}
+
+#[derive(Deserialize)]
+struct ArtworkQuery {
+    key: String,
+}
+
+fn any_reader(state: &WebState, headers: &HeaderMap) -> bool {
+    if let Some(tokens) = &state.loopback {
+        if auth::credential_principal(headers, &tokens.full, &tokens.read_only, false).is_some() {
+            return true;
+        }
+        if headers.contains_key(header::AUTHORIZATION) {
+            return false;
+        }
+        if !auth::origin_allowed(headers, false) {
+            return false;
+        }
+    }
+    state.remote.device(headers).is_some()
+}
+
+/// Cached artwork by its source-URL key: only files the artwork cache itself
+/// recorded (`<sha256 of key>.lookup` -> `<sha256 of bytes>.<ext>`), never an
+/// arbitrary path.
+async fn artwork(
+    State(state): State<WebState>,
+    headers: HeaderMap,
+    Query(query): Query<ArtworkQuery>,
+) -> Response {
+    if !any_reader(&state, &headers) {
+        return error_response(StatusCode::UNAUTHORIZED, "UNAUTHORIZED", "Unauthorized");
+    }
+    if query.key.is_empty() || query.key.len() > 2048 {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "INVALID_ARGUMENT",
+            "bad artwork key",
+        );
+    }
+    let directory = state.web.data_dir.join("artwork");
+    let key = query.key;
+    let found = tokio::task::spawn_blocking(move || read_cached_artwork(&directory, &key))
+        .await
+        .ok()
+        .flatten();
+    let Some((name, ext, bytes)) = found else {
+        return error_response(StatusCode::NOT_FOUND, "NOT_FOUND", "artwork is not cached");
+    };
+    let mime = match ext.as_str() {
+        "jpg" => "image/jpeg",
+        "png" => "image/png",
+        _ => "image/webp",
+    };
+    let etag = format!("\"{}\"", name.split('.').next().unwrap_or_default());
+    if headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value == etag)
+    {
+        return StatusCode::NOT_MODIFIED.into_response();
+    }
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, mime)
+        .header(header::ETAG, etag)
+        .header(
+            header::CACHE_CONTROL,
+            "private, max-age=31536000, immutable",
+        )
+        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+        .body(Body::from(bytes))
+        .expect("static response parts")
+}
+
+const MAX_ARTWORK_BYTES: u64 = 8 * 1024 * 1024;
+
+fn read_cached_artwork(directory: &Path, key: &str) -> Option<(String, String, Vec<u8>)> {
+    let digest: String = Sha256::digest(key.as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let lookup = directory.join(format!("{digest}.lookup"));
+    let name = regular_file_limited(&lookup, 80)?;
+    let name = String::from_utf8(name).ok()?;
+    let (hash, ext) = name.split_once('.')?;
+    if hash.len() != 64
+        || !hash.bytes().all(|b| b.is_ascii_hexdigit())
+        || !["jpg", "png", "webp"].contains(&ext)
+    {
+        return None;
+    }
+    let bytes = regular_file_limited(&directory.join(&name), MAX_ARTWORK_BYTES)?;
+    Some((name.clone(), ext.to_owned(), bytes))
+}
+
+fn regular_file_limited(path: &Path, limit: u64) -> Option<Vec<u8>> {
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    if !meta.is_file() || meta.len() == 0 || meta.len() > limit {
+        return None;
+    }
+    std::fs::read(path).ok()
+}
+
+fn mime_for(path: &Path) -> &'static str {
+    match path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
+        Some("html") | Some("htm") => "text/html; charset=utf-8",
+        Some("js") | Some("mjs") => "text/javascript; charset=utf-8",
+        Some("css") => "text/css; charset=utf-8",
+        Some("json") | Some("map") => "application/json",
+        Some("webmanifest") => "application/manifest+json",
+        Some("svg") => "image/svg+xml",
+        Some("png") => "image/png",
+        Some("jpg") | Some("jpeg") => "image/jpeg",
+        Some("webp") => "image/webp",
+        Some("gif") => "image/gif",
+        Some("ico") => "image/x-icon",
+        Some("woff2") => "font/woff2",
+        Some("woff") => "font/woff",
+        Some("ttf") => "font/ttf",
+        Some("wasm") => "application/wasm",
+        Some("txt") => "text/plain; charset=utf-8",
+        _ => "application/octet-stream",
+    }
+}
+
+/// Resolve a request path inside `root`: only normal components, and the
+/// canonical file must stay under the canonical root (symlinks cannot escape).
+fn resolve_in(root: &Path, request_path: &str) -> Option<PathBuf> {
+    let relative = Path::new(request_path.trim_start_matches('/'));
+    let mut joined = root.to_path_buf();
+    for component in relative.components() {
+        match component {
+            Component::Normal(part) => {
+                if part.to_str()?.contains('\\') {
+                    return None;
+                }
+                joined.push(part)
+            }
+            Component::CurDir => {}
+            _ => return None,
+        }
+    }
+    let canonical = joined.canonicalize().ok()?;
+    let root = root.canonicalize().ok()?;
+    (canonical.starts_with(&root) && canonical.is_file()).then_some(canonical)
+}
+
+fn percent_decode(path: &str) -> Option<String> {
+    let bytes = path.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let hex = std::str::from_utf8(bytes.get(i + 1..i + 3)?).ok()?;
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+fn file_response(path: &Path, bytes: Vec<u8>, request_path: &str, head: bool) -> Response {
+    let hashed = request_path.starts_with("/assets/");
+    let is_html = mime_for(path).starts_with("text/html");
+    let mut builder = Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, mime_for(path))
+        .header(header::CONTENT_LENGTH, bytes.len())
+        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+        .header(header::REFERRER_POLICY, "no-referrer")
+        .header(
+            header::CACHE_CONTROL,
+            if hashed {
+                "public, max-age=31536000, immutable"
+            } else {
+                "no-cache"
+            },
+        );
+    if is_html {
+        builder = builder
+            .header(header::CONTENT_SECURITY_POLICY, CONTENT_SECURITY_POLICY)
+            .header(header::X_FRAME_OPTIONS, "DENY");
+    }
+    builder
+        .body(if head {
+            Body::empty()
+        } else {
+            Body::from(bytes)
+        })
+        .expect("static response parts")
+}
+
+async fn static_files(State(state): State<WebState>, method: Method, uri: Uri) -> Response {
+    let Some(root) = state.web.ui_dir.clone() else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    if method != Method::GET && method != Method::HEAD {
+        return StatusCode::METHOD_NOT_ALLOWED.into_response();
+    }
+    let head = method == Method::HEAD;
+    let path = uri.path().to_owned();
+    // API namespaces never fall back to the page.
+    if path.starts_with("/v1/") || path.starts_with("/automation/") {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let Some(decoded) = percent_decode(&path) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    let wants_file = Path::new(&decoded).extension().is_some();
+    let lookup = if decoded == "/" {
+        "/index.html".to_owned()
+    } else {
+        decoded.clone()
+    };
+    let result = tokio::task::spawn_blocking(move || {
+        if let Some(file) = resolve_in(&root, &lookup) {
+            let bytes = std::fs::read(&file).ok()?;
+            return Some((file, bytes, lookup));
+        }
+        if wants_file {
+            return None;
+        }
+        // SPA fallback: client-side routes serve the app shell.
+        let index = resolve_in(&root, "/index.html")?;
+        let bytes = std::fs::read(&index).ok()?;
+        Some((index, bytes, "/index.html".to_owned()))
+    })
+    .await
+    .ok()
+    .flatten();
+    match result {
+        Some((file, bytes, served)) => file_response(&file, bytes, &served, head),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+/// Where the packaged web UI lives, when `--web-ui` / `webUi` are not given:
+/// `web` or `dist` next to the executable (or one level up, for
+/// `bin/` + `share`-style layouts), if it has an `index.html`.
+pub fn default_ui_dir() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let dir = exe.parent()?;
+    [
+        dir.join("web"),
+        dir.join("dist"),
+        dir.join("../share/burrata/web"),
+    ]
+    .into_iter()
+    .find(|candidate| candidate.join("index.html").is_file())
+}
+
+/// Browser-openable base URLs for the listeners.
+pub fn advertised_urls(
+    loopback: std::net::SocketAddr,
+    network: Option<std::net::SocketAddr>,
+    sans: &[String],
+) -> Vec<String> {
+    let mut urls = Vec::new();
+    if let Some(network) = network {
+        for san in sans {
+            if matches!(san.as_str(), "localhost" | "127.0.0.1" | "::1") {
+                continue;
+            }
+            let host = if san.contains(':') {
+                format!("[{san}]")
+            } else {
+                san.clone()
+            };
+            urls.push(format!("https://{host}:{}", network.port()));
+        }
+    }
+    urls.push(format!("http://127.0.0.1:{}", loopback.port()));
+    urls
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn codes_are_single_use_expire_and_lock() {
+        let invites = Invitations::default();
+        let now = Instant::now();
+        let (code, _) = invites.issue_at(Role::Owner, DEFAULT_PAIR_TTL, false, now);
+        assert_eq!(code.len(), CODE_LEN);
+        assert!(code.bytes().all(|b| CODE_ALPHABET.contains(&b)));
+        // Typed lower-case with a dash still works, once.
+        let typed = format!("{}-{}", &code[..4], &code[4..]).to_ascii_lowercase();
+        assert_eq!(invites.redeem_at(&typed, now), Ok(Role::Owner));
+        assert_eq!(invites.redeem_at(&code, now), Err(RedeemError::Invalid));
+        // TTL.
+        let (code, _) = invites.issue_at(Role::Owner, DEFAULT_PAIR_TTL, false, now);
+        let late = now + DEFAULT_PAIR_TTL + Duration::from_secs(1);
+        assert_eq!(invites.redeem_at(&code, late), Err(RedeemError::Invalid));
+        // Guest codes are reusable until they expire.
+        let (guest, _) = invites.issue_at(Role::Guest, Duration::from_secs(600), true, now);
+        assert_eq!(invites.redeem_at(&guest, now), Ok(Role::Guest));
+        assert_eq!(invites.redeem_at(&guest, now), Ok(Role::Guest));
+        // Guessing locks the endpoint, even for the right code.
+        for _ in 0..MAX_FAILURES {
+            let _ = invites.redeem_at("WRONGCDE", now);
+        }
+        assert_eq!(invites.redeem_at(&guest, now), Err(RedeemError::Locked));
+        let after = now + LOCKOUT + Duration::from_secs(1);
+        assert_eq!(invites.redeem_at(&guest, after), Ok(Role::Guest));
+    }
+
+    #[test]
+    fn cookie_parsing_and_origin_rule() {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::COOKIE,
+            "a=b; burrata_session=brt_x_y; c=d".parse().unwrap(),
+        );
+        assert_eq!(session_cookie(&headers).as_deref(), Some("brt_x_y"));
+        assert!(same_origin(&headers));
+        headers.insert(header::HOST, "nas.lan:8787".parse().unwrap());
+        headers.insert(header::ORIGIN, "https://nas.lan:8787".parse().unwrap());
+        assert!(same_origin(&headers));
+        headers.insert(header::ORIGIN, "https://evil.test".parse().unwrap());
+        assert!(!same_origin(&headers));
+    }
+
+    #[test]
+    fn static_paths_cannot_escape_the_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("dist");
+        std::fs::create_dir_all(root.join("assets")).unwrap();
+        std::fs::write(root.join("index.html"), "x").unwrap();
+        std::fs::write(dir.path().join("secret.txt"), "s").unwrap();
+        assert!(resolve_in(&root, "/index.html").is_some());
+        assert!(resolve_in(&root, "/../secret.txt").is_none());
+        assert!(resolve_in(&root, "/assets/../../secret.txt").is_none());
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(dir.path().join("secret.txt"), root.join("link.txt"))
+                .unwrap();
+            assert!(resolve_in(&root, "/link.txt").is_none());
+        }
+    }
+}

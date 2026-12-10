@@ -3,6 +3,7 @@
 //! the `/automation/*` aliases. Same bearer rules (full and read-only token,
 //! loopback `Origin` only) and the same response envelope.
 use crate::{
+    remote_http::{self, RemoteState},
     service::DaemonService,
     tokens::{Tier, TokenStore},
 };
@@ -35,6 +36,9 @@ struct HttpState {
     service: Arc<DaemonService>,
     tokens: Arc<Tokens>,
     devices: Arc<TokenStore>,
+    /// Cookie sessions of the served web UI are gated exactly like network
+    /// device tokens.
+    remote: RemoteState,
 }
 
 pub fn router(
@@ -42,11 +46,15 @@ pub fn router(
     bus: Arc<EventBus>,
     tokens: Tokens,
     devices: Arc<TokenStore>,
+    remote: RemoteState,
 ) -> Router {
     let tokens = Arc::new(tokens);
     let events_tokens = tokens.clone();
-    let auth: events_http::Authenticator =
-        Arc::new(move |headers| credential_scope(&events_tokens, headers).is_some());
+    let events_remote = remote.clone();
+    let auth: events_http::Authenticator = Arc::new(move |headers| {
+        credential_scope(&events_tokens, headers).is_some()
+            || cookie_session(&events_remote, headers).is_some()
+    });
     Router::new()
         .route("/automation/tools", get(list_tools))
         .route("/automation/call", post(call_tool))
@@ -61,6 +69,7 @@ pub fn router(
             service,
             tokens,
             devices,
+            remote,
         })
         .layer(DefaultBodyLimit::max(REQUEST_BODY_LIMIT))
         .merge(events_http::router(bus, auth))
@@ -68,6 +77,17 @@ pub fn router(
 
 fn credential_scope(tokens: &Tokens, headers: &HeaderMap) -> Option<Principal> {
     auth::credential_principal(headers, &tokens.full, &tokens.read_only, false)
+}
+
+/// A web-UI cookie session, from an allowed (loopback) origin. Bearer
+/// credentials are handled separately and win.
+fn cookie_session(remote: &RemoteState, headers: &HeaderMap) -> Option<crate::tokens::Device> {
+    if headers.contains_key(axum::http::header::AUTHORIZATION)
+        || !auth::origin_allowed(headers, false)
+    {
+        return None;
+    }
+    remote.device(headers)
 }
 
 fn unauthorized_list() -> (StatusCode, Json<Value>) {
@@ -79,6 +99,9 @@ fn unauthorized_list() -> (StatusCode, Json<Value>) {
 
 async fn list_tools(State(state): State<HttpState>, headers: HeaderMap) -> impl IntoResponse {
     let Some(principal) = credential_scope(&state.tokens, &headers) else {
+        if cookie_session(&state.remote, &headers).is_some() {
+            return remote_http::listing_response(&state.remote, &headers, false);
+        }
         return unauthorized_list();
     };
     let tools: Vec<Value> = catalog::registry()
@@ -92,6 +115,9 @@ async fn list_tools(State(state): State<HttpState>, headers: HeaderMap) -> impl 
 
 async fn list_commands(State(state): State<HttpState>, headers: HeaderMap) -> impl IntoResponse {
     let Some(principal) = credential_scope(&state.tokens, &headers) else {
+        if cookie_session(&state.remote, &headers).is_some() {
+            return remote_http::listing_response(&state.remote, &headers, true);
+        }
         return unauthorized_list();
     };
     let commands: Vec<Value> = catalog::registry()
@@ -109,6 +135,9 @@ async fn call_tool(
     call: Result<Json<ToolCall>, axum::extract::rejection::JsonRejection>,
 ) -> impl IntoResponse {
     let Some(principal) = credential_scope(&state.tokens, &headers) else {
+        if cookie_session(&state.remote, &headers).is_some() {
+            return remote_http::call_response(&state.remote, &headers, call).await;
+        }
         return (
             StatusCode::UNAUTHORIZED,
             Json(envelope::unauthorized_call_body()),

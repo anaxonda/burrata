@@ -33,6 +33,10 @@ export interface TransportCapabilities {
   assetUrls: boolean;
   /** Window / UI bridge integration (desktop-only automation surface). */
   uiBridge: boolean;
+  /** Served to a browser by the daemon (HTTP transport). */
+  web?: boolean;
+  /** The browser session is a guest: server writes are refused and personal data stays in this browser. */
+  guest?: boolean;
 }
 
 export interface Transport {
@@ -41,6 +45,8 @@ export interface Transport {
   /** Turn a local path into a URL the webview can load. */
   assetUrl(path: string): string;
   capabilities(): TransportCapabilities;
+  /** Whether `command` can run on this transport (absent: everything can). */
+  supports?(command: string): boolean;
 }
 
 /** Adapter over window.__TAURI__; reads the global lazily on every use. */
