@@ -15,8 +15,10 @@ export function playbackOperationTrace(): PlaybackOperationTrace {
   return {operationId:crypto.randomUUID(),clientStartedAtMs:performance.timeOrigin+performance.now()};
 }
 export type NativeCommand = NativeCommandPayload & Partial<PlaybackOperationTrace>;
+/** Playlist the list being played came from, with each row's 0-based playlist position (null if unknown). */
+export interface QueueSourceRequest { playlistId: string; positions: (number | null)[] }
 type NativeCommandPayload =
-  | { action: "play"; tracks: Track[]; index: number; candidate?: Candidate; candidateOnly?: boolean; position?: number; loudnessAlbumResource?: LoudnessResourceIdentity | null; trackSelection?: boolean; contextName?: string | null }
+  | { action: "play"; tracks: Track[]; index: number; candidate?: Candidate; candidateOnly?: boolean; position?: number; loudnessAlbumResource?: LoudnessResourceIdentity | null; trackSelection?: boolean; contextName?: string | null; queueSource?: QueueSourceRequest }
   | { action: "queue"; tracks: Track[]; mode: "append" | "replace" | "next"; preserveCurrent?: boolean; loudnessAlbumResource?: LoudnessResourceIdentity | null; origin?: "userQueued" | "context"; contextName?: string | null }
   | { action: "restore_queue"; token: string }
   | { action: "next" | "previous" }

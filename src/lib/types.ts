@@ -143,6 +143,8 @@ export interface NativePlaybackSnapshot {
   queueUserQueuedEntryIds?: string[];
   /** Name of the list that started playback, when known. */
   queueContextName?: string | null;
+  /** Playlist entry the current occurrence was started from (entry notes follow its occurrence id). */
+  queueSource?: { playlistId: string; occurrenceId: string } | null;
   /** A recent context replacement that dropped several upcoming tracks. */
   queueUndo?: { token: string; droppedCount?: number; addedCount?: number; contextName?: string | null } | null;
   currentIndex: number;

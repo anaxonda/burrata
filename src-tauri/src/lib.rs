@@ -4498,8 +4498,11 @@ fn get_playback_snapshot(state: State<'_, AppState>) -> serde_json::Value {
 #[tauri::command]
 async fn playback_command(
     state: State<'_, AppState>,
-    command: serde_json::Value,
+    mut command: serde_json::Value,
 ) -> Result<serde_json::Value> {
+    // The UI names the playlist and each row's position; entry occurrence ids
+    // come from the store so entry notes survive later reorders.
+    burrata_service::notes::resolve_queue_sources(&state.store, &mut command);
     state.playback.execute(command).await
 }
 

@@ -371,6 +371,50 @@ pub fn markers_for_rows(
         .collect())
 }
 
+/// Turns a play/queue command's `queueSource` (`playlistId` plus the 0-based
+/// playlist `positions` of its tracks, null where unknown) into the engine's
+/// `queueSources`: one `{playlistId, occurrenceId}` per track. A position only
+/// counts if that playlist entry holds this very track. Advisory: anything that
+/// cannot be resolved is left out.
+pub fn resolve_queue_sources(store: &Store, command: &mut Value) {
+    let Some(source) = command
+        .as_object_mut()
+        .and_then(|object| object.remove("queueSource"))
+    else {
+        return;
+    };
+    let (Some(playlist_id), Some(positions), Some(tracks)) = (
+        source.get("playlistId").and_then(Value::as_str),
+        source.get("positions").and_then(Value::as_array),
+        command.get("tracks").and_then(Value::as_array),
+    ) else {
+        return;
+    };
+    if positions.len() != tracks.len() {
+        return;
+    }
+    let Ok(occurrences) = store.list_playlist_occurrences(playlist_id) else {
+        return;
+    };
+    let resolved: Vec<Value> = positions
+        .iter()
+        .zip(tracks)
+        .map(|(position, track)| {
+            position
+                .as_u64()
+                .and_then(|position| occurrences.get(position as usize))
+                .filter(|entry| track.get("id").and_then(Value::as_str) == Some(&entry.listing_id))
+                .map_or(
+                    Value::Null,
+                    |entry| json!({"playlistId": playlist_id, "occurrenceId": entry.occurrence_id}),
+                )
+        })
+        .collect();
+    if resolved.iter().any(|value| !value.is_null()) {
+        command["queueSources"] = Value::Array(resolved);
+    }
+}
+
 fn invalid_or_failed(message: String) -> CommandError {
     if message.contains("empty")
         || message.contains("invalid")
@@ -583,6 +627,63 @@ mod tests {
         };
         store.save_track(&track).unwrap();
         (dir, store, track)
+    }
+
+    #[test]
+    fn queue_source_resolves_occurrences_and_drives_the_stack_after_a_reorder() {
+        let (_dir, store, track) = store_with_track();
+        let other = Track {
+            id: "youtube:bbbbbbbbbbb".into(),
+            provider_id: "bbbbbbbbbbb".into(),
+            title: "Other".into(),
+            ..track.clone()
+        };
+        store.save_track(&other).unwrap();
+        let playlist = store.create_collection("Night").unwrap();
+        store
+            .replace_playlist_entries(&playlist.id, &[other.clone(), track.clone()])
+            .unwrap();
+        let mut command = json!({"action": "play", "index": 0,
+            "tracks": [{"id": track.id}, {"id": other.id}, {"id": "elsewhere"}],
+            "queueSource": {"playlistId": playlist.id, "positions": [1, 1, null]}});
+        resolve_queue_sources(&store, &mut command);
+        assert!(command.get("queueSource").is_none());
+        let sources = command["queueSources"].as_array().unwrap();
+        let occurrence = sources[0]["occurrenceId"].as_str().unwrap().to_owned();
+        assert_eq!(sources[0]["playlistId"], json!(playlist.id));
+        // Position 1 holds `track`, not `other`; the null row has no source.
+        assert!(sources[1].is_null() && sources[2].is_null());
+        // Mismatched lengths resolve nothing.
+        let mut bad = json!({"tracks": [{"id": track.id}], "queueSource": {"playlistId": playlist.id, "positions": [0, 1]}});
+        resolve_queue_sources(&store, &mut bad);
+        assert!(bad.get("queueSources").is_none());
+
+        let resolved = resolve_target(
+            &store,
+            &json!({"kind": "playlist_entry", "trackId": track.id, "playlistId": playlist.id, "occurrenceId": occurrence}),
+        )
+        .unwrap();
+        store
+            .set_note(
+                &resolved.kind,
+                &resolved.key,
+                &resolved.label,
+                "opener",
+                None,
+            )
+            .unwrap();
+        // The playlist is reordered after playback started; the occurrence
+        // still finds the entry note without any view or position.
+        store
+            .replace_playlist_entries(&playlist.id, &[track.clone(), other])
+            .unwrap();
+        let notes = applicable_notes(
+            &store,
+            &json!({"trackId": track.id, "playlistId": playlist.id, "occurrenceId": occurrence}),
+        )
+        .unwrap();
+        assert_eq!(notes[0]["targetKind"], "playlist_entry");
+        assert_eq!(notes[0]["body"], "opener");
     }
 
     #[test]

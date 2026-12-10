@@ -6,11 +6,13 @@
   import { NOTES_CHANGED_EVENT, noteStack, type Note } from "./lib/notes";
   import type { Track } from "./lib/types";
 
-  let { track, playlistId = null, position = null, currentPosition, onSeek }: {
+  let { track, playlistId = null, position = null, occurrenceId = null, currentPosition, onSeek }: {
     track: Track;
     /** Saved playlist the track is playing from, with its 0-based entry position, when known. */
     playlistId?: string | null;
     position?: number | null;
+    /** Entry occurrence the track was started from; wins over `position`. */
+    occurrenceId?: string | null;
     currentPosition?: number;
     onSeek?: (seconds: number) => void;
   } = $props();
@@ -25,7 +27,7 @@
   $effect(() => {
     void revision;
     const args: Record<string, unknown> = { trackId: track.id };
-    if (playlistId) { args.playlistId = playlistId; if (position !== null && position >= 0) args.position = position; }
+    if (playlistId) { args.playlistId = playlistId; if (occurrenceId) args.occurrenceId = occurrenceId; else if (position !== null && position >= 0) args.position = position; }
     let current = true;
     void noteStack(args).then(result => { if (current) notes = result?.notes ?? []; }).catch(() => { if (current) notes = []; });
     return () => { current = false; };
@@ -33,7 +35,7 @@
 </script>
 
 <article class="now-playing-notes" aria-label="Notes">
-  <div class="card-heading"><h2>Notes</h2><button class="subtle" type="button" onclick={() => openNoteEditor({ track, playlistId, position, ...(currentPosition !== undefined ? { currentPosition } : {}) })}>Add note…</button></div>
+  <div class="card-heading"><h2>Notes</h2><button class="subtle" type="button" onclick={() => openNoteEditor({ track, playlistId, position, occurrenceId, ...(currentPosition !== undefined ? { currentPosition } : {}) })}>Add note…</button></div>
   {#each notes as note (note.id)}
     <section>
       <small>{note.level}{#if note.positionSeconds !== undefined}{" · "}<button type="button" class="anchor" onclick={() => onSeek?.(note.positionSeconds ?? 0)}>{formatSeekTime(note.positionSeconds)}</button>{/if}</small>

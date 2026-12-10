@@ -13,6 +13,8 @@ export type NoteEditorRequest = {
   playlistId?: string | null;
   /** 0-based position of the row in the playlist. */
   position?: number | null;
+  /** Playlist entry occurrence (survives reorders); preferred over `position`. */
+  occurrenceId?: string | null;
   initialKind?: NoteKind;
   /** Current playback position, offered as a time anchor for track notes. */
   currentPosition?: number;
@@ -29,7 +31,8 @@ export function noteTargetArgs(request: NoteEditorRequest, kind: NoteKind): Reco
   const args: Record<string, unknown> = { kind, trackId: request.track?.id };
   if (kind === "playlist_entry") {
     args.playlistId = request.playlistId;
-    args.position = request.position;
+    if (request.occurrenceId) args.occurrenceId = request.occurrenceId;
+    else args.position = request.position;
   }
   return args;
 }
@@ -43,7 +46,7 @@ export function noteTargetTitle(request: NoteEditorRequest): string {
 export function trackEditorContext(request: NoteEditorRequest) {
   const track = request.track;
   return {
-    inPlaylist: Boolean(request.playlistId) && typeof request.position === "number" && request.position >= 0,
+    inPlaylist: Boolean(request.playlistId) && (Boolean(request.occurrenceId) || typeof request.position === "number" && request.position >= 0),
     hasAlbum: Boolean(track?.album?.trim()),
     hasArtist: Boolean(track?.artist?.trim()),
   };
