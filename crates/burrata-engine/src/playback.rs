@@ -7121,6 +7121,12 @@ impl PlaybackService {
                         }
                         let mut seen = HashSet::new();
                         providers.retain(|provider| seen.insert(provider.clone()));
+                        burrata_providers::playback_sources::warm_album_crosswalk(
+                            &background_service.inner.store,
+                            &background_track,
+                            &settings,
+                        )
+                        .await;
                         warm_upcoming_playback_identity(
                             &background_service.inner.acquisition,
                             &background_service.inner.store,

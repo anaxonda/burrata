@@ -3252,15 +3252,24 @@ pub async fn resolve_inner(
             }
             if effective_track.local_path.is_none()
                 && effective_track.duration_seconds.is_some_and(|seconds| seconds.is_finite() && seconds > 0.0)
-                && selected.as_ref().is_none_or(|candidate| {
-                    exact_youtube_music_album_candidate(&effective_track, candidate)
-                })
                 && deadline.remaining() > Duration::from_secs(3)
                 && trace.can_spend_extraction_for("youtube")
                 && attempt_limit > 1
                 && trace.extraction_attempts_used() == 0
             {
-                if let Some(counterpart) = cached_exact_album_audio_counterpart(store, &effective_track) {
+                let existing = selected
+                    .as_ref()
+                    .is_none_or(|candidate| exact_youtube_music_album_candidate(&effective_track, candidate))
+                    .then(|| cached_exact_album_audio_counterpart(store, &effective_track))
+                    .flatten();
+                let album_counterpart = match existing {
+                    Some(counterpart) => Some(counterpart),
+                    None if selected.is_none() => {
+                        linked_album_audio_counterpart(store, &effective_track, &settings, deadline, &trace).await
+                    }
+                    None => None,
+                };
+                if let Some(counterpart) = album_counterpart {
                     let pass = AliasResolutionPass::default();
                     let mut counterpart_trace = effective_trace.clone();
                     counterpart_trace.exact_album_audio_counterpart_attempt = true;
@@ -5881,6 +5890,71 @@ fn resolved_audio_quality(
         quality["musicVideoDurationSeconds"] = json!(fresh);
     }
     quality
+}
+
+/// Album-level crosswalk: a request whose album maps to a YouTube Music album
+/// plays from the exact album-audio video of its position (no search, no
+/// fingerprint). The first request of an album spends one search and one album
+/// page; every later track and next-preparation reads the persisted mapping.
+async fn linked_album_audio_counterpart(
+    store: &Store,
+    track: &Track,
+    settings: &Settings,
+    deadline: PlaybackDeadline,
+    trace: &SourceTrace,
+) -> Option<Track> {
+    use crate::youtube_music_album_crosswalk as crosswalk;
+    if !settings.album_youtube_music_linking
+        || !matches!(
+            track.provider.as_str(),
+            "catalog" | "deezer" | "musicbrainz" | "spotify" | "lastfm" | "import"
+        )
+        || exact_youtube_music_selection(track)
+    {
+        return None;
+    }
+    let video_id = match crosswalk::cached(store, track) {
+        crosswalk::Cached::Mapped(id) => Some(id),
+        crosswalk::Cached::Unmapped => None,
+        crosswalk::Cached::Unknown => {
+            let lookup = PlaybackDeadline::at(deadline.cap(Duration::from_secs(5)));
+            within_shared_deadline(
+                lookup,
+                Box::pin(async {
+                    Ok(crosswalk::ensure_mapped(
+                        store,
+                        &crosswalk::YoutubeMusicAlbums(store),
+                        track,
+                    )
+                    .await)
+                }),
+            )
+            .await
+            .ok()
+            .flatten()
+        }
+    }?;
+    trace.event(
+        "album_crosswalk_mapped",
+        "youtube",
+        json!({"videoId": video_id}),
+    );
+    Some(crosswalk::counterpart(track, &video_id))
+}
+
+/// Next-preparation: map the upcoming track's album now (search and album page
+/// only, no audio) so the handoff reads the persisted mapping.
+pub async fn warm_album_crosswalk(store: &Store, track: &Track, settings: &Settings) {
+    use crate::youtube_music_album_crosswalk as crosswalk;
+    if !settings.album_youtube_music_linking
+        || !matches!(
+            track.provider.as_str(),
+            "catalog" | "deezer" | "musicbrainz" | "spotify" | "lastfm" | "import"
+        )
+    {
+        return;
+    }
+    let _ = crosswalk::ensure_mapped(store, &crosswalk::YoutubeMusicAlbums(store), track).await;
 }
 
 fn cached_exact_album_audio_counterpart(store: &Store, track: &Track) -> Option<Track> {
@@ -15633,6 +15707,70 @@ mod tests {
                 "{title}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn album_crosswalk_toggle_off_uses_per_track_matching() {
+        use crate::youtube_music_album_crosswalk as crosswalk;
+        let directory = tempfile::tempdir().unwrap();
+        let store =
+            crate::test_support::open_store(&directory.path().join("toggle.sqlite")).unwrap();
+        let track = Track {
+            id: "deezer:9".into(),
+            provider: "deezer".into(),
+            provider_id: "9".into(),
+            artist: "Nipsey Hussle".into(),
+            title: "Dedication".into(),
+            album: Some("Victory Lap".into()),
+            track_number: Some(2),
+            duration_seconds: Some(250.0),
+            provenance: json!({}),
+            ..Track::default()
+        };
+        let request = crosswalk::request_for(&track).unwrap();
+        let mapping = crosswalk::AlbumMapping {
+            version: 1,
+            browse_id: "MPREb_fixture1".into(),
+            title: "Victory Lap".into(),
+            artist: "Nipsey Hussle".into(),
+            tracks: (1..=4)
+                .map(|position| crosswalk::MappedTrack {
+                    position,
+                    title: if position == 2 {
+                        "Dedication".into()
+                    } else {
+                        format!("Song {position}")
+                    },
+                    duration: Some(if position == 2 { 250.0 } else { 200.0 }),
+                    video_id: Some(format!("vid0000000{position}")),
+                })
+                .collect(),
+        };
+        store
+            .set_provider_cache(
+                crosswalk::CACHE,
+                &format!(
+                    "album:{}|{}",
+                    crate::matching::normalize(&request.album),
+                    crate::source_fallback::normalize_artist_credit(&request.artist)
+                ),
+                &serde_json::to_value(&mapping).unwrap(),
+                60,
+            )
+            .unwrap();
+        let trace = SourceTrace::new(None, None, None);
+        let deadline = PlaybackDeadline::after(Duration::from_secs(5));
+        let mut settings = Settings::default();
+        let linked = linked_album_audio_counterpart(&store, &track, &settings, deadline, &trace)
+            .await
+            .expect("mapped album plays its album audio");
+        assert_eq!(linked.provider_id, "vid00000002");
+        settings.album_youtube_music_linking = false;
+        assert!(
+            linked_album_audio_counterpart(&store, &track, &settings, deadline, &trace)
+                .await
+                .is_none()
+        );
     }
 
     #[test]

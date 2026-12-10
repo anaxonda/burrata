@@ -731,6 +731,10 @@ pub struct Settings {
     pub bandcamp_fallback_enabled: bool,
     #[serde(default = "default_true")]
     pub background_source_preparation: bool,
+    /// Map a request's album once to its YouTube Music album so each track
+    /// plays from its exact album-audio video without per-track matching.
+    #[serde(default = "default_true")]
+    pub album_youtube_music_linking: bool,
     #[serde(default)]
     pub download_fallback_enabled: bool,
     #[serde(default = "default_download_fallbacks")]
@@ -1012,6 +1016,7 @@ impl Default for Settings {
             streaming_fallback_policy_version: 1,
             bandcamp_fallback_enabled: true,
             background_source_preparation: true,
+            album_youtube_music_linking: true,
             download_fallback_enabled: false,
             download_fallback_sources: default_download_fallbacks(),
             download_fallback_allow_lossy: false,
@@ -1023,6 +1028,32 @@ impl Default for Settings {
             compact_playback_bar: false,
             artist_linking: Default::default(),
         }
+    }
+}
+
+#[cfg(test)]
+mod album_linking_settings_tests {
+    use super::*;
+
+    #[test]
+    fn album_youtube_music_linking_defaults_on_and_round_trips() {
+        assert!(Settings::default().album_youtube_music_linking);
+        let mut legacy = serde_json::to_value(Settings::default()).unwrap();
+        legacy
+            .as_object_mut()
+            .unwrap()
+            .remove("albumYoutubeMusicLinking");
+        assert!(
+            serde_json::from_value::<Settings>(legacy)
+                .unwrap()
+                .album_youtube_music_linking
+        );
+        let off = Settings {
+            album_youtube_music_linking: false,
+            ..Settings::default()
+        };
+        let decoded: Settings = serde_json::from_value(serde_json::to_value(off).unwrap()).unwrap();
+        assert!(!decoded.album_youtube_music_linking);
     }
 }
 

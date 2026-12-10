@@ -39,6 +39,7 @@ const settings: Setting[] = [
   { category: "playback", label: "Include radio songs in playback history", target: "radio-history-setting", keywords: "listening history save" },
   { category: "playback", label: "Playback startup timeout", target: "playback-startup-timeout", keywords: "advanced playback startup time delay seconds slow start" },
   { category: "playback", label: "Prefer matched sources over playlist links", target: "playlist-source-preference-setting", keywords: "advanced override playlist track urls search for matches audio source" },
+  { category: "playback", label: "Link albums to YouTube Music for faster, exact playback", target: "album-youtube-music-linking-setting", keywords: "advanced album crosswalk youtube music exact fast matching" },
   { category: "playback", label: "Prepare saved radio songs", target: "radio-source-preparation-setting", keywords: "advanced cache background playback" },
   { category: "playback", label: "Analyze loudness only while paused", target: "loudness-idle-setting", keywords: "advanced idle analysis cpu" },
   { category: "playback", label: "Opening a song’s source", target: "open-song-source-settings", keywords: "advanced pause source current position timestamp youtube soundcloud" },
