@@ -518,6 +518,12 @@ pub struct NativeOutput {
     tap: Arc<crate::pcm_tap::PcmTap>,
 }
 
+/// Whether the host has a default audio output device (hosts without one,
+/// such as CI runners, cannot play; the engine then fails to open its sink).
+pub fn output_device_available() -> bool {
+    DeviceSinkBuilder::from_default_device().is_ok()
+}
+
 impl NativeOutput {
     pub fn new(events: UnboundedSender<OutputEvent>) -> Result<Self, String> {
         let (tx, rx) = std_mpsc::channel();

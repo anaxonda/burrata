@@ -10,6 +10,7 @@ pub mod discovery;
 pub mod hooks;
 pub mod hosts;
 pub mod http;
+pub mod playback;
 pub mod service;
 
 use burrata_core::event_sink::EventSink;
@@ -92,6 +93,11 @@ impl RunningDaemon {
     pub async fn shutdown(self) {
         let _ = self.shutdown.send(true);
         let _ = self.server.await;
+        // Persist the queue and position (writes are otherwise coalesced).
+        if let Some(playback) = &self.service.ctx.playback {
+            let playback = playback.clone();
+            let _ = tokio::task::spawn_blocking(move || playback.flush_checkpoint_for_exit()).await;
+        }
         discovery::remove(&self.data_dir, &self.tokens);
     }
 
@@ -151,9 +157,18 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         Arc::new(hosts::HeadlessAnalysisHost),
     ));
     let playback = if config.start_playback {
+        // The daemon has no webview session to migrate: it owns the queue
+        // natively from the start (an existing queue in this store is kept).
+        if burrata_engine::native_session_migration::needs_legacy_session(&store)? {
+            store
+                .save_playback_checkpoint_and_engine(None, None, Some(&serde_json::json!("native")))
+                .map_err(|error| format!("cannot initialise playback: {error}"))?;
+        }
         match PlaybackService::new(
             Arc::new(hosts::HeadlessEngineHost),
-            events.clone(),
+            Arc::new(playback::PlaybackEvents {
+                downstream: events.clone(),
+            }),
             store.clone(),
             acquisition.clone(),
             history.clone(),
@@ -167,6 +182,10 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
     } else {
         None
     };
+    let playback_frontend = playback.as_ref().map(|service| {
+        playback::DaemonPlayback::new(service.clone(), store.clone())
+            as Arc<dyn burrata_service::PlaybackFrontend>
+    });
     let ctx = ServiceCtx {
         store,
         acquisition,
@@ -179,8 +198,9 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         // TODO (step T): remote playlists need a ProviderTransport (managed
         // browser session); autotag, provider session, browser import,
         // collection import, playlist enrichment, artist links, mixxx export,
-        // release downloads, YouTube support, the playback frontend (queue
-        // undo, queued play receipts) and the UI bridge are app-side hosts.
+        // release downloads, YouTube support and the UI bridge are app-side
+        // hosts. Queued-playback receipts are not implemented (see
+        // `playback.rs`).
         remote_playlists: None,
         provider_reads: Some(Arc::new(Default::default())),
         provider_session: None,
@@ -195,7 +215,7 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         ui_bridge: None,
         youtube_support: None,
         playback,
-        playback_frontend: None,
+        playback_frontend,
     };
     let service = DaemonService::new(ctx, bus.clone());
     let tokens = discovery::load_or_create_tokens(&data_dir);

@@ -67,6 +67,7 @@ impl Target {
         let (status, body) = self.call_raw(Some(token), body).await;
         assert_eq!(status, 200, "call transport status: {body}");
         if body["isError"] == json!(true) {
+            eprintln!("call error: {}", body["content"][0]["text"]);
             Err(body["structuredContent"]["error"]["code"]
                 .as_str()
                 .unwrap_or("?")

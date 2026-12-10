@@ -19,7 +19,7 @@ use std::{sync::Arc, time::Instant};
 
 pub use burrata_service::policy::{Permissions, AUDIT_CAPACITY, PERMISSIONS_KEY};
 
-const GUIDANCE: &str = "Headless Burrata daemon: data tools only. Commands that need the desktop window (UI tools, webview playback) answer UNSUPPORTED. From a shell, use burrata-cli with --data-dir pointing at the daemon's data directory.";
+const GUIDANCE: &str = "Headless Burrata daemon: data tools and playback control (audio plays on the daemon machine's default output device; unless started with --no-playback). Commands that need the desktop window (UI tools) answer UNSUPPORTED. From a shell, use burrata-cli with --data-dir pointing at the daemon's data directory.";
 
 pub struct DaemonService {
     pub ctx: ServiceCtx,
@@ -98,7 +98,11 @@ impl DaemonService {
             .ctx
             .playback
             .as_ref()
-            .map(|playback| playback.snapshot_page(0, 1))
+            .map(|playback| {
+                let mut snapshot = playback.snapshot_page(0, 1);
+                burrata_service::tracks::strip_native_playback_fields(&mut snapshot);
+                snapshot
+            })
             .unwrap_or_else(|| json!({"status":"idle"}));
         let mut status = json!({
             "running":true,"headless":true,
