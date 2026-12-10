@@ -489,6 +489,19 @@ const LIBRARY_TABLES: &[TableSpec] = &[
         ],
     },
     TableSpec {
+        name: "notes",
+        columns: &[
+            "id",
+            "target_kind",
+            "target_key",
+            "target_label",
+            "body",
+            "position_seconds",
+            "created_at",
+            "updated_at",
+        ],
+    },
+    TableSpec {
         name: "artist_manual_links",
         columns: &[
             "source_provider",
@@ -2484,6 +2497,26 @@ fn merge_library(
                 row.insert("recording_id".into(), SqlValue::Text(mapped));
             }
             insert_values(target, spec.name, spec.columns, &row, true)?;
+        }
+    }
+    // User notes; track notes follow restored recordings to their new IDs.
+    // Existing notes win over incoming ones for the same target.
+    if table_exists(source, "notes")? {
+        let spec = LIBRARY_TABLES.iter().find(|s| s.name == "notes").unwrap();
+        for mut row in read_rows(source, spec.name, spec.columns)? {
+            if row.get("target_kind").and_then(sql_text) == Some("track") {
+                if let Some(mapped) = row
+                    .get("target_key")
+                    .and_then(sql_text)
+                    .and_then(|key| recording_mapping.get(key))
+                    .cloned()
+                {
+                    row.insert("target_key".into(), SqlValue::Text(mapped));
+                }
+            }
+            if !insert_values(target, spec.name, spec.columns, &row, true)? {
+                summary.skipped_conflicts += 1;
+            }
         }
     }
     if table_exists(source, "library_entity_saves")? {

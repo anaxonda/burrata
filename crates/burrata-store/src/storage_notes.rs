@@ -1,0 +1,549 @@
+//! User notes attached to artists, albums, tracks, playlists and playlist
+//! entries. One note per target (upsert). The body is a small markdown subset
+//! that the UI renders safely; the store keeps it as plain text.
+//!
+//! Target keys are opaque canonical strings computed by the caller:
+//! - `artist`: canonical artist id (e.g. `mb:<uuid>`) or `name:<normalized>`
+//! - `album`: release-group / canonical album key
+//! - `track`: the recording identity (`recordings.id`), shared across sources
+//! - `playlist`: the collection id
+//! - `playlist_entry`: `<collection id>/<occurrence id>`; the occurrence id
+//!   survives reorders and disappears with the entry.
+//!
+//! The table is additive schema created on open; it does not change
+//! `user_version`.
+use super::*;
+
+pub const MAX_NOTE_BODY_CHARS: usize = 8000;
+const MAX_NOTE_KEY_CHARS: usize = 600;
+
+pub const NOTE_KINDS: [&str; 5] = ["artist", "album", "track", "playlist", "playlist_entry"];
+
+#[derive(Debug, Clone, serde::Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Note {
+    pub id: String,
+    pub target_kind: String,
+    pub target_key: String,
+    /// Display name of the target when the note was written (for lists).
+    pub target_label: String,
+    pub body: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub position_seconds: Option<f64>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, serde::Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct NotePage {
+    pub items: Vec<Note>,
+    pub total: u64,
+}
+
+pub fn is_note_kind(kind: &str) -> bool {
+    NOTE_KINDS.contains(&kind)
+}
+
+/// Key of a playlist-entry note.
+pub fn entry_note_key(playlist_id: &str, occurrence_id: &str) -> String {
+    format!("{playlist_id}/{occurrence_id}")
+}
+
+fn split_entry_key(key: &str) -> Option<(&str, &str)> {
+    key.rsplit_once('/')
+        .filter(|(playlist, occurrence)| !playlist.is_empty() && !occurrence.is_empty())
+}
+
+pub(super) fn initialize(conn: &Connection) -> Result<()> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS notes(
+            id TEXT PRIMARY KEY,
+            target_kind TEXT NOT NULL CHECK(target_kind IN ('artist','album','track','playlist','playlist_entry')),
+            target_key TEXT NOT NULL,
+            target_label TEXT NOT NULL DEFAULT '',
+            body TEXT NOT NULL,
+            position_seconds REAL,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            UNIQUE(target_kind,target_key)
+         );
+         CREATE INDEX IF NOT EXISTS notes_updated ON notes(updated_at);",
+    )
+    .map_err(err)
+}
+
+const NOTE_COLUMNS: &str =
+    "id,target_kind,target_key,target_label,body,position_seconds,created_at,updated_at";
+
+fn note_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Note> {
+    Ok(Note {
+        id: row.get(0)?,
+        target_kind: row.get(1)?,
+        target_key: row.get(2)?,
+        target_label: row.get(3)?,
+        body: row.get(4)?,
+        position_seconds: row.get(5)?,
+        created_at: row.get(6)?,
+        updated_at: row.get(7)?,
+    })
+}
+
+fn clean_body(value: &str) -> String {
+    value
+        .replace("\r\n", "\n")
+        .chars()
+        .filter(|c| !c.is_control() || *c == '\n' || *c == '\t')
+        .take(MAX_NOTE_BODY_CHARS)
+        .collect::<String>()
+        .trim()
+        .to_owned()
+}
+
+fn validate_target(kind: &str, key: &str) -> Result<()> {
+    if !is_note_kind(kind) {
+        return Err(format!("Unknown note target kind: {kind}"));
+    }
+    if key.is_empty() || key.chars().count() > MAX_NOTE_KEY_CHARS {
+        return Err("Note target is invalid".into());
+    }
+    if kind == "playlist_entry" && split_entry_key(key).is_none() {
+        return Err("Playlist entry note target must be playlistId/entryId".into());
+    }
+    Ok(())
+}
+
+fn entry_exists(conn: &Connection, key: &str) -> Result<bool> {
+    let Some((playlist, occurrence)) = split_entry_key(key) else {
+        return Ok(false);
+    };
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM playlist_ordered_entries WHERE collection_id=?1 AND occurrence_id=?2)",
+        params![playlist, occurrence],
+        |row| row.get(0),
+    )
+    .map_err(err)
+}
+
+/// Deletes entry notes whose playlist entry no longer exists.
+fn prune_orphan_entry_notes(conn: &Connection) -> Result<usize> {
+    let mut statement = conn
+        .prepare("SELECT id,target_key FROM notes WHERE target_kind='playlist_entry'")
+        .map_err(err)?;
+    let rows = statement
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })
+        .map_err(err)?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(err)?;
+    drop(statement);
+    let mut removed = 0;
+    for (id, key) in rows {
+        if !entry_exists(conn, &key)? {
+            removed += conn
+                .execute("DELETE FROM notes WHERE id=?1", [id])
+                .map_err(err)?;
+        }
+    }
+    Ok(removed)
+}
+
+fn like_pattern(query: &str) -> String {
+    let mut pattern = String::from("%");
+    for c in query.to_lowercase().chars() {
+        if matches!(c, '%' | '_' | '\\') {
+            pattern.push('\\');
+        }
+        pattern.push(c);
+    }
+    pattern.push('%');
+    pattern
+}
+
+impl Store {
+    /// Creates or replaces the single note of a target. An empty body is
+    /// rejected; use `delete_note` to remove a note.
+    pub fn set_note(
+        &self,
+        kind: &str,
+        key: &str,
+        label: &str,
+        body: &str,
+        position_seconds: Option<f64>,
+    ) -> Result<Note> {
+        validate_target(kind, key)?;
+        let body = clean_body(body);
+        let label: String = label
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(300)
+            .collect::<String>()
+            .trim()
+            .to_owned();
+        if body.is_empty() {
+            return Err("Note text cannot be empty".into());
+        }
+        let position_seconds = match position_seconds {
+            None => None,
+            Some(_) if kind != "track" => {
+                return Err("Only track notes can have a time position".into())
+            }
+            Some(value) if value.is_finite() && value >= 0.0 => Some((value * 10.0).round() / 10.0),
+            Some(_) => return Err("Note position must be a finite, non-negative time".into()),
+        };
+        let now = chrono::Utc::now().to_rfc3339();
+        let conn = self.lock_connection()?;
+        if kind == "playlist_entry" && !entry_exists(&conn, key)? {
+            return Err("Playlist entry no longer exists".into());
+        }
+        if kind == "playlist" {
+            let exists: bool = conn
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM collections WHERE id=?1 AND deleted_at IS NULL)",
+                    [key],
+                    |row| row.get(0),
+                )
+                .map_err(err)?;
+            if !exists {
+                return Err("Playlist not found".into());
+            }
+        }
+        prune_orphan_entry_notes(&conn)?;
+        conn.execute(
+            "INSERT INTO notes(id,target_kind,target_key,target_label,body,position_seconds,created_at,updated_at)
+             VALUES(?1,?2,?3,?7,?4,?5,?6,?6)
+             ON CONFLICT(target_kind,target_key) DO UPDATE SET
+               target_label=CASE WHEN excluded.target_label='' THEN target_label ELSE excluded.target_label END,
+               body=excluded.body,position_seconds=excluded.position_seconds,updated_at=excluded.updated_at",
+            params![uuid::Uuid::new_v4().to_string(), kind, key, body, position_seconds, now, label],
+        )
+        .map_err(err)?;
+        conn.query_row(
+            &format!("SELECT {NOTE_COLUMNS} FROM notes WHERE target_kind=?1 AND target_key=?2"),
+            params![kind, key],
+            note_from_row,
+        )
+        .map_err(err)
+    }
+
+    pub fn get_note(&self, kind: &str, key: &str) -> Result<Option<Note>> {
+        let conn = self.lock_connection()?;
+        if kind == "playlist_entry" && !entry_exists(&conn, key)? {
+            return Ok(None);
+        }
+        conn.query_row(
+            &format!("SELECT {NOTE_COLUMNS} FROM notes WHERE target_kind=?1 AND target_key=?2"),
+            params![kind, key],
+            note_from_row,
+        )
+        .optional()
+        .map_err(err)
+    }
+
+    pub fn delete_note(&self, kind: &str, key: &str) -> Result<bool> {
+        let conn = self.lock_connection()?;
+        let changed = conn
+            .execute(
+                "DELETE FROM notes WHERE target_kind=?1 AND target_key=?2",
+                params![kind, key],
+            )
+            .map_err(err)?;
+        Ok(changed > 0)
+    }
+
+    /// Notes for several targets at once, in the order of `targets`.
+    /// Missing targets are skipped; orphaned entry notes are never returned.
+    pub fn notes_for_targets(&self, targets: &[(String, String)]) -> Result<Vec<Note>> {
+        let conn = self.lock_connection()?;
+        let mut found = Vec::new();
+        for (kind, key) in targets {
+            if kind == "playlist_entry" && !entry_exists(&conn, key)? {
+                continue;
+            }
+            if let Some(note) = conn
+                .query_row(
+                    &format!(
+                        "SELECT {NOTE_COLUMNS} FROM notes WHERE target_kind=?1 AND target_key=?2"
+                    ),
+                    params![kind, key],
+                    note_from_row,
+                )
+                .optional()
+                .map_err(err)?
+            {
+                found.push(note);
+            }
+        }
+        Ok(found)
+    }
+
+    /// Lists notes, newest update first. `query` matches the note text.
+    /// Orphaned entry notes are pruned first.
+    pub fn list_notes(
+        &self,
+        kind: Option<&str>,
+        query: Option<&str>,
+        limit: u32,
+        offset: u32,
+    ) -> Result<NotePage> {
+        if let Some(kind) = kind {
+            if !is_note_kind(kind) {
+                return Err(format!("Unknown note target kind: {kind}"));
+            }
+        }
+        let limit = limit.clamp(1, 1000) as i64;
+        let query = query.map(str::trim).filter(|value| !value.is_empty());
+        let pattern = query.map(|value| like_pattern(&value.chars().take(200).collect::<String>()));
+        let conn = self.lock_connection()?;
+        prune_orphan_entry_notes(&conn)?;
+        let filter =
+            "(?1 IS NULL OR target_kind=?1) AND (?2 IS NULL OR lower(body) LIKE ?2 ESCAPE '\\' OR lower(target_label) LIKE ?2 ESCAPE '\\')";
+        let total: i64 = conn
+            .query_row(
+                &format!("SELECT COUNT(*) FROM notes WHERE {filter}"),
+                params![kind, pattern],
+                |row| row.get(0),
+            )
+            .map_err(err)?;
+        let mut statement = conn
+            .prepare(&format!(
+                "SELECT {NOTE_COLUMNS} FROM notes WHERE {filter}
+                 ORDER BY updated_at DESC,id LIMIT ?3 OFFSET ?4"
+            ))
+            .map_err(err)?;
+        let items = statement
+            .query_map(params![kind, pattern, limit, offset as i64], note_from_row)
+            .map_err(err)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(err)?;
+        Ok(NotePage {
+            items,
+            total: total.max(0) as u64,
+        })
+    }
+
+    /// Notes of every entry in one playlist (entry id -> note).
+    pub fn list_playlist_entry_notes(&self, playlist_id: &str) -> Result<Vec<Note>> {
+        let conn = self.lock_connection()?;
+        let mut statement = conn
+            .prepare(&format!(
+                "SELECT {NOTE_COLUMNS} FROM notes
+                 WHERE target_kind='playlist_entry' AND substr(target_key,1,?2)=?1
+                   AND EXISTS(SELECT 1 FROM playlist_ordered_entries e
+                              WHERE e.collection_id=?3
+                                AND e.occurrence_id=substr(notes.target_key,?2+1))
+                 ORDER BY target_key"
+            ))
+            .map_err(err)?;
+        let prefix = format!("{playlist_id}/");
+        let rows = statement
+            .query_map(
+                params![prefix, prefix.chars().count() as i64, playlist_id],
+                note_from_row,
+            )
+            .map_err(err)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(err)?;
+        Ok(rows)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn store() -> (tempfile::TempDir, Store) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_for_test(&dir.path().join("notes.sqlite")).unwrap();
+        (dir, store)
+    }
+
+    fn track(id: &str) -> Track {
+        Track {
+            id: format!("youtube:{id}"),
+            provider: "youtube".into(),
+            provider_id: id.into(),
+            title: id.into(),
+            artist: "Artist".into(),
+            ..Track::default()
+        }
+    }
+
+    #[test]
+    fn upsert_keeps_one_note_per_target() {
+        let (_dir, store) = store();
+        let first = store
+            .set_note("artist", "mb:1", "", "  loves  ", None)
+            .unwrap();
+        assert_eq!(first.body, "loves");
+        let second = store
+            .set_note("artist", "mb:1", "", "**better**", None)
+            .unwrap();
+        assert_eq!(second.id, first.id);
+        assert_eq!(second.created_at, first.created_at);
+        assert_eq!(second.body, "**better**");
+        store
+            .set_note("album", "mb:1", "", "same key other kind", None)
+            .unwrap();
+        assert_eq!(store.list_notes(None, None, 50, 0).unwrap().total, 2);
+        assert_eq!(
+            store.get_note("artist", "mb:1").unwrap().unwrap().body,
+            "**better**"
+        );
+        assert!(store.delete_note("artist", "mb:1").unwrap());
+        assert!(!store.delete_note("artist", "mb:1").unwrap());
+        assert!(store.get_note("artist", "mb:1").unwrap().is_none());
+    }
+
+    #[test]
+    fn validates_targets_bodies_and_positions() {
+        let (_dir, store) = store();
+        assert!(store.set_note("genre", "x", "", "a", None).is_err());
+        assert!(store.set_note("artist", "", "", "a", None).is_err());
+        assert!(store.set_note("artist", "k", "", "   ", None).is_err());
+        assert!(store.set_note("artist", "k", "", "a", Some(5.0)).is_err());
+        assert!(store.set_note("track", "k", "", "a", Some(-1.0)).is_err());
+        assert!(store
+            .set_note("track", "k", "", "a", Some(f64::NAN))
+            .is_err());
+        assert!(store
+            .set_note("playlist_entry", "no-slash", "", "a", None)
+            .is_err());
+        assert!(store
+            .set_note("playlist", "missing", "", "a", None)
+            .is_err());
+        let note = store
+            .set_note("track", "k", "", "a\u{0}b", Some(12.34))
+            .unwrap();
+        assert_eq!(note.body, "ab");
+        assert_eq!(note.position_seconds, Some(12.3));
+        let long = "x".repeat(MAX_NOTE_BODY_CHARS + 50);
+        let clipped = store.set_note("track", "long", "", &long, None).unwrap();
+        assert_eq!(clipped.body.chars().count(), MAX_NOTE_BODY_CHARS);
+    }
+
+    #[test]
+    fn list_filters_by_kind_and_text_with_literal_wildcards() {
+        let (_dir, store) = store();
+        store
+            .set_note("artist", "a", "", "Great live 100% energy", None)
+            .unwrap();
+        store
+            .set_note("album", "b", "", "great studio", None)
+            .unwrap();
+        store.set_note("track", "c", "", "other", None).unwrap();
+        assert_eq!(
+            store.list_notes(Some("artist"), None, 50, 0).unwrap().total,
+            1
+        );
+        assert_eq!(
+            store.list_notes(None, Some("GREAT"), 50, 0).unwrap().total,
+            2
+        );
+        assert_eq!(
+            store.list_notes(None, Some("100%"), 50, 0).unwrap().total,
+            1
+        );
+        assert_eq!(store.list_notes(None, Some("%"), 50, 0).unwrap().total, 1);
+        assert_eq!(store.list_notes(None, Some("_"), 50, 0).unwrap().total, 0);
+        store
+            .set_note("album", "labelled", "Kind of Blue — Miles", "x", None)
+            .unwrap();
+        assert_eq!(
+            store.list_notes(None, Some("miles"), 50, 0).unwrap().total,
+            1
+        );
+        let page = store.list_notes(None, None, 2, 2).unwrap();
+        assert_eq!((page.total, page.items.len()), (4, 2));
+        assert!(store.list_notes(Some("bogus"), None, 5, 0).is_err());
+    }
+
+    #[test]
+    fn entry_notes_follow_reorders_and_die_with_the_entry() {
+        let (_dir, store) = store();
+        let playlist = store.create_collection("Mix").unwrap();
+        let (a, b) = (track("aaaaaaaaaaa"), track("bbbbbbbbbbb"));
+        store
+            .replace_playlist_entries(&playlist.id, &[a.clone(), b.clone()])
+            .unwrap();
+        let occurrences = store.list_playlist_occurrences(&playlist.id).unwrap();
+        let (occ_a, occ_b) = (&occurrences[0], &occurrences[1]);
+        assert_eq!(occ_a.listing_id, a.id);
+        let key_a = entry_note_key(&playlist.id, &occ_a.occurrence_id);
+        let key_b = entry_note_key(&playlist.id, &occ_b.occurrence_id);
+        store
+            .set_note("playlist_entry", &key_a, "", "opener", None)
+            .unwrap();
+        store
+            .set_note("playlist_entry", &key_b, "", "closer", None)
+            .unwrap();
+        store
+            .set_note("playlist", &playlist.id, "", "about the list", None)
+            .unwrap();
+        assert!(store
+            .set_note(
+                "playlist_entry",
+                &entry_note_key(&playlist.id, "nope"),
+                "",
+                "x",
+                None
+            )
+            .is_err());
+
+        store
+            .replace_playlist_entries(&playlist.id, &[b.clone(), a.clone()])
+            .unwrap();
+        assert_eq!(
+            store
+                .get_note("playlist_entry", &key_a)
+                .unwrap()
+                .unwrap()
+                .body,
+            "opener"
+        );
+        let in_list = store.list_playlist_entry_notes(&playlist.id).unwrap();
+        assert_eq!(in_list.len(), 2);
+
+        store.replace_playlist_entries(&playlist.id, &[b]).unwrap();
+        assert!(store.get_note("playlist_entry", &key_a).unwrap().is_none());
+        assert_eq!(
+            store
+                .get_note("playlist_entry", &key_b)
+                .unwrap()
+                .unwrap()
+                .body,
+            "closer"
+        );
+        let page = store
+            .list_notes(Some("playlist_entry"), None, 50, 0)
+            .unwrap();
+        assert_eq!(page.total, 1);
+        assert!(store.get_note("playlist", &playlist.id).unwrap().is_some());
+    }
+
+    #[test]
+    fn batch_lookup_preserves_order_and_skips_missing() {
+        let (_dir, store) = store();
+        store
+            .set_note("album", "al", "", "album note", None)
+            .unwrap();
+        store
+            .set_note("artist", "ar", "", "artist note", None)
+            .unwrap();
+        let notes = store
+            .notes_for_targets(&[
+                ("track".into(), "t".into()),
+                ("artist".into(), "ar".into()),
+                ("album".into(), "al".into()),
+            ])
+            .unwrap();
+        assert_eq!(
+            notes
+                .iter()
+                .map(|n| n.target_kind.as_str())
+                .collect::<Vec<_>>(),
+            ["artist", "album"]
+        );
+    }
+}

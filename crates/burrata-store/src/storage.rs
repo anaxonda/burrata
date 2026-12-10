@@ -33,6 +33,8 @@ pub mod local_albums;
 mod local_match_tests;
 #[path = "storage_local_matches.rs"]
 pub mod local_matches;
+#[path = "storage_notes.rs"]
+pub mod notes;
 #[path = "storage_playlist_artwork.rs"]
 mod playlist_artwork;
 #[path = "storage_server_library.rs"]
@@ -1722,6 +1724,7 @@ impl Store {
         }
         server_library::initialize(&conn)?;
         bookmarks::initialize(&conn)?;
+        notes::initialize(&conn)?;
         mark(crate::startup_phases::Phase::Migrations);
         backfill_asset_durations(&conn)?;
         // Cache budget checks and LRU eviction intentionally exclude library
