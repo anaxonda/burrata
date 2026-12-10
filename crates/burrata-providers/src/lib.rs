@@ -54,6 +54,7 @@ pub mod remote_playlists;
 pub mod slskd;
 pub mod source_fallback;
 pub mod youtube_music;
+pub mod youtube_music_album_crosswalk;
 
 pub mod discovery;
 pub mod local_lyrics;

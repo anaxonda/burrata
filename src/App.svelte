@@ -870,6 +870,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     artistImageSourceOrder: [...DEFAULT_IMAGE_ORDER],
     bandcampFallbackEnabled: true,
     backgroundSourcePreparation: true,
+    albumYoutubeMusicLinking: true,
     downloadFallbackEnabled: false,
     downloadFallbackSources: [...defaultDownloadFallbackSources],
     downloadFallbackAllowLossy: false,
@@ -10406,6 +10407,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
         <SettingsAdvanced id="playback-advanced" summary="Timing, sources, matching and analysis">
           <SettingRow label="Playback startup timeout" hint="How long a source may take to start."><select id="playback-startup-timeout" bind:value={settings.playbackStartupTimeoutSeconds} onchange={()=>void saveSettingsFields(["playbackStartupTimeoutSeconds"],"Startup timeout saved.")}><option value={20}>20 seconds</option><option value={30}>30 seconds</option><option value={45}>45 seconds</option></select></SettingRow>
           <SettingRow label="Prefer matched sources over playlist links" info="Off tries the linked audio first, then verified alternatives if it fails. Explicit source choices stay locked."><input type="checkbox" class="setting-switch" id="playlist-source-preference-setting" bind:checked={settings.overridePlaylistTrackUrls} onchange={()=>void saveSettingsFields(["overridePlaylistTrackUrls"],"Playlist source preference saved.")} /></SettingRow>
+          <SettingRow label="Link albums to YouTube Music for faster, exact playback" hint="Matches an album once, then plays each track from its album audio."><input type="checkbox" class="setting-switch" id="album-youtube-music-linking-setting" aria-label="Link albums to YouTube Music for faster, exact playback" checked={settings.albumYoutubeMusicLinking !== false} onchange={(event) => { settings.albumYoutubeMusicLinking = event.currentTarget.checked; void saveSettingsFields(["albumYoutubeMusicLinking"], "Album linking saved."); }} /></SettingRow>
           <SettingRow label="Prepare saved radio songs" hint="Caches playable sources in the background."><input type="checkbox" class="setting-switch" id="radio-source-preparation-setting" aria-label="Prepare saved radio songs" checked={settings.backgroundSourcePreparation !== false} onchange={(event) => { settings.backgroundSourcePreparation = event.currentTarget.checked; void saveSettingsFields(["backgroundSourcePreparation"], "Background preparation saved."); }} /></SettingRow>
           <LoudnessSettings part="idle" settings={loudnessSettings} onSettingsSaved={refreshNormalizationSettings} />
           {#if settings.matchingLevel === "flexible"}

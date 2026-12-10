@@ -386,6 +386,7 @@ export interface Settings {
   streamingFallbackPolicyVersion?: number;
   bandcampFallbackEnabled?: boolean;
   backgroundSourcePreparation?: boolean;
+  albumYoutubeMusicLinking?: boolean;
   downloadFallbackEnabled?: boolean;
   downloadFallbackSources?: string[];
   downloadFallbackAllowLossy?: boolean;
