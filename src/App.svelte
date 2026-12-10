@@ -130,6 +130,7 @@
     } else await browseArtistProvider(entry.kind === "artist" ? entry.name : entry.artist, "musicbrainz");
   }
   import LibraryCleanup from "./LibraryCleanup.svelte";
+  import EnrichmentReview from "./EnrichmentReview.svelte";
   import type { BackupInspection, BackupMediaEstimate, BackupMediaRootPreview, BackupProgress, BackupSchedule, SettingsImportPreview, SettingsImportSelection } from "./BackupRestore.svelte";
   import type { ImportChoice } from "./ImportHub.svelte";
   import type { DirectoryBrowserLocation, DirectoryBrowserSnapshot } from "./DirectoryBrowser.svelte";
@@ -146,6 +147,7 @@
   import { respondToBackupCheckpoint, type BackupCheckpointRequest } from "./lib/backup-checkpoint";
   import { startRestoreAndWaitForCompletion } from "./lib/restore-job";
   let showLibraryCleanup = $state(false);
+  let showEnrichmentReview = $state(false);
 
   import {dispatchQueueUi,queueUiMoves,type QueueUiAction,type QueueUiResult} from './lib/queue-ui-automation';
 
@@ -868,6 +870,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     artistImageSourceOrder: [...DEFAULT_IMAGE_ORDER],
     bandcampFallbackEnabled: true,
     backgroundSourcePreparation: true,
+    albumYoutubeMusicLinking: true,
     downloadFallbackEnabled: false,
     downloadFallbackSources: [...defaultDownloadFallbackSources],
     downloadFallbackAllowLossy: false,
@@ -10404,6 +10407,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
         <SettingsAdvanced id="playback-advanced" summary="Timing, sources, matching and analysis">
           <SettingRow label="Playback startup timeout" hint="How long a source may take to start."><select id="playback-startup-timeout" bind:value={settings.playbackStartupTimeoutSeconds} onchange={()=>void saveSettingsFields(["playbackStartupTimeoutSeconds"],"Startup timeout saved.")}><option value={20}>20 seconds</option><option value={30}>30 seconds</option><option value={45}>45 seconds</option></select></SettingRow>
           <SettingRow label="Prefer matched sources over playlist links" info="Off tries the linked audio first, then verified alternatives if it fails. Explicit source choices stay locked."><input type="checkbox" class="setting-switch" id="playlist-source-preference-setting" bind:checked={settings.overridePlaylistTrackUrls} onchange={()=>void saveSettingsFields(["overridePlaylistTrackUrls"],"Playlist source preference saved.")} /></SettingRow>
+          <SettingRow label="Link albums to YouTube Music for faster, exact playback" hint="Matches an album once, then plays each track from its album audio."><input type="checkbox" class="setting-switch" id="album-youtube-music-linking-setting" aria-label="Link albums to YouTube Music for faster, exact playback" checked={settings.albumYoutubeMusicLinking !== false} onchange={(event) => { settings.albumYoutubeMusicLinking = event.currentTarget.checked; void saveSettingsFields(["albumYoutubeMusicLinking"], "Album linking saved."); }} /></SettingRow>
           <SettingRow label="Prepare saved radio songs" hint="Caches playable sources in the background."><input type="checkbox" class="setting-switch" id="radio-source-preparation-setting" aria-label="Prepare saved radio songs" checked={settings.backgroundSourcePreparation !== false} onchange={(event) => { settings.backgroundSourcePreparation = event.currentTarget.checked; void saveSettingsFields(["backgroundSourcePreparation"], "Background preparation saved."); }} /></SettingRow>
           <LoudnessSettings part="idle" settings={loudnessSettings} onSettingsSaved={refreshNormalizationSettings} />
           {#if settings.matchingLevel === "flexible"}
@@ -10753,6 +10757,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
           >
         {:else if view === "library"}
           <button onclick={() => showLibraryCleanup = true}>Review unsorted entries</button>
+          <button onclick={() => showEnrichmentReview = true}>Review suggestions</button>
 
           {#if showCreatePlaylist}<input bind:value={newCollection} placeholder="New playlist name" aria-label="New playlist name" /><button disabled={!newCollection.trim()} onclick={() => void createCollection().then(() => (showCreatePlaylist = false))}>Create</button>{/if}
 
@@ -11612,6 +11617,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     </div>
   </footer>
   <LibraryCleanup open={showLibraryCleanup} {call} onClose={() => showLibraryCleanup=false} onRemoved={() => requestLocalPrefixRefresh(undefined,true)} />
+  <EnrichmentReview open={showEnrichmentReview} {call} onClose={() => showEnrichmentReview=false} onChanged={() => requestLocalPrefixRefresh(undefined,true)} />
 </div>
 
 {#if relocatePreview}

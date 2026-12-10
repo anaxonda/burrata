@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-accept-enrichment-suggestion"
+description = "Enables the accept_enrichment_suggestion command without any pre-configured scope."
+commands.allow = ["accept_enrichment_suggestion"]
+
+[[permission]]
+identifier = "deny-accept-enrichment-suggestion"
+description = "Denies the accept_enrichment_suggestion command without any pre-configured scope."
+commands.deny = ["accept_enrichment_suggestion"]

@@ -5591,6 +5591,15 @@ impl PlaybackService {
                                 s.queue_revision = s.queue_revision.wrapping_add(1);
                             }
                         }
+                        // A YouTube row that still lacks its artist or album is
+                        // looked up in the catalogs later, at low priority.
+                        if let Some(queued) = s.queue.get(s.index) {
+                            if queued.id == track.id
+                                && burrata_providers::youtube_enrichment::needs_enrichment(queued)
+                            {
+                                burrata_providers::youtube_enrichment_runner::request(&queued.id);
+                            }
+                        }
                         let decoder_diagnostic =
                             burrata_providers::playback_diagnostics::is_enabled().then(|| {
                                 NativeDecoderDiagnosticContext {
@@ -7121,7 +7130,13 @@ impl PlaybackService {
                         }
                         let mut seen = HashSet::new();
                         providers.retain(|provider| seen.insert(provider.clone()));
-                        warm_upcoming_playback_identity(
+                        burrata_providers::playback_sources::warm_album_crosswalk(
+                            &background_service.inner.store,
+                            &background_track,
+                            &settings,
+                        )
+                        .await;
+                        let warmed = warm_upcoming_playback_identity(
                             &background_service.inner.acquisition,
                             &background_service.inner.store,
                             &background_track,
@@ -7133,7 +7148,20 @@ impl PlaybackService {
                             ),
                             &background_trace,
                         )
-                        .await
+                        .await?;
+                        // Verify the next track while this one plays; the
+                        // verified source persists and handoff replays it.
+                        burrata_providers::playback_sources::pre_verify_next_source(
+                            &background_service.inner.store,
+                            &background_service.inner.acquisition,
+                            &background_track,
+                            discovery_cancel.clone(),
+                            burrata_providers::playback_sources::PlaybackDeadline::after(
+                                burrata_providers::playback_sources::NEXT_SOURCE_DISCOVERY_BUDGET,
+                            ),
+                        )
+                        .await;
+                        Ok::<usize, String>(warmed)
                     };
                     let result = tokio::select! {
                         biased;
@@ -7556,6 +7584,11 @@ impl PlaybackService {
             }
             if filled_candidate.is_some() {
                 s.queue_revision = s.queue_revision.wrapping_add(1);
+            }
+        }
+        if let Some(queued) = s.queue.get(s.index) {
+            if burrata_providers::youtube_enrichment::needs_enrichment(queued) {
+                burrata_providers::youtube_enrichment_runner::request(&queued.id);
             }
         }
         s.candidate = candidate;

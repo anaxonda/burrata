@@ -1,0 +1,470 @@
+//! Applying, suggesting, accepting, dismissing and undoing catalog enrichment
+//! of YouTube rows (item 54). Writes go to the raw listing metadata only for
+//! fields that are empty and not manual, record their basis as
+//! `catalogEnrichment` in `provenance.fieldSources`, and keep the previous
+//! values so every change can be undone.
+use crate::storage::Store;
+use crate::youtube_enrichment::{Match, Strength};
+use burrata_store::storage::enrichment::EnrichmentRecord;
+use serde_json::{json, Value};
+
+pub const BASIS: &str = "catalogEnrichment";
+
+/// Serialises the read-decide-write sequences below across lookups, accepts
+/// and undos of the same row.
+static WRITE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn locked() -> std::sync::MutexGuard<'static, ()> {
+    WRITE_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+const FIELDS: [&str; 5] = ["artist", "album", "composer", "releaseDate", "artworkUrl"];
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Outcome {
+    Applied(EnrichmentRecord),
+    Suggested(EnrichmentRecord),
+    NoMatch(EnrichmentRecord),
+    /// A user decision already exists for this track.
+    Kept(EnrichmentRecord),
+}
+
+fn manual(track: &burrata_core::models::Track, field: &str) -> bool {
+    track.provenance["manualFields"][field] == true
+}
+
+fn field_value(m: &Match, field: &str) -> Option<String> {
+    match field {
+        "artist" => Some(m.artist.clone()),
+        "album" => m.album.clone(),
+        "composer" => m.composer.clone(),
+        "releaseDate" => m.year.clone(),
+        "artworkUrl" => m.artwork_url.clone(),
+        _ => None,
+    }
+    .map(|value| value.trim().to_owned())
+    .filter(|value| !value.is_empty())
+}
+
+fn current_blank(track: &burrata_core::models::Track, field: &str) -> bool {
+    let text = |value: &Option<String>| value.as_deref().is_none_or(|v| v.trim().is_empty());
+    match field {
+        "artist" => track.artist.trim().is_empty(),
+        "album" => text(&track.album),
+        "releaseDate" => text(&track.release_date),
+        "artworkUrl" => text(&track.artwork_url),
+        "composer" => track.provenance["composer"]
+            .as_str()
+            .is_none_or(|v| v.trim().is_empty()),
+        _ => false,
+    }
+}
+
+fn raw_get(metadata: &Value, field: &str) -> Value {
+    if field == "composer" {
+        metadata["provenance"]["composer"].clone()
+    } else {
+        metadata[field].clone()
+    }
+}
+
+fn raw_set(metadata: &mut Value, field: &str, value: Value) {
+    if field == "composer" {
+        if !metadata["provenance"].is_object() {
+            metadata["provenance"] = json!({});
+        }
+        if value.is_null() {
+            metadata["provenance"]
+                .as_object_mut()
+                .map(|p| p.remove("composer"));
+        } else {
+            metadata["provenance"]["composer"] = value;
+        }
+    } else {
+        metadata[field] = value;
+    }
+}
+
+fn set_source(metadata: &mut Value, field: &str, source: Value) {
+    if !metadata["provenance"].is_object() {
+        metadata["provenance"] = json!({});
+    }
+    if !metadata["provenance"]["fieldSources"].is_object() {
+        metadata["provenance"]["fieldSources"] = json!({});
+    }
+    if source.is_null() {
+        metadata["provenance"]["fieldSources"]
+            .as_object_mut()
+            .map(|sources| sources.remove(field));
+    } else {
+        metadata["provenance"]["fieldSources"][field] = source;
+    }
+}
+
+/// Write the match's fields into the empty, non-manual slots of the row.
+/// Returns the change list (empty when nothing could be filled).
+pub fn apply_match(store: &Store, track_id: &str, found: &Match) -> Result<Vec<Value>, String> {
+    let hydrated = store.get_track(track_id)?.ok_or("Saved track not found")?;
+    if hydrated.provider != "youtube" || hydrated.playback_range.is_some() {
+        return Ok(Vec::new());
+    }
+    let wanted: Vec<(&str, String)> = FIELDS
+        .iter()
+        .filter(|field| !manual(&hydrated, field) && current_blank(&hydrated, field))
+        .filter_map(|field| field_value(found, field).map(|value| (*field, value)))
+        .collect();
+    if wanted.is_empty() {
+        return Ok(Vec::new());
+    }
+    let now = chrono::Utc::now().to_rfc3339();
+    let mut changes = Vec::new();
+    store.edit_listing_metadata(track_id, |metadata| {
+        for (field, value) in &wanted {
+            let previous = raw_get(metadata, field);
+            let previous_source = metadata["provenance"]["fieldSources"][field].clone();
+            raw_set(metadata, field, json!(value));
+            set_source(
+                metadata,
+                field,
+                json!({
+                    "provider": found.source,
+                    "sourceId": found.provider_id,
+                    "url": found.url,
+                    "capturedAt": now,
+                    "verified": found.evidence.iter().any(|e| e == "fingerprint"),
+                    "basis": BASIS,
+                    "strength": found.strength,
+                    "evidence": found.evidence,
+                }),
+            );
+            changes.push(json!({
+                "field": field,
+                "value": value,
+                "previous": previous,
+                "previousSource": previous_source,
+            }));
+        }
+        true
+    })?;
+    Ok(changes)
+}
+
+/// Record the outcome of one lookup: strong matches are applied, medium
+/// matches become suggestions, anything else is remembered as no match.
+pub fn record_outcome(
+    store: &Store,
+    track_id: &str,
+    found: Option<Match>,
+) -> Result<Outcome, String> {
+    let _guard = locked();
+    let existing = store.get_enrichment(track_id)?;
+    // A decision the user made (or a suggestion waiting for one) is final.
+    if let Some(record) = existing.as_ref().filter(|r| {
+        matches!(
+            r.state.as_str(),
+            "applied" | "suggested" | "dismissed" | "undone"
+        )
+    }) {
+        return Ok(Outcome::Kept(record.clone()));
+    }
+    let attempts = existing.as_ref().map_or(0, |r| r.attempts) + 1;
+    let base = |state: &str, matched: Value, changes: Value| EnrichmentRecord {
+        track_id: track_id.to_owned(),
+        state: state.to_owned(),
+        matched,
+        changes,
+        attempts,
+        updated_at: String::new(),
+    };
+    let Some(found) = found else {
+        return Ok(Outcome::NoMatch(store.put_enrichment(&base(
+            "nomatch",
+            Value::Null,
+            Value::Null,
+        ))?));
+    };
+    let matched = serde_json::to_value(&found).map_err(|e| e.to_string())?;
+    if found.strength == Strength::Strong {
+        let changes = apply_match(store, track_id, &found)?;
+        let state = if changes.is_empty() {
+            "nomatch"
+        } else {
+            "applied"
+        };
+        let record = store.put_enrichment(&base(state, matched, json!(changes)))?;
+        return Ok(if changes.is_empty() {
+            Outcome::NoMatch(record)
+        } else {
+            Outcome::Applied(record)
+        });
+    }
+    Ok(Outcome::Suggested(store.put_enrichment(&base(
+        "suggested",
+        matched,
+        Value::Null,
+    ))?))
+}
+
+/// A remembered "no match" is retried at most 3 times, a week apart.
+fn retry_due(record: &EnrichmentRecord) -> bool {
+    record.attempts < 3
+        && chrono::DateTime::parse_from_rfc3339(&record.updated_at).is_ok_and(|at| {
+            chrono::Utc::now().signed_duration_since(at) > chrono::Duration::days(7)
+        })
+}
+
+/// Look one saved YouTube track up in the catalogs and record the outcome.
+/// Rows that already carry a decision (or a recent no-match, unless `force`)
+/// are reported as `Kept` without any network traffic.
+pub async fn enrich_track(
+    discovery: &crate::discovery::DiscoveryService,
+    store: &Store,
+    track_id: &str,
+    force: bool,
+) -> Result<Outcome, String> {
+    let track = store.get_track(track_id)?.ok_or("Saved track not found")?;
+    if let Some(record) = store
+        .get_enrichment(track_id)?
+        .filter(|r| r.state != "nomatch" || (!force && !retry_due(r)))
+    {
+        return Ok(Outcome::Kept(record));
+    }
+    if !crate::youtube_enrichment::needs_enrichment(&track) {
+        return Err("This track is not a YouTube video missing its artist or album".into());
+    }
+    let subject = crate::youtube_enrichment::Subject::from_track(&track);
+    let found = crate::youtube_enrichment::find_match(&subject, |source, query| {
+        crate::youtube_enrichment::discovery_search(discovery, source, query)
+    })
+    .await;
+    record_outcome(store, track_id, found)
+}
+
+/// Accept a stored suggestion: apply it like a strong match.
+pub fn accept(store: &Store, track_id: &str) -> Result<EnrichmentRecord, String> {
+    let _guard = locked();
+    let record = store
+        .get_enrichment(track_id)?
+        .filter(|r| r.state == "suggested")
+        .ok_or("There is no pending suggestion for this track")?;
+    let found: Match = serde_json::from_value(record.matched.clone())
+        .map_err(|_| "The stored suggestion is unreadable")?;
+    let changes = apply_match(store, track_id, &found)?;
+    store.put_enrichment(&EnrichmentRecord {
+        state: if changes.is_empty() {
+            "dismissed"
+        } else {
+            "applied"
+        }
+        .into(),
+        changes: json!(changes),
+        ..record
+    })
+}
+
+pub fn dismiss(store: &Store, track_id: &str) -> Result<EnrichmentRecord, String> {
+    let _guard = locked();
+    let record = store
+        .get_enrichment(track_id)?
+        .filter(|r| r.state == "suggested")
+        .ok_or("There is no pending suggestion for this track")?;
+    store.put_enrichment(&EnrichmentRecord {
+        state: "dismissed".into(),
+        ..record
+    })
+}
+
+/// Undo an applied enrichment. A field the user changed since stays as it is.
+pub fn undo(store: &Store, track_id: &str) -> Result<EnrichmentRecord, String> {
+    let _guard = locked();
+    let record = store
+        .get_enrichment(track_id)?
+        .filter(|r| r.state == "applied")
+        .ok_or("This track has no applied enrichment to undo")?;
+    let changes = record.changes.as_array().cloned().unwrap_or_default();
+    store.edit_listing_metadata(track_id, |metadata| {
+        let mut changed = false;
+        for change in &changes {
+            let Some(field) = change["field"].as_str().filter(|f| FIELDS.contains(f)) else {
+                continue;
+            };
+            if raw_get(metadata, field) != change["value"] {
+                continue;
+            }
+            raw_set(metadata, field, change["previous"].clone());
+            set_source(metadata, field, change["previousSource"].clone());
+            changed = true;
+        }
+        changed
+    })?;
+    store.put_enrichment(&EnrichmentRecord {
+        state: "undone".into(),
+        ..record
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use burrata_core::models::Track;
+
+    fn store() -> (tempfile::TempDir, Store) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = crate::test_support::open_store(&dir.path().join("t.sqlite")).unwrap();
+        (dir, store)
+    }
+
+    fn yt(artist: &str, album: Option<&str>, provenance: Value) -> Track {
+        Track {
+            id: "youtube:abc".into(),
+            provider: "youtube".into(),
+            provider_id: "abc".into(),
+            source_url: "https://www.youtube.com/watch?v=abc".into(),
+            title: "El vals".into(),
+            artist: artist.into(),
+            album: album.map(str::to_owned),
+            provenance,
+            ..Track::default()
+        }
+    }
+
+    fn found(strength: Strength) -> Match {
+        Match {
+            strength,
+            score: 0.9,
+            source: "musicbrainz".into(),
+            provider_id: "mb1".into(),
+            url: "https://musicbrainz.org/recording/mb1".into(),
+            title: "El vals".into(),
+            artist: "Daniil Trifonov".into(),
+            album: Some("Album X".into()),
+            composer: Some("Landestoy".into()),
+            year: Some("2026".into()),
+            artwork_url: Some("https://img.example.com/a.jpg".into()),
+            isrc: None,
+            evidence: vec!["title".into(), "runtime".into()],
+        }
+    }
+
+    #[test]
+    fn strong_match_fills_blank_fields_with_provenance_and_undo_restores_them() {
+        let (_d, store) = store();
+        store
+            .save_library_tracks(&[yt("", None, json!({"uploader": "Daniil Trifonov"}))])
+            .unwrap();
+        let outcome = record_outcome(&store, "youtube:abc", Some(found(Strength::Strong))).unwrap();
+        assert!(matches!(outcome, Outcome::Applied(_)));
+        let track = store.get_track("youtube:abc").unwrap().unwrap();
+        assert_eq!(track.artist, "Daniil Trifonov");
+        assert_eq!(track.album.as_deref(), Some("Album X"));
+        assert_eq!(track.release_date.as_deref(), Some("2026"));
+        assert_eq!(track.provenance["composer"], "Landestoy");
+        assert_eq!(track.provenance["fieldSources"]["artist"]["basis"], BASIS);
+        assert_eq!(
+            track.provenance["fieldSources"]["artist"]["sourceId"],
+            "mb1"
+        );
+        assert_eq!(track.provenance["uploader"], "Daniil Trifonov");
+
+        undo(&store, "youtube:abc").unwrap();
+        let track = store.get_track("youtube:abc").unwrap().unwrap();
+        assert_eq!((track.artist.as_str(), track.album.clone()), ("", None));
+        assert!(track.provenance["composer"].is_null());
+        assert!(track.provenance["fieldSources"]["artist"].is_null());
+        assert_eq!(
+            store.get_enrichment("youtube:abc").unwrap().unwrap().state,
+            "undone"
+        );
+        // An undone enrichment is not applied again by a later lookup.
+        let again = record_outcome(&store, "youtube:abc", Some(found(Strength::Strong))).unwrap();
+        assert!(matches!(again, Outcome::Kept(_)));
+    }
+
+    #[test]
+    fn manual_and_existing_fields_are_never_overwritten() {
+        let (_d, store) = store();
+        store
+            .save_library_tracks(&[yt(
+                "My Artist",
+                None,
+                json!({"manualFields": {"album": true}}),
+            )])
+            .unwrap();
+        let outcome = record_outcome(&store, "youtube:abc", Some(found(Strength::Strong))).unwrap();
+        let Outcome::Applied(record) = outcome else {
+            panic!("expected applied")
+        };
+        let fields: Vec<_> = record
+            .changes
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["field"].as_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(fields, ["composer", "releaseDate", "artworkUrl"]);
+        let track = store.get_track("youtube:abc").unwrap().unwrap();
+        assert_eq!(track.artist, "My Artist");
+        assert_eq!(track.album, None);
+    }
+
+    #[test]
+    fn undo_keeps_fields_the_user_changed_afterwards() {
+        let (_d, store) = store();
+        store
+            .save_library_tracks(&[yt("", None, json!({}))])
+            .unwrap();
+        record_outcome(&store, "youtube:abc", Some(found(Strength::Strong))).unwrap();
+        store
+            .edit_listing_metadata("youtube:abc", |m| {
+                m["album"] = json!("User Album");
+                true
+            })
+            .unwrap();
+        undo(&store, "youtube:abc").unwrap();
+        let track = store.get_track("youtube:abc").unwrap().unwrap();
+        assert_eq!(track.album.as_deref(), Some("User Album"));
+        assert_eq!(track.artist, "");
+    }
+
+    #[test]
+    fn medium_match_becomes_a_suggestion_that_can_be_accepted_or_dismissed() {
+        let (_d, store) = store();
+        store
+            .save_library_tracks(&[yt("", None, json!({}))])
+            .unwrap();
+        let outcome = record_outcome(&store, "youtube:abc", Some(found(Strength::Medium))).unwrap();
+        assert!(matches!(outcome, Outcome::Suggested(_)));
+        assert_eq!(store.get_track("youtube:abc").unwrap().unwrap().artist, "");
+        let accepted = accept(&store, "youtube:abc").unwrap();
+        assert_eq!(accepted.state, "applied");
+        assert_eq!(
+            store.get_track("youtube:abc").unwrap().unwrap().artist,
+            "Daniil Trifonov"
+        );
+        assert!(dismiss(&store, "youtube:abc").is_err());
+
+        store
+            .save_library_tracks(&[Track {
+                id: "youtube:d".into(),
+                provider_id: "d".into(),
+                ..yt("", None, json!({}))
+            }])
+            .unwrap();
+        record_outcome(&store, "youtube:d", Some(found(Strength::Medium))).unwrap();
+        assert_eq!(dismiss(&store, "youtube:d").unwrap().state, "dismissed");
+        assert!(accept(&store, "youtube:d").is_err());
+    }
+
+    #[test]
+    fn no_match_is_remembered_and_counts_attempts() {
+        let (_d, store) = store();
+        store
+            .save_library_tracks(&[yt("", None, json!({}))])
+            .unwrap();
+        let Outcome::NoMatch(record) = record_outcome(&store, "youtube:abc", None).unwrap() else {
+            panic!("expected no match")
+        };
+        assert_eq!((record.state.as_str(), record.attempts), ("nomatch", 1));
+    }
+}

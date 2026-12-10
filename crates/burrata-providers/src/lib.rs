@@ -54,6 +54,7 @@ pub mod remote_playlists;
 pub mod slskd;
 pub mod source_fallback;
 pub mod youtube_music;
+pub mod youtube_music_album_crosswalk;
 
 pub mod discovery;
 pub mod local_lyrics;
@@ -68,6 +69,9 @@ pub mod radio;
 pub mod song_artwork;
 pub mod youtube_autoplay_metadata;
 pub mod youtube_channel;
+pub mod youtube_enrichment;
+pub mod youtube_enrichment_apply;
+pub mod youtube_enrichment_runner;
 
 pub mod acoustid_verification;
 pub mod acquisition;

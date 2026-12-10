@@ -198,6 +198,189 @@ async fn search_response_at<T>(
     }
 }
 
+/// Relative upload ages ("3 years ago") for a paged Online video search.
+///
+/// yt-dlp flat search rows carry no upload date, so the caller hydrates them
+/// from the same InnerTube search (same query and optional `sp` filter),
+/// matched by video id. This is best effort: any failure yields whatever was
+/// collected so far and the rows simply keep no age.
+pub async fn published_ages(
+    query: &str,
+    sp: Option<&str>,
+    needed_rows: usize,
+) -> std::collections::HashMap<String, String> {
+    let Ok(query) = safe_query_part(query) else {
+        return Default::default();
+    };
+    let Ok(client) = age_client() else {
+        return Default::default();
+    };
+    let key = format!("{}\u{0}{}", query, sp.unwrap_or(""));
+    let mut state = age_cache()
+        .lock()
+        .ok()
+        .and_then(|mut cache| {
+            cache.retain(|_, entry| entry.stored.elapsed() < AGE_CACHE_TTL);
+            cache.get(&key).cloned()
+        })
+        .unwrap_or_default();
+    let mut requests = 0;
+    while state.ages.len() < needed_rows && !state.exhausted && requests < MAX_AGE_PAGES {
+        requests += 1;
+        let body = match &state.token {
+            None => {
+                let mut body = serde_json::json!({
+                    "context": {"client": {"clientName": CLIENT_NAME, "clientVersion": CLIENT_VERSION, "hl": "en", "gl": "US"}},
+                    "query": query,
+                });
+                if let Some(sp) = sp {
+                    body["params"] = Value::from(sp);
+                }
+                body
+            }
+            Some(token) => serde_json::json!({
+                "context": {"client": {"clientName": CLIENT_NAME, "clientVersion": CLIENT_VERSION, "hl": "en", "gl": "US"}},
+                "continuation": token,
+            }),
+        };
+        let Some(root) = age_request(client, &body).await else {
+            break;
+        };
+        let (ages, token) = parse_published_ages(&root);
+        if ages.is_empty() && token.is_none() {
+            state.exhausted = true;
+        }
+        state.ages.extend(ages);
+        state.exhausted |= token.is_none();
+        state.token = token;
+    }
+    state.stored = std::time::Instant::now();
+    let ages = state.ages.clone();
+    if let Ok(mut cache) = age_cache().lock() {
+        if cache.len() >= 32 {
+            cache.clear();
+        }
+        cache.insert(key, state);
+    }
+    ages
+}
+
+const MAX_AGE_PAGES: usize = 8;
+const AGE_CACHE_TTL: Duration = Duration::from_secs(600);
+
+#[derive(Clone)]
+struct AgeState {
+    ages: std::collections::HashMap<String, String>,
+    token: Option<String>,
+    exhausted: bool,
+    stored: std::time::Instant,
+}
+
+impl Default for AgeState {
+    fn default() -> Self {
+        Self {
+            ages: Default::default(),
+            token: None,
+            exhausted: false,
+            stored: std::time::Instant::now(),
+        }
+    }
+}
+
+fn age_cache() -> &'static std::sync::Mutex<std::collections::HashMap<String, AgeState>> {
+    static CACHE: OnceLock<std::sync::Mutex<std::collections::HashMap<String, AgeState>>> =
+        OnceLock::new();
+    CACHE.get_or_init(Default::default)
+}
+
+fn age_client() -> Result<&'static Client, &'static str> {
+    static CLIENT: OnceLock<Result<Client, ()>> = OnceLock::new();
+    match CLIENT.get_or_init(|| {
+        Client::builder()
+            .https_only(true)
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(Duration::from_secs(5))
+            .timeout(Duration::from_secs(6))
+            .user_agent(USER_AGENT)
+            .build()
+            .map_err(|_| ())
+    }) {
+        Ok(client) => Ok(client),
+        Err(()) => Err("YouTube WEB search client unavailable"),
+    }
+}
+
+async fn age_request(client: &Client, body: &Value) -> Option<Value> {
+    crate::diagnostic_metrics::record_http_send_attempt();
+    let mut response = client
+        .post(SEARCH_URL)
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::ACCEPT, "application/json")
+        .header(header::ORIGIN, "https://www.youtube.com")
+        .header(header::REFERER, "https://www.youtube.com/")
+        .json(body)
+        .send()
+        .await
+        .ok()?;
+    if !response.status().is_success() {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.ok()? {
+        if bytes.len().saturating_add(chunk.len()) > 4 * MAX_BODY_BYTES {
+            return None;
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    serde_json::from_slice(&bytes).ok()
+}
+
+/// Video id -> relative age text, plus the next continuation token if any.
+fn parse_published_ages(
+    root: &Value,
+) -> (std::collections::HashMap<String, String>, Option<String>) {
+    let mut ages = std::collections::HashMap::new();
+    let mut token = None;
+    let mut pending = vec![root];
+    let mut visited = 0usize;
+    while let Some(value) = pending.pop() {
+        visited += 1;
+        if visited > 200_000 {
+            break;
+        }
+        match value {
+            Value::Object(map) => {
+                if let Some(renderer) = map.get("videoRenderer").and_then(Value::as_object) {
+                    if let (Some(id), Some(text)) = (
+                        renderer
+                            .get("videoId")
+                            .and_then(Value::as_str)
+                            .filter(|id| valid_video_id(id)),
+                        renderer
+                            .get("publishedTimeText")
+                            .and_then(display_text)
+                            .and_then(safe_display_text),
+                    ) {
+                        ages.entry(id.to_owned()).or_insert(text);
+                    }
+                    continue;
+                }
+                if let Some(found) = map
+                    .get("continuationCommand")
+                    .and_then(|command| command.get("token"))
+                    .and_then(Value::as_str)
+                {
+                    token = Some(found.to_owned());
+                }
+                pending.extend(map.values());
+            }
+            Value::Array(values) => pending.extend(values.iter()),
+            _ => {}
+        }
+    }
+    (ages, token)
+}
+
 /// A provider failure or changed/empty layout preserves the existing helper.
 /// Cancellation never starts a helper, including a cancellation arriving with
 /// the native response. Both producers retain the caller's absolute deadline.
@@ -479,6 +662,27 @@ fn parse_duration(text: String) -> Option<u32> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn extracts_published_ages_and_continuation_from_search_pages() {
+        let page = serde_json::json!({"contents":{"x":[
+            {"itemSectionRenderer":{"contents":[
+                {"videoRenderer":{"videoId":"aaaaaaaaaaa","publishedTimeText":{"simpleText":"3 years ago"}}},
+                {"videoRenderer":{"videoId":"bbbbbbbbbbb","publishedTimeText":{"simpleText":"Streamed 2 weeks ago"}}},
+                {"videoRenderer":{"videoId":"ccccccccccc"}},
+                {"videoRenderer":{"videoId":"bad","publishedTimeText":{"simpleText":"1 day ago"}}}
+            ]}},
+            {"continuationItemRenderer":{"continuationEndpoint":{"continuationCommand":{"token":"TOK1"}}}}
+        ]}});
+        let (ages, token) = parse_published_ages(&page);
+        assert_eq!(ages.len(), 2);
+        assert_eq!(ages["aaaaaaaaaaa"], "3 years ago");
+        assert_eq!(ages["bbbbbbbbbbb"], "Streamed 2 weeks ago");
+        assert_eq!(token.as_deref(), Some("TOK1"));
+        let (ages, token) =
+            parse_published_ages(&serde_json::json!({"onResponseReceivedCommands":[]}));
+        assert!(ages.is_empty() && token.is_none());
+    }
+
     use super::*;
     use serde_json::json;
 

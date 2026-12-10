@@ -24,6 +24,8 @@ pub mod artist_links;
 pub mod bookmarks;
 #[path = "storage_downloads_playlist.rs"]
 pub mod downloads_playlist;
+#[path = "storage_enrichment.rs"]
+pub mod enrichment;
 #[path = "storage_library.rs"]
 pub mod library;
 #[path = "storage_local_albums.rs"]
@@ -1725,6 +1727,7 @@ impl Store {
         server_library::initialize(&conn)?;
         bookmarks::initialize(&conn)?;
         notes::initialize(&conn)?;
+        enrichment::initialize(&conn)?;
         mark(crate::startup_phases::Phase::Migrations);
         backfill_asset_durations(&conn)?;
         // Cache budget checks and LRU eviction intentionally exclude library
