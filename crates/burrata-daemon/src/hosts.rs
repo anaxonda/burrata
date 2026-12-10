@@ -205,9 +205,12 @@ impl AnalysisHost for HeadlessAnalysisHost {
     }
 }
 
-/// Engine host without a webview: no buffered-audio relay and no artwork
-/// cache (TODO step T: daemon-served artwork and the audio proxy endpoint).
-pub struct HeadlessEngineHost;
+/// Engine host without a webview: no buffered-audio relay. Artwork is cached
+/// in `DATA_DIR/artwork` by the same logic the desktop app uses, so the
+/// daemon's `/v1/assets/artwork` route can serve it.
+pub struct HeadlessEngineHost {
+    pub data_dir: std::path::PathBuf,
+}
 
 impl EngineHost for HeadlessEngineHost {
     fn native_audio_transport(&self) -> Option<Arc<dyn NativeAudioTransport>> {
@@ -215,8 +218,13 @@ impl EngineHost for HeadlessEngineHost {
     }
     fn cache_artwork(
         &self,
-        _: String,
+        url: String,
     ) -> futures_util::future::BoxFuture<'static, Result<String, String>> {
-        Box::pin(async { Err("Artwork caching is unavailable in the headless daemon".into()) })
+        let directory = self.data_dir.join("artwork");
+        Box::pin(async move {
+            burrata_providers::artwork_cache::cache_url(&directory, &url)
+                .await
+                .map(|path| path.to_string_lossy().into_owned())
+        })
     }
 }

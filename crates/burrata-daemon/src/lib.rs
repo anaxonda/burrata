@@ -6,15 +6,22 @@
 //! headless host can run, binds the listener, writes the discovery files
 //! (`automation.json` full token, `automation-read.json` read-only token) and
 //! serves until [`RunningDaemon::shutdown`].
+pub mod acme;
 pub mod admin;
+pub mod artwork;
+pub mod ca;
+pub mod chain;
 pub mod discovery;
+pub mod dns;
 pub mod hooks;
 pub mod hosts;
 pub mod http;
 pub mod playback;
 pub mod remote;
 pub mod remote_http;
+pub mod secrets;
 pub mod service;
+pub mod tailscale;
 pub mod tls;
 pub mod tokens;
 pub mod web;
@@ -64,6 +71,8 @@ pub struct DaemonConfig {
     /// Built web UI directory served at `/` (`--web-ui`, config `webUi`);
     /// `None` falls back to a packaged `web`/`dist` next to the executable.
     pub web_ui: Option<PathBuf>,
+    /// Browser TLS chain and the opt-in plain-HTTP listener (see [`chain`]).
+    pub chain: chain::ChainConfig,
 }
 
 impl DaemonConfig {
@@ -76,6 +85,7 @@ impl DaemonConfig {
             tls_sans: Vec::new(),
             start_playback: true,
             web_ui: None,
+            chain: chain::ChainConfig::default(),
         }
     }
 }
@@ -109,9 +119,51 @@ pub struct FileConfig {
     pub tls_sans: Vec<String>,
     /// Directory of the built web UI to serve at `/`.
     pub web_ui: Option<String>,
+    /// Own domain for automatic Let's Encrypt (DNS-01). Needs `dnsProvider`
+    /// and an API token stored with `burrata-daemon tls set-dns-token`.
+    pub domain: Option<String>,
+    /// DNS provider for the challenge (`cloudflare`).
+    pub dns_provider: Option<String>,
+    /// Cloudflare zone id, when the token cannot list zones.
+    pub dns_zone_id: Option<String>,
+    /// Use the Let's Encrypt staging endpoint (testing).
+    #[serde(default)]
+    pub acme_staging: bool,
+    /// Explicit ACME directory URL (overrides staging/production).
+    pub acme_directory: Option<String>,
+    pub acme_email: Option<String>,
+    /// Bring your own certificate chain and key (PEM paths).
+    pub tls_cert: Option<String>,
+    pub tls_key: Option<String>,
+    /// Opt-in plain HTTP on the LAN (testing only; shows a warning).
+    #[serde(default)]
+    pub allow_plain_http: bool,
+    /// Port for the plain-HTTP listener (default: listen port + 1).
+    pub plain_http_port: Option<u16>,
+    /// Do not look for Tailscale.
+    #[serde(default)]
+    pub disable_tailscale: bool,
 }
 
 impl FileConfig {
+    /// The TLS chain settings of the file.
+    pub fn chain(&self) -> chain::ChainConfig {
+        chain::ChainConfig {
+            domain: self.domain.clone().map(|d| d.trim().to_ascii_lowercase()),
+            dns_provider: self.dns_provider.clone(),
+            dns_zone_id: self.dns_zone_id.clone(),
+            dns_api_url: None,
+            acme_staging: self.acme_staging,
+            acme_directory: self.acme_directory.clone(),
+            acme_email: self.acme_email.clone(),
+            tls_cert: self.tls_cert.clone().map(PathBuf::from),
+            tls_key: self.tls_key.clone().map(PathBuf::from),
+            allow_plain_http: self.allow_plain_http,
+            plain_http_port: self.plain_http_port,
+            disable_tailscale: self.disable_tailscale,
+        }
+    }
+
     pub const FILE: &'static str = "daemon.json";
 
     pub fn load(data_dir: &Path) -> Result<Self, String> {
@@ -141,6 +193,10 @@ pub struct RunningDaemon {
     shutdown: watch::Sender<bool>,
     server: JoinHandle<()>,
     network_server: Option<JoinHandle<()>>,
+    /// The opt-in plain-HTTP LAN listener, when `allowPlainHttp` is on.
+    pub plain_http_addr: Option<SocketAddr>,
+    plain_server: Option<JoinHandle<()>>,
+    chain_task: Option<JoinHandle<()>>,
     _lock: File,
 }
 
@@ -152,6 +208,12 @@ impl RunningDaemon {
         let _ = self.server.await;
         if let Some(network) = self.network_server {
             let _ = network.await;
+        }
+        if let Some(plain) = self.plain_server {
+            let _ = plain.await;
+        }
+        if let Some(task) = self.chain_task {
+            task.abort();
         }
         // Persist the queue and position (writes are otherwise coalesced).
         if let Some(playback) = &self.service.ctx.playback {
@@ -190,6 +252,7 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
             config.listen
         ));
     }
+    config.chain.validate()?;
     let data_dir = config.data_dir.clone();
     std::fs::create_dir_all(&data_dir)
         .map_err(|error| format!("cannot create {}: {error}", data_dir.display()))?;
@@ -227,7 +290,9 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
                 .map_err(|error| format!("cannot initialise playback: {error}"))?;
         }
         match PlaybackService::new(
-            Arc::new(hosts::HeadlessEngineHost),
+            Arc::new(hosts::HeadlessEngineHost {
+                data_dir: data_dir.clone(),
+            }),
             Arc::new(playback::PlaybackEvents {
                 downstream: events.clone(),
             }),
@@ -333,14 +398,18 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
     let mut advertised_sans = Vec::new();
     let mut tls_fingerprint = None;
     let mut network_server = None;
+    let mut plain_http_addr = None;
+    let mut plain_server = None;
+    let mut chain_task = None;
     if networked {
         let sans = tls::default_sans(config.listen, &config.tls_sans);
-        let identity = tls::load_or_create(&data_dir, sans.clone())?;
+        let identity = Arc::new(tls::load_or_create(&data_dir, sans.clone())?);
         advertised_sans = sans;
         let network = tokio::net::TcpListener::bind(config.listen)
             .await
             .map_err(|error| format!("cannot listen on {}: {error}", config.listen))?;
-        network_addr = Some(network.local_addr().map_err(|error| error.to_string())?);
+        let bound = network.local_addr().map_err(|error| error.to_string())?;
+        network_addr = Some(bound);
         tls_fingerprint = Some(identity.fingerprint.clone());
         let remote_app = remote_http::router(bus.clone(), remote_state.clone()).merge(web::router(
             web.clone(),
@@ -348,6 +417,70 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
             None,
             true,
         ));
+        if config.chain.allow_plain_http {
+            let bind: SocketAddr = SocketAddr::new(
+                config.listen.ip(),
+                config
+                    .chain
+                    .plain_http_port
+                    .unwrap_or_else(|| bound.port().wrapping_add(1)),
+            );
+            let plain = tokio::net::TcpListener::bind(bind)
+                .await
+                .map_err(|error| format!("cannot listen on {bind} (plain HTTP): {error}"))?;
+            plain_http_addr = Some(plain.local_addr().map_err(|error| error.to_string())?);
+            let plain_app = remote_http::router(bus.clone(), remote_state.clone())
+                .merge(web::router(web.clone(), remote_state.clone(), None, false))
+                .layer(axum::middleware::from_fn(web::lan_only));
+            let mut plain_stop = stop.clone();
+            let plain_grace = stop.clone();
+            plain_server = Some(tokio::spawn(async move {
+                let serve = axum::serve(
+                    plain,
+                    plain_app.into_make_service_with_connect_info::<SocketAddr>(),
+                )
+                .with_graceful_shutdown(async move {
+                    let _ = plain_stop.wait_for(|stopped| *stopped).await;
+                });
+                let mut serve = std::pin::pin!(std::future::IntoFuture::into_future(serve));
+                let mut grace_stop = plain_grace.clone();
+                tokio::select! {
+                    _ = serve.as_mut() => {}
+                    _ = async {
+                        let _ = grace_stop.wait_for(|stopped| *stopped).await;
+                        tokio::time::sleep(SHUTDOWN_GRACE).await;
+                    } => {}
+                }
+            }));
+        }
+        let token = secrets::dns_token(&data_dir);
+        let dns = match (&config.chain.dns_provider, token) {
+            (Some(name), Some(token)) => Some(dns::provider(
+                name,
+                token,
+                config.chain.dns_zone_id.clone(),
+                config.chain.dns_api_url.clone(),
+            )?),
+            _ => None,
+        };
+        let env = Arc::new(chain::Env {
+            data_dir: data_dir.clone(),
+            tailscale: Arc::new(tailscale::TailscaleCli),
+            acme: Arc::new(acme::InstantAcme),
+            dns,
+            sans: chain::lan_sans(config.listen, &config.tls_sans, chain::primary_lan_ip()),
+            propagation: Duration::from_secs(15),
+        });
+        web.set_setup(chain::pending_status(&config.chain));
+        let publisher = web.clone();
+        chain_task = Some(tokio::spawn(chain::run(
+            env,
+            config.chain.clone(),
+            identity.clone(),
+            bound.port(),
+            plain_http_addr,
+            Arc::new(move |status| publisher.set_setup(status)),
+        )));
         let acceptor = identity.acceptor();
         let stop = stop.clone();
         network_server = Some(tokio::spawn(tls::serve(
@@ -357,8 +490,22 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
             stop,
             SHUTDOWN_GRACE,
         )));
+    } else {
+        let status = chain::ChainStatus {
+            state: "loopback".into(),
+            message: "The daemon listens on this machine only (plain HTTP on loopback is a secure context for browsers here). Set listen in daemon.json to serve the network over HTTPS.".into(),
+            updated_at: chain::now_unix(),
+            ..Default::default()
+        };
+        chain::write_status(&data_dir, &status);
+        web.set_setup(status);
     }
-    web.set_urls(web::advertised_urls(addr, network_addr, &advertised_sans));
+    let mut urls = web::advertised_urls(addr, network_addr, &advertised_sans);
+    if let Some(plain) = plain_http_addr {
+        let host = chain::primary_lan_ip().unwrap_or(plain.ip());
+        urls.push(format!("http://{host}:{}", plain.port()));
+    }
+    web.set_urls(urls);
     discovery::write(&data_dir, addr, &tokens)?;
 
     let mut serve_stop = stop.clone();
@@ -394,6 +541,9 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         shutdown,
         server,
         network_server,
+        plain_http_addr,
+        plain_server,
+        chain_task,
         _lock: lock,
     })
 }

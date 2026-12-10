@@ -7,6 +7,7 @@ USAGE:
     burrata-daemon [OPTIONS]
     burrata-daemon [--data-dir DIR] token create|list|revoke ...   (device tokens)
     burrata-daemon [--data-dir DIR] fingerprint                    (TLS certificate fingerprint)
+    burrata-daemon [--data-dir DIR] tls status|set-dns-token|ca    (browser HTTPS setup)
     burrata-daemon [--data-dir DIR] pair [--ttl SECONDS]           (pair a browser: QR + short code)
     burrata-daemon [--data-dir DIR] guest create [--ttl SECONDS] [--network-wide]
 
@@ -31,6 +32,13 @@ OPTIONS:
     -h, --help          print this help
     -V, --version       print the version
 
+Browser HTTPS (see `tls status`): the daemon picks, in order, your own
+certificate (tlsCert/tlsKey), your own domain via Let's Encrypt (domain +
+dnsProvider \"cloudflare\" + `tls set-dns-token`; acmeStaging, acmeEmail),
+Tailscale, then a built-in CA that browsers trust once (/v1/web/ca.crt).
+allowPlainHttp (testing only) adds a LAN-only HTTP listener on plainHttpPort
+(default: listen port + 1). Burrata apps keep pinning the fingerprint.
+
 DATA_DIR/daemon.json (optional): {\"listen\": \"0.0.0.0:8787\",
 \"remoteManage\": false, \"tlsSans\": [\"nas.lan\"]}. A non-loopback listen there counts as --allow-network;
 remoteManage (default false) lets manage/admin device tokens call manage tools
@@ -47,6 +55,7 @@ enum Parsed {
     Token(PathBuf, Vec<String>),
     Fingerprint(PathBuf),
     Web(PathBuf, String, Vec<String>),
+    Tls(PathBuf, Vec<String>),
     Exit(ExitCode),
 }
 
@@ -93,6 +102,12 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Parsed, String> {
                     .ok_or("cannot determine a data directory; pass --data-dir")?;
                 return Ok(Parsed::Web(data_dir, arg, args.collect()));
             }
+            "tls" => {
+                let data_dir = data_dir
+                    .or_else(default_data_dir)
+                    .ok_or("cannot determine a data directory; pass --data-dir")?;
+                return Ok(Parsed::Tls(data_dir, args.collect()));
+            }
             "fingerprint" => {
                 let data_dir = data_dir
                     .or_else(default_data_dir)
@@ -128,9 +143,11 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Parsed, String> {
         .unwrap_or_else(|| DEFAULT_LISTEN.parse().expect("default listen"));
     config.allow_network = allow_network || (listen.is_none() && file_listen.is_some());
     config.remote_manage = file.remote_manage;
+    let chain = file.chain();
     tls_sans.extend(file.tls_sans);
     config.tls_sans = tls_sans;
     config.start_playback = start_playback;
+    config.chain = chain;
     config.web_ui = web_ui.or_else(|| file.web_ui.map(PathBuf::from));
     Ok(Parsed::Run(config))
 }
@@ -158,6 +175,22 @@ async fn main() -> ExitCode {
             return match burrata_daemon::tls::read_fingerprint(&data_dir) {
                 Ok(fingerprint) => {
                     println!("SHA256:{fingerprint}");
+                    ExitCode::SUCCESS
+                }
+                Err(message) => {
+                    eprintln!("burrata-daemon: {message}");
+                    ExitCode::FAILURE
+                }
+            };
+        }
+        Ok(Parsed::Tls(data_dir, args)) => {
+            return match burrata_daemon::admin::run_tls_command(
+                &data_dir,
+                &args,
+                &mut std::io::stdin(),
+            ) {
+                Ok(text) => {
+                    print!("{text}");
                     ExitCode::SUCCESS
                 }
                 Err(message) => {
@@ -212,6 +245,11 @@ async fn main() -> ExitCode {
         eprintln!("burrata-daemon serving https://{addr} to the network (device tokens only)");
         eprintln!("burrata-daemon TLS certificate fingerprint (pin this in clients):");
         eprintln!("SHA256:{fingerprint}");
+    }
+    if let Some(addr) = daemon.plain_http_addr {
+        eprintln!(
+            "burrata-daemon WARNING: plain HTTP is enabled on http://{addr} (LAN only, testing); tokens and pairing codes are not encrypted"
+        );
     }
     if daemon.web.ui_dir.is_some() {
         eprintln!("burrata-daemon serving the web UI; run `burrata-daemon pair` to pair a browser");

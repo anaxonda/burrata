@@ -56,6 +56,10 @@ impl RemoteState {
 
     /// The device behind a bearer token or, for the served web UI, the
     /// session cookie.
+    pub fn service(&self) -> &Arc<DaemonService> {
+        &self.service
+    }
+
     pub fn device(&self, headers: &HeaderMap) -> Option<Device> {
         device(self, headers)
     }

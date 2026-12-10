@@ -1,4 +1,6 @@
 //! Regenerable artwork: content-addressed images with bounded URL lookup records.
+//!
+//! Shared by the desktop app and the headless daemon (`cache_url`).
 use sha2::{Digest, Sha256};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -7,7 +9,7 @@ use std::path::{Path, PathBuf};
 const BUDGET: u64 = 256 * 1024 * 1024;
 
 /// Resize only the selected Traxsource cover, retaining its host and asset ID.
-pub(crate) fn preferred_source(value: &str) -> String {
+pub fn preferred_source(value: &str) -> String {
     let Ok(mut url) = url::Url::parse(value) else {
         return value.into();
     };
@@ -58,7 +60,7 @@ fn index(directory: &Path, key: &str) -> PathBuf {
     directory.join(format!("{}.lookup", digest(key.as_bytes())))
 }
 
-pub(crate) fn lookup(directory: &Path, key: &str) -> Option<PathBuf> {
+pub fn lookup(directory: &Path, key: &str) -> Option<PathBuf> {
     if !safe_cache_directory(directory) {
         return None;
     }
@@ -80,7 +82,7 @@ pub(crate) fn lookup(directory: &Path, key: &str) -> Option<PathBuf> {
 
 /// Reads old URL-hash cache entries once, validates their image signature, and
 /// atomically records them under the content-addressed format used by new writes.
-pub(crate) fn lookup_or_migrate(directory: &Path, key: &str) -> Option<PathBuf> {
+pub fn lookup_or_migrate(directory: &Path, key: &str) -> Option<PathBuf> {
     if let Some(path) = lookup(directory, key) {
         return Some(path);
     }
@@ -101,7 +103,7 @@ pub(crate) fn lookup_or_migrate(directory: &Path, key: &str) -> Option<PathBuf> 
     Some(migrated)
 }
 
-pub(crate) fn write(
+pub fn write(
     directory: &Path,
     key: &str,
     bytes: &[u8],
@@ -202,7 +204,7 @@ fn safe_regular_file(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
-pub(crate) fn cached_image_files(directory: &Path) -> Vec<PathBuf> {
+pub fn cached_image_files(directory: &Path) -> Vec<PathBuf> {
     if !safe_cache_directory(directory) {
         return Vec::new();
     }
@@ -229,7 +231,7 @@ fn read_regular_file(path: &Path) -> std::io::Result<Vec<u8>> {
     read_regular_file_limited(path, BUDGET)
 }
 
-pub(crate) fn read_regular_file_limited(path: &Path, limit: u64) -> std::io::Result<Vec<u8>> {
+pub fn read_regular_file_limited(path: &Path, limit: u64) -> std::io::Result<Vec<u8>> {
     if !safe_regular_file(path) {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidData,
@@ -296,6 +298,48 @@ fn prune(directory: &Path, budget: u64, keep: &Path) -> std::io::Result<()> {
         }
     }
     Ok(())
+}
+
+/// Fetch (or find) the artwork for `url` in the cache at `directory` and
+/// return the cached file. This is the app's `cache_artwork` without the
+/// webview asset grant, so the daemon can share it.
+pub async fn cache_url(directory: &Path, url: &str) -> Result<PathBuf, String> {
+    use burrata_core::models::Track;
+    let write_through = |key: &str, bytes: &[u8]| -> Result<PathBuf, String> {
+        let extension = crate::media::artwork_extension(bytes)?;
+        write(directory, key, bytes, extension)
+    };
+    let preferred = preferred_source(url);
+    if preferred != url {
+        let cached = lookup_or_migrate(directory, &preferred)
+            .and_then(|path| read_regular_file_limited(&path, 8 * 1024 * 1024).ok())
+            .filter(|bytes| crate::media::artwork_extension(bytes).is_ok());
+        let bytes = if cached.is_some() {
+            cached
+        } else {
+            crate::media::artwork(&Track {
+                artwork_url: Some(preferred.clone()),
+                ..Track::default()
+            })
+            .await
+            .ok()
+            .flatten()
+        };
+        if let Some(bytes) = bytes {
+            write_through(&preferred, &bytes)?;
+            return write_through(url, &bytes);
+        }
+    }
+    if let Some(path) = lookup_or_migrate(directory, url) {
+        return Ok(path);
+    }
+    let bytes = crate::media::artwork(&Track {
+        artwork_url: Some(url.to_owned()),
+        ..Track::default()
+    })
+    .await?
+    .ok_or("No artwork")?;
+    write_through(url, &bytes)
 }
 
 #[cfg(test)]

@@ -413,5 +413,100 @@ pub fn run_web_command(data_dir: &Path, command: &str, args: &[String]) -> Resul
             text.push_str(&format!("  {url}\n"));
         }
     }
+    // Browsers must trust the built-in CA once: show where to get it.
+    let setup = &reply["setup"];
+    if setup["state"].as_str() == Some("needsTrust") {
+        if let Some(ca_url) = setup["caUrl"].as_str() {
+            text.push_str("\nFirst, on each new device, trust this server (one time):\n");
+            text.push_str(&qr_text(ca_url)?);
+            text.push_str(&format!("{ca_url}\n"));
+            for step in setup["trustSteps"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+            {
+                text.push_str(&format!("  {step}\n"));
+            }
+        }
+    }
+    if let Some(url) = setup["plainHttpUrl"].as_str() {
+        text.push_str(&format!(
+            "\nWARNING: plain HTTP is enabled for testing ({url}); tokens and codes are not encrypted.\n"
+        ));
+    }
     Ok(text)
+}
+
+pub const TLS_HELP: &str = "USAGE:
+    burrata-daemon [--data-dir DIR] tls status [--json]
+    burrata-daemon [--data-dir DIR] tls set-dns-token      (reads the token from stdin)
+    burrata-daemon [--data-dir DIR] tls ca                 (built-in CA certificate path + fingerprint)
+
+status         the browser TLS option the daemon picked (your own domain via Let's
+               Encrypt, Tailscale, the built-in CA, or your own certificate) and the
+               one step left, if any
+set-dns-token  store the DNS provider API token for the `domain` in daemon.json
+               (owner-only file; never printed or logged). BURRATA_DNS_API_TOKEN
+               overrides it.
+ca             print where the built-in CA certificate is and its fingerprint
+";
+
+/// `burrata-daemon tls ...`. Works from files, so it needs no running daemon.
+pub fn run_tls_command(
+    data_dir: &Path,
+    args: &[String],
+    stdin: &mut dyn Read,
+) -> Result<String, String> {
+    match args.first().map(String::as_str) {
+        Some("status") => {
+            let json = args.iter().any(|arg| arg == "--json");
+            match crate::chain::read_status(data_dir) {
+                Some(status) if json => Ok(format!("{status:#}\n")),
+                Some(status) => Ok(crate::chain::status_text(&status)),
+                None => {
+                    let config = crate::FileConfig::load(data_dir)?.chain();
+                    config.validate()?;
+                    let have_token = crate::secrets::dns_token(data_dir).is_some();
+                    let plan = crate::chain::plan(&config, have_token, None);
+                    let mut text = String::from(
+                        "The daemon has not published a result yet (start it with a network listen).\nPlanned order (Tailscale is only detected by the running daemon):\n",
+                    );
+                    for candidate in &plan.candidates {
+                        text.push_str(&format!("  {}\n", candidate.kind.label()));
+                    }
+                    for note in &plan.skipped {
+                        text.push_str(&format!("warning: {note}\n"));
+                    }
+                    Ok(text)
+                }
+            }
+        }
+        Some("set-dns-token") => {
+            let mut token = String::new();
+            stdin
+                .take(16 * 1024)
+                .read_to_string(&mut token)
+                .map_err(|error| format!("cannot read the token: {error}"))?;
+            let token = token.trim();
+            if token.is_empty() || token.contains(char::is_whitespace) {
+                return Err("expected a single token on stdin".into());
+            }
+            crate::secrets::write_secret(data_dir, crate::secrets::DNS_TOKEN, token.as_bytes())?;
+            Ok(format!(
+                "stored the DNS API token in {} (owner-only); restart the daemon to use it\n",
+                crate::secrets::secret_path(data_dir, crate::secrets::DNS_TOKEN).display()
+            ))
+        }
+        Some("ca") => {
+            let path = crate::ca::ca_cert_path(data_dir);
+            let ca = crate::ca::load_or_create(data_dir)?;
+            Ok(format!(
+                "CA certificate: {}\nSHA-256 fingerprint: {}\n",
+                path.display(),
+                ca.fingerprint
+            ))
+        }
+        _ => Err(TLS_HELP.to_owned()),
+    }
 }
