@@ -2906,6 +2906,24 @@ fn artist_channel_signal(candidate: &Candidate, meta: &Value) -> bool {
     topic || verified
 }
 
+/// Folded form used to compare single credits for the stage-name rule.
+fn stage_name_credit_key(name: &str) -> String {
+    crate::recording_identity::artist_search_fold(&crate::matching::normalize_single_artist_name(
+        name,
+    ))
+}
+
+/// The family name of a lone request credit with at least two words.
+fn stage_name_family_key(request_credit_parts: &[String]) -> Option<String> {
+    let [credit] = request_credit_parts else {
+        return None;
+    };
+    let key = stage_name_credit_key(credit);
+    let words = key.split_whitespace().collect::<Vec<_>>();
+    let family = *words.last()?;
+    (words.len() >= 2 && family.chars().count() >= 3).then(|| family.to_owned())
+}
+
 fn uploader_matches_request_artist(uploader: &str, requested_artist: &str) -> bool {
     let requested = crate::recording_identity::artist_search_fold(
         &crate::matching::normalize_single_artist_name(requested_artist),
@@ -3217,6 +3235,7 @@ struct ComparisonFacts {
     unverified_credit_hint: bool,
     filename_observations_used: bool,
     accent_folded_performer_match: bool,
+    stage_name_credit_match: bool,
     missing_performers: Vec<String>,
     extra_performers: Vec<String>,
     scoped_artist_credit_set_alias: Option<ScopedArtistCreditSetAliasEvidence>,
@@ -3252,6 +3271,11 @@ pub struct ComparedEvidence {
     pub requested_performer_credits_complete: bool,
     #[serde(default)]
     pub accent_folded_performer_match: bool,
+    /// The candidate credits only the request artist's family name (a stage
+    /// name such as "HAUSER" for "Stjepan Hauser"), accepted under the
+    /// guarded official-release rule.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stage_name_credit_match: bool,
     pub scoped_artist_name_alias: Option<ScopedArtistNameAliasEvidence>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scoped_artist_credit_set_alias: Option<ScopedArtistCreditSetAliasEvidence>,
@@ -3769,6 +3793,7 @@ pub fn compare_prepared(input: &PreparedMatchInput) -> ComparedEvidence {
         complete_performer_credits: facts.credits_complete && !facts.names.is_empty(),
         requested_performer_credits_complete: facts.request_credits_complete,
         accent_folded_performer_match: facts.accent_folded_performer_match,
+        stage_name_credit_match: facts.stage_name_credit_match,
         scoped_artist_name_alias: None,
         scoped_artist_credit_set_alias: facts.scoped_artist_credit_set_alias.clone(),
         parsing_incomplete: facts.parsing_incomplete,
@@ -4970,6 +4995,81 @@ fn build_comparison(
             }
         }
     }
+    // A person credited by family name only on an official release ("HAUSER"
+    // for "Stjepan Hauser"). A flat search row can only be kept inspectable
+    // (never accepted); the fresh extractor must then show a distributor-
+    // generated recording of the requested album, with matching runtime.
+    let stage_family = stage_name_family_key(&request_credit_parts);
+    let stage_name_search_hint = stage_family.as_deref().is_some_and(|family| {
+        candidate.provider == "youtube"
+            && meta["sourceMetadataOrigin"] == "ytDlpCandidateMetadata"
+            && [
+                candidate.uploader.as_deref(),
+                meta["uploader"].as_str(),
+                meta["channel"].as_str(),
+                meta["artist"].as_str(),
+            ]
+            .into_iter()
+            .flatten()
+            .any(|channel| stage_name_credit_key(channel) == family)
+            && title == Comparison::Agree
+            && runtime == Comparison::Agree
+            && version != Comparison::Conflict
+            && isrc != Comparison::Conflict
+            && requested_guests.is_empty()
+            && track.provenance["manualFields"]["artist"] != true
+    });
+    let stage_name_credit_match = stage_family.as_deref().is_some_and(|family| {
+        candidate.provider == "youtube"
+            && meta["provider"] == "youtube"
+            && meta["sourceMetadataOrigin"] == "ytDlpFullInfo"
+            && meta["identityMetadataUncertain"] != true
+            && !artist_array_observation.uncertain
+            && artist_array_observation.declared
+            && candidate
+                .id
+                .strip_prefix("youtube:")
+                .is_some_and(|id| meta["resolvedProviderId"].as_str() == Some(id))
+            && meta["youtubeGeneratedDistributor"]
+                .as_str()
+                .is_some_and(|distributor| !distributor.trim().is_empty())
+            && track
+                .album
+                .as_deref()
+                .map(norm)
+                .filter(|album| !album.is_empty())
+                .zip(meta["youtubeGeneratedAlbum"].as_str().map(norm))
+                .is_some_and(|(requested, observed)| requested == observed)
+            && title == Comparison::Agree
+            && target_runtime
+                .zip(candidate_runtime)
+                .is_some_and(|(a, b)| (a - b).abs() <= 2.0)
+            && version != Comparison::Conflict
+            && isrc != Comparison::Conflict
+            && requested_guests.is_empty()
+            && track.provenance["manualFields"]["artist"] != true
+            && names
+                .iter()
+                .filter(|name| stage_name_credit_key(name) == family)
+                .count()
+                == 1
+            // Another person sharing the family name is a different artist.
+            && !names.iter().any(|name| {
+                let key = stage_name_credit_key(name);
+                key != family && key.split_whitespace().last() == Some(family)
+            })
+    });
+    if stage_name_credit_match {
+        artists = Comparison::Agree;
+        artists_flexible = Comparison::Agree;
+    }
+    if stage_name_search_hint {
+        for comparison in [&mut artists, &mut artists_flexible, &mut artists_exact] {
+            if *comparison == Comparison::Conflict {
+                *comparison = Comparison::Unknown;
+            }
+        }
+    }
     // Flexible only: on the evidenced same release with agreeing title and
     // runtime, a candidate that credits every requested performer plus others
     // (an accompanist or arranger the request omitted) is a superset, not a
@@ -5326,6 +5426,7 @@ fn build_comparison(
         request_identifier_conflict: request_identity.identifier_conflict,
         filename_observations_used: filename_observations.is_some(),
         accent_folded_performer_match,
+        stage_name_credit_match,
         parsing_incomplete: !incomplete_parsing_sources.is_empty(),
         incomplete_parsing_sources,
         unverified_credit_hint,
@@ -13190,3 +13291,140 @@ mod classical_catalogue_tests;
 #[cfg(test)]
 #[path = "recording_match_same_release_tests.rs"]
 mod same_release_tests;
+
+#[cfg(test)]
+mod stage_name_credit_tests {
+    use super::*;
+    use serde_json::json;
+
+    const TITLE: &str = "Marion's Theme (from \"Raiders of the Lost Ark\")";
+
+    fn request() -> Track {
+        Track {
+            id: "deezer:3356874201".into(),
+            provider: "deezer".into(),
+            provider_id: "3356874201".into(),
+            title: TITLE.into(),
+            artist: "Stjepan Hauser".into(),
+            album: Some("Cinema".into()),
+            duration_seconds: Some(246.0),
+            isrc: Some("USQX92502433".into()),
+            ..Track::default()
+        }
+    }
+
+    fn flat(uploader: &str, duration: f64) -> Candidate {
+        Candidate {
+            provider: "youtube".into(),
+            id: "youtube:7uIDR-fyH_4".into(),
+            title: TITLE.into(),
+            uploader: Some(uploader.into()),
+            duration_seconds: Some(duration),
+            source_metadata: Some(json!({
+                "provider":"youtube","resolvedProviderId":"7uIDR-fyH_4",
+                "sourceMetadataOrigin":"ytDlpCandidateMetadata",
+                "uploader":uploader,"channel":uploader,"duration":duration
+            })),
+            ..Candidate::default()
+        }
+    }
+
+    fn full(artists: &[&str], album: &str, distributor: Option<&str>, duration: f64) -> Candidate {
+        Candidate {
+            provider: "youtube".into(),
+            id: "youtube:7uIDR-fyH_4".into(),
+            title: TITLE.into(),
+            uploader: Some("HAUSER".into()),
+            duration_seconds: Some(duration),
+            source_metadata: Some(json!({
+                "provider":"youtube","resolvedProviderId":"7uIDR-fyH_4",
+                "sourceMetadataOrigin":"ytDlpFullInfo",
+                "track":TITLE,"artists":artists,"album":album,
+                "youtubeGeneratedAlbum":album,
+                "youtubeGeneratedDistributor":distributor,
+                "uploader":"HAUSER","channel":"HAUSER","duration":duration
+            })),
+            ..Candidate::default()
+        }
+    }
+
+    fn artists_of(candidate: &Candidate, level: MatchLevel, stage: MatchStage) -> MatchAssessment {
+        assess(&request(), candidate, level, stage)
+    }
+
+    #[test]
+    fn flat_row_is_only_an_inspectable_lead_never_accepted() {
+        let a = artists_of(
+            &flat("HAUSER", 246.0),
+            MatchLevel::Balanced,
+            MatchStage::Search,
+        );
+        assert_eq!(a.dimensions.artists, Comparison::Unknown, "{a:?}");
+        assert_ne!(a.action, MatchAction::Accept, "{a:?}");
+    }
+
+    #[test]
+    fn official_generated_recording_agrees_on_family_name_credit() {
+        let ok = full(
+            &["HAUSER", "London Symphony Orchestra"],
+            "Cinema",
+            Some("Masterworks"),
+            246.0,
+        );
+        for level in [MatchLevel::Balanced, MatchLevel::Flexible] {
+            let a = artists_of(&ok, level, MatchStage::Resolved);
+            assert_eq!(a.dimensions.artists, Comparison::Agree, "{level:?} {a:?}");
+            assert!(a
+                .evidence
+                .as_ref()
+                .is_some_and(|evidence| evidence.stage_name_credit_match));
+        }
+        let negatives: Vec<(&str, Candidate)> = vec![
+            (
+                "different album",
+                full(&["HAUSER"], "Another Album", Some("Masterworks"), 246.0),
+            ),
+            (
+                "runtime 5 s off",
+                full(&["HAUSER"], "Cinema", Some("Masterworks"), 251.0),
+            ),
+            (
+                "not Provided to YouTube",
+                full(&["HAUSER"], "Cinema", None, 246.0),
+            ),
+            (
+                "another person with the family name",
+                full(
+                    &["HAUSER", "Dominik Hauser"],
+                    "Cinema",
+                    Some("Masterworks"),
+                    246.0,
+                ),
+            ),
+            (
+                "credit is another name",
+                full(&["ZAUBER"], "Cinema", Some("Masterworks"), 246.0),
+            ),
+        ];
+        for (name, candidate) in negatives {
+            let a = artists_of(&candidate, MatchLevel::Balanced, MatchStage::Resolved);
+            assert_ne!(a.dimensions.artists, Comparison::Agree, "{name}: {a:?}");
+            assert!(
+                !a.evidence
+                    .as_ref()
+                    .is_some_and(|e| e.stage_name_credit_match),
+                "{name}"
+            );
+        }
+        // The credit is the request's first name, not its family name.
+        let mut first = request();
+        first.artist = "Hauser Stjepan".into();
+        let a = assess(&first, &ok, MatchLevel::Balanced, MatchStage::Resolved);
+        assert_ne!(a.dimensions.artists, Comparison::Agree, "{a:?}");
+        // A single-word request artist has no family name to match.
+        let mut single = request();
+        single.artist = "Cher".into();
+        let a = assess(&single, &ok, MatchLevel::Balanced, MatchStage::Resolved);
+        assert_ne!(a.dimensions.artists, Comparison::Agree, "{a:?}");
+    }
+}
