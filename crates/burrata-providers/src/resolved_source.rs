@@ -62,3 +62,32 @@ pub fn verified_alternate(source: &ResolvedSource) -> bool {
         && assessment.dimensions.guests != Comparison::Conflict
         && assessment.dimensions.work != Comparison::Conflict
 }
+
+/// The YouTube Music fallback runs the ordinary search at the Exact matching
+/// level, so the resolver has already accepted the candidate under the normal
+/// rules. Unlike a media-server alternate, extractor metadata (title, artist,
+/// runtime agree; an Exact relationship; no version/guest/work conflict) is
+/// sufficient: official audio uploads rarely carry an independent identifier.
+pub fn verified_catalog_fallback(source: &ResolvedSource) -> bool {
+    use crate::recording_match::{Comparison, MatchAction, MatchAssessment, MatchRelationship};
+    let Some(metadata) = source
+        .candidate
+        .as_ref()
+        .and_then(|candidate| candidate.source_metadata.as_ref())
+    else {
+        return false;
+    };
+    let Ok(assessment) =
+        serde_json::from_value::<MatchAssessment>(metadata["matching"]["assessment"].clone())
+    else {
+        return false;
+    };
+    assessment.relationship == MatchRelationship::Exact
+        && assessment.action == MatchAction::Accept
+        && assessment.dimensions.title == Comparison::Agree
+        && assessment.dimensions.artists == Comparison::Agree
+        && assessment.dimensions.runtime == Comparison::Agree
+        && assessment.dimensions.version != Comparison::Conflict
+        && assessment.dimensions.guests != Comparison::Conflict
+        && assessment.dimensions.work != Comparison::Conflict
+}

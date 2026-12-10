@@ -3345,7 +3345,7 @@ pub async fn resolve_inner(
                 } else { deadline };
                 let alternate = Box::pin(resolve_inner_prepared(store, acquisition, &request, None,
                     cancel.clone(), exact_settings, &effective_trace, &exclusions, exact_fallback_deadline, attempt_limit)).await;
-                let accepted = alternate.as_ref().is_ok_and(crate::resolved_source::verified_alternate);
+                let accepted = alternate.as_ref().is_ok_and(crate::resolved_source::verified_catalog_fallback);
                 trace.event("youtube_music_verified_fallback_end", "youtube", json!({"accepted":accepted}));
                 if accepted {
                     note_youtube_music_verified_alternate(trace, &effective_track, &alternate);
@@ -15457,6 +15457,106 @@ mod tests {
         assert!(trace.try_spend_extraction_for("youtube"));
         assert!(reject_exact_album_overlong(&trace, &track, &candidate, &audio).is_ok());
         assert_eq!(trace.extraction_attempts_used(), 1);
+    }
+
+    #[test]
+    fn overlong_pin_fallback_official_audio_is_accepted_on_extractor_metadata() {
+        let (mut track, _, _) = overlong_fixture(259.0, 469.0);
+        track.source_url.clear();
+        track.provenance = json!({"catalogProvider":"youtube-music","albumBrowseId":"MPREb_fixture","playbackPreferMusicSong":true});
+        track
+            .provenance
+            .as_object_mut()
+            .unwrap()
+            .remove("catalogProvider");
+        track.album = Some("Victory Lap".into());
+        let id = "uTFmHE-ITHA";
+        let mut candidate = Candidate {
+            id: format!("youtube:{id}"),
+            provider: "youtube".into(),
+            title: "Hussle & Motivate".into(),
+            url: format!("https://www.youtube.com/watch?v={id}"),
+            duration_seconds: Some(259.0),
+            ..Candidate::default()
+        };
+        let audio = acquisition::PreviewAudio {
+            url: "https://fixture.invalid/audio".into(),
+            mime_type: "audio/webm".into(),
+            codec: Some("opus".into()),
+            bitrate_kbps: None,
+            duration_seconds: Some(259.0),
+            source_metadata: Some(
+                json!({"provider":"youtube","artist":"Nipsey Hussle","track":"Hussle & Motivate","album":"Victory Lap","uploader":"Nipsey Hussle","channel":"Nipsey Hussle"}),
+            ),
+            resolved_title: Some("Hussle & Motivate".into()),
+            resolved_provider_id: Some(id.into()),
+            chapters: None,
+            selected_format_id: None,
+            selected_format_has_video: false,
+            expected_content_length: None,
+            provider_session: None,
+            headers: vec![],
+        };
+        let directory = tempfile::tempdir().unwrap();
+        let store =
+            Arc::new(crate::test_support::open_store(&directory.path().join("x.sqlite")).unwrap());
+        let settings = Settings::default();
+        let aliases = crate::artist_credit_aliases::VerifiedPlaybackArtistAliases::default();
+        let proof = verify_with_playback_alias_context_traced(
+            &track,
+            &aliases,
+            &mut candidate,
+            &audio,
+            true,
+            crate::recording_match::MatchLevel::Exact,
+            &store,
+            settings.flexible_matching,
+            None,
+        );
+        assert!(
+            proof.is_some(),
+            "the normal Exact-level verification accepts it"
+        );
+        let resolved = |candidate: Candidate| crate::resolved_source::ResolvedSource {
+            origin: crate::resolved_source::ResolvedSourceOrigin::Existing,
+            source: burrata_core::audio_source::AudioSource {
+                input: audio.url.clone(),
+                ffmpeg: Default::default(),
+                headers: vec![],
+                decoder_hint: None,
+                cenc: None,
+            },
+            candidate: Some(candidate),
+            quality: json!({}),
+            station: None,
+            duration: Some(259.0),
+        };
+        let source = resolved(candidate.clone());
+        // Live Hussle & Motivate: the accepted ATV/official-audio fallback was
+        // discarded because the media-server alternate check demands a
+        // non-metadata proof and an explicit version agreement.
+        assert!(!crate::resolved_source::verified_alternate(&source));
+        assert!(crate::resolved_source::verified_catalog_fallback(&source));
+        for (field, value) in [
+            ("runtime", "conflict"),
+            ("artists", "unknown"),
+            ("title", "conflict"),
+            ("version", "conflict"),
+        ] {
+            let mut altered = candidate.clone();
+            altered.source_metadata.as_mut().unwrap()["matching"]["assessment"]["dimensions"]
+                [field] = json!(value);
+            assert!(
+                !crate::resolved_source::verified_catalog_fallback(&resolved(altered)),
+                "{field}"
+            );
+        }
+        let mut altered = candidate.clone();
+        altered.source_metadata.as_mut().unwrap()["matching"]["assessment"]["relationship"] =
+            json!("alternative");
+        assert!(!crate::resolved_source::verified_catalog_fallback(
+            &resolved(altered)
+        ));
     }
 
     #[test]
