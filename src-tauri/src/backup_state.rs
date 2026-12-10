@@ -286,161 +286,14 @@ struct TableSpec {
 
 // Never take identifiers or executable SQL from the archive. Column lists are
 // explicit and are intersected with the source and current target schemas.
-const LIBRARY_SCHEMA_MIN_READERS: &[(i64, &str)] = &[
-    (1, "0.1.0"),
-    (2, "0.1.0"),
-    (3, "0.1.0"),
-    (4, "0.1.0"),
-    (5, "0.1.0"),
-    (6, "0.1.0"),
-    (7, "0.1.1"),
-    (8, "0.1.1"),
-    (9, "0.1.1"),
-    (10, "0.1.4"),
-    (11, "0.1.9"),
-    (12, "0.1.12"),
-    (13, "0.1.12"),
-    (14, "0.1.12"),
-    (15, "0.1.66"),
-    (16, "0.1.67"),
-    (17, "0.1.67"),
-];
-
-const SETTINGS_MIN_READERS: &[(SettingsFormat, &str)] = &[
-    (SettingsFormat::ApplicationKey("artistLinking"), "0.1.67"),
-    // The prior release could read this value. The new naming rules and
-    // conversion from ArtistAlbum begin in 0.1.67.
-    (
-        SettingsFormat::ApplicationValue("downloadLayout", "lidarrJellyfin"),
-        "0.1.66",
-    ),
-    (
-        SettingsFormat::NativeKey("libraryFiles.lastOrganizeBatch.v1"),
-        "0.1.67",
-    ),
-    (
-        SettingsFormat::NativePrefix("libraryFiles.organizeEntry.v1."),
-        "0.1.67",
-    ),
-    (
-        SettingsFormat::NativeKey("libraryFiles.lastRelocateBatch"),
-        "0.1.67",
-    ),
-    (
-        SettingsFormat::NativeKey("migration.libraryAssetDuration.v1"),
-        "0.1.67",
-    ),
-    (
-        SettingsFormat::NativeKey("migration.soulseekMetadataRepair.v1"),
-        "0.1.67",
-    ),
-    (
-        SettingsFormat::NativeKey("migration.soulseekMetadataRepair.cursor.v1"),
-        "0.1.67",
-    ),
-    (
-        SettingsFormat::FrontendKey("burrata.layout.sidebar-collapsed.v1"),
-        "0.1.67",
-    ),
-    (
-        SettingsFormat::FrontendKey("burrata.playback-display.v1"),
-        "0.1.67",
-    ),
-];
-
-#[derive(Clone, Copy)]
-enum SettingsFormat {
-    ApplicationValue(&'static str, &'static str),
-    ApplicationKey(&'static str),
-    NativeKey(&'static str),
-    NativePrefix(&'static str),
-    FrontendKey(&'static str),
-}
-
-pub(crate) fn latest_library_schema() -> i64 {
-    LIBRARY_SCHEMA_MIN_READERS
-        .last()
-        .expect("library reader versions")
-        .0
-}
-
-fn reader_version(version: &str) -> Vec<u32> {
-    version
-        .split('.')
-        .map(|part| part.parse().expect("release reader version"))
-        .collect()
-}
-
-fn later_reader(left: Option<&'static str>, right: Option<&'static str>) -> Option<&'static str> {
-    left.into_iter()
-        .chain(right)
-        .max_by_key(|version| reader_version(version))
-}
-
-fn library_minimum_reader(schema: i64) -> Option<&'static str> {
-    LIBRARY_SCHEMA_MIN_READERS
-        .iter()
-        .find(|(id, _)| *id == schema)
-        .map(|(_, version)| *version)
-}
-
-fn settings_minimum_reader(
-    mut minimum: Option<&'static str>,
-    mut present: impl FnMut(SettingsFormat) -> Result<bool>,
-) -> Result<Option<&'static str>> {
-    for &(format, version) in SETTINGS_MIN_READERS {
-        if later_reader(minimum, Some(version)) != minimum && present(format)? {
-            minimum = Some(version);
-        }
-    }
-    Ok(minimum)
-}
-
-pub(crate) fn profile_minimum_reader(conn: &Connection) -> Result<Option<&'static str>> {
-    let schema = conn
-        .query_row("PRAGMA user_version", [], |row| row.get(0))
-        .map_err(err)?;
-    settings_minimum_reader(library_minimum_reader(schema), |format| {
-        match format {
-            SettingsFormat::NativeKey(key) => conn
-                .query_row(
-                    "SELECT EXISTS(SELECT 1 FROM settings WHERE key=?1)",
-                    [key],
-                    |row| row.get(0),
-                )
-                .map_err(err),
-            SettingsFormat::NativePrefix(prefix) => conn
-                .query_row(
-                    "SELECT EXISTS(SELECT 1 FROM settings WHERE key GLOB ?1)",
-                    [format!("{prefix}*")],
-                    |row| row.get(0),
-                )
-                .map_err(err),
-            SettingsFormat::ApplicationKey(key) => conn
-                .query_row(
-                    "SELECT EXISTS(SELECT 1 FROM settings WHERE key='application' AND json_valid(value) AND json_type(value, ?1) IS NOT NULL)",
-                    [format!("$.{key}")],
-                    |row| row.get(0),
-                )
-                .map_err(err),
-            SettingsFormat::ApplicationValue(key, value) => {
-                let application: Option<String> = conn
-                    .query_row(
-                        "SELECT value FROM settings WHERE key='application'",
-                        [],
-                        |row| row.get(0),
-                    )
-                    .optional()
-                    .map_err(err)?;
-                Ok(application
-                    .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
-                    .is_some_and(|raw| raw.get(key).and_then(Value::as_str) == Some(value)))
-            }
-            // Current library schema already requires the release that introduced this WebView key.
-            SettingsFormat::FrontendKey(_) => Ok(false),
-        }
-    })
-}
+use burrata_store::reader_versions::{
+    later_reader, latest_library_schema, library_minimum_reader, reader_version,
+    settings_minimum_reader, SettingsFormat,
+};
+#[cfg(test)]
+use burrata_store::reader_versions::{
+    profile_minimum_reader, LIBRARY_SCHEMA_MIN_READERS, SETTINGS_MIN_READERS,
+};
 
 fn archive_settings_minimum_reader(archive: &SettingsArchive) -> Result<Option<&'static str>> {
     settings_minimum_reader(None, |format| {
@@ -6687,7 +6540,14 @@ mod tests {
                         .unwrap()
                         .get(key)
                         .is_some());
-                    (key, include_str!("backup_state.rs"), true)
+                    (
+                        key,
+                        concat!(
+                            include_str!("backup_state.rs"),
+                            include_str!("../../crates/burrata-store/src/reader_versions.rs")
+                        ),
+                        true,
+                    )
                 }
                 SettingsFormat::ApplicationValue(key, value) => {
                     assert_eq!(
@@ -6695,7 +6555,14 @@ mod tests {
                             .unwrap(),
                         Value::String(value.into()),
                     );
-                    (key, include_str!("backup_state.rs"), true)
+                    (
+                        key,
+                        concat!(
+                            include_str!("backup_state.rs"),
+                            include_str!("../../crates/burrata-store/src/reader_versions.rs")
+                        ),
+                        true,
+                    )
                 }
                 SettingsFormat::NativeKey(key) => (
                     key,

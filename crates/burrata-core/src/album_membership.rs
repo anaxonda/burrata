@@ -1,0 +1,141 @@
+//! Whether a track is a member of a release's track list. A matching display
+//! title alone never proves membership. Shared by the app's album navigation
+//! and the store hooks of every host.
+use crate::models::Track;
+
+pub fn key(value: &str) -> String {
+    crate::recording_identity::search_fold(value)
+}
+
+pub fn album_artist(track: &Track) -> String {
+    if let Some(artist) = track
+        .album_artist
+        .as_deref()
+        .filter(|v| !v.trim().is_empty())
+    {
+        return artist.to_owned();
+    }
+    let identity = crate::recording_identity::RecordingIdentity::from_track(track);
+    identity
+        .credits
+        .iter()
+        .find(|credit| crate::recording_identity::is_performer_credit_role(&credit.role))
+        .map(|credit| credit.name.clone())
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or_else(|| track.artist.clone())
+}
+/// Split an unstructured joined credit ("The Bug / YL Hooi") into its names.
+pub fn joined_credit_parts(value: &str) -> Vec<String> {
+    let mut parts = vec![value.trim().to_owned()];
+    for separator in [" / ", "; ", ", ", " & "] {
+        parts = parts
+            .iter()
+            .flat_map(|part| {
+                part.split(separator)
+                    .map(|name| name.trim().to_owned())
+                    .collect::<Vec<_>>()
+            })
+            .filter(|name| !name.is_empty())
+            .collect();
+    }
+    parts
+}
+
+/// The request's credit names when the provider gave no structured credits:
+/// a joined display credit is split into at most four names. A single name,
+/// a structured credit list, or an over-long join stays atomic.
+pub fn unstructured_credit_parts(track: &Track, credit: &str) -> Vec<String> {
+    let atomic = vec![credit.trim().to_owned()];
+    if !crate::recording_identity::RecordingIdentity::from_track(track)
+        .credits
+        .is_empty()
+    {
+        return atomic;
+    }
+    let parts = joined_credit_parts(credit);
+    if (2..=4).contains(&parts.len()) && parts.iter().all(|part| part.chars().count() <= 120) {
+        parts
+    } else {
+        atomic
+    }
+}
+
+/// A release or member credit list agrees with the requested album artist
+/// when it names the whole display credit, every joined part, or the first
+/// joined part (the lead album artist). A provider's own joined credit
+/// ("The Bug & YL Hooi") is compared by its parts too.
+pub fn credit_names_match(names: &[String], artist: &str, parts: &[String]) -> bool {
+    let whole = key(artist);
+    if whole.is_empty() {
+        return false;
+    }
+    let keys = names
+        .iter()
+        .flat_map(|name| {
+            std::iter::once(key(name))
+                .chain(joined_credit_parts(name).into_iter().map(|part| key(&part)))
+        })
+        .filter(|name| !name.is_empty())
+        .collect::<std::collections::HashSet<_>>();
+    if keys.contains(&whole) {
+        return true;
+    }
+    parts.len() > 1
+        && (parts.iter().all(|part| keys.contains(&key(part))) || keys.contains(&key(&parts[0])))
+}
+
+pub fn album_artists_agree(request: &Track, member: &Track) -> bool {
+    let expected = album_artist(request);
+    if key(&expected).is_empty() {
+        return false;
+    }
+    let member_artist = album_artist(member);
+    if key(&expected) == key(&member_artist) {
+        return true;
+    }
+    let parts = unstructured_credit_parts(request, &expected);
+    if parts.len() < 2 {
+        return false;
+    }
+    let mut names = vec![member_artist];
+    names.extend(
+        crate::recording_identity::RecordingIdentity::from_track(member)
+            .credits
+            .into_iter()
+            .filter(|credit| crate::recording_identity::is_performer_credit_role(&credit.role))
+            .map(|credit| credit.name),
+    );
+    credit_names_match(&names, &expected, &parts)
+}
+
+/// A matching display title alone never proves membership in a release.
+pub fn recording_member(request: &Track, tracks: &[Track]) -> bool {
+    if request.title.trim().is_empty()
+        || crate::recording_identity::RecordingIdentity::from_track(request).identifier_conflict
+    {
+        return false;
+    }
+    let matches = tracks
+        .iter()
+        .filter(|member| {
+            let title = crate::recording_identity::parse_title(&request.title);
+            let actual = crate::recording_identity::parse_title(&member.title);
+            key(&title.title) == key(&actual.title)
+                && title.version.as_deref().map(key) == actual.version.as_deref().map(key)
+                && request.version.as_deref().map(key) == member.version.as_deref().map(key)
+                && request
+                    .duration_seconds
+                    .zip(member.duration_seconds)
+                    .is_some_and(|(a, b)| {
+                        a.is_finite() && b.is_finite() && a > 0.0 && b > 0.0 && (a - b).abs() <= 2.0
+                    })
+                && match (request.isrc.as_deref(), member.isrc.as_deref()) {
+                    (Some(a), Some(b)) => crate::recording_identity::normalize_isrc(a)
+                        .zip(crate::recording_identity::normalize_isrc(b))
+                        .is_some_and(|(a, b)| a == b),
+                    _ => album_artists_agree(request, member),
+                }
+        })
+        .count();
+    matches == 1
+}

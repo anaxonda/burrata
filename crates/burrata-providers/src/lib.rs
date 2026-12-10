@@ -27,6 +27,7 @@ pub mod recording_match;
 pub mod spotify_auth_cache;
 pub mod spotify_auth_refresh_process;
 pub mod spotify_role_diagnostics;
+pub mod store_hooks;
 pub mod subsonic_cache;
 pub mod subsonic_client;
 pub mod subsonic_login;

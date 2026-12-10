@@ -3,6 +3,7 @@
 pub mod change_feed;
 pub mod hooks;
 pub mod playlist_incremental;
+pub mod reader_versions;
 pub mod spotify_mb_crosswalk;
 pub mod startup_phases;
 pub mod storage;
