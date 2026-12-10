@@ -19,7 +19,7 @@ const PROBE_JS = `
     scroll: sel => { const el = document.querySelector(sel); return el ? { top: el.scrollTop, height: el.scrollHeight, client: el.clientHeight } : null; },
     setScroll: (sel, top) => { const el = document.querySelector(sel); if (el) el.scrollTop = top < 0 ? el.scrollHeight : top; return el ? el.scrollTop : null; },
     scrollIntoView: sel => { const el = document.querySelector(sel); el?.scrollIntoView({ block: "center" }); return !!el; },
-    texts: (sel, limit = 400) => all(sel).slice(0, limit).map(el => (el.innerText ?? "").trim().replace(/\\s+/g, " ").slice(0, 100)),
+    texts: (sel, limit = 400, width = 100) => all(sel).slice(0, limit).map(el => (el.innerText ?? "").trim().replace(/\\s+/g, " ").slice(0, width)),
     cls: (sel, limit = 400) => all(sel).slice(0, limit).map(el => String(el.className?.baseVal ?? el.className)),
     text: sel => document.querySelector(sel)?.innerText ?? "",
     attr: (sel, name) => document.querySelector(sel)?.getAttribute(name) ?? null,
