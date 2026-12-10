@@ -1058,6 +1058,8 @@ struct State {
     station: Option<RadioStation>,
     steady_http_stream: bool,
     radio_now: Value,
+    /// Occurrence whose cover lookup was already started (once per song).
+    radio_art_lookup: Option<String>,
     radio_history: Vec<Value>,
     radio_queue_history: Vec<Value>,
     radio_occurrence_id: Option<String>,
@@ -1175,6 +1177,7 @@ impl Default for State {
             station: None,
             steady_http_stream: false,
             radio_now: Value::Null,
+            radio_art_lookup: None,
             radio_history: vec![],
             radio_queue_history: vec![],
             radio_occurrence_id: None,
@@ -7751,9 +7754,47 @@ impl PlaybackService {
             .unwrap_or(Value::Null);
         s.radio_history = history;
         s.revision += 1;
+        let lookup = radio_song_artwork_lookup_target(&mut s);
         drop(s);
         self.publish();
         self.cache_current_artwork(generation);
+        if let Some((occurrence, artist, title)) = lookup {
+            let service = self.clone();
+            burrata_core::rt::spawn(async move {
+                let Some(url) = burrata_providers::song_artwork::lookup_song_artwork(
+                    &service.inner.store,
+                    &artist,
+                    &title,
+                )
+                .await
+                else {
+                    return;
+                };
+                let applied = {
+                    let mut state = service
+                        .inner
+                        .state
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    let applied = apply_looked_up_radio_artwork(
+                        &mut state,
+                        generation,
+                        &occurrence,
+                        &artist,
+                        &title,
+                        &url,
+                    );
+                    if applied {
+                        state.revision += 1;
+                    }
+                    applied
+                };
+                if applied {
+                    service.publish();
+                    service.cache_current_artwork(generation);
+                }
+            });
+        }
     }
     pub async fn identify_radio(
         &self,
@@ -8567,6 +8608,74 @@ fn update_radio_queue_occurrence(
     *current_identity = Some(identity);
     *current_occurrence_id = Some(occurrence_id.clone());
     Some(occurrence_id)
+}
+/// Starts at most one cover lookup per song occurrence, only for generic
+/// stations (Radio Paradise supplies its own covers) whose song has no cover.
+fn radio_song_artwork_lookup_target(state: &mut State) -> Option<(String, String, String)> {
+    let station = state.station.as_ref()?;
+    if station.provider.as_deref() == Some("radio_paradise") {
+        return None;
+    }
+    let now = &state.radio_now;
+    if now["metadata"]["artworkUrl"]
+        .as_str()
+        .is_some_and(|u| !u.trim().is_empty())
+    {
+        return None;
+    }
+    let occurrence = now["occurrenceId"].as_str()?.to_owned();
+    let (artist, title) = (
+        now["artist"].as_str()?.trim(),
+        now["title"].as_str()?.trim(),
+    );
+    if artist.is_empty()
+        || title.is_empty()
+        || state.radio_art_lookup.as_deref() == Some(&occurrence)
+    {
+        return None;
+    }
+    let target = (occurrence.clone(), artist.to_owned(), title.to_owned());
+    state.radio_art_lookup = Some(occurrence);
+    Some(target)
+}
+/// Merges a looked-up cover into the current radio song, but only while it is
+/// still the same playback, occurrence and song, and still has no cover.
+fn apply_looked_up_radio_artwork(
+    state: &mut State,
+    generation: u64,
+    occurrence: &str,
+    artist: &str,
+    title: &str,
+    url: &str,
+) -> bool {
+    let Some(station) = state.station.clone() else {
+        return false;
+    };
+    if state.generation != generation
+        || !url.starts_with("https://")
+        || state.radio_now["occurrenceId"].as_str() != Some(occurrence)
+        || state.radio_now["artist"].as_str() != Some(artist)
+        || state.radio_now["title"].as_str() != Some(title)
+    {
+        return false;
+    }
+    let Ok(mut metadata) = serde_json::from_value::<burrata_providers::radio::RadioTrackMetadata>(
+        state.radio_now["metadata"].clone(),
+    ) else {
+        return false;
+    };
+    if metadata
+        .artwork_url
+        .as_deref()
+        .is_some_and(|u| !u.trim().is_empty())
+    {
+        return false;
+    }
+    metadata.artwork_url = Some(url.to_owned());
+    let mut now = radio_now_playing_snapshot_value(&station, &metadata);
+    now["occurrenceId"] = json!(occurrence);
+    state.radio_now = now;
+    true
 }
 /// Build the next `radio_now`. A repeated station event for the song that is
 /// already showing must not discard richer data (cover, album, identifiers)
@@ -16917,6 +17026,92 @@ mod tests {
         let after = radio_now_for_event(&first, &station, &recognized, Some("occ"));
         assert_eq!(after["metadata"]["artworkUrl"], "https://img.example/c.jpg");
         assert_eq!(after["metadata"]["album"], "The Album");
+    }
+
+    #[test]
+    fn looked_up_radio_cover_applies_only_to_the_same_song_and_playback() {
+        let station = radio_test_station();
+        let mut state = State::default();
+        state.station = Some(station.clone());
+        state.generation = 4;
+        state.radio_now = radio_now_for_event(
+            &Value::Null,
+            &station,
+            &radio_test_metadata("Current Song", None),
+            Some("occ-1"),
+        );
+        let url = "https://cdn-images.dzcdn.net/c.jpg";
+        let target = radio_song_artwork_lookup_target(&mut state).unwrap();
+        assert_eq!(target.0, "occ-1");
+        assert!(
+            radio_song_artwork_lookup_target(&mut state).is_none(),
+            "once per song"
+        );
+        let (_, artist, title) = target;
+        assert!(!apply_looked_up_radio_artwork(
+            &mut state, 3, "occ-1", &artist, &title, url
+        ));
+        assert!(!apply_looked_up_radio_artwork(
+            &mut state, 4, "occ-2", &artist, &title, url
+        ));
+        assert!(!apply_looked_up_radio_artwork(
+            &mut state, 4, "occ-1", &artist, "Other", url
+        ));
+        assert!(!apply_looked_up_radio_artwork(
+            &mut state,
+            4,
+            "occ-1",
+            &artist,
+            &title,
+            "http://x/c.jpg"
+        ));
+        assert!(state.radio_now["metadata"]["artworkUrl"].is_null());
+        assert!(apply_looked_up_radio_artwork(
+            &mut state, 4, "occ-1", &artist, &title, url
+        ));
+        assert_eq!(state.radio_now["metadata"]["artworkUrl"], url);
+        assert_eq!(state.radio_now["track"]["artworkUrl"], url);
+        assert_eq!(state.radio_now["occurrenceId"], "occ-1");
+        // A later bare event for the same song keeps it (Fix A).
+        let again = radio_now_for_event(
+            &state.radio_now,
+            &station,
+            &radio_test_metadata("Current Song", None),
+            Some("occ-1"),
+        );
+        assert_eq!(again["metadata"]["artworkUrl"], url);
+        // Never replaces an existing cover.
+        assert!(!apply_looked_up_radio_artwork(
+            &mut state,
+            4,
+            "occ-1",
+            &artist,
+            &title,
+            "https://cdn-images.dzcdn.net/d.jpg"
+        ));
+    }
+
+    #[test]
+    fn radio_paradise_and_covered_songs_start_no_lookup() {
+        let mut station = radio_test_station();
+        let mut state = State::default();
+        station.provider = Some("radio_paradise".into());
+        state.station = Some(station.clone());
+        state.radio_now = radio_now_for_event(
+            &Value::Null,
+            &station,
+            &radio_test_metadata("S", None),
+            Some("o"),
+        );
+        assert!(radio_song_artwork_lookup_target(&mut state).is_none());
+        state.station = Some(radio_test_station());
+        state.radio_now = radio_now_for_event(
+            &Value::Null,
+            &radio_test_station(),
+            &radio_test_metadata("S", Some("https://img.example/a.jpg")),
+            Some("o"),
+        );
+        assert!(radio_song_artwork_lookup_target(&mut state).is_none());
     }
 
     #[test]
