@@ -84,9 +84,40 @@ pub fn metadata_only_blockers(assessment: &MatchAssessment) -> bool {
 pub struct ExpectedRecording {
     pub recording_id: Option<String>,
     title_key: String,
+    /// The title without its trailing parenthetical annotation, when it has
+    /// one. MusicBrainz often words the same annotation differently.
+    base_title_key: Option<String>,
     artist_keys: Vec<String>,
     duration_seconds: Option<f64>,
 }
+
+/// Words that name another version of a recording. A MusicBrainz title that
+/// adds one the request does not carry is not the requested recording.
+const VERSION_WORDS: &[&str] = &[
+    "remix",
+    "mix",
+    "edit",
+    "acoustic",
+    "instrumental",
+    "karaoke",
+    "cover",
+    "demo",
+    "remaster",
+    "remastered",
+    "reprise",
+    "version",
+    "extended",
+    "radio",
+    "mono",
+    "stereo",
+    "session",
+    "rehearsal",
+    "alternate",
+    "alternative",
+    "unplugged",
+    "orchestral",
+    "piano",
+];
 
 fn valid_mbid(value: &str) -> bool {
     value.len() == 36
@@ -127,14 +158,32 @@ impl ExpectedRecording {
         if title_key.is_empty() || (recording_id.is_none() && artist_keys.is_empty()) {
             return None;
         }
+        let base_title_key = crate::matching::split_balanced_trailing_parenthetical(&track.title)
+            .map(|(base, _)| crate::matching::normalize_title_ignoring_intraword_apostrophes(base))
+            .filter(|base| !base.is_empty() && *base != title_key);
         Some(Self {
             recording_id,
             title_key,
+            base_title_key,
             artist_keys,
             duration_seconds: track
                 .duration_seconds
                 .filter(|value| value.is_finite() && *value > 0.),
         })
+    }
+
+    /// Also accept the family name alone for a single two-or-more-word credit.
+    fn add_stage_name_alias(&mut self) {
+        if let [key] = self.artist_keys.as_slice() {
+            let words = key.split_whitespace().collect::<Vec<_>>();
+            if let Some(family) = words
+                .last()
+                .filter(|f| words.len() >= 2 && f.chars().count() >= 3)
+            {
+                let family = family.to_string();
+                self.artist_keys.push(family);
+            }
+        }
     }
 
     /// Stable cache identity for the requested recording.
@@ -143,14 +192,18 @@ impl ExpectedRecording {
             Some(id) => format!("mbid:{id}"),
             None => {
                 use sha2::{Digest, Sha256};
-                let digest = Sha256::digest(
-                    json!([
-                        self.title_key,
-                        self.artist_keys,
-                        self.duration_seconds.map(f64::round)
-                    ])
-                    .to_string(),
-                );
+                let mut identity = json!([
+                    self.title_key,
+                    self.artist_keys,
+                    self.duration_seconds.map(f64::round)
+                ]);
+                if self.base_title_key.is_some() {
+                    // v2 for annotated titles, which now accept a reworded
+                    // MusicBrainz title: earlier "different recording" verdicts
+                    // compared exact titles only.
+                    identity.as_array_mut().unwrap().push(json!("v2"));
+                }
+                let digest = Sha256::digest(identity.to_string());
                 format!(
                     "meta:{}",
                     digest
@@ -162,6 +215,31 @@ impl ExpectedRecording {
         }
     }
 
+    /// Equal titles agree. A request whose title ends in an annotation
+    /// ("Theme (From X / Live at Y / 2019)") also agrees with a recording
+    /// that words it differently ("Theme from \u{201c}Z\u{201d}") when the
+    /// recording title continues the unannotated base title and adds no
+    /// version word the request lacks. Artist and runtime are checked by the
+    /// caller.
+    fn title_agrees(&self, recording_key: &str) -> bool {
+        if recording_key == self.title_key {
+            return true;
+        }
+        let Some(base) = self.base_title_key.as_deref() else {
+            return false;
+        };
+        let Some(tail) = recording_key.strip_prefix(base) else {
+            return false;
+        };
+        if !tail.is_empty() && !tail.starts_with(' ') {
+            return false;
+        }
+        let requested: Vec<&str> = self.title_key.split_whitespace().collect();
+        !tail
+            .split_whitespace()
+            .any(|word| VERSION_WORDS.contains(&word) && !requested.contains(&word))
+    }
+
     fn agrees_with(&self, recording: &Value) -> bool {
         let Some(title) = recording["title"].as_str() else {
             return false;
@@ -169,6 +247,7 @@ impl ExpectedRecording {
         let Some(expected_duration) = self.duration_seconds else {
             return false;
         };
+        let title_key = crate::matching::normalize_title_ignoring_intraword_apostrophes(title);
         let Some(duration) = recording["duration"].as_f64() else {
             return false;
         };
@@ -181,7 +260,7 @@ impl ExpectedRecording {
                         .contains(&crate::matching::normalize_single_artist_name(name))
                 })
         });
-        crate::matching::normalize_title_ignoring_intraword_apostrophes(title) == self.title_key
+        self.title_agrees(&title_key)
             && artist_agrees
             && (duration - expected_duration).abs()
                 <= 2.0_f64.max(expected_duration.min(duration) * 0.02)
@@ -518,6 +597,16 @@ where
     let Some(mut expected) = ExpectedRecording::from_track(request.track) else {
         return Outcome::Skipped(SkipReason::NoRecordingIdentity);
     };
+    // The matcher already accepted the candidate's family-name-only credit
+    // under its official-release conditions; MusicBrainz credits the same way.
+    if request
+        .assessment
+        .evidence
+        .as_ref()
+        .is_some_and(|evidence| evidence.stage_name_credit_match)
+    {
+        expected.add_stage_name_alias();
+    }
     if let Some(recording_id) = request.verified_recording_id {
         if !valid_mbid(recording_id)
             || expected
@@ -936,6 +1025,125 @@ mod tests {
                 .unwrap()
                 .is_none());
         }
+    }
+
+    fn marion_request() -> Track {
+        Track {
+            id: "deezer:4364601611".into(),
+            provider: "deezer".into(),
+            provider_id: "4364601611".into(),
+            title: "Marion's Theme (From \"Raiders of the Lost Ark\" / Live at Walt Disney Concert Hall, Los Angeles / 2019)".into(),
+            artist: "Los Angeles Philharmonic".into(),
+            duration_seconds: Some(251.),
+            ..Track::default()
+        }
+    }
+
+    fn marion_response(title: &str, artist: &str, duration: f64) -> Value {
+        json!({"status":"ok","results":[{"id":"acoustid-1","score":0.97,"recordings":[
+            {"id":REQUESTED,"title":title,"duration":duration,
+             "artists":[{"name":artist}]}]}]})
+    }
+
+    #[test]
+    fn annotated_request_accepts_a_reworded_musicbrainz_title_of_the_same_recording() {
+        let expected = ExpectedRecording::from_track(&marion_request()).unwrap();
+        // MusicBrainz: "Marion\u{2019}s Theme from \u{201c}Indiana Jones\u{201d}", 251.386 s.
+        let body = marion_response(
+            "Marion\u{2019}s Theme from \u{201c}Indiana Jones\u{201d}",
+            "Los Angeles Philharmonic",
+            251.386,
+        );
+        assert!(matches!(
+            decide(&expected, &body),
+            Some(Verdict::Confirmed { .. })
+        ));
+        // The earlier exact-title cache entry must not be reused.
+        let mut unannotated = marion_request();
+        unannotated.title = "Marion's Theme".into();
+        let plain = ExpectedRecording::from_track(&unannotated).unwrap();
+        assert_ne!(expected.cache_identity(), plain.cache_identity());
+        // A request without an annotation keeps exact-title agreement.
+        assert!(matches!(
+            decide(&plain, &body),
+            Some(Verdict::Different { .. })
+        ));
+        for (title, artist, duration) in [
+            // another version word the request lacks
+            (
+                "Marion\u{2019}s Theme (Remix)",
+                "Los Angeles Philharmonic",
+                251.386,
+            ),
+            (
+                "Marion\u{2019}s Theme from Indiana Jones Piano Version",
+                "Los Angeles Philharmonic",
+                251.386,
+            ),
+            // another title that merely starts alike
+            (
+                "Marion\u{2019}s Themes",
+                "Los Angeles Philharmonic",
+                251.386,
+            ),
+            ("Raiders March", "Los Angeles Philharmonic", 251.386),
+            // other performer or runtime
+            (
+                "Marion\u{2019}s Theme from \u{201c}Indiana Jones\u{201d}",
+                "Berliner Philharmoniker",
+                251.386,
+            ),
+            (
+                "Marion\u{2019}s Theme from \u{201c}Indiana Jones\u{201d}",
+                "Los Angeles Philharmonic",
+                305.,
+            ),
+        ] {
+            let verdict = decide(&expected, &marion_response(title, artist, duration));
+            assert!(
+                matches!(verdict, Some(Verdict::Different { .. })),
+                "{title} {artist} {duration}: {verdict:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn stage_name_alias_applies_only_with_the_matcher_evidence() {
+        let mut request = marion_request();
+        request.title = "Marion's Theme (from \"Raiders of the Lost Ark\")".into();
+        request.artist = "Stjepan Hauser".into();
+        let mut expected = ExpectedRecording::from_track(&request).unwrap();
+        let body = marion_response(
+            "Marion\u{2019}s Theme (from \u{201c}Raiders of the Lost Ark\u{201d})",
+            "HAUSER",
+            251.0,
+        );
+        assert!(matches!(
+            decide(&expected, &body),
+            Some(Verdict::Different { .. })
+        ));
+        let plain_identity = expected.cache_identity();
+        expected.add_stage_name_alias();
+        assert_ne!(plain_identity, expected.cache_identity());
+        assert!(matches!(
+            decide(&expected, &body),
+            Some(Verdict::Confirmed { .. })
+        ));
+        // Only the family name is added, never another word.
+        let other = marion_response(
+            "Marion\u{2019}s Theme (from \u{201c}Raiders of the Lost Ark\u{201d})",
+            "Stjepan",
+            251.0,
+        );
+        assert!(matches!(
+            decide(&expected, &other),
+            Some(Verdict::Different { .. })
+        ));
+        // A single-word request artist has no family name.
+        request.artist = "Cher".into();
+        let mut single = ExpectedRecording::from_track(&request).unwrap();
+        single.add_stage_name_alias();
+        assert_eq!(single.artist_keys, vec!["cher".to_owned()]);
     }
 
     #[tokio::test]
