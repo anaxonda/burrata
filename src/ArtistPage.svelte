@@ -23,7 +23,7 @@
   import ArtistHistory from "./ArtistHistory.svelte";
   import ArtworkImage from "./ArtworkImage.svelte";
   import ArtistBanner from "./ArtistBanner.svelte";
-  import { albumPlaybackProviderRank, attachEditionFallbacks, fillAlbumTrackDurations, hasAlbumTrackDuration, matchingAlbumTrackIndex } from "./lib/album-playback-edition";
+  import { isCurrentAlbumRow, albumPlaybackProviderRank, attachEditionFallbacks, fillAlbumTrackDurations, hasAlbumTrackDuration, matchingAlbumTrackIndex } from "./lib/album-playback-edition";
   import { linkedAlbumEditionProofs, sharedAlbumArtwork, splitAlbumEdition } from "./lib/shared-discography";
   import { artistDisplayName, DISPLAY_LINKED_ARTIST_CREDIT } from "./lib/artist-display-name";
   import ProviderLogo from "./ProviderLogo.svelte";
@@ -1507,6 +1507,13 @@
     });
   }
 
+  function playingEditionViews(editions: ArtistReleaseRef[], release: ArtistReleaseRef) {
+    return [release, ...editions.filter(edition => edition.sourceUrl !== release.sourceUrl)].map(edition => ({
+      ids: [edition.release.id, edition.sourceUrl],
+      tracks: releaseTrackCache[edition.sourceUrl] ?? [],
+    }));
+  }
+
   async function playReleaseOccurrence(release: ArtistReleaseRef, sourceIndex: number, editions: ArtistReleaseRef[]) {
     const source = releaseTrackCache[release.sourceUrl] ?? [];
     const track = source[sourceIndex];
@@ -2315,7 +2322,7 @@
                 <span class="loaded-track-count">{visibleReleaseTracks.length} of {sourceTracks.length} loaded tracks</span>
               </div>
               {#if visibleReleaseTracks.length}
-                <TrackList {showProviderCounts} showLibraryStatus libraryMembership={ownership.ids(release.sourceUrl)} presentation="playlist" tracks={visibleReleaseTracks} selectionContext={`artist-release:${release.sourceUrl}`} selectionKeys={visibleReleaseOccurrences.map(row => String(row.sourceIndex))} selectionTracks={sourceTracks} selectionTrackKeys={sourceTracks.map((_, index) => String(index))} listLabel={`${release.title} tracks`} position={(_track, index) => (visibleReleaseOccurrences[index]?.sourceIndex ?? index) + 1} onPlay={playbackEditions.length ? (_track, _list, index) => void playReleaseOccurrence(release, visibleReleaseOccurrences[index]?.sourceIndex ?? -1, playbackEditions) : undefined} onDownload={canUseReleasePlayback(release) ? onDownloadTrack : undefined} onFavorite={onFavoriteTrack} onNext={canUseReleasePlayback(release) && onQueueTracks ? track => onQueueTracks([track], "next") : undefined} onQueue={canUseReleasePlayback(release) && onQueueTracks ? track => onQueueTracks([track], "append") : undefined} onPlaylist={onAddTrackToPlaylist} {onAddSelectedToPlaylist} onQueueSelected={canUseReleasePlayback(release) && onQueueTracks ? items => onQueueTracks(items, "append") : undefined} onArtist={navigateTrackArtist} onAlbum={onTrackAlbum} onContext={canUseReleasePlayback(release) ? onTrackContext : undefined} {playingTrack} {bufferingTrack} {playingTrackId} {bufferingTrackId} {paused} />
+                <TrackList {showProviderCounts} showLibraryStatus libraryMembership={ownership.ids(release.sourceUrl)} presentation="playlist" tracks={visibleReleaseTracks} selectionContext={`artist-release:${release.sourceUrl}`} selectionKeys={visibleReleaseOccurrences.map(row => String(row.sourceIndex))} selectionTracks={sourceTracks} selectionTrackKeys={sourceTracks.map((_, index) => String(index))} listLabel={`${release.title} tracks`} position={(_track, index) => (visibleReleaseOccurrences[index]?.sourceIndex ?? index) + 1} onPlay={playbackEditions.length ? (_track, _list, index) => void playReleaseOccurrence(release, visibleReleaseOccurrences[index]?.sourceIndex ?? -1, playbackEditions) : undefined} onDownload={canUseReleasePlayback(release) ? onDownloadTrack : undefined} onFavorite={onFavoriteTrack} onNext={canUseReleasePlayback(release) && onQueueTracks ? track => onQueueTracks([track], "next") : undefined} onQueue={canUseReleasePlayback(release) && onQueueTracks ? track => onQueueTracks([track], "append") : undefined} onPlaylist={onAddTrackToPlaylist} {onAddSelectedToPlaylist} onQueueSelected={canUseReleasePlayback(release) && onQueueTracks ? items => onQueueTracks(items, "append") : undefined} onArtist={navigateTrackArtist} onAlbum={onTrackAlbum} onContext={canUseReleasePlayback(release) ? onTrackContext : undefined} isCurrentRow={(_track, index) => isCurrentAlbumRow(playingTrack, sourceTracks, visibleReleaseOccurrences[index]?.sourceIndex ?? -1, playingEditionViews(playbackEditions, release))} {playingTrack} {bufferingTrack} {playingTrackId} {bufferingTrackId} {paused} />
               {:else}<p class="muted">No loaded tracks match these filters.</p>{/if}
             {:else if !getReleaseTracks && release.tracks.length}
               <ol class="release-tracklist">{#each release.tracks as sourceTrack, trackIndex (trackIndex)}<li>{sourceTrack.position ? `${sourceTrack.position}. ` : ""}{sourceTrack.title}</li>{/each}</ol>

@@ -1,5 +1,5 @@
-import { expect, it } from "vitest";
-import { albumPlaybackProviderRank, attachEditionFallbacks, fillAlbumTrackDurations, matchingAlbumTrackIndex } from "./album-playback-edition";
+import { describe, expect, it } from "vitest";
+import { albumPlaybackProviderRank, attachEditionFallbacks, fillAlbumTrackDurations, matchingAlbumTrackIndex, isCurrentAlbumRow } from "./album-playback-edition";
 import type { Track } from "./types";
 
 it("fills only unambiguous medium, position, and folded title matches without replacing identity", () => {
@@ -64,4 +64,28 @@ it("attaches the sibling Bandcamp track to the matching Spotify track despite pu
   expect((result[0].provenance as { position: number }).position).toBe(1);
   expect(spotify[0].provenance).toEqual({ position: 1 });
   expect(attachEditionFallbacks(spotify, [{ provider: "musicbrainz", tracks: bandcamp }])).toEqual(spotify);
+});
+
+describe("isCurrentAlbumRow", () => {
+  const mk = (id: string, provider: string, titles: string[], prov: Record<string, unknown> = {}, album = "Album"): Track[] => titles.map((title, index) => ({
+    id: `${id}-${index}`, provider, title, artist: "Maria Arnal", album, discNumber: 1, trackNumber: index + 1, favorite: false, provenance: { ...prov },
+  } as Track));
+  const shown = mk("mb", "musicbrainz", ["One", "Two", "Three"]);
+  const yt = mk("youtube:x", "youtube-music", ["One", "Two", "Three"], { releaseId: "MPREb_1", albumBrowseId: "MPREb_1" });
+  const editions = [{ ids: ["mb-rel", "https://mb/release/1"], tracks: shown }, { ids: ["MPREb_1"], tracks: yt }];
+  it("maps a YouTube Music playing track to the displayed edition by position", () => {
+    expect([0, 1, 2].map(i => isCurrentAlbumRow(yt[1], shown, i, editions))).toEqual([false, true, false]);
+  });
+  it("falls back to recording identity without edition info", () => {
+    const loose = { ...yt[2], provenance: {} } as Track;
+    expect([0, 1, 2].map(i => isCurrentAlbumRow(loose, shown, i, []))).toEqual([false, false, true]);
+  });
+  it("does not match the same song on a different album", () => {
+    const other = mk("o", "youtube-music", ["One"], {}, "Greatest Hits");
+    expect(isCurrentAlbumRow(other[0], shown, 0, [])).toBe(false);
+  });
+  it("matches by ISRC and by exact id", () => {
+    expect(isCurrentAlbumRow({ ...yt[0], title: "Zzz", isrc: "ab1" } as Track, [{ ...shown[0], isrc: "AB1" } as Track], 0, [])).toBe(true);
+    expect(isCurrentAlbumRow(shown[2], shown, 2, [])).toBe(true);
+  });
 });
