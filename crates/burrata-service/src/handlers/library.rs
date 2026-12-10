@@ -169,10 +169,36 @@ pub(super) fn call<'a>(
                 } else {
                     None
                 };
+                let has_note = match a.get("hasNote") {
+                    None => false,
+                    Some(value) => value.as_bool().ok_or_else(|| {
+                        CommandError::invalid_argument("hasNote must be a boolean")
+                    })?,
+                };
                 let (availability, no_matches) =
                     query_track_availability(availability.as_deref(), owned);
                 let (rows, total) = if no_matches {
                     (Vec::new(), 0)
+                } else if has_note {
+                    let (rows, total, _, _) = ctx
+                        .store
+                        .list_tracks_page_filtered(
+                            store_view,
+                            collection_id.as_deref(),
+                            limit,
+                            offset,
+                            query.as_deref(),
+                            sort_field.as_deref(),
+                            direction.as_deref(),
+                            min_duration,
+                            max_duration,
+                            availability,
+                            provider.as_deref(),
+                            None,
+                            true,
+                        )
+                        .map_err(CommandError::failed)?;
+                    (rows, total)
                 } else {
                     ctx.store
                         .list_tracks_page_exact_cached(
