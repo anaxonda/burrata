@@ -651,19 +651,20 @@ def youtube_video_search(rig, query="fred again"):
     rig.wait_for("count", "article.result-row", pred=lambda n: n >= 5, timeout=60)
 
 
-def result_rows(rig, limit=40):
-    return rig.probe("texts", "article.result-row", limit)
+def result_rows(rig, limit=40, width=100):
+    return rig.probe("texts", "article.result-row", limit, width)
 
 
 @scenario("dates")
 def dates(rig):
     """Item 48: YouTube video rows show an upload date/age and the Release date sort has data to sort by."""
     youtube_video_search(rig)
-    rows = result_rows(rig)
+    rows = result_rows(rig, 400, 400)
     rig.shot("dates-rows")
     aged = [r for r in rows if re.search(r"\b(ago|today)\b", r)]
     option = next(o for o in rig.probe("q", 'select[aria-label="Sort loaded tracks"] option', 30) if o["text"] == "Release date")
-    return bool(aged), f"{len(aged)} of {len(rows)} video rows show an upload age; 'Release date' sort option disabled={option['disabled']}"
+    missing = [re.sub(r"^\d+\s+", "", r)[:160] for r in rows if r not in aged]
+    return bool(aged), f"{len(aged)} of {len(rows)} video rows show an upload age; 'Release date' sort option disabled={option['disabled']}; without age: {missing}"
 
 
 @scenario("uploaded")

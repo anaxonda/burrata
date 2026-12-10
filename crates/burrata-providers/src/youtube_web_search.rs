@@ -265,6 +265,133 @@ pub async fn published_ages(
     ages
 }
 
+const PLAYER_URL: &str = "https://www.youtube.com/youtubei/v1/player?prettyPrint=false";
+const DATE_LOOKUP_CONCURRENCY: usize = 4;
+const DATE_LOOKUP_BUDGET: Duration = Duration::from_millis(3500);
+const DATE_CACHE_TTL: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+const DATE_CACHE_MAX: usize = 4096;
+
+fn date_cache(
+) -> &'static std::sync::Mutex<std::collections::HashMap<String, (String, std::time::Instant)>> {
+    static CACHE: OnceLock<
+        std::sync::Mutex<std::collections::HashMap<String, (String, std::time::Instant)>>,
+    > = OnceLock::new();
+    CACHE.get_or_init(Default::default)
+}
+
+/// Exact upload dates (`YYYY-MM-DD`) for videos the search walk could not
+/// age, via the InnerTube `player` microformat. Bounded concurrency and an
+/// overall time budget; results are cached per video id for a long time since
+/// upload dates do not change. Best effort: misses are simply absent.
+pub async fn publish_dates(ids: &[String]) -> std::collections::HashMap<String, String> {
+    use futures_util::StreamExt;
+    let mut out = std::collections::HashMap::new();
+    let mut missing = Vec::new();
+    if let Ok(mut cache) = date_cache().lock() {
+        cache.retain(|_, (_, stored)| stored.elapsed() < DATE_CACHE_TTL);
+        for id in ids.iter().filter(|id| valid_video_id(id)) {
+            match cache.get(id) {
+                Some((date, _)) => {
+                    out.insert(id.clone(), date.clone());
+                }
+                None => missing.push(id.clone()),
+            }
+        }
+    } else {
+        missing = ids
+            .iter()
+            .filter(|id| valid_video_id(id))
+            .cloned()
+            .collect();
+    }
+    missing.sort();
+    missing.dedup();
+    missing.truncate(40);
+    if missing.is_empty() {
+        return out;
+    }
+    let Ok(client) = age_client() else {
+        return out;
+    };
+    let lookups = futures_util::stream::iter(missing)
+        .map(|id| async move {
+            let date = player_publish_date(client, &id).await;
+            (id, date)
+        })
+        .buffer_unordered(DATE_LOOKUP_CONCURRENCY);
+    tokio::pin!(lookups);
+    let deadline = tokio::time::Instant::now() + DATE_LOOKUP_BUDGET;
+    while let Ok(Some((id, date))) = tokio::time::timeout_at(deadline, lookups.next()).await {
+        let Some(date) = date else { continue };
+        if let Ok(mut cache) = date_cache().lock() {
+            if cache.len() >= DATE_CACHE_MAX {
+                cache.clear();
+            }
+            cache.insert(id.clone(), (date.clone(), std::time::Instant::now()));
+        }
+        out.insert(id, date);
+    }
+    out
+}
+
+async fn player_publish_date(client: &Client, id: &str) -> Option<String> {
+    let body = serde_json::json!({
+        "context": {"client": {"clientName": CLIENT_NAME, "clientVersion": CLIENT_VERSION, "hl": "en", "gl": "US"}},
+        "videoId": id,
+        "contentCheckOk": true,
+        "racyCheckOk": true,
+    });
+    crate::diagnostic_metrics::record_http_send_attempt();
+    let mut response = client
+        .post(PLAYER_URL)
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::ACCEPT, "application/json")
+        .header(header::ORIGIN, "https://www.youtube.com")
+        .header(header::REFERER, "https://www.youtube.com/")
+        .json(&body)
+        .send()
+        .await
+        .ok()?;
+    if !response.status().is_success() {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.ok()? {
+        if bytes.len().saturating_add(chunk.len()) > 4 * MAX_BODY_BYTES {
+            return None;
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    let root: Value = serde_json::from_slice(&bytes).ok()?;
+    parse_player_publish_date(&root, id)
+}
+
+/// `YYYY-MM-DD` from the player microformat, only when the response is for
+/// the requested video.
+fn parse_player_publish_date(root: &Value, id: &str) -> Option<String> {
+    if root
+        .pointer("/videoDetails/videoId")
+        .and_then(Value::as_str)
+        != Some(id)
+    {
+        return None;
+    }
+    let micro = root.pointer("/microformat/playerMicroformatRenderer")?;
+    let text = ["uploadDate", "publishDate"]
+        .iter()
+        .find_map(|key| micro.get(*key).and_then(Value::as_str))?;
+    let date = text.get(..10)?;
+    let bytes = date.as_bytes();
+    let well_formed = bytes.len() == 10
+        && bytes.iter().enumerate().all(|(i, b)| match i {
+            4 | 7 => *b == b'-',
+            _ => b.is_ascii_digit(),
+        });
+    let month: u32 = date[5..7].parse().ok()?;
+    let day: u32 = date[8..10].parse().ok()?;
+    (well_formed && (1..=12).contains(&month) && (1..=31).contains(&day)).then(|| date.to_owned())
+}
+
 const MAX_AGE_PAGES: usize = 8;
 const AGE_CACHE_TTL: Duration = Duration::from_secs(600);
 
@@ -662,6 +789,57 @@ fn parse_duration(text: String) -> Option<u32> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn parses_exact_player_publish_date_for_the_requested_video() {
+        let root = serde_json::json!({
+            "videoDetails": {"videoId": "aaaaaaaaaaa"},
+            "microformat": {"playerMicroformatRenderer": {
+                "publishDate": "2024-07-28T10:00:06-07:00",
+                "uploadDate": "2024-07-28T10:00:06-07:00"}}
+        });
+        assert_eq!(
+            parse_player_publish_date(&root, "aaaaaaaaaaa").as_deref(),
+            Some("2024-07-28")
+        );
+        assert_eq!(parse_player_publish_date(&root, "bbbbbbbbbbb"), None);
+        let bare = serde_json::json!({
+            "videoDetails": {"videoId": "aaaaaaaaaaa"},
+            "microformat": {"playerMicroformatRenderer": {"publishDate": "2021-02-03"}}
+        });
+        assert_eq!(
+            parse_player_publish_date(&bare, "aaaaaaaaaaa").as_deref(),
+            Some("2021-02-03")
+        );
+        for bad in ["", "soon", "2024-13-01", "20240728", "2024-07-xx"] {
+            let root = serde_json::json!({
+                "videoDetails": {"videoId": "aaaaaaaaaaa"},
+                "microformat": {"playerMicroformatRenderer": {"publishDate": bad}}
+            });
+            assert_eq!(
+                parse_player_publish_date(&root, "aaaaaaaaaaa"),
+                None,
+                "{bad}"
+            );
+        }
+        assert_eq!(
+            parse_player_publish_date(
+                &serde_json::json!({"videoDetails":{"videoId":"aaaaaaaaaaa"}}),
+                "aaaaaaaaaaa"
+            ),
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn cached_dates_are_served_without_network() {
+        date_cache().lock().unwrap().insert(
+            "cachedvid_1".into(),
+            ("2020-01-02".into(), std::time::Instant::now()),
+        );
+        let found = publish_dates(&["cachedvid_1".to_owned()]).await;
+        assert_eq!(found["cachedvid_1"], "2020-01-02");
+    }
+
     #[test]
     fn extracts_published_ages_and_continuation_from_search_pages() {
         let page = serde_json::json!({"contents":{"x":[
