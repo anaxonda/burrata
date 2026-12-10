@@ -68,6 +68,7 @@ pub mod radio;
 pub mod song_artwork;
 pub mod youtube_autoplay_metadata;
 pub mod youtube_channel;
+pub mod youtube_enrichment;
 
 pub mod acoustid_verification;
 pub mod acquisition;
