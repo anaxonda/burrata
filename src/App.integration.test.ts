@@ -2495,6 +2495,18 @@ describe("directory browser navigation and playback", () => {
 });
 
 describe("saved recording navigation", () => {
+  it("offers Add note from the library row actions menu and opens the note editor", async () => {
+    const instance = mount(App, { target: document.body });
+    unmountApp = () => { void unmount(instance); };
+    await settle();
+    const menu = await trackActions();
+    const addNote = [...menu.querySelectorAll<HTMLButtonElement>("button")].find((button) => menuActionText(button).includes("Add note"));
+    expect(addNote).toBeDefined();
+    addNote!.click();
+    await settle();
+    expect(document.querySelector('dialog.note-dialog textarea[aria-label="Note text"]')).not.toBeNull();
+  });
+
   it("searches for more information from track actions without requiring a catalog match", async () => {
     const instance = mount(App, { target: document.body });
     unmountApp = () => { void unmount(instance); };
