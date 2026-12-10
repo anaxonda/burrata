@@ -27,6 +27,13 @@ export interface HttpTransportOptions {
   /** Delay before re-opening a closed event stream. */
   reconnectDelayMs?: number;
   guest?: boolean;
+  /** Opens a web link (default: `window.open` with noopener). */
+  openWindow?: (url: string) => void;
+}
+
+/** A Tauri `Option` and an absent JSON property mean the same: drop top-level nulls. */
+export function withoutNulls(args: Record<string, unknown>): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(args).filter(([, value]) => value !== null && value !== undefined));
 }
 
 interface Envelope {
@@ -73,6 +80,13 @@ export class HttpTransport implements Transport {
   }
 
   async call<T>(command: string, args: Record<string, unknown> = {}): Promise<T> {
+    if (command === "open_external_url") {
+      // Opened by the browser itself, never by the server. Only web links.
+      const url = String(args.url ?? "");
+      if (!/^https?:\/\//i.test(url)) throw new WebCallError("Only http and https links can be opened.", "INVALID_ARGUMENT");
+      (this.options.openWindow ?? ((target: string) => window.open(target, "_blank", "noopener,noreferrer")))(url);
+      return undefined as T;
+    }
     const mapping = toolFor(command);
     if (!mapping) {
       throw new WebCallError(
@@ -84,7 +98,7 @@ export class HttpTransport implements Transport {
       method: "POST",
       credentials: "same-origin",
       headers: { "Content-Type": "application/json", [CSRF_HEADER]: "1" },
-      body: JSON.stringify({ name: mapping.tool, arguments: mapping.args ? mapping.args(args) : args }),
+      body: JSON.stringify({ name: mapping.tool, arguments: withoutNulls(mapping.args ? mapping.args(args) : args) }),
     });
     if (response.status === 401) this.options.onUnauthorized?.();
     let body: Envelope | null = null;
@@ -101,7 +115,8 @@ export class HttpTransport implements Transport {
         response.status,
       );
     }
-    return body.structuredContent?.result as T;
+    const result = body.structuredContent?.result;
+    return (mapping.result ? mapping.result(result) : result) as T;
   }
 
   async listen<T>(event: string, handler: TransportHandler<T>): Promise<() => void> {

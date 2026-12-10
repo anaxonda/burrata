@@ -38,7 +38,20 @@ describe("HttpTransport.call", () => {
     expect(init.method).toBe("POST");
     expect(init.credentials).toBe("same-origin");
     expect(init.headers["X-Burrata-Request"]).toBe("1");
-    expect(JSON.parse(init.body)).toEqual({ name: "list_tracks_page", arguments: { limit: 5 } });
+    expect(JSON.parse(init.body)).toEqual({ name: "ui_list_tracks_page", arguments: { limit: 5 } });
+  });
+
+  it("drops null arguments, adapts arguments and results, and opens links in the browser", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(reply(envelope({ stations: [{ id: "s" }] })));
+    const http = new HttpTransport({ fetch: fetchMock });
+    expect(await http.call("search_radio_stations", { query: "jazz", country: null, tag: null, limit: 20 })).toEqual([{ id: "s" }]);
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body).arguments).toEqual({ query: "jazz", limit: 20 });
+    const open = vi.fn();
+    const browser = new HttpTransport({ fetch: fetchMock, openWindow: open });
+    await browser.call("open_external_url", { url: "https://example.test/" });
+    expect(open).toHaveBeenCalledWith("https://example.test/");
+    await expect(browser.call("open_external_url", { url: "file:///etc/passwd" })).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
   it("maps aliased commands to their registry tool", async () => {

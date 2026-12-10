@@ -1,8 +1,149 @@
 import commands from "../../crates/burrata-service/data/commands.json";
 import { describe, expect, it } from "vitest";
-import { COMMAND_TOOLS, CORE_COMMANDS, missingCoreCommands, supportsOnWeb } from "./http-commands";
+import {
+  COMMAND_TOOLS,
+  CORE_COMMANDS,
+  WEB_LOCAL_COMMANDS,
+  missingCoreCommands,
+  supportsOnWeb,
+  toolFor,
+} from "./http-commands";
+import { withoutNulls } from "./http-transport";
 
-const registry = new Set((commands as { name: string }[]).map((entry) => entry.name));
+interface Entry {
+  name: string;
+  scope: string;
+  effects?: string[];
+  inputSchema: Schema;
+}
+type Schema = {
+  type?: string | string[];
+  properties?: Record<string, Schema>;
+  required?: string[];
+  additionalProperties?: boolean;
+  items?: Schema;
+  enum?: unknown[];
+  anyOf?: Schema[];
+  minimum?: number;
+  maximum?: number;
+  minLength?: number;
+  maxLength?: number;
+  maxItems?: number;
+  minItems?: number;
+};
+const registry = new Map((commands as Entry[]).map((entry) => [entry.name, entry]));
+
+/** The subset of JSON Schema the catalog uses; returns the first violation or null. */
+function violation(value: unknown, schema: Schema, at = "$"): string | null {
+  if (schema.anyOf) {
+    return schema.anyOf.some((option) => violation(value, option, at) === null) ? null : `${at}: matches no anyOf option`;
+  }
+  const types = schema.type === undefined ? [] : Array.isArray(schema.type) ? schema.type : [schema.type];
+  const actual = value === null ? "null" : Array.isArray(value) ? "array" : Number.isInteger(value) ? "integer" : typeof value;
+  const ok = (type: string) => type === actual || (type === "number" && actual === "integer");
+  if (types.length && !types.some(ok)) return `${at}: expected ${types.join("|")}, got ${actual}`;
+  if (schema.enum && !schema.enum.includes(value)) return `${at}: ${JSON.stringify(value)} is not allowed`;
+  if (typeof value === "string") {
+    if (schema.minLength !== undefined && value.length < schema.minLength) return `${at}: too short`;
+    if (schema.maxLength !== undefined && value.length > schema.maxLength) return `${at}: too long`;
+  }
+  if (typeof value === "number") {
+    if (schema.minimum !== undefined && value < schema.minimum) return `${at}: below ${schema.minimum}`;
+    if (schema.maximum !== undefined && value > schema.maximum) return `${at}: above ${schema.maximum}`;
+  }
+  if (Array.isArray(value)) {
+    if (schema.maxItems !== undefined && value.length > schema.maxItems) return `${at}: too many items`;
+    if (schema.minItems !== undefined && value.length < schema.minItems) return `${at}: too few items`;
+    for (const [index, item] of value.entries()) {
+      const found = schema.items ? violation(item, schema.items, `${at}[${index}]`) : null;
+      if (found) return found;
+    }
+  }
+  if (actual === "object") {
+    const object = value as Record<string, unknown>;
+    for (const key of schema.required ?? []) if (!(key in object)) return `${at}: missing ${key}`;
+    for (const [key, child] of Object.entries(object)) {
+      const property = schema.properties?.[key];
+      if (!property) {
+        if (schema.additionalProperties === false) return `${at}: unexpected property ${key}`;
+        continue;
+      }
+      const found = violation(child, property, `${at}.${key}`);
+      if (found) return found;
+    }
+  }
+  return null;
+}
+
+const artist = { provider: "musicbrainz", id: "5b11f4ce-a62d-471e-81fc-a69a8278c7da" };
+const track = { id: "t1", title: "Song", artist: "Band", provider: "musicbrainz", sourceUrl: "https://example.test", provenance: {} };
+const release = {
+  release: artist, title: "Album", year: 1999, releaseDate: "1999-01-01", country: null, label: null, catalogNumber: null,
+  format: null, primaryType: "Album", trackCount: 10, tracks: [{ position: "1", title: "Song", sourceUrl: "https://example.test" }],
+  sourceUrl: "https://example.test", credits: [], artworkUrls: ["https://example.test/a.jpg"], identityLinks: [],
+};
+const historyOptions = {
+  availability: "all", query: "", provider: null, stationId: null, from: null, to: null, sort: "newest",
+  sortField: "sourceOrder", direction: "desc", minDurationSeconds: null, maxDurationSeconds: null, limit: 200, offset: 0,
+};
+const note = { kind: "track", targetKey: "t1" };
+
+/** The request each command sends from the UI (taken from its call sites). */
+const UI_REQUESTS: Record<string, Record<string, unknown>> = {
+  count_assets: {},
+  create_collection: { name: "Mix" },
+  delete_collection: { collectionId: "c1" },
+  get_artist_artwork: { artist },
+  get_artist_collaborations: { artist, cursor: null },
+  get_artist_discography: { artist, cursor: "abc" },
+  get_artist_profile: { artist },
+  get_artist_releases: { artist, cursor: null },
+  get_artist_top_tracks: { artist, cursor: null },
+  get_artist_tracks: { artist, cursor: null, query: "love" },
+  get_asset_by_id: { assetId: "a1" },
+  get_connections: {},
+  get_library_entity: { id: "artist:1", includeDerived: true },
+  get_live_playback_estimates: {},
+  get_loudness_settings: {},
+  get_playback_snapshot: {},
+  get_playlist_artwork: { collectionIds: ["c1", "c2"] },
+  get_playlist_hierarchy: {},
+  get_settings: {},
+  get_sidebar_layout: {},
+  get_station_details: { stationId: "s1" },
+  get_track_details: { track },
+  get_track_library_summary: { trackId: "t1", songArtist: "Band", songTitle: "Song" },
+  get_tracks: { ids: ["t1", "t2"] },
+  list_assets: {},
+  list_assets_by_ids: { assetIds: ["a1"] },
+  list_collections: {},
+  list_favorite_track_ids: {},
+  list_genres: { providerId: "beatport" },
+  list_library_albums_for_track: { listingId: "t1" },
+  list_library_entity_tracks: { id: "album:1", limit: 200, offset: 0, query: "", sort: "sourceOrder", descending: false, availability: "all", minDuration: null, maxDuration: null, savedOnly: true },
+  list_search_sources: {},
+  list_track_info_files: { trackId: "t1" },
+  list_tracks: { view: "library", collectionId: null },
+  playback_command: { command: { type: "pause" } },
+  poll_search_source: { searchId: "s", sourceId: "soulseek" },
+  remove_from_collection: { collectionId: "c1", trackIds: ["t1"] },
+  rename_collection: { collectionId: "c1", name: "New" },
+  save_sidebar_layout: { layout: { sections: [], assignments: {}, names: {} } },
+  search_albums: { query: "band album", page: 1, candidateOnly: true },
+  search_source: { query: "band", sourceIds: ["musicbrainz"], kinds: ["track"], cursor: null, limit: 25, isrc: null, searchId: null, requestId: "r1", exactVideoUrl: false, uploaded: null },
+  set_favorite: { track, value: true },
+  list_tracks_page: { view: "library", collectionId: null, limit: 200, offset: 0, query: "needle", sortField: "bpm", direction: "asc", minDurationSeconds: null, maxDurationSeconds: 600, availability: null, provider: null, addedFrom: null, hasNote: false },
+  notes_get: { args: note },
+  notes_list: { args: { kind: "track" } },
+  notes_set: { args: { ...note, body: "hello" } },
+  notes_delete: { args: note },
+  move_playlist_entry: { collectionId: "c1", from: 1, to: 3 },
+  search_artists: { query: "band", page: 2, pageSize: 25 },
+  get_release_editions: { release, artist, cursor: null },
+  search_playback_history: { options: historyOptions },
+  get_radio_stations: {},
+  search_radio_stations: { query: "jazz", country: null, tag: "jazz", limit: 20 },
+};
 
 describe("command to tool table", () => {
   it("only maps to tools that exist in the daemon registry", () => {
@@ -10,14 +151,56 @@ describe("command to tool table", () => {
     expect(unknown).toEqual([]);
   });
 
+  it("has a recorded UI request for every mapped command", () => {
+    expect(Object.keys(COMMAND_TOOLS).sort()).toEqual(Object.keys(UI_REQUESTS).sort());
+  });
+
+  it.each(Object.keys(UI_REQUESTS))("%s: the request the UI sends satisfies the tool's input schema", (command) => {
+    const mapping = toolFor(command)!;
+    const sent = withoutNulls(mapping.args ? mapping.args(UI_REQUESTS[command]) : UI_REQUESTS[command]);
+    expect(violation(sent, registry.get(mapping.tool)!.inputSchema)).toBeNull();
+  });
+
+  it("rejects what the schema check should reject (the validator is not vacuous)", () => {
+    const schema = registry.get("ui_list_tracks_page")!.inputSchema;
+    expect(violation({ view: "library", limit: 1 }, schema)).toMatch(/missing offset/);
+    expect(violation({ view: "library", limit: 1, offset: 0, bogus: 1 }, schema)).toMatch(/unexpected property/);
+    // The automation-shaped tool needs `view` and refuses the UI's filter fields.
+    expect(violation(UI_REQUESTS.list_tracks_page, registry.get("list_tracks_page")!.inputSchema)).not.toBeNull();
+  });
+
+  it("unwraps the results the UI reads as plain arrays or ids", () => {
+    expect(toolFor("get_radio_stations")!.result!({ stations: [{ id: "s" }] })).toEqual([{ id: "s" }]);
+    expect(toolFor("search_radio_stations")!.result!({ stations: [], count: 0 })).toEqual([]);
+    expect(toolFor("move_playlist_entry")!.result!({ playlistId: "c2", changed: true })).toBe("c2");
+    expect(toolFor("move_playlist_entry")!.args!(UI_REQUESTS.move_playlist_entry)).toEqual({ playlistId: "c1", from: 1, to: 3 });
+    expect(toolFor("search_playback_history")!.args!(UI_REQUESTS.search_playback_history).limit).toBe(100);
+  });
+
+  it("keeps write tools out of the read scope and effects honest", () => {
+    const writes = ["set_favorite", "create_collection", "rename_collection", "delete_collection", "remove_from_collection", "save_sidebar_layout", "playback_command"];
+    for (const name of writes) expect(registry.get(name)!.scope).toBe("control");
+    for (const [command, mapping] of Object.entries(COMMAND_TOOLS)) {
+      const entry = registry.get(mapping.tool)!;
+      if (entry.scope === "read") expect(entry.effects ?? [], command).not.toContain("LibraryWrite");
+    }
+  });
+
   it("reports the core-subset commands that still lack a registry tool", () => {
     const missing = missingCoreCommands();
-    // The list is the U1 deliverable; it is written into step-u-plan.md.
-    console.info(`core commands without a registry tool (${missing.length}/${CORE_COMMANDS.length}): ${missing.join(", ")}`);
+    console.info(`core commands without a web mapping (${missing.length}/${CORE_COMMANDS.length}): ${missing.join(", ")}`);
     expect(missing.every((command) => !supportsOnWeb(command))).toBe(true);
     expect(new Set(CORE_COMMANDS).size).toBe(CORE_COMMANDS.length);
-    // Playback snapshot and command have no registry equivalent yet (U4).
-    expect(missing).toContain("get_playback_snapshot");
+    expect(missing).toEqual([
+      "get_cached_track_album", "list_track_files", "search_tracks", "enrich_search_result",
+      "prepare_search_result_sources", "poll_radio_station", "cache_artwork", "get_diagnostics",
+    ].sort((a, b) => CORE_COMMANDS.indexOf(a) - CORE_COMMANDS.indexOf(b)));
+  });
+
+  it("answers open_external_url in the browser, not on the server", () => {
+    expect(WEB_LOCAL_COMMANDS).toContain("open_external_url");
+    expect(supportsOnWeb("open_external_url")).toBe(true);
+    expect(toolFor("open_external_url")).toBeUndefined();
   });
 
   it("never maps prototype keys", () => {

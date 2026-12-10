@@ -7,88 +7,126 @@
  * the web": the transport rejects it with `UNSUPPORTED_ON_WEB` and
  * `supports()` returns false so the UI can hide the feature.
  *
- * Most entries are same-name pass-throughs (arguments and result forwarded
- * verbatim); `shape: "provisional"` marks entries whose Tauri and registry
- * result shapes were not compared field by field yet.
+ * Step U1b audit: a command is mapped only when its UI request shape is
+ * accepted by the tool's input schema (`http-commands.test.ts` checks this
+ * against `commands.json`) and its result is the shape the UI reads.
+ * - `exact`: the tool takes the UI's arguments and returns the UI's result.
+ * - `adapted`: an `args`/`result` adapter converts one side; the reason is
+ *   in the comment next to the entry.
+ * Commands without a trustworthy mapping are unsupported on the web (the
+ * transport answers `UNSUPPORTED_ON_WEB` and `supports()` is false). Top-level
+ * `null` arguments are dropped before sending (a Tauri `Option` and an absent
+ * JSON property mean the same).
  */
 export interface ToolMapping {
   tool: string;
   /** Rewrite UI arguments into the tool's arguments (default: verbatim). */
   args?: (args: Record<string, unknown>) => Record<string, unknown>;
-  shape?: "exact" | "provisional";
+  /** Rewrite the tool's result into the shape the UI reads (default: verbatim). */
+  result?: (result: unknown) => unknown;
+  shape: "exact" | "adapted";
 }
 
-/** UI commands whose name is also a registry tool (shape not yet audited). */
-export const SAME_NAME_TOOLS = [
-  "add_custom_radio_station",
-  "add_radio_station",
-  "apply_autotag_review",
-  "apply_collection_import",
-  "browse_remote_artist_tracks",
-  "cancel_download",
-  "cancel_playing_track_identification",
-  "cancel_public_spotify_duration_repair",
-  "cancel_remote_playlist_import",
-  "cancel_slskd_search",
-  "choose_play_anyway_source",
-  "clear_playback_diagnostics",
-  "create_track_bookmark",
-  "edit_radio_station_url",
-  "enrich_import_track",
+/** Commands the web client answers itself (never sent to the server). */
+export const WEB_LOCAL_COMMANDS: readonly string[] = ["open_external_url"];
+
+/** UI commands that are also registry tools with the UI's own shapes. */
+export const EXACT_TOOLS = [
+  "count_assets",
+  "create_collection",
+  "delete_collection",
+  "get_artist_artwork",
   "get_artist_collaborations",
   "get_artist_discography",
   "get_artist_profile",
+  "get_artist_releases",
+  "get_artist_top_tracks",
   "get_artist_tracks",
-  "get_managed_provider_session_status",
-  "get_playback_diagnostics_status",
-  "get_playlist_enrichment_status",
-  "get_radio_playlist_option",
-  "get_release_editions",
-  "get_remote_playlist_import_job",
-  "get_slskd_search",
-  "get_song_radio",
+  "get_asset_by_id",
+  "get_connections",
+  "get_library_entity",
+  "get_live_playback_estimates",
+  "get_loudness_settings",
+  "get_playback_snapshot",
+  "get_playlist_artwork",
+  "get_playlist_hierarchy",
+  "get_settings",
+  "get_sidebar_layout",
   "get_station_details",
-  "identify_playing_track",
-  "import_remote_playlists",
-  "list_browser_imports",
-  "list_radio_playlist_targets",
-  "list_track_files",
-  "list_tracks_page",
-  "move_playlist_entry",
-  "preview_collection_import",
-  "public_spotify_duration_repair_running",
-  "remove_radio_station",
-  "rename_radio_station",
-  "repair_download_source_tags",
-  "repair_spotify_durations_public",
-  "request_browser_import",
-  "retry_autotag",
-  "retry_download",
-  "retry_import_failures",
-  "review_autotag_candidate",
-  "search_artists",
-  "search_playback_history",
-  "search_radio_stations",
-  "search_tracks",
-  "set_import_playback_mode",
-  "set_playback_diagnostics_enabled",
-  "set_playlist_enrichment_enabled",
-  "set_preferred_track_file",
-  "set_radio_playlist_option",
-  "start_slskd_search",
+  "get_track_details",
+  "get_track_library_summary",
+  "get_tracks",
+  "list_assets",
+  "list_assets_by_ids",
+  "list_collections",
+  "list_favorite_track_ids",
+  "list_genres",
+  "list_library_albums_for_track",
+  "list_library_entity_tracks",
+  "list_search_sources",
+  "list_track_info_files",
+  "list_tracks",
+  "playback_command",
+  "poll_search_source",
+  "remove_from_collection",
+  "rename_collection",
+  "save_sidebar_layout",
+  "search_albums",
+  "search_source",
+  "set_favorite",
 ] as const;
 
-/** Renamed commands (same meaning, different name). */
-const ALIASES: Record<string, string> = {
-  youtube_support_status: "get_youtube_support_status",
-  get_radio_stations: "list_radio_stations",
+const exact = (tool: string): ToolMapping => ({ tool, shape: "exact" });
+const pick = (value: unknown, keys: readonly string[]): Record<string, unknown> => {
+  const source = (value ?? {}) as Record<string, unknown>;
+  return Object.fromEntries(keys.filter((key) => key in source).map((key) => [key, source[key]]));
 };
+const field = (name: string) => (result: unknown) => (result as Record<string, unknown>)[name];
+
+/** The release reference the registry accepts (it rejects the extra fields the app keeps). */
+const RELEASE_KEYS = [
+  "release", "title", "year", "releaseDate", "country", "label", "catalogNumber", "format",
+  "primaryType", "trackCount", "tracks", "sourceUrl", "credits",
+] as const;
 
 export const COMMAND_TOOLS: Readonly<Record<string, ToolMapping>> = Object.freeze({
-  ...Object.fromEntries(SAME_NAME_TOOLS.map((name) => [name, { tool: name, shape: "provisional" } as ToolMapping])),
-  ...Object.fromEntries(
-    Object.entries(ALIASES).map(([ui, tool]) => [ui, { tool, shape: "provisional" } as ToolMapping]),
-  ),
+  ...Object.fromEntries(EXACT_TOOLS.map((name) => [name, exact(name)])),
+  // Paged track list: the UI's filters and result fields live in `ui_list_tracks_page`;
+  // `list_tracks_page` is the automation-shaped variant.
+  list_tracks_page: exact("ui_list_tracks_page"),
+  // The notes tools take the arguments object itself; the UI wraps it as {args}.
+  notes_get: { tool: "get_notes", shape: "adapted", args: (a) => (a.args ?? {}) as Record<string, unknown> },
+  notes_list: { tool: "list_notes", shape: "adapted", args: (a) => (a.args ?? {}) as Record<string, unknown> },
+  notes_set: { tool: "set_note", shape: "adapted", args: (a) => (a.args ?? {}) as Record<string, unknown> },
+  notes_delete: { tool: "delete_note", shape: "adapted", args: (a) => (a.args ?? {}) as Record<string, unknown> },
+  // The tool names the playlist `playlistId` and answers with an object.
+  move_playlist_entry: {
+    tool: "move_playlist_entry",
+    shape: "adapted",
+    args: (a) => ({ playlistId: a.collectionId, from: a.from, to: a.to }),
+    result: field("playlistId"),
+  },
+  // The tool has no page size (it uses its own default of 25).
+  search_artists: { tool: "search_artists", shape: "adapted", args: (a) => pick(a, ["query", "page"]) },
+  // The app's release objects carry extra fields (artwork URLs, identity links).
+  get_release_editions: {
+    tool: "get_release_editions",
+    shape: "adapted",
+    args: (a) => ({ ...a, release: pick(a.release, RELEASE_KEYS) }),
+  },
+  // The UI nests the filters under `options` and asks for 200 rows; the tool is flat and caps at 100.
+  search_playback_history: {
+    tool: "search_playback_history",
+    shape: "adapted",
+    args: (a) => {
+      const options = { ...((a.options ?? {}) as Record<string, unknown>) };
+      if (typeof options.limit === "number") options.limit = Math.min(options.limit, 100);
+      return options;
+    },
+  },
+  // The tools wrap the stations in `{stations}`; the UI reads the array.
+  get_radio_stations: { tool: "list_radio_stations", shape: "adapted", result: field("stations") },
+  search_radio_stations: { tool: "search_radio_stations", shape: "adapted", result: field("stations") },
 });
 
 /**
@@ -129,7 +167,7 @@ export function toolFor(command: string): ToolMapping | undefined {
 }
 
 export function supportsOnWeb(command: string): boolean {
-  return toolFor(command) !== undefined;
+  return toolFor(command) !== undefined || WEB_LOCAL_COMMANDS.includes(command);
 }
 
 /** Core-subset commands that still lack a registry tool. */
