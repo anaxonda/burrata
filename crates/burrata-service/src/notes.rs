@@ -520,6 +520,50 @@ pub fn delete_note_value(store: &Store, a: &Value) -> Result<Value, CommandError
     Ok(json!({"deleted": deleted, "kind": target.kind, "targetKey": target.key}))
 }
 
+/// For each `{artist, album}` request: whether the album has a note and how
+/// many track notes belong to tracks of that album (for album-card badges).
+pub fn album_note_summaries(store: &Store, albums: &[Value]) -> Result<Vec<Value>, CommandError> {
+    let keys: Vec<Option<String>> = albums
+        .iter()
+        .map(|album| {
+            let text = |name: &str| album.get(name).and_then(Value::as_str).unwrap_or("");
+            album_key(text("artist"), text("album"))
+        })
+        .collect();
+    let album_notes = store
+        .existing_note_targets(
+            &keys
+                .iter()
+                .flatten()
+                .map(|key| ("album".to_owned(), key.clone()))
+                .collect::<Vec<_>>(),
+        )
+        .map_err(CommandError::failed)?;
+    let counts = store
+        .track_note_album_counts(|metadata| {
+            let text = |name: &str| metadata.get(name).and_then(Value::as_str);
+            let album = text("album")?;
+            album_key(
+                text("albumArtist")
+                    .filter(|v| !v.is_empty())
+                    .or(text("artist"))
+                    .unwrap_or(""),
+                album,
+            )
+        })
+        .map_err(CommandError::failed)?;
+    Ok(keys
+        .into_iter()
+        .map(|key| match key {
+            Some(key) => json!({
+                "note": album_notes.contains(&("album".to_owned(), key.clone())),
+                "trackNotes": counts.get(&key).copied().unwrap_or(0),
+            }),
+            None => json!({"note": false, "trackNotes": 0}),
+        })
+        .collect())
+}
+
 pub fn level_label(kind: &str) -> &'static str {
     match kind {
         "playlist_entry" => "Only in this playlist",
@@ -717,6 +761,34 @@ mod tests {
                 ["deleted"],
             true
         );
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn album_summaries_count_track_notes_per_album() {
+        let (dir, store, track) = store_with_track();
+        set_note_value(
+            &store,
+            &json!({"kind":"track","trackId":track.id,"body":"t"}),
+        )
+        .unwrap();
+        set_note_value(
+            &store,
+            &json!({"kind":"album","trackId":track.id,"body":"a"}),
+        )
+        .unwrap();
+        let rows = album_note_summaries(
+            &store,
+            &[
+                json!({"artist":"Fred again..","album":"Actual Life 3"}),
+                json!({"artist":"Other","album":"Actual Life 3"}),
+                json!({"artist":"x"}),
+            ],
+        )
+        .unwrap();
+        assert_eq!(rows[0], json!({"note":true,"trackNotes":1}));
+        assert_eq!(rows[1], json!({"note":false,"trackNotes":0}));
+        assert_eq!(rows[2], json!({"note":false,"trackNotes":0}));
         std::fs::remove_dir_all(dir).ok();
     }
 

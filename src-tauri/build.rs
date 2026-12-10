@@ -104,6 +104,7 @@ const COMMANDS: &[&str] = &[
     "notes_set",
     "notes_delete",
     "notes_markers",
+    "notes_album_summaries",
     "resolve_radio_station_artwork_large",
     "take_launch_spotify_link",
     "set_playing_track_detection_enabled",

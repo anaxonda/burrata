@@ -36,6 +36,7 @@
     "allow-notes-set",
     "allow-notes-delete",
     "allow-notes-markers",
+    "allow-notes-album-summaries",
     "allow-resolve-radio-station-artwork-large",
     "allow-take-launch-spotify-link",
     "allow-set-playing-track-detection-enabled",

@@ -15,6 +15,7 @@
   import type { ComposerArtistTarget } from './lib/classical-library';
   import LibraryBookmarks from './LibraryBookmarks.svelte';
   import LibraryNotes from './LibraryNotes.svelte';
+  import AlbumNoteBadge from './AlbumNoteBadge.svelte';
   import type { SeekBookmarkMarker, TrackBookmark } from './lib/track-bookmarks';
   import LocalAlbumMatch from './LocalAlbumMatch.svelte';
   import { parseDurationBound } from './lib/track-sort';
@@ -540,6 +541,7 @@
               listedAlbumCount(edition), listedOwnership.label(edition.id), edition.explicitlySaved ? 'Saved album' : null,
               group.entries.length > 1 ? `${countLabel(group.entries.length, 'version')} · ${countLabel(sourceCount, 'source')}` : null,
             ].filter(Boolean).join(' · ')}</small>
+            {#if edition.artist && edition.name}<AlbumNoteBadge artist={edition.artist} album={edition.name} />{/if}
           {/snippet}
           {#snippet menu()}
             {#if group.entries.length > 1}

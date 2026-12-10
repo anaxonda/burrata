@@ -206,3 +206,47 @@ export function noteAnchors(notes: readonly Note[]): NoteAnchor[] {
     .map(note => ({ id: note.id, positionSeconds: note.positionSeconds as number, body: note.body }))
     .sort((left, right) => left.positionSeconds - right.positionSeconds);
 }
+
+/**
+ * Ids of the tracks that have a note about them: their own track note, a
+ * playlist-entry note, or (with `includeAlbum`) a note on their album.
+ */
+export async function notedTrackIds(tracks: readonly Track[], options: { includeAlbum?: boolean } = {}): Promise<Set<string>> {
+  const noted = new Set<string>();
+  const unique = [...new Map(tracks.map(track => [track.id, track])).values()];
+  for (let start = 0; start < unique.length; start += 400) {
+    const chunk = unique.slice(start, start + 400);
+    const sets = (await noteMarkers(chunk.map(track => noteRowRef(track)))) ?? [];
+    chunk.forEach((track, index) => {
+      const set = sets[index];
+      if (set && (set.track || set.entry || (options.includeAlbum && set.album))) noted.add(track.id);
+    });
+  }
+  return noted;
+}
+
+export type AlbumNoteSummary = { note: boolean; trackNotes: number };
+
+/** Text of the album-card badge, or null when there is nothing to show. */
+export function albumNoteBadge(summary: AlbumNoteSummary | undefined): string | null {
+  if (!summary || (!summary.note && summary.trackNotes <= 0)) return null;
+  const tracks = summary.trackNotes > 0 ? `${summary.trackNotes} track ${summary.trackNotes === 1 ? "note" : "notes"}` : "";
+  return summary.note ? (tracks ? `Note · ${tracks}` : "Note") : tracks;
+}
+
+// Cards ask one at a time; requests made in the same tick go out as one batch.
+let pendingAlbums: { artist: string; album: string; resolve: (summary: AlbumNoteSummary) => void }[] = [];
+export function albumNoteSummary(artist: string, album: string): Promise<AlbumNoteSummary> {
+  return new Promise(resolve => {
+    if (!pendingAlbums.length) {
+      queueMicrotask(async () => {
+        const batch = pendingAlbums;
+        pendingAlbums = [];
+        let summaries: AlbumNoteSummary[] = [];
+        try { summaries = (await call<AlbumNoteSummary[]>("notes_album_summaries", { albums: batch.map(({ artist, album }) => ({ artist, album })) })) ?? []; } catch { /* badges are optional */ }
+        batch.forEach((request, index) => request.resolve(summaries[index] ?? { note: false, trackNotes: 0 }));
+      });
+    }
+    pendingAlbums.push({ artist, album, resolve });
+  });
+}

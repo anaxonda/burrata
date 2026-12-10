@@ -7443,6 +7443,20 @@ async fn notes_markers(
     .map_err(|error| error.to_string())?
 }
 
+/// Album-note badges: album note flag and track-note count per album.
+#[tauri::command]
+async fn notes_album_summaries(
+    app: tauri::AppHandle,
+    albums: Vec<serde_json::Value>,
+) -> Result<Vec<serde_json::Value>> {
+    tauri::async_runtime::spawn_blocking(move || {
+        burrata_service::notes::album_note_summaries(&app.state::<AppState>().store, &albums)
+            .map_err(note_error)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
 #[tauri::command]
 async fn set_playing_track_detection_enabled(
     app: tauri::AppHandle,
@@ -11166,6 +11180,7 @@ pub fn run() {
             notes_set,
             notes_delete,
             notes_markers,
+            notes_album_summaries,
             set_playing_track_detection_enabled,
             detect_playing_track_segment,
             set_favorite,

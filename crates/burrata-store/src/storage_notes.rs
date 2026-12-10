@@ -278,6 +278,35 @@ impl Store {
         Ok(found)
     }
 
+    /// Number of track notes per album, where `album_key` maps a listing's
+    /// metadata to its album key (None when it has no album).
+    pub fn track_note_album_counts(
+        &self,
+        album_key: impl Fn(&serde_json::Value) -> Option<String>,
+    ) -> Result<std::collections::HashMap<String, u32>> {
+        let conn = self.lock_connection()?;
+        let mut statement = conn
+            .prepare(
+                "SELECT l.metadata FROM notes n
+                 JOIN catalog_listings l ON l.id=n.target_key AND l.id=l.recording_id
+                 WHERE n.target_kind='track'",
+            )
+            .map_err(err)?;
+        let rows = statement
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(err)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(err)?;
+        let mut counts = std::collections::HashMap::new();
+        for raw in rows {
+            let metadata = serde_json::from_str::<serde_json::Value>(&raw).unwrap_or_default();
+            if let Some(key) = album_key(&metadata) {
+                *counts.entry(key).or_insert(0) += 1;
+            }
+        }
+        Ok(counts)
+    }
+
     /// Which of `targets` have a note (one connection lock for the batch).
     /// Entry notes whose entry no longer exists are not reported.
     pub fn existing_note_targets(
