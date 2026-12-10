@@ -1,0 +1,392 @@
+//! Device tokens: the credentials a network client uses.
+//!
+//! Loopback keeps the two discovery tokens (full and read-only). Everything
+//! that arrives over the network must present a token minted here, on this
+//! machine, by `burrata-daemon token create`. A token has a tier, a name (the
+//! device it was minted for), a creation time and a last-used time. Only a
+//! SHA-256 of the secret is stored; the clear token is printed once.
+//!
+//! Token format: `brt_<id>_<secret>` (`id` = 8 hex characters, the public
+//! handle used by `token revoke`; `secret` = 64 hex characters).
+//!
+//! The store is `device-tokens.json` (owner-only, atomic writes). While a
+//! daemon runs it is the only writer; the CLI then goes through the daemon's
+//! loopback `/v1/tokens` routes. With no daemon running the CLI writes the
+//! file itself under the daemon's data-dir lock.
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::{
+    path::{Path, PathBuf},
+    sync::Mutex,
+    time::{Duration, Instant},
+};
+use uuid::Uuid;
+
+pub const TOKENS_FILE: &str = "device-tokens.json";
+const PREFIX: &str = "brt_";
+/// Last-used times are persisted at most this often.
+const PERSIST_INTERVAL: Duration = Duration::from_secs(30);
+const MAX_NAME: usize = 64;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, Hash)]
+#[serde(rename_all = "lowercase")]
+pub enum Tier {
+    Read,
+    Control,
+    Manage,
+    /// Minted on the device itself; the only tier that may run ordinary
+    /// deletions remotely (two-step, audited), and only when the daemon runs
+    /// with `remoteManage`.
+    Admin,
+}
+
+impl Tier {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Tier::Read => "read",
+            Tier::Control => "control",
+            Tier::Manage => "manage",
+            Tier::Admin => "admin",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "read" => Some(Tier::Read),
+            "control" => Some(Tier::Control),
+            "manage" => Some(Tier::Manage),
+            "admin" => Some(Tier::Admin),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Record {
+    id: String,
+    name: String,
+    tier: Tier,
+    /// Hex SHA-256 of the secret part.
+    hash: String,
+    created_at: DateTime<Utc>,
+    last_used_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct File_ {
+    version: u32,
+    tokens: Vec<Record>,
+}
+
+/// What `token list` shows (never the hash or the secret).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TokenInfo {
+    pub id: String,
+    pub name: String,
+    pub tier: Tier,
+    pub created_at: DateTime<Utc>,
+    pub last_used_at: Option<DateTime<Utc>>,
+}
+
+/// An authenticated device.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Device {
+    pub id: String,
+    pub name: String,
+    pub tier: Tier,
+}
+
+impl From<&Record> for TokenInfo {
+    fn from(record: &Record) -> Self {
+        Self {
+            id: record.id.clone(),
+            name: record.name.clone(),
+            tier: record.tier,
+            created_at: record.created_at,
+            last_used_at: record.last_used_at,
+        }
+    }
+}
+
+fn hash_secret(secret: &str) -> String {
+    Sha256::digest(secret.as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+fn random_hex(bytes_pairs: usize) -> String {
+    (0..bytes_pairs)
+        .map(|_| Uuid::new_v4().simple().to_string())
+        .collect()
+}
+
+struct State {
+    file: File_,
+    dirty: bool,
+    persisted_at: Instant,
+}
+
+pub struct TokenStore {
+    path: PathBuf,
+    state: Mutex<State>,
+}
+
+impl TokenStore {
+    /// Load `data_dir/device-tokens.json` (absent means no tokens).
+    pub fn open(data_dir: &Path) -> Result<Self, String> {
+        let path = data_dir.join(TOKENS_FILE);
+        let file = match std::fs::read(&path) {
+            Ok(bytes) => serde_json::from_slice::<File_>(&bytes)
+                .map_err(|error| format!("{} is malformed: {error}", path.display()))?,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => File_ {
+                version: 1,
+                tokens: Vec::new(),
+            },
+            Err(error) => return Err(format!("cannot read {}: {error}", path.display())),
+        };
+        Ok(Self {
+            path,
+            state: Mutex::new(State {
+                file,
+                dirty: false,
+                persisted_at: Instant::now(),
+            }),
+        })
+    }
+
+    fn lock(&self) -> Result<std::sync::MutexGuard<'_, State>, String> {
+        self.state
+            .lock()
+            .map_err(|_| "token store is unavailable".to_owned())
+    }
+
+    fn persist(&self, state: &mut State) -> Result<(), String> {
+        let bytes = serde_json::to_vec_pretty(&state.file).map_err(|error| error.to_string())?;
+        let temp = self.path.with_extension(format!("{}.tmp", Uuid::new_v4()));
+        let result = (|| {
+            #[cfg(unix)]
+            {
+                use std::io::Write;
+                use std::os::unix::fs::OpenOptionsExt;
+                let mut file = std::fs::OpenOptions::new()
+                    .create_new(true)
+                    .write(true)
+                    .mode(0o600)
+                    .open(&temp)?;
+                file.write_all(&bytes)?;
+                file.sync_all()?;
+            }
+            #[cfg(not(unix))]
+            std::fs::write(&temp, &bytes)?;
+            #[cfg(windows)]
+            if self.path.exists() {
+                std::fs::remove_file(&self.path)?;
+            }
+            std::fs::rename(&temp, &self.path)
+        })();
+        if result.is_err() {
+            let _ = std::fs::remove_file(&temp);
+        }
+        result.map_err(|error| format!("cannot write {}: {error}", self.path.display()))?;
+        state.dirty = false;
+        state.persisted_at = Instant::now();
+        Ok(())
+    }
+
+    /// Mint a token; returns its info and the clear token (shown once).
+    pub fn create(&self, name: &str, tier: Tier) -> Result<(TokenInfo, String), String> {
+        let name = name.trim();
+        if name.is_empty() || name.chars().count() > MAX_NAME || name.chars().any(char::is_control)
+        {
+            return Err(format!(
+                "--name must be 1-{MAX_NAME} characters without control characters"
+            ));
+        }
+        let mut state = self.lock()?;
+        if state
+            .file
+            .tokens
+            .iter()
+            .any(|record| record.name.eq_ignore_ascii_case(name))
+        {
+            return Err(format!("a token named {name:?} already exists"));
+        }
+        let id = loop {
+            let id = random_hex(1)[..8].to_owned();
+            if state.file.tokens.iter().all(|record| record.id != id) {
+                break id;
+            }
+        };
+        let secret = random_hex(2);
+        let record = Record {
+            id: id.clone(),
+            name: name.to_owned(),
+            tier,
+            hash: hash_secret(&secret),
+            created_at: Utc::now(),
+            last_used_at: None,
+        };
+        let info = TokenInfo::from(&record);
+        state.file.version = 1;
+        state.file.tokens.push(record);
+        self.persist(&mut state)?;
+        Ok((info, format!("{PREFIX}{id}_{secret}")))
+    }
+
+    pub fn list(&self) -> Result<Vec<TokenInfo>, String> {
+        Ok(self
+            .lock()?
+            .file
+            .tokens
+            .iter()
+            .map(TokenInfo::from)
+            .collect())
+    }
+
+    /// Revoke by id (or by name when that is unambiguous). Returns the
+    /// revoked token's info.
+    pub fn revoke(&self, id_or_name: &str) -> Result<TokenInfo, String> {
+        let mut state = self.lock()?;
+        let position = state
+            .file
+            .tokens
+            .iter()
+            .position(|record| record.id == id_or_name)
+            .or_else(|| {
+                state
+                    .file
+                    .tokens
+                    .iter()
+                    .position(|record| record.name.eq_ignore_ascii_case(id_or_name))
+            })
+            .ok_or_else(|| format!("no token {id_or_name:?}"))?;
+        let record = state.file.tokens.remove(position);
+        self.persist(&mut state)?;
+        Ok(TokenInfo::from(&record))
+    }
+
+    /// Resolve a presented bearer token. Updates the last-used time (written
+    /// at most every [`PERSIST_INTERVAL`]; [`TokenStore::flush`] writes it at
+    /// shutdown).
+    pub fn authenticate(&self, presented: &str) -> Option<Device> {
+        let rest = presented.strip_prefix(PREFIX)?;
+        let (id, secret) = rest.split_once('_')?;
+        let digest = hash_secret(secret);
+        let mut state = self.state.lock().ok()?;
+        let record = state
+            .file
+            .tokens
+            .iter_mut()
+            .find(|record| record.id == id)?;
+        if !burrata_service::auth::constant_time_eq(record.hash.as_bytes(), digest.as_bytes()) {
+            return None;
+        }
+        record.last_used_at = Some(Utc::now());
+        let device = Device {
+            id: record.id.clone(),
+            name: record.name.clone(),
+            tier: record.tier,
+        };
+        state.dirty = true;
+        if state.persisted_at.elapsed() >= PERSIST_INTERVAL {
+            let _ = self.persist(&mut state);
+        }
+        Some(device)
+    }
+
+    /// Write pending last-used times.
+    pub fn flush(&self) {
+        if let Ok(mut state) = self.state.lock() {
+            if state.dirty {
+                let _ = self.persist(&mut state);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mint_authenticate_list_revoke() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TokenStore::open(dir.path()).unwrap();
+        let (info, token) = store.create("Kitchen phone", Tier::Control).unwrap();
+        assert!(token.starts_with(&format!("brt_{}_", info.id)));
+        assert_eq!(
+            store.authenticate(&token),
+            Some(Device {
+                id: info.id.clone(),
+                name: "Kitchen phone".into(),
+                tier: Tier::Control
+            })
+        );
+        // The file holds a hash, never the secret.
+        let stored = std::fs::read_to_string(dir.path().join(TOKENS_FILE)).unwrap();
+        let secret = token.rsplit('_').next().unwrap();
+        assert!(!stored.contains(secret));
+        assert!(stored.contains(&hash_secret(secret)));
+        // Wrong secret, wrong id, malformed.
+        assert!(store
+            .authenticate(&format!("brt_{}_{}", info.id, "0".repeat(64)))
+            .is_none());
+        assert!(store.authenticate("brt_deadbeef_x").is_none());
+        assert!(store.authenticate("abc").is_none());
+        assert!(store.authenticate("").is_none());
+        // last used is recorded, list shows no secrets.
+        let listed = store.list().unwrap();
+        assert_eq!(listed.len(), 1);
+        assert!(listed[0].last_used_at.is_some());
+        assert!(!serde_json::to_string(&listed).unwrap().contains(secret));
+        // Duplicate names are refused; revoke by name works.
+        assert!(store.create("kitchen PHONE", Tier::Read).is_err());
+        store.revoke("kitchen phone").unwrap();
+        assert!(store.authenticate(&token).is_none());
+        assert!(store.revoke("kitchen phone").is_err());
+    }
+
+    #[test]
+    fn persistence_and_flush() {
+        let dir = tempfile::tempdir().unwrap();
+        let (token, id) = {
+            let store = TokenStore::open(dir.path()).unwrap();
+            let (info, token) = store.create("tv", Tier::Admin).unwrap();
+            assert!(store.authenticate(&token).is_some());
+            store.flush();
+            (token, info.id)
+        };
+        let store = TokenStore::open(dir.path()).unwrap();
+        assert_eq!(store.authenticate(&token).unwrap().tier, Tier::Admin);
+        let listed = store.list().unwrap();
+        assert_eq!(listed[0].id, id);
+        assert!(listed[0].last_used_at.is_some());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(dir.path().join(TOKENS_FILE))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+    }
+
+    #[test]
+    fn names_are_validated_and_tiers_parse() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TokenStore::open(dir.path()).unwrap();
+        assert!(store.create("", Tier::Read).is_err());
+        assert!(store.create("a\nb", Tier::Read).is_err());
+        assert!(store.create(&"x".repeat(65), Tier::Read).is_err());
+        for tier in [Tier::Read, Tier::Control, Tier::Manage, Tier::Admin] {
+            assert_eq!(Tier::parse(tier.as_str()), Some(tier));
+        }
+        assert_eq!(Tier::parse("root"), None);
+        assert!(Tier::Read < Tier::Control && Tier::Manage < Tier::Admin);
+    }
+}

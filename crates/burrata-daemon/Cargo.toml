@@ -27,6 +27,7 @@ async-trait = "0.1"
 axum = { version = "0.8", features = ["ws"] }
 chrono.workspace = true
 futures-util = "0.3"
+sha2 = "0.10"
 serde.workspace = true
 serde_json.workspace = true
 tempfile = "3"

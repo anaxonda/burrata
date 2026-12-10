@@ -6,12 +6,14 @@
 //! headless host can run, binds the listener, writes the discovery files
 //! (`automation.json` full token, `automation-read.json` read-only token) and
 //! serves until [`RunningDaemon::shutdown`].
+pub mod admin;
 pub mod discovery;
 pub mod hooks;
 pub mod hosts;
 pub mod http;
 pub mod playback;
 pub mod service;
+pub mod tokens;
 
 use burrata_core::event_sink::EventSink;
 use burrata_engine::{
@@ -35,7 +37,7 @@ use tokio::{sync::watch, task::JoinHandle};
 pub const DEFAULT_LISTEN: &str = "127.0.0.1:0";
 /// How long open SSE/WebSocket streams get to finish after shutdown starts.
 pub const SHUTDOWN_GRACE: Duration = Duration::from_secs(3);
-const LOCK_FILE: &str = "daemon.lock";
+pub(crate) const LOCK_FILE: &str = "daemon.lock";
 
 #[derive(Debug, Clone)]
 pub struct DaemonConfig {
@@ -82,6 +84,7 @@ pub struct RunningDaemon {
     pub service: Arc<DaemonService>,
     pub bus: Arc<EventBus>,
     pub tokens: http::Tokens,
+    pub devices: Arc<tokens::TokenStore>,
     shutdown: watch::Sender<bool>,
     server: JoinHandle<()>,
     _lock: File,
@@ -98,6 +101,7 @@ impl RunningDaemon {
             let playback = playback.clone();
             let _ = tokio::task::spawn_blocking(move || playback.flush_checkpoint_for_exit()).await;
         }
+        self.devices.flush();
         discovery::remove(&self.data_dir, &self.tokens);
     }
 
@@ -219,7 +223,13 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
     };
     let service = DaemonService::new(ctx, bus.clone());
     let tokens = discovery::load_or_create_tokens(&data_dir);
-    let app = http::router(service.clone(), bus.clone(), tokens.clone());
+    let devices = Arc::new(tokens::TokenStore::open(&data_dir)?);
+    let app = http::router(
+        service.clone(),
+        bus.clone(),
+        tokens.clone(),
+        devices.clone(),
+    );
 
     let listener = tokio::net::TcpListener::bind(config.listen)
         .await
@@ -254,6 +264,7 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         service,
         bus,
         tokens,
+        devices,
         shutdown,
         server,
         _lock: lock,

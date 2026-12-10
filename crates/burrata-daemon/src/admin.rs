@@ -1,0 +1,289 @@
+//! The `burrata-daemon token ...` subcommands.
+//!
+//! With a daemon running on the data directory (its `daemon.lock` is held)
+//! the command talks to it over loopback with the full discovery token, so
+//! the daemon stays the only writer of the token store. With no daemon
+//! running it opens the store directly while holding the same lock.
+use crate::{
+    discovery::FULL_FILE,
+    tokens::{Tier, TokenInfo, TokenStore},
+    LOCK_FILE,
+};
+use serde_json::{json, Value};
+use std::{
+    fs::File,
+    io::{Read, Write},
+    net::{SocketAddr, TcpStream, ToSocketAddrs},
+    path::Path,
+    time::Duration,
+};
+
+pub const TOKEN_HELP: &str = "USAGE:
+    burrata-daemon [--data-dir DIR] token create --tier read|control|manage|admin --name DEVICE [--out FILE] [--json]
+    burrata-daemon [--data-dir DIR] token list [--json]
+    burrata-daemon [--data-dir DIR] token revoke ID_OR_NAME
+
+create    mint a device token for a network client. The clear token is shown
+          once (or written 0600 to --out). Tiers: read; control (read + control);
+          manage (adds manage tools, only when the daemon has remoteManage);
+          admin (manage plus two-step remote deletions; mint it on this machine).
+list      show name, tier, created and last-used per token (never the secret)
+revoke    remove a token by id or name; effective immediately on a running daemon
+";
+
+enum Backend {
+    /// No daemon running: this process holds the lock and edits the file.
+    Direct { store: TokenStore, _lock: File },
+    /// A daemon holds the lock: ask it over loopback.
+    Daemon { base: String, token: String },
+}
+
+fn backend(data_dir: &Path) -> Result<Backend, String> {
+    std::fs::create_dir_all(data_dir)
+        .map_err(|error| format!("cannot create {}: {error}", data_dir.display()))?;
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(data_dir.join(LOCK_FILE))
+        .map_err(|error| format!("cannot open the daemon lock file: {error}"))?;
+    if lock.try_lock().is_ok() {
+        return Ok(Backend::Direct {
+            store: TokenStore::open(data_dir)?,
+            _lock: lock,
+        });
+    }
+    let file: Value = std::fs::read(data_dir.join(FULL_FILE))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .ok_or("the daemon is running but its discovery file is missing")?;
+    let url = file["url"].as_str().unwrap_or_default();
+    let token = file["token"].as_str().unwrap_or_default();
+    // `http://127.0.0.1:PORT/automation` -> `http://127.0.0.1:PORT`.
+    let base = url
+        .strip_suffix("/automation")
+        .filter(|base| base.starts_with("http://") && !token.is_empty())
+        .ok_or("the discovery file is malformed")?;
+    Ok(Backend::Daemon {
+        base: base.to_owned(),
+        token: token.to_owned(),
+    })
+}
+
+/// One blocking HTTP/1.1 request to the loopback daemon (`Connection: close`).
+pub fn loopback_request(
+    base: &str,
+    token: &str,
+    method: &str,
+    path: &str,
+    body: Option<&Value>,
+) -> Result<(u16, Value), String> {
+    let authority = base
+        .strip_prefix("http://")
+        .ok_or("daemon URL must be plain http on loopback")?;
+    let addr: SocketAddr = authority
+        .to_socket_addrs()
+        .map_err(|error| error.to_string())?
+        .find(|addr| addr.ip().is_loopback())
+        .ok_or("daemon URL is not a loopback address")?;
+    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(3))
+        .map_err(|error| format!("cannot reach the daemon: {error}"))?;
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
+    let payload = body.map(Value::to_string).unwrap_or_default();
+    let mut request = format!(
+        "{method} {path} HTTP/1.1\r\nHost: {authority}\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n"
+    );
+    if body.is_some() {
+        request.push_str(&format!(
+            "Content-Type: application/json\r\nContent-Length: {}\r\n",
+            payload.len()
+        ));
+    }
+    request.push_str("\r\n");
+    request.push_str(&payload);
+    stream
+        .write_all(request.as_bytes())
+        .map_err(|error| error.to_string())?;
+    let mut raw = Vec::new();
+    stream
+        .read_to_end(&mut raw)
+        .map_err(|error| error.to_string())?;
+    let split = raw
+        .windows(4)
+        .position(|window| window == b"\r\n\r\n")
+        .ok_or("malformed response")?;
+    let head = String::from_utf8_lossy(&raw[..split]);
+    let status: u16 = head
+        .lines()
+        .next()
+        .and_then(|line| line.split_whitespace().nth(1))
+        .and_then(|status| status.parse().ok())
+        .ok_or("malformed response status")?;
+    let value = serde_json::from_slice(&raw[split + 4..]).unwrap_or(Value::Null);
+    Ok((status, value))
+}
+
+fn daemon_error(status: u16, body: &Value) -> String {
+    body["error"]["message"]
+        .as_str()
+        .map(str::to_owned)
+        .unwrap_or_else(|| format!("the daemon answered HTTP {status}"))
+}
+
+fn describe(info: &TokenInfo) -> String {
+    format!(
+        "{}\t{}\t{}\tcreated {}\t{}",
+        info.id,
+        info.tier.as_str(),
+        info.name,
+        info.created_at.format("%Y-%m-%d %H:%M"),
+        info.last_used_at
+            .map(|at| format!("last used {}", at.format("%Y-%m-%d %H:%M")))
+            .unwrap_or_else(|| "never used".into()),
+    )
+}
+
+fn write_private(path: &Path, text: &str) -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(true)
+            .write(true)
+            .mode(0o600)
+            .open(path)
+            .map_err(|error| format!("cannot write {}: {error}", path.display()))?;
+        file.write_all(text.as_bytes())
+            .map_err(|error| error.to_string())
+    }
+    #[cfg(not(unix))]
+    std::fs::write(path, text).map_err(|error| format!("cannot write {}: {error}", path.display()))
+}
+
+/// Run `token <args>` and return the text to print.
+pub fn run_token_command(data_dir: &Path, args: &[String]) -> Result<String, String> {
+    let mut args = args.iter();
+    let sub = args.next().map(String::as_str).unwrap_or("");
+    let mut name = None;
+    let mut tier = None;
+    let mut out = None;
+    let mut as_json = false;
+    let mut positional = Vec::new();
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--name" => name = Some(args.next().ok_or("--name needs a value")?.clone()),
+            "--tier" => tier = Some(args.next().ok_or("--tier needs a value")?.clone()),
+            "--out" => out = Some(args.next().ok_or("--out needs a value")?.clone()),
+            "--json" => as_json = true,
+            other if other.starts_with("--") => {
+                return Err(format!("unknown option {other:?}\n{TOKEN_HELP}"))
+            }
+            other => positional.push(other.to_owned()),
+        }
+    }
+    match sub {
+        "create" => {
+            let name = name.ok_or("token create needs --name DEVICE")?;
+            let tier = tier.ok_or("token create needs --tier read|control|manage|admin")?;
+            let tier = Tier::parse(&tier).ok_or("--tier must be read, control, manage or admin")?;
+            let (info, token) = match backend(data_dir)? {
+                Backend::Direct { store, .. } => store.create(&name, tier)?,
+                Backend::Daemon { base, token } => {
+                    let (status, body) = loopback_request(
+                        &base,
+                        &token,
+                        "POST",
+                        "/v1/tokens",
+                        Some(&json!({"name":name,"tier":tier.as_str()})),
+                    )?;
+                    if status != 200 {
+                        return Err(daemon_error(status, &body));
+                    }
+                    let info: TokenInfo = serde_json::from_value(body["info"].clone())
+                        .map_err(|error| error.to_string())?;
+                    (info, body["token"].as_str().unwrap_or_default().to_owned())
+                }
+            };
+            let written = out.is_some();
+            if let Some(out) = out {
+                write_private(Path::new(&out), &format!("{token}\n"))?;
+            }
+            if as_json {
+                let mut value = json!({"info":info});
+                if !written {
+                    value["token"] = json!(token);
+                }
+                return Ok(value.to_string());
+            }
+            let head = format!(
+                "created token {} for {:?} (tier {})",
+                info.id,
+                info.name,
+                info.tier.as_str()
+            );
+            Ok(if written {
+                format!("{head}\ntoken written to the --out file (owner-only)")
+            } else {
+                format!("{head}\ntoken (shown once): {token}")
+            })
+        }
+        "list" => {
+            let tokens = match backend(data_dir)? {
+                Backend::Direct { store, .. } => store.list()?,
+                Backend::Daemon { base, token } => {
+                    let (status, body) =
+                        loopback_request(&base, &token, "GET", "/v1/tokens", None)?;
+                    if status != 200 {
+                        return Err(daemon_error(status, &body));
+                    }
+                    serde_json::from_value(body["tokens"].clone())
+                        .map_err(|error| error.to_string())?
+                }
+            };
+            if as_json {
+                return Ok(json!({"tokens":tokens}).to_string());
+            }
+            if tokens.is_empty() {
+                return Ok("no device tokens".into());
+            }
+            Ok(tokens.iter().map(describe).collect::<Vec<_>>().join("\n"))
+        }
+        "revoke" => {
+            let [id] = positional.as_slice() else {
+                return Err(format!("token revoke needs one id or name\n{TOKEN_HELP}"));
+            };
+            let info = match backend(data_dir)? {
+                Backend::Direct { store, .. } => store.revoke(id)?,
+                Backend::Daemon { base, token } => {
+                    let (status, body) = loopback_request(
+                        &base,
+                        &token,
+                        "DELETE",
+                        &format!("/v1/tokens/{}", url_segment(id)),
+                        None,
+                    )?;
+                    if status != 200 {
+                        return Err(daemon_error(status, &body));
+                    }
+                    serde_json::from_value(body["revoked"].clone())
+                        .map_err(|error| error.to_string())?
+                }
+            };
+            Ok(format!("revoked {} ({:?})", info.id, info.name))
+        }
+        _ => Err(TOKEN_HELP.to_owned()),
+    }
+}
+
+/// Percent-encode a path segment (ids are hex, names may hold anything).
+fn url_segment(text: &str) -> String {
+    text.bytes()
+        .map(|byte| match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                (byte as char).to_string()
+            }
+            other => format!("%{other:02X}"),
+        })
+        .collect()
+}

@@ -5,6 +5,7 @@ const HELP: &str = "burrata-daemon: headless Burrata automation server
 
 USAGE:
     burrata-daemon [OPTIONS]
+    burrata-daemon [--data-dir DIR] token create|list|revoke ...   (device tokens)
 
 OPTIONS:
     --data-dir DIR      daemon data directory (store, history, discovery files).
@@ -26,6 +27,7 @@ Commands that need the desktop window answer UNSUPPORTED.
 
 enum Parsed {
     Run(DaemonConfig),
+    Token(PathBuf, Vec<String>),
     Exit(ExitCode),
 }
 
@@ -59,6 +61,12 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Parsed, String> {
             }
             "--allow-network" => allow_network = true,
             "--no-playback" => start_playback = false,
+            "token" => {
+                let data_dir = data_dir
+                    .or_else(default_data_dir)
+                    .ok_or("cannot determine a data directory; pass --data-dir")?;
+                return Ok(Parsed::Token(data_dir, args.collect()));
+            }
             other => return Err(format!("unknown argument {other:?} (see --help)")),
         }
     }
@@ -91,6 +99,18 @@ async fn main() -> ExitCode {
     let config = match parse(std::env::args().skip(1)) {
         Ok(Parsed::Run(config)) => config,
         Ok(Parsed::Exit(code)) => return code,
+        Ok(Parsed::Token(data_dir, args)) => {
+            return match burrata_daemon::admin::run_token_command(&data_dir, &args) {
+                Ok(text) => {
+                    println!("{text}");
+                    ExitCode::SUCCESS
+                }
+                Err(message) => {
+                    eprintln!("burrata-daemon: {message}");
+                    ExitCode::FAILURE
+                }
+            };
+        }
         Err(message) => {
             eprintln!("burrata-daemon: {message}");
             return ExitCode::from(2);

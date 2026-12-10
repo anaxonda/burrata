@@ -2,12 +2,15 @@
 //! `/v1/tools`, `/v1/commands`, `/v1/call`, `/v1/events`, `/v1/events/ws` and
 //! the `/automation/*` aliases. Same bearer rules (full and read-only token,
 //! loopback `Origin` only) and the same response envelope.
-use crate::service::DaemonService;
+use crate::{
+    service::DaemonService,
+    tokens::{Tier, TokenStore},
+};
 use axum::{
-    extract::{DefaultBodyLimit, State},
+    extract::{DefaultBodyLimit, Path, State},
     http::{HeaderMap, StatusCode},
     response::IntoResponse,
-    routing::{get, post},
+    routing::{delete, get, post},
     Json, Router,
 };
 use burrata_service::{
@@ -31,9 +34,15 @@ pub struct Tokens {
 struct HttpState {
     service: Arc<DaemonService>,
     tokens: Arc<Tokens>,
+    devices: Arc<TokenStore>,
 }
 
-pub fn router(service: Arc<DaemonService>, bus: Arc<EventBus>, tokens: Tokens) -> Router {
+pub fn router(
+    service: Arc<DaemonService>,
+    bus: Arc<EventBus>,
+    tokens: Tokens,
+    devices: Arc<TokenStore>,
+) -> Router {
     let tokens = Arc::new(tokens);
     let events_tokens = tokens.clone();
     let auth: events_http::Authenticator =
@@ -44,7 +53,15 @@ pub fn router(service: Arc<DaemonService>, bus: Arc<EventBus>, tokens: Tokens) -
         .route("/v1/tools", get(list_tools))
         .route("/v1/call", post(call_tool))
         .route("/v1/commands", get(list_commands))
-        .with_state(HttpState { service, tokens })
+        // Device-token management: loopback listener, full token only (the
+        // network listener never mounts these).
+        .route("/v1/tokens", get(tokens_list).post(tokens_create))
+        .route("/v1/tokens/{id}", delete(tokens_revoke))
+        .with_state(HttpState {
+            service,
+            tokens,
+            devices,
+        })
         .layer(DefaultBodyLimit::max(REQUEST_BODY_LIMIT))
         .merge(events_http::router(bus, auth))
 }
@@ -137,4 +154,75 @@ async fn call_tool(
         Err(error) => envelope::command_error_response(&error, Some(&name)),
     };
     (StatusCode::OK, Json(response))
+}
+
+fn full_only(state: &HttpState, headers: &HeaderMap) -> Result<(), (StatusCode, Json<Value>)> {
+    match credential_scope(&state.tokens, headers) {
+        Some(Principal::Full) => Ok(()),
+        Some(_) => Err((
+            StatusCode::FORBIDDEN,
+            Json(envelope::unauthorized_list_body()),
+        )),
+        None => Err(unauthorized_list()),
+    }
+}
+
+fn token_error(message: String) -> (StatusCode, Json<Value>) {
+    (
+        StatusCode::BAD_REQUEST,
+        Json(json!({"error":{"message":message}})),
+    )
+}
+
+async fn tokens_list(State(state): State<HttpState>, headers: HeaderMap) -> impl IntoResponse {
+    if let Err(denied) = full_only(&state, &headers) {
+        return denied;
+    }
+    match state.devices.list() {
+        Ok(tokens) => (StatusCode::OK, Json(json!({"tokens":tokens}))),
+        Err(message) => token_error(message),
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct CreateToken {
+    name: String,
+    tier: String,
+}
+
+async fn tokens_create(
+    State(state): State<HttpState>,
+    headers: HeaderMap,
+    body: Result<Json<CreateToken>, axum::extract::rejection::JsonRejection>,
+) -> impl IntoResponse {
+    if let Err(denied) = full_only(&state, &headers) {
+        return denied;
+    }
+    let Ok(Json(body)) = body else {
+        return token_error("expected {\"name\":...,\"tier\":...}".into());
+    };
+    let Some(tier) = Tier::parse(&body.tier) else {
+        return token_error("tier must be read, control, manage or admin".into());
+    };
+    match state.devices.create(&body.name, tier) {
+        Ok((info, token)) => (StatusCode::OK, Json(json!({"token":token,"info":info}))),
+        Err(message) => token_error(message),
+    }
+}
+
+async fn tokens_revoke(
+    State(state): State<HttpState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> impl IntoResponse {
+    if let Err(denied) = full_only(&state, &headers) {
+        return denied;
+    }
+    match state.devices.revoke(&id) {
+        Ok(info) => (StatusCode::OK, Json(json!({"revoked":info}))),
+        Err(message) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({"error":{"message":message}})),
+        ),
+    }
 }
