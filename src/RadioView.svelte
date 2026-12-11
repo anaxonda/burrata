@@ -1,5 +1,6 @@
 <script lang="ts">
   import TrackDownloadFilter from "./TrackDownloadFilter.svelte";
+  import { searchFold } from "./lib/search-fold";
   let downloadAvailability = $state<"all"|"downloaded"|"not-downloaded">("all");
   import TrackDurationFilter from "./TrackDurationFilter.svelte";
   import { trackSortAvailability, trackSortOptionLabel } from "./lib/track-sort-availability";
@@ -252,9 +253,9 @@
   const lastIdentifiedAge = $derived(showingLastIdentified ? identifiedAgoLabel(displayedNowPlaying?.observedAt, identificationClock) : "");
   let stationMoreMenu = $state<{ x: number; y: number } | null>(null);
   const visibleHistory = $derived.by(() => {
-    const query = historyQuery.trim().toLocaleLowerCase();
+    const query = searchFold(historyQuery.trim());
     return currentHistory
-      .filter((item) => !query || [item.title, item.artist, item.album, stationNames[item.stationId]].some((value) => value?.toLocaleLowerCase().includes(query)))
+      .filter((item) => !query || [item.title, item.artist, item.album, stationNames[item.stationId]].some((value) => value && searchFold(value).includes(query)))
       .map((item, index) => ({ item, index, time: Date.parse(item.observedAt ?? "") }))
       .sort((a, b) => {
         const aTime = Number.isFinite(a.time) ? a.time : (historySort === "newest" ? -Infinity : Infinity);

@@ -5,6 +5,7 @@
   } = $props();
   import { beginBackupStartupReads, type BackupStartupReads } from "./lib/backup-startup-reads";
   import { autoPage } from "./lib/auto-page";
+  import { searchFold } from "./lib/search-fold";
   import { modalDialog } from "./lib/modal-dialog";
   import { browserCompanionStatus } from "./lib/browser-companion-status";
   import HeartIcon from "./HeartIcon.svelte";
@@ -3547,15 +3548,14 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
   const sorted = $derived.by(() => {
     if (view === "library" && classicalOnly) return tracks.filter(track => classicalWorkPlacement(track) !== null);
     if (["library","favorites","collections"].includes(view)) return tracks;
-    const q = filter.toLowerCase();
+    const q = searchFold(filter);
     const list = filterTracks(tracks, {minDurationSeconds:parseDurationBound(durationMinimum)??undefined,maxDurationSeconds:parseDurationBound(durationMaximum)??undefined}).filter((t) => {
       const presence = filePresence(t);
       const isLocal = presence === "present" || (presence === "unverified" && Boolean(t.localPath));
       const matchesLocal = localFilter === "all"
         || (localFilter === "local" ? isLocal : localFilter === "missing" ? presence === "missing" : !isLocal);
       const matchesSource = view !== "library" || librarySource === "all" || (librarySource === "local" ? isLocal : librarySource === "personal" ? true : matchesLibraryCopySource(t.provider, librarySource));
-      return matchesLocal && matchesSource && `${t.artist} ${t.title} ${t.album ?? ""} ${t.version ?? ""} ${t.label ?? ""} ${t.genre ?? ""}`
-        .toLowerCase().includes(q);
+      return matchesLocal && matchesSource && searchFold(`${t.artist} ${t.title} ${t.album ?? ""} ${t.version ?? ""} ${t.label ?? ""} ${t.genre ?? ""}`).includes(q);
     });
     if (sort === "rank") {
       if (!descending) return list;

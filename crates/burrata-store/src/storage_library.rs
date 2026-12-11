@@ -254,6 +254,11 @@ pub(super) fn initialize(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
+/// Accent-insensitive form of a user-typed filter, matching SQL `search_fold`.
+fn search_normalized(value: &str) -> String {
+    burrata_core::text_fold::search_fold(&value.split_whitespace().collect::<Vec<_>>().join(" "))
+}
+
 fn normalized(value: &str) -> String {
     crate::track_sort_text::lowercase(&value.split_whitespace().collect::<Vec<_>>().join(" "))
 }
@@ -2209,14 +2214,14 @@ impl Store {
                     format!("COALESCE({catalog_source},'')"),
                 )
         };
-        let artist_match = "instr(unicode_lower(json_extract(e.payload,'$.name')),?2)>0 OR instr(COALESCE(unicode_lower(json_extract(e.payload,'$.provider')),''),?2)>0";
+        let artist_match = "instr(search_fold(json_extract(e.payload,'$.name')),?2)>0 OR instr(COALESCE(search_fold(json_extract(e.payload,'$.provider')),''),?2)>0";
         // An empty search matched every non-null album text. Keep that null
         // behavior without building and lowercasing every album's search text.
-        let query = normalized(query);
+        let query = search_normalized(query);
         let album_match = if query.is_empty() {
             "json_extract(e.payload,'$.name') IS NOT NULL AND json_extract(e.payload,'$.artist') IS NOT NULL"
         } else {
-            "instr(unicode_lower(json_extract(e.payload,'$.name') || ' ' || json_extract(e.payload,'$.artist') || ' ' || COALESCE(json_extract(e.payload,'$.releaseDate'),'') || ' ' || COALESCE(json_extract(e.payload,'$.provider'),'')),?2)>0"
+            "instr(search_fold(json_extract(e.payload,'$.name') || ' ' || json_extract(e.payload,'$.artist') || ' ' || COALESCE(json_extract(e.payload,'$.releaseDate'),'') || ' ' || COALESCE(json_extract(e.payload,'$.provider'),'')),?2)>0"
         };
         let text_match = if kind == "artist" {
             artist_match
@@ -2393,9 +2398,9 @@ impl Store {
         } else {
             ""
         };
-        let filter = format!("t.entity_id=?1 AND instr(unicode_lower(json_extract({metadata},'$.title') || ' ' || json_extract({metadata},'$.artist') || ' ' || COALESCE(json_extract({metadata},'$.album'),'')),?2)>0 AND (?3='all' OR (?3='local')={local}) AND (?4 IS NULL OR {duration}>=?4) AND (?5 IS NULL OR {duration}<=?5){saved_filter}");
+        let filter = format!("t.entity_id=?1 AND instr(search_fold(json_extract({metadata},'$.title') || ' ' || json_extract({metadata},'$.artist') || ' ' || COALESCE(json_extract({metadata},'$.album'),'')),?2)>0 AND (?3='all' OR (?3='local')={local}) AND (?4 IS NULL OR {duration}>=?4) AND (?5 IS NULL OR {duration}<=?5){saved_filter}");
         let from = "FROM library_entity_tracks t JOIN catalog_listings l ON l.id=t.listing_id JOIN recordings r ON r.id=l.recording_id";
-        let q = normalized(query);
+        let q = search_normalized(query);
         let total = conn
             .query_row(
                 &format!("SELECT COUNT(*) {from} WHERE {filter}"),

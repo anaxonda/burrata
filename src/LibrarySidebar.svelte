@@ -1,6 +1,7 @@
 <script lang="ts">
   import { untrack, onMount } from "svelte";
   import PlaylistArtwork from "./PlaylistArtwork.svelte";
+  import { searchFold } from "./lib/search-fold";
   import burrataLogo from "./assets/branding/burrata.png";
   import {playlistTitle} from "./lib/playlist-title";
   import type {RadioStation} from "./RadioView.svelte";
@@ -346,8 +347,8 @@
     return imports.some(matchesImportedPlaylist) || sourceCollections.some(collection => matchesSourceCollection(collection, sourceLabel));
   }
   function matchesPlaylist(...values: (string | null | undefined)[]) {
-    const query = playlistFilter.trim().toLocaleLowerCase();
-    return !query || values.some(value => value?.toLocaleLowerCase().includes(query));
+    const query = searchFold(playlistFilter.trim());
+    return !query || values.some(value => value && searchFold(value).includes(query));
   }
   let sidebarContent = $state<HTMLDivElement>();
 

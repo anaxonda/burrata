@@ -43,6 +43,7 @@ pub mod search_plan;
 pub mod source_url;
 pub mod spotify_catalog_identity;
 pub mod spotify_role_context;
+pub mod text_fold;
 pub mod track_fingerprint;
 pub mod track_sort_text;
 pub mod youtube_recording_metadata;

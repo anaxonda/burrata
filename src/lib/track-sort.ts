@@ -1,4 +1,5 @@
 import type { Track } from "./types";
+import { searchFold } from "./search-fold";
 
 export type TrackSortField =
   | "title"
@@ -64,15 +65,15 @@ export function parseDurationBound(input: string | number | null | undefined): n
 
 /** Apply the shared library text and numeric filters while preserving every matching occurrence. */
 export function filterTracks<T extends Track>(tracks: readonly T[], filter: TrackFilter): T[] {
-  const query = filter.query ? normalizeTrackText(filter.query.trim()) : undefined;
+  const query = filter.query ? searchFold(normalizeTrackText(filter.query.trim())) : undefined;
   return tracks.filter((track) => {
     if (filter.availability === "downloaded" && !isTrackDownloaded(track)) return false;
     if (filter.availability === "not-downloaded" && isTrackDownloaded(track)) return false;
     if (query) {
       const haystack = [track.title, track.artist, track.album, track.version, track.genre]
         .filter((value): value is string => typeof value === "string")
-        .join(" ").toLowerCase();
-      if (!haystack.includes(query)) return false;
+        .join(" ");
+      if (!searchFold(haystack).includes(query)) return false;
     }
     const seconds = wholeDuration(track);
     if (filter.minDurationSeconds !== undefined && (seconds === null || seconds < filter.minDurationSeconds)) return false;

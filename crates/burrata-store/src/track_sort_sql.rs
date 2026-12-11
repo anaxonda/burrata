@@ -8,7 +8,7 @@ use serde_json::Value;
 
 /// Bump when field-comparability rules change; persisted masks with older
 /// revisions are treated as pending and recomputed.
-pub const AVAILABILITY_MASK_REVISION: i64 = 1;
+pub const AVAILABILITY_MASK_REVISION: i64 = 2;
 
 pub fn pack_available_fields(fields: &[bool; 10]) -> i64 {
     fields.iter().enumerate().fold(0_i64, |mask, (bit, value)| {
