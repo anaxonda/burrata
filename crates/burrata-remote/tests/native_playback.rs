@@ -39,6 +39,19 @@ fn silence(path: &Path, codec: &str) -> bool {
         .unwrap_or(false)
 }
 
+fn audio_device_error(message: &str) -> bool {
+    let lower = message.to_ascii_lowercase();
+    [
+        "pollerr",
+        "alsa",
+        "audio device",
+        "output device",
+        "no default",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
+}
+
 struct Played {
     /// `started` seen before the (paused) load was resumed.
     started_while_paused: bool,
@@ -199,6 +212,18 @@ async fn play(codec: &str, file: &str, library_codec: &str, paused: bool) -> Opt
             Ok(RemoteAudioEvent::Ended { generation: g }) if g == generation => played.ended = true,
             Ok(RemoteAudioEvent::Failed { message, .. }) => played.failure = Some(message),
             _ => {}
+        }
+    }
+    if let Some(message) = &played.failure {
+        // A default device that opens but cannot stream (ALSA POLLERR on machines without an
+        // output) is "no audio output", not a regression in the remote player.
+        if audio_device_error(message) {
+            eprintln!("skipped: audio output device cannot stream ({message})");
+            let _ = player.stop();
+            drop(player);
+            drop(proxy);
+            daemon.shutdown().await;
+            return None;
         }
     }
     let _ = player.stop();
