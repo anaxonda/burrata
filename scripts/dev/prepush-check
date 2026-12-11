@@ -780,6 +780,15 @@ def main(argv=None):
 
     run_command(report, "audit-secrets", audit_secrets_command(), root)
 
+    # CI builds every nested tool (scripts/*/Cargo.toml) with --locked; a
+    # workspace dependency change can stale their lock files without any
+    # local build noticing. Verifying resolution is seconds and offline-safe.
+    if any(f.endswith((".rs", "Cargo.toml", "Cargo.lock")) for f in files):
+        for lock in run_text(["git", "ls-files", "*Cargo.lock"], cwd=root).split():
+            manifest = str(Path(lock).parent / "Cargo.toml")
+            run_command(report, f"locked {Path(lock).parent}", heavy + ["cargo", "tree", "--locked", "--depth", "0",
+                        "--manifest-path", manifest], root, **timeouts)
+
     rust_changed = any(f.endswith((".rs", "Cargo.toml", "Cargo.lock")) for f in files)
     if rust_changed:
         run_command(report, "fmt", heavy + ["cargo", "fmt", "--all", "--", "--check"], root, **timeouts)
