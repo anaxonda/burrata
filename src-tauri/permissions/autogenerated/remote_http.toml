@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-remote-http"
+description = "Enables the remote_http command without any pre-configured scope."
+commands.allow = ["remote_http"]
+
+[[permission]]
+identifier = "deny-remote-http"
+description = "Denies the remote_http command without any pre-configured scope."
+commands.deny = ["remote_http"]

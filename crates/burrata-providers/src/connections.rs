@@ -61,6 +61,13 @@ pub trait CredentialStore: Send + Sync {
     fn delete(&self, provider: &str) -> Result<(), String>;
 }
 
+/// The OS keyring (Keychain, Credential Manager, Secret Service) under the
+/// `burrata` service. Other crates keep their own secrets here, for example the
+/// desktop's device token for a remote Burrata server.
+pub fn os_credential_store() -> Arc<dyn CredentialStore> {
+    Arc::new(OsCredentialStore)
+}
+
 struct OsCredentialStore;
 
 impl CredentialStore for OsCredentialStore {

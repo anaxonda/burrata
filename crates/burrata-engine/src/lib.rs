@@ -36,6 +36,7 @@ pub mod playing_track_identification;
 pub mod queued_playback;
 pub mod recording_match_aliases;
 pub mod recording_timing_identity;
+pub mod remote_player;
 pub mod stream_analysis;
 
 /// Unit tests have no Tauri setup: install a shared multi-thread runtime handle

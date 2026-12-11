@@ -420,6 +420,7 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         let bound = network.local_addr().map_err(|error| error.to_string())?;
         network_addr = Some(bound);
         tls_fingerprint = Some(identity.fingerprint.clone());
+        web.set_fingerprint(identity.fingerprint.clone());
         let remote_app = remote_http::router(bus.clone(), remote_state.clone()).merge(web::router(
             web.clone(),
             remote_state.clone(),

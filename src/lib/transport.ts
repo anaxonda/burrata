@@ -37,6 +37,8 @@ export interface TransportCapabilities {
   web?: boolean;
   /** The browser session is a guest: server writes are refused and personal data stays in this browser. */
   guest?: boolean;
+  /** The Settings page can pair with a Burrata server (the desktop app, local or remote mode). */
+  remoteServer?: boolean;
   /** Audio plays in this browser (HTMLAudioElement), not on the daemon or a native engine. */
   webPlayback?: boolean;
 }
@@ -61,6 +63,7 @@ export class TauriTransport implements Transport {
       fileDrop: tauri && Boolean(window.__TAURI__?.event?.listen),
       assetUrls: tauri,
       uiBridge: tauri,
+      remoteServer: tauri,
     };
   }
   async call<T>(

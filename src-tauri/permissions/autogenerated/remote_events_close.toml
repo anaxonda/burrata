@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-remote-events-close"
+description = "Enables the remote_events_close command without any pre-configured scope."
+commands.allow = ["remote_events_close"]
+
+[[permission]]
+identifier = "deny-remote-events-close"
+description = "Denies the remote_events_close command without any pre-configured scope."
+commands.deny = ["remote_events_close"]

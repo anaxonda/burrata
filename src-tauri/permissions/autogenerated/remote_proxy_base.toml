@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-remote-proxy-base"
+description = "Enables the remote_proxy_base command without any pre-configured scope."
+commands.allow = ["remote_proxy_base"]
+
+[[permission]]
+identifier = "deny-remote-proxy-base"
+description = "Denies the remote_proxy_base command without any pre-configured scope."
+commands.deny = ["remote_proxy_base"]

@@ -1,0 +1,521 @@
+//! "Connect to a Burrata server" (step U5): the desktop app can use a remote
+//! daemon instead of its own library. The webview never sees the device token
+//! or the certificate pin: it asks these commands, which talk to the daemon
+//! through `burrata_remote` (pinned TLS, bearer token from the OS keyring).
+//!
+//! - pairing: `remote_parse_pairing`, `remote_probe_fingerprint`, `remote_pair`;
+//! - mode: `remote_status`, `remote_set_enabled`, `remote_forget`;
+//! - transport: `remote_http` (one request), `remote_events_open/close`
+//!   (server-sent events re-emitted as the Tauri event `remote-sse`);
+//! - audio: `remote_audio_*` drive the native engine on the daemon's stream
+//!   (through a loopback proxy), reporting with the Tauri event `remote-audio`.
+use burrata_engine::remote_player::{RemoteAudioEvent, RemotePlayer, RemoteSource};
+use burrata_providers::connections::{os_credential_store, CredentialStore};
+use burrata_remote::{
+    client::SseEvent, pairing::PairingPayload, proxy::AudioProxy, Connection, Fingerprint,
+    RemoteClient, RemoteError,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::{
+    collections::HashMap,
+    path::PathBuf,
+    sync::{Arc, Mutex},
+};
+use tauri::{AppHandle, Emitter, Manager, State};
+
+const PROFILE_FILE: &str = "remote-server.json";
+const DEVICE_NAME: &str = "Burrata desktop";
+
+/// What is remembered about the server (never the token).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Profile {
+    pub address: String,
+    /// `SHA256:AB:CD:..`; empty for a loopback http server.
+    pub fingerprint: String,
+    pub device_id: String,
+    pub name: String,
+    pub tier: String,
+    /// Remote mode is on (the app opens against the server).
+    pub enabled: bool,
+}
+
+#[derive(Default)]
+struct Inner {
+    client: Option<Arc<RemoteClient>>,
+    proxy: Option<Arc<AudioProxy>>,
+    player: Option<Arc<RemotePlayer>>,
+    streams: HashMap<u32, tokio::task::JoinHandle<()>>,
+}
+
+pub struct RemoteMode {
+    dir: PathBuf,
+    secrets: Arc<dyn CredentialStore>,
+    inner: Mutex<Inner>,
+}
+
+fn secret_name(device_id: &str) -> String {
+    format!("remote-server:{device_id}")
+}
+
+fn text(error: RemoteError) -> String {
+    error.to_string()
+}
+
+impl RemoteMode {
+    pub fn new(dir: PathBuf) -> Self {
+        Self::with_secrets(dir, os_credential_store())
+    }
+
+    pub fn with_secrets(dir: PathBuf, secrets: Arc<dyn CredentialStore>) -> Self {
+        Self {
+            dir,
+            secrets,
+            inner: Mutex::new(Inner::default()),
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn profile(&self) -> Option<Profile> {
+        serde_json::from_slice(&std::fs::read(self.dir.join(PROFILE_FILE)).ok()?).ok()
+    }
+
+    fn save_profile(&self, profile: &Profile) -> Result<(), String> {
+        let path = self.dir.join(PROFILE_FILE);
+        let temp = self.dir.join(format!("{PROFILE_FILE}.tmp"));
+        std::fs::write(
+            &temp,
+            serde_json::to_vec_pretty(profile).map_err(|e| e.to_string())?,
+        )
+        .and_then(|_| std::fs::rename(&temp, &path))
+        .map_err(|e| format!("cannot save the server settings: {e}"))
+    }
+
+    fn status_value(&self) -> Value {
+        match self.profile() {
+            Some(profile) => json!({
+                "paired": true,
+                "enabled": profile.enabled,
+                "address": profile.address,
+                "fingerprint": profile.fingerprint,
+                "name": profile.name,
+                "tier": profile.tier,
+                "deviceId": profile.device_id,
+            }),
+            None => json!({"paired": false, "enabled": false}),
+        }
+    }
+
+    /// The client for the paired server (built once, reused).
+    fn client(&self) -> Result<Arc<RemoteClient>, String> {
+        if let Some(client) = self.lock().client.clone() {
+            return Ok(client);
+        }
+        let profile = self
+            .profile()
+            .ok_or("This app is not paired with a server.")?;
+        let token = self
+            .secrets
+            .get(&secret_name(&profile.device_id))?
+            .ok_or("The device token is missing from the system keyring. Pair again.")?;
+        let fingerprint = if profile.fingerprint.is_empty() {
+            None
+        } else {
+            Some(Fingerprint::parse(&profile.fingerprint)?)
+        };
+        let client = Arc::new(
+            RemoteClient::new(&Connection {
+                address: profile.address,
+                fingerprint,
+                token,
+            })
+            .map_err(text)?,
+        );
+        self.lock().client = Some(client.clone());
+        Ok(client)
+    }
+
+    /// Drop everything tied to the current connection (switching, forgetting).
+    fn reset(&self) {
+        let mut inner = self.lock();
+        for (_, task) in inner.streams.drain() {
+            task.abort();
+        }
+        if let Some(player) = inner.player.take() {
+            let _ = player.stop();
+        }
+        inner.proxy = None;
+        inner.client = None;
+    }
+
+    pub async fn pair(
+        &self,
+        addresses: &[String],
+        code: &str,
+        fingerprint: Option<Fingerprint>,
+        name: Option<&str>,
+    ) -> Result<Value, String> {
+        let code = burrata_remote::pairing::normalize_code(code)?;
+        let mut last = "Enter the server's address.".to_owned();
+        for address in addresses {
+            let address = burrata_remote::pairing::normalize_address(address)?;
+            match RemoteClient::pair(&address, fingerprint, &code, name.unwrap_or(DEVICE_NAME))
+                .await
+            {
+                Ok(device) => {
+                    self.reset();
+                    // Forget the previous server's token first.
+                    if let Some(previous) = self.profile() {
+                        let _ = self.secrets.delete(&secret_name(&previous.device_id));
+                    }
+                    self.secrets
+                        .set(&secret_name(&device.device_id), &device.token)?;
+                    self.save_profile(&Profile {
+                        address,
+                        fingerprint: fingerprint.map(|f| f.to_string()).unwrap_or_default(),
+                        device_id: device.device_id,
+                        name: device.name,
+                        tier: device.tier,
+                        enabled: false,
+                    })?;
+                    return Ok(self.status_value());
+                }
+                // A wrong or used code is final: another address will not help.
+                Err(error @ RemoteError::Daemon { .. }) | Err(error @ RemoteError::PinMismatch) => {
+                    return Err(text(error))
+                }
+                Err(error) => last = text(error),
+            }
+        }
+        Err(last)
+    }
+
+    pub fn forget(&self) -> Result<Value, String> {
+        self.reset();
+        if let Some(profile) = self.profile() {
+            self.secrets.delete(&secret_name(&profile.device_id))?;
+        }
+        let _ = std::fs::remove_file(self.dir.join(PROFILE_FILE));
+        Ok(self.status_value())
+    }
+
+    pub async fn set_enabled(&self, enabled: bool) -> Result<Value, String> {
+        let mut profile = self
+            .profile()
+            .ok_or("This app is not paired with a server.")?;
+        if enabled {
+            // Refuse to switch to a server that cannot be reached or no longer
+            // accepts this device: the app would open to an empty screen.
+            self.client()?
+                .call_tool("get_capabilities", json!({}))
+                .await
+                .map_err(text)?;
+        }
+        self.reset();
+        profile.enabled = enabled;
+        self.save_profile(&profile)?;
+        Ok(self.status_value())
+    }
+
+    async fn player(
+        &self,
+        app: &AppHandle,
+    ) -> Result<(Arc<RemotePlayer>, Arc<AudioProxy>), String> {
+        {
+            let inner = self.lock();
+            if let (Some(player), Some(proxy)) = (&inner.player, &inner.proxy) {
+                return Ok((player.clone(), proxy.clone()));
+            }
+        }
+        let client = self.client()?;
+        let proxy = Arc::new(AudioProxy::start(client).await?);
+        let ffmpeg = app
+            .try_state::<crate::AppState>()
+            .and_then(|state| state.store.settings().ok())
+            .map(|settings| burrata_providers::tools::executable(&settings.ffmpeg_path, "ffmpeg"))
+            .unwrap_or_else(|| burrata_providers::tools::executable("", "ffmpeg"));
+        let handle = app.clone();
+        let player = Arc::new(RemotePlayer::new(
+            ffmpeg,
+            Arc::new(move |event: RemoteAudioEvent| {
+                let _ = handle.emit("remote-audio", event);
+            }),
+        )?);
+        let mut inner = self.lock();
+        inner.proxy = Some(proxy.clone());
+        inner.player = Some(player.clone());
+        Ok((player, proxy))
+    }
+
+    /// Resolve a stream path into a playable loopback URL plus what a HEAD
+    /// request says about it.
+    async fn source(
+        &self,
+        app: &AppHandle,
+        path: &str,
+    ) -> Result<(Arc<RemotePlayer>, RemoteSource), String> {
+        let (player, proxy) = self.player(app).await?;
+        let client = self.client()?;
+        let head = client.fetch("HEAD", path, None).await.map_err(text)?;
+        if head.status == 404 {
+            return Err("This track has no playable source.".into());
+        }
+        if head.status >= 400 {
+            return Err(format!(
+                "The server could not stream this track (HTTP {}).",
+                head.status
+            ));
+        }
+        let header = |name: &str| {
+            head.headers
+                .iter()
+                .find(|(key, _)| key.eq_ignore_ascii_case(name))
+                .map(|(_, value)| value.as_str())
+        };
+        let source = RemoteSource {
+            url: proxy.url_for(path)?,
+            mime_type: header("content-type").map(|value| {
+                value
+                    .split(';')
+                    .next()
+                    .unwrap_or("")
+                    .trim()
+                    .to_ascii_lowercase()
+            }),
+            duration_seconds: header("x-burrata-duration").and_then(|v| v.parse().ok()),
+            content_length: header("content-length").and_then(|v| v.parse().ok()),
+        };
+        Ok((player, source))
+    }
+}
+
+// ------------------------------------------------------------------ commands
+
+#[tauri::command]
+pub fn remote_parse_pairing(text: String) -> Result<Value, String> {
+    let payload = PairingPayload::parse(&text)?;
+    serde_json::to_value(payload).map_err(|e| e.to_string())
+}
+
+/// Show the certificate fingerprint a server presents, for the user to compare
+/// with the one `burrata-daemon fingerprint` prints.
+#[tauri::command]
+pub async fn remote_probe_fingerprint(address: String) -> Result<String, String> {
+    let address = burrata_remote::pairing::normalize_address(&address)?;
+    if address.starts_with("http://") {
+        return Ok(String::new());
+    }
+    let url = url::Url::parse(&address).map_err(|e| e.to_string())?;
+    let host = url.host_str().ok_or("that address has no host")?.to_owned();
+    let port = url.port_or_known_default().unwrap_or(443);
+    let host = host.trim_matches(['[', ']']).to_owned();
+    tokio::task::spawn_blocking(move || burrata_remote::pin::probe_fingerprint(&host, port))
+        .await
+        .map_err(|e| e.to_string())?
+        .map(|fingerprint| fingerprint.to_string())
+}
+
+#[tauri::command]
+pub async fn remote_pair(
+    state: State<'_, RemoteMode>,
+    addresses: Vec<String>,
+    code: String,
+    fingerprint: Option<String>,
+) -> Result<Value, String> {
+    let fingerprint = fingerprint
+        .filter(|value| !value.trim().is_empty())
+        .map(|value| Fingerprint::parse(&value))
+        .transpose()?;
+    state.pair(&addresses, &code, fingerprint, None).await
+}
+
+#[tauri::command]
+pub fn remote_status(state: State<'_, RemoteMode>) -> Value {
+    state.status_value()
+}
+
+#[tauri::command]
+pub async fn remote_set_enabled(
+    state: State<'_, RemoteMode>,
+    app_state: State<'_, crate::AppState>,
+    enabled: bool,
+) -> Result<Value, String> {
+    let status = state.set_enabled(enabled).await?;
+    if enabled {
+        // The local engine must not keep playing under the remote library.
+        let _ = app_state.playback.execute(json!({"action": "stop"})).await;
+    }
+    Ok(status)
+}
+
+#[tauri::command]
+pub fn remote_forget(state: State<'_, RemoteMode>) -> Result<Value, String> {
+    state.forget()
+}
+
+/// One request to the paired server. Only `/v1/` API paths are allowed.
+#[tauri::command]
+pub async fn remote_http(
+    state: State<'_, RemoteMode>,
+    method: String,
+    path: String,
+    body: Option<String>,
+) -> Result<Value, String> {
+    let client = state.client()?;
+    let fetched = client
+        .fetch(&method, &path, body.map(String::into_bytes))
+        .await
+        .map_err(text)?;
+    Ok(json!({
+        "status": fetched.status,
+        "headers": fetched.headers,
+        "body": String::from_utf8_lossy(&fetched.body),
+    }))
+}
+
+#[tauri::command]
+pub async fn remote_events_open(
+    app: AppHandle,
+    state: State<'_, RemoteMode>,
+    stream_id: u32,
+    names: String,
+    since: Option<u64>,
+) -> Result<(), String> {
+    let client = state.client()?;
+    let mut stream = client.events(&names, since).await.map_err(text)?;
+    let handle = app.clone();
+    let task = tokio::spawn(async move {
+        loop {
+            match stream.next().await {
+                Ok(Some(SseEvent { id, data })) => {
+                    let _ = handle.emit(
+                        "remote-sse",
+                        json!({"streamId": stream_id, "id": id, "data": data}),
+                    );
+                }
+                _ => {
+                    let _ =
+                        handle.emit("remote-sse", json!({"streamId": stream_id, "closed": true}));
+                    return;
+                }
+            }
+        }
+    });
+    if let Some(old) = state.lock().streams.insert(stream_id, task) {
+        old.abort();
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn remote_events_close(state: State<'_, RemoteMode>, stream_id: u32) {
+    if let Some(task) = state.lock().streams.remove(&stream_id) {
+        task.abort();
+    }
+}
+
+/// The loopback base URL for artwork and audio (`<img src>` and the decoder).
+#[tauri::command]
+pub async fn remote_proxy_base(
+    app: AppHandle,
+    state: State<'_, RemoteMode>,
+) -> Result<String, String> {
+    Ok(state.player(&app).await?.1.base())
+}
+
+#[tauri::command]
+pub async fn remote_audio_load(
+    app: AppHandle,
+    state: State<'_, RemoteMode>,
+    path: String,
+    position: f64,
+    paused: bool,
+) -> Result<u64, String> {
+    let (player, source) = state.source(&app, &path).await?;
+    player.load(&source, position, paused)
+}
+
+#[tauri::command]
+pub async fn remote_audio_preload(
+    app: AppHandle,
+    state: State<'_, RemoteMode>,
+    path: String,
+    current: u64,
+) -> Result<u64, String> {
+    let (player, source) = state.source(&app, &path).await?;
+    player.preload(current, &source)
+}
+
+#[tauri::command]
+pub fn remote_audio_control(
+    state: State<'_, RemoteMode>,
+    action: String,
+    generation: Option<u64>,
+    value: Option<f64>,
+) -> Result<(), String> {
+    let Some(player) = state.lock().player.clone() else {
+        return Ok(());
+    };
+    match action.as_str() {
+        "pause" => player.pause(),
+        "resume" => player.resume(),
+        "stop" => player.stop(),
+        "seek" => player.seek(
+            generation.unwrap_or_else(|| player.latest_generation()),
+            value.unwrap_or(0.0),
+        ),
+        "volume" => player.volume(value.unwrap_or(1.0) as f32),
+        "clear_preload" => player.clear_preload(generation.unwrap_or(0)),
+        _ => Err("unknown audio action".into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Default)]
+    struct Memory(Mutex<HashMap<String, String>>);
+    impl CredentialStore for Memory {
+        fn get(&self, key: &str) -> Result<Option<String>, String> {
+            Ok(self.0.lock().unwrap().get(key).cloned())
+        }
+        fn set(&self, key: &str, secret: &str) -> Result<(), String> {
+            self.0.lock().unwrap().insert(key.into(), secret.into());
+            Ok(())
+        }
+        fn delete(&self, key: &str) -> Result<(), String> {
+            self.0.lock().unwrap().remove(key);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn profile_round_trips_without_the_token_and_forget_clears_both() {
+        let dir = tempfile::tempdir().unwrap();
+        let secrets = Arc::new(Memory::default());
+        let mode = RemoteMode::with_secrets(dir.path().to_path_buf(), secrets.clone());
+        assert_eq!(mode.status_value()["paired"], false);
+        let profile = Profile {
+            address: "https://10.0.0.2:7878".into(),
+            fingerprint: "SHA256:AA".into(),
+            device_id: "dev1".into(),
+            name: "Burrata desktop abc".into(),
+            tier: "control".into(),
+            enabled: true,
+        };
+        mode.save_profile(&profile).unwrap();
+        secrets.set(&secret_name("dev1"), "brt_secret").unwrap();
+        assert_eq!(mode.profile(), Some(profile));
+        let on_disk = std::fs::read_to_string(dir.path().join(PROFILE_FILE)).unwrap();
+        assert!(!on_disk.contains("brt_secret"));
+        assert_eq!(mode.status_value()["enabled"], true);
+        mode.forget().unwrap();
+        assert_eq!(mode.status_value()["paired"], false);
+        assert_eq!(secrets.get(&secret_name("dev1")).unwrap(), None);
+    }
+}

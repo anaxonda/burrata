@@ -32,6 +32,7 @@ burrata-store.workspace = true
 burrata-providers.workspace = true
 burrata-engine.workspace = true
 burrata-service.workspace = true
+burrata-remote.workspace = true
 tauri = { version = "2", features = ["protocol-asset"] }
 log = "=0.4.34"
 tauri-plugin-dialog = "2"
