@@ -433,7 +433,8 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import { downloadStateLabel, downloadSourceLabel, downloadPeer, downloadTitle, downloadTransferDetail } from "./lib/download-display";
   import LibrarySidebar from "./LibrarySidebar.svelte";
   import PhoneTabs from "./PhoneTabs.svelte";
-  import { dragToDismiss } from "./lib/touch-gestures";
+  import PhoneRecentlyPlayed from "./PhoneRecentlyPlayed.svelte";
+  import { dragToDismiss, swipeUp, touchGestures } from "./lib/touch-gestures";
   import { isPhone } from "./lib/phone.svelte";
   import { armPageBack, installBackStack, pushLayer } from "./lib/back-stack";
   import AddRadioStationDialog from "./AddRadioStationDialog.svelte";
@@ -10248,18 +10249,110 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
   $effect(() => { const failure = webDevice.error; if (failure) { error = failure; untrack(() => { webDevice.error = ""; }); } });
   const phoneNowPlaying = $derived(phone && showFullNowPlaying);
   let phoneMoreOpen = $state(false), phoneToolsOpen = $state(false);
-  const phoneTab = $derived(phoneMoreOpen ? "more" : view === "search" ? "search" : view === "radio" ? "radio" : view === "history" ? "home" : view === "library" ? "library" : null);
-  function selectPhoneTab(tab: "home" | "search" | "library" | "radio" | "more") {
-    if (tab === "more") { phoneMoreOpen = !phoneMoreOpen; return; }
+  type PhoneTabId = "search" | "library" | "playlists" | "radio" | "more";
+  /** Which sheet the More/Playlists drawer shows while open. */
+  let phoneSheetMode = $state<"more" | "playlists">("more");
+  /** The tab a page belongs to when its view does not say (an artist or album page opened from Search stays under Search). */
+  let lastPhoneTab = $state<PhoneTabId>("library");
+  const phoneViewTab = $derived<PhoneTabId | null>(view === "search" ? "search" : view === "radio" ? "radio" : view === "library" || view === "directory-browser" ? "library"
+    : view === "history" || view === "favorites" || view === "collections" ? "playlists" : view === "settings" ? "more" : null);
+  const phoneTab = $derived<PhoneTabId>(phoneMoreOpen ? phoneSheetMode : (phoneViewTab ?? lastPhoneTab));
+  $effect(() => { if (phoneViewTab) lastPhoneTab = phoneViewTab; });
+  /** Each tab keeps its own page, back and forward history; leaving a tab saves them and returning restores them. */
+  const phoneTabStacks = new Map<PhoneTabId, { route: Route; back: Route[]; forward: Route[] }>();
+  function savePhoneTabStack(tab: PhoneTabId) {
+    phoneTabStacks.set(tab, { route: captureRoute(), back: [...backRoutes], forward: [...forwardRoutes] });
+  }
+  function scrollPhoneTabToTop(): boolean {
+    let moved = false;
+    for (const element of document.querySelectorAll<HTMLElement>("main, main *")) {
+      if (element.scrollTop > 0 && element.scrollHeight > element.clientHeight) { element.scrollTo({ top: 0, behavior: "smooth" }); moved = true; }
+    }
+    return moved;
+  }
+  /** Leaving a tab for another one from a sheet: park this tab's history and start the new tab with its own. */
+  async function phoneOpen(tab: PhoneTabId, open: () => unknown) {
+    const leaving = untrack(() => phoneViewTab ?? lastPhoneTab);
+    const switching = phone && leaving !== tab;
+    if (switching) { savePhoneTabStack(leaving); backRoutes = []; forwardRoutes = []; }
+    await open();
+    if (switching && !restoringRoute) { backRoutes = []; forwardRoutes = []; }
+  }
+  async function selectPhoneTab(tab: PhoneTabId) {
+    if (restoringRoute) return;
+    if (tab === "more" || tab === "playlists") {
+      const same = phoneMoreOpen && phoneSheetMode === tab;
+      phoneSheetMode = tab;
+      phoneMoreOpen = !same;
+      return;
+    }
+    const wasOpen = phoneMoreOpen;
     phoneMoreOpen = false;
     if (showFullNowPlaying) showFullNowPlaying = false;
     if (showQueue || showPlayingInfo) openPlayerPanel(null);
-    if (tab === "home") void openPlaylist("history");
-    else if (tab === "library") {
+    const leaving = untrack(() => phoneViewTab ?? lastPhoneTab);
+    if (tab === leaving) {
+      if (wasOpen) return;
+      // Tapping the active tab scrolls it to the top; already at the top, it returns to the tab's first page.
+      if (scrollPhoneTabToTop() || !backRoutes.length) return;
+      backRoutes = []; forwardRoutes = [];
+      phoneTabStacks.delete(tab);
+    } else {
+      savePhoneTabStack(leaving);
+      const saved = phoneTabStacks.get(tab);
+      if (saved) {
+        backRoutes = saved.back; forwardRoutes = saved.forward;
+        try { await restoreRoute(saved.route, false); } catch (failure) { setNotice(safePreviewError(failure)); }
+        return;
+      }
+      backRoutes = []; forwardRoutes = [];
+    }
+    if (tab === "library") {
       if (view === "library" && (libraryBrowser.tab !== "tracks" || libraryBrowser.entity)) navigateLibraryBrowser(initialLibraryBrowserState());
-      if (view !== "library" || librarySource !== "all") void chooseLibrarySource("all");
-    } else if (view !== tab) void navigate(tab);
+      if (view !== "library" || librarySource !== "all") await chooseLibrarySource("all");
+    } else if (view !== tab) await navigate(tab, false);
+    // A tab's first page has nothing behind it: back never leaves for another tab.
+    if (!restoringRoute) { backRoutes = []; forwardRoutes = []; }
   }
+  // "Recently played" row at the top of the phone Library: the latest distinct tracks from the history.
+  let phoneRecent = $state<Track[]>([]);
+  let phoneRecentRequest = 0;
+  async function loadPhoneRecent() {
+    const request = ++phoneRecentRequest;
+    try {
+      const page = await call<{ items: { track: Track }[] }>("search_playback_history", { options: { availability: "all", query: "", provider: null, stationId: null, from: null, to: null, sort: "newest", sortField: "sourceOrder", direction: "desc", minDurationSeconds: null, maxDurationSeconds: null, limit: 40, offset: 0 } });
+      if (request !== phoneRecentRequest) return;
+      const seen = new Set<string>();
+      phoneRecent = page.items.map(item => item.track).filter(track => !seen.has(track.id) && seen.add(track.id)).slice(0, 12);
+    } catch { if (request === phoneRecentRequest) phoneRecent = []; }
+  }
+  const SWIPE_HINT_KEY = "burrata.phone.swipeHintSeen";
+  let swipeHintSeen = $state((() => { try { return localStorage.getItem(SWIPE_HINT_KEY) === "1"; } catch { return true; } })());
+  function dismissSwipeHint() { swipeHintSeen = true; try { localStorage.setItem(SWIPE_HINT_KEY, "1"); } catch { /* storage can be unavailable */ } }
+  const phoneRecentVisible = $derived(phone && view === "library" && libraryBrowser.tab === "tracks" && !libraryBrowser.entity && librarySource === "all");
+  $effect(() => { if (!phoneRecentVisible || startupPending) return; void playingTrack?.id; untrack(() => { void loadPhoneRecent(); }); });
+  // Mini-player: swipe up opens Now Playing. Now Playing: swipe the artwork left or right for next or previous.
+  $effect(() => {
+    if (!phone) return;
+    const bar = document.querySelector<HTMLElement>("footer.player");
+    if (!bar) return;
+    const action = swipeUp(bar, { onSwipeUp: () => { if (playingTrack && !showFullNowPlaying) { infoTrack = null; openPlayerPanel(null); showFullNowPlaying = true; } }, enabled: true });
+    return () => action.destroy();
+  });
+  $effect(() => {
+    if (!phone || !showFullNowPlaying) return;
+    let action: { destroy(): void } | undefined;
+    let cancelled = false;
+    // The Now Playing view loads lazily: wait for its artwork stage.
+    const attach = (tries: number) => {
+      if (cancelled) return;
+      const stage = document.querySelector<HTMLElement>(".now-playing-view .artwork-stage");
+      if (!stage) { if (tries > 0) setTimeout(() => attach(tries - 1), 100); return; }
+      action = touchGestures(stage, { onSwipeLeft: () => void advanceQueue(1), onSwipeRight: () => void advanceQueue(-1), threshold: 64 });
+    };
+    attach(30);
+    return () => { cancelled = true; action?.destroy(); };
+  });
   /** One history entry per open sheet, so the back gesture closes the top sheet first. */
   function backLayer(open: () => boolean, close: () => void) {
     $effect(() => {
@@ -10377,13 +10470,13 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
 <!-- Keep the compact rail and 280px pane minimums in sync with the 624px docking rule in desktop-layout.css. -->
 <div class:light={settings.theme === "light" || settings.theme === "system" && systemLight} class:has-player-panel={showPlayingInfo || showQueue} class:phone class:phone-np={phone && showFullNowPlaying} class:phone-more={phone && phoneMoreOpen} class="app-shell" inert={startupPending} aria-busy={startupPending} style={`--player-height: ${playerHeight}px; --library-sidebar-width:${sidebarLayoutWidth}px; --info-panel-width:clamp(280px, calc(${screenWidth - 280}px - var(--library-sidebar-width)), ${infoPanelWidth}px)`}>
   {#if !showFullNowPlaying}<a class="skip-navigation" href="#main-content">Skip to main content</a>{/if}
-  <LibrarySidebar bind:drawerRequested={phoneMoreOpen} inert={showFullNowPlaying} call={startupPending && !startupError ? undefined : call} signedInSources={signedInSidebarSources} showAccountPlaylists={sidebarLayout.showAccountPlaylists} onRemotePlaylist={(source,url) => void openRemotePlaylist(source,url)} compact={sidebarCompact} drawerMode={sidebarNarrow} onToggleCollapsed={toggleSidebarCollapsed} favoritesPlaylistId={playlistPreferences.favoritesPlaylistId} playlistNames={sidebarLayout.names??{}} onRadioContext={(station,event)=>radioActions={station,anchor:{x:event.clientX,y:event.clientY}}} {radioStations} activeRadioStationId={selectedRadioStationId} {playingRadioStationId} radioPaused={paused} onRadioStation={selectRadioStation} onAddRadio={()=>{showAddRadio=true;}} width={sidebarWidth} onWidthChange={(width)=>saveLayoutWidth("sidebar",width)} {view} collections={namedCollections} browserImports={sidebarImports} {localPlaylistIds} activeSource="all" activeCollectionId={view === "collections" || view === "charts" ? collectionId : ""}
+  <LibrarySidebar bind:drawerRequested={phoneMoreOpen} sheetMode={phoneSheetMode} onLibraryTab={(tab) => void phoneOpen("library", async () => { if (view !== "library") await navigate("library", false); switchLibraryTab(tab); })} onSettingsCategory={(category) => void phoneOpen("more", async () => { await navigate("settings"); await openSettingsCategory(category); })} inert={showFullNowPlaying} call={startupPending && !startupError ? undefined : call} signedInSources={signedInSidebarSources} showAccountPlaylists={sidebarLayout.showAccountPlaylists} onRemotePlaylist={(source,url) => void openRemotePlaylist(source,url)} compact={sidebarCompact} drawerMode={sidebarNarrow} onToggleCollapsed={toggleSidebarCollapsed} favoritesPlaylistId={playlistPreferences.favoritesPlaylistId} playlistNames={sidebarLayout.names??{}} onRadioContext={(station,event)=>radioActions={station,anchor:{x:event.clientX,y:event.clientY}}} {radioStations} activeRadioStationId={selectedRadioStationId} {playingRadioStationId} radioPaused={paused} onRadioStation={selectRadioStation} onAddRadio={()=>{showAddRadio=true;}} width={sidebarWidth} onWidthChange={(width)=>saveLayoutWidth("sidebar",width)} {view} collections={namedCollections} browserImports={sidebarImports} {localPlaylistIds} activeSource="all" activeCollectionId={view === "collections" || view === "charts" ? collectionId : ""}
     onDirectoryBrowser={() => { directoryBrowserVisited = true; if (view !== "directory-browser") void navigate("directory-browser"); }}
     selectedFolder={view === "directory-browser" ? directoryLocation : null} rootsRevision={directoryRootsRevision} onSelectFolder={browseFolder} onRootsChanged={() => directoryRootsRevision++}
     onNavigate={(next) => { if (next === "library") { if (view === "library" && (libraryBrowser.tab !== "tracks" || libraryBrowser.entity)) navigateLibraryBrowser(initialLibraryBrowserState()); if (view !== "library" || librarySource !== "all") void chooseLibrarySource("all"); } else if (view !== next || (next === "search" && searchRelease)) void navigate(next as View); }}
-    onPlaylist={(id) => { if (id === DOWNLOADS_PLAYLIST_ID && serverClient() && !capabilities().tauri) { openPlayerPanel("downloads"); void refreshJobs(); } else void openPlaylist(id); }} onPlaylistContext={(id, event) => { const collection = namedCollections.find(item => item.id === id)??(["favorites","history"].includes(id)?{id,name:sidebarLayout.names?.[id]??(id==="favorites"?"Liked Songs":"History"),trackCount:0}:null); if (collection) playlistActions = { collection, anchor: { x: event.clientX, y: event.clientY } }; }} onSource={(source) => source === "spotify" || source === "youtube" ? void searchProviderPlaylists(source) : void browseProviderCharts(source)}
+    onPlaylist={(id) => { if (id === DOWNLOADS_PLAYLIST_ID && serverClient() && !capabilities().tauri) { openPlayerPanel("downloads"); void refreshJobs(); } else void phoneOpen("playlists", () => openPlaylist(id)); }} onPlaylistContext={(id, event) => { const collection = namedCollections.find(item => item.id === id)??(["favorites","history"].includes(id)?{id,name:sidebarLayout.names?.[id]??(id==="favorites"?"Liked Songs":"History"),trackCount:0}:null); if (collection) playlistActions = { collection, anchor: { x: event.clientX, y: event.clientY } }; }} onSource={(source) => source === "spotify" || source === "youtube" ? void searchProviderPlaylists(source) : void browseProviderCharts(source)}
     sections={sidebarLayout.sections} assignments={sidebarLayout.assignments} onCreateSection={createSection} onRenameSection={renameSection} onDeleteSection={deleteSection} onMovePlaylist={movePlaylistToSection} onCreatePlaylist={(sectionId)=>void createNewPlaylist(sectionId)}
-    onImport={() => void createNewPlaylist()} onSettings={() => void navigate("settings")} settingsBadge={ytSupportBadge} onDownloads={() => { openPlayerPanel("downloads"); void refreshJobs(); }}
+    onImport={() => void createNewPlaylist()} onSettings={() => void phoneOpen("more", () => navigate("settings"))} settingsBadge={ytSupportBadge} onDownloads={() => { openPlayerPanel("downloads"); void refreshJobs(); }}
     activeJobs={jobs.filter((job) => !["completed", "failed", "cancelled", "waiting_for_source", "interrupted"].includes(job.state)).length} />
   <main id="main-content" data-view={view} tabindex="-1" inert={showFullNowPlaying}>
     {#if workspaceTabs.length > 1}
@@ -11029,6 +11122,9 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
         </section>{/if}
         {#if librarySource === "local" || localFilter === "local"}<div class="local-playlist-region"><LocalPlaylistFiles {settings} onSettings={() => void navigate("settings")} onImported={(created) => { void run(async () => { collections = await call<Collection[]>("list_collections"); await openPlaylist(created.id); }); }} /></div>{/if}
       {/if}
+      {#if phoneRecentVisible && phoneRecent.length}<PhoneRecentlyPlayed tracks={phoneRecent} onSeeAll={() => void phoneOpen("playlists", () => openPlaylist("history"))}
+        onPlay={(track, index) => void startPreview(track, false, false, phoneRecent, index)} />{/if}
+      {#if phone && !swipeHintSeen && view === "library" && sorted.length}<div class="phone-swipe-hint" role="note"><span>Swipe a row right to play it next, left to add it to the queue. Press and hold for more.</span><button type="button" onclick={dismissSwipeHint}>Got it</button></div>{/if}
       <div class="workspace" class:track-info-open={showTrackDetails} class:other-panel={showPlayingInfo || showQueue || showDownloads}>
         <section class="track-area">
           {#snippet mainTrackFilters()}
@@ -11684,9 +11780,10 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       translationEnabled={lyricsTranslationEnabled} translationCredentialPresent={lyricsTranslationCredentialPresent} translateLyrics={translateCurrentTrackLyrics} />
   {/if}
   {#if phone && showFullNowPlaying}<div class="phone-sheet-handle phone-np-handle" use:dragToDismiss={{ onDismiss: () => { showFullNowPlaying = false; }, sheetSelector: ".now-playing-view" }}><button type="button" aria-label="Close Now Playing" onclick={() => { showFullNowPlaying = false; }}><svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></button></div>{/if}
-  <PhoneTabs active={phoneTab} moreOpen={phoneMoreOpen} badge={ytSupportBadge} onSelect={selectPhoneTab} />
+  <PhoneTabs active={phoneTab} badge={ytSupportBadge} onSelect={(tab) => void selectPhoneTab(tab)} />
   <footer id="burrata-playback-controls" class:immersive-hidden={immersedNowPlaying && !playerRevealed && !showQueue && !showPlayingInfo} aria-label="Playback controls" class="player" class:has-offer={Boolean(webDevice.other)} class:compact={settings.compactPlaybackBar === true} class:radio-live={liveRadioPlayback} data-tier={playbarLayout} bind:offsetHeight={playerHeight} bind:clientWidth={playerWidth}>
     <WebOfferBanner />
+    <div class="mini-progress" aria-hidden="true"><span style:width={`${playerDuration > 0 ? Math.min(100, Math.max(0, (playerPosition / playerDuration) * 100)) : 0}%`}></span></div>
     <div class="now-playing">
       <button class="now-playing-open click-info" aria-label="Show playing track information" disabled={!playingTrack} oncontextmenu={openPlaybarDisplay} onclick={() => { infoTrack = null; if (phone) { openPlayerPanel(null); showFullNowPlaying = Boolean(playingTrack); } else openPlayerPanel("info"); }}>
       <div class="mini-art">

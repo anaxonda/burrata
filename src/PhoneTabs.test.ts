@@ -16,21 +16,28 @@ function render(props: Record<string, unknown>) {
 }
 
 describe("PhoneTabs", () => {
-  it("offers Home, Search, Library, Radio and More and reports the tapped tab", async () => {
+  it("offers Search, Library, Playlists, Radio and More (no Home) and reports the tapped tab", async () => {
     const onSelect = vi.fn();
     const target = render({ active: "library", onSelect });
     await tick();
     const labels = [...target.querySelectorAll("button")].map(button => button.getAttribute("aria-label"));
-    expect(labels).toEqual(["Home", "Search", "Library", "Radio", "More"]);
+    expect(labels).toEqual(["Search", "Library", "Playlists", "Radio", "More"]);
     target.querySelector<HTMLButtonElement>('[aria-label="Radio"]')!.click();
     expect(onSelect).toHaveBeenCalledWith("radio");
     expect(target.querySelector('[aria-current="page"]')?.getAttribute("aria-label")).toBe("Library");
   });
 
-  it("marks More current while its sheet is open instead of the page tab, and shows the update badge", async () => {
-    const target = render({ active: "library", moreOpen: true, badge: true, onSelect: vi.fn() });
+  it("marks the sheet tab current and shows the update badge", async () => {
+    const target = render({ active: "more", badge: true, onSelect: vi.fn() });
     await tick();
     expect(target.querySelector('[aria-current="page"]')?.getAttribute("aria-label")).toBe("More");
     expect(target.querySelector(".phone-tab-badge")).not.toBeNull();
+  });
+
+  it("marks Playlists current while the playlists sheet is open and has no Home tab", async () => {
+    const target = render({ active: "playlists", onSelect: vi.fn() });
+    await tick();
+    expect(target.querySelector('[aria-current="page"]')?.getAttribute("aria-label")).toBe("Playlists");
+    expect(target.querySelector('[aria-label="Home"]')).toBeNull();
   });
 });

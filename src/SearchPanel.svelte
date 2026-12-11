@@ -11,6 +11,7 @@
   import type { Candidate, Chapter, Track } from "./lib/types";
   import { isPlaceholderChapterTitle, validChapterRange } from "./lib/chapters";
   import { call, desktop } from "./lib/api";
+  import { isPhone } from "./lib/phone.svelte";
   import { UPLOADED_FILTERS, compactUploadAge, trackUploadDate, uploadedRequestValue, type UploadedFilter } from "./lib/youtube-upload";
   import { filterTracks, hasComparableTrackSortValue, parseDurationBound, sortTracks, type SortDirection, type TrackSortField } from "./lib/track-sort";
   import { trackSortAvailabilityForSources, trackSortOptionLabelForSources } from "./lib/track-sort-availability";
@@ -135,6 +136,11 @@
   let text = $state("");
   let searchHistory = $state<SearchHistoryEntry[]>([]);
   let searchHistoryOpen = $state(false);
+  // Phone layout: one Filters sheet holds scope, sources, result type, sort and the loaded-track options.
+  const phone = $derived(isPhone());
+  let filtersOpen = $state(false);
+  $effect(() => { if (!phone) filtersOpen = false; });
+  let searchInputElement: HTMLInputElement | null = null;
   let searchHistoryIndex = $state(-1);
   import { groupArtistResults, type ArtistResultEntry, type ArtistResultInput } from "./lib/artist-result-grouping";
   import ProviderLogo from "./ProviderLogo.svelte";
@@ -215,6 +221,10 @@
   let minimumDuration = $state("");
   let uploadedFilter = $state<UploadedFilter>("any");
   let maximumDuration = $state("");
+  const activeFilterCount = $derived(
+    Number(searchMode !== "online") + Number(searchMode === "online" && sourceChoice !== "all") + Number(mergeCatalogs) + Number(kind !== "all")
+    + Number(collectedSort !== "sourceOrder") + Number(Boolean(minimumDuration.trim() || maximumDuration.trim())) + Number(downloadAvailability !== "all")
+    + Number(uploadedFilter !== "any"));
 
   $effect(() => {
     const initial = initialSources;
@@ -384,8 +394,21 @@
     }, 0);
   }
 
+  /** Go/Enter on a soft keyboard submits the search itself, so it never depends on the form's default button. */
+  function submitFromEnter(event: KeyboardEvent) {
+    if (event.key !== "Enter" || event.isComposing || event.defaultPrevented) return;
+    if (artistSuggestionIndex >= 0 && artistSuggestions.length) return;
+    if (searchHistoryOpen && !phone && !text.trim() && searchHistoryIndex >= 0) return;
+    event.preventDefault();
+    cancelArtistSuggestions();
+    searchInputElement?.blur();
+    if (spotifyLink) onOpenSpotifyLink?.(spotifyLink);
+    else if (bandcampPlaylistLink) onOpenBandcampPlaylist?.(bandcampPlaylistLink);
+    else if (text.trim() && selectedSourceIds.length) void runSearch();
+  }
   function handleSearchInputKeys(event: KeyboardEvent) {
     if (event.isComposing) return;
+    if (phone) { submitFromEnter(event); if (event.defaultPrevented) return; }
     if (artistSuggestions.length) {
       const count = artistSuggestions.length;
       if (event.key === "ArrowDown") {
@@ -411,6 +434,8 @@
     }
   }
   onMount(async () => {
+    // Tapping the Search tab on a phone opens the keyboard straight away.
+    if (phone && !initialQuery.trim()) void tick().then(() => searchInputElement?.focus({ preventScroll: true }));
     searchHistory = readSearchHistory(startupReadStorage ?? localStorage);
     try { autoQueueSearchResults = (startupReadStorage ?? localStorage).getItem(AUTO_QUEUE_PREF_KEY) === "true"; } catch { autoQueueSearchResults = false; }
     if (navigationSnapshotKey) return; // App owns the awaited history restoration.
@@ -2068,13 +2093,13 @@
   onfocusin={dismissSourcePickerOutside}
   onkeydown={(event) => { if (sourcePickerOpen && event.key === "Escape") { event.preventDefault(); closeSourcePicker(true); } }}
   onresize={() => closeSourcePicker()} />
-<section class="search-panel" aria-label="Discovery search">
+<section class="search-panel" class:phone-idle={!submitted && !text.trim()} aria-label="Discovery search">
   <div class="search-content" bind:this={searchElement}>
   <form class="search-form" onsubmit={submitSearch}>
     <div class="search-input-wrap">
-      <input aria-label="Search music" role="combobox" aria-autocomplete={artistSuggestionsAvailable ? "list" : "none"}
-        aria-expanded={artistSuggestions.length > 0 || (searchHistoryOpen && !text.trim())}
-        aria-controls={artistSuggestions.length ? "artist-search-suggestions" : searchHistoryOpen && !text.trim() ? "search-history-menu" : undefined}
+      <input bind:this={searchInputElement} aria-label="Search music" role="combobox" type={phone ? "search" : undefined} inputmode="search" enterkeyhint="search" autocomplete="off" autocapitalize="off" spellcheck="false" aria-autocomplete={artistSuggestionsAvailable ? "list" : "none"}
+        aria-expanded={artistSuggestions.length > 0 || (searchHistoryOpen && !phone && !text.trim())}
+        aria-controls={artistSuggestions.length ? "artist-search-suggestions" : searchHistoryOpen && !phone && !text.trim() ? "search-history-menu" : undefined}
         aria-activedescendant={artistSuggestionIndex >= 0 ? `artist-search-suggestion-${artistSuggestionIndex}` : searchHistoryOpen && !text.trim() && searchHistoryIndex >= 0 ? `search-history-item-${searchHistoryIndex}` : undefined}
         onfocus={() => { searchInputFocused = true; if (!text.trim() && searchHistory.length) searchHistoryOpen = true; }}
         onblur={closeSearchPopupsOnBlur} onkeydown={handleSearchInputKeys} bind:value={text} oninput={updateSearchInput}
@@ -2093,16 +2118,25 @@
             </li>
           {/each}
         </ul>
-      {:else if searchHistoryOpen && !text.trim() && searchHistory.length}<div id="search-history-menu" class="search-history-menu" role="listbox" aria-label="Recent searches">
+      {:else if searchHistoryOpen && !phone && !text.trim() && searchHistory.length}<div id="search-history-menu" class="search-history-menu" role="listbox" aria-label="Recent searches">
         <div class="search-history-heading"><strong>Recent searches</strong><button type="button" class="clear-search-history" onclick={clearSearchHistory}>Clear history</button></div>
         {#each searchHistory as entry, index (entry.query.toLocaleLowerCase())}<div class="search-history-row" role="option" aria-selected={searchHistoryIndex === index}><button id={`search-history-item-${index}`} class="history-query" type="button" tabindex="-1" onclick={() => restoreSearchHistory(entry)}>{entry.query}<small>{entry.mode === "library" ? "My library" : entry.sourceChoice === "merged" ? "Merged catalogs" : entry.sourceChoice === "custom" ? "Selected sources" : entry.sourceChoice === "all" ? "All online sources" : sources.find(source => source.id === entry.sourceChoice)?.name ?? "Online"} · {kinds.find(option => option.id === entry.kind)?.label ?? "All"}</small></button><button class="remove-search-history" type="button" aria-label={`Remove ${entry.query} from search history`} title="Remove recent search" onclick={() => removeHistoryEntry(entry)}>×</button></div>{/each}
       </div>{/if}
     </div>
     <button class="primary" type="submit" disabled={!spotifyLink && !bandcampPlaylistLink && (!text.trim() || !activeSourceIds().length)}>{spotifyLink ? `Open Spotify ${spotifyLink.kind}` : bandcampPlaylistLink ? "Open Bandcamp playlist" : "Search"}</button>
-    {#if Object.values(statuses).some(status => status === "Searching…" || status === "Loading more…" || status.endsWith("…"))}<button type="button" onclick={cancel}>Cancel</button>{/if}
+    {#if Object.values(statuses).some(status => status === "Searching…" || status === "Loading more…" || status.endsWith("…"))}<button type="button" class="phone-cancel" onclick={cancel}>Cancel</button>{/if}
+    <button type="button" class="phone-filters-open" aria-haspopup="dialog" aria-expanded={filtersOpen} onclick={() => filtersOpen = true}>Filters{#if activeFilterCount}<span class="phone-filters-badge" aria-label={`${activeFilterCount} active`}>{activeFilterCount}</span>{/if}</button>
   </form>
+  {#if phone && !text.trim() && !submitted && searchHistory.length}
+    <section class="phone-recent-searches" aria-label="Recent searches">
+      <div class="phone-recent-searches-head"><h3>Recent searches</h3><button type="button" class="clear-search-history" onclick={clearSearchHistory}>Clear</button></div>
+      <ul>{#each searchHistory.slice(0, 12) as entry (entry.query.toLocaleLowerCase())}<li><button type="button" class="phone-recent-chip" onclick={() => restoreSearchHistory(entry)}>{entry.query}</button></li>{/each}</ul>
+    </section>
+  {/if}
+  {#if filtersOpen}<button type="button" class="phone-sheet-scrim" aria-label="Close filters" onclick={() => filtersOpen = false}></button>{/if}
   {#if navigationNotice}<p role="status" class="navigation-notice">{navigationNotice}</p>{/if}
-  <div class="search-toolbar">
+  <div class="search-toolbar" class:phone-sheet-open={filtersOpen}>
+  <div class="phone-sheet-head"><strong>Filters</strong><button type="button" onclick={() => filtersOpen = false}>Done</button></div>
   <div class="primary-controls-toolbar">
   <div class="scope-controls">
     <div class="search-mode section-switcher" role="group" aria-label="Search scope">
@@ -2168,7 +2202,7 @@
     <fieldset class="track-controls">
       <legend class="sr-only">Loaded track controls</legend>
     <div class="collection-controls" role="group" aria-label="Loaded track ordering">
-    <label>Sort <select aria-label="Sort loaded tracks" bind:value={collectedSort}><option value="sourceOrder">Source order</option><option value="title" disabled={!loadedSortAvailability.title}>{trackSortOptionLabelForSources(loadedSortAvailability, "title", "Title", loadedSortSources)}</option><option value="artist" disabled={!loadedSortAvailability.artist}>{trackSortOptionLabelForSources(loadedSortAvailability, "artist", "Artist", loadedSortSources)}</option><option value="album" disabled={!loadedSortAvailability.album}>{trackSortOptionLabelForSources(loadedSortAvailability, "album", "Album", loadedSortSources)}</option><option value="duration" disabled={!loadedSortAvailability.duration}>{trackSortOptionLabelForSources(loadedSortAvailability, "duration", "Duration", loadedSortSources)}</option><option value="releaseDate" disabled={!releaseDateSortAvailable} title={releaseDateSortAvailable ? undefined : "No dates for these results"}>{trackSortOptionLabelForSources(loadedSortAvailability, "releaseDate", "Release date", loadedSortSources)}</option><option value="dateAdded" disabled={!loadedSortAvailability.dateAdded}>{trackSortOptionLabelForSources(loadedSortAvailability, "dateAdded", "Date added", loadedSortSources)}</option><option value="bpm" disabled={!loadedSortAvailability.bpm}>{trackSortOptionLabelForSources(loadedSortAvailability, "bpm", "BPM", loadedSortSources)}</option><option value="key" disabled={!loadedSortAvailability.key}>{trackSortOptionLabelForSources(loadedSortAvailability, "key", "Key", loadedSortSources)}</option><option value="plays" disabled={!loadedSortAvailability.plays}>{trackSortOptionLabelForSources(loadedSortAvailability, "plays", "Plays", loadedSortSources)}</option><option value="views" disabled={!loadedSortAvailability.views}>{trackSortOptionLabelForSources(loadedSortAvailability, "views", "Views", loadedSortSources)}</option></select></label>
+    <label>Sort <select aria-label="Sort loaded tracks" bind:value={collectedSort}><option value="sourceOrder">Source order</option><option value="title" disabled={!loadedSortAvailability.title} hidden={phone && !loadedSortAvailability.title}>{trackSortOptionLabelForSources(loadedSortAvailability, "title", "Title", loadedSortSources)}</option><option value="artist" disabled={!loadedSortAvailability.artist} hidden={phone && !loadedSortAvailability.artist}>{trackSortOptionLabelForSources(loadedSortAvailability, "artist", "Artist", loadedSortSources)}</option><option value="album" disabled={!loadedSortAvailability.album} hidden={phone && !loadedSortAvailability.album}>{trackSortOptionLabelForSources(loadedSortAvailability, "album", "Album", loadedSortSources)}</option><option value="duration" disabled={!loadedSortAvailability.duration} hidden={phone && !loadedSortAvailability.duration}>{trackSortOptionLabelForSources(loadedSortAvailability, "duration", "Duration", loadedSortSources)}</option><option value="releaseDate" disabled={!releaseDateSortAvailable} hidden={phone && !releaseDateSortAvailable} title={releaseDateSortAvailable ? undefined : "No dates for these results"}>{trackSortOptionLabelForSources(loadedSortAvailability, "releaseDate", "Release date", loadedSortSources)}</option><option value="dateAdded" disabled={!loadedSortAvailability.dateAdded} hidden={phone && !loadedSortAvailability.dateAdded}>{trackSortOptionLabelForSources(loadedSortAvailability, "dateAdded", "Date added", loadedSortSources)}</option><option value="bpm" disabled={!loadedSortAvailability.bpm} hidden={phone && !loadedSortAvailability.bpm}>{trackSortOptionLabelForSources(loadedSortAvailability, "bpm", "BPM", loadedSortSources)}</option><option value="key" disabled={!loadedSortAvailability.key} hidden={phone && !loadedSortAvailability.key}>{trackSortOptionLabelForSources(loadedSortAvailability, "key", "Key", loadedSortSources)}</option><option value="plays" disabled={!loadedSortAvailability.plays} hidden={phone && !loadedSortAvailability.plays}>{trackSortOptionLabelForSources(loadedSortAvailability, "plays", "Plays", loadedSortSources)}</option><option value="views" disabled={!loadedSortAvailability.views} hidden={phone && !loadedSortAvailability.views}>{trackSortOptionLabelForSources(loadedSortAvailability, "views", "Views", loadedSortSources)}</option></select></label>
     <button type="button" aria-label="Toggle loaded track sort direction" onclick={() => collectedDirection = collectedDirection === "asc" ? "desc" : "asc"}>{collectedDirection === "asc" ? "Ascending" : "Descending"}</button>
 
 
