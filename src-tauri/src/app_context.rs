@@ -152,6 +152,29 @@ impl burrata_engine::host::EngineHost for TauriAppContext {
         let ctx = self.clone();
         Box::pin(async move { crate::cache_artwork_with(&ctx, url).await })
     }
+
+    fn server_track_artwork(
+        &self,
+        track_id: String,
+    ) -> futures_util::future::BoxFuture<'static, Result<Option<String>, String>> {
+        let ctx = self.clone();
+        let service = with_app_state(self, |state| {
+            if track_id.starts_with("jellyfin:") {
+                Some(state.jellyfin.clone())
+            } else if track_id.starts_with("subsonic:") {
+                Some(state.subsonic.clone())
+            } else {
+                None
+            }
+        })
+        .flatten();
+        Box::pin(async move {
+            let Some(service) = service else {
+                return Ok(None);
+            };
+            crate::cache_server_track_artwork(&ctx, &service, &track_id).await
+        })
+    }
 }
 
 /// Adapts the webview audio relay to the engine's transport trait.

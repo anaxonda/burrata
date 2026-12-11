@@ -8,6 +8,24 @@ type Call = <T = unknown>(command: string, args?: Record<string, unknown>) => Pr
 const key = (value: string | null | undefined) =>
   (value ?? "").normalize("NFKC").toLowerCase().replace(/\s*[([].*?[)\]]\s*/g, " ").replace(/[^\p{L}\p{N}]+/gu, " ").trim();
 
+const SOUNDTRACK_PREFIX = /^(?:(?:original|official)\s+)?(?:(?:motion\s+picture|movie|film|tv|game)\s+)?(?:soundtrack|ost|score)\s*[-:\u2013\u2014]\s*|^music\s+from\s+(?:the\s+)?(?:motion\s+picture|film|movie|series)\s+(?:of\s+)?/;
+const SOUNDTRACK_SUFFIX = /\s*(?:[-:\u2013\u2014]\s*)?(?:(?:the\s+)?(?:original|official)\s+)?(?:(?:motion\s+picture|movie|film|tv|game)\s+)?(?:soundtrack|ost|score)\s*$/;
+const COMPILATION_HINT = /soundtrack|\bost\b|motion picture|original score|music from|compilation|various/i;
+
+/** Album title key that ignores "Soundtrack - X" / "X (Original Motion Picture Soundtrack)" / "X OST" decoration. */
+export function albumKey(value: string | null | undefined): string {
+  const text = (value ?? "").normalize("NFKC").toLowerCase().replace(/\s*[([].*?[)\]]\s*/g, " ").trim();
+  const bare = text.replace(SOUNDTRACK_PREFIX, "").replace(SOUNDTRACK_SUFFIX, "").trim();
+  return (bare || text).replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+}
+
+const isVariousArtists = (value: string | null | undefined) => /^(?:various(?:\s+artists)?|v\.?\s?a\.?)$/i.test((value ?? "").trim());
+
+/** Whether a track's album looks like a soundtrack or compilation (credited to Various Artists). */
+export function isCompilationAlbum(album: string | null | undefined, albumArtist?: string | null): boolean {
+  return isVariousArtists(albumArtist) || COMPILATION_HINT.test(album ?? "");
+}
+
 function httpsUrl(value: unknown): string | null {
   if (typeof value !== "string") return null;
   try {
@@ -52,14 +70,16 @@ export function catalogCoverUrls(track: Track): string[] {
 }
 
 /** A cover from album search results whose title and artist match the track. */
-export function matchingAlbumCover(items: readonly ArtistReleaseRef[], artist: string, album: string): string | null {
-  const wantedAlbum = key(album);
-  const wantedArtists = new Set(artistCreditNames(artist).map(key).filter(Boolean));
+export function matchingAlbumCover(items: readonly ArtistReleaseRef[], artist: string, album: string, options: { alsoArtist?: string; compilation?: boolean } = {}): string | null {
+  const wantedAlbum = albumKey(album);
+  const wantedArtists = new Set([artist, options.alsoArtist ?? ""].flatMap(name => artistCreditNames(name)).map(key).filter(Boolean));
   if (!wantedAlbum || !wantedArtists.size) return null;
   for (const item of items.slice(0, 25)) {
-    if (key(item.title) !== wantedAlbum) continue;
-    const credited = item.credits.flatMap(credit => artistCreditNames(credit.creditedAs || credit.name)).map(key);
-    if (!credited.some(name => wantedArtists.has(name))) continue;
+    if (albumKey(item.title) !== wantedAlbum) continue;
+    const credits = item.credits.flatMap(credit => [credit.creditedAs || credit.name]);
+    const credited = credits.flatMap(name => artistCreditNames(name)).map(key);
+    // Soundtracks and compilations are credited to "Various Artists" on the release.
+    if (!credited.some(name => wantedArtists.has(name)) && !(options.compilation && credits.some(isVariousArtists))) continue;
     const url = (item.artworkUrls ?? []).map(httpsUrl).find(Boolean) ?? musicBrainzCover(item.sourceUrl);
     if (url) return url;
   }
@@ -77,6 +97,7 @@ export async function findPlayingCover(track: Track, candidate: Candidate | null
   const catalog = catalogCoverUrls(track)[0];
   if (catalog) return catalog;
   const album = track.album?.trim(), artist = (track.albumArtist?.trim() || track.artist).trim();
+  const compilation = isCompilationAlbum(album, track.albumArtist);
   if (album && artist && isCurrent()) {
     try {
       const cached = await call<{ destination?: { release?: ArtistReleaseRef } } | null>("get_cached_track_album", { track });
@@ -85,9 +106,20 @@ export async function findPlayingCover(track: Track, candidate: Candidate | null
       if (url) return url;
     } catch { /* Fall through to a search. */ }
     if (!isCurrent()) return null;
+    const queries = [`${artist} ${album}`, ...(compilation ? [albumKey(album)] : [])].filter((query, index, all) => query && all.indexOf(query) === index);
+    for (const query of queries) {
+      if (!isCurrent()) return null;
+      try {
+        const page = await call<{ items?: ArtistReleaseRef[] }>("search_albums", { query, page: 1, candidateOnly: true });
+        const url = Array.isArray(page?.items) ? matchingAlbumCover(page.items, artist, album, { alsoArtist: track.artist, compilation }) : null;
+        if (url) return url;
+      } catch { /* Try the next search. */ }
+    }
+  }
+  // Last resort: an exact artist + title recording match (never a near match).
+  if (track.artist.trim() && track.title.trim() && isCurrent()) {
     try {
-      const page = await call<{ items?: ArtistReleaseRef[] }>("search_albums", { query: `${artist} ${album}`, page: 1, candidateOnly: true });
-      const url = Array.isArray(page?.items) ? matchingAlbumCover(page.items, artist, album) : null;
+      const url = httpsUrl(await call<string | null>("lookup_recording_artwork", { artist: track.artist, title: track.title }));
       if (url) return url;
     } catch { /* Fall through to the source thumbnail. */ }
   }

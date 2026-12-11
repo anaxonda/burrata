@@ -9,6 +9,26 @@ const ARTIST_ID: &str = "44444444444444444444444444444444";
 const SERVER_ID: &str = "55555555555555555555555555555555";
 const PNG_HEADER: &[u8] = b"\x89PNG\r\n\x1a\n";
 
+struct ArtworkDirContext(std::path::PathBuf);
+impl crate::app_context::AppContext for ArtworkDirContext {
+    fn events(&self) -> Arc<dyn crate::app_context::EventSink> {
+        crate::app_context::RecordingEventSink::new()
+    }
+    fn app_data_dir(&self) -> Result<std::path::PathBuf, String> {
+        Ok(self.0.clone())
+    }
+    fn restart(&self) {}
+    fn allow_asset_file(&self, _: &std::path::Path) -> Result<(), String> {
+        Ok(())
+    }
+    fn asset_file_allowed(&self, _: &std::path::Path) -> bool {
+        true
+    }
+    fn visit_app_state(&self, _: &mut dyn FnMut(&crate::AppState)) -> bool {
+        false
+    }
+}
+
 fn assert_authenticated(headers: &HeaderMap) {
     let value = headers[header::AUTHORIZATION].to_str().unwrap();
     assert!(value.starts_with("MediaBrowser "));
@@ -221,8 +241,22 @@ async fn jellyfin_refresh_publishes_scoped_library_and_plays_through_native_rela
             STANDARD.encode(PNG_HEADER)
         ))
     );
+    // The server cover becomes a local cached file (no token or server URL).
+    let ctx = ArtworkDirContext(root.path().to_path_buf());
+    let cached = crate::cache_server_track_artwork(&ctx, &service, &track.id)
+        .await
+        .unwrap()
+        .expect("server cover cached");
+    assert_eq!(std::fs::read(&cached).unwrap(), PNG_HEADER);
+    assert!(cached.starts_with(&*root.path().join("artwork").to_string_lossy()));
+    assert!(!cached.contains("jellyfin-example-token"));
     album_removed.store(true, Ordering::Relaxed);
     assert!(service.track_artwork(&track.id).await.unwrap().is_none());
+    // No server image: nothing is cached, so the cover finder takes over.
+    assert!(crate::cache_server_track_artwork(&ctx, &service, &track.id)
+        .await
+        .unwrap()
+        .is_none());
     album_removed.store(false, Ordering::Relaxed);
 
     let resolved = service.resolve(track, &Settings::default()).await.unwrap();

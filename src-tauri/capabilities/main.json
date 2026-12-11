@@ -311,6 +311,7 @@
     "allow-set-jellyfin-preferences",
     "allow-browse-jellyfin",
     "allow-get-jellyfin-track-artwork",
+    "allow-lookup-recording-artwork",
     "allow-register-browser-host",
     "allow-unregister-browser-host",
     "allow-youtube-support-status",
