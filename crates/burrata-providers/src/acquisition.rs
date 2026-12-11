@@ -25098,4 +25098,120 @@ echo "$result"
         assert!(state.finish(2_000).unwrap());
         assert!(state.begin(1_999).is_err());
     }
+
+    fn real_topic_request(album: &str) -> Track {
+        Track {
+            provider: "spotify".into(),
+            id: "743tBVpNVYORtMFMcDUUP9".into(),
+            title: "Piano Concerto No. 2 in C Minor, Op. 18: II. Adagio sostenuto".into(),
+            artist:
+                "Sergei Rachmaninoff, Anna Fedorova, Nordwestdeutsche Philharmonie, Laércio Diniz"
+                    .into(),
+            album: Some(album.into()),
+            duration_seconds: Some(728.8),
+            ..Track::default()
+        }
+    }
+
+    #[test]
+    fn real_rachmaninoff_topic_extraction_is_the_official_release() {
+        use crate::recording_match::{assess, MatchAction, MatchLevel, MatchStage};
+        let info: Value = serde_json::from_str(include_str!(
+            "../../../src-tauri/tests/fixtures/youtube-topic-rachmaninoff-fedorova-info.json"
+        ))
+        .unwrap();
+        let request = real_topic_request("Rachmaninoff: Piano Concerto No. 2, Cello Sonata");
+        let mut candidate = candidate_from_json(&info, "youtube");
+        let fields = extractor_identity_fields(&candidate, &info);
+        candidate.source_metadata = fields.source_metadata;
+        let a = assess(
+            &request,
+            &candidate,
+            MatchLevel::Balanced,
+            MatchStage::Resolved,
+        );
+        assert_eq!(a.action, MatchAction::Accept, "{a:?}");
+
+        // The same extraction shape from another album by a credited orchestra
+        // (the live SPgIMPXUqpo candidate) is a different recording.
+        let mut other = info.clone();
+        other["channel"] = "Nordwestdeutsche Philharmonie - Topic".into();
+        other["uploader"] = "Nordwestdeutsche Philharmonie - Topic".into();
+        other["artist"] = "Nordwestdeutsche Philharmonie".into();
+        other["artists"] = serde_json::json!(["Nordwestdeutsche Philharmonie"]);
+        other["album"] = "Rachmaninoff: Complete Piano Concertos".into();
+        let description = other["description"].as_str().unwrap().replace(
+            "Rachmaninoff: Piano Concerto No. 2, Cello Sonata",
+            "Rachmaninoff: Complete Piano Concertos",
+        );
+        other["description"] = description.into();
+        let mut wrong = candidate_from_json(&other, "youtube");
+        wrong.source_metadata = extractor_identity_fields(&wrong, &other).source_metadata;
+        let a = assess(&request, &wrong, MatchLevel::Balanced, MatchStage::Resolved);
+        assert_ne!(a.action, MatchAction::Accept, "{a:?}");
+    }
+
+    #[test]
+    fn real_lphil_marion_live_official_upload_is_the_requested_performance() {
+        use crate::recording_match::{assess, MatchLevel, MatchStage};
+        let info: Value = serde_json::from_str(include_str!(
+            "../../../src-tauri/tests/fixtures/youtube-lphil-marion-live-info.json"
+        ))
+        .unwrap();
+        let request = Track {
+            provider: "deezer".into(),
+            id: "deezer:4364601611".into(),
+            title: "Marion's Theme (From \"Raiders of the Lost Ark\" / Live at Walt Disney Concert Hall, Los Angeles / 2019)".into(),
+            version: Some("(From \"Raiders of the Lost Ark\" / Live at Walt Disney Concert Hall, Los Angeles / 2019)".into()),
+            artist: "Los Angeles Philharmonic".into(),
+            album: Some("\"Dudamel Conducts John Williams Movie Themes\"".into()),
+            duration_seconds: Some(251.0),
+            isrc: Some("DEN961900110".into()),
+            ..Track::default()
+        };
+        let mut candidate = candidate_from_json(&info, "youtube");
+        let fields = extractor_identity_fields(&candidate, &info);
+        candidate.source_metadata = fields.source_metadata;
+        for level in [MatchLevel::Balanced, MatchLevel::Flexible] {
+            let a = assess(&request, &candidate, level, MatchStage::Resolved);
+            assert_eq!(
+                a.action,
+                crate::recording_match::MatchAction::Accept,
+                "{a:?}"
+            );
+        }
+        // A different performance (another date in the distributor's own title)
+        // stays refused.
+        let mut other = info.clone();
+        for field in ["track", "alt_title"] {
+            other[field] = other[field]
+                .as_str()
+                .unwrap()
+                .replace("2019", "2018")
+                .into();
+        }
+        let mut wrong = candidate_from_json(&other, "youtube");
+        wrong.source_metadata = extractor_identity_fields(&wrong, &other).source_metadata;
+        let a = assess(&request, &wrong, MatchLevel::Balanced, MatchStage::Resolved);
+        assert_ne!(
+            a.action,
+            crate::recording_match::MatchAction::Accept,
+            "{a:?}"
+        );
+        // A different length is a different performance too.
+        let mut longer = candidate.clone();
+        longer.source_metadata.as_mut().unwrap()["duration"] = 262.0.into();
+        longer.duration_seconds = Some(262.0);
+        let a = assess(
+            &request,
+            &longer,
+            MatchLevel::Balanced,
+            MatchStage::Resolved,
+        );
+        assert_ne!(
+            a.action,
+            crate::recording_match::MatchAction::Accept,
+            "{a:?}"
+        );
+    }
 }

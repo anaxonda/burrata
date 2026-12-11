@@ -5645,10 +5645,37 @@ mod retained_locator_tests {
             "url":"https://media.googlevideo.com/audio", "acodec":"mp4a.40.2",
             "vcodec":"none", "ext":"m4a", "protocol":"https", "format_id":"140",
         });
-        // Metadata alone never accepts a title carrying an unclassified
-        // annotation. A lead may only become a fingerprint-eligible Resolved
-        // rejection (title, artists and runtime agree, nothing conflicts); the
-        // existing AcoustID step then decides. Returns that rejection.
+        // The distributor's own dated performance title equals the request's
+        // and the runtime is within 2 s: metadata alone proves the recording.
+        // A lead that is only close in runtime (below) stays a
+        // fingerprint-eligible Resolved rejection (title, artists and runtime
+        // agree, nothing conflicts); the existing AcoustID step then decides.
+        let metadata_proof = |info: &Value| {
+            let mut candidate = flat.clone();
+            let audio = acquisition::preview_audio_from_metadata(&candidate, info).unwrap();
+            verify_with_discogs_credit_variant_and_options_traced(
+                &request,
+                &[],
+                &[],
+                None,
+                &mut candidate,
+                &audio,
+                true,
+                MatchLevel::Balanced,
+                &store,
+                None,
+                options.clone(),
+                None,
+            )
+            .is_some()
+        };
+        assert!(metadata_proof(&info), "exact dated distributor title");
+        let mut other_date = info.clone();
+        other_date["track"] = json!(MARION_TITLE.replace("2019", "2018"));
+        assert!(!metadata_proof(&other_date), "another performance date");
+        let mut info = info;
+        info["duration"] = json!(254.0);
+        assert!(!metadata_proof(&info), "runtime 3 s off");
         let eligible = |info: &Value| {
             let events = std::sync::Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
             let sink_events = events.clone();

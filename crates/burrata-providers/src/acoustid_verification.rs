@@ -509,6 +509,13 @@ impl Outcome {
     }
 }
 
+/// Version of the metadata matcher whose rejection a cached non-confirming
+/// verdict was recorded under. A stored "different recording" or "no match"
+/// from an older matcher is ignored and re-verified; a confirmation stays valid
+/// because it names the exact recording. Bump when matching can newly accept
+/// candidates that earlier versions refused.
+const MATCHER_LOGIC_VERSION: u64 = 2;
+
 fn cache_key(source_id: &str, expected: &ExpectedRecording) -> String {
     format!("{source_id}|{}", expected.cache_identity())
 }
@@ -552,6 +559,11 @@ fn lookup_cached_verdict(
 fn read_cached_verdict(store: &Store, key: &str, expected: &ExpectedRecording) -> Option<Verdict> {
     let value = store.retained_acoustid_verification(key).ok().flatten()?;
     let verdict = serde_json::from_value(value["verdict"].clone()).ok()?;
+    if !matches!(verdict, Verdict::Confirmed { .. })
+        && value["matcherVersion"].as_u64() != Some(MATCHER_LOGIC_VERSION)
+    {
+        return None;
+    }
     if let Verdict::Confirmed { recording_id, .. } = &verdict {
         if expected
             .recording_id
@@ -687,7 +699,7 @@ where
     if request.persist_verdict {
         let _ = request.store.set_retained_acoustid_verification(
             &key,
-            &json!({"schemaVersion":1,"source":source,"recording":expected.cache_identity(),
+            &json!({"schemaVersion":1,"matcherVersion":MATCHER_LOGIC_VERSION,"source":source,"recording":expected.cache_identity(),
                 "verdict":verdict,"checkedAt":chrono::Utc::now().to_rfc3339()}),
         );
     }
@@ -1235,6 +1247,52 @@ mod tests {
             run(&store, &track, &uncertain(), Some("test-key"), &transport, &limiter).await,
             Outcome::Verdict { verdict: Verdict::Confirmed { recording_id, .. }, cached: false }
                 if recording_id == REQUESTED
+        ));
+    }
+
+    #[test]
+    fn cached_rejection_from_an_older_matcher_is_ignored_but_current_ones_hold() {
+        let (_directory, store) = store();
+        let track = kunzel();
+        let expected = ExpectedRecording::from_track(&track).unwrap();
+        let key = cache_key(&candidate().id, &expected);
+        let different = Verdict::Different {
+            recording_ids: vec![OTHER.into()],
+        };
+        // Recorded before the matcher version existed (the live Rachmaninoff
+        // failure): re-verify instead of trusting it.
+        store
+            .set_retained_acoustid_verification(&key, &json!({"verdict":different}))
+            .unwrap();
+        assert!(cached_verdict(&store, &track, &candidate()).is_none());
+        store
+            .set_retained_acoustid_verification(
+                &key,
+                &json!({"matcherVersion":MATCHER_LOGIC_VERSION - 1,"verdict":different}),
+            )
+            .unwrap();
+        assert!(cached_verdict(&store, &track, &candidate()).is_none());
+        store
+            .set_retained_acoustid_verification(
+                &key,
+                &json!({"matcherVersion":MATCHER_LOGIC_VERSION,"verdict":different}),
+            )
+            .unwrap();
+        assert_eq!(
+            cached_verdict(&store, &track, &candidate()),
+            Some(different)
+        );
+        // A confirmation names the exact recording and survives any version.
+        let confirmed = Verdict::Confirmed {
+            recording_id: REQUESTED.into(),
+            score: 0.97,
+        };
+        store
+            .set_retained_acoustid_verification(&key, &json!({"verdict":confirmed}))
+            .unwrap();
+        assert!(matches!(
+            cached_verdict(&store, &track, &candidate()),
+            Some(Verdict::Confirmed { .. })
         ));
     }
 

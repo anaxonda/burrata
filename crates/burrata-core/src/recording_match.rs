@@ -3208,6 +3208,7 @@ struct ComparisonFacts {
     topic_full: bool,
     topic_credit_superset_official: bool,
     topic_credit_superset_credits_covered: bool,
+    generated_title_version_proof: bool,
     candidate_version_is_plain: bool,
     contextual_game_title: bool,
     requires_fresh_credit_evidence: bool,
@@ -4781,8 +4782,51 @@ fn build_comparison(
     let mut artists_exact = artist_comparison(MatchLevel::Exact, false);
     let actual_kind = version_kind(&actual_version);
     let requested_kind = version_kind(&requested_semantic);
+    // A distributor-delivered ("Provided to YouTube") release whose own track
+    // title equals the request's full title, annotation included, and carries a
+    // dated performance ("... / Live at Walt Disney Concert Hall / 2019"), is
+    // that exact recording: a different performance has a different venue or
+    // date in its title. The fresh, ID-bound extraction, agreeing artists and a
+    // runtime within 2 s are required, and nothing may conflict.
+    let generated_title_version_proof = candidate.provider == "youtube"
+        && meta["provider"] == "youtube"
+        && meta["sourceMetadataOrigin"] == "ytDlpFullInfo"
+        && meta["identityMetadataUncertain"] != true
+        && !artist_array_observation.uncertain
+        && candidate
+            .id
+            .strip_prefix("youtube:")
+            .is_some_and(|id| meta["resolvedProviderId"].as_str() == Some(id))
+        && meta["youtubeGeneratedDistributor"]
+            .as_str()
+            .is_some_and(|distributor| !distributor.trim().is_empty())
+        && !requested_semantic.is_empty()
+        && !conflicting_request_versions
+        && !conflicting_candidate_versions
+        && title == Comparison::Agree
+        && artists == Comparison::Agree
+        && requested_guests.is_empty()
+        && track.provenance["manualFields"]["artist"] != true
+        && {
+            let full = norm(&track.title);
+            !full.is_empty()
+                && meta["track"].as_str().map(norm).as_deref() == Some(full.as_str())
+                && track.title.contains(['(', '['])
+                && full.split_whitespace().any(|word| {
+                    word.len() == 4
+                        && (word.starts_with("19") || word.starts_with("20"))
+                        && word.bytes().all(|byte| byte.is_ascii_digit())
+                })
+        }
+        && valid_duration(track.duration_seconds)
+            .zip(valid_duration(
+                meta["duration"].as_f64().or(candidate.duration_seconds),
+            ))
+            .is_some_and(|(a, b)| (a - b).abs() <= 2.0);
     let version = if conflicting_request_versions || conflicting_candidate_versions {
         Comparison::Conflict
+    } else if generated_title_version_proof {
+        Comparison::Agree
     } else if requested_semantic.is_empty() && actual_semantic.is_empty() {
         Comparison::Unknown
     } else if request_observations == observations {
@@ -5102,6 +5146,9 @@ fn build_comparison(
             .zip(
                 [
                     meta["youtubeGeneratedAlbum"].as_str(),
+                    // The extractor's Topic projection keeps the description-
+                    // corroborated release under `topicAlbum`, not `album`.
+                    meta["topicAlbum"].as_str(),
                     meta["album"].as_str(),
                 ]
                 .into_iter()
@@ -5410,6 +5457,7 @@ fn build_comparison(
         dimensions,
         topic_credit_superset_official,
         topic_credit_superset_credits_covered,
+        generated_title_version_proof,
         candidate_version_is_plain,
         proof_strength,
         artists_exact,
@@ -6265,6 +6313,7 @@ fn assess_prepared_inner(
         MatchAction::Reject
     } else if version_is_requested
         && actual_version.is_empty()
+        && !facts.generated_title_version_proof
         && !unknown_version_substitute
         && !broad_unversioned_alternative
         && !same_release_one_sided_version
@@ -6310,6 +6359,16 @@ fn assess_prepared_inner(
                 MatchAction::Accept
             }
             MatchRelationship::Probable if topic_credit_superset => MatchAction::Accept,
+            // The distributor's own dated performance title equals the request
+            // and the runtime agrees: a conductor or ensemble the request omits
+            // does not make it another recording.
+            MatchRelationship::Probable
+                if facts.generated_title_version_proof
+                    && isrc != Comparison::Conflict
+                    && !facts.parsing_incomplete =>
+            {
+                MatchAction::Accept
+            }
             MatchRelationship::Probable
                 if policy.allow_missing_guest_evidence
                     && (flexible_evidence
