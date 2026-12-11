@@ -185,6 +185,7 @@ def run_number(value):
 GIB = 1024 ** 3
 CHECK_LOCK_SECONDS = 15 * 60
 CHECK_SKIP = "insufficient resources, use the CI test_filter dispatch"
+RESOURCE_WAIT_SECONDS = 30 * 60
 CARGO_ERROR = re.compile(r"^error(?:\[[^]\r\n]+\])?:")
 
 
@@ -230,6 +231,18 @@ def check_invocation(worktree, shared_repo, memory_mib):
         CARGO_PROFILE_DEV_DEBUG="0",
         TMPDIR=str(shared_repo / ".cache" / "cargo-check-tmp"),
     )
+    sccache = shutil.which("sccache")
+    if sccache and not environment.get("RUSTC_WRAPPER"):
+        cache_home = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache"))
+        environment["RUSTC_WRAPPER"] = sccache
+        environment.setdefault("SCCACHE_DIR", str(cache_home / "sccache"))
+        environment.setdefault("SCCACHE_CACHE_SIZE", "20G")
+    if shutil.which("mold"):
+        flags = environment.get("CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS", "")
+        if "fuse-ld=mold" not in flags:
+            environment["CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS"] = (
+                flags + " -C link-arg=-fuse-ld=mold"
+            ).strip()
     return argv, environment
 
 
@@ -292,10 +305,21 @@ def run_cargo_check(worktree, shared_repo):
     cache.mkdir(parents=True, exist_ok=True)
     with (cache / "cargo-check.lock").open("a+b") as lock:
         acquire_check_lock(lock, CHECK_LOCK_SECONDS)
-        memory_mib = available_memory_mib()
-        if memory_mib < 6144 or shutil.disk_usage("/home").free < 3 * GIB:
-            print(f"Cargo check skipped: {CHECK_SKIP}.")
-            return 3
+        # Wait for memory and disk instead of skipping: a skipped check let
+        # broken code reach CI. Give up only after RESOURCE_WAIT_SECONDS.
+        waited = 0
+        while True:
+            memory_mib = available_memory_mib()
+            enough = memory_mib >= 6144 and shutil.disk_usage("/home").free >= 3 * GIB
+            if enough:
+                break
+            if waited >= RESOURCE_WAIT_SECONDS:
+                print(f"Cargo check skipped after waiting {waited}s: {CHECK_SKIP}.")
+                return 3
+            if waited == 0:
+                print("Cargo check waiting for at least 6 GiB of free memory and 3 GiB of disk.")
+            time.sleep(15)
+            waited += 15
 
         if not (worktree / "src-tauri" / "resources").is_dir():
             raise TaskError("stage the generated src-tauri/resources before checking this worktree")

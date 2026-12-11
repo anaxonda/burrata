@@ -19,7 +19,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
-const T = path.resolve(process.env.BURRATA_TARGET_DIR || path.join(REPO, "target/debug"));
+const T = path.resolve(process.env.BURRATA_TARGET_DIR || path.join(REPO, "src-tauri/target/debug"));
 const DIST = path.resolve(process.env.PHONE_DIST || path.join(REPO, "dist"));
 const SHOTS = path.resolve(process.env.PHONE_SHOTS || fs.mkdtempSync(path.join(os.tmpdir(), "burrata-phone-shots-")));
 const DAEMON = process.env.BURRATA_DAEMON || path.join(T, "burrata-daemon");

@@ -20,7 +20,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
-const T = path.resolve(process.env.BURRATA_TARGET_DIR || path.join(REPO, "target/debug"));
+const T = path.resolve(process.env.BURRATA_TARGET_DIR || path.join(REPO, "src-tauri/target/debug"));
 const DIST = path.join(REPO, "dist");
 const PORT = Number(process.env.WEB_SMOKE_PORT || 18791);
 const BASE = `http://127.0.0.1:${PORT}`;
