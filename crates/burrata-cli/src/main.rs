@@ -854,7 +854,10 @@ data commands (read-only):
   radio | radio search <q> [--country C] [--tag T] | radio info <id>
   downloads                   download jobs
   settings get [key]          app settings (host paths hidden), or one setting
-  note list [TEXT] [--kind artist|album|track|playlist|playlist_entry]
+  note list [TEXT] [--kind artist|album|track|playlist|playlist_entry]   (also: notes)
+  bookmarks list [TEXT] [--track ID]   seek-bar bookmarks
+  watches [list]              Soulseek download watches
+  deps                        yt-dlp, ffmpeg, ffprobe and JavaScript runtime check
   note get <target>           one note, or note get --track <trackId> [--playlist ID --position N]
                               for every note that applies to a track, most specific first
   search <q> [--source a,b] [--kind artist,album,...] [--cursor C] [--page N]
@@ -865,6 +868,10 @@ mutating or library-caching commands (refused with --read-only; release, artist 
   playlist <id> remove <trackId>... [--dry-run]  remove tracks (ids as listed by playlist <id>)
   note set <target> --body TEXT [--at SECONDS]   create or replace the note of a target
   note delete <target> [--dry-run]               delete a note
+  bookmarks update <id> [--name N] [--note T] [--dry-run]   rename or annotate a bookmark
+  bookmarks delete <id> [--dry-run]              delete a bookmark
+  watches queue <trackId> [--profile source|mp3] [--lossless] [--dry-run]
+  watches pause|resume|check|cancel <id> [--dry-run]
   settings set key=value... [--dry-run]          change settings (numbers, true/false, JSON or text values;
                                                  validated like the Settings page; needs manage access)
   (target: track <trackId> | album <trackId> | album --album T --artist A | artist <name>
@@ -1109,6 +1116,104 @@ fn parse_note(rest: &[String], g: &Globals) -> Result<Action, String> {
             }
             Ok(mutating("delete_note", Value::Object(args)))
         }
+    }
+}
+
+/// `bookmarks list [TEXT] [--track ID]`, `bookmarks update <id> [--name N]
+/// [--note T] [--dry-run]` and `bookmarks delete <id> [--dry-run]`.
+fn parse_bookmarks(rest: &[String], g: &Globals) -> Result<Action, String> {
+    let (verb, rest) = rest
+        .split_first()
+        .ok_or("bookmarks needs list, update or delete")?;
+    let o = parse_opts(rest, &["--track", "--name", "--note"], &["--dry-run"])?;
+    match verb.as_str() {
+        "list" => {
+            let mut m = page_args(g, DEFAULT_LIMIT, 100);
+            insert_opt(&mut m, "trackId", o.val("--track"));
+            if let Some(text) = o.pos_text() {
+                m.insert("query".into(), json!(text));
+            }
+            Ok(query("list_track_bookmarks", m, Shape::Record, true, None))
+        }
+        "update" | "delete" => {
+            if o.pos.len() != 1 {
+                return Err(format!("usage: bookmarks {verb} <bookmarkId>"));
+            }
+            let mut args = Map::new();
+            args.insert("id".into(), json!(o.pos[0]));
+            if o.has("--dry-run") {
+                args.insert("dryRun".into(), json!(true));
+            }
+            if verb == "update" {
+                insert_opt(&mut args, "name", o.val("--name"));
+                // An empty --note clears the note, so it is kept even when empty.
+                if let Some(note) = o.val("--note") {
+                    args.insert("note".into(), json!(note));
+                }
+                if !args.contains_key("name") && !args.contains_key("note") {
+                    return Err("bookmarks update needs --name and/or --note".into());
+                }
+                Ok(mutating("update_track_bookmark", Value::Object(args)))
+            } else {
+                Ok(mutating("delete_track_bookmark", Value::Object(args)))
+            }
+        }
+        other => Err(format!(
+            "unknown bookmarks action {other}; use list, update or delete"
+        )),
+    }
+}
+
+/// `watches [list]`, `watches queue <trackId> [--profile source|mp3] [--lossless]
+/// [--dry-run]` and `watches pause|resume|check|cancel <id> [--dry-run]`.
+fn parse_watches(rest: &[String]) -> Result<Action, String> {
+    let verb = rest.first().map(String::as_str).unwrap_or("list");
+    let tail = rest.get(1..).unwrap_or(&[]);
+    let o = parse_opts(tail, &["--profile"], &["--lossless", "--dry-run"])?;
+    let mut args = Map::new();
+    if o.has("--dry-run") {
+        args.insert("dryRun".into(), json!(true));
+    }
+    match verb {
+        "list" => {
+            if !o.pos.is_empty() || o.has("--dry-run") {
+                return Err("usage: watches list".into());
+            }
+            Ok(query(
+                "list_download_watches",
+                Map::new(),
+                Shape::Record,
+                true,
+                None,
+            ))
+        }
+        "queue" => {
+            if o.pos.len() != 1 {
+                return Err(
+                    "usage: watches queue <trackId> [--profile source|mp3] [--lossless]".into(),
+                );
+            }
+            args.insert("trackId".into(), json!(o.pos[0]));
+            args.insert(
+                "outputProfile".into(),
+                json!(o.val("--profile").unwrap_or("source")),
+            );
+            if o.has("--lossless") {
+                args.insert("requiresLossless".into(), json!(true));
+            }
+            Ok(mutating("queue_download_watch", Value::Object(args)))
+        }
+        "pause" | "resume" | "check" | "cancel" => {
+            if o.pos.len() != 1 {
+                return Err(format!("usage: watches {verb} <watchId>"));
+            }
+            args.insert("id".into(), json!(o.pos[0]));
+            args.insert("action".into(), json!(verb));
+            Ok(mutating("control_download_watch", Value::Object(args)))
+        }
+        other => Err(format!(
+            "unknown watches action {other}; use list, queue, pause, resume, check or cancel"
+        )),
     }
 }
 
@@ -1536,7 +1641,13 @@ fn parse_command(cmd: &str, rest: &[String], g: &Globals) -> Result<Action, Stri
             )
         }
         "radio" => parse_radio(rest, g)?,
-        "note" => parse_note(rest, g)?,
+        "note" | "notes" => parse_note(rest, g)?,
+        "bookmarks" | "bookmark" => parse_bookmarks(rest, g)?,
+        "watches" | "watch" => parse_watches(rest)?,
+        "deps" | "dependencies" => {
+            parse_opts(rest, &[], &[])?;
+            query("check_dependencies", Map::new(), Shape::Record, true, None)
+        }
         "settings" => parse_settings(rest)?,
         "search" => {
             let o = parse_opts(rest, &["--source", "--kind", "--cursor", "--page"], &[])?;
@@ -2628,6 +2739,47 @@ mod tests {
     }
     fn action_of(v: &[&str]) -> Action {
         parse_args(&s(v), None).unwrap().action
+    }
+
+    #[test]
+    fn bookmarks_watches_and_deps_parse() {
+        let list = call_of(&["bookmarks", "list", "intro", "--track", "t1"]);
+        assert_eq!(list.tool, "list_track_bookmarks");
+        assert_eq!(list.args["trackId"], "t1");
+        assert_eq!(list.args["query"], "intro");
+        let update = call_of(&["bookmarks", "update", "b1", "--note", "", "--dry-run"]);
+        assert_eq!(update.tool, "update_track_bookmark");
+        assert_eq!(update.args, json!({"id":"b1","note":"","dryRun":true}));
+        let delete = call_of(&["bookmark", "delete", "b1"]);
+        assert_eq!(delete.tool, "delete_track_bookmark");
+        assert!(is_mutating(&action_of(&["bookmarks", "delete", "b1"])));
+        assert!(!is_mutating(&action_of(&["bookmarks", "list"])));
+        let queue = call_of(&["watches", "queue", "t1", "--lossless"]);
+        assert_eq!(queue.tool, "queue_download_watch");
+        assert_eq!(
+            queue.args,
+            json!({"trackId":"t1","outputProfile":"source","requiresLossless":true})
+        );
+        let pause = call_of(&["watches", "pause", "w1", "--dry-run"]);
+        assert_eq!(pause.tool, "control_download_watch");
+        assert_eq!(
+            pause.args,
+            json!({"id":"w1","action":"pause","dryRun":true})
+        );
+        assert_eq!(call_of(&["watches"]).tool, "list_download_watches");
+        assert!(!is_mutating(&action_of(&["watches", "list"])));
+        assert_eq!(call_of(&["deps"]).tool, "check_dependencies");
+        assert_eq!(call_of(&["notes", "list"]).tool, "list_notes");
+        for bad in [
+            &["bookmarks"][..],
+            &["bookmarks", "update", "b1"],
+            &["bookmarks", "delete"],
+            &["watches", "queue"],
+            &["watches", "frob"],
+            &["watches", "list", "--dry-run"],
+        ] {
+            assert!(parse_args(&s(bad), None).is_err(), "{bad:?}");
+        }
     }
 
     #[test]

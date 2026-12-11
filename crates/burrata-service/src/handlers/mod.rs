@@ -5,7 +5,9 @@ use crate::{BoxFuture, CommandError, ServiceCtx};
 use serde_json::Value;
 
 mod artists;
+mod bookmarks;
 pub mod catalog_enrichment;
+mod connections;
 mod diagnostics;
 mod discovery;
 mod downloads;
@@ -13,6 +15,7 @@ mod enrichment;
 mod history;
 mod imports;
 mod library;
+mod library_edit;
 mod misc;
 mod notes;
 mod playback;
@@ -23,6 +26,7 @@ mod remote;
 mod settings;
 mod speakers;
 mod ui;
+mod watches;
 mod webui;
 
 type Call =
@@ -46,6 +50,10 @@ const GROUPS: &[(&[&str], Call)] = &[
     (imports::NAMES, imports::call),
     (misc::NAMES, misc::call),
     (notes::NAMES, notes::call),
+    (bookmarks::NAMES, bookmarks::call),
+    (library_edit::NAMES, library_edit::call),
+    (watches::NAMES, watches::call),
+    (connections::NAMES, connections::call),
     (ui::NAMES, ui::call),
     (webui::NAMES, webui::call),
     (speakers::NAMES, speakers::call),

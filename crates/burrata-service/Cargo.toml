@@ -22,6 +22,7 @@ axum = { version = "0.8", features = ["ws"] }
 futures-util = "0.3"
 chrono.workspace = true
 uuid = { version = "1" }
+sha2 = "0.10"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt", "macros", "time", "test-util", "net", "io-util"] }

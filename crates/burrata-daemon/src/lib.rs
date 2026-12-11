@@ -290,18 +290,20 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         store.library_write_barrier(),
     )?);
     let connections = Arc::new(ConnectionManager::new(store.clone()));
-    let acquisition = Arc::new(AcquisitionManager::new(
-        Arc::new(hosts::HeadlessAcquisitionHost),
-        events.clone(),
-        store.clone(),
-        connections.clone(),
-    ));
-    let artists = Arc::new(ArtistService::new(store.clone())?);
     let analysis = Arc::new(AnalysisManager::new(
         events.clone(),
         store.clone(),
         Arc::new(hosts::HeadlessAnalysisHost),
     ));
+    let acquisition = Arc::new(AcquisitionManager::new(
+        Arc::new(hosts::HeadlessAcquisitionHost {
+            analysis: analysis.clone(),
+        }),
+        events.clone(),
+        store.clone(),
+        connections.clone(),
+    ));
+    let artists = Arc::new(ArtistService::new(store.clone())?);
     let playback = if config.start_playback {
         // The daemon has no webview session to migrate: it owns the queue
         // natively from the start (an existing queue in this store is kept).
