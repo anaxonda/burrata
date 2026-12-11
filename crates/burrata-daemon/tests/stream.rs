@@ -299,6 +299,17 @@ async fn a_wav_is_transcoded_to_opus_and_aac() {
     assert_eq!(&body[..4], &[0x1A, 0x45, 0xDF, 0xA3], "WebM/EBML header");
     let full = body.len();
 
+    // A transcode cannot be byte-ranged: a Range header is ignored (200, no
+    // partial content), so players seek with ?start= instead.
+    let ranged = f
+        .get("/v1/stream/local:w1")
+        .header("range", "bytes=10-")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ranged.status(), 200);
+    assert!(ranged.headers().get("content-range").is_none());
+
     let seeked = f.get("/v1/stream/local:w1?start=2").send().await.unwrap();
     assert_eq!(seeked.headers()["x-burrata-start"], "2.000");
     assert_eq!(seeked.headers()["x-burrata-duration"], "2.000");

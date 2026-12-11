@@ -1208,3 +1208,78 @@ async fn owner_sessions_save_and_hand_over_between_devices() {
     assert_eq!(refused["isError"], json!(true), "{refused}");
     w.daemon.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sessions_are_last_writer_wins_per_device_and_bounded() {
+    let w = web(true, false).await;
+    let owner = w.pair("owner", json!({})).await;
+    let save = |position: f64| json!({"queue":[{"id":"local:c1","title":"A","artist":"B"}],"index":0,"position":position,"repeat":"off","shuffle":false,"volume":1});
+    // The same device saving twice keeps one entry holding the later write.
+    for position in [1.0, 2.0] {
+        let (status, _) = w
+            .call(
+                &owner,
+                "session_save",
+                json!({"deviceId":"dev-a","session":save(position)}),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK);
+    }
+    // Two devices: the most recent write is "the latest" for a third device.
+    let (_, _) = w
+        .call(
+            &owner,
+            "session_save",
+            json!({"deviceId":"dev-b","deviceName":"B","session":save(9.0)}),
+        )
+        .await;
+    let (_, latest) = w
+        .call(&owner, "session_get", json!({"excludeDeviceId":"dev-c"}))
+        .await;
+    assert_eq!(latest["structuredContent"]["result"]["deviceId"], "dev-b");
+    let (_, a) = w
+        .call(&owner, "session_get", json!({"deviceId":"dev-a"}))
+        .await;
+    assert_eq!(a["structuredContent"]["result"]["session"]["position"], 2.0);
+    // Concurrent writers for one device never corrupt the store: one wins.
+    let writes: Vec<_> = (0..6)
+        .map(|n| {
+            w.call(
+                &owner,
+                "session_save",
+                json!({"deviceId":"dev-race","session":save(f64::from(n))}),
+            )
+        })
+        .collect();
+    for (status, _) in futures_util::future::join_all(writes).await {
+        assert_eq!(status, StatusCode::OK);
+    }
+    let (_, race) = w
+        .call(&owner, "session_get", json!({"deviceId":"dev-race"}))
+        .await;
+    let position = race["structuredContent"]["result"]["session"]["position"]
+        .as_f64()
+        .unwrap();
+    assert!((0.0..6.0).contains(&position), "{race}");
+    // Only the newest 20 devices are kept.
+    for n in 0..22 {
+        w.call(
+            &owner,
+            "session_save",
+            json!({"deviceId":format!("many-{n}"),"session":save(0.0)}),
+        )
+        .await;
+    }
+    let (_, evicted) = w
+        .call(&owner, "session_get", json!({"deviceId":"dev-a"}))
+        .await;
+    assert!(
+        evicted["structuredContent"]["result"].is_null(),
+        "{evicted}"
+    );
+    let (_, kept) = w
+        .call(&owner, "session_get", json!({"deviceId":"many-21"}))
+        .await;
+    assert!(!kept["structuredContent"]["result"].is_null(), "{kept}");
+    w.daemon.shutdown().await;
+}
