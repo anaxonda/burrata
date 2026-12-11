@@ -557,6 +557,7 @@ mod tests {
                 "move_playlist_entry",
                 "remove_playlist_entries",
                 "set_download_layout",
+                "update_settings",
                 "retry_download",
                 "delete_note"
             ]

@@ -11,6 +11,7 @@ pub(super) const NAMES: &[&str] = &[
     "set_live_bpm_enabled",
     "set_download_layout",
     "set_playback_diagnostics_enabled",
+    "update_settings",
     "list_library_entities",
     "list_track_files",
 ];
@@ -68,6 +69,51 @@ pub(super) fn call<'a>(
                     crate::shared::set_playback_diagnostics_enabled(&ctx.store, enabled)
                         .map_err(CommandError::failed)?
                 )
+            }
+            "update_settings" => {
+                let patch = a
+                    .get("settings")
+                    .and_then(Value::as_object)
+                    .ok_or_else(|| CommandError::invalid_argument("settings must be an object"))?;
+                let previous = ctx.store.settings().map_err(CommandError::failed)?;
+                let (next, changes) = crate::shared::plan_settings_patch(&previous, patch)
+                    .map_err(CommandError::invalid_argument)?;
+                let diff: Vec<Value> = changes
+                    .iter()
+                    .map(|(key, from, to)| json!({"key":key,"from":from,"to":to}))
+                    .collect();
+                if dry_run_requested(&a)? {
+                    return Ok(planned_change(
+                        "update_settings",
+                        json!({"changed":!diff.is_empty(),"changes":diff}),
+                    ));
+                }
+                if diff.is_empty() {
+                    return Ok(json!({"changed":false,"changes":[]}));
+                }
+                if !next.background_source_preparation {
+                    burrata_providers::source_preparation::yield_to_playback();
+                }
+                ctx.store
+                    .save_settings(&next)
+                    .map_err(CommandError::failed)?;
+                if previous.crossfade_enabled != next.crossfade_enabled
+                    || previous.soft_next_enabled != next.soft_next_enabled
+                    || previous.soft_track_selection_enabled != next.soft_track_selection_enabled
+                    || previous.crossfade_seconds != next.crossfade_seconds
+                    || previous.matching_level != next.matching_level
+                    || previous.flexible_matching != next.flexible_matching
+                {
+                    if let Some(playback) = ctx.playback.as_deref() {
+                        playback.crossfade_settings_changed();
+                    }
+                }
+                burrata_providers::playback_diagnostics::set_enabled(
+                    next.playback_diagnostics_enabled,
+                );
+                let keys: Vec<&str> = changes.iter().map(|(key, _, _)| key.as_str()).collect();
+                let _ = ctx.emit_event("settings-changed", json!({"keys":keys}));
+                json!({"changed":true,"changes":diff})
             }
             "list_library_entities" => {
                 let kind = a.get("kind").and_then(Value::as_str).unwrap_or("artist");
