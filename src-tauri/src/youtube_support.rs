@@ -42,7 +42,9 @@ const IDLE_TIMEOUT: Duration = Duration::from_secs(120);
 const BGUTIL_VERSION: &str = "2.0.2";
 const HELPER_HOST: &str = "127.0.0.1";
 const HELPER_PORT: u16 = 4416;
-const HELPER_PROBE_ATTEMPTS: usize = 20;
+/// Probes are 250 ms apart. The bundled Node server measured 3.5-4 s to its
+/// first /ping on a loaded machine, so allow about 15 s before giving up.
+const HELPER_PROBE_ATTEMPTS: usize = 60;
 const MAX_UPSTREAM_ASSET_BYTES: usize = 120 * 1024 * 1024;
 /// Upper bound for the unpacked one-dir tree (the official Linux build is ~95 MB).
 const MAX_ONEDIR_UNPACKED_BYTES: u64 = 600 * 1024 * 1024;
