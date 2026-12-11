@@ -11777,7 +11777,7 @@ mod playback_request_budget_tests {
         assert_eq!(youtube_aac_extractor_duration(None, &quality), None);
     }
     #[test]
-    fn omitted_legacy_setting_keeps_twenty_second_startup_budget() {
+    fn omitted_setting_uses_the_thirty_second_default_startup_budget() {
         let mut legacy = serde_json::to_value(Settings::default()).unwrap();
         legacy
             .as_object_mut()
@@ -11786,7 +11786,7 @@ mod playback_request_budget_tests {
         let settings: Settings = serde_json::from_value(legacy).unwrap();
         assert_eq!(
             playback_request_budget(&settings, None),
-            std::time::Duration::from_secs(20)
+            std::time::Duration::from_secs(30)
         );
     }
     #[test]
@@ -11817,14 +11817,14 @@ mod playback_request_budget_tests {
         }
     }
     #[test]
-    fn invalid_persisted_budget_falls_back_to_bounded_legacy_default() {
+    fn invalid_persisted_budget_falls_back_to_the_bounded_default() {
         let settings = Settings {
             playback_startup_timeout_seconds: u32::MAX,
             ..Settings::default()
         };
         assert_eq!(
             playback_request_budget(&settings, Some(u64::MAX)),
-            std::time::Duration::from_secs(20)
+            std::time::Duration::from_secs(30)
         );
     }
 }
