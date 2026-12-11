@@ -16,6 +16,11 @@ const transport = new StdioClientTransport({ command: 'bash', args: [`${root}scr
 transport.stderr?.on('data', () => {});
 try {
   await client.connect(transport);
+  const { tools } = await client.listTools();
+  if (!tools.some(tool => tool.name === 'capture_main_ui')) {
+    // The app hides every UI-driving tool while "Allow agents to drive the UI" is off.
+    throw new Error('ui_control_disabled');
+  }
   const response = await client.callTool({ name: 'capture_main_ui', arguments: {} }, { timeout: 10_000 });
   const image = response.structuredContent?.result ?? response.structuredContent;
   const data = response.content?.find(block => block.type === 'image' && block.mimeType === 'image/png')?.data;
@@ -35,8 +40,11 @@ try {
   }
   await writeFile(outputFile, png, { flag: 'wx', mode: 0o600 });
   console.log(JSON.stringify({ width: image.width, height: image.height, bytes: png.length }));
-} catch {
+} catch (error) {
   console.error('Main UI capture failed or output already exists. No desktop fallback was used.');
+  if (error?.message === 'ui_control_disabled') {
+    console.error('Cause: capture_main_ui is not offered by the app, so "Allow agents to drive the UI" is off.');
+  }
   console.error('UI tools need "Allow agents to drive the UI" (Settings > Integrations) or BURRATA_AUTOMATION_UI_CONTROL=1 when launching an isolated profile.');
   process.exitCode = 1;
 } finally {
