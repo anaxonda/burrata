@@ -1045,7 +1045,10 @@ async fn slskd_admin_tools_are_tiered_hide_paths_and_refuse_unmanaged_services()
 
     for (tool, args) in [
         ("rescan_slskd_shares", json!({})),
-        ("add_managed_slskd_share", json!({"directoryPath": "/tmp"})),
+        (
+            "add_managed_slskd_share",
+            json!({"directoryPath": std::env::temp_dir().to_string_lossy()}),
+        ),
         (
             "remove_managed_slskd_share",
             json!({"shareId": "0123456789abcdef"}),
@@ -1066,7 +1069,10 @@ async fn slskd_admin_tools_are_tiered_hide_paths_and_refuse_unmanaged_services()
     assert!(h.full("rescan_slskd_shares", json!({})).await.is_ok());
     // A service Burrata does not manage is never edited, dry run or not.
     for (tool, args) in [
-        ("add_managed_slskd_share", json!({"directoryPath": "/tmp"})),
+        (
+            "add_managed_slskd_share",
+            json!({"directoryPath": std::env::temp_dir().to_string_lossy()}),
+        ),
         (
             "remove_managed_slskd_share",
             json!({"shareId": "0123456789abcdef"}),
