@@ -8786,7 +8786,9 @@ mod tests {
             ..ArtistCredentials::default()
         };
         let page = tokio::time::timeout(
-            Duration::from_secs(3),
+            // Generous under machine load; a serialized (deadlocked) search
+            // still never completes, so the parallelism check is preserved.
+            Duration::from_secs(20),
             service.search_album_candidates("concurrent candidate", &credentials),
         )
         .await

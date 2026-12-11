@@ -299,7 +299,19 @@ impl Harness {
         let mut config = DaemonConfig::new(dir.path().join("data"));
         config.start_playback = false;
         config.credentials = Some(keyring.clone());
-        let daemon = start(config).await.unwrap();
+        // The previous daemon's data-dir lock can outlive shutdown() by a few
+        // milliseconds; retry briefly instead of racing it.
+        let mut attempts = 0;
+        let daemon = loop {
+            match start(config.clone()).await {
+                Ok(daemon) => break daemon,
+                Err(error) if error.contains("already uses") && attempts < 50 => {
+                    attempts += 1;
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+                Err(error) => panic!("restart failed: {error}"),
+            }
+        };
         let base = format!("http://{}", daemon.addr);
         Harness {
             dir,
