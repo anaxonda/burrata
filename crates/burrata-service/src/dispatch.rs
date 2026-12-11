@@ -578,7 +578,8 @@ mod tests {
                 "queue_download_watch",
                 "control_download_watch",
                 "save_connections",
-                "set_artist_override"
+                "set_artist_override",
+                "save_library_connectors"
             ]
         );
         let mock = Mock::default();

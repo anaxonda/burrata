@@ -16,6 +16,7 @@ mod history;
 mod imports;
 mod library;
 mod library_edit;
+pub(crate) mod lidarr;
 mod misc;
 mod notes;
 mod playback;
@@ -54,6 +55,7 @@ const GROUPS: &[(&[&str], Call)] = &[
     (library_edit::NAMES, library_edit::call),
     (watches::NAMES, watches::call),
     (connections::NAMES, connections::call),
+    (lidarr::NAMES, lidarr::call),
     (ui::NAMES, ui::call),
     (webui::NAMES, webui::call),
     (speakers::NAMES, speakers::call),
