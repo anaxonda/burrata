@@ -48,6 +48,8 @@ pub enum Class {
 const CATASTROPHIC_NAMES: &[&str] = &[
     "restore_backup",
     "factory_reset",
+    "reset_application_settings",
+    "clear_playback_history",
     "reset_profile",
     "wipe_library",
     "delete_library",

@@ -388,17 +388,7 @@ mod tests {
 pub fn load_playlist_hierarchy(
     store: &burrata_store::storage::Store,
 ) -> Result<burrata_core::playlist_hierarchy::PlaylistHierarchy, String> {
-    use burrata_core::playlist_hierarchy::{validate, PlaylistHierarchy};
-    let Some(value) = store.get_json_preference("playlistHierarchy.v1")? else {
-        return Ok(PlaylistHierarchy {
-            schema_version: 1,
-            ..PlaylistHierarchy::default()
-        });
-    };
-    let hierarchy: PlaylistHierarchy = serde_json::from_value(value)
-        .map_err(|error| format!("Saved playlist hierarchy is invalid: {error}"))?;
-    validate(&hierarchy)?;
-    Ok(hierarchy)
+    burrata_engine::playlist_hierarchy::load(store)
 }
 
 /// Settings keys the registry never lets a patch touch: host paths and

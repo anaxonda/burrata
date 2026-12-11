@@ -42,6 +42,11 @@ pub mod playback;
 pub mod playback_history;
 pub mod playback_radio;
 pub mod playing_track_identification;
+pub mod playlist_files;
+pub mod playlist_hierarchy;
+pub mod playlist_incremental;
+pub mod playlist_mirror_options;
+pub mod playlist_sync;
 pub mod queued_playback;
 pub mod recognition_input;
 pub mod recording_match_aliases;
@@ -53,10 +58,11 @@ pub mod stream_analysis;
 pub mod waveform_analysis;
 
 // Facade paths used by the backup modules moved from the app crate.
-pub(crate) use burrata_core::{models, portable_playlist};
+pub(crate) use burrata_core::{imports, models, portable_playlist, recording_identity};
 pub(crate) use burrata_providers::{
     acquisition, artists, catalog_artist_corroboration, connections, lyrics, lyrics_discovery,
-    media, playing_track_detections, tools,
+    media, playing_track_detections, recording_match, recording_match_context, sidebar_layout,
+    tools,
 };
 pub(crate) use burrata_store::{spotify_mb_crosswalk, storage};
 

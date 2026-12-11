@@ -20,7 +20,16 @@ use std::collections::{HashMap, HashSet};
 const KEY: &str = "playlistHierarchy.v1";
 
 pub fn load(store: &Store) -> Result<PlaylistHierarchy> {
-    burrata_service::shared::load_playlist_hierarchy(store)
+    let Some(value) = store.get_json_preference(KEY)? else {
+        return Ok(PlaylistHierarchy {
+            schema_version: 1,
+            ..PlaylistHierarchy::default()
+        });
+    };
+    let hierarchy: PlaylistHierarchy = serde_json::from_value(value)
+        .map_err(|error| format!("Saved playlist hierarchy is invalid: {error}"))?;
+    validate(&hierarchy)?;
+    Ok(hierarchy)
 }
 
 pub fn save(store: &Store, hierarchy: &PlaylistHierarchy) -> Result<PlaylistHierarchy> {

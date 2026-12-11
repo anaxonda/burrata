@@ -143,7 +143,7 @@ fn is_burrata_mirror(path: &Path) -> bool {
 
 /// Recognize pre-marker Burrata files by their narrowly defined generated path shape.
 /// Ordinary playlists elsewhere under Music/Playlists remain discoverable.
-pub(crate) fn is_legacy_burrata_playlist(path: &Path, mirror_root: &Path) -> bool {
+pub fn is_legacy_burrata_playlist(path: &Path, mirror_root: &Path) -> bool {
     let Ok(relative) = path.strip_prefix(mirror_root) else {
         return false;
     };
@@ -186,7 +186,7 @@ pub(crate) fn is_legacy_burrata_playlist(path: &Path, mirror_root: &Path) -> boo
             || (revision.len() == 64 && revision.bytes().all(|byte| byte.is_ascii_hexdigit())))
 }
 
-pub(crate) fn is_burrata_generated_playlist(path: &Path, mirror_root: &Path) -> bool {
+pub fn is_burrata_generated_playlist(path: &Path, mirror_root: &Path) -> bool {
     is_burrata_mirror(path) || is_legacy_burrata_playlist(path, mirror_root)
 }
 
@@ -382,7 +382,7 @@ pub fn import_local_playlist(
 }
 
 /// Reproduce the import resolver without creating or changing a collection.
-pub(crate) fn preview_playlist_tracks(
+pub fn preview_playlist_tracks(
     settings: &Settings,
     store: &Store,
     canonical_file: &Path,
@@ -511,7 +511,7 @@ fn preview_portable_playlist_tracks(
 
 /// Return only explicit directory components below a configured playlist root.
 /// No root path is retained in the hierarchy preference.
-pub(crate) fn relative_folder_names(settings: &Settings, path: &Path) -> Result<Vec<String>> {
+pub fn relative_folder_names(settings: &Settings, path: &Path) -> Result<Vec<String>> {
     let canonical = fs::canonicalize(path).map_err(|_| "Playlist file is unavailable")?;
     let mut roots = settings
         .playlist_directories
@@ -625,7 +625,7 @@ fn isolated_music_root_from(value: &str) -> Option<PathBuf> {
     Some(root)
 }
 
-pub(crate) fn effective_directories(settings: &Settings) -> Vec<PathBuf> {
+pub fn effective_directories(settings: &Settings) -> Vec<PathBuf> {
     effective_directories_with_standard_root(settings, standard_music_root())
 }
 
@@ -742,7 +742,7 @@ fn apply_playlist_comment(track: &mut Track, comment: &Track) {
 /// Repair only URL-only placeholder metadata from an unchanged playlist source.
 /// This updates track metadata in place, preserving stable URL IDs and all playlist
 /// memberships/occurrences. User-edited fields are protected by the manualFields overlay.
-pub(crate) fn repair_placeholder_url_metadata(
+pub fn repair_placeholder_url_metadata(
     store: &Store,
     collection_id: &str,
     text: &str,

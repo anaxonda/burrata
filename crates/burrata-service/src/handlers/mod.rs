@@ -10,10 +10,12 @@ mod backups;
 mod bookmarks;
 pub mod catalog_enrichment;
 mod connections;
+mod destructive;
 mod diagnostics;
 mod discovery;
 mod downloads;
 mod enrichment;
+mod extras;
 mod history;
 mod imports;
 mod library;
@@ -26,6 +28,7 @@ mod notes;
 mod organize;
 mod playback;
 mod playlists;
+mod portable;
 mod provider_host;
 mod radio;
 mod remote;
@@ -66,6 +69,9 @@ const GROUPS: &[(&[&str], Call)] = &[
     (backups::NAMES, backups::call),
     (lyrics::NAMES, lyrics::call),
     (analysis::NAMES, analysis::call),
+    (portable::NAMES, portable::call),
+    (destructive::NAMES, destructive::call),
+    (extras::NAMES, extras::call),
     (watches::NAMES, watches::call),
     (server_downloads::NAMES, server_downloads::call),
     (slskd_admin::NAMES, slskd_admin::call),

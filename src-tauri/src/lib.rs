@@ -60,8 +60,8 @@ pub mod external_player;
 pub use burrata_engine::factory_reset;
 pub use burrata_engine::failure_log;
 mod import_drop;
+pub use burrata_core::imports;
 pub use burrata_providers::import_metadata;
-pub mod imports;
 pub mod install_integration;
 pub(crate) use burrata_providers::isrc_crosswalk;
 pub use burrata_providers::jellyfin_client;
@@ -142,12 +142,10 @@ use playing_track_detections::{
 mod acquisition_split_tests;
 pub(crate) use burrata_engine::playing_track_identification;
 mod playlist_enrichment;
-pub mod playlist_files;
-pub mod playlist_hierarchy;
-mod playlist_incremental;
-pub mod playlist_mirror_options;
+use burrata_engine::playlist_incremental;
+pub use burrata_engine::playlist_sync;
+pub use burrata_engine::{playlist_files, playlist_hierarchy, playlist_mirror_options};
 pub use burrata_providers::playlist_preferences;
-pub mod playlist_sync;
 pub mod playlist_watch;
 #[cfg(test)]
 mod provider_split_tests;
@@ -1825,61 +1823,17 @@ async fn import_local_playlist(
     path: String,
     refresh: Option<bool>,
 ) -> Result<playlist_files::LocalPlaylistImport> {
-    let _library_write = state.store.try_library_write()?;
-    let settings = state.store.settings()?;
-    let existing = state
-        .store
-        .list_asset_paths()?
-        .into_iter()
-        .map(PathBuf::from)
-        .collect::<std::collections::HashSet<_>>();
-    for file in playlist_files::referenced_local_files(&settings, &path)? {
-        app.asset_protocol_scope()
-            .allow_file(&file)
-            .map_err(|e| e.to_string())?;
-        if existing.contains(&file) {
-            continue;
-        }
-        let Ok(mut track) = media::inspect_local_file(&file, &settings).await else {
-            continue;
-        };
-        track.provenance["readOnly"] = serde_json::json!(true);
-        let hash = track
-            .id
-            .strip_prefix("local:")
-            .unwrap_or(&track.id)
-            .to_owned();
-        let asset = LocalAsset {
-            sample_rate: None,
-            channels: None,
-            bit_depth: None,
-            duration_seconds: None,
-            size_bytes: None,
-            bitrate_origin: None,
-            id: uuid::Uuid::new_v4().to_string(),
-            recording_id: track.id.clone(),
-            path: file.to_string_lossy().into_owned(),
-            hash,
-            source_codec: track.provenance["codec"]
-                .as_str()
-                .unwrap_or("unknown")
-                .into(),
-            final_codec: track.provenance["codec"]
-                .as_str()
-                .unwrap_or("unknown")
-                .into(),
-            source_bitrate: track.provenance["bitrateKbps"].as_f64(),
-            final_bitrate: track.provenance["bitrateKbps"].as_f64(),
-            processing: "external-readonly".into(),
-            track,
-        };
-        state.store.save_asset(&asset)?;
-    }
-    if refresh.unwrap_or(false) {
-        playlist_sync::refresh_discovered_playlist(&state.store, &settings, &path)
-    } else {
-        playlist_sync::import_discovered_playlist(&state.store, &settings, &path)
-    }
+    playlist_sync::import_local_playlist_with_files(
+        &state.store,
+        &path,
+        refresh.unwrap_or(false),
+        |file| {
+            app.asset_protocol_scope()
+                .allow_file(file)
+                .map_err(|e| e.to_string())
+        },
+    )
+    .await
 }
 #[tauri::command]
 async fn get_playlist_preferences(
