@@ -8,6 +8,8 @@
 #   scripts/dev/live-debug --no-build            # reuse the existing debug binary
 #   scripts/dev/live-debug -- CMD [ARGS...]      # launch, run CMD with the env below, tear down
 #   scripts/dev/live-debug --shot FILE           # also save a screenshot of the private display
+#   scripts/dev/live-debug --preseed CMD -- ...  # run CMD (sh -c) before launch with BURRATA_DATA_DIR set to
+#                                                # the fresh isolated data dir (seed tracks, pre-set a toggle)
 #
 # While running, CMD (and the env file .cache/live-debug/env, `source` it in another shell)
 # gets: DISPLAY (or WAYLAND_DISPLAY), BURRATA_DATA_DIR (burrata-cli reads automation.json
@@ -26,11 +28,13 @@ set -euo pipefail
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 build=1
 shot=""
+preseed=""
 cmd=()
 while (($#)); do
   case "$1" in
     --no-build) build=0 ;;
     --shot) shot="${2:?--shot needs a file}"; shift ;;
+    --preseed) preseed="${2:?--preseed needs a command}"; shift ;;
     --) shift; cmd=("$@"); break ;;
     -h|--help) sed -n '2,25p' "$0"; exit 0 ;;
     *) echo "unknown argument: $1 (see --help)" >&2; exit 2 ;;
@@ -122,6 +126,12 @@ if [[ ! "$sink_module" =~ ^[0-9]+$ ]]; then
   exit 1
 fi
 pactl set-sink-mute "$sink" 1 >/dev/null 2>&1 || true
+
+if [[ -n "$preseed" ]]; then
+  stamp "preseeding the isolated data dir"
+  mkdir -p "$profile/data/org.burrata.discovery"
+  BURRATA_DATA_DIR="$profile/data/org.burrata.discovery" BURRATA_PROFILE_DIR="$profile" sh -c "$preseed" || { echo "live-debug: preseed failed" >&2; exit 1; }
+fi
 
 # ---- launch via launch-current.sh conventions ----
 launch_env=(env -u TMPDIR TMPDIR=/tmp "${display_env[@]}"

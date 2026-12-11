@@ -14,6 +14,7 @@ pub mod ca;
 pub mod chain;
 pub mod discovery;
 pub mod dns;
+pub mod embedded;
 pub mod hooks;
 pub mod hosts;
 pub mod http;
@@ -269,7 +270,7 @@ impl RunningDaemon {
     }
 }
 
-fn lock_data_dir(data_dir: &Path) -> Result<File, String> {
+pub(crate) fn lock_data_dir(data_dir: &Path) -> Result<File, String> {
     let file = std::fs::OpenOptions::new()
         .create(true)
         .truncate(false)

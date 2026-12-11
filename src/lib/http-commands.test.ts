@@ -91,6 +91,8 @@ const note = { kind: "track", targetKey: "t1" };
 /** The request each command sends from the UI (taken from its call sites). */
 const UI_REQUESTS: Record<string, Record<string, unknown>> = {
   count_assets: {},
+  create_share_invite: { role: "guest" },
+  get_network_share: {},
   create_collection: { name: "Mix" },
   delete_collection: { collectionId: "c1" },
   get_artist_artwork: { artist },

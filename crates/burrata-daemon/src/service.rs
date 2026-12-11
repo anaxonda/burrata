@@ -32,6 +32,8 @@ pub struct DaemonService {
     pub stream: crate::stream::StreamLimits,
     started: Instant,
     bus: Arc<EventBus>,
+    /// "Share on network" control, set by the desktop's embedded host only.
+    pub share: std::sync::OnceLock<Arc<dyn crate::embedded::ShareControl>>,
 }
 
 fn unsupported(what: &str) -> CommandError {
@@ -51,6 +53,7 @@ impl DaemonService {
             stream: crate::stream::StreamLimits::new(data_dir),
             started: Instant::now(),
             bus,
+            share: std::sync::OnceLock::new(),
         })
     }
 
@@ -197,6 +200,9 @@ impl Handler for DaemonService {
                 "get_automation_audit" => self.audit_log(&arguments),
                 "get_capabilities" => self.capabilities(&arguments),
                 "get_app_status" => self.app_status(&arguments),
+                "get_network_share" | "create_share_invite" | "set_network_share" => {
+                    crate::embedded::share_tool(self.share.get(), &spec.name, &arguments)
+                }
                 // Observes the engine, the store and the playback frontend,
                 // woken early by any bus event.
                 "wait_for" => {

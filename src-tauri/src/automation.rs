@@ -1798,13 +1798,13 @@ impl ToolError {
         burrata_service::envelope::error_response(self.code, &self.message, tool)
     }
 
-    fn bad(s: impl Into<String>) -> Self {
+    pub(crate) fn bad(s: impl Into<String>) -> Self {
         Self {
             code: "INVALID_ARGUMENT",
             message: s.into(),
         }
     }
-    fn failed(s: impl Into<String>) -> Self {
+    pub(crate) fn failed(s: impl Into<String>) -> Self {
         Self {
             code: "OPERATION_FAILED",
             message: s.into(),
@@ -4417,7 +4417,7 @@ impl AutomationService {
     }
 
     /// The Tauri-free services handed to migrated handlers.
-    fn service_ctx(&self) -> burrata_service::ServiceCtx {
+    pub(crate) fn service_ctx(&self) -> burrata_service::ServiceCtx {
         burrata_service::ServiceCtx {
             store: self.store.clone(),
             acquisition: self.acquisition.clone(),
@@ -6384,6 +6384,9 @@ impl AutomationService {
                 } else {
                     self.status()
                 }
+            }
+            "get_network_share" | "set_network_share" | "create_share_invite" => {
+                crate::network_share::tool(name, a).await?
             }
             _ => {
                 return Err(ToolError {

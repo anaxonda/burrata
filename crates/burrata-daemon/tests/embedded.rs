@@ -1,0 +1,438 @@
+//! The daemon's server embedded in another host (the desktop's "Share on
+//! network"): start/stop, binding, auth, pairing/guests, UI assets, the
+//! daemon lock and that a web client drives the host's own services.
+#![cfg(not(windows))]
+use burrata_core::models::{LocalAsset, Track};
+use burrata_daemon::{
+    chain::ChainConfig,
+    embedded::{start_embedded, EmbeddedConfig, EmbeddedHost, InviteRequest},
+    start,
+    web::{Role, UiAssets},
+    DaemonConfig, RunningDaemon,
+};
+use reqwest::Client;
+use serde_json::{json, Value};
+use std::{path::Path, sync::Arc, time::Duration};
+
+/// The "host": a standalone daemon used only as a source of services (its
+/// own listener is never used), standing in for the desktop's ServiceCtx.
+async fn host_services(dir: &Path) -> RunningDaemon {
+    let mut config = DaemonConfig::new(dir.to_path_buf());
+    config.start_playback = true;
+    start(config).await.unwrap()
+}
+
+struct Assets;
+impl UiAssets for Assets {
+    fn get(&self, path: &str) -> Option<Vec<u8>> {
+        match path {
+            "/index.html" => Some(b"<html><body>embedded ui</body></html>".to_vec()),
+            "/assets/app.js" => Some(b"console.log(1)".to_vec()),
+            _ => None,
+        }
+    }
+}
+
+fn config(dir: &Path) -> EmbeddedConfig {
+    let mut config = EmbeddedConfig::new(dir.to_path_buf(), 0);
+    config.bind_ip = "127.0.0.1".parse().unwrap();
+    config.lan_only = false;
+    config.chain = ChainConfig {
+        disable_tailscale: true,
+        ..Default::default()
+    };
+    config.ui_assets = Some(Arc::new(Assets));
+    config
+}
+
+async fn share(source: &RunningDaemon, dir: &Path) -> Result<EmbeddedHost, String> {
+    start_embedded(source.service.ctx.clone(), source.bus.clone(), config(dir)).await
+}
+
+fn client(share_dir: &Path) -> Client {
+    let pem = std::fs::read(share_dir.join("tls/cert.pem")).unwrap();
+    Client::builder()
+        .tls_built_in_root_certs(false)
+        .add_root_certificate(reqwest::Certificate::from_pem(&pem).unwrap())
+        .timeout(Duration::from_secs(20))
+        .build()
+        .unwrap()
+}
+
+fn base(host: &EmbeddedHost) -> String {
+    format!("https://127.0.0.1:{}", host.addr().port())
+}
+
+async fn redeem(host: &EmbeddedHost, http: &Client, request: InviteRequest) -> (Value, String) {
+    let invite = host.invite(request).unwrap();
+    let response = http
+        .post(format!("{}/v1/pair/device", base(host)))
+        .json(&json!({"code": invite["code"], "name": "test device"}))
+        .send()
+        .await
+        .unwrap();
+    (invite, response.text().await.unwrap())
+}
+
+async fn owner_token(host: &EmbeddedHost, http: &Client) -> String {
+    let (_, body) = redeem(
+        host,
+        http,
+        InviteRequest {
+            role: Role::Owner,
+            ttl: None,
+            network_wide: false,
+        },
+    )
+    .await;
+    serde_json::from_str::<Value>(&body).unwrap()["token"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+async fn call(http: &Client, host: &EmbeddedHost, token: &str, name: &str, args: Value) -> Value {
+    http.post(format!("{}/v1/call", base(host)))
+        .bearer_auth(token)
+        .json(&json!({"name": name, "arguments": args}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap()
+}
+
+fn seed(source: &RunningDaemon, dir: &Path, name: &str) -> String {
+    let path = dir.join(format!("{name}.wav"));
+    let mut bytes = b"RIFF".to_vec();
+    bytes.extend_from_slice(&(36u32 + 16000).to_le_bytes());
+    bytes.extend_from_slice(b"WAVEfmt ");
+    bytes.extend_from_slice(&16u32.to_le_bytes());
+    bytes.extend_from_slice(&[1, 0, 1, 0]);
+    bytes.extend_from_slice(&8000u32.to_le_bytes());
+    bytes.extend_from_slice(&16000u32.to_le_bytes());
+    bytes.extend_from_slice(&[2, 0, 16, 0]);
+    bytes.extend_from_slice(b"data");
+    bytes.extend_from_slice(&16000u32.to_le_bytes());
+    bytes.resize(44 + 16000, 0);
+    std::fs::write(&path, bytes).unwrap();
+    let id = format!("local:{name}");
+    let track = Track {
+        id: id.clone(),
+        provider: "local".into(),
+        provider_id: name.into(),
+        title: format!("Fixture {name}"),
+        artist: "Fixture Artist".into(),
+        duration_seconds: Some(1.0),
+        local_path: Some(path.to_string_lossy().into_owned()),
+        asset_id: Some(format!("asset-{name}")),
+        local_availability: "available".into(),
+        ..Default::default()
+    };
+    source
+        .service
+        .ctx
+        .store
+        .save_asset(&LocalAsset {
+            id: format!("asset-{name}"),
+            recording_id: String::new(),
+            path: path.to_string_lossy().into_owned(),
+            hash: format!("hash-{name}"),
+            source_codec: "pcm_s16le".into(),
+            final_codec: "pcm_s16le".into(),
+            source_bitrate: None,
+            final_bitrate: None,
+            sample_rate: Some(8_000),
+            channels: Some(1),
+            bit_depth: Some(16),
+            duration_seconds: Some(1.0),
+            size_bytes: None,
+            bitrate_origin: None,
+            processing: "none".into(),
+            track,
+        })
+        .unwrap();
+    id
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn starts_binds_requires_auth_and_stops_cleanly() {
+    let source_dir = tempfile::tempdir().unwrap();
+    let share_dir = tempfile::tempdir().unwrap();
+    let source = host_services(source_dir.path()).await;
+    let host = share(&source, share_dir.path()).await.unwrap();
+    let http = client(share_dir.path());
+    let port = host.addr().port();
+    assert_ne!(port, 0);
+    assert_eq!(host.addr().ip().to_string(), "127.0.0.1");
+
+    let status = host.status();
+    assert_eq!(status["running"], true);
+    assert_eq!(status["port"], port);
+    assert!(status["fingerprint"]
+        .as_str()
+        .unwrap()
+        .starts_with("SHA256:"));
+    assert_eq!(status["party"], false);
+
+    // The embedded UI is served without credentials; the API is not.
+    let page = http.get(base(&host)).send().await.unwrap();
+    assert_eq!(page.status(), 200);
+    assert!(page.text().await.unwrap().contains("embedded ui"));
+    let spa = http
+        .get(format!("{}/some/route", base(&host)))
+        .send()
+        .await
+        .unwrap();
+    assert!(spa.text().await.unwrap().contains("embedded ui"));
+    assert_eq!(
+        http.get(format!("{}/assets/missing.js", base(&host)))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        404
+    );
+    let anonymous = http
+        .post(format!("{}/v1/call", base(&host)))
+        .json(&json!({"name": "library_stats", "arguments": {}}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(anonymous.status(), 401);
+    let wrong = http
+        .post(format!("{}/v1/call", base(&host)))
+        .bearer_auth("brt_deadbeef_nope")
+        .json(&json!({"name": "library_stats", "arguments": {}}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(wrong.status(), 401);
+    // The loopback discovery tokens of the host never work on this listener.
+    let discovery = http
+        .post(format!("{}/v1/call", base(&host)))
+        .bearer_auth(&source.tokens.full)
+        .json(&json!({"name": "library_stats", "arguments": {}}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(discovery.status(), 401);
+
+    let token = owner_token(&host, &http).await;
+    let ok = call(&http, &host, &token, "get_network_share", json!({})).await;
+    assert_eq!(ok["structuredContent"]["result"]["running"], true, "{ok}");
+    // Turning sharing off is manage-scoped (and a desktop action): a paired owner cannot.
+    let off = call(
+        &http,
+        &host,
+        &token,
+        "set_network_share",
+        json!({"enabled": false}),
+    )
+    .await;
+    assert!(off.to_string().contains("TOKEN_SCOPE_DENIED"), "{off}");
+
+    host.stop().await;
+    assert!(
+        tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .is_err(),
+        "the port is released after stop"
+    );
+    // And it can start again (the same pairings survive on disk).
+    let again = share(&source, share_dir.path()).await.unwrap();
+    assert_eq!(again.status()["pairedDevices"], 1);
+    again.stop().await;
+    source.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_web_client_drives_the_hosts_own_queue_and_library() {
+    let source_dir = tempfile::tempdir().unwrap();
+    let share_dir = tempfile::tempdir().unwrap();
+    let source = host_services(source_dir.path()).await;
+    let a = seed(&source, source_dir.path(), "a");
+    let b = seed(&source, source_dir.path(), "b");
+    let host = share(&source, share_dir.path()).await.unwrap();
+    let http = client(share_dir.path());
+    let token = owner_token(&host, &http).await;
+
+    let reply = call(
+        &http,
+        &host,
+        &token,
+        "queue_tracks",
+        json!({"trackIds":[a, b],"mode":"append"}),
+    )
+    .await;
+    assert!(
+        reply.get("error").is_none() && reply["isError"] != true,
+        "{reply}"
+    );
+    // The host's own playback service holds the web client's queue.
+    let playback = source.service.ctx.playback.as_ref().expect("engine");
+    let snapshot = playback.snapshot();
+    let ids: Vec<&str> = snapshot["queue"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, vec![a.as_str(), b.as_str()], "{snapshot}");
+    // The same state reads back through the web API.
+    let state = call(&http, &host, &token, "snapshot_queue", json!({})).await;
+    assert_eq!(
+        state["structuredContent"]["result"]["queueTotal"], 2,
+        "{state}"
+    );
+    host.stop().await;
+    source.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn guests_are_read_only_and_owner_codes_work_once() {
+    let source_dir = tempfile::tempdir().unwrap();
+    let share_dir = tempfile::tempdir().unwrap();
+    let source = host_services(source_dir.path()).await;
+    let host = share(&source, share_dir.path()).await.unwrap();
+    let http = client(share_dir.path());
+
+    let owner = host
+        .invite(InviteRequest {
+            role: Role::Owner,
+            ttl: Some(Duration::from_secs(120)),
+            network_wide: false,
+        })
+        .unwrap();
+    assert!(owner["qrSvg"].as_str().unwrap().starts_with("<svg"));
+    assert!(owner["appQrSvg"].as_str().unwrap().starts_with("<svg"));
+    assert!(owner["appLink"]
+        .as_str()
+        .unwrap()
+        .starts_with("burrata://pair?"));
+    assert_eq!(owner["expiresInSeconds"], 120);
+    assert!(owner["link"].as_str().unwrap().contains("#pair="));
+    let redeem_once = |code: String| {
+        let http = http.clone();
+        let url = format!("{}/v1/pair/device", base(&host));
+        async move {
+            http.post(url)
+                .json(&json!({"code": code, "name": "x"}))
+                .send()
+                .await
+                .unwrap()
+                .status()
+        }
+    };
+    let code = owner["code"].as_str().unwrap().to_owned();
+    assert_eq!(redeem_once(code.clone()).await, 200);
+    assert_ne!(redeem_once(code).await, 200, "single use");
+
+    // A guest code is refused by the app-pairing endpoint but joins the web.
+    let guest = host
+        .invite(InviteRequest {
+            role: Role::Guest,
+            ttl: None,
+            network_wide: false,
+        })
+        .unwrap();
+    assert_eq!(guest["singleUse"], false);
+    assert!(guest["appLink"].is_null());
+    let browser = http
+        .post(format!("{}/v1/web/pair", base(&host)))
+        .header("x-burrata-request", "1")
+        .header("origin", base(&host))
+        .json(&json!({"code": guest["code"]}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(browser.status(), 200);
+    let cookie = browser.headers()["set-cookie"]
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_owned();
+    let denied = http
+        .post(format!("{}/v1/call", base(&host)))
+        .header("x-burrata-request", "1")
+        .header("origin", base(&host))
+        .header("cookie", &cookie)
+        .json(&json!({"name": "pause_playback", "arguments": {}}))
+        .send()
+        .await
+        .unwrap();
+    let body: Value = denied.json().await.unwrap();
+    assert!(body.to_string().contains("TOKEN_SCOPE_DENIED"), "{body}");
+    let invite_denied = http
+        .post(format!("{}/v1/call", base(&host)))
+        .header("x-burrata-request", "1")
+        .header("origin", base(&host))
+        .header("cookie", &cookie)
+        .json(&json!({"name": "create_share_invite", "arguments": {}}))
+        .send()
+        .await
+        .unwrap();
+    let body: Value = invite_denied.json().await.unwrap();
+    assert!(body.to_string().contains("TOKEN_SCOPE_DENIED"), "{body}");
+
+    let status = host.status();
+    assert!(status["clients"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|c| c["guest"] == true));
+    host.stop().await;
+    source.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn refuses_to_start_when_a_daemon_owns_the_directory_or_the_port_is_taken() {
+    let source_dir = tempfile::tempdir().unwrap();
+    let share_dir = tempfile::tempdir().unwrap();
+    let source = host_services(source_dir.path()).await;
+    // A burrata-daemon serving the same directory.
+    let other = DaemonConfig {
+        start_playback: false,
+        ..DaemonConfig::new(share_dir.path().to_path_buf())
+    };
+    let daemon = start(other).await.unwrap();
+    let error = share(&source, share_dir.path())
+        .await
+        .err()
+        .expect("refused");
+    assert!(error.contains("another burrata-daemon"), "{error}");
+    daemon.shutdown().await;
+
+    // The share holds the lock, so a daemon cannot start on it either.
+    let host = share(&source, share_dir.path()).await.unwrap();
+    let error = start(DaemonConfig {
+        start_playback: false,
+        ..DaemonConfig::new(share_dir.path().to_path_buf())
+    })
+    .await
+    .err()
+    .expect("refused");
+    assert!(error.contains("another burrata-daemon"), "{error}");
+
+    // A taken port is reported in plain words.
+    let taken = tempfile::tempdir().unwrap();
+    let mut conflicting = config(taken.path());
+    conflicting.port = host.addr().port();
+    let error = start_embedded(source.service.ctx.clone(), source.bus.clone(), conflicting)
+        .await
+        .err()
+        .expect("refused");
+    assert!(error.contains("already in use"), "{error}");
+    host.stop().await;
+    source.shutdown().await;
+}
+
+#[test]
+fn the_qr_is_a_self_contained_svg() {
+    let svg = burrata_daemon::embedded::qr_svg("https://192.168.1.5:8787/#pair=ABCDEFGH").unwrap();
+    assert!(svg.starts_with("<svg") && svg.ends_with("</svg>"));
+    assert!(!svg.contains("<script") && !svg.contains("href"));
+}

@@ -76,6 +76,11 @@ pub fn install_event_bus(app: tauri::AppHandle) -> Arc<burrata_service::EventBus
         .clone()
 }
 
+/// The process-wide event bus, once installed.
+pub fn event_bus() -> Option<Arc<burrata_service::EventBus>> {
+    EVENT_BUS.get().cloned()
+}
+
 /// The sink services should emit through: the bus once installed (setup
 /// installs it before any service is built), else the plain Tauri emitter.
 pub fn shared_events(app: tauri::AppHandle) -> Arc<dyn EventSink> {
