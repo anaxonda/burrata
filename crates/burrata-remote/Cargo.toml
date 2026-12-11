@@ -1,0 +1,31 @@
+[package]
+name = "burrata-remote"
+version = "0.1.0"
+edition = "2021"
+description = "Client side of a Burrata daemon: pairing, certificate pinning, HTTPS calls, event stream and a loopback audio proxy"
+license = "GPL-3.0-or-later"
+publish = false
+
+# No Tauri, no keyring: the desktop app (and later Android) own storage of the
+# device token and wire this crate to their UI. See docs: step U5.
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+sha2 = "0.10"
+reqwest = { version = "0.12", features = ["json", "stream", "rustls-tls"], default-features = false }
+tokio = { version = "1", features = ["rt", "net", "sync", "time", "macros", "io-util"] }
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
+futures-util = "0.3"
+bytes = "1"
+url = "2"
+uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+burrata-core.workspace = true
+burrata-daemon = { path = "../burrata-daemon" }
+burrata-engine.workspace = true
+reqwest = { version = "0.12", features = ["json", "stream", "rustls-tls"], default-features = false }
+sha2 = "0.10"
+tempfile = "3"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }

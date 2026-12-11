@@ -158,6 +158,7 @@ pub use burrata_providers::radio;
 mod recognition_input;
 pub mod recording_filename;
 pub mod recording_identity;
+pub mod remote_mode;
 pub(crate) use burrata_engine::recording_match_aliases;
 pub(crate) use burrata_engine::recording_timing_identity;
 pub use burrata_providers::recording_match;
@@ -11263,6 +11264,7 @@ pub fn run() {
                     });
                 }
             }
+            app.manage(remote_mode::RemoteMode::new(dir.clone()));
             app.manage(AppState { discovery, autotag, store, organize_download_jobs: Arc::default(), _profile_lock: profile_lock, profile_dir: dir, factory_reset_freeze: Arc::default(), backup_manager, import_drops, directory_browser, automation, playback, _system_media: system_media, #[cfg(target_os = "linux")] _mpris: mpris, local_audio, subsonic, jellyfin, webview_audio_transport, webview_audio_transcoder, acquisition, diagnostics: startup_diagnostics, browser, managed_provider_session, playback_provider_session_status, remote_playlists, preview_warmup_cancel:std::sync::Mutex::new(None), playback_resolution, startup_readiness, webview_identification: webview_identification::WebViewIdentification::default(), connections, artists, analysis, analysis_selection_jobs: analysis_selection::AnalysisSelectionJobs::new(), stream_analysis_selection_jobs: analysis_stream_selection::SelectedStreamAnalysisJobs::new(), loudness_analysis_jobs: Arc::default(), waveform_analysis_jobs: Arc::default(), history, playlist_watcher, provider_reads: Arc::new(provider_read_requests::ProviderReadRequests::default()), sort_availability_backfill, backup_frontend_preference_session_id });
             startup_mark("setup.end");
             Ok(())
@@ -11278,6 +11280,7 @@ pub fn run() {
             inspect_backup, consume_import_drop, create_backup, estimate_backup, get_backup_job, get_active_backup_job, cancel_backup_job, restore_backup, get_restore_work_policy, review_restored_automatic_work, choose_backup_restore_root, get_backup_schedule, set_backup_schedule, choose_backup_schedule_destination, get_backup_frontend_preferences, ack_backup_frontend_preferences, get_backup_playback_restore, ack_backup_playback_restore,
             get_release_setup, complete_release_setup, check_library_files, pick_directory, preview_relocate_assets, relocate_assets, undo_relocate_assets, get_relocate_assets_undo, repair_soulseek_metadata,  set_radio_recognition, choose_music_directory,
             migrate_native_playback, get_playback_snapshot, playback_command,
+            remote_mode::remote_parse_pairing, remote_mode::remote_probe_fingerprint, remote_mode::remote_pair, remote_mode::remote_status, remote_mode::remote_set_enabled, remote_mode::remote_forget, remote_mode::remote_http, remote_mode::remote_events_open, remote_mode::remote_events_close, remote_mode::remote_audio_load, remote_mode::remote_audio_preload, remote_mode::remote_audio_control, remote_mode::remote_proxy_base,
              register_browser_host, unregister_browser_host,
             get_subsonic_status, connect_subsonic, disconnect_subsonic, set_subsonic_preferences,
             browse_subsonic, get_subsonic_track_artwork, refresh_subsonic, seed_subsonic,

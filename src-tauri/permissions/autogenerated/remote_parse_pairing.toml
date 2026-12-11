@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-remote-parse-pairing"
+description = "Enables the remote_parse_pairing command without any pre-configured scope."
+commands.allow = ["remote_parse_pairing"]
+
+[[permission]]
+identifier = "deny-remote-parse-pairing"
+description = "Denies the remote_parse_pairing command without any pre-configured scope."
+commands.deny = ["remote_parse_pairing"]

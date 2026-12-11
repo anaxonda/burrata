@@ -4038,6 +4038,21 @@ fn has_finite_opus_webm_hint(source: &AudioSource) -> bool {
     })
 }
 
+fn is_remote_transcode(source: &AudioSource) -> bool {
+    url::Url::parse(&source.input).is_ok_and(|url| {
+        url.scheme() == "http"
+            && matches!(url.host_str(), Some("127.0.0.1" | "[::1]"))
+            && url
+                .path()
+                .starts_with(crate::remote_player::PROXY_PATH_PREFIX)
+    }) && source.decoder_hint.as_ref().is_some_and(|hint| {
+        matches!(
+            hint.mime_type.as_deref(),
+            Some("audio/webm") | Some("audio/mp4")
+        )
+    })
+}
+
 fn is_buffered_audio_relay(input: &str) -> bool {
     url::Url::parse(input).is_ok_and(|url| {
         url.scheme() == "http"
@@ -4113,6 +4128,9 @@ pub fn should_use_ffmpeg_for_source(source: &AudioSource) -> bool {
     // verified finite remote AAC, use the existing incremental FFmpeg path.
     source.cenc.is_some()
         || source.input.to_ascii_lowercase().contains(".m3u8")
+        // The desktop's remote mode plays the daemon's Opus/WebM and AAC/MP4
+        // transcodes (unseekable, no length) through a loopback proxy.
+        || is_remote_transcode(source)
         || is_finite_remote_aac_mp4(source)
         // The default Symphonia registry has no Opus decoder. Avoid opening a
         // seekable WebM reader only to fail codec creation and reopen via FFmpeg.

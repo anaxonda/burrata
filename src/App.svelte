@@ -206,6 +206,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import PlayerOverflowMenu, { type OverflowItem } from "./PlayerOverflowMenu.svelte";
   import { playbarTier, playbarInline, playbarInOverflow } from "./lib/playbar-layout";
   import LoudnessSettings from "./LoudnessSettings.svelte";
+  import RemoteServerSettings from "./RemoteServerSettings.svelte";
   import FlexibleMatchingSettings from "./FlexibleMatchingSettings.svelte";
   import CrossfadeSettings from "./CrossfadeSettings.svelte";
   import AlternativeSourceNotice from "./AlternativeSourceNotice.svelte";
@@ -10368,6 +10369,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
         {:else if settingsCategory === "playback"}
         {@const mediaResource = currentStreamMediaResource()}
         {@const mediaJob = streamMediaAnalysisJob?.resourceKey === mediaResource?.key ? streamMediaAnalysisJob : null}
+        {#if capabilities().remoteServer}<RemoteServerSettings />{/if}
         <section class="settings-group" aria-labelledby="streaming-settings-title">
           <h2 id="streaming-settings-title">Play from</h2>
           <p class="settings-group-hint">Local files always play first; other sources are tried in order.</p>

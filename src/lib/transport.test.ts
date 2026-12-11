@@ -29,7 +29,7 @@ describe("TauriTransport", () => {
   it("reports capabilities from the Tauri global", () => {
     vi.stubGlobal("window", {});
     expect(new TauriTransport().capabilities()).toEqual({
-      tauri: false, fileDialogs: false, fileDrop: false, assetUrls: false, uiBridge: false,
+      tauri: false, fileDialogs: false, fileDrop: false, assetUrls: false, uiBridge: false, remoteServer: false,
     });
     vi.stubGlobal("window", { __TAURI__: { core: {} } });
     expect(new TauriTransport().capabilities()).toMatchObject({ tauri: true, fileDialogs: true, fileDrop: false });

@@ -34,10 +34,22 @@ export interface WebPlayer {
 }
 
 /** The browser player for the current session, with its queue synced to the right place. */
-export async function installWebPlayer(http: HttpTransport, options: { guest: boolean; storage?: Storage }): Promise<WebPlayer> {
+export async function installWebPlayer(
+  http: HttpTransport,
+  options: {
+    guest: boolean;
+    storage?: Storage;
+    /** Audio elements other than `new Audio()` (the desktop's native engine). */
+    createAudio?: () => HTMLAudioElement;
+    preferAac?: boolean;
+    deviceName?: string;
+    /** Used for the player's HEAD probes (default: the page's `fetch`). */
+    fetch?: typeof fetch;
+  },
+): Promise<WebPlayer> {
   const storage = options.storage ?? localStorage;
   const deviceId = browserDeviceId(storage);
-  const deviceName = browserDeviceName();
+  const deviceName = options.deviceName ?? browserDeviceName();
   const guestStore = new GuestStore(storage);
   let timer: ReturnType<typeof setTimeout> | null = null;
   let latest: ClientSession | null = null;
@@ -56,7 +68,9 @@ export async function installWebPlayer(http: HttpTransport, options: { guest: bo
   const backend = new WebPlaybackBackend({
     signStream: (trackId) => http.signStream(trackId),
     artworkUrl: (track: Track) => (track.artworkUrl ? http.signArtwork(track.artworkUrl) : null),
-    preferAac: wantsAac(),
+    preferAac: options.preferAac ?? wantsAac(),
+    ...(options.createAudio ? { createAudio: options.createAudio } : {}),
+    ...(options.fetch ? { fetch: options.fetch } : {}),
     onPlayed: (track) => { if (options.guest) guestStore.recordPlay(track.id); },
     onSessionChange: (session) => {
       latest = session;

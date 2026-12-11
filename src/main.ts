@@ -4,6 +4,7 @@ import { call, capabilities, desktop } from "./lib/api";
 const tauriApp = () => capabilities().tauri;
 import { fetchSession, HttpTransport } from "./lib/http-transport";
 import { installWebPlayer } from "./lib/web-player";
+import { startRemoteDesktop, type RemoteStatus } from "./lib/remote-server";
 import { setTransport } from "./lib/transport";
 import { beginBackupStartupReads } from "./lib/backup-startup-reads";
 import { installNativeDropdowns } from "./lib/native-dropdown";
@@ -44,8 +45,49 @@ async function startWeb(): Promise<boolean> {
   return false;
 }
 
+/**
+ * Desktop remote mode: when the user chose "Use this server" in Settings the
+ * UI runs against the paired daemon (see `lib/remote-server.ts`). Local mode
+ * is untouched. "blocked" means the server could not be reached and a
+ * recovery screen is showing.
+ */
+async function startRemote(): Promise<"local" | "remote" | "blocked"> {
+  const tauri = window.__TAURI__;
+  if (!tauri) return "local";
+  let status: RemoteStatus | null = null;
+  try {
+    status = await call<RemoteStatus>("remote_status");
+  } catch {
+    return "local";
+  }
+  if (!status?.enabled) return "local";
+  const bridge = {
+    invoke: <T>(command: string, args?: Record<string, unknown>) => tauri.core.invoke<T>(command, args),
+    listen: <T>(event: string, handler: (event: { payload: T }) => void) => tauri.event.listen<T>(event, handler),
+  };
+  try {
+    const remote = await startRemoteDesktop(bridge, () => {
+      void bridge.invoke("remote_set_enabled", { enabled: false }).finally(() => location.reload());
+    });
+    const { default: WebPlayerExtras } = await import("./WebPlayerExtras.svelte");
+    const extras = document.createElement("div");
+    document.body.append(extras);
+    mount(WebPlayerExtras, { target: extras, props: { player: remote.player, http: remote.http, guest: false } });
+    return "remote";
+  } catch (failure) {
+    const { default: RemoteUnavailable } = await import("./RemoteUnavailable.svelte");
+    mount(RemoteUnavailable, {
+      target,
+      props: { message: typeof failure === "string" ? failure : failure instanceof Error ? failure.message : "The server did not answer." },
+    });
+    return "blocked";
+  }
+}
+
 async function start() {
-  if (!tauriApp() && !(await startWeb())) return;
+  if (tauriApp()) {
+    if ((await startRemote()) === "blocked") return;
+  } else if (!(await startWeb())) return;
   let startupWarning = "";
   const desktopStartup = tauriApp();
   if (desktopStartup) {

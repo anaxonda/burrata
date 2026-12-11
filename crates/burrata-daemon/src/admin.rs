@@ -407,6 +407,16 @@ pub fn run_web_command(data_dir: &Path, command: &str, args: &[String]) -> Resul
     if network_wide {
         text.push_str("Anyone on this network may join as a guest while this is open.\n");
     }
+    // The Burrata apps pin the certificate, so their payload carries the
+    // fingerprint along with the addresses and the same one-time code.
+    if let Some(app_link) = reply["appLink"].as_str() {
+        text.push_str("\nBurrata app (Settings > Connect to a Burrata server): scan this QR code or paste the line below.\n");
+        text.push_str(&qr_text(app_link)?);
+        text.push_str(&format!("{app_link}\n"));
+        if let Some(fingerprint) = reply["fingerprint"].as_str() {
+            text.push_str(&format!("Certificate fingerprint: {fingerprint}\n"));
+        }
+    }
     if let Some(urls) = reply["urls"].as_array() {
         text.push_str("Open one of:\n");
         for url in urls.iter().filter_map(Value::as_str) {

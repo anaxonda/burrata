@@ -230,6 +230,8 @@ pub struct Web {
     remote_manage: bool,
     /// Base URLs clients can open, set once the listeners are bound.
     urls: OnceLock<Vec<String>>,
+    /// SHA-256 of the pinned (self-signed) certificate, `AB:CD:..`, once networked.
+    fingerprint: OnceLock<String>,
     /// The browser TLS chain result shown by the setup screen.
     setup: std::sync::RwLock<Value>,
     /// HMAC key for signed artwork URLs.
@@ -264,6 +266,7 @@ impl Web {
             invites: Invitations::default(),
             remote_manage,
             urls: OnceLock::new(),
+            fingerprint: OnceLock::new(),
             setup: std::sync::RwLock::new(json!({"state":"pending"})),
             url_key,
         })
@@ -296,6 +299,22 @@ impl Web {
 
     pub fn urls(&self) -> Vec<String> {
         self.urls.get().cloned().unwrap_or_default()
+    }
+
+    pub fn set_fingerprint(&self, fingerprint: String) {
+        let _ = self.fingerprint.set(fingerprint);
+    }
+
+    /// `burrata://pair?...` for the Burrata apps: every https address, the
+    /// one-time code and the certificate fingerprint to pin. Browsers use the
+    /// `#pair=` link instead. Loopback addresses are included only when they
+    /// are the only ones (a same-machine app).
+    pub fn app_link(&self, code: &str) -> String {
+        app_pairing_link(
+            &self.urls(),
+            code,
+            self.fingerprint.get().map(String::as_str),
+        )
     }
 
     fn owner_tier(&self) -> Tier {
@@ -457,6 +476,7 @@ pub fn router(
         .route("/v1/web/status", get(status))
         .route("/v1/web/session", get(session))
         .route("/v1/web/pair", post(pair))
+        .route("/v1/pair/device", post(pair_device))
         .route("/v1/web/logout", post(logout))
         .route("/v1/web/setup", get(setup))
         .route("/v1/web/ca.crt", get(ca_certificate))
@@ -662,6 +682,84 @@ async fn pair(
     response
 }
 
+#[derive(Deserialize)]
+struct DeviceBody {
+    code: Option<String>,
+    /// Label shown in `token list` (the app's name for itself).
+    name: Option<String>,
+}
+
+/// Pairing for the Burrata apps: the same one-time owner code as the browser
+/// flow, but the device token comes back in the body (the app keeps it in the
+/// OS keyring) instead of a cookie. Guest codes are for browsers only.
+async fn pair_device(
+    State(state): State<WebState>,
+    body: Result<Json<DeviceBody>, axum::extract::rejection::JsonRejection>,
+) -> Response {
+    let Ok(Json(body)) = body else {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "INVALID_ARGUMENT",
+            "expected {\"code\": ...}",
+        );
+    };
+    let Some(code) = body.code.as_deref().filter(|code| !code.trim().is_empty()) else {
+        return error_response(
+            StatusCode::UNAUTHORIZED,
+            "INVALID_CODE",
+            "enter the pairing code",
+        );
+    };
+    match state.web.invites.redeem_at(code, Instant::now()) {
+        Ok(Role::Owner) => {}
+        Ok(Role::Guest) => {
+            return error_response(
+                StatusCode::FORBIDDEN,
+                "GUEST_CODE",
+                "guest codes join through the browser; create a pairing code with `burrata-daemon pair`",
+            )
+        }
+        Err(RedeemError::Locked) => {
+            return error_response(
+                StatusCode::TOO_MANY_REQUESTS,
+                "PAIRING_LOCKED",
+                "too many wrong codes; wait a minute and try again",
+            )
+        }
+        Err(RedeemError::Invalid) => {
+            return error_response(
+                StatusCode::UNAUTHORIZED,
+                "INVALID_CODE",
+                "that code is wrong or has expired",
+            )
+        }
+    }
+    let (device, token, _) = match state
+        .web
+        .mint_session(Role::Owner, body.name.as_deref().unwrap_or("Burrata app"))
+    {
+        Ok(minted) => minted,
+        Err(message) => {
+            return error_response(StatusCode::INTERNAL_SERVER_ERROR, "FAILED", &message)
+        }
+    };
+    let mut response = json_response(
+        StatusCode::OK,
+        json!({
+            "token": token,
+            "deviceId": device.id,
+            "name": device.name,
+            "tier": device.tier.as_str(),
+            "role": "owner",
+            "remoteManage": state.web.remote_manage,
+        }),
+    );
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
+}
+
 async fn logout(State(state): State<WebState>, headers: HeaderMap) -> Response {
     if let Err(refusal) = browser_request_ok(&headers) {
         return refusal;
@@ -757,6 +855,8 @@ async fn create_invitation(
             "networkWide": body.network_wide,
             // Opening a URL with the fragment pairs without typing.
             "links": urls.iter().map(|url| format!("{url}/#pair={code}")).collect::<Vec<_>>(),
+            "appLink": (role == Role::Owner).then(|| state.web.app_link(&code)),
+            "fingerprint": state.web.fingerprint.get().map(|fp| format!("SHA256:{fp}")),
             "urls": urls,
             "setup": state.web.setup(),
         }),
@@ -1197,6 +1297,37 @@ pub fn default_ui_dir() -> Option<PathBuf> {
 }
 
 /// Browser-openable base URLs for the listeners.
+/// See [`Web::app_link`].
+pub fn app_pairing_link(urls: &[String], code: &str, fingerprint: Option<&str>) -> String {
+    let secure: Vec<&String> = urls
+        .iter()
+        .filter(|url| url.starts_with("https://") && !is_loopback_url(url))
+        .collect();
+    let chosen: Vec<&String> = if secure.is_empty() {
+        urls.iter().filter(|url| is_loopback_url(url)).collect()
+    } else {
+        secure
+    };
+    let mut link = url::Url::parse("burrata://pair").expect("static url");
+    {
+        let mut query = link.query_pairs_mut();
+        for url in chosen {
+            query.append_pair("address", url);
+        }
+        query.append_pair("code", code);
+        if let Some(fingerprint) = fingerprint {
+            query.append_pair("fp", &format!("SHA256:{fingerprint}"));
+        }
+    }
+    link.to_string()
+}
+
+fn is_loopback_url(url: &str) -> bool {
+    url::Url::parse(url).ok().is_some_and(|parsed| {
+        matches!(parsed.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"))
+    })
+}
+
 pub fn advertised_urls(
     loopback: std::net::SocketAddr,
     network: Option<std::net::SocketAddr>,
@@ -1236,6 +1367,36 @@ pub fn advertised_urls(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn app_pairing_link_lists_secure_addresses_code_and_fingerprint() {
+        let urls = vec![
+            "https://192.168.1.5:7878".to_owned(),
+            "https://[fd00::5]:7878".to_owned(),
+            "http://127.0.0.1:41000".to_owned(),
+            "http://192.168.1.5:7879".to_owned(),
+        ];
+        let link = app_pairing_link(&urls, "ABCDEFGH", Some("AA:BB"));
+        let parsed = url::Url::parse(&link).unwrap();
+        assert_eq!(parsed.scheme(), "burrata");
+        let pairs: Vec<(String, String)> = parsed
+            .query_pairs()
+            .map(|(k, v)| (k.into_owned(), v.into_owned()))
+            .collect();
+        assert_eq!(
+            pairs,
+            vec![
+                ("address".into(), "https://192.168.1.5:7878".into()),
+                ("address".into(), "https://[fd00::5]:7878".into()),
+                ("code".into(), "ABCDEFGH".into()),
+                ("fp".into(), "SHA256:AA:BB".into()),
+            ],
+            "plain http and loopback addresses are left out when https ones exist"
+        );
+        // A same-machine daemon only has loopback addresses.
+        let local = app_pairing_link(&["http://127.0.0.1:41000".to_owned()], "ABCDEFGH", None);
+        assert!(local.contains("address=http%3A%2F%2F127.0.0.1%3A41000") && !local.contains("fp="));
+    }
 
     #[test]
     fn codes_are_single_use_expire_and_lock() {

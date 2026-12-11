@@ -558,6 +558,7 @@ dependencies = [
  "burrata-core",
  "burrata-engine",
  "burrata-providers",
+ "burrata-remote",
  "burrata-service",
  "burrata-store",
  "cairo-rs",
@@ -738,6 +739,27 @@ dependencies = [
  "uuid",
  "windows-sys 0.61.2",
  "zbus 4.4.0",
+]
+
+[[package]]
+name = "burrata-remote"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "burrata-core",
+ "burrata-daemon",
+ "burrata-engine",
+ "bytes",
+ "futures-util",
+ "reqwest 0.12.28",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "tokio",
+ "url",
+ "uuid",
 ]
 
 [[package]]
