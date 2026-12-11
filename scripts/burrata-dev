@@ -212,6 +212,33 @@ def acquire_check_lock(lock, timeout):
             time.sleep(min(1, remaining))
 
 
+def check_target_dir(worktree, shared_repo):
+    """Per-worktree target dir under the shared cache root: a shared dir raced between
+    worktrees and served stale artifacts. sccache keeps the rebuild cost small."""
+    return shared_repo / ".cache" / "check-target" / worktree.name
+
+
+def prune_check_targets(shared_repo, keep, live_names):
+    """Remove check-target dirs whose worktree no longer exists. Returns removed names."""
+    root = shared_repo / ".cache" / "check-target"
+    removed = []
+    if live_names is None or not root.is_dir():  # unknown worktree list: prune nothing
+        return removed
+    for entry in sorted(root.iterdir()):
+        if entry.is_dir() and entry.name != keep and entry.name not in live_names:
+            shutil.rmtree(entry, ignore_errors=True)
+            removed.append(entry.name)
+    return removed
+
+
+def live_worktree_names(repo):
+    try:
+        result = subprocess.run(["git", "worktree", "list", "--porcelain"], cwd=repo, capture_output=True, text=True)
+    except OSError:
+        return None
+    return {Path(line[9:]).name for line in result.stdout.splitlines() if line.startswith("worktree ")}
+
+
 def check_invocation(worktree, shared_repo, memory_mib):
     cap = min(memory_mib - 1024, 7000)
     argv = [
@@ -225,7 +252,7 @@ def check_invocation(worktree, shared_repo, memory_mib):
     ]
     environment = dict(
         os.environ,
-        CARGO_TARGET_DIR=str(shared_repo / "src-tauri" / "target"),
+        CARGO_TARGET_DIR=str(check_target_dir(worktree, shared_repo)),
         CARGO_BUILD_JOBS="1",
         CARGO_INCREMENTAL="0",
         CARGO_PROFILE_DEV_DEBUG="0",
@@ -323,6 +350,8 @@ def run_cargo_check(worktree, shared_repo):
 
         if not (worktree / "src-tauri" / "resources").is_dir():
             raise TaskError("stage the generated src-tauri/resources before checking this worktree")
+        for name in prune_check_targets(shared_repo, worktree.name, live_worktree_names(worktree)):
+            print(f"Pruned check target for removed worktree {name}.")
         argv, environment = check_invocation(worktree, shared_repo, memory_mib)
         directory = Path(environment["TMPDIR"])
         directory.mkdir(parents=True, exist_ok=True)

@@ -231,7 +231,7 @@ mod tests {
     #[tokio::test]
     async fn saving_merges_settings_and_never_echoes_secrets() {
         let (dir, manager, keyring) = manager();
-        let secret = "s3cr3t-key-value";
+        let secret = "fake-s3cr3t-key-value";
         let args = json!({
             "settings": {"slskd": {"enabled": true, "baseUrl": "http://127.0.0.1:5030"}, "discogsEnabled": false},
             "slskdApiKey": secret,

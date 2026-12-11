@@ -35,6 +35,8 @@ if command -v mold >/dev/null 2>&1; then
     *) export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS="${CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS:-} $host_flags" ;;
   esac
 fi
+# Debug-build tests overflow the default 2 MiB test-thread stack.
+export RUST_MIN_STACK="${RUST_MIN_STACK:-16777216}"
 export CARGO_INCREMENTAL="${CARGO_INCREMENTAL:-0}"
 # With the slot limit in place each build may use more than one core.
 export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-3}"

@@ -98,7 +98,7 @@ class BurrataDevTests(unittest.TestCase):
             "--", "cargo", "check", "--manifest-path", "/tmp/worktree/src-tauri/Cargo.toml",
             "--all-targets", "--locked", "--color", "never",
         ])
-        self.assertEqual(environment["CARGO_TARGET_DIR"], "/srv/burrata/src-tauri/target")
+        self.assertEqual(environment["CARGO_TARGET_DIR"], "/srv/burrata/.cache/check-target/worktree")
         self.assertEqual(environment["CARGO_BUILD_JOBS"], "1")
         self.assertEqual(environment["CARGO_INCREMENTAL"], "0")
         self.assertEqual(environment["CARGO_PROFILE_DEV_DEBUG"], "0")
@@ -109,13 +109,26 @@ class BurrataDevTests(unittest.TestCase):
         self.assertIn("MemoryHigh=6488M", capped)
 
     @unittest.skipUnless(sys.platform == "linux", "check uses Linux flock")
+    def test_check_target_is_per_worktree_and_pruned(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory)
+            base = repo / ".cache" / "check-target"
+            for name in ("alive", "gone", "mine"):
+                (base / name).mkdir(parents=True)
+                (base / name / "f").write_text("x")
+            (base / "stray-file").write_text("x")
+            self.assertEqual(DEV.check_target_dir(Path("/w/mine"), repo), base / "mine")
+            self.assertEqual(DEV.prune_check_targets(repo, "mine", None), [])
+            self.assertEqual(DEV.prune_check_targets(repo, "mine", {"alive"}), ["gone"])
+            self.assertEqual(sorted(p.name for p in base.iterdir()), ["alive", "mine", "stray-file"])
+
     def test_check_skips_when_resources_are_below_the_minimum(self):
         output = io.StringIO()
         with tempfile.TemporaryDirectory() as scratch, contextlib.redirect_stdout(output):
             root = Path(scratch)
             (root / "src-tauri").mkdir()
             (root / "src-tauri" / "Cargo.toml").touch()
-            with patch.object(DEV, "available_memory_mib", return_value=6143), patch.object(DEV.subprocess, "Popen") as cargo:
+            with patch.object(DEV, "available_memory_mib", return_value=6143), patch.object(DEV, "RESOURCE_WAIT_SECONDS", 0), patch.object(DEV.subprocess, "Popen") as cargo:
                 self.assertEqual(DEV.run_cargo_check(root, root), 3)
                 cargo.assert_not_called()
         self.assertIn("insufficient resources, use the CI test_filter dispatch", output.getvalue())
@@ -135,7 +148,7 @@ class BurrataDevTests(unittest.TestCase):
             (root / "src-tauri" / "resources").mkdir()
             with patch.object(DEV, "available_memory_mib", return_value=6144), patch.object(
                 DEV.shutil, "disk_usage", side_effect=[SimpleNamespace(free=3 * DEV.GIB), SimpleNamespace(free=2 * DEV.GIB - 1)]
-            ), patch.object(DEV.subprocess, "Popen") as cargo, patch.object(DEV, "stop_check") as stop:
+            ), patch.object(DEV.subprocess, "Popen") as cargo, patch.object(DEV, "stop_check") as stop, patch.object(DEV, "live_worktree_names", return_value=None):
                 cargo.return_value.poll.return_value = None
                 self.assertEqual(DEV.run_cargo_check(root, root), 3)
                 stop.assert_called_once_with(cargo.return_value)
