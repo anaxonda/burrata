@@ -587,7 +587,9 @@ mod tests {
                 "remove_managed_slskd_share",
                 "save_managed_slskd_download_settings",
                 "start_organize_downloads",
-                "save_library_connectors"
+                "save_library_connectors",
+                "repair_soulseek_metadata",
+                "export_mp3"
             ]
         );
         let mock = Mock::default();

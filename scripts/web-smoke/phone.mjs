@@ -17,6 +17,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { serverDownloadCase } from "./server-download-case.mjs";
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const T = path.resolve(process.env.BURRATA_TARGET_DIR || path.join(REPO, "src-tauri/target/debug"));
@@ -63,9 +64,9 @@ const specs = !HAVE_SEED ? [] : TRACKS.map(([title, artist], i) => {
   execFileSync("ffmpeg", ["-v", "error", "-y", "-f", "lavfi", "-i", "anullsrc=r=44100:cl=stereo", "-t", "90", f]);
   return `${f}:flac:${artist}:${title}:90`;
 });
-if (HAVE_SEED) execFileSync(SEED, [path.join(W, "data"), ...specs]);
+if (HAVE_SEED) execFileSync(SEED, [path.join(W, "data"), ...specs, "--allow-manage", `--music=${path.join(W, "server-music")}`, "--catalog=Fixture Artist:Fixture Album:1:Wanted One", "--catalog=Fixture Artist:Fixture Album:2:Wanted Two"]);
 const logFd = fs.openSync(path.join(W, "daemon.log"), "w");
-const daemon = spawn(DAEMON, ["--data-dir", path.join(W, "data"), "--listen", `127.0.0.1:${PORT}`, "--no-playback", "--web-ui", DIST], { stdio: ["ignore", logFd, logFd] });
+const daemon = spawn(DAEMON, ["--data-dir", path.join(W, "data"), "--listen", `127.0.0.1:${PORT}`, "--no-playback", "--web-ui", DIST], { stdio: ["ignore", logFd, logFd], env: { ...process.env, RUST_MIN_STACK: process.env.RUST_MIN_STACK || "16777216" } });
 procs.push(daemon);
 let up = false;
 for (let i = 0; i < 150 && !up; i++) { try { up = (await fetch(BASE + "/v1/web/status")).ok; } catch {} if (!up) await sleep(200); }
@@ -113,6 +114,8 @@ async function browser(name, port, size) {
     async longPress(sel, ms = 650) { const r = await api.rect(sel); const x = r.x + r.w / 2, y = r.y + r.h / 2; await api.touch("touchStart", x, y); await sleep(ms); await api.touch("touchEnd", x, y); await sleep(300); },
     async swipeOn(sel, dx) { const r = await api.rect(sel); const y = r.y + r.h / 2; const x0 = dx > 0 ? r.x + r.w * 0.3 : r.x + r.w * 0.7; await api.swipe(x0, y, x0 + dx, y); },
     async key(key) { await send("Input.dispatchKeyEvent", { type: "keyDown", key, code: key, windowsVirtualKeyCode: key === "Escape" ? 27 : 0 }); await send("Input.dispatchKeyEvent", { type: "keyUp", key, code: key }); await sleep(300); },
+    call: (name, args) => api.eval(`fetch('/v1/call',{method:'POST',credentials:'include',headers:{'content-type':'application/json','x-burrata-request':'1'},body:JSON.stringify({name:${JSON.stringify(name)},arguments:${JSON.stringify(args)}})}).then(r=>r.json()).then(j=>JSON.stringify(j))`).then(JSON.parse),
+    click: (sel) => api.eval(`(()=>{const e=${sel};if(!e)throw new Error('no element');e.click();return true})()`),
     back: () => api.eval("history.back()").then(() => sleep(400)),
     snap: () => api.eval("JSON.stringify((()=>{const s=window.__burrataWebPlayer.snapshot();return {trackId:s.trackId,title:s.track&&s.track.title,position:s.position,queue:s.queue.map(t=>t.title),paused:s.paused}})())").then(JSON.parse),
   };
@@ -242,9 +245,13 @@ async function phoneWalk({ P, check, sleep }) {
   // swipe down on the queue handle closes the queue sheet
   await P.swipe(196, (await P.rect('.playback-queue-panel .phone-sheet-handle')).y + 20, 196, 600, 10, 16); await sleep(500);
   check("swipe down on the queue handle closes the queue sheet", await P.eval(`!document.querySelector('.player-panel-host')`));
+  if (process.env.PHONE_SERVER_DOWNLOAD !== "0") {
+    await P.tap(tab("Library")); await sleep(800);
+    await serverDownloadCase({ B: P, check, say, sleep, W, shot: (n) => P.shot("phone-" + n), daemon: DAEMON, base: BASE, phone: true });
+  }
   const unsupported = await P.eval(`JSON.stringify([...new Set(window.__unsupported||[])])`);
   say(`desktop-only commands answered "unsupported" by the web client (callers swallow them; informational): ${unsupported}`);
-  check("no 'desktop app' error text on screen", await P.eval(`!/only available in the Burrata desktop app|Unknown tool/.test(document.body.innerText)`));
+  check("no 'desktop app' error text on screen", await P.eval(`!/only available in the Burrata desktop app|Unknown tool/.test(document.body.innerText)`), await P.eval(`(document.body.innerText.match(/.{0,120}(only available in the Burrata desktop app|Unknown tool).{0,60}/)||[''])[0]`));
 }
 
 try {

@@ -785,6 +785,7 @@ fn musicbrainz_recording_result(recording: Value) -> DiscoveryResult {
         normalized_genre: genre,
         provenance: json!({"releaseId":release.and_then(|release| release["id"].as_str()).filter(|id| crate::spotify_mb_crosswalk::valid_mbid(id)),
             "releaseGroupId":release.and_then(|release| release["release-group"]["id"].as_str()),
+            "musicbrainzReleaseGroupId":release.and_then(|release| release["release-group"]["id"].as_str()),
             "artworkAlternates":artwork,"catalog":{
             "provider":"musicbrainz","recordingId":rid,"artistCredit":credit_names,
             "video":recording["video"].as_bool(),

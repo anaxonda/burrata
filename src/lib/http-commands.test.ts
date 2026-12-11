@@ -146,6 +146,11 @@ const UI_REQUESTS: Record<string, Record<string, unknown>> = {
   get_release_tracks: { release },
   search_playback_history: { options: historyOptions },
   get_radio_stations: {},
+  find_candidates: { track, providerIds: ["youtube", "slskd"] },
+  find_download_candidates: { track, providerId: "youtube", requestId: "r2" },
+  inspect_candidate: { track, candidate: { id: "youtube:abc", provider: "youtube" } },
+  cancel_download: { jobId: "j1" },
+  retry_download: { jobId: "j1" },
   search_radio_stations: { query: "jazz", country: null, tag: "jazz", limit: 20 },
 };
 
@@ -182,6 +187,15 @@ describe("command to tool table", () => {
     const history = toolFor("search_playback_history")!.args!(UI_REQUESTS.search_playback_history);
     expect(history.limit).toBe(100);
     expect("availability" in history).toBe(false);
+  });
+
+  it("adapts the download picker's search to the server's candidate tool", () => {
+    const rows = { items: [{ rank: 1, candidate: { id: "a" } }, { rank: 2, candidate: { id: "b" } }] };
+    expect(toolFor("find_candidates")!.args!(UI_REQUESTS.find_candidates)).toEqual({ trackId: "t1", providers: ["youtube", "slskd"] });
+    expect(toolFor("find_download_candidates")!.args!(UI_REQUESTS.find_download_candidates)).toEqual({ trackId: "t1", providers: ["youtube"] });
+    expect(toolFor("find_candidates")!.result!(rows)).toEqual([{ id: "a" }, { id: "b" }]);
+    expect(toolFor("inspect_candidate")!.args!(UI_REQUESTS.inspect_candidate)).toMatchObject({ trackId: "t1" });
+    expect(supportsOnWeb("list_jobs")).toBe(true);
   });
 
   it("keeps write tools out of the read scope and effects honest", () => {

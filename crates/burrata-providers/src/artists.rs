@@ -6021,6 +6021,7 @@ pub fn parse_musicbrainz_release_tracks(
             provenance: json!({"sourceKind":"catalog", "catalogProvider":"musicbrainz", "sourceUrl":release_url,
                 "requestedReleaseSourceUrl":requested_source_url, "releaseId":edition_id,
                 "releaseGroupId":data["release-group"]["id"],
+                "musicbrainzReleaseGroupId":data["release-group"]["id"],
                 "artworkAlternates":musicbrainz_artwork_urls(data, "release", edition_id),
                 "mediumPosition":medium, "trackPosition":position, "occurrence":occurrence,
                 "trackPositionOrdinal":source_track_position, "sourceMediumPosition":source_medium_position,

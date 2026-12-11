@@ -42,6 +42,8 @@ export const WEB_EMPTY_RESULTS: Readonly<Record<string, unknown>> = Object.freez
   check_dependencies: [],
   get_analysis_status_for_assets: [],
   sync_playlists: { synchronized: 0, warnings: [] },
+  // The server's downloads are listed by the server downloads panel (with their import status), not as local jobs.
+  list_jobs: [],
 });
 
 /** UI commands that are also registry tools with the UI's own shapes. */
@@ -150,6 +152,27 @@ export const COMMAND_TOOLS: Readonly<Record<string, ToolMapping>> = Object.freez
       return options;
     },
   },
+  // Candidate search for a download. The server searches for a saved track by id and ranks the candidates;
+  // the UI reads the candidates (`find_candidates` names the providers, `find_download_candidates` one).
+  find_candidates: {
+    tool: "find_download_candidates",
+    shape: "adapted",
+    args: (a) => ({ trackId: (a.track as { id?: string } | undefined)?.id, providers: a.providerIds }),
+    result: (result) => ((result as { items?: { candidate: unknown }[] }).items ?? []).map((row) => row.candidate),
+  },
+  find_download_candidates: {
+    tool: "find_download_candidates",
+    shape: "adapted",
+    args: (a) => ({ trackId: (a.track as { id?: string } | undefined)?.id, providers: [a.providerId] }),
+    result: (result) => ((result as { items?: { candidate: unknown }[] }).items ?? []).map((row) => row.candidate),
+  },
+  inspect_candidate: {
+    tool: "inspect_audio_source",
+    shape: "adapted",
+    args: (a) => ({ trackId: (a.track as { id?: string } | undefined)?.id, candidate: a.candidate }),
+  },
+  cancel_download: { tool: "cancel_download", shape: "exact" },
+  retry_download: { tool: "retry_download", shape: "exact" },
   // The tools wrap the stations in `{stations}`; the UI reads the array.
   get_radio_stations: { tool: "list_radio_stations", shape: "adapted", result: field("stations") },
   search_radio_stations: { tool: "search_radio_stations", shape: "adapted", result: field("stations") },

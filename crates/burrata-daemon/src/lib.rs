@@ -424,6 +424,9 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         playback,
         playback_frontend,
     };
+    // Album and playlist downloads that were running when the daemon last
+    // stopped come back (unmatched tracks are matched again).
+    ctx.downloads.restore(&ctx);
     let service = DaemonService::new(ctx, bus.clone(), &data_dir);
     let tokens = discovery::load_or_create_tokens(&data_dir);
     let devices = Arc::new(tokens::TokenStore::open(&data_dir)?);

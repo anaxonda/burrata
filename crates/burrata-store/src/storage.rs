@@ -22,6 +22,8 @@ use tokio::sync::{OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock};
 pub mod artist_links;
 #[path = "storage_bookmarks.rs"]
 pub mod bookmarks;
+#[path = "storage_download_operations.rs"]
+mod download_operations;
 #[path = "storage_downloads_playlist.rs"]
 pub mod downloads_playlist;
 #[path = "storage_enrichment.rs"]
@@ -1727,6 +1729,7 @@ impl Store {
         server_library::initialize(&conn)?;
         bookmarks::initialize(&conn)?;
         notes::initialize(&conn)?;
+        download_operations::initialize(&conn)?;
         enrichment::initialize(&conn)?;
         mark(crate::startup_phases::Phase::Migrations);
         backfill_asset_durations(&conn)?;
@@ -10795,6 +10798,14 @@ impl Store {
         )?;
         record_soulseek_repair_diagnostics(self.hooks.as_ref(), &report);
         Ok(report)
+    }
+
+    /// How many Soulseek rows the next repair batch would look at (at most
+    /// one batch of 500); 0 once the repair has finished. Reads only.
+    pub fn soulseek_repair_preview(&self) -> Result<usize> {
+        Ok(self
+            .next_soulseek_repair_batch(SOULSEEK_REPAIR_BATCH_LIMIT)?
+            .map_or(0, |(_, rows)| rows.len()))
     }
 
     pub fn repair_soulseek_missing_metadata_with_budget(

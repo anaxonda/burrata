@@ -2,6 +2,7 @@
   import { untrack } from "svelte";
   import { downloadStateLabel as stateLabel, downloadSourceLabel as sourceLabel, downloadPeer as peer, downloadTitle as title, downloadTransferDetail } from "./lib/download-display";
   import type { DownloadJob } from "./lib/types";
+  import ServerDownloads from "./ServerDownloads.svelte";
 
   let {
     jobs,
@@ -108,6 +109,7 @@
     </div>
   </header>
 
+  <ServerDownloads />
   <div class="activity-list" bind:this={activityList}>
     {#each jobs as job (job.id)}
       <article use:observeJob={job.id} class="activity-job" class:failed={job.state === "failed"}>

@@ -18,12 +18,14 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { serverDownloadCase } from "./server-download-case.mjs";
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const T = path.resolve(process.env.BURRATA_TARGET_DIR || path.join(REPO, "src-tauri/target/debug"));
 const DIST = path.join(REPO, "dist");
 const PORT = Number(process.env.WEB_SMOKE_PORT || 18791);
 const BASE = `http://127.0.0.1:${PORT}`;
+const SHOTS = path.resolve(process.env.WEB_SMOKE_SHOTS || path.join(os.tmpdir(), "burrata-web-smoke-shots"));
 const W = fs.mkdtempSync(path.join(os.tmpdir(), "burrata-web-smoke-"));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const say = (m) => console.log(`[${new Date().toISOString().slice(11, 19)}] ${m}`);
@@ -67,12 +69,17 @@ execFileSync(path.join(T, "examples/seed_local_tracks"), [
   `${media}/t1.flac:flac:Smoke Artist:First Tone:40`,
   `${media}/t2.wav:pcm_s16le:Smoke Artist:Second Tone:40`,
   `${media}/t3.flac:flac:Smoke Artist:Third Tone:40`,
+  // Library tracks with no file yet, for the "download on the server" case.
+  "--allow-manage",
+  `--music=${path.join(W, "server-music")}`,
+  "--catalog=Fixture Artist:Fixture Album:1:Wanted One",
+  "--catalog=Fixture Artist:Fixture Album:2:Wanted Two",
 ]);
 say("seeded 3 tracks in " + W);
 
 // ---------- daemon
 const logFd = fs.openSync(path.join(W, "daemon.log"), "w");
-const daemon = spawn(path.join(T, "burrata-daemon"), ["--data-dir", path.join(W, "data"), "--listen", `127.0.0.1:${PORT}`, "--no-playback", "--web-ui", DIST], { stdio: ["ignore", logFd, logFd] });
+const daemon = spawn(path.join(T, "burrata-daemon"), ["--data-dir", path.join(W, "data"), "--listen", `127.0.0.1:${PORT}`, "--no-playback", "--web-ui", DIST], { stdio: ["ignore", logFd, logFd], env: { ...process.env, RUST_MIN_STACK: process.env.RUST_MIN_STACK || "16777216" } });
 procs.push(daemon);
 let up = false;
 for (let i = 0; i < 150 && !up; i++) { try { up = (await fetch(BASE + "/v1/web/status")).ok; } catch {} if (!up) await sleep(200); }
@@ -116,6 +123,7 @@ async function browser(name) {
     async waitFor(expr, what, ms = 25000) { const end = Date.now() + ms; while (Date.now() < end) { try { const v = await api.eval(expr); if (v) return v; } catch {} await sleep(250); } throw new Error("timeout waiting for " + what); },
     // A synthetic DOM click is enough here (a real CDP mouse click did not hit the row play button in U4).
     click: (sel) => api.eval(`(()=>{const e=${sel};if(!e)throw new Error('no element');e.click();return true})()`),
+    async shot(name) { const r = await send("Page.captureScreenshot", { format: "png" }); fs.mkdirSync(SHOTS, { recursive: true }); fs.writeFileSync(path.join(SHOTS, name + ".png"), Buffer.from(r.data, "base64")); say("shot " + path.join(SHOTS, name + ".png")); },
     diag: () => api.eval("JSON.stringify(window.__burrataWebPlayer.diagnostics())").then(JSON.parse),
     snap: () => api.eval("JSON.stringify((()=>{const s=window.__burrataWebPlayer.snapshot();return {trackId:s.trackId,title:s.track&&s.track.title,position:s.position,queue:s.queue.map(t=>t.title),paused:s.paused}})())").then(JSON.parse),
     seek: (v) => api.eval(`(()=>{const s=document.querySelector('input[aria-label="Playback position"]');s.value=${v};s.dispatchEvent(new Event('input',{bubbles:true}));s.dispatchEvent(new Event('change',{bubbles:true}));return true})()`),
@@ -161,6 +169,9 @@ try {
   const speakers = await A.call("speakers_status", {});
   const res = speakers.structuredContent && speakers.structuredContent.result;
   check("speakers_status reports unavailable with a reason", res && res.available === false && /no audio output device|turned off|disabled|unavailable/i.test(res.reason || ""), JSON.stringify(res));
+
+  // ============ download on the server (fake slskd, connectors off)
+  await serverDownloadCase({ B: A, check, say, sleep, W, shot: (n) => A.shot("web-" + n), daemon: path.join(T, "burrata-daemon"), base: BASE });
 
   // ============ guest
   const G = await browser("guest");

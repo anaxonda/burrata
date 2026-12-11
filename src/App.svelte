@@ -239,6 +239,11 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import PortablePlaylist from "./PortablePlaylist.svelte";
   import PortableHistory from "./PortableHistory.svelte";
   import SettingRow from "./SettingRow.svelte";
+  import DownloadDestination from "./DownloadDestination.svelte";
+  import ServerDownloads from "./ServerDownloads.svelte";
+  import ServerDownloadSettings from "./ServerDownloadSettings.svelte";
+  import { defaultDestination, destinationAvailability, downloadAlbumOnServer, downloadPlaylistOnServer, enqueueOnServer, serverClient, type DownloadDestination as DownloadDestinationKind } from "./lib/server-downloads";
+  import { serverDownloads } from "./lib/server-downloads.svelte";
   import SettingsAdvanced from "./SettingsAdvanced.svelte";
   import PlaylistEnrichmentSettings from "./PlaylistEnrichmentSettings.svelte";
   const loadBackupRestore = () => import("./BackupRestore.svelte").then(module => module.default);
@@ -285,6 +290,11 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   let portablePlaylistInitialMode = $state<"export" | "folder">("export");
   let showPortableHistory = $state(false);
   let downloadSubmitting = $state(false);
+  // Where the open download goes: this device, or the server this client is connected to.
+  let downloadDestination = $state<DownloadDestinationKind>("device");
+  /** A download to this device. In the desktop app's remote mode the UI talks to the server, so the device's own commands go straight to the app. */
+  const deviceCall = <T,>(command: string, args: Record<string, unknown> = {}): Promise<T> =>
+    capabilities().tauri || !window.__TAURI__ ? call<T>(command, args) : window.__TAURI__.core.invoke<T>(command, args);
   let downloadFiles = $state<LocalAsset[]>([]);
   let downloadPresenceByPath = $state.raw(new Map<string, TrackInfoFile>());
   let visibleDownloadPaths: string[] = [];
@@ -919,6 +929,17 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     return translateLyricsInChunks(sourceHash,lines,(lineStart,lineEnd)=>call<LyricsTranslationResult>("translate_current_track_lyrics",{sourceHash,visibleTrack,lines,lineStart,lineEnd,useFallback:options?.useFallback}),progress,signal);
   }
   let systemLight = $state(false);
+  // Follow the downloads running on the server (web UI and remote mode) so their import status is not missed while no panel is open.
+  onMount(() => (serverClient() ? serverDownloads.start() : undefined));
+  async function saveAutoPickDownloadSource(value: boolean) {
+    settings.autoPickDownloadSource = value;
+    const http = serverClient();
+    if (!http) return saveSettingsFields(["autoPickDownloadSource"], "Download source picking saved.");
+    await run(async () => {
+      await http.callTool("update_settings", { settings: { autoPickDownloadSource: value } });
+      setNotice("Download source picking saved.");
+    });
+  }
   onMount(()=>{if(typeof window.matchMedia!=="function")return;const query=window.matchMedia("(prefers-color-scheme: light)");const update=()=>systemLight=query.matches;update();query.addEventListener("change",update);return()=>query.removeEventListener("change",update);});
   function handleDesktopExternalAnchor(event: MouseEvent) {
     if (!desktop() || event.defaultPrevented) return;
@@ -3071,6 +3092,8 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
         const refreshAll = localPrefixRefreshAll;
         localPrefixRefreshAll = false;
         if (count === 0) { localPageRequest++; await loadLocalPage(false, options); continue; }
+        // The prefix refresh is a desktop-only read; a server connection reloads the page instead.
+        if (serverClient()) { localPageRequest++; await loadLocalPage(false, options); continue; }
         if (localPageReads.size) {
           carryLocalPrefixRefresh(updated, refreshAll);
           await Promise.allSettled([...localPageReads.values()].map(read => read.promise));
@@ -7451,14 +7474,28 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     if (!selected) return;
     await openDownloadChooser(selected, c);
   }
+  async function downloadOnServerAutomatically(track: Track, playlistContext?: PlaylistContext) {
+    await run(async () => {
+      const result = await enqueueOnServer(track, { auto: true, playlistContext });
+      setNotice(result.watching ? "Waiting for a Soulseek source; the server will download it when one appears." : "Added to the server's download queue.");
+      void serverDownloads.refresh();
+    });
+  }
   async function openDownloadChooser(track: Track, initialCandidate?: Candidate, initialChapterId?: string, playlistContext?: PlaylistContext, preferredProvider?: DownloadProvider) {
     if(track.playbackRange) {
       const provenance=track.provenance as {parentTrack?:Track};const candidate=importedAudioCandidate(track);
       const chapter=candidate?.chapters?.find(ch=>ch.id===track.playbackRange!.chapterId);
       if(provenance.parentTrack && candidate && chapter)return downloadChapter(provenance.parentTrack,candidate,chapter);
     }
+    const destination = defaultDestination();
+    if (!destination) { setNotice("Guests cannot download. Pair this device to download on the server."); return; }
+    downloadDestination = destination;
+    // With automatic picking on, a download to the server needs no source picker.
+    if (destination === "server" && settings.autoPickDownloadSource === true && !initialCandidate && !initialChapterId && !preferredProvider) {
+      return downloadOnServerAutomatically(track, playlistContext);
+    }
     const request = ++downloadRequest;
-    const typedDirectory = settings.musicDirectory;
+    const typedDirectory = capabilities().tauri ? settings.musicDirectory : "";
     let cached = initialCandidate ?? (preferredProvider || portablePlaybackSource(track) ? undefined : linkedSearchCandidate(track));
     openPlayerPanel(null);
     downloadTrack = track;
@@ -7637,9 +7674,31 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       return;
     }
     downloadSubmitting = true;
+    if (downloadDestination === "server") {
+      await run(async () => {
+        await enqueueOnServer(track, {
+          candidate,
+          outputProfile,
+          formatId: candidateFormats[candidateKey(candidate)] || null,
+          chapterIds: splitChapters ? selectedChapterIds : null,
+          playlistContext: downloadPlaylistContext,
+          disposition: downloadDisposition,
+        });
+        setNotice("Added to the server's download queue.");
+        void serverDownloads.refresh();
+        downloadRequest++;
+        downloadTrack = null;
+        downloadPlaylistContext = null;
+        downloadCandidate = null;
+        downloadCandidates = [];
+        focusedDownloadChapterId = null;
+      });
+      downloadSubmitting = false;
+      return;
+    }
     await run(async () => {
-      const latestSettings = await call<Settings>("get_settings");
-      const selectedDirectory = settings.musicDirectory.trim();
+      const latestSettings = await deviceCall<Settings>("get_settings");
+      const selectedDirectory = capabilities().tauri ? settings.musicDirectory.trim() : "";
       const targetDirectory = selectedDirectory || latestSettings.musicDirectory.trim();
       if (!targetDirectory) {
         settings = latestSettings;
@@ -7648,14 +7707,14 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       }
       if (selectedDirectory && selectedDirectory !== latestSettings.musicDirectory) {
         latestSettings.musicDirectory = selectedDirectory;
-        await call("save_settings", { settings: latestSettings });
+        await deviceCall("save_settings", { settings: latestSettings });
         persistedMusicDirectory = selectedDirectory;
       } else {
         latestSettings.musicDirectory = targetDirectory;
         persistedMusicDirectory = targetDirectory;
       }
-      settings = latestSettings;
-      const job = await call<DownloadJob>("enqueue_download", {
+      if (capabilities().tauri) settings = latestSettings;
+      const job = await deviceCall<DownloadJob>("enqueue_download", {
         request: {
           chapterIds: splitChapters ? selectedChapterIds : null,
           ...(downloadPlaylistContext ? { playlistContext: downloadPlaylistContext } : {}),
@@ -7700,12 +7759,14 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
 
   const albumDownloadOwnership = createAlbumDownloadOwnership(call);
   function queueAlbumWithOwnership(items: Track[], queue = (tracks: Track[]) => queueSelected(tracks)) {
+    if (destinationAvailability().server) return downloadAlbumToServer(items);
     return albumDownloadOwnership.run(items, queue, (status): AlbumBatchReceipt => ({
       status,
       requestedCount: items.length, completedCount: 0, queuedJobs: [], skipped: [], failed: [],
     }));
   }
   function queueReleaseDownload(items: Track[], release: ArtistReleaseRef, onReceipt?: (receipt: AlbumBatchReceipt) => void | Promise<void>, preferredProvider?: DownloadProvider) {
+    if (destinationAvailability().server) return downloadAlbumToServer(items, release.title);
     if (release.release.provider === "bandcamp" && (!preferredProvider || preferredProvider === "bandcamp")) {
       if (completeLibraryAlbumTrackCount(items, release.trackCount) === null) throw new IncompleteAlbumTracklistError("The complete Bandcamp tracklist is required.");
       const queue = (tracks: Track[]) => queueSelected(tracks, onReceipt, { bandcampRelease: typedBandcampRelease(release) });
@@ -7718,7 +7779,53 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     return onReceipt ? queue(items) : queueAlbumWithOwnership(items, queue);
   }
 
+  /** Tracks downloaded on the server one by one: each is a loose track (the server places it in its extras folder). */
+  async function queueSelectedOnServer(items: Track[] | undefined, playlistContext: PlaylistContext | undefined, onReceipt?: (receipt: AlbumBatchReceipt) => void | Promise<void>): Promise<AlbumBatchReceipt> {
+    const batch = items ?? tracks.filter((t) => checked.includes(t.id));
+    const receipt: AlbumBatchReceipt = { status: batch.length ? "running" : "empty", requestedCount: batch.length, completedCount: 0, queuedJobs: [], skipped: [], failed: [] };
+    if (!batch.length) return receipt;
+    for (const [index, track] of batch.entries()) {
+      try {
+        const result = await enqueueOnServer(track, { auto: true, playlistContext });
+        if (result.job) receipt.queuedJobs.push({ index, trackId: track.id, jobId: result.job.id });
+      } catch (failure) {
+        receipt.failed.push({ index, trackId: track.id, reason: String(failure) });
+      }
+      receipt.completedCount = index + 1;
+      await onReceipt?.(receipt);
+    }
+    receipt.status = "completed";
+    setNotice(`Added ${receipt.queuedJobs.length} of ${batch.length} to the server's download queue.`);
+    void serverDownloads.refresh();
+    await onReceipt?.(receipt);
+    return receipt;
+  }
+
+  /** A whole saved playlist as one operation on the server. */
+  async function downloadPlaylistToServer(id: string, name: string) {
+    await run(async () => {
+      await downloadPlaylistOnServer(id);
+      setNotice(`Downloading ${name} on the server.`);
+      void serverDownloads.refresh();
+    });
+  }
+
+  async function downloadAlbumToServer(items: Track[], name?: string): Promise<AlbumBatchReceipt> {
+    const receipt: AlbumBatchReceipt = { status: "accepted", requestedCount: items.length, completedCount: 0, queuedJobs: [], skipped: [], failed: [] };
+    try {
+      const started = await downloadAlbumOnServer(items, { name: name ?? items[0]?.album ?? undefined });
+      setNotice(`Downloading ${started.name || "the album"} on the server.`);
+      void serverDownloads.refresh();
+    } catch (failure) {
+      receipt.status = "failed";
+      receipt.failed.push({ index: -1, trackId: "", reason: String(failure) });
+      error = String(failure);
+    }
+    return receipt;
+  }
+
   async function queueSelected(items?: Track[], onReceipt?:(receipt:AlbumBatchReceipt)=>void|Promise<void>, sourceProviderOverride?: DownloadProvider | { bandcampRelease: ArtistReleaseRef }, playlistContext?: PlaylistContext):Promise<AlbumBatchReceipt> {
+    if (destinationAvailability().server) return queueSelectedOnServer(items, playlistContext, onReceipt);
     const batch = items ?? tracks.filter((t) => checked.includes(t.id));
     const receipt:AlbumBatchReceipt={status:batchRunning?"busy":batch.length?"accepted":"empty",requestedCount:batch.length,completedCount:0,queuedJobs:[],skipped:[],failed:[]};
     if (batchRunning || !batch.length) return receipt;
@@ -10264,7 +10371,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     onDirectoryBrowser={() => { directoryBrowserVisited = true; if (view !== "directory-browser") void navigate("directory-browser"); }}
     selectedFolder={view === "directory-browser" ? directoryLocation : null} rootsRevision={directoryRootsRevision} onSelectFolder={browseFolder} onRootsChanged={() => directoryRootsRevision++}
     onNavigate={(next) => { if (next === "library") { if (view === "library" && (libraryBrowser.tab !== "tracks" || libraryBrowser.entity)) navigateLibraryBrowser(initialLibraryBrowserState()); if (view !== "library" || librarySource !== "all") void chooseLibrarySource("all"); } else if (view !== next || (next === "search" && searchRelease)) void navigate(next as View); }}
-    onPlaylist={(id) => void openPlaylist(id)} onPlaylistContext={(id, event) => { const collection = namedCollections.find(item => item.id === id)??(["favorites","history"].includes(id)?{id,name:sidebarLayout.names?.[id]??(id==="favorites"?"Liked Songs":"History"),trackCount:0}:null); if (collection) playlistActions = { collection, anchor: { x: event.clientX, y: event.clientY } }; }} onSource={(source) => source === "spotify" || source === "youtube" ? void searchProviderPlaylists(source) : void browseProviderCharts(source)}
+    onPlaylist={(id) => { if (id === DOWNLOADS_PLAYLIST_ID && serverClient() && !capabilities().tauri) { openPlayerPanel("downloads"); void refreshJobs(); } else void openPlaylist(id); }} onPlaylistContext={(id, event) => { const collection = namedCollections.find(item => item.id === id)??(["favorites","history"].includes(id)?{id,name:sidebarLayout.names?.[id]??(id==="favorites"?"Liked Songs":"History"),trackCount:0}:null); if (collection) playlistActions = { collection, anchor: { x: event.clientX, y: event.clientY } }; }} onSource={(source) => source === "spotify" || source === "youtube" ? void searchProviderPlaylists(source) : void browseProviderCharts(source)}
     sections={sidebarLayout.sections} assignments={sidebarLayout.assignments} onCreateSection={createSection} onRenameSection={renameSection} onDeleteSection={deleteSection} onMovePlaylist={movePlaylistToSection} onCreatePlaylist={(sectionId)=>void createNewPlaylist(sectionId)}
     onImport={() => void createNewPlaylist()} onSettings={() => void navigate("settings")} settingsBadge={ytSupportBadge} onDownloads={() => { openPlayerPanel("downloads"); void refreshJobs(); }}
     activeJobs={jobs.filter((job) => !["completed", "failed", "cancelled", "waiting_for_source", "interrupted"].includes(job.state)).length} />
@@ -10634,6 +10741,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
               <option value="lossless">Lossless only</option><option value="lossy">Allow lossy fallback</option>
             </select>
           </SettingRow>
+          <ServerDownloadSettings autoPick={settings.autoPickDownloadSource === true} onAutoPick={(value) => void saveAutoPickDownloadSource(value)} />
           <SettingRow label="Recording matching" hint="Set in Playback; applies to downloads too." wrap={false}>
             <button type="button" id="download-recording-matching" onclick={() => void openSettingsCategory("playback", "recording-matching")}>{settings.matchingLevel === "exact" ? "Exact" : settings.matchingLevel === "flexible" ? "Flexible" : "Balanced"}</button>
           </SettingRow>
@@ -10721,6 +10829,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
         <button onclick={() => void refreshJobs()}>Refresh queue</button>
         {#if soulseekConfigured}<button onclick={() => showSavedSoulseekSearches = true}>Saved Soulseek searches…</button>{/if}
       </div>
+      <ServerDownloads heading="On the server" limit={100} />
       <DownloadWatches onCount={(count)=>activeDownloadWatchCount=count} onReview={(track)=>openDownloadChooser(track,undefined,undefined,undefined,"slskd")} />
       <section class="queue">
         <VirtualResults items={sortedDownloadJobs} itemKey={(job) => job.id} estimateHeight={() => 112} scrollKey={`downloads:${downloadSortField}:${downloadSortDirection}:${downloadMinDuration}:${downloadMaxDuration}`} regionKey="download-jobs" scrollRootSelector=".queue" ariaLabel="Download job rows">
@@ -11398,6 +11507,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
             <p>{downloadTrack.artist} — {downloadTrack.title}</p></div>
           <button aria-label="Close download chooser" onclick={() => { downloadRequest++; downloadTrack = null; downloadPlaylistContext = null; downloadCandidates = []; downloadCandidate = null; }}>✕</button>
         </header>
+        <DownloadDestination bind:value={downloadDestination} />
         {#if downloadLoading}<p role="status">{downloadCandidate ? "Checking quality and additional sources…" : "Finding a source…"}</p>{/if}
         <DownloadSourceChooser candidates={downloadCandidates} selected={downloadCandidate} selectedFormatId={downloadCandidate ? candidateFormats[candidateKey(downloadCandidate)] : undefined} soulseekStatus={downloadSoulseekStatus} loading={downloadLoading} preferredProvider={preferredSource(settings)} providerOrder={downloadProviderOrder(preferredSource(settings),true,settings.downloadFallbackSources??defaultDownloadFallbackSources)} existingFiles={downloadFiles} onSelect={(candidate)=>void inspectDownloadCandidate(candidate)} onPreferred={(assetId)=>downloadTrack&&void preferTrackFile(downloadTrack,assetId)} onReplace={(assetId)=>{const file=downloadFiles.find(item=>item.id===assetId);if(file)downloadDisposition={mode:"replace",targetAssetId:file.id,expectedHash:file.hash};}} />
         {#if downloadDisposition.mode==="replace"}<div class="download-replacement" role="status">Replace selected file after validation. A recoverable backup will be kept. <button onclick={()=>downloadDisposition={mode:"keep"}}>Keep existing files instead</button></div>{/if}
@@ -11434,7 +11544,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
               {/if}
             </details>
           {/if}
-          <details class="download-tags">
+          {#if downloadDestination === "device"}<details class="download-tags">
             <summary>Edit tags · {downloadMetadata.artist} — {downloadMetadata.title}</summary>
             <p>These fields come from the track details. Audio-source and chapter labels may be unverified.</p>
             <label>Artist<input aria-label="Download tag artist" bind:value={downloadMetadata.artist} /></label>
@@ -11454,7 +11564,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
               <label>ISRC<input aria-label="Download tag ISRC" bind:value={downloadMetadata.isrc} /></label>
               <label>Catalog number<input aria-label="Download tag catalog number" bind:value={downloadMetadata.catalogNumber} /></label>
             </details>
-          </details>
+          </details>{/if}
           <div class="download-catalog-source"><span>{trackSourceLabel(downloadTrack)}</span><SourceLink track={downloadTrack} /></div>
           {#if downloadCandidate.formats?.length}<details class="download-advanced"><summary>Advanced audio options</summary>
             <label>Audio quality
@@ -11468,14 +11578,14 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
             </label>
           </details>{:else if downloadCandidate}<button onclick={() => void inspectDownloadCandidate(downloadCandidate!)}>Check available audio quality</button>{/if}
         {/if}
-        <label class="download-directory">Music folder
+        {#if downloadDestination === "device" && capabilities().tauri}<label class="download-directory">Music folder
           <input aria-label="Download folder" bind:value={settings.musicDirectory} placeholder="Choose a folder in Settings" />
           <small>{settings.musicDirectory.trim() && settings.musicDirectory.trim() === persistedMusicDirectory.trim() ? "Saved destination" : settings.musicDirectory.trim() ? "Will be saved when you queue" : "Not configured"}</small>
         </label>
-        {#if !settings.musicDirectory}<button onclick={() => { downloadTrack = null; void navigate("settings"); }}>Open Settings</button>{/if}
+        {#if !settings.musicDirectory}<button onclick={() => { downloadTrack = null; void navigate("settings"); }}>Open Settings</button>{/if}{/if}
         <footer>
           <button onclick={() => { downloadRequest++; downloadTrack = null; downloadPlaylistContext = null; downloadCandidates = []; downloadCandidate = null; }}>Cancel</button>
-          <button class="primary" disabled={!downloadCandidate || downloadSubmitting || downloadCandidate.permission === "restricted" || (splitChapters && !focusedDownloadChapterId && !selectedChapterIds.length)} onclick={() => void queueDownloadChoice()}>Download</button>
+          <button class="primary" disabled={!downloadCandidate || downloadSubmitting || downloadCandidate.permission === "restricted" || (splitChapters && !focusedDownloadChapterId && !selectedChapterIds.length)} onclick={() => void queueDownloadChoice()}>{downloadDestination === "server" ? "Download on the server" : "Download"}</button>
         </footer>
       </dialog>
     </div>{/if}
@@ -11523,7 +11633,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
   {/if}
   {#if renameTarget}<dialog class="download-dialog playlist-picker-dialog" use:activateRenameDialog aria-label={`Rename ${renameTarget.kind}`} tabindex="-1"><form onsubmit={(event)=>{event.preventDefault();void saveSidebarRename();}}><h2>Rename {renameTarget.kind==="radio"?"station":"playlist"}</h2><label>Name<input aria-label="New name" maxlength="160" bind:value={sidebarRenameValue}/></label><footer><button type="button" onclick={()=>renameTarget=null}>Cancel</button><button class="primary" disabled={!sidebarRenameValue.trim()}>Save</button></footer></form></dialog>{/if}
   {#if radioActions}{@const menu=radioActions}<PlaylistMenu onDelete={()=>void removeSidebarStation(menu.station)} kind="radio station" name={menu.station.name} anchor={menu.anchor} {playerHeight} onRename={()=>startSidebarRename("radio",menu.station.id,menu.station.name)} onOpen={()=>openRadioStation(menu.station)} onQueue={()=>queueArtistTracks([radioStationTrack(menu.station)],"append")} onOpenSource={()=>void openSourceToRefresh(menu.station.homepageUrl??menu.station.sourceUrl)} onClose={()=>radioActions=null}/>{/if}
-  {#if playlistActions}{@const menu = playlistActions}<PlaylistMenu onQueue={menu.collection.trackCount > 0 && collections.some(item=>item.id===menu.collection.id)?()=>void queueSavedPlaylist(menu.collection.id):undefined} onRefresh={remotePlaylistBindings.some(binding=>binding.collectionId===menu.collection.id||binding.sourceCollectionId===menu.collection.id)?()=>void refreshLinkedPlaylist(menu.collection.id):undefined} onExport={collections.some(item=>item.id===menu.collection.id)||menu.collection.id==="favorites"?()=>{portablePlaylistInitialMode="export";if(menu.collection.id==="favorites")portablePlaylistTarget={id:"favorites",name:menu.collection.name,trackCount:favoriteTrackIds.length};else portablePlaylistTarget=menu.collection;}:menu.collection.id==="history"?()=>showPortableHistory=true:undefined} onMoveToFolder={collections.some(item=>item.id===menu.collection.id)||menu.collection.id==="favorites"?()=>{portablePlaylistInitialMode="folder";if(menu.collection.id==="favorites")portablePlaylistTarget={id:"favorites",name:menu.collection.name,trackCount:favoriteTrackIds.length};else portablePlaylistTarget=menu.collection;}:undefined} onCopy={menu.collection.id==="favorites"||menu.collection.id===playlistPreferences.favoritesPlaylistId?()=>void copyFavoritesPlaylist():activeBrowserImport?.collectionId===menu.collection.id?()=>void run(copyCurrentImport):undefined} onRename={()=>startSidebarRename("playlist",menu.collection.id,menu.collection.name)} onDownload={collections.some(item=>item.id===menu.collection.id)?()=>void downloadPlaylist(menu.collection.id, view === "charts" && activeBrowserImport?.collectionId === menu.collection.id):undefined} onOpenSource={(sourceUrlForCollection(menu.collection.id) || (menu.collection.id===chart?.id?currentChartSourceUrl:null)) ? () => void openSourceToRefresh((sourceUrlForCollection(menu.collection.id) || currentChartSourceUrl)!) : undefined} name={menu.collection.name} anchor={menu.anchor} {playerHeight} onClose={() => (playlistActions = null)} onOpen={view === "charts" && menu.collection.id === chart?.id && !activeBrowserImport ? undefined : () => void openPlaylist(menu.collection.id)} onMirrorSettings={collections.some(item=>item.id===menu.collection.id)||menu.collection.id==="favorites"||menu.collection.id==="history"?() => playlistMirrorSettingsTarget = { collectionId: menu.collection.id, name: menu.collection.name }:undefined} onDelete={menu.collection.id!==DOWNLOADS_PLAYLIST_ID && collections.some(item=>item.id===menu.collection.id)?()=>void deletePlaylist(menu.collection):undefined} />{/if}
+  {#if playlistActions}{@const menu = playlistActions}<PlaylistMenu onQueue={menu.collection.trackCount > 0 && collections.some(item=>item.id===menu.collection.id)?()=>void queueSavedPlaylist(menu.collection.id):undefined} onRefresh={remotePlaylistBindings.some(binding=>binding.collectionId===menu.collection.id||binding.sourceCollectionId===menu.collection.id)?()=>void refreshLinkedPlaylist(menu.collection.id):undefined} onExport={collections.some(item=>item.id===menu.collection.id)||menu.collection.id==="favorites"?()=>{portablePlaylistInitialMode="export";if(menu.collection.id==="favorites")portablePlaylistTarget={id:"favorites",name:menu.collection.name,trackCount:favoriteTrackIds.length};else portablePlaylistTarget=menu.collection;}:menu.collection.id==="history"?()=>showPortableHistory=true:undefined} onMoveToFolder={collections.some(item=>item.id===menu.collection.id)||menu.collection.id==="favorites"?()=>{portablePlaylistInitialMode="folder";if(menu.collection.id==="favorites")portablePlaylistTarget={id:"favorites",name:menu.collection.name,trackCount:favoriteTrackIds.length};else portablePlaylistTarget=menu.collection;}:undefined} onCopy={menu.collection.id==="favorites"||menu.collection.id===playlistPreferences.favoritesPlaylistId?()=>void copyFavoritesPlaylist():activeBrowserImport?.collectionId===menu.collection.id?()=>void run(copyCurrentImport):undefined} onRename={()=>startSidebarRename("playlist",menu.collection.id,menu.collection.name)} onDownload={!capabilities().web && collections.some(item=>item.id===menu.collection.id)?()=>void downloadPlaylist(menu.collection.id, view === "charts" && activeBrowserImport?.collectionId === menu.collection.id):undefined} onDownloadServer={destinationAvailability().server && collections.some(item=>item.id===menu.collection.id)?()=>void downloadPlaylistToServer(menu.collection.id, menu.collection.name):undefined} onOpenSource={(sourceUrlForCollection(menu.collection.id) || (menu.collection.id===chart?.id?currentChartSourceUrl:null)) ? () => void openSourceToRefresh((sourceUrlForCollection(menu.collection.id) || currentChartSourceUrl)!) : undefined} name={menu.collection.name} anchor={menu.anchor} {playerHeight} onClose={() => (playlistActions = null)} onOpen={view === "charts" && menu.collection.id === chart?.id && !activeBrowserImport ? undefined : () => void openPlaylist(menu.collection.id)} onMirrorSettings={collections.some(item=>item.id===menu.collection.id)||menu.collection.id==="favorites"||menu.collection.id==="history"?() => playlistMirrorSettingsTarget = { collectionId: menu.collection.id, name: menu.collection.name }:undefined} onDelete={menu.collection.id!==DOWNLOADS_PLAYLIST_ID && collections.some(item=>item.id===menu.collection.id)?()=>void deletePlaylist(menu.collection):undefined} />{/if}
   {#if actionTrack}{@const menuTrack = actionTrack}{@const searchActions = view === "search" && searchTrackMenu?.trackId === menuTrack.id ? searchTrackMenu.actions : undefined}{@const albumTarget = trackAlbumTarget(menuTrack)}<TrackMenu track={menuTrack} onSearchYouTube={() => void openRegularYouTubeSearch(youtubeSearchText(menuTrack.title, menuTrack.artist, menuTrack.version))} onRadio={() => void startSongRadio(menuTrack)} radioBusy={radioBusy === menuTrack.id} anchor={actionAnchor} {playerHeight} onRemove={view === "collections" ? () => void removePlaylistRecordingOccurrences(menuTrack) : undefined} onClose={() => { actionTrack = null; searchTrackMenu = null; }} onNext={() => queueArtistTracks([searchActions?.trackForQueue() ?? menuTrack], "next")} onQueue={() => queueArtistTracks([searchActions?.trackForQueue() ?? menuTrack], "append")} onCheckChapters={searchActions?.checkChapters} onShowRecordingCredits={searchActions?.showRecordingCredits} catalogAlternatives={searchActions?.catalogAlternatives} onPlaylist={() => void addArtistTrack(menuTrack)} albumActionLabel={albumTarget?.kind === "search" ? "Find album" : "Go to album"} onGoToAlbum={albumTarget ? () => void openTrackAlbum(menuTrack) : undefined} onGoToAlbumUnavailable={!albumTarget} onFavorite={() => void favorite(menuTrack)} onDownload={() => void openDownloadChooser(menuTrack, undefined, undefined, currentSavedPlaylistContext())} onLocate={menuTrack.localAvailability === "missing" ? () => openPlayerPanel("info", menuTrack) : undefined} onUpgrade={()=>void openDownloadChooser(menuTrack)} onMoreInfo={() => searchMoreInfo(menuTrack,importedAudioCandidate(menuTrack))} onArtist={() => void discoverArtist(menuTrack)} onOpenMpv={mpvAvailable?()=>void openTrackInMpv(menuTrack):undefined} onDetails={() => openPlayerPanel("info", menuTrack)} onAddNote={() => { const entry = view === "collections" && collectionId ? playlistPosition(menuTrack) : null; openNoteEditor({ track: menuTrack, playlistId: entry === null ? null : collectionId, position: entry === null ? null : entry - 1 }); }} onSelect={() => { if (view === "collections") localPlaylistSelectionMode = true; else batchSelectionMode = true; if (!checked.includes(menuTrack.id)) checked = [...checked, menuTrack.id]; }} />{/if}
   <NoteEditorHost />
   {#if seekBookmarkRequest}<SeekBookmarkMenu request={seekBookmarkRequest} {playerHeight} onAdd={addPlayingBookmark} onSeek={(value) => void seekPlayer(value)} onSave={savePlayingBookmark} onDelete={deletePlayingBookmark} onClose={() => seekBookmarkRequest = null} />{/if}

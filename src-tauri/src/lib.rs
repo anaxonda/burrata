@@ -8149,35 +8149,14 @@ async fn prepare_download_match_identity(
     request_id: String,
 ) -> Result<()> {
     let guard = state.provider_reads.begin(request_id.clone())?;
-    let cancel = guard.cancellation();
-    if !crate::artist_alias_lookup::enabled()
-        || !(track.provider == "spotify"
-            || track.provider == "catalog"
-                && matches!(
-                    track.provenance["catalogProvider"].as_str(),
-                    Some("musicbrainz" | "discogs")
-                )
-            || matches!(
-                track.provider.as_str(),
-                "beatport" | "traxsource" | "local" | "radio_song"
-            ) && track.isrc.is_some())
-    {
-        return Ok(());
-    }
-    let deadline = playback_sources::PlaybackDeadline::after(std::time::Duration::from_secs(8));
     let trace = playback_sources::SourceTrace::new(Some(request_id), None, None);
-    let _ = crate::artist_alias_lookup::lookup(
+    crate::artist_alias_lookup::prepare_download_match_identity(
         &state.acquisition,
         &track,
-        cancel.clone(),
-        deadline,
+        guard.cancellation(),
         &trace,
     )
-    .await;
-    if *cancel.borrow() {
-        return Err("Download identity preparation cancelled".into());
-    }
-    Ok(())
+    .await
 }
 
 #[tauri::command]

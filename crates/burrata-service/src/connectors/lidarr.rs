@@ -22,6 +22,8 @@ pub struct AlbumStanding {
     /// Monitored and not fully present on disk.
     pub wanted: bool,
     pub album_id: Option<u64>,
+    /// The album's MusicBrainz release group id (Lidarr's `foreignAlbumId`).
+    pub release_group_id: Option<String>,
     pub title: Option<String>,
     pub artist: Option<String>,
     pub track_count: u64,
@@ -120,6 +122,7 @@ impl LidarrClient {
             monitored,
             wanted: monitored && track_file_count < track_count.max(1),
             album_id: id,
+            release_group_id: album["foreignAlbumId"].as_str().map(str::to_owned),
             title: album["title"].as_str().map(str::to_owned),
             artist: album["artist"]["artistName"].as_str().map(str::to_owned),
             track_count,
@@ -145,6 +148,7 @@ impl LidarrClient {
                 monitored: false,
                 wanted: false,
                 album_id: None,
+                release_group_id: None,
                 title: None,
                 artist: None,
                 track_count: 0,

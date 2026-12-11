@@ -248,12 +248,18 @@ impl LibraryConnector {
             }
             tokio::time::sleep(self.poll.interval).await;
         }
-        let Some(group) = event
+        // Without a release group on the track, ask Lidarr which album it
+        // now holds under the artist and album names.
+        let found = match event
             .album
             .musicbrainz_release_group_id
             .as_deref()
             .filter(|g| !g.is_empty())
-        else {
+        {
+            Some(group) => Some(group.to_owned()),
+            None => resolve_release_group(&client, &event.album).await,
+        };
+        let Some(group) = found.as_deref() else {
             return Ok(None);
         };
         // Best effort: where the files landed, so Jellyfin gets exact paths.
@@ -281,6 +287,28 @@ impl PostDownloadHook for LibraryConnector {
     ) -> BoxFuture<'a, PostDownloadOutcome> {
         Box::pin(self.run(event))
     }
+}
+
+/// The release group Lidarr knows an album by, found from the artist and
+/// album names. Only an album Lidarr already holds with the same title counts.
+pub(crate) async fn resolve_release_group(
+    client: &LidarrClient,
+    album: &AlbumMeta,
+) -> Option<String> {
+    let (artist, title) = (album.artist.as_deref()?, album.album.as_deref()?);
+    let wanted = burrata_core::matching::normalize(title);
+    client
+        .album_lookup(&format!("{artist} {title}"))
+        .await
+        .ok()?
+        .into_iter()
+        .filter(|item| item.in_lidarr)
+        .find(|item| {
+            item.title
+                .as_deref()
+                .is_some_and(|t| burrata_core::matching::normalize(t) == wanted)
+        })
+        .and_then(|item| item.release_group_id)
 }
 
 fn emit_status(events: &dyn EventSink, job_id: &str, status: ImportStatus, message: Option<&str>) {

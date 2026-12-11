@@ -85,7 +85,7 @@ mod tests {
     #[test]
     fn bundled_catalog_loads_with_unique_names() {
         let registry = load().unwrap();
-        assert_eq!(registry.len(), 252);
+        assert_eq!(registry.len(), 255);
         assert!(std::ptr::eq(registry_ref(), registry_ref()));
     }
 
@@ -99,9 +99,9 @@ mod tests {
         for spec in registry().list() {
             *counts.entry(spec.scope.as_str()).or_default() += 1;
         }
-        assert_eq!(counts["read"], 135);
+        assert_eq!(counts["read"], 136);
         assert_eq!(counts["control"], 80);
-        assert_eq!(counts["manage"], 37);
+        assert_eq!(counts["manage"], 39);
     }
 
     /// Same golden snapshot the app test uses (generated from the
@@ -118,6 +118,17 @@ mod tests {
                 .collect::<Vec<_>>(),
         )
         .unwrap();
+        if std::env::var_os("BURRATA_UPDATE_GOLDEN").is_some() {
+            std::fs::write(
+                concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/../../src-tauri/tests/fixtures/automation_tools.golden.json"
+                ),
+                &actual,
+            )
+            .unwrap();
+            return;
+        }
         assert!(actual == golden, "registry output differs from the golden");
     }
 
