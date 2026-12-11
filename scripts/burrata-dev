@@ -263,7 +263,7 @@ def check_invocation(worktree, shared_repo, memory_mib):
         cache_home = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache"))
         environment["RUSTC_WRAPPER"] = sccache
         environment.setdefault("SCCACHE_DIR", str(cache_home / "sccache"))
-        environment.setdefault("SCCACHE_CACHE_SIZE", "20G")
+        environment.setdefault("SCCACHE_CACHE_SIZE", "10G")
         environment.setdefault("SCCACHE_BASEDIRS", str(Path.home() / "projects"))
     if shutil.which("mold"):
         flags = environment.get("CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS", "")

@@ -27,7 +27,7 @@ mkdir -p "$lock_dir"
 if command -v sccache >/dev/null 2>&1 && [ -z "${RUSTC_WRAPPER:-}" ]; then
   export RUSTC_WRAPPER="$(command -v sccache)"
   export SCCACHE_DIR="${SCCACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/sccache}"
-  export SCCACHE_CACHE_SIZE="${SCCACHE_CACHE_SIZE:-20G}"
+  export SCCACHE_CACHE_SIZE="${SCCACHE_CACHE_SIZE:-10G}"
   # Strip the checkout prefix so the same commit in two worktrees hits the same entries.
   export SCCACHE_BASEDIRS="${SCCACHE_BASEDIRS:-$HOME/projects}"
 fi
