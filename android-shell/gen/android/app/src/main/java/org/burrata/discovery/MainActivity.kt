@@ -17,6 +17,9 @@ class MainActivity : TauriActivity() {
     // The Rust side reads these (A1b diagnostics, later the engine data dirs).
     Os.setenv("BURRATA_FILES_DIR", filesDir.absolutePath, true)
     Os.setenv("BURRATA_NATIVE_LIB_DIR", applicationInfo.nativeLibraryDir, true)
+    // Android has no writable /tmp or $HOME; std::env::temp_dir() would be /data/local/tmp.
+    Os.setenv("TMPDIR", cacheDir.absolutePath, true)
+    Os.setenv("HOME", filesDir.absolutePath, true)
     extractPythonBundle()
     super.onCreate(savedInstanceState)
     window.decorView.setBackgroundColor(bg)

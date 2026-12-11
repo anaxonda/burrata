@@ -7,3 +7,4 @@ gen/android/app/build
 gen/android/buildSrc/.gradle
 gen/android/buildSrc/build
 gen/schemas/
+gen/android/.kotlin/
