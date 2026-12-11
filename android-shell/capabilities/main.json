@@ -1,0 +1,6 @@
+{
+  "identifier": "main",
+  "description": "Android shell main webview",
+  "windows": ["main"],
+  "permissions": ["core:default"]
+}

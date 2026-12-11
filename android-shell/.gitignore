@@ -1,0 +1,9 @@
+gen/android/app/src/main/jniLibs/
+gen/android/app/src/main/assets/pybundle.zip
+gen/android/app/tauri.properties
+gen/android/app/.tauri
+gen/android/.tauri
+gen/android/app/build
+gen/android/buildSrc/.gradle
+gen/android/buildSrc/build
+gen/schemas/

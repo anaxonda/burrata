@@ -1,0 +1,33 @@
+[package]
+name = "burrata-android"
+version = "0.1.67"
+description = "Burrata Android shell (Tauri 2 mobile): standalone on-device app, A1b diagnostics"
+edition = "2021"
+license = "GPL-3.0-or-later"
+
+# Not a member of the desktop workspace on purpose: the desktop crate stack
+# (keyring, zbus, ...) is not yet Android-ready. Own lockfile; shares the
+# desktop target folder through .cargo/config.toml (target-dir).
+
+[lib]
+name = "burrata_android_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "time", "io-util", "fs"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+url = "2"
+sha2 = "0.10"
+cpal = { path = "../src-tauri/vendor/cpal" }
+
+[target.'cfg(target_os = "android")'.dependencies]
+log = "0.4"
+android_logger = "0.14"
+
+[workspace]
