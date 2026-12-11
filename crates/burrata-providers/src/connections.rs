@@ -18,9 +18,11 @@ const APPLICATION_CREDENTIALS: &[&str] = &[
     "lastfm",
     "acoustid",
     "lyrics_translation",
+    "lidarr",
+    "jellyfin_notify",
 ];
 
-/// Reset only this application's five registered keyring identities. Isolated
+/// Reset only this application's registered keyring identities. Isolated
 /// profiles suppress the shared credential lookup without deleting it.
 pub fn reset_profile_credentials(
     store: &Store,
@@ -721,6 +723,8 @@ fn credential_name(provider: &str) -> Result<&'static str, String> {
         "lastfm" => Ok("lastfm"),
         "acoustid" => Ok("acoustid"),
         "lyrics_translation" => Ok("lyrics_translation"),
+        "lidarr" => Ok("lidarr"),
+        "jellyfin_notify" => Ok("jellyfin_notify"),
         _ => Err("Unknown credential provider".into()),
     }
 }

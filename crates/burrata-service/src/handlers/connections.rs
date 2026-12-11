@@ -27,7 +27,11 @@ fn invalid(message: impl Into<String>) -> CommandError {
 
 /// Overlay `patch` on `base`, rejecting keys `base` does not have and values
 /// of the wrong JSON kind. `path` names the key in errors.
-fn merge_settings(base: &mut Value, patch: &Value, path: &str) -> Result<(), CommandError> {
+pub(super) fn merge_settings(
+    base: &mut Value,
+    patch: &Value,
+    path: &str,
+) -> Result<(), CommandError> {
     let (Some(base_map), Some(patch_map)) = (base.as_object_mut(), patch.as_object()) else {
         return Err(invalid(format!("{path} must be an object")));
     };

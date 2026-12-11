@@ -13,6 +13,7 @@ pub mod artist_support;
 pub mod auth;
 mod autotag_host;
 pub mod catalog;
+pub mod connectors;
 mod ctx;
 pub mod discovery;
 mod dispatch;
