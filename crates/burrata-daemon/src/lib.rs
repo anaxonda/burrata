@@ -112,7 +112,7 @@ pub fn default_data_dir() -> Option<PathBuf> {
 }
 
 /// `DATA_DIR/daemon.json`, all fields optional.
-#[derive(Debug, Default, serde::Deserialize)]
+#[derive(Debug, serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct FileConfig {
     /// Listen address; a non-loopback value enables the HTTPS network listener.
@@ -156,6 +156,14 @@ pub struct FileConfig {
 
 fn default_true() -> bool {
     true
+}
+
+impl Default for FileConfig {
+    /// No `daemon.json` behaves exactly like an empty one (a derived `Default` would
+    /// turn `speakers` off, contradicting its documented default).
+    fn default() -> Self {
+        serde_json::from_str("{}").expect("an empty daemon.json is valid")
+    }
 }
 
 impl FileConfig {
