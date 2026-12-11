@@ -1418,19 +1418,17 @@ pub async fn wait_for_batch_file(
             return Err(transfer_failure(&transfers));
         }
         if complete {
-            let batch_root = root.join(batch_id);
-            let batch_root = tokio::fs::canonicalize(&batch_root).await.map_err(|_| {
-                "slskd reports completion, but the shared batch directory is missing"
-            })?;
-            if !batch_root.starts_with(&root) {
-                return Err(
-                    "slskd batch directory is outside the configured downloads folder".into(),
-                );
-            }
-            let source_path = find_completed_file(&batch_root, filename, expected_size).await?;
             let extension = audio_extension(filename)?.to_ascii_lowercase();
             let destination = staging.join(format!("source.{extension}"));
-            take_completed_file(&source_path, &destination, &batch_root).await?;
+            match locate_completed_source(&root, batch_id, filename, expected_size).await {
+                Ok((source_path, batch_root)) => {
+                    take_completed_file(&source_path, &destination, &batch_root).await?;
+                }
+                // The file was already moved into this job's staging (an
+                // earlier pass of the same transfer): it is staged.
+                Err(_) if staged_file_is_complete(&destination, expected_size).await => {}
+                Err(error) => return Err(error),
+            }
             return Ok(destination);
         }
         if Instant::now() >= deadline {
@@ -1456,6 +1454,29 @@ pub async fn wait_for_batch_file(
             }
         }
     }
+}
+
+async fn locate_completed_source(
+    root: &Path,
+    batch_id: &str,
+    filename: &str,
+    expected_size: u64,
+) -> Result<(PathBuf, PathBuf), String> {
+    let batch_root = tokio::fs::canonicalize(root.join(batch_id))
+        .await
+        .map_err(|_| "slskd reports completion, but the shared batch directory is missing")?;
+    if !batch_root.starts_with(root) {
+        return Err("slskd batch directory is outside the configured downloads folder".into());
+    }
+    let source = find_completed_file(&batch_root, filename, expected_size).await?;
+    Ok((source, batch_root))
+}
+
+async fn staged_file_is_complete(destination: &Path, expected_size: u64) -> bool {
+    tokio::fs::metadata(destination)
+        .await
+        .map(|m| m.is_file() && m.len() == expected_size)
+        .unwrap_or(false)
 }
 
 /// Move a completed slskd file into Burrata's staging so slskd's downloads

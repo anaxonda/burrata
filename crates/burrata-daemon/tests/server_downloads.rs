@@ -48,6 +48,8 @@ struct SlskdState {
     files: Vec<(String, Vec<u8>)>,
     mode: AtomicU8,
     enqueued: AtomicUsize,
+    /// Batch status polls served (a live worker keeps this growing).
+    polls: AtomicUsize,
     batches: Mutex<HashMap<String, String>>,
 }
 
@@ -96,6 +98,7 @@ async fn fake_slskd(
         files,
         mode: AtomicU8::new(OK),
         enqueued: AtomicUsize::new(0),
+        polls: AtomicUsize::new(0),
         batches: Mutex::new(HashMap::new()),
     });
     fn responses(state: &SlskdState) -> Value {
@@ -144,6 +147,7 @@ async fn fake_slskd(
             "/api/v0/transfers/downloads/batches/{id}",
             get(
                 |State(s): State<Arc<SlskdState>>, AxPath(id): AxPath<String>| async move {
+                    s.polls.fetch_add(1, Ordering::SeqCst);
                     let filename = s.batches.lock().unwrap().get(&id).cloned();
                     let Some(filename) = filename else {
                         return Err(axum::http::StatusCode::NOT_FOUND);
@@ -1318,19 +1322,11 @@ async fn operations_survive_a_daemon_restart_and_can_be_retried() {
     assert_eq!(finished["counts"]["completed"], 2);
 
     // The interrupted download shows as not finished and retries to completion.
-    // (The stopped daemon's worker can touch the shared job row for a moment
-    // after shutdown, so give the interrupted state a few seconds to settle.)
-    let settle = tokio::time::Instant::now() + Duration::from_secs(15);
-    let interrupted = loop {
-        let status = h
-            .read_only("get_download_operation", json!({"operationId": held_id}))
-            .await
-            .unwrap();
-        if status["tracks"][0]["state"] == "failed" || tokio::time::Instant::now() >= settle {
-            break status;
-        }
-        tokio::time::sleep(Duration::from_millis(250)).await;
-    };
+    // Shutdown stopped the old worker, so the track is already settled.
+    let interrupted = h
+        .read_only("get_download_operation", json!({"operationId": held_id}))
+        .await
+        .unwrap();
     assert!(
         ["failed", "partial"].contains(&interrupted["state"].as_str().unwrap()),
         "{interrupted}"
@@ -1362,6 +1358,45 @@ async fn operations_survive_a_daemon_restart_and_can_be_retried() {
         .unwrap();
     assert_eq!(again["reused"], true);
     h.finish().await;
+}
+
+/// Stopping the daemon stops its download workers: a transfer that finishes
+/// afterwards is not touched by the stopped daemon (no staging move, no job
+/// rewrite), and the job is left resumable.
+#[tokio::test(flavor = "multi_thread")]
+async fn stopping_the_daemon_stops_its_download_workers() {
+    let h = Harness::start().await;
+    let tracks = h.album();
+    h.slskd.mode.store(HOLD, Ordering::SeqCst);
+    let started = h
+        .full(
+            "download_album",
+            json!({"trackIds": [tracks[0].id], "name": "Held"}),
+        )
+        .await
+        .unwrap();
+    let op = op_id(&started);
+    let status = h.wait_operation(&op, &["downloading"]).await;
+    let job_id = status["tracks"][0]["jobId"].as_str().unwrap().to_owned();
+    let store = h.daemon.service.ctx.store.clone();
+    let slskd = h.slskd.clone();
+
+    let dir = h.dir.path().to_path_buf();
+    let server = h.server;
+    h.daemon.shutdown().await;
+    // Workers are gone by the time shutdown returns.
+    let job = store.get_job(&job_id).unwrap();
+    assert_eq!(job.state, "interrupted", "{job:?}");
+    let polls = slskd.polls.load(Ordering::SeqCst);
+
+    // The transfer would now complete; the stopped daemon must not notice.
+    slskd.mode.store(OK, Ordering::SeqCst);
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    assert_eq!(slskd.polls.load(Ordering::SeqCst), polls, "a worker is still polling");
+    let after = store.get_job(&job_id).unwrap();
+    assert_eq!(after.state, "interrupted", "{after:?}");
+    assert!(!dir.join("music").join("Fixture Artist").exists());
+    server.abort();
 }
 
 #[tokio::test(flavor = "multi_thread")]

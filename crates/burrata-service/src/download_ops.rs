@@ -164,6 +164,10 @@ pub struct DownloadService {
     hooks: RwLock<Vec<Arc<dyn PostDownloadHook>>>,
     connector: RwLock<Option<Arc<LibraryConnector>>>,
     notified: Mutex<(HashSet<String>, VecDeque<String>)>,
+    /// Set by [`DownloadService::shutdown`]: workers stop without marking
+    /// their operation cancelled, so it resumes on the next start.
+    stopping: std::sync::atomic::AtomicBool,
+    workers: Mutex<Vec<tokio::task::JoinHandle<()>>>,
 }
 
 impl DownloadService {
@@ -178,7 +182,33 @@ impl DownloadService {
             hooks: RwLock::new(Vec::new()),
             connector: RwLock::new(None),
             notified: Mutex::new((HashSet::new(), VecDeque::new())),
+            stopping: std::sync::atomic::AtomicBool::new(false),
+            workers: Mutex::new(Vec::new()),
         })
+    }
+
+    /// Stop every operation worker and wait for it, leaving the operations as
+    /// they are persisted (an unfinished one is restored on the next start).
+    /// Call before acquisition's own shutdown, which stops the queued jobs.
+    pub async fn shutdown(&self) {
+        self.stopping.store(true, std::sync::atomic::Ordering::SeqCst);
+        if let Ok(operations) = self.operations.lock() {
+            for op in operations.iter() {
+                if let Ok(inner) = op.inner.lock() {
+                    if let Some(tx) = &inner.cancel {
+                        tx.send_replace(true);
+                    }
+                }
+            }
+        }
+        let handles = self
+            .workers
+            .lock()
+            .map(|mut workers| std::mem::take(&mut *workers))
+            .unwrap_or_default();
+        for handle in handles {
+            let _ = tokio::time::timeout(Duration::from_secs(30), handle).await;
+        }
     }
 
     pub fn destination(&self) -> &'static str {
@@ -495,10 +525,17 @@ impl DownloadService {
             inner.cancelled = false;
             inner.cancel = Some(tx);
         }
+        if self.stopping.load(std::sync::atomic::Ordering::SeqCst) {
+            return;
+        }
         let service = self.clone();
-        tokio::spawn(async move {
+        let handle = tokio::spawn(async move {
             service.run(ctx, op, indices, rx).await;
         });
+        if let Ok(mut workers) = self.workers.lock() {
+            workers.retain(|h| !h.is_finished());
+            workers.push(handle);
+        }
     }
 
     async fn run(
@@ -668,7 +705,7 @@ impl DownloadService {
         let cancelled = *cancel.borrow();
         if let Ok(mut inner) = op.inner.lock() {
             inner.matching = false;
-            if cancelled {
+            if cancelled && !self.stopping.load(std::sync::atomic::Ordering::SeqCst) {
                 for entry in &mut inner.tracks {
                     if matches!(entry.state, track_state::PENDING | track_state::MATCHING) {
                         entry.state = track_state::CANCELLED;

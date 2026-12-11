@@ -8795,6 +8795,9 @@ pub struct Inner {
     slskd_searches: Mutex<HashMap<String, SlskdSearchSession>>,
     slskd_completed: Mutex<HashMap<String, (Instant, SlskdSearchPoll)>>,
     active: Mutex<HashMap<String, watch::Sender<bool>>>,
+    /// Set by [`AcquisitionManager::shutdown`]: jobs that stop afterwards are
+    /// left `interrupted` (resumable), never `cancelled` or `failed`.
+    shutting_down: AtomicBool,
     watch_gate: tokio::sync::Mutex<()>,
     watch_notify: tokio::sync::Notify,
     watch_scheduler_started: AtomicBool,
@@ -9053,6 +9056,7 @@ impl AcquisitionManager {
                 slskd_searches: Mutex::new(HashMap::new()),
                 slskd_completed: Mutex::new(HashMap::new()),
                 active: Mutex::new(HashMap::new()),
+                shutting_down: AtomicBool::new(false),
                 watch_gate: tokio::sync::Mutex::new(()),
                 watch_notify: tokio::sync::Notify::new(),
                 watch_scheduler_started: AtomicBool::new(false),
@@ -9069,6 +9073,33 @@ impl AcquisitionManager {
                 slots: Semaphore::new(2),
                 soulseek_slots: Semaphore::new(SOULSEEK_PENDING_LIMIT),
             }),
+        }
+    }
+    /// Stop every in-flight job and wait for its worker to finish, so nothing
+    /// keeps acting on a job (moving staged files, rewriting its row) once the
+    /// host stops. Jobs that did not finish are left `interrupted`, the same
+    /// resumable state a crash leaves. New jobs are refused afterwards.
+    pub async fn shutdown(&self) {
+        self.inner.shutting_down.store(true, Ordering::SeqCst);
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            let remaining = match self.inner.active.lock() {
+                Ok(active) => {
+                    for tx in active.values() {
+                        tx.send_replace(true);
+                    }
+                    active.len()
+                }
+                Err(_) => 0,
+            };
+            if remaining == 0 {
+                return;
+            }
+            if Instant::now() >= deadline {
+                eprintln!("acquisition: {remaining} job(s) did not stop in time");
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
         }
     }
     pub async fn resume_interrupted_soulseek(&self, settings: Settings) -> Result<usize, String> {
@@ -11621,6 +11652,9 @@ impl AcquisitionManager {
                 .active
                 .lock()
                 .map_err(|_| "Queue lock poisoned")?;
+            if self.inner.shutting_down.load(Ordering::SeqCst) {
+                return Err("Downloads are stopping".into());
+            }
             if active.contains_key(&job.id) {
                 return Err("Job is already active".into());
             }
@@ -11827,13 +11861,23 @@ impl AcquisitionManager {
             Err(e) => {
                 job.state = if e == "Waiting for Soulseek" {
                     "waiting_for_source"
+                } else if self.inner.shutting_down.load(Ordering::SeqCst) {
+                    // The host is stopping: leave the job resumable, with the
+                    // same state and message a crash would leave.
+                    job.error = Some(
+                        "Application stopped; the existing Soulseek transfer will be reconciled on startup."
+                            .into(),
+                    );
+                    "interrupted"
                 } else if *rx.borrow() || e == "Cancelled" {
                     "cancelled"
                 } else {
                     "failed"
                 }
                 .into();
-                job.error = Some(e);
+                if job.state != "interrupted" {
+                    job.error = Some(e);
+                }
             }
         }
         let _ = self.update(&job);
