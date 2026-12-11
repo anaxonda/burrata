@@ -8,6 +8,8 @@ publish = false
 [features]
 default = []
 test-support = []
+# Disables real-home lookups (e.g. ~/Music); dependents enable it in dev-dependencies.
+test-isolation = []
 experimental-opus = ["dep:symphonia-experiment", "dep:symphonia-opus-adapter"]
 
 [dependencies]

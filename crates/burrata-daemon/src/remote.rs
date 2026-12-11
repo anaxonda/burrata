@@ -366,8 +366,8 @@ mod tests {
         ] {
             assert!(deletions.contains(&expected), "{expected} in {deletions:?}");
         }
-        // Only restore_backup (it replaces the whole profile) is catastrophic
-        // today; the other names are refused regardless, and a new command
+        // restore_backup (it replaces the whole profile) and the slice 8
+        // resets are catastrophic and local-only; the other names are refused regardless, and a new command
         // matching them would be too.
         let catastrophic: Vec<_> = registry()
             .list()
@@ -375,7 +375,15 @@ mod tests {
             .filter(|s| classify(s) == Class::Catastrophic)
             .map(|s| s.name.as_str())
             .collect();
-        assert_eq!(catastrophic, ["restore_backup"]);
+        assert_eq!(
+            catastrophic,
+            [
+                "restore_backup",
+                "reset_application_settings",
+                "clear_playback_history",
+                "factory_reset"
+            ]
+        );
         for name in [
             "factory_reset",
             "wipe_library",

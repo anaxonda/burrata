@@ -84,4 +84,4 @@ souvlaki = { version = "=0.8.3", default-features = false }
 tokio = { version = "1", features = ["test-util"] }
 tauri = { version = "2", features = ["test"] }
 burrata-providers = { workspace = true, features = ["test-support"] }
-burrata-engine = { workspace = true, features = ["test-support"] }
+burrata-engine = { workspace = true, features = ["test-support", "test-isolation"] }
