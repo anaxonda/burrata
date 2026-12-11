@@ -1,0 +1,164 @@
+/**
+ * Touch gestures for the phone layout, as a Svelte action. Pointer-based, touch
+ * only (mouse and pen keep their desktop behaviour).
+ *
+ * - long press (no movement for `longPressMs`) -> onLongPress
+ * - horizontal swipe past `threshold` px -> onSwipeRight / onSwipeLeft
+ * - while swiping, `--swipe-x` follows the finger so rows can reveal the action
+ *
+ * A gesture that fired suppresses the click that follows it.
+ */
+export type TouchGestureOptions = {
+  onLongPress?: (point: { x: number; y: number }) => void;
+  onSwipeRight?: () => void;
+  onSwipeLeft?: () => void;
+  /** Return false to ignore a gesture that starts here (for example on a slider or a handle). */
+  accepts?: (target: EventTarget | null) => boolean;
+  longPressMs?: number;
+  threshold?: number;
+};
+
+export const SWIPE_THRESHOLD = 72;
+export const LONG_PRESS_MS = 500;
+const MOVE_SLOP = 10;
+
+export function touchGestures(node: HTMLElement, initial: TouchGestureOptions) {
+  let options = initial;
+  let pointerId = -1;
+  let startX = 0;
+  let startY = 0;
+  let mode: "idle" | "pending" | "swipe" | "scroll" = "idle";
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let consumed = false;
+
+  const reset = () => {
+    clearTimeout(timer);
+    timer = undefined;
+    mode = "idle";
+    pointerId = -1;
+    node.style.removeProperty("--swipe-x");
+    node.removeAttribute("data-swipe");
+  };
+
+  function down(event: PointerEvent) {
+    if (event.pointerType !== "touch" || pointerId !== -1) return;
+    if (options.accepts && !options.accepts(event.target)) return;
+    pointerId = event.pointerId;
+    startX = event.clientX;
+    startY = event.clientY;
+    mode = "pending";
+    consumed = false;
+    if (options.onLongPress) {
+      timer = setTimeout(() => {
+        if (mode !== "pending") return;
+        consumed = true;
+        mode = "scroll";
+        options.onLongPress?.({ x: startX, y: startY });
+      }, options.longPressMs ?? LONG_PRESS_MS);
+    }
+  }
+
+  function move(event: PointerEvent) {
+    if (event.pointerId !== pointerId) return;
+    const dx = event.clientX - startX;
+    const dy = event.clientY - startY;
+    if (mode === "pending") {
+      if (Math.abs(dx) < MOVE_SLOP && Math.abs(dy) < MOVE_SLOP) return;
+      clearTimeout(timer);
+      const horizontal = Math.abs(dx) > Math.abs(dy) * 1.4;
+      const wanted = dx > 0 ? options.onSwipeRight : options.onSwipeLeft;
+      if (horizontal && wanted) {
+        mode = "swipe";
+        try { node.setPointerCapture(event.pointerId); } catch { /* synthetic pointers */ }
+      } else mode = "scroll";
+    }
+    if (mode === "swipe") {
+      const allowed = dx > 0 ? options.onSwipeRight : options.onSwipeLeft;
+      const limited = allowed ? Math.max(-140, Math.min(140, dx)) : 0;
+      node.style.setProperty("--swipe-x", `${limited}px`);
+      node.dataset.swipe = limited > 0 ? "right" : limited < 0 ? "left" : "";
+    }
+  }
+
+  function up(event: PointerEvent) {
+    if (event.pointerId !== pointerId) return;
+    const dx = event.clientX - startX;
+    const fire = mode === "swipe" && Math.abs(dx) >= (options.threshold ?? SWIPE_THRESHOLD);
+    if (fire) {
+      consumed = true;
+      (dx > 0 ? options.onSwipeRight : options.onSwipeLeft)?.();
+    } else if (mode === "swipe") consumed = true;
+    // A long press opens a menu under the finger; the release must not tap through to it.
+    if (consumed && mode === "scroll" && options.onLongPress) swallowNextClick();
+    reset();
+  }
+
+  function swallowNextClick() {
+    const block = (event: MouseEvent) => { consumed = false; event.preventDefault(); event.stopPropagation(); event.stopImmediatePropagation(); };
+    document.addEventListener("click", block, true);
+    setTimeout(() => document.removeEventListener("click", block, true), 450);
+  }
+  function cancel(event: PointerEvent) { if (event.pointerId === pointerId) reset(); }
+  // A long press or swipe must not also fire the tap, nor the browser's own context menu.
+  function click(event: MouseEvent) { if (consumed) { event.preventDefault(); event.stopPropagation(); consumed = false; } }
+  function contextmenu(event: MouseEvent) { if (consumed && options.onLongPress) event.preventDefault(); }
+
+  node.addEventListener("pointerdown", down);
+  node.addEventListener("pointermove", move);
+  node.addEventListener("pointerup", up);
+  node.addEventListener("pointercancel", cancel);
+  node.addEventListener("click", click, true);
+  node.addEventListener("contextmenu", contextmenu, true);
+  return {
+    update(next: TouchGestureOptions) { options = next; },
+    destroy() {
+      reset();
+      node.removeEventListener("pointerdown", down);
+      node.removeEventListener("pointermove", move);
+      node.removeEventListener("pointerup", up);
+      node.removeEventListener("pointercancel", cancel);
+      node.removeEventListener("click", click, true);
+      node.removeEventListener("contextmenu", contextmenu, true);
+    },
+  };
+}
+
+/**
+ * Drag a sheet's handle down to dismiss it. Attach to the handle (give it
+ * `touch-action: none`); `sheet` is the element that follows the finger, found
+ * with `closest(sheetSelector)`.
+ */
+export function dragToDismiss(node: HTMLElement, options: { onDismiss: () => void; sheetSelector: string; distance?: number }) {
+  let current = options;
+  let pointer = -1;
+  let startY = 0;
+  let sheet: HTMLElement | null = null;
+  const down = (event: PointerEvent) => {
+    if (event.pointerType !== "touch" || pointer !== -1) return;
+    pointer = event.pointerId; startY = event.clientY;
+    sheet = node.closest<HTMLElement>(current.sheetSelector);
+    try { node.setPointerCapture(pointer); } catch { /* synthetic pointers */ }
+    sheet?.style.setProperty("transition", "none");
+  };
+  const move = (event: PointerEvent) => {
+    if (event.pointerId !== pointer) return;
+    sheet?.style.setProperty("--sheet-y", `${Math.max(0, event.clientY - startY)}px`);
+  };
+  const end = (event: PointerEvent, cancelled: boolean) => {
+    if (event.pointerId !== pointer) return;
+    const dy = event.clientY - startY;
+    pointer = -1;
+    sheet?.style.removeProperty("transition");
+    sheet?.style.removeProperty("--sheet-y");
+    sheet = null;
+    if (!cancelled && dy >= (current.distance ?? 96)) current.onDismiss();
+  };
+  const up = (event: PointerEvent) => end(event, false);
+  const cancel = (event: PointerEvent) => end(event, true);
+  node.addEventListener("pointerdown", down); node.addEventListener("pointermove", move);
+  node.addEventListener("pointerup", up); node.addEventListener("pointercancel", cancel);
+  return {
+    update(next: typeof options) { current = next; },
+    destroy() { node.removeEventListener("pointerdown", down); node.removeEventListener("pointermove", move); node.removeEventListener("pointerup", up); node.removeEventListener("pointercancel", cancel); },
+  };
+}

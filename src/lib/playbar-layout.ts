@@ -14,6 +14,8 @@ export function playbarTier(width: number | null | undefined): PlaybarTier {
 }
 
 const mediumInline: ReadonlySet<PlaybarControl> = new Set(["previous", "playPause", "next", "heart", "queue"]);
+/** The phone Now Playing sheet draws its own controls: transport, favorite, queue, lyrics, details. */
+export const phoneNowPlayingInline: ReadonlySet<PlaybarControl> = new Set(["shuffle", "previous", "playPause", "next", "repeat", "heart", "queue", "lyrics", "info"]);
 const narrowInline: ReadonlySet<PlaybarControl> = new Set(["playPause", "next"]);
 
 /** Controls drawn directly in the bar for a tier. Everything else lives in the overflow menu. */

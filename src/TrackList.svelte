@@ -30,6 +30,7 @@
   import { invertSelection } from "./lib/selection";
   import { playlistPosition } from "./lib/source-position";
   import { playlistDropIndex } from "./lib/playlist-reorder";
+  import { touchGestures } from "./lib/touch-gestures";
 
   import { subsonicArtworkDataUrl, subsonicTrackArtworkKey } from "./lib/subsonic";
   import type { ArtworkLookup } from "./lib/visible-artwork";
@@ -53,7 +54,7 @@
 
   type ClassicalCredit = NonNullable<ReturnType<typeof classicalTrackDisplay>>["credits"][number];
   let {
-    tracks, orderedRows, videoDescription, classicalHeading = "work", onPlay, onPlayWork, onDownload, onFavorite, onNext, onQueue, onPlaylist, onArtist, onAlbum, onInfo, showLibraryStatus = false, libraryMembership, showProviderCounts = false, showUpcomingAvailability = false,
+    tracks, orderedRows, videoDescription, classicalHeading = "work", onPlay, onPlayWork, onDownload, onFavorite, onNext, onQueue, onSwipeRemove, onPlaylist, onArtist, onAlbum, onInfo, showLibraryStatus = false, libraryMembership, showProviderCounts = false, showUpcomingAvailability = false,
     onContext, onSelect, onRowSelect, onAddSelectedToPlaylist, onQueueSelected, onInvertSelection, selectionContext, selectionKeys, rowKeys, selectionTracks, selectionTrackKeys, selectedTrackIds = [], selectedTrackId, focusedRowKey, selectionLabel, trackTitle, selectionMode: controlledSelectionMode, position, meta, timestamp, playingTrack, bufferingTrack, isCurrentRow, playingTrackId = "", bufferingTrackId = "", playingFromStream, paused = false, playbackFailed = false, listLabel = "Tracks", logicalRowCount, initialScroll, onScroll, virtualizationThreshold = 200, fixedRowHeight, presentation = "default", reorderable = false, reorderCount, onReorder, notesPlaylistId = null, showNotes = true,
   }: {
     tracks: Track[];
@@ -70,6 +71,8 @@
     onDownload?: (track: Track) => void | Promise<void>;
     onFavorite?: (track: Track) => void | Promise<void>;
     onNext?: (track: Track) => void | Promise<void>;
+    /** Phone swipe-left action in queue/playlist lists; without it, swipe left adds to the queue. */
+    onSwipeRemove?: (track: Track, index: number) => void | Promise<void>;
     onQueue?: (track: Track) => void | Promise<void>;
     onPlaylist?: (track: Track) => void | Promise<void>;
     onArtist?: (track: Track) => void | Promise<void>;
@@ -342,6 +345,16 @@
     });
   });
 
+  /** Phone touch gestures: long press = row menu, swipe right = play next, swipe left = queue (or remove). */
+  function rowGestures(track: Track, index: number) {
+    const left = onSwipeRemove ? () => void onSwipeRemove(track, index) : onQueue ? () => void onQueue(track) : undefined;
+    return {
+      onLongPress: ({ x, y }: { x: number; y: number }) => openActions(track, index, new MouseEvent("contextmenu", { clientX: x, clientY: y, cancelable: true })),
+      onSwipeRight: onNext ? () => void onNext(track) : undefined,
+      onSwipeLeft: left,
+      accepts: (target: EventTarget | null) => !(target instanceof Element && target.closest("input, a, .playlist-reorder-handle")),
+    };
+  }
   function openActions(track: Track, index: number, event: MouseEvent) {
     event.preventDefault(); event.stopPropagation();
     if (onContext) { onContext(track, event); return; }
@@ -459,7 +472,7 @@
     {@const availabilityLabel = trackAvailabilityLabel(track, Boolean(playingTrack && current && !buffering && !failed && (playingFromStream ?? (!playingTrack.localPath || playingTrack.localAvailability === "missing"))))}
     {@const rowSelectionKey = selectionKey(track, index)}
     {@const selectedOccurrence = selectedTrackIds.includes(track.id) || selectedTrackIds.includes(rowSelectionKey) || selectedForPlaylist.includes(rowSelectionKey) || (!showSelection && selectedTrackId === track.id)}
-    <li data-track-index={index} data-row-key={displayRow.key} class:focused-history-occurrence={focusedRowKey === displayRow.key} class:current class:buffering class:failed class:paused={current && paused} class:selected={selectedOccurrence} class:playlist-drop-target={draggedPlaylistPosition !== null && draggedPlaylistPosition !== occurrencePosition} title={timestamp?.(track, index)?.full} aria-current={focusedRowKey === displayRow.key ? "location" : current ? "true" : undefined} oncontextmenu={(event) => openActions(track, index, event)} ondragover={(event) => { if (canReorderPlaylist && draggedPlaylistPosition !== null && occurrencePosition !== null && draggedPlaylistPosition !== occurrencePosition) { event.preventDefault(); if (event.dataTransfer) event.dataTransfer.dropEffect = "move"; } }} ondrop={(event) => { event.preventDefault(); if (!canReorderPlaylist || draggedPlaylistPosition === null || occurrencePosition === null) return; const fromPosition = draggedPlaylistPosition; const bounds = (event.currentTarget as HTMLElement).getBoundingClientRect(); const after = event.clientY >= bounds.top + bounds.height / 2; const destination = playlistDropIndex(fromPosition, occurrencePosition, after); draggedPlaylistPosition = null; if (destination !== null) void movePlaylistOccurrence(track, fromPosition, destination); }}>
+    <li data-track-index={index} data-row-key={displayRow.key} class:focused-history-occurrence={focusedRowKey === displayRow.key} class:current class:buffering class:failed class:paused={current && paused} class:selected={selectedOccurrence} class:playlist-drop-target={draggedPlaylistPosition !== null && draggedPlaylistPosition !== occurrencePosition} use:touchGestures={rowGestures(track, index)} title={timestamp?.(track, index)?.full} aria-current={focusedRowKey === displayRow.key ? "location" : current ? "true" : undefined} oncontextmenu={(event) => openActions(track, index, event)} ondragover={(event) => { if (canReorderPlaylist && draggedPlaylistPosition !== null && occurrencePosition !== null && draggedPlaylistPosition !== occurrencePosition) { event.preventDefault(); if (event.dataTransfer) event.dataTransfer.dropEffect = "move"; } }} ondrop={(event) => { event.preventDefault(); if (!canReorderPlaylist || draggedPlaylistPosition === null || occurrencePosition === null) return; const fromPosition = draggedPlaylistPosition; const bounds = (event.currentTarget as HTMLElement).getBoundingClientRect(); const after = event.clientY >= bounds.top + bounds.height / 2; const destination = playlistDropIndex(fromPosition, occurrencePosition, after); draggedPlaylistPosition = null; if (destination !== null) void movePlaylistOccurrence(track, fromPosition, destination); }}>
       {#if showSelection && (onSelect || onAddSelectedToPlaylist)}<input class="select-track" type="checkbox" checked={selectedOccurrence} aria-label={selectionLabel?.(track,index) ?? (onAddSelectedToPlaylist ? `Select ${track.title} for playlist` : `Select ${track.title}`)} onclick={(event) => { event.stopPropagation(); if (onSelect) onSelect(track, event, index); }} onchange={(event) => { event.stopPropagation(); if (onAddSelectedToPlaylist) togglePlaylistSelection(selectionKey(track,index)); }} />{/if}
       {#if canReorderPlaylist && showSelection}<button type="button" class="playlist-reorder-handle" draggable={!reorderingPlaylist} disabled={reorderingPlaylist} aria-label={`Reorder ${track.title} at position ${occurrencePosition}; use Up and Down arrow keys`} aria-keyshortcuts="ArrowUp ArrowDown" title="Drag to reorder, or use the Up and Down arrow keys" onkeydown={(event) => occurrencePosition && reorderPlaylistFromHandle(event, track, occurrencePosition)} ondragstart={(event) => { if (occurrencePosition === null) { event.preventDefault(); return; } draggedPlaylistPosition = occurrencePosition; event.dataTransfer?.setData("text/plain", "burrata-playlist-row"); if (event.dataTransfer) event.dataTransfer.effectAllowed = "move"; }} ondragend={() => draggedPlaylistPosition = null}>⠿</button>{/if}
       {#if position || presentation === "playlist"}<div class="position-slot"><span class="track-position row-number">{position?.(track, index) ?? index + 1}</span>{#if noteSets.get(noteKey(track, notePosition(track)))?.entry}<NoteMark kind="entry" {track} playlistId={notesPlaylistId} position={notePosition(track)} />{/if}{#if presentation === "playlist" && onPlay && !upcomingYoutube}<button class="position-play row-play" class:buffering aria-busy={buffering} class:paused={current && paused} aria-label={buffering ? `Buffering ${track.title}` : `Play ${track.title}`} title={buffering ? "Buffering audio" : "Play audio"} onclick={() => onPlay?.(track, tracks, index)}>{#if buffering}<BufferingSpinner />{:else}▶{/if}</button>{/if}{#if presentation === "playlist"}{@render playbackStatus()}{/if}</div>{/if}

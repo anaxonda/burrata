@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { dragToDismiss, touchGestures } from "./lib/touch-gestures";
   import HeartIcon from "./HeartIcon.svelte";
   import TrackDownloadFilter from "./TrackDownloadFilter.svelte";
   let downloadAvailability = $state<"all"|"downloaded"|"not-downloaded">("all");
@@ -230,6 +231,35 @@
     if(event.key==="ArrowUp"&&first>0)void moveSelection(rows,first-1,event.currentTarget as HTMLElement,!event.isTrusted);
     if(event.key==="ArrowDown"&&last<tracks.length-1)void moveSelection(rows,first+1,event.currentTarget as HTMLElement,!event.isTrusted);
   }
+  /** Phone: swipe left removes a queued row (never the current one); long press opens the row menu. */
+  function rowGestures(index: number) {
+    return {
+      onSwipeLeft: index === currentIndex || movingRows ? undefined : () => removeQueueRows([index]),
+      accepts: (target: EventTarget | null) => !(target instanceof Element && target.closest(".queue-drag-select, details, input, select")),
+    };
+  }
+  /** Phone: drag the handle to reorder. Drops use the same move path as keyboard and mouse reordering. */
+  function touchReorder(node: HTMLElement, index: number) {
+    let at = index, pointer = -1, startY = 0, row: HTMLElement | null = null;
+    const down = (event: PointerEvent) => {
+      if (event.pointerType !== "touch" || movingRows) return;
+      pointer = event.pointerId; startY = event.clientY; row = node.closest("article");
+      node.setPointerCapture(pointer); row?.classList.add("touch-dragging"); if (row) row.style.pointerEvents = "none";
+    };
+    const move = (event: PointerEvent) => { if (event.pointerId === pointer) row?.style.setProperty("--drag-y", `${event.clientY - startY}px`); };
+    const finish = (event: PointerEvent, drop: boolean) => {
+      if (event.pointerId !== pointer) return;
+      pointer = -1; row?.classList.remove("touch-dragging"); row?.style.removeProperty("--drag-y"); row?.style.removeProperty("pointer-events");
+      if (!drop || !panel) return;
+      const hit = document.elementsFromPoint(event.clientX, event.clientY).find(el => el instanceof HTMLElement && el.matches("article[data-queue-index]") && panel.contains(el)) as HTMLElement | undefined;
+      const target = hit ? Number(hit.dataset.queueIndex) : -1;
+      if (target >= 0 && target !== at) void moveSelection([at], target);
+    };
+    const up = (event: PointerEvent) => finish(event, true), cancel = (event: PointerEvent) => finish(event, false);
+    node.addEventListener("pointerdown", down); node.addEventListener("pointermove", move);
+    node.addEventListener("pointerup", up); node.addEventListener("pointercancel", cancel);
+    return { update(next: number) { at = next; }, destroy() { node.removeEventListener("pointerdown", down); node.removeEventListener("pointermove", move); node.removeEventListener("pointerup", up); node.removeEventListener("pointercancel", cancel); } };
+  }
   const observedQueueRows = new WeakMap<Element, Track>();
   let visibilityObserver: IntersectionObserver | undefined;
   function observeQueueTrack(node: HTMLElement, track: Track) {
@@ -357,6 +387,7 @@
 <svelte:window onkeydown={selectionKey} />
 
 <aside bind:this={panel} aria-busy={movingRows} data-queue-move-failures={moveFailureSerial} class="playback-queue-panel" aria-label="Playback queue">
+  <div class="phone-sheet-handle" use:dragToDismiss={{ onDismiss: onClose, sheetSelector: ".playback-queue-panel" }}><span aria-hidden="true"></span></div>
   <header class="queue-header">
     <div><p class="eyebrow">PLAYER</p><h2>Queue <span>{tracks.length}</span></h2></div>
     {#if onIdentifyCurrent}<button class="identify" aria-label={identifyingCurrentAudio ? "Cancel current audio capture" : "Identify currently playing audio"} disabled={identifyingCurrentAudio && !onCancelIdentifyCurrent} onclick={identifyingCurrentAudio ? onCancelIdentifyCurrent ?? onIdentifyCurrent : onIdentifyCurrent}>{identifyingCurrentAudio ? onCancelIdentifyCurrent ? `Cancel capture · ${Math.floor(radioIdentifyProgress)} / 8 s` : "Identifying…" : "Identify audio"}</button>{/if}
@@ -415,8 +446,8 @@
           {@const displayVersion = trackDisplayVersion(track)}
           {#if heading}<h3 class="queue-section-heading" class:next-up={heading.kind === "next-up"} data-queue-section={heading.kind}>{heading.label}</h3>{/if}
           <!-- svelte-ignore a11y_no_noninteractive_element_interactions (Keyboard menu shortcuts delegate from the focused row controls.) -->
-          <article oncontextmenu={event => openRowMenu(event, `queue:${index}`)} onkeydown={event => openRowMenu(event, `queue:${index}`)} use:observeQueueTrack={track} class:user-queued={userQueuedRows.has(index) && index > currentIndex} data-queue-origin={userQueuedRows.has(index) ? "userQueued" : "context"} class:queue-selected={selectedRows.includes(index)} ondragover={event=>{if(draggedRows.length&&!movingRows)event.preventDefault();}} ondrop={event=>{event.preventDefault();if(draggedRows.length){const rows=draggedRows;draggedRows=[];void moveSelection(rows,index-rows.filter(at=>at<index).length,undefined,!event.isTrusted,draggedRevision);}}} class:current={index === currentIndex} class:paused={index === currentIndex && paused} class:buffering={index === currentIndex && buffering} aria-current={index === currentIndex ? "true" : undefined} aria-busy={index === currentIndex && buffering ? "true" : undefined}>
-            <button onkeydown={event=>moveSelectionKey(event,index)} class="queue-drag-select" draggable={!movingRows} aria-label={`Select queue occurrence ${index+1}: ${track.title}`} aria-pressed={selectedRows.includes(index)} title="Drag to reorder; Ctrl or Shift click to select; arrow keys move selection" onclick={event=>selectQueueRow(index,event)} ondragstart={event=>{if(movingRows){event.preventDefault();return;}draggedRevision=queueRevision;draggedRows=selectedRows.includes(index)?[...selectedRows]:[index];selectedRows=draggedRows;event.dataTransfer?.setData("text/plain","burrata-queue-row");if(event.dataTransfer)event.dataTransfer.effectAllowed="move";}} ondragend={()=>draggedRows=[]}>⠿</button>
+          <article data-queue-index={index} use:touchGestures={rowGestures(index)} oncontextmenu={event => openRowMenu(event, `queue:${index}`)} onkeydown={event => openRowMenu(event, `queue:${index}`)} use:observeQueueTrack={track} class:user-queued={userQueuedRows.has(index) && index > currentIndex} data-queue-origin={userQueuedRows.has(index) ? "userQueued" : "context"} class:queue-selected={selectedRows.includes(index)} ondragover={event=>{if(draggedRows.length&&!movingRows)event.preventDefault();}} ondrop={event=>{event.preventDefault();if(draggedRows.length){const rows=draggedRows;draggedRows=[];void moveSelection(rows,index-rows.filter(at=>at<index).length,undefined,!event.isTrusted,draggedRevision);}}} class:current={index === currentIndex} class:paused={index === currentIndex && paused} class:buffering={index === currentIndex && buffering} aria-current={index === currentIndex ? "true" : undefined} aria-busy={index === currentIndex && buffering ? "true" : undefined}>
+            <button onkeydown={event=>moveSelectionKey(event,index)} use:touchReorder={index} class="queue-drag-select" draggable={!movingRows} aria-label={`Select queue occurrence ${index+1}: ${track.title}`} aria-pressed={selectedRows.includes(index)} title="Drag to reorder; Ctrl or Shift click to select; arrow keys move selection" onclick={event=>selectQueueRow(index,event)} ondragstart={event=>{if(movingRows){event.preventDefault();return;}draggedRevision=queueRevision;draggedRows=selectedRows.includes(index)?[...selectedRows]:[index];selectedRows=draggedRows;event.dataTransfer?.setData("text/plain","burrata-queue-row");if(event.dataTransfer)event.dataTransfer.effectAllowed="move";}} ondragend={()=>draggedRows=[]}>⠿</button>
             <button onkeydown={event=>moveSelectionKey(event,index)} class="track-select" title={`${track.title}${track.artist ? ` · ${track.artist}` : ""}`} aria-label={index === currentIndex ? `${buffering ? "Buffering" : paused ? "Paused" : "Playing"} ${track.title}` : "Play " + track.title} onclick={event => { if(event.ctrlKey||event.metaKey||event.shiftKey)selectQueueRow(index,event);else onPlay(index); }}>
               <span class="track-index">{index === currentIndex ? buffering ? "…" : paused ? "Ⅱ" : "♫" : String(index + 1).padStart(2, "0")}</span>
               <span class="track-copy"><strong>{track.title}{displayVersion ? " (" + displayVersion + ")" : ""}</strong><small>{track.artist || "Unknown artist"}{displayAlbum(track.album) ? " · " + displayAlbum(track.album) : ""}</small></span>

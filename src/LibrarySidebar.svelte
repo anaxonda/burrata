@@ -45,6 +45,8 @@
     drawerMode = compact,
     onToggleCollapsed,
     onWidthChange,
+    /** Phone "More" sheet: the compact drawer opened from the bottom tab bar. */
+    drawerRequested = $bindable(false),
   }: {
     inert?: boolean;
     favoritesPlaylistId?: string;
@@ -82,6 +84,7 @@
     drawerMode?: boolean;
     onToggleCollapsed?: () => void;
     onWidthChange?: (width: number) => void;
+    drawerRequested?: boolean;
   } = $props();
   let playlistArtwork = $state<Record<string, string[]>>({});
   let recoveredStationArtwork = $state<Record<string, string>>({});
@@ -249,7 +252,6 @@
       artworkRequest++;
     };
   });
-  let drawerRequested = $state(false);
   const drawerOpen = $derived(drawerMode && compact && drawerRequested);
   const expanded = $derived(!compact || drawerOpen);
   const toggleLabel = $derived(drawerMode
@@ -453,6 +455,7 @@
   <div id="library-sidebar-content" class="library-scroll" role="group" aria-label="Playlists and sources"
     inert={!expanded} bind:this={sidebarContent} oncontextmenu={openSidebarMenu} onkeydown={openSidebarMenu}>
     <div class="drawer-heading"><strong>Library navigation</strong><button aria-label="Close library menu" onclick={closeDrawer}>×</button></div>
+    <button type="button" class="phone-more-settings" class:active={view === "settings"} onclick={() => { onSettings(); closeDrawer(); }}><span aria-hidden="true">⚙</span><span>Settings</span>{#if settingsBadge}<span class="settings-badge" aria-label="Update available"></span>{/if}</button>
     <div class="sidebar-tools">
       <details class="sidebar-filter-dropdown">
         <summary class="dropdown-trigger" aria-label="Filter playlists and sources"><span aria-hidden="true">⌕</span><span>Filter sidebar</span>{#if playlistFilter.trim()}<small>Active</small>{/if}<span class="disclosure" aria-hidden="true">⌄</span></summary>
@@ -688,6 +691,7 @@
   .rail-toggle { display:grid;place-items:center;flex:none;width:26px;height:30px;padding:0;border:1px solid var(--line);border-radius:7px;background:var(--raised);color:var(--text); }
   .library-brand > span { overflow:hidden;text-overflow:ellipsis; }
   .drawer-heading { display:none; }
+  .phone-more-settings { display:none; }
   .library-sidebar.compact { width:64px;grid-row:1;grid-column:1;min-width:0;min-height:0;padding:12px 6px;overflow:visible;position:relative;z-index:10; }
   .compact .sidebar-resize { display:none; }
   .compact .library-topbar { flex-wrap:wrap;justify-content:space-between;gap:0;margin:0 0 8px; }
