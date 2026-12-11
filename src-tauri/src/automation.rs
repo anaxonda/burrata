@@ -10919,16 +10919,15 @@ mod tests {
         }
     }
     #[test]
-    fn release_tracks_tool_requires_release_and_artist_references() {
+    fn release_tracks_tool_requires_release_reference() {
         let tool = tool_definitions()
             .into_iter()
             .find(|v| v["name"] == "get_release_tracks")
             .unwrap();
         assert_eq!(tool["scope"], "read");
-        assert_eq!(
-            tool["inputSchema"]["required"],
-            json!(["release", "artist"])
-        );
+        assert_eq!(tool["inputSchema"]["required"], json!(["release"]));
+        // The artist reference is optional (the web album page may not know it).
+        assert!(tool["inputSchema"]["properties"].get("artist").is_some());
         assert_eq!(
             tool["inputSchema"]["properties"]["release"]["properties"]["release"]["required"],
             json!(["provider", "id"])

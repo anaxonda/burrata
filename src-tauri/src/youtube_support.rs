@@ -2829,6 +2829,9 @@ mod tests {
         assert!(select_official_payload(&[], STABLE_REPO, "2026.12.06").is_err());
     }
 
+    // Setting a directory's mtime needs backup semantics on Windows; the
+    // cleanup itself only matters for the Linux one-file helper.
+    #[cfg(unix)]
     #[test]
     fn stale_helper_temp_cleanup_only_removes_old_burrata_dirs() {
         let tmp = tempfile::tempdir().unwrap();
