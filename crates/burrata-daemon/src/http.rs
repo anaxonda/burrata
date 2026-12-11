@@ -55,6 +55,23 @@ pub fn router(
     let stream_service = service.clone();
     let events_tokens = tokens.clone();
     let events_remote = remote.clone();
+    let revocation: events_http::Revocation = {
+        let watch_tokens = tokens.clone();
+        let watch_remote = remote.clone();
+        let devices = devices.clone();
+        Arc::new(move |headers| {
+            // Only web-UI cookie sessions are revocable; the discovery
+            // tokens are the app's own credentials.
+            if credential_scope(&watch_tokens, headers).is_some() {
+                return None;
+            }
+            let device = cookie_session(&watch_remote, headers)?;
+            let devices = devices.clone();
+            Some(Box::pin(
+                async move { devices.wait_revoked(&device.id).await },
+            ))
+        })
+    };
     let auth: events_http::Authenticator = Arc::new(move |headers| {
         credential_scope(&events_tokens, headers).is_some()
             || cookie_session(&events_remote, headers).is_some()
@@ -76,7 +93,13 @@ pub fn router(
             remote,
         })
         .layer(DefaultBodyLimit::max(REQUEST_BODY_LIMIT))
-        .merge(events_http::router(bus, auth))
+        .merge(events_http::router_revocable(
+            bus,
+            auth,
+            events_http::HEARTBEAT,
+            events_http::Privacy::Local,
+            Some(revocation),
+        ))
         .merge(crate::stream::router(
             stream_service,
             crate::stream::loopback_authorizer(stream_tokens, stream_devices),

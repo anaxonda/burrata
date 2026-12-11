@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2021"
 license = "GPL-3.0-or-later"
 publish = false
+build = "../version-build.rs"
 description = "Headless Burrata daemon: the automation HTTP API without a webview"
 
 [lib]

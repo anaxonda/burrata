@@ -1,6 +1,7 @@
 //! HTTPS client for a paired daemon: every request carries the device token
 //! and is verified against the pinned certificate fingerprint.
 use crate::{pairing::normalize_address, pin::Fingerprint};
+use burrata_core::api_version::{self, ClientInfo, Compatibility, ServerInfo};
 use bytes::Bytes;
 use serde_json::{json, Value};
 use std::time::Duration;
@@ -25,6 +26,9 @@ pub enum RemoteError {
     },
     /// A request this client refuses to send.
     Invalid(String),
+    /// The server and this client are not compatible; the message says which
+    /// side to update ("Update needed (server X, client Y)").
+    UpdateNeeded(String),
 }
 
 impl std::fmt::Display for RemoteError {
@@ -37,7 +41,7 @@ impl std::fmt::Display for RemoteError {
             ),
             Self::Unauthorized => write!(f, "The server no longer accepts this device. Pair again."),
             Self::Daemon { message, .. } => write!(f, "{message}"),
-            Self::Invalid(message) => write!(f, "{message}"),
+            Self::Invalid(message) | Self::UpdateNeeded(message) => write!(f, "{message}"),
         }
     }
 }
@@ -101,6 +105,58 @@ pub struct RemoteClient {
     http: reqwest::Client,
     base: String,
     token: String,
+    client: ClientInfo,
+    server: std::sync::Mutex<Option<ServerInfo>>,
+}
+
+static APP_INFO: std::sync::OnceLock<ClientInfo> = std::sync::OnceLock::new();
+
+/// Register the embedding app's version and build once at start-up; every
+/// client (and pairing request) then identifies as the app, not this library.
+pub fn set_default_client_info(info: ClientInfo) {
+    let _ = APP_INFO.set(info);
+}
+
+/// The registered app identity, else this library's own.
+pub fn default_client_info() -> ClientInfo {
+    if let Some(info) = APP_INFO.get() {
+        return info.clone();
+    }
+    ClientInfo {
+        app_version: env!("CARGO_PKG_VERSION").to_owned(),
+        build_id: option_env!("BURRATA_BUILD_ID")
+            .unwrap_or("unknown")
+            .to_owned(),
+        contract_version: api_version::CONTRACT_VERSION,
+    }
+}
+
+/// Judge a response's `X-Burrata-Server` header (and a 426 refusal) against
+/// this client. Returns the server's identity when it sent one.
+async fn inspect(
+    client: &ClientInfo,
+    response: reqwest::Response,
+) -> Result<(reqwest::Response, Option<ServerInfo>), RemoteError> {
+    let server = response
+        .headers()
+        .get(api_version::SERVER_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .and_then(ServerInfo::parse);
+    if response.status().as_u16() == 426 {
+        let body: Value = response.json().await.unwrap_or(Value::Null);
+        let message = body
+            .pointer("/error/message")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .unwrap_or_else(|| "Update needed: this client is too old for the server.".to_owned());
+        return Err(RemoteError::UpdateNeeded(message));
+    }
+    if let Some(info) = &server {
+        if let Compatibility::UpdateNeeded(message) = api_version::check(client, info) {
+            return Err(RemoteError::UpdateNeeded(message));
+        }
+    }
+    Ok((response, server))
 }
 
 fn classify(error: reqwest::Error) -> RemoteError {
@@ -123,7 +179,10 @@ fn classify(error: reqwest::Error) -> RemoteError {
             "Cannot connect to the server. Check the address and that it is running.".into(),
         );
     }
-    RemoteError::Unreachable("The connection to the server failed.".into())
+    RemoteError::Unreachable(
+        "The server closed the connection: it may be restarting. Try again in a few seconds."
+            .into(),
+    )
 }
 
 /// Only daemon API paths may be proxied: no other origin, no traversal.
@@ -197,7 +256,36 @@ impl RemoteClient {
             http,
             base,
             token: connection.token.clone(),
+            client: default_client_info(),
+            server: std::sync::Mutex::new(None),
         })
+    }
+
+    /// Identify the embedding app (its version and build) to the server.
+    pub fn with_client_info(mut self, client: ClientInfo) -> Self {
+        self.client = client;
+        self
+    }
+
+    /// The server's identity from its latest response, once it has answered.
+    pub fn server_info(&self) -> Option<ServerInfo> {
+        self.server.lock().ok()?.clone()
+    }
+
+    /// How the latest server answer compares with this client: errors are
+    /// already returned by calls, so this is for the soft warning.
+    pub fn compatibility(&self) -> Compatibility {
+        self.server_info()
+            .map(|server| api_version::check(&self.client, &server))
+            .unwrap_or(Compatibility::Compatible)
+    }
+
+    async fn checked(&self, response: reqwest::Response) -> Result<reqwest::Response, RemoteError> {
+        let (response, server) = inspect(&self.client, response).await?;
+        if let (Some(info), Ok(mut slot)) = (server, self.server.lock()) {
+            *slot = Some(info);
+        }
+        Ok(response)
     }
 
     pub fn base(&self) -> &str {
@@ -217,10 +305,15 @@ impl RemoteClient {
         let response = http
             .post(format!("{base}/v1/pair/device"))
             .timeout(CALL_TIMEOUT)
+            .header(
+                api_version::CLIENT_HEADER,
+                default_client_info().header_value(),
+            )
             .json(&json!({"code": code, "name": name}))
             .send()
             .await
             .map_err(classify)?;
+        let (response, _) = inspect(&default_client_info(), response).await?;
         if !response.status().is_success() {
             let status = response.status().as_u16();
             let error = daemon_error(response).await;
@@ -258,7 +351,8 @@ impl RemoteClient {
         Ok(self
             .http
             .request(method, format!("{}{target}", self.base))
-            .bearer_auth(&self.token))
+            .bearer_auth(&self.token)
+            .header(api_version::CLIENT_HEADER, self.client.header_value()))
     }
 
     /// An authenticated request whose body the caller streams (audio).
@@ -272,7 +366,8 @@ impl RemoteClient {
         if let Some(range) = range {
             request = request.header(reqwest::header::RANGE, range);
         }
-        request.send().await.map_err(classify)
+        let response = request.send().await.map_err(classify)?;
+        self.checked(response).await
     }
 
     /// A buffered request (JSON calls, HEAD probes). The body is capped.
@@ -289,6 +384,7 @@ impl RemoteClient {
                 .body(body);
         }
         let response = request.send().await.map_err(classify)?;
+        let response = self.checked(response).await?;
         let status = response.status().as_u16();
         let headers = response
             .headers()
@@ -371,6 +467,7 @@ impl RemoteClient {
             .send()
             .await
             .map_err(classify)?;
+        let response = self.checked(response).await?;
         if !response.status().is_success() {
             return Err(daemon_error(response).await);
         }

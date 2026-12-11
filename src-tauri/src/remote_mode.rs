@@ -65,6 +65,15 @@ fn text(error: RemoteError) -> String {
 
 impl RemoteMode {
     pub fn new(dir: PathBuf) -> Self {
+        burrata_remote::client::set_default_client_info(burrata_core::api_version::ClientInfo {
+            app_version: env!("CARGO_PKG_VERSION").to_owned(),
+            build_id: option_env!("BURRATA_BUILD_ID")
+                .unwrap_or("unknown")
+                .chars()
+                .take(12)
+                .collect(),
+            contract_version: burrata_core::api_version::CONTRACT_VERSION,
+        });
         Self::with_secrets(dir, os_credential_store())
     }
 
@@ -185,9 +194,9 @@ impl RemoteMode {
                     return Ok(self.status_value());
                 }
                 // A wrong or used code is final: another address will not help.
-                Err(error @ RemoteError::Daemon { .. }) | Err(error @ RemoteError::PinMismatch) => {
-                    return Err(text(error))
-                }
+                Err(error @ RemoteError::Daemon { .. })
+                | Err(error @ RemoteError::PinMismatch)
+                | Err(error @ RemoteError::UpdateNeeded(_)) => return Err(text(error)),
                 Err(error) => last = text(error),
             }
         }

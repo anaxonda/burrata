@@ -26,7 +26,18 @@ function resetBurrataStorage(storage: Storage) {
 
 /** Browser mode: HTTP transport, pairing screen until the cookie session exists. */
 async function startWeb(): Promise<boolean> {
-  const http = new HttpTransport({ onUnauthorized: () => location.reload() });
+  const http = new HttpTransport({
+    onUnauthorized: () => location.reload(),
+    onVersion: (check) => {
+      if (check.level === "error") {
+        // The server and this page cannot work together: say so instead of failing call by call.
+        target.replaceChildren(Object.assign(document.createElement("p"), { textContent: check.message, role: "alert" }));
+      } else {
+        console.warn(check.message);
+        window.dispatchEvent(new CustomEvent("burrata:version-warning", { detail: check.message }));
+      }
+    },
+  });
   setTransport(http);
   const session = await fetchSession().catch(() => null);
   if (session) {

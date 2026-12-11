@@ -158,6 +158,26 @@ impl RemotePolicy {
     pub fn visible(&self, tier: Tier, spec: &CommandSpec) -> bool {
         self.check(tier, spec).is_ok()
     }
+
+    /// [`RemotePolicy::check`] for a concrete device: guests are further
+    /// limited to [`guest_allows`].
+    pub fn check_device(
+        &self,
+        device: &Device,
+        spec: &CommandSpec,
+    ) -> Result<Verdict, CommandError> {
+        if device.is_guest() && !guest_allows(spec) {
+            return Err(CommandError::new(
+                ErrorCode::TokenScopeDenied,
+                format!("guests cannot call {}", spec.name),
+            ));
+        }
+        self.check(device.tier, spec)
+    }
+
+    pub fn visible_to(&self, device: &Device, spec: &CommandSpec) -> bool {
+        self.check_device(device, spec).is_ok()
+    }
 }
 
 struct Pending {
@@ -165,6 +185,122 @@ struct Pending {
     tool: String,
     arguments: String,
     expires: Instant,
+}
+
+/// Read tools a browser guest may not call: server settings and paths,
+/// connector and credential state, downloads and the host file system,
+/// backups, diagnostics, and the owner's private data (notes, bookmarks,
+/// playback history, account-bound remote playlists). A guest browses and
+/// plays the shared library; everything else about the server is the owner's.
+/// Any read tool not named here is allowed, so new read tools need a decision:
+/// the `guest_policy` test pins the resulting allowed set.
+pub const GUEST_DENIED_READ: &[&str] = &[
+    "cancel_slskd_search",
+    "capture_main_ui",
+    "check_dependencies",
+    "check_library_files",
+    "check_youtube_support_update",
+    "diagnose_youtube_support",
+    "download_jobs",
+    "estimate_backup",
+    "explain_playback_failure",
+    "find_download_candidates",
+    "get_acquisition_preferences",
+    "get_artist_overrides",
+    "get_automation_audit",
+    "get_autotag_status",
+    "get_backup_job",
+    "get_backup_schedule",
+    "get_catalog_release_download_status",
+    "get_connections",
+    "get_directory_scan",
+    "get_download_operation",
+    "get_history_mirror_options",
+    "get_lidarr_status",
+    "get_local_playlist_download_status",
+    "get_managed_provider_session_status",
+    "get_managed_slskd_download_settings",
+    "get_notes",
+    "get_organize_downloads",
+    "get_playback_diagnostics_report",
+    "get_playback_diagnostics_status",
+    "get_playback_history_entry",
+    "get_playlist_mirror_options",
+    "get_playlist_sync_preview",
+    "get_relocate_assets_undo",
+    "get_remote_playlist_import_job",
+    "get_slskd_search",
+    "get_slskd_shares",
+    "get_youtube_support_status",
+    "inspect_backup",
+    "inspect_native_output",
+    "inspect_spotify_profile_page",
+    "inspect_youtube_library_page",
+    "lidarr_album_status",
+    "list_backups",
+    "list_browser_imports",
+    "list_directory_children",
+    "list_directory_roots",
+    "list_download_operations",
+    "list_download_watches",
+    "list_notes",
+    "list_playback_history",
+    "list_recent_failures",
+    "list_remote_playlist_bindings",
+    "list_remote_playlists",
+    "list_track_bookmarks",
+    "list_track_files",
+    "list_track_files_for_recordings",
+    "list_track_info_files",
+    "notes_markers",
+    "preview_backup_restore",
+    "preview_organize_downloads",
+    "preview_portable_playlist_export",
+    "preview_relocate_assets",
+    "render_history_playlist_export",
+    "render_portable_playlist_export",
+    "preview_history_playlist_export",
+    "scan_local_playlists",
+    "search_playback_history",
+    "search_remote_playlist_writeback_candidates",
+    "start_slskd_search",
+    "browse_directory",
+    "browse_soulseek_directory",
+    "test_connections",
+];
+
+/// Settings keys a guest may read through `get_settings` (display and
+/// playback preferences). Everything else - paths, tool locations, download
+/// and connector options - stays on the server.
+pub const GUEST_SETTINGS_KEYS: &[&str] = &[
+    "theme",
+    "showProviderCounts",
+    "hideLibraryDuplicates",
+    "searchSuggestionsEnabled",
+    "showLibraryCatalogFilter",
+    "groupUnspecifiedReleaseTypes",
+    "artistBiographySourceOrder",
+    "artistImageSourceOrder",
+    "crossfadeEnabled",
+    "crossfadeSeconds",
+    "softNextEnabled",
+    "playRadioOnClick",
+    "autoPreview",
+    "previewDelayMs",
+    "matchingLevel",
+];
+
+/// Whether a browser guest may use `spec`: read scope only, and not one of
+/// the server-private reads in [`GUEST_DENIED_READ`].
+pub fn guest_allows(spec: &CommandSpec) -> bool {
+    spec.scope == Scope::Read && !GUEST_DENIED_READ.contains(&spec.name.as_str())
+}
+
+/// `get_settings` for a guest: only [`GUEST_SETTINGS_KEYS`].
+pub fn guest_settings(settings: &mut Value) {
+    if let Some(object) = settings.as_object_mut() {
+        object.retain(|key, _| GUEST_SETTINGS_KEYS.contains(&key.as_str()));
+    }
 }
 
 /// Outstanding confirmation tokens (in memory: a restart voids them).
@@ -560,5 +696,178 @@ mod tests {
         let logged = std::fs::read_to_string(path).unwrap();
         assert_eq!(logged.lines().count(), 2, "reads are ring-only: {logged}");
         assert!(logged.contains("\"tokenName\":\"phone\""));
+    }
+
+    /// Every tool a browser guest may call, from the registry. A new read
+    /// tool shows up here (allowed by default), so adding one forces a
+    /// decision: extend `GUEST_DENIED_READ` or update this list.
+    const GUEST_ALLOWED: &[&str] = &[
+        "analysis_status",
+        "assess_download_source",
+        "browse_remote_artist_tracks",
+        "browse_youtube_channel_videos",
+        "count_assets",
+        "discover_music",
+        "get_app_status",
+        "get_artist_artwork",
+        "get_artist_collaborations",
+        "get_artist_discography",
+        "get_artist_profile",
+        "get_artist_releases",
+        "get_artist_top_tracks",
+        "get_artist_tracks",
+        "get_asset_by_id",
+        "get_capabilities",
+        "get_changes",
+        "get_chart_memberships",
+        "get_library_entity",
+        "get_live_bpm",
+        "get_live_playback_estimates",
+        "get_loudness_analysis_status",
+        "get_loudness_settings",
+        "get_lyrics",
+        "get_playback_snapshot",
+        "get_playlist",
+        "get_playlist_artwork",
+        "get_playlist_enrichment_status",
+        "get_playlist_hierarchy",
+        "get_playlist_preferences",
+        "get_radio_playlist_option",
+        "get_radio_song_track",
+        "get_release_editions",
+        "get_release_tracks",
+        "get_remote_album_tracks",
+        "get_remote_artist",
+        "get_remote_playlist",
+        "get_remote_track",
+        "get_selected_analysis",
+        "get_settings",
+        "get_sidebar_layout",
+        "get_song_radio",
+        "get_station_details",
+        "get_track",
+        "get_track_details",
+        "get_track_detections",
+        "get_track_library_summary",
+        "get_tracks",
+        "get_waveform_analysis",
+        "get_youtube_transcript",
+        "inspect_audio_source",
+        "inspect_source_chapters",
+        "inspect_spotify_artist_page",
+        "inspect_youtube_playlist_page",
+        "library_stats",
+        "list_assets",
+        "list_assets_by_ids",
+        "list_collections",
+        "list_deleted_collections",
+        "list_enrichment_suggestions",
+        "list_favorite_track_ids",
+        "list_genres",
+        "list_library_albums_for_track",
+        "list_library_entities",
+        "list_library_entity_tracks",
+        "list_playlists",
+        "list_radio_playlist_targets",
+        "list_radio_stations",
+        "list_search_sources",
+        "list_tracks",
+        "list_tracks_page",
+        "playback_state",
+        "poll_music_search",
+        "poll_search_source",
+        "prepare_bandcamp_playback_source",
+        "prepare_download_match_identity",
+        "prepare_playback_catalog_identity",
+        "prepare_spotify_recording_crosswalk",
+        "preview_artist_links",
+        "public_spotify_duration_repair_running",
+        "query_tracks",
+        "resolve_any",
+        "resolve_portable_playback_candidate",
+        "search_albums",
+        "search_artists",
+        "search_audio_sources",
+        "search_library",
+        "search_lyric_candidates",
+        "search_radio_stations",
+        "search_source",
+        "search_tracks",
+        "ui_list_library_entities",
+        "ui_list_tracks_page",
+        "wait_for",
+    ];
+
+    #[test]
+    fn guest_policy_pins_the_allowed_tool_set() {
+        let registry = burrata_service::catalog::registry();
+        let allowed: Vec<&str> = registry
+            .list()
+            .iter()
+            .filter(|spec| !spec.drives_ui() && guest_allows(spec))
+            .map(|spec| spec.name.as_str())
+            .collect();
+        let mut expected = GUEST_ALLOWED.to_vec();
+        expected.sort_unstable();
+        let mut got = allowed.clone();
+        got.sort_unstable();
+        assert_eq!(got, expected);
+        // Guests are read-only, whatever the deny list says.
+        assert!(registry
+            .list()
+            .iter()
+            .filter(|spec| guest_allows(spec))
+            .all(|spec| spec.scope == Scope::Read));
+        // The deny list names only real read tools, sorted-insensitive and unique.
+        for name in GUEST_DENIED_READ {
+            let spec = registry.lookup(name).unwrap_or_else(|| panic!("{name}"));
+            assert_eq!(spec.scope, Scope::Read, "{name}");
+        }
+        let unique: std::collections::HashSet<_> = GUEST_DENIED_READ.iter().collect();
+        assert_eq!(unique.len(), GUEST_DENIED_READ.len());
+        // Server settings, paths, connector state, credentials, tokens and
+        // device lists are never guest-readable: no allowed tool may look
+        // like one (get_settings is allowed only through its filtered subset).
+        for name in &allowed {
+            for word in [
+                "connection",
+                "credential",
+                "token",
+                "device",
+                "slskd",
+                "lidarr",
+                "jellyfin",
+                "backup",
+                "directory",
+                "dependenc",
+                "audit",
+                "diagnos",
+                "organize",
+                "relocate",
+            ] {
+                assert!(
+                    !name.contains(word),
+                    "{name} is guest-allowed but looks server-private ({word})"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn guest_settings_keep_only_display_preferences() {
+        let mut settings = serde_json::json!({
+            "theme": "dark",
+            "musicDirectory": "/srv/music",
+            "ytDlpPath": "/usr/bin/yt-dlp",
+            "ffmpegPath": "/usr/bin/ffmpeg",
+            "playlistDirectories": ["/x"],
+            "preferredDownloadSource": "soulseek",
+            "crossfadeSeconds": 4,
+        });
+        guest_settings(&mut settings);
+        assert_eq!(
+            settings,
+            serde_json::json!({"theme":"dark","crossfadeSeconds":4})
+        );
     }
 }

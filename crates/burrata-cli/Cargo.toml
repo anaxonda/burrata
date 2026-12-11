@@ -5,6 +5,7 @@ edition = "2021"
 description = "Thin command-line client for the local Burrata automation endpoint"
 license = "GPL-3.0-or-later"
 publish = false
+build = "../version-build.rs"
 
 [[bin]]
 name = "burrata-cli"

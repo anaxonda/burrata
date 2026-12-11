@@ -405,3 +405,49 @@ async fn burrata_daemon_pair_prints_a_link_the_app_can_redeem() {
     assert!(device.token.starts_with("brt_"));
     server.daemon.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_client_reports_server_versions_and_refuses_an_incompatible_pair() {
+    use burrata_core::api_version::{ClientInfo, Compatibility, CONTRACT_VERSION};
+    let server = server().await;
+    let (client, _) = server.pair().await;
+    // A call records the server's real identity; no placeholder version.
+    client.call_tool("library_stats", json!({})).await.unwrap();
+    let info = client.server_info().expect("the server identified itself");
+    assert_ne!(info.app_version, "0.1.0");
+    assert_eq!(info.contract_version, CONTRACT_VERSION);
+    // Same contract, different build: a soft warning, calls still work.
+    let (different, _) = server.pair().await;
+    let different = different.with_client_info(ClientInfo {
+        app_version: "9.9.9".into(),
+        build_id: "other".into(),
+        contract_version: CONTRACT_VERSION,
+    });
+    different
+        .call_tool("library_stats", json!({}))
+        .await
+        .unwrap();
+    assert!(matches!(
+        different.compatibility(),
+        Compatibility::Warning(_)
+    ));
+    // A client contract above the server's: update needed, with both versions.
+    let (newer, _) = server.pair().await;
+    let newer = newer.with_client_info(ClientInfo {
+        app_version: "9.9.9".into(),
+        build_id: "other".into(),
+        contract_version: CONTRACT_VERSION + 1,
+    });
+    let error = newer
+        .call_tool("library_stats", json!({}))
+        .await
+        .unwrap_err();
+    let RemoteError::UpdateNeeded(message) = error else {
+        panic!("expected an update-needed error, got {error:?}")
+    };
+    assert!(message.starts_with("Update needed"), "{message}");
+    assert!(
+        message.contains(&info.app_version) && message.contains("9.9.9"),
+        "{message}"
+    );
+}
