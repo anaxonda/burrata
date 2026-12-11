@@ -7378,6 +7378,26 @@ pub struct ExtractorIdentityFields {
     pub chapters: Option<Vec<Chapter>>,
 }
 
+/// Whether `truncated` is YouTube's own ~100 character display cut (an
+/// ellipsis after at least 64 folded characters) of the strictly longer
+/// `full` title. Player responses of other InnerTube clients carry that cut
+/// even when yt-dlp resolved the full recording title from `track`.
+pub fn youtube_truncated_title_extends(truncated: &str, full: &str) -> bool {
+    let fold = |value: &str| crate::matching::normalize_title_ignoring_intraword_apostrophes(value);
+    let truncated = truncated.trim();
+    let Some(visible) = truncated
+        .strip_suffix("...")
+        .or_else(|| truncated.strip_suffix('\u{2026}'))
+    else {
+        return false;
+    };
+    let visible = fold(visible);
+    let folded_full = fold(full.trim());
+    visible.chars().count() >= 64
+        && folded_full.len() > visible.len()
+        && folded_full.starts_with(&visible)
+}
+
 /// A copy of a YouTube full-info response whose truncated display title (an
 /// ellipsis after at least 64 folded characters) is replaced by `track` when
 /// `track` strictly extends the visible text. Any other response is unchanged.
