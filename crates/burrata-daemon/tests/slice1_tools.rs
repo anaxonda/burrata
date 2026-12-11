@@ -550,7 +550,7 @@ async fn download_watches_and_dependency_check() {
 #[tokio::test(flavor = "multi_thread")]
 async fn connections_save_previews_and_never_echoes_secrets() {
     let h = Harness::start().await;
-    let secret = "do-not-echo-this-secret";
+    let secret = "fake-do-not-echo-this-secret";
     // Credentials are only previewed here: this test must not write the real
     // keyring (the service crate tests the write path with an in-memory one).
     let dry = h
