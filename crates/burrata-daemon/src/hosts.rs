@@ -26,16 +26,14 @@ use burrata_store::storage::Store;
 use std::{path::Path, sync::Arc, time::Duration};
 use tokio::sync::watch;
 
-/// Acquisition seam without a playback owner or tagger. Finished downloads
-/// are queued for analysis on the daemon's own manager.
+/// Acquisition seam without a playback owner. Finished downloads are queued
+/// for analysis and auto-tagging on the daemon's own managers.
 ///
-/// TODO (step T): `queue_autotag` stays a no-op: the auto-tagger
-/// (`src-tauri/src/autotag.rs`) is app-side and must move into a crate before
-/// the daemon can run it (see docs for the list of what it needs). Staged
-/// recognition (`verify_staged_file`) and the YouTube explicit-AAC transport
-/// are app-side too.
+/// TODO (step T): staged recognition (`verify_staged_file`) and the YouTube
+/// explicit-AAC transport are app-side.
 pub struct HeadlessAcquisitionHost {
     pub analysis: Arc<AnalysisManager>,
+    pub autotag: Option<Arc<dyn burrata_service::AutoTagHost>>,
 }
 
 #[async_trait]
@@ -53,7 +51,13 @@ impl AcquisitionHost for HeadlessAcquisitionHost {
     ) -> Result<bool, String> {
         Ok(false)
     }
-    fn queue_autotag(&self, _: &str) {}
+    fn queue_autotag(&self, asset_id: &str) {
+        // Same call as the app host. Ineligible or paused assets are simply
+        // not queued; a failure leaves the file untagged but registered.
+        if let Some(autotag) = &self.autotag {
+            let _ = autotag.queue_new_download(asset_id);
+        }
+    }
     fn queue_analysis(&self, asset_ids: Vec<String>) {
         // Same call as the app host: new assets, no force (already analysed
         // ones are skipped). A failure only means the files are analysed by

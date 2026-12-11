@@ -1,6 +1,6 @@
 //! Slice 1 of the API gap audit (item 69): every new tool is reachable on the
 //! headless daemon, honours the token and user-permission tiers, previews with
-//! `dryRun`, and the daemon queues analysis for finished downloads.
+//! `dryRun`. (Queued analysis and auto-tagging of finished downloads: `autotag.rs`.)
 use burrata_core::models::Track;
 use burrata_daemon::{service::PERMISSIONS_KEY, start, DaemonConfig, RunningDaemon};
 use serde_json::{json, Value};
@@ -596,24 +596,4 @@ async fn connections_save_previews_and_never_echoes_secrets() {
     assert_eq!(tested["items"][0]["provider"], "Sources");
     assert_eq!(tested["items"][0]["available"], false);
     h.daemon.shutdown().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn finished_downloads_are_queued_for_analysis_on_the_daemon() {
-    use burrata_providers::acquisition_host::AcquisitionHost;
-    let dir = tempfile::tempdir().unwrap();
-    let mut config = DaemonConfig::new(dir.path().to_path_buf());
-    config.start_playback = false;
-    let daemon = start(config).await.unwrap();
-    let ctx = &daemon.service.ctx;
-    // The host the daemon gives its AcquisitionManager reaches the daemon's
-    // own analysis manager: queueing an unknown asset is accepted and a real
-    // asset shows up in the queue.
-    let host = burrata_daemon::hosts::HeadlessAcquisitionHost {
-        analysis: ctx.analysis.clone(),
-    };
-    host.queue_analysis(vec!["no-such-asset".into()]);
-    host.queue_autotag("no-such-asset");
-    assert!(ctx.analysis.status().unwrap().is_empty());
-    daemon.shutdown().await;
 }

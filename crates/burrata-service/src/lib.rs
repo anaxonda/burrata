@@ -11,6 +11,7 @@
 pub mod args;
 pub mod artist_support;
 pub mod auth;
+mod autotag_host;
 pub mod catalog;
 mod ctx;
 pub mod discovery;

@@ -690,6 +690,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "stream-download",
+ "strsim",
  "symphonia",
  "symphonia-adapter-libopus",
  "tempfile",

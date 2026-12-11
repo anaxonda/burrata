@@ -5,6 +5,7 @@
 pub mod analysis;
 pub mod analysis_selection;
 pub mod analysis_stream_selection;
+pub mod autotag;
 pub mod decoder_worker;
 pub mod failure_log;
 pub mod failure_text;
@@ -34,9 +35,11 @@ pub mod playback_history;
 pub mod playback_radio;
 pub mod playing_track_identification;
 pub mod queued_playback;
+pub mod recognition_input;
 pub mod recording_match_aliases;
 pub mod recording_timing_identity;
 pub mod remote_player;
+pub mod restore_work_policy;
 pub mod stream_analysis;
 
 /// Unit tests have no Tauri setup: install a shared multi-thread runtime handle

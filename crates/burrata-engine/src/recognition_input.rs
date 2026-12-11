@@ -1,6 +1,7 @@
 //! File and request coherence for audio recognition. A binding is not a
 //! recording match or permission to publish an asset.
-use crate::{models::Track, recording_match::MatchLevel};
+use burrata_core::models::Track;
+use burrata_providers::recording_match::MatchLevel;
 use sha2::{Digest, Sha256};
 use std::{
     path::{Path, PathBuf},
@@ -8,7 +9,7 @@ use std::{
 };
 use tokio::sync::Semaphore;
 
-pub(crate) struct RecognitionInputBinding {
+pub struct RecognitionInputBinding {
     path: PathBuf,
     hash: String,
     request: String,
@@ -58,7 +59,7 @@ async fn file_snapshot(path: &Path) -> Result<(PathBuf, String), String> {
         let canonical = path
             .canonicalize()
             .map_err(|_| "Recognition input is unavailable")?;
-        let hash = crate::media::hash_file(&canonical)
+        let hash = burrata_providers::media::hash_file(&canonical)
             .map_err(|_| "Could not verify recognition input bytes")?;
         Ok((canonical, hash))
     })
@@ -67,15 +68,16 @@ async fn file_snapshot(path: &Path) -> Result<(PathBuf, String), String> {
 }
 
 impl RecognitionInputBinding {
-    pub(crate) async fn capture(
+    pub async fn capture(
         track: &Track,
         selected_source: &Track,
         path: &Path,
         level: MatchLevel,
         expected_hash: Option<&str>,
     ) -> Result<Self, String> {
-        let request = crate::playback_sources::recognition_request_fingerprint(track, level)
-            .ok_or("Recognition request identity is invalid")?;
+        let request =
+            burrata_providers::playback_sources::recognition_request_fingerprint(track, level)
+                .ok_or("Recognition request identity is invalid")?;
         let source = source_fingerprint(selected_source);
         let (path, hash) = file_snapshot(path).await?;
         if expected_hash.is_some_and(|expected| expected != hash) {
@@ -92,7 +94,7 @@ impl RecognitionInputBinding {
         })
     }
 
-    pub(crate) async fn recheck(
+    pub async fn recheck(
         &self,
         track: &Track,
         selected_source: &Track,
@@ -101,7 +103,10 @@ impl RecognitionInputBinding {
     ) -> Result<(), String> {
         if self.level != level
             || Some(&self.request)
-                != crate::playback_sources::recognition_request_fingerprint(track, level).as_ref()
+                != burrata_providers::playback_sources::recognition_request_fingerprint(
+                    track, level,
+                )
+                .as_ref()
             || self.source != source_fingerprint(selected_source)
         {
             return Err("Recording request or selected source changed during recognition".into());

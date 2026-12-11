@@ -453,6 +453,41 @@ pub fn validate_settings_for_save(settings: &Settings) -> Result<(), String> {
     Ok(())
 }
 
+/// Keys `update_settings` also accepts that are not fields of `Settings`: the
+/// Settings UI saves these through their own commands (radio, history,
+/// loudness, playlist shortcuts, favorites playlist, auto-tagger). Shortcut
+/// slots are 1 to 9.
+pub const PREFERENCE_PATCH_KEYS: &[&str] = &[
+    "autotagEnabled",
+    "autotagShazamFallback",
+    "favoritesPlaylistId",
+    "includeRadioSongsInHistory",
+    "loudness",
+    "playlistShortcutBindings",
+    "playlistShortcuts",
+    "radioRecognitionEnabled",
+];
+
+/// Splits an `update_settings` patch into the `Settings` fields and the
+/// preference keys of [`PREFERENCE_PATCH_KEYS`].
+pub fn split_preference_patch(
+    patch: &serde_json::Map<String, Value>,
+) -> (
+    serde_json::Map<String, Value>,
+    serde_json::Map<String, Value>,
+) {
+    let mut settings = serde_json::Map::new();
+    let mut preferences = serde_json::Map::new();
+    for (key, value) in patch {
+        if PREFERENCE_PATCH_KEYS.contains(&key.as_str()) {
+            preferences.insert(key.clone(), value.clone());
+        } else {
+            settings.insert(key.clone(), value.clone());
+        }
+    }
+    (settings, preferences)
+}
+
 /// Keys `update_settings` accepts, sorted.
 pub fn patchable_settings_keys() -> Vec<String> {
     let mut keys: Vec<String> = serde_json::to_value(Settings::default())
@@ -460,6 +495,7 @@ pub fn patchable_settings_keys() -> Vec<String> {
         .and_then(|value| value.as_object().map(|o| o.keys().cloned().collect()))
         .unwrap_or_default();
     keys.retain(|key| !SETTINGS_PATCH_DENIED.contains(&key.as_str()));
+    keys.extend(PREFERENCE_PATCH_KEYS.iter().map(|key| (*key).to_owned()));
     keys.sort();
     keys
 }
