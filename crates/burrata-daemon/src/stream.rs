@@ -633,6 +633,61 @@ async fn serve(
             None => return error(StatusCode::UNAUTHORIZED, "UNAUTHORIZED", "Unauthorized"),
         }
     };
+    let device = caller.device.clone();
+    let devices = state.signer.devices.clone();
+    let response = serve_authorized(state, caller, id, query, method, headers, download).await;
+    match device {
+        Some(device) => end_on_revoke(response, devices, device.id),
+        None => response,
+    }
+}
+
+/// Ends the body of an in-flight response with an error the moment the
+/// device is revoked (or expires), so the connection is dropped mid-stream
+/// instead of finishing the track. Dropping the stream stops ffmpeg too.
+fn end_on_revoke(
+    response: Response<Body>,
+    devices: Arc<crate::tokens::TokenStore>,
+    device_id: String,
+) -> Response<Body> {
+    if !response.status().is_success() {
+        return response;
+    }
+    let (parts, body) = response.into_parts();
+    let watcher: Pin<Box<dyn std::future::Future<Output = ()> + Send>> =
+        Box::pin(async move { devices.wait_revoked(&device_id).await });
+    let stream = futures_util::stream::unfold(
+        (body.into_data_stream(), Some(watcher)),
+        |(mut data, mut watcher)| async move {
+            let revoked = watcher.as_mut()?;
+            tokio::select! {
+                biased;
+                _ = revoked => Some((
+                    Err(std::io::Error::new(
+                        std::io::ErrorKind::ConnectionAborted,
+                        "device revoked",
+                    )),
+                    (data, None),
+                )),
+                chunk = data.next() => {
+                    let chunk = chunk?;
+                    Some((chunk.map_err(std::io::Error::other), (data, watcher)))
+                }
+            }
+        },
+    );
+    Response::from_parts(parts, Body::from_stream(stream))
+}
+
+async fn serve_authorized(
+    state: StreamState,
+    caller: Caller,
+    id: String,
+    query: StreamQuery,
+    method: Method,
+    headers: HeaderMap,
+    download: bool,
+) -> Response<Body> {
     let service = state.service;
     if let Err(wait) = service.stream.admit(&caller.key) {
         let mut response = error(

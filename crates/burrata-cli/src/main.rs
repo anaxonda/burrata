@@ -11,6 +11,19 @@ use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+// Version negotiation shared with the daemon (std only, included so this
+// client stays free of the core crate).
+#[path = "../../burrata-core/src/api_version.rs"]
+mod api_version;
+
+fn client_info() -> api_version::ClientInfo {
+    api_version::ClientInfo {
+        app_version: env!("BURRATA_APP_VERSION").to_owned(),
+        build_id: env!("BURRATA_BUILD_ID").to_owned(),
+        contract_version: api_version::CONTRACT_VERSION,
+    }
+}
+
 const NOT_RUNNING: &str = "Burrata is not running or automation is disabled";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 const IO_TIMEOUT: Duration = Duration::from_secs(60);
@@ -174,6 +187,8 @@ impl Write for Conn {
 #[derive(Debug)]
 struct PinVerifier {
     pin: [u8; 32],
+    /// Set when the server really presented a different certificate.
+    mismatch: std::sync::Arc<std::sync::atomic::AtomicBool>,
     provider: std::sync::Arc<rustls::crypto::CryptoProvider>,
 }
 
@@ -191,6 +206,8 @@ impl rustls::client::danger::ServerCertVerifier for PinVerifier {
         if seen.as_slice() == self.pin {
             Ok(rustls::client::danger::ServerCertVerified::assertion())
         } else {
+            self.mismatch
+                .store(true, std::sync::atomic::Ordering::SeqCst);
             Err(rustls::Error::InvalidCertificate(
                 rustls::CertificateError::ApplicationVerificationFailure,
             ))
@@ -229,16 +246,50 @@ impl rustls::client::danger::ServerCertVerifier for PinVerifier {
     }
 }
 
-fn tls_client_config(pin: [u8; 32]) -> Result<std::sync::Arc<rustls::ClientConfig>, String> {
+type PinFlag = std::sync::Arc<std::sync::atomic::AtomicBool>;
+
+fn tls_client_config(
+    pin: [u8; 32],
+) -> Result<(std::sync::Arc<rustls::ClientConfig>, PinFlag), String> {
+    let mismatch = PinFlag::default();
     let provider = std::sync::Arc::new(rustls::crypto::ring::default_provider());
     let mut config = rustls::ClientConfig::builder_with_provider(provider.clone())
         .with_safe_default_protocol_versions()
         .map_err(|e| e.to_string())?
         .dangerous()
-        .with_custom_certificate_verifier(std::sync::Arc::new(PinVerifier { pin, provider }))
+        .with_custom_certificate_verifier(std::sync::Arc::new(PinVerifier {
+            pin,
+            mismatch: mismatch.clone(),
+            provider,
+        }))
         .with_no_client_auth();
     config.alpn_protocols = vec![b"http/1.1".to_vec()];
-    Ok(std::sync::Arc::new(config))
+    Ok((std::sync::Arc::new(config), mismatch))
+}
+
+const PIN_MISMATCH: &str = "TLS handshake failed: the daemon's certificate does not match --fingerprint (or it is not a Burrata daemon)";
+const SERVER_RESTARTING: &str = "The server closed the connection during the TLS handshake: it may be restarting or unreachable. Try again in a few seconds.";
+
+/// A failed handshake is a certificate problem only when the server really
+/// presented a different certificate; a reset or EOF (a daemon restarting) is
+/// not.
+fn handshake_failure(mismatch_seen: bool, error: &std::io::Error) -> &'static str {
+    let rejected_certificate = error
+        .get_ref()
+        .and_then(|inner| inner.downcast_ref::<rustls::Error>())
+        .is_some_and(|inner| {
+            matches!(
+                inner,
+                rustls::Error::InvalidCertificate(
+                    rustls::CertificateError::ApplicationVerificationFailure
+                )
+            )
+        });
+    if mismatch_seen || rejected_certificate {
+        PIN_MISMATCH
+    } else {
+        SERVER_RESTARTING
+    }
 }
 
 /// Connect to the endpoint: loopback TCP, or TCP + pinned TLS for a remote one.
@@ -257,8 +308,16 @@ fn connect(ep: &Endpoint) -> Result<Conn, CliError> {
             .next()
             .ok_or_else(|| unreachable(format!("cannot resolve {}", ep.host)))?,
     };
-    let tcp = TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT)
-        .map_err(|_| unreachable(NOT_RUNNING.to_string()))?;
+    let tcp = TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT).map_err(|_| {
+        unreachable(if ep.pin.is_some() {
+            format!(
+                "Cannot reach the server at {}:{}: it may be restarting or unreachable.",
+                ep.host, ep.port
+            )
+        } else {
+            NOT_RUNNING.to_string()
+        })
+    })?;
     let _ = tcp.set_write_timeout(Some(IO_TIMEOUT));
     let _ = tcp.set_read_timeout(Some(IO_TIMEOUT));
     let Some(pin) = ep.pin else {
@@ -266,21 +325,18 @@ fn connect(ep: &Endpoint) -> Result<Conn, CliError> {
     };
     let name = rustls::pki_types::ServerName::try_from(ep.host.clone())
         .map_err(|_| unreachable("invalid host name in --url".into()))?;
+    let (config, mismatch) = tls_client_config(pin).map_err(unreachable)?;
     let connection =
-        rustls::ClientConnection::new(tls_client_config(pin).map_err(unreachable)?, name)
-            .map_err(|e| unreachable(e.to_string()))?;
+        rustls::ClientConnection::new(config, name).map_err(|e| unreachable(e.to_string()))?;
     let mut stream = rustls::StreamOwned::new(connection, tcp);
     // Finish the handshake now so a pin mismatch is reported clearly.
     while stream.conn.is_handshaking() {
-        stream
-            .conn
-            .complete_io(&mut stream.sock)
-            .map_err(|_| {
-                unreachable(
-                    "TLS handshake failed: the daemon's certificate does not match --fingerprint (or it is not a Burrata daemon)"
-                        .into(),
-                )
-            })?;
+        stream.conn.complete_io(&mut stream.sock).map_err(|error| {
+            unreachable(
+                handshake_failure(mismatch.load(std::sync::atomic::Ordering::SeqCst), &error)
+                    .into(),
+            )
+        })?;
     }
     Ok(Conn::Tls(Box::new(stream)))
 }
@@ -355,8 +411,12 @@ fn http(
     let mut stream = connect(ep).map_err(|e| e.message().to_string())?;
     let payload = body.map(|b| b.to_string()).unwrap_or_default();
     let mut req = format!(
-        "{method} {}{path} HTTP/1.1\r\nHost: {}:{}\r\nAuthorization: Bearer {token}\r\nAccept: application/json\r\nConnection: close\r\n",
-        ep.base_path, ep.host, ep.port
+        "{method} {}{path} HTTP/1.1\r\nHost: {}:{}\r\nAuthorization: Bearer {token}\r\nAccept: application/json\r\n{}: {}\r\nConnection: close\r\n",
+        ep.base_path,
+        ep.host,
+        ep.port,
+        api_version::CLIENT_HEADER,
+        client_info().header_value()
     );
     if body.is_some() {
         req.push_str(&format!(
@@ -374,7 +434,45 @@ fn http(
         .take(MAX_RESPONSE as u64)
         .read_to_end(&mut raw)
         .map_err(|e| format!("response failed: {}", e.kind()))?;
-    parse_http_response(&raw)
+    let (status, value) = parse_http_response(&raw)?;
+    check_server_version(&raw, status, &value)?;
+    Ok((status, value))
+}
+
+/// The server's `X-Burrata-Server` header, from the raw response head.
+fn server_header(raw: &[u8]) -> Option<api_version::ServerInfo> {
+    let split = raw.windows(4).position(|w| w == b"\r\n\r\n")?;
+    let head = String::from_utf8_lossy(&raw[..split]);
+    head.lines().skip(1).find_map(|line| {
+        let (name, value) = line.split_once(':')?;
+        name.trim()
+            .eq_ignore_ascii_case(api_version::SERVER_HEADER)
+            .then(|| api_version::ServerInfo::parse(value.trim()))
+            .flatten()
+    })
+}
+
+/// Refuse a server this client cannot work with ("update needed (server X,
+/// client Y)") and warn once when the two merely differ.
+fn check_server_version(raw: &[u8], status: u16, body: &Value) -> Result<(), String> {
+    if status == 426 {
+        return Err(body["error"]["message"]
+            .as_str()
+            .unwrap_or("Update needed: this client is too old for the server.")
+            .to_string());
+    }
+    let Some(server) = server_header(raw) else {
+        return Ok(());
+    };
+    match api_version::check(&client_info(), &server) {
+        api_version::Compatibility::Compatible => {}
+        api_version::Compatibility::UpdateNeeded(message) => return Err(message),
+        api_version::Compatibility::Warning(message) => {
+            static WARNED: std::sync::Once = std::sync::Once::new();
+            WARNED.call_once(|| eprintln!("warning: {message}"));
+        }
+    }
+    Ok(())
 }
 
 fn parse_http_response(raw: &[u8]) -> Result<(u16, Value), String> {
@@ -5038,6 +5136,75 @@ mod tests {
 #[cfg(test)]
 mod remote_tests {
     use super::*;
+
+    #[test]
+    fn handshake_failures_are_not_blamed_on_the_certificate() {
+        let reset = std::io::Error::from(std::io::ErrorKind::ConnectionReset);
+        let eof = std::io::Error::from(std::io::ErrorKind::UnexpectedEof);
+        assert_eq!(handshake_failure(false, &reset), SERVER_RESTARTING);
+        assert_eq!(handshake_failure(false, &eof), SERVER_RESTARTING);
+        // The verifier saw a different certificate.
+        assert_eq!(handshake_failure(true, &reset), PIN_MISMATCH);
+        let rejected = std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            rustls::Error::InvalidCertificate(
+                rustls::CertificateError::ApplicationVerificationFailure,
+            ),
+        );
+        assert_eq!(handshake_failure(false, &rejected), PIN_MISMATCH);
+    }
+
+    fn response(headers: &str, body: &str) -> Vec<u8> {
+        format!("HTTP/1.1 200 OK\r\n{headers}\r\n\r\n{body}").into_bytes()
+    }
+
+    #[test]
+    fn server_version_is_checked_on_every_response() {
+        let ok = format!(
+            "{}: app={}; build={}; contract={}; min-client=1",
+            api_version::SERVER_HEADER,
+            client_info().app_version,
+            client_info().build_id,
+            api_version::CONTRACT_VERSION
+        );
+        assert_eq!(
+            check_server_version(&response(&ok, "{}"), 200, &json!({})),
+            Ok(())
+        );
+        // No header (an older daemon) is accepted.
+        assert_eq!(
+            check_server_version(&response("A: b", "{}"), 200, &json!({})),
+            Ok(())
+        );
+        // A server that needs a newer client than this one.
+        let newer = format!(
+            "{}: app=9.9.9; build=abc; contract={}; min-client={}",
+            api_version::SERVER_HEADER,
+            api_version::CONTRACT_VERSION + 1,
+            api_version::CONTRACT_VERSION + 1
+        );
+        let error = check_server_version(&response(&newer, "{}"), 200, &json!({})).unwrap_err();
+        assert!(
+            error.starts_with("Update needed") && error.contains("9.9.9"),
+            "{error}"
+        );
+        // A server that refused this client outright.
+        let refused = json!({"error":{"code":"UPDATE_NEEDED","message":"Update needed: x"}});
+        assert_eq!(
+            check_server_version(&response("A: b", ""), 426, &refused),
+            Err("Update needed: x".into())
+        );
+        // Merely different builds only warn.
+        let different = format!(
+            "{}: app=0.0.1; build=zzz; contract={}; min-client=1",
+            api_version::SERVER_HEADER,
+            api_version::CONTRACT_VERSION
+        );
+        assert_eq!(
+            check_server_version(&response(&different, "{}"), 200, &json!({})),
+            Ok(())
+        );
+    }
 
     const FP: &str = "SHA256:00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF";
 

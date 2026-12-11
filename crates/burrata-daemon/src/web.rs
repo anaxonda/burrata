@@ -53,7 +53,7 @@ pub const MAX_INVITE_TTL: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 pub const GUEST_SESSION: Duration = Duration::from_secs(12 * 60 * 60);
 const OWNER_SESSION: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 const MAX_GUEST_SESSIONS: usize = 200;
-const GUEST_PREFIX: &str = "guest-";
+use crate::tokens::GUEST_PREFIX;
 const CODE_LEN: usize = 8;
 /// No I, L, O, 0 or 1: codes are typed from a screen.
 const CODE_ALPHABET: &[u8] = b"ABCDEFGHJKMNPQRSTUVWXYZ23456789";

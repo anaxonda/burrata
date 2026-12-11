@@ -27,6 +27,7 @@ pub mod stream;
 pub mod tailscale;
 pub mod tls;
 pub mod tokens;
+pub mod version;
 pub mod web;
 
 use burrata_core::event_sink::EventSink;
@@ -614,7 +615,8 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         remote_state.clone(),
         Some(loopback_tokens),
         false,
-    ));
+    ))
+    .layer(axum::middleware::from_fn(version::negotiate));
 
     // Loopback listener: plain HTTP for the discovery files and the local CLI.
     // With a network listen it binds its own ephemeral port; the configured
@@ -648,12 +650,9 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         network_addr = Some(bound);
         tls_fingerprint = Some(identity.fingerprint.clone());
         web.set_fingerprint(identity.fingerprint.clone());
-        let remote_app = remote_http::router(bus.clone(), remote_state.clone()).merge(web::router(
-            web.clone(),
-            remote_state.clone(),
-            None,
-            true,
-        ));
+        let remote_app = remote_http::router(bus.clone(), remote_state.clone())
+            .merge(web::router(web.clone(), remote_state.clone(), None, true))
+            .layer(axum::middleware::from_fn(version::negotiate));
         if config.chain.allow_plain_http {
             let ip = config.listen.ip();
             let explicit = config.chain.plain_http_port;
@@ -677,6 +676,7 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
             plain_http_addr = Some(plain.local_addr().map_err(|error| error.to_string())?);
             let plain_app = remote_http::router(bus.clone(), remote_state.clone())
                 .merge(web::router(web.clone(), remote_state.clone(), None, false))
+                .layer(axum::middleware::from_fn(version::negotiate))
                 .layer(axum::middleware::from_fn(web::lan_only));
             let mut plain_stop = stop.clone();
             let plain_grace = stop.clone();

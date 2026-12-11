@@ -80,6 +80,7 @@ pub fn router(bus: Arc<EventBus>, state: RemoteState) -> Router {
     let stream_signer = state.signer.clone();
     let auth: events_http::Authenticator =
         Arc::new(move |headers| device(&events_state, headers).is_some());
+    let revocation = revocation_watch(state.clone());
     Router::new()
         .route("/automation/tools", get(list_tools))
         .route("/automation/call", post(call_tool))
@@ -88,17 +89,29 @@ pub fn router(bus: Arc<EventBus>, state: RemoteState) -> Router {
         .route("/v1/commands", get(list_commands))
         .with_state(state)
         .layer(DefaultBodyLimit::max(REQUEST_BODY_LIMIT))
-        .merge(events_http::router_with(
+        .merge(events_http::router_revocable(
             bus,
             auth,
             events_http::HEARTBEAT,
             events_http::Privacy::Remote,
+            Some(revocation),
         ))
         .merge(crate::stream::router(
             stream_service,
             crate::stream::device_authorizer(stream_devices),
             stream_signer,
         ))
+}
+
+/// Event connections end the moment their device is revoked or expires.
+pub fn revocation_watch(state: RemoteState) -> events_http::Revocation {
+    Arc::new(move |headers| {
+        let device = device(&state, headers)?;
+        let devices = state.devices.clone();
+        Some(Box::pin(
+            async move { devices.wait_revoked(&device.id).await },
+        ))
+    })
 }
 
 fn bearer(headers: &HeaderMap) -> Option<&str> {
@@ -132,7 +145,7 @@ fn listing(state: &RemoteState, headers: &HeaderMap, detailed: bool) -> (StatusC
     let tools: Vec<Value> = catalog::registry()
         .list()
         .iter()
-        .filter(|spec| !spec.drives_ui() && state.policy.visible(device.tier, spec))
+        .filter(|spec| !spec.drives_ui() && state.policy.visible_to(&device, spec))
         .map(|spec| {
             if detailed {
                 spec.command_definition()
@@ -200,7 +213,7 @@ async fn gated_call(
     let spec = catalog::registry().lookup(&call.name);
     let mut preview_needed = false;
     if let Some(spec) = spec {
-        let verdict = state.policy.check(device.tier, spec)?;
+        let verdict = state.policy.check_device(device, spec)?;
         // Network clients never get local paths or provenance, whatever tier.
         if spec.name == "query_tracks" {
             burrata_service::policy::check_query_tracks(Principal::ReadOnly, &call.arguments)?;
@@ -267,6 +280,9 @@ async fn gated_call(
     if call.name == "get_capabilities" {
         narrow_capabilities(state, device, &mut result);
     }
+    if device.is_guest() && call.name == "get_settings" {
+        crate::remote::guest_settings(&mut result);
+    }
     Ok(result)
 }
 
@@ -276,10 +292,11 @@ fn narrow_capabilities(state: &RemoteState, device: &Device, result: &mut Value)
             tool["name"]
                 .as_str()
                 .and_then(|name| catalog::registry().lookup(name))
-                .is_some_and(|spec| state.policy.visible(device.tier, spec))
+                .is_some_and(|spec| state.policy.visible_to(device, spec))
         });
     }
     result["credentialScope"] = json!(device.tier.as_str());
+    result["guest"] = json!(device.is_guest());
     result["remote"] = json!(true);
     result["remoteManage"] = json!(state.policy.remote_manage);
 }

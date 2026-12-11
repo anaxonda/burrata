@@ -70,11 +70,21 @@ impl Privacy {
     }
 }
 
+/// Resolves when the credential in the request headers is revoked; open event
+/// connections end at that moment. `None` for credentials that cannot be
+/// revoked (the discovery tokens).
+pub type Revocation = Arc<
+    dyn Fn(&HeaderMap) -> Option<std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>>
+        + Send
+        + Sync,
+>;
+
 #[derive(Clone)]
 struct State_ {
     bus: Arc<EventBus>,
     heartbeat: Duration,
     privacy: Privacy,
+    revocation: Option<Revocation>,
 }
 
 #[derive(Deserialize)]
@@ -101,6 +111,16 @@ pub fn router_with(
     heartbeat: Duration,
     privacy: Privacy,
 ) -> Router {
+    router_revocable(bus, auth, heartbeat, privacy, None)
+}
+
+pub fn router_revocable(
+    bus: Arc<EventBus>,
+    auth: Authenticator,
+    heartbeat: Duration,
+    privacy: Privacy,
+    revocation: Option<Revocation>,
+) -> Router {
     Router::new()
         .route("/v1/events", get(sse))
         .route("/v1/events/ws", get(ws))
@@ -122,6 +142,7 @@ pub fn router_with(
             bus,
             heartbeat,
             privacy,
+            revocation,
         })
 }
 
@@ -152,10 +173,21 @@ async fn sse(
 ) -> Response {
     let subscription = subscribe(&state, &headers, &query);
     let privacy = state.privacy;
-    let stream = futures_util::stream::unfold(subscription, move |mut sub| async move {
-        let message = sub.next().await?;
-        Some((Ok::<Event, Infallible>(sse_event(&message, privacy)), sub))
-    });
+    let revoked = revoked_future(&state, &headers);
+    let stream = futures_util::stream::unfold(
+        (subscription, revoked),
+        move |(mut sub, mut revoked)| async move {
+            let message = tokio::select! {
+                biased;
+                _ = wait_revoked(&mut revoked) => return None,
+                message = sub.next() => message?,
+            };
+            Some((
+                Ok::<Event, Infallible>(sse_event(&message, privacy)),
+                (sub, revoked),
+            ))
+        },
+    );
     let mut response = Sse::new(stream)
         .keep_alive(KeepAlive::new().interval(state.heartbeat).text("heartbeat"))
         .into_response();
@@ -174,6 +206,20 @@ fn sse_event(message: &BusMessage, privacy: Privacy) -> Event {
     }
 }
 
+type RevokedFuture = Option<std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>>;
+
+fn revoked_future(state: &State_, headers: &HeaderMap) -> RevokedFuture {
+    state.revocation.as_ref().and_then(|watch| watch(headers))
+}
+
+/// Pending forever when the credential cannot be revoked.
+async fn wait_revoked(revoked: &mut RevokedFuture) {
+    match revoked {
+        Some(future) => future.await,
+        None => std::future::pending().await,
+    }
+}
+
 async fn ws(
     State(state): State<State_>,
     headers: HeaderMap,
@@ -183,7 +229,8 @@ async fn ws(
     let subscription = subscribe(&state, &headers, &query);
     let heartbeat = state.heartbeat;
     let privacy = state.privacy;
-    upgrade.on_upgrade(move |socket| ws_loop(socket, subscription, heartbeat, privacy))
+    let revoked = revoked_future(&state, &headers);
+    upgrade.on_upgrade(move |socket| ws_loop(socket, subscription, heartbeat, privacy, revoked))
 }
 
 async fn ws_loop(
@@ -191,11 +238,14 @@ async fn ws_loop(
     mut sub: Subscription,
     heartbeat: Duration,
     privacy: Privacy,
+    mut revoked: RevokedFuture,
 ) {
     let mut ticker = tokio::time::interval(heartbeat);
     ticker.tick().await;
     loop {
         tokio::select! {
+            biased;
+            _ = wait_revoked(&mut revoked) => break,
             message = sub.next() => {
                 let Some(message) = message else { break };
                 let text = privacy.wire(&message).to_string();

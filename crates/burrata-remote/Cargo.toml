@@ -9,6 +9,7 @@ publish = false
 # No Tauri, no keyring: the desktop app (and later Android) own storage of the
 # device token and wire this crate to their UI. See docs: step U5.
 [dependencies]
+burrata-core.workspace = true
 serde = { workspace = true }
 serde_json = { workspace = true }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
@@ -22,7 +23,6 @@ url = "2"
 uuid = { version = "1", features = ["v4"] }
 
 [dev-dependencies]
-burrata-core.workspace = true
 burrata-daemon = { path = "../burrata-daemon" }
 burrata-engine = { workspace = true, features = ["test-isolation"] }
 reqwest = { version = "0.12", features = ["json", "stream", "rustls-tls"], default-features = false }

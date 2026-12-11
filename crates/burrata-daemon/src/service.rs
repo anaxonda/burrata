@@ -74,7 +74,8 @@ impl DaemonService {
             .map(|spec| json!({"name":spec.name,"scope":spec.scope.as_str()}))
             .collect();
         Ok(json!({
-            "contractVersion":1,"schemaVersion":1,
+            "contractVersion":burrata_core::api_version::CONTRACT_VERSION,"schemaVersion":1,
+            "server":crate::version::server_json(),
             "tools":tools,"guidance":GUIDANCE,
             "features":{"headless":true,"uiControl":false,"playbackEngine":self.ctx.playback.is_some()}
         }))
