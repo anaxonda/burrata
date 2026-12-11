@@ -118,12 +118,17 @@ pub async fn call(ctx: &ServiceCtx, name: &str, arguments: Value) -> Result<Valu
 ///   frontend readiness and discovery state.
 /// - `get_app_status`: summarises app/frontend readiness, playback and active
 ///   work from the same internals.
+/// - `get_network_share`, `set_network_share`, `create_share_invite`: the
+///   desktop's embedded server (Share on network); host-owned state.
 /// They move with the HTTP/dispatch glue (S4/S6), not into a host trait.
 pub const APP_SIDE_NAMES: &[&str] = &[
     "get_automation_audit",
     "wait_for",
     "get_capabilities",
     "get_app_status",
+    "get_network_share",
+    "set_network_share",
+    "create_share_invite",
 ];
 
 #[cfg(test)]

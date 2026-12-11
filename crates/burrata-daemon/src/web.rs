@@ -221,9 +221,17 @@ impl Invitations {
     }
 }
 
+/// A source of the built web UI that is not a directory (the desktop app
+/// serves the assets it embeds). `path` is absolute, e.g. `/index.html`.
+pub trait UiAssets: Send + Sync {
+    fn get(&self, path: &str) -> Option<Vec<u8>>;
+}
+
 pub struct Web {
     /// Built web UI (`dist/`), when one is configured or packaged.
     pub ui_dir: Option<PathBuf>,
+    /// Embedded UI assets; used instead of `ui_dir` when set (before routing).
+    assets: OnceLock<Arc<dyn UiAssets>>,
     pub data_dir: PathBuf,
     devices: Arc<TokenStore>,
     pub invites: Invitations,
@@ -257,6 +265,7 @@ impl Web {
         });
         Arc::new(Self {
             ui_dir,
+            assets: OnceLock::new(),
             data_dir,
             signer: Arc::new(crate::stream::StreamSigner::new(
                 url_key.clone(),
@@ -270,6 +279,21 @@ impl Web {
             setup: std::sync::RwLock::new(json!({"state":"pending"})),
             url_key,
         })
+    }
+
+    /// Serve the UI from embedded assets (call before building the router).
+    pub fn set_ui_assets(&self, assets: Arc<dyn UiAssets>) {
+        let _ = self.assets.set(assets);
+    }
+
+    /// Whether a web UI is served (a directory or embedded assets).
+    pub fn serves_ui(&self) -> bool {
+        self.ui_dir.is_some() || self.assets.get().is_some()
+    }
+
+    /// The pinned certificate fingerprint (`AB:CD:..`), once networked.
+    pub fn fingerprint(&self) -> Option<&str> {
+        self.fingerprint.get().map(String::as_str)
     }
 
     /// Signs stream links; shared with the stream routes.
@@ -288,7 +312,7 @@ impl Web {
         let mut value = self.setup.read().unwrap_or_else(|p| p.into_inner()).clone();
         if let Some(map) = value.as_object_mut() {
             map.insert("urls".into(), json!(self.urls()));
-            map.insert("ui".into(), json!(self.ui_dir.is_some()));
+            map.insert("ui".into(), json!(self.serves_ui()));
         }
         value
     }
@@ -471,7 +495,7 @@ pub fn router(
     loopback: Option<Arc<Tokens>>,
     secure: bool,
 ) -> Router {
-    let serves_ui = web.ui_dir.is_some();
+    let serves_ui = web.serves_ui();
     let mut router = Router::new()
         .route("/v1/web/status", get(status))
         .route("/v1/web/session", get(session))
@@ -556,7 +580,7 @@ async fn status(State(state): State<WebState>) -> Response {
     json_response(
         StatusCode::OK,
         json!({
-            "ui": state.web.ui_dir.is_some(),
+            "ui": state.web.serves_ui(),
             "guestOpen": state.web.invites.guest_open(Instant::now()),
             "secure": state.secure,
         }),
@@ -1238,9 +1262,11 @@ fn file_response(path: &Path, bytes: Vec<u8>, request_path: &str, head: bool) ->
 }
 
 async fn static_files(State(state): State<WebState>, method: Method, uri: Uri) -> Response {
-    let Some(root) = state.web.ui_dir.clone() else {
+    let assets = state.web.assets.get().cloned();
+    let root = state.web.ui_dir.clone();
+    if root.is_none() && assets.is_none() {
         return StatusCode::NOT_FOUND.into_response();
-    };
+    }
     if method != Method::GET && method != Method::HEAD {
         return StatusCode::METHOD_NOT_ALLOWED.into_response();
     }
@@ -1260,6 +1286,24 @@ async fn static_files(State(state): State<WebState>, method: Method, uri: Uri) -
         decoded.clone()
     };
     let result = tokio::task::spawn_blocking(move || {
+        if let Some(assets) = assets {
+            // Embedded assets: names are plain keys, no filesystem involved.
+            if !lookup.split('/').any(|part| part == "..") {
+                if let Some(bytes) = assets.get(&lookup) {
+                    return Some((PathBuf::from(&lookup), bytes, lookup));
+                }
+            }
+            if wants_file {
+                return None;
+            }
+            let bytes = assets.get("/index.html")?;
+            return Some((
+                PathBuf::from("/index.html"),
+                bytes,
+                "/index.html".to_owned(),
+            ));
+        }
+        let root = root?;
         if let Some(file) = resolve_in(&root, &lookup) {
             let bytes = std::fs::read(&file).ok()?;
             return Some((file, bytes, lookup));

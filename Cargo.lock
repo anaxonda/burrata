@@ -556,6 +556,7 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "burrata-core",
+ "burrata-daemon",
  "burrata-engine",
  "burrata-providers",
  "burrata-remote",
