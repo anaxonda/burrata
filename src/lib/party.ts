@@ -1,0 +1,169 @@
+/** Party mode (item 73c): shared types and helpers for the guest view, the host panel and the kiosk. */
+import { call, capabilities } from "./api";
+import { transport } from "./transport";
+
+export type SkipMode = "off" | "vote" | "direct";
+
+export interface PartyTrack {
+  id: string;
+  title?: string;
+  artist?: string;
+  album?: string;
+  artworkUrl?: string;
+  durationSeconds?: number;
+  provider?: string;
+  version?: string;
+}
+
+export interface PartyItem {
+  entryId: string;
+  track: PartyTrack;
+  addedBy: string | null;
+  /** Host view only. */
+  addedById?: string | null;
+  position?: number;
+  duration?: number;
+  paused?: boolean;
+}
+
+export interface PartySettings {
+  allowPlayNext: boolean;
+  skipMode: SkipMode;
+  voteThreshold: number | null;
+  queueLimit: number;
+  rateLimitSeconds: number;
+  explicitFilter: boolean;
+  autoStart: boolean;
+}
+
+export interface PartySkip {
+  mode: SkipMode;
+  votes: number;
+  needed: number;
+}
+
+export interface PartyYou {
+  name: string;
+  queued: number;
+  limit: number;
+  nextAddInSeconds: number;
+  canAdd: boolean;
+  reason: string | null;
+  votedToSkip: boolean;
+}
+
+/** `get_party_state`: what a guest sees. */
+export interface PartyGuestState {
+  active: boolean;
+  settings?: { allowPlayNext: boolean; skipMode: SkipMode; voteThreshold: number; queueLimit: number; rateLimitSeconds: number; explicitFilter: boolean };
+  guests?: number;
+  connected?: number;
+  status?: string;
+  nowPlaying?: PartyItem | null;
+  queue?: PartyItem[];
+  queueTotal?: number;
+  skip?: PartySkip;
+  you?: PartyYou;
+}
+
+export interface PartyGuestRow {
+  id: string;
+  name: string;
+  connected: boolean;
+  pending: number;
+  adds: number;
+  joinedAt: number;
+}
+
+export interface PartyAdded {
+  seq: number;
+  name: string;
+  title: string;
+  at: number;
+}
+
+/** `get_party`: the host's view. */
+export interface PartyHostState {
+  active: boolean;
+  settings: PartySettings;
+  partyId?: string;
+  link?: { code: string; display: string; url: string | null; link: string | null; qrSvg: string | null; expiresAt: number };
+  guests?: PartyGuestRow[];
+  connected?: number;
+  blockedCount?: number;
+  nowPlaying?: PartyItem | null;
+  queue?: PartyItem[];
+  queueTotal?: number;
+  skip?: PartySkip;
+  recentAdds?: PartyAdded[];
+}
+
+type CallTool = <T>(tool: string, args: Record<string, unknown>) => Promise<T>;
+
+/**
+ * Call a party tool. In a browser the registry tool is called directly; the
+ * desktop app's Tauri commands take the tool's arguments as one `arguments` value.
+ */
+export function partyTool<T>(tool: string, args: Record<string, unknown> = {}): Promise<T> {
+  const web = transport() as unknown as { callTool?: CallTool };
+  if (capabilities().web && typeof web.callTool === "function") return web.callTool<T>(tool, args);
+  return call<T>(tool, { arguments: args });
+}
+
+export function errorText(failure: unknown, fallback: string): string {
+  return typeof failure === "string" ? failure : failure instanceof Error ? failure.message : fallback;
+}
+
+/** "2 of 3 queued". */
+export const limitText = (you: Pick<PartyYou, "queued" | "limit">): string => `${you.queued} of ${you.limit} queued`;
+
+/** "You can add again in 12 s", or null when adding is allowed by the rate limit. */
+export const waitText = (seconds: number): string | null => (seconds > 0 ? `You can add again in ${seconds} s` : null);
+
+/** "3 of 5 want to skip". */
+export const skipText = (skip: Pick<PartySkip, "votes" | "needed">): string => `${skip.votes} of ${skip.needed} want to skip`;
+
+/** What the add button tells a guest: the first limit that applies, else null. */
+export function addBlockedReason(you: PartyYou | undefined, secondsLeft: number): string | null {
+  if (!you) return null;
+  if (you.queued >= you.limit) return `${limitText(you)}. Wait for one to play.`;
+  return waitText(secondsLeft);
+}
+
+export const trackLine = (track: PartyTrack): string => [track.title ?? "Unknown", track.artist].filter(Boolean).join(" · ");
+
+const NAME_KEY = "burrata.party.name";
+const CLIENT_KEY = "burrata.party.client";
+const JOINED_KEY = "burrata.party.joined";
+
+const store = (): Storage | null => {
+  try {
+    return (typeof localStorage === "undefined" ? null : localStorage) ?? null;
+  } catch {
+    return null;
+  }
+};
+
+export const savedPartyName = (): string => store()?.getItem(NAME_KEY) ?? "";
+export const savePartyName = (name: string): void => store()?.setItem(NAME_KEY, name.trim().slice(0, 24));
+
+/** A random id this browser keeps, so a blocked guest stays out (best effort). */
+export function partyClientId(): string {
+  const existing = store()?.getItem(CLIENT_KEY);
+  if (existing) return existing;
+  const bytes = new Uint8Array(12);
+  globalThis.crypto.getRandomValues(bytes);
+  const id = Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+  store()?.setItem(CLIENT_KEY, id);
+  return id;
+}
+
+export const markPartyJoined = (joined: boolean): void => (joined ? store()?.setItem(JOINED_KEY, "1") : store()?.removeItem(JOINED_KEY));
+export const wasInParty = (): boolean => store()?.getItem(JOINED_KEY) === "1";
+
+/** The `#party=CODE` code in a URL hash, if any. */
+export function partyCodeFromHash(hash: string): string | null {
+  return new URLSearchParams(hash.replace(/^#/, "")).get("party");
+}
+
+export const isKioskHash = (hash: string): boolean => hash.replace(/^#/, "").split("&")[0] === "kiosk";

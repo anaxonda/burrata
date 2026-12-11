@@ -3,6 +3,12 @@
     startupWarning?: string;
     startupBackupReads?: BackupStartupReads;
   } = $props();
+  let kioskOpen = $state(typeof location !== "undefined" && isKioskHash(location.hash));
+  $effect(() => {
+    const sync = () => (kioskOpen = isKioskHash(location.hash));
+    window.addEventListener("hashchange", sync);
+    return () => window.removeEventListener("hashchange", sync);
+  });
   import { beginBackupStartupReads, type BackupStartupReads } from "./lib/backup-startup-reads";
   import { autoPage } from "./lib/auto-page";
   import { searchFold } from "./lib/search-fold";
@@ -213,6 +219,8 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import RemoteServerSettings from "./RemoteServerSettings.svelte";
   import NetworkShareSettings from "./NetworkShareSettings.svelte";
   import ShareIndicator from "./ShareIndicator.svelte";
+  import PartyKiosk from "./PartyKiosk.svelte";
+  import { isKioskHash } from "./lib/party";
   import FlexibleMatchingSettings from "./FlexibleMatchingSettings.svelte";
   import CrossfadeSettings from "./CrossfadeSettings.svelte";
   import AlternativeSourceNotice from "./AlternativeSourceNotice.svelte";
@@ -10391,6 +10399,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       {:else}<div><div class="eyebrow">DISCOVER · AUDITION · COLLECT</div><h1>{pageHeading}</h1></div>
       <div class="header-actions">
         {#if capabilities().tauri || (capabilities().web && !capabilities().guest)}<ShareIndicator />{/if}
+        {#if kioskOpen && (capabilities().tauri || (capabilities().web && !capabilities().guest))}<PartyKiosk onclose={() => { location.hash = ""; }} />{/if}
         {#if busy}<span class="busy">Working…</span>{/if}{#if view !== "directory-browser" && view !== "artist" && view !== "settings" && !searchRelease}<button
           class="header-new-playlist" aria-label="New playlist" title="New playlist"
           onclick={() => void createNewPlaylist()}><span class="header-new-playlist-label">＋ New playlist</span><span class="header-new-playlist-compact" aria-hidden="true">♫＋</span></button

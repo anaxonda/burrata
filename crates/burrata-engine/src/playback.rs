@@ -4097,6 +4097,14 @@ impl PlaybackService {
         Ok(handle)
     }
 
+    /// The queue's occurrence ids, the current position and the player status,
+    /// read together from one locked state (party mode attributes queue
+    /// additions by occurrence id).
+    pub fn queue_position(&self) -> (Vec<String>, usize, String) {
+        let state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+        (state.entries.clone(), state.index, state.status.clone())
+    }
+
     pub fn snapshot_page(&self, offset: usize, limit: usize) -> Value {
         self.inner
             .state

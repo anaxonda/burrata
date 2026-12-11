@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-party-block-guest"
+description = "Enables the party_block_guest command without any pre-configured scope."
+commands.allow = ["party_block_guest"]
+
+[[permission]]
+identifier = "deny-party-block-guest"
+description = "Denies the party_block_guest command without any pre-configured scope."
+commands.deny = ["party_block_guest"]
