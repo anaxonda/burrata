@@ -1430,9 +1430,7 @@ pub async fn wait_for_batch_file(
             let source_path = find_completed_file(&batch_root, filename, expected_size).await?;
             let extension = audio_extension(filename)?.to_ascii_lowercase();
             let destination = staging.join(format!("source.{extension}"));
-            tokio::fs::copy(&source_path, &destination)
-                .await
-                .map_err(|e| format!("Cannot stage completed slskd transfer: {e}"))?;
+            take_completed_file(&source_path, &destination, &batch_root).await?;
             return Ok(destination);
         }
         if Instant::now() >= deadline {
@@ -1458,6 +1456,56 @@ pub async fn wait_for_batch_file(
             }
         }
     }
+}
+
+/// Move a completed slskd file into Burrata's staging so slskd's downloads
+/// folder does not keep a second copy: rename on one filesystem, otherwise
+/// copy, verify the size, then remove the source. A source that cannot be
+/// removed (another uid in a container) is kept with a one-time warning.
+/// Empty folders left in the batch directory are removed.
+async fn take_completed_file(
+    source: &Path,
+    destination: &Path,
+    batch_root: &Path,
+) -> Result<(), String> {
+    static WARNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    let _ = tokio::fs::remove_file(destination).await;
+    if tokio::fs::rename(source, destination).await.is_err() {
+        let expected = tokio::fs::metadata(source)
+            .await
+            .map_err(|e| format!("Cannot stage completed slskd transfer: {e}"))?
+            .len();
+        tokio::fs::copy(source, destination)
+            .await
+            .map_err(|e| format!("Cannot stage completed slskd transfer: {e}"))?;
+        let copied = tokio::fs::metadata(destination)
+            .await
+            .map(|m| m.len())
+            .unwrap_or(0);
+        if copied != expected {
+            let _ = tokio::fs::remove_file(destination).await;
+            return Err("Staged slskd transfer is incomplete (size mismatch)".into());
+        }
+        if let Err(error) = tokio::fs::remove_file(source).await {
+            if !WARNED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                eprintln!(
+                    "warning: could not remove completed slskd downloads from {} ({error}); \
+                     slskd's downloads folder will keep a second copy of every file",
+                    batch_root.display()
+                );
+            }
+            return Ok(());
+        }
+    }
+    // Remove folders the move emptied, innermost first, never above the batch.
+    let mut dir = source.parent();
+    while let Some(d) = dir {
+        if !d.starts_with(batch_root) || tokio::fs::remove_dir(d).await.is_err() {
+            break;
+        }
+        dir = d.parent();
+    }
+    Ok(())
 }
 
 fn transfer_phase(state: &str, without_bytes: Duration) -> &str {
@@ -1912,6 +1960,38 @@ impl<T> Pipe for T {}
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn completed_file_is_moved_not_copied_and_empty_batch_dirs_go() {
+        let dir = tempfile::tempdir().unwrap();
+        let batch = dir.path().join("dl/batch");
+        std::fs::create_dir_all(batch.join("Artist/Album")).unwrap();
+        let source = batch.join("Artist/Album/01.flac");
+        std::fs::write(&source, b"audio").unwrap();
+        let stage = dir.path().join("stage");
+        std::fs::create_dir_all(&stage).unwrap();
+        let dest = stage.join("source.flac");
+        super::take_completed_file(&source, &dest, &batch)
+            .await
+            .unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), b"audio");
+        assert!(!source.exists());
+        assert!(!batch.exists(), "emptied batch directory is removed");
+        assert!(dir.path().join("dl").exists());
+    }
+
+    #[tokio::test]
+    async fn a_sibling_file_keeps_the_batch_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let batch = dir.path().join("dl/batch");
+        std::fs::create_dir_all(&batch).unwrap();
+        std::fs::write(batch.join("a.flac"), b"a").unwrap();
+        std::fs::write(batch.join("b.flac"), b"b").unwrap();
+        let dest = dir.path().join("source.flac");
+        super::take_completed_file(&batch.join("a.flac"), &dest, &batch)
+            .await
+            .unwrap();
+        assert!(batch.join("b.flac").exists());
+    }
     use super::*;
 
     #[test]

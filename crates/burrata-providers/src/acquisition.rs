@@ -3871,6 +3871,23 @@ impl ChapterSourceCache {
     }
 }
 
+/// Remove `.burrata-staging/<job id>` after a job ends. Best effort: a
+/// leftover only costs disk space and is retried by the next run.
+async fn remove_job_staging(music_directory: &str, job_id: &str) {
+    if music_directory.trim().is_empty()
+        || job_id.is_empty()
+        || !job_id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-')
+    {
+        return;
+    }
+    let staging = Path::new(music_directory)
+        .join(".burrata-staging")
+        .join(job_id);
+    let _ = tokio::fs::remove_dir_all(staging).await;
+}
+
 pub fn safe_audio_extension(path: &Path) -> String {
     path.extension()
         .and_then(|extension| extension.to_str())
@@ -11668,6 +11685,11 @@ impl AcquisitionManager {
             .acquire_with_fallback(&mut job, &settings, rx.clone())
             .await
             .and_then(|asset| self.commit_download_result(&job, &asset));
+        // The job's staging directory only holds transfer leftovers once the
+        // job has published or ended; a job waiting for Soulseek keeps it.
+        if !matches!(&result, Err(e) if e == "Waiting for Soulseek") {
+            remove_job_staging(&settings.music_directory, &job.id).await;
+        }
         match result {
             Ok(mut asset) => {
                 let _ = self

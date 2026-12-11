@@ -38,6 +38,27 @@ fn build_http_client_with_timeout(timeout: Duration) -> Result<reqwest::Client, 
         .map_err(|_| "Monochrome HTTP client setup failed".into())
 }
 
+/// A redirect is followed only within the origin it started from, or to
+/// another HTTPS host of the same two-label domain.
+fn redirect_stays_with_provider(from: &url::Url, to: &url::Url) -> bool {
+    if from.origin() == to.origin() {
+        return true;
+    }
+    let domain = |url: &url::Url| -> Option<String> {
+        let host = url.host_str()?;
+        if host.parse::<std::net::IpAddr>().is_ok() {
+            return None;
+        }
+        let labels: Vec<&str> = host.split('.').collect();
+        (labels.len() >= 2).then(|| labels[labels.len() - 2..].join("."))
+    };
+    to.scheme() == "https"
+        && to.username().is_empty()
+        && to.password().is_none()
+        && domain(from).is_some()
+        && domain(from) == domain(to)
+}
+
 /// Translate reqwest's predicates into a bounded diagnostic token. Never
 /// retain Display output: reqwest errors may embed the request URL.
 fn transport_error_summary(error: &reqwest::Error) -> &'static str {
@@ -134,6 +155,37 @@ impl Client {
             cooldown: Arc::new(Mutex::new(None)),
         })
     }
+    /// Send a request, following up to three redirects (301, 302, 307, 308)
+    /// that stay on the same origin or the same registered domain over
+    /// HTTPS; the provider moved its endpoints with a 308.
+    async fn send_following(
+        &self,
+        builder: reqwest::RequestBuilder,
+    ) -> Result<reqwest::Response, reqwest::Error> {
+        let mut request = builder.build()?;
+        for hop in 0..4 {
+            let Some(attempt) = request.try_clone() else {
+                return self.http.execute(request).await;
+            };
+            let response = self.http.execute(attempt).await?;
+            if hop == 3 || !matches!(response.status().as_u16(), 301 | 302 | 307 | 308) {
+                return Ok(response);
+            }
+            let Some(next) = response
+                .headers()
+                .get(header::LOCATION)
+                .and_then(|value| value.to_str().ok())
+                .and_then(|location| response.url().join(location).ok())
+            else {
+                return Ok(response);
+            };
+            if !redirect_stays_with_provider(request.url(), &next) {
+                return Ok(response);
+            }
+            *request.url_mut() = next;
+        }
+        unreachable!("the last hop returns")
+    }
     pub fn check_cooldown(&self) -> Result<(), String> {
         if self
             .cooldown
@@ -167,11 +219,12 @@ impl Client {
         let limit = requested_limit.clamp(1, CATALOG_SEARCH_LIMIT).to_string();
         crate::diagnostic_metrics::record_http_send_attempt();
         let response = self
-            .http
-            .get(format!("{}{path}", self.base))
-            .header(reqwest::header::ACCEPT, "application/json")
-            .query(&[("q", query), ("limit", limit.as_str())])
-            .send()
+            .send_following(
+                self.http
+                    .get(format!("{}{path}", self.base))
+                    .header(reqwest::header::ACCEPT, "application/json")
+                    .query(&[("q", query), ("limit", limit.as_str())]),
+            )
             .await
             .map_err(|error| {
                 format!(
@@ -213,10 +266,11 @@ impl Client {
         self.check_cooldown()?;
         crate::diagnostic_metrics::record_http_send_attempt();
         let response = self
-            .http
-            .get(format!("{}/{path}/{id}", self.base))
-            .header(reqwest::header::ACCEPT, "application/json")
-            .send()
+            .send_following(
+                self.http
+                    .get(format!("{}/{path}/{id}", self.base))
+                    .header(reqwest::header::ACCEPT, "application/json"),
+            )
             .await
             .map_err(|error| {
                 format!(
@@ -367,11 +421,12 @@ impl Client {
         let limit_parameter = limit.to_string();
         crate::diagnostic_metrics::record_http_send_attempt();
         let response = self
-            .http
-            .get(format!("{}{SEARCH_PATH}", self.base))
-            .header(reqwest::header::ACCEPT, "application/json")
-            .query(&[("q", query), ("limit", limit_parameter.as_str())])
-            .send()
+            .send_following(
+                self.http
+                    .get(format!("{}{SEARCH_PATH}", self.base))
+                    .header(reqwest::header::ACCEPT, "application/json")
+                    .query(&[("q", query), ("limit", limit_parameter.as_str())]),
+            )
             .await
             .map_err(|error| {
                 format!(
@@ -481,11 +536,12 @@ impl Client {
         }
         crate::diagnostic_metrics::record_http_send_attempt();
         let response = self
-            .http
-            .get(parsed)
-            .header(header::RANGE, format!("bytes=0-{}", AUDIO_PROBE_BYTES - 1))
-            .header(header::ACCEPT_ENCODING, "identity")
-            .send()
+            .send_following(
+                self.http
+                    .get(parsed)
+                    .header(header::RANGE, format!("bytes=0-{}", AUDIO_PROBE_BYTES - 1))
+                    .header(header::ACCEPT_ENCODING, "identity"),
+            )
             .await
             .map_err(|error| {
                 format!(
@@ -1322,6 +1378,46 @@ mod tests {
             .contains("429"));
         assert_eq!(requests.load(Ordering::SeqCst), 2);
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn search_follows_a_308_to_the_moved_endpoint_on_the_same_origin() {
+        use axum::{routing::get, Json, Router};
+        let app = Router::new()
+            .route(
+                "/search/tracks",
+                get(|| async {
+                    (
+                        axum::http::StatusCode::PERMANENT_REDIRECT,
+                        [("location", "/v2/search/tracks?q=artist+title&limit=30")],
+                        "",
+                    )
+                }),
+            )
+            .route(
+                "/v2/search/tracks",
+                get(|| async { Json(serde_json::json!({"tracks": []})) }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let client = Client::at(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let (rows, _) = client
+            .search_with_limit("artist title", 30)
+            .await
+            .expect("the 308 is followed");
+        assert!(rows.is_empty());
+        server.abort();
+    }
+
+    #[test]
+    fn redirects_leave_the_provider_only_within_its_registered_domain_over_https() {
+        let from = url::Url::parse("https://tracks.monochrome.st/search/tracks").unwrap();
+        let same = url::Url::parse("https://api.monochrome.st/x").unwrap();
+        let other = url::Url::parse("https://evil.example/x").unwrap();
+        let downgrade = url::Url::parse("http://api.monochrome.st/x").unwrap();
+        assert!(redirect_stays_with_provider(&from, &same));
+        assert!(!redirect_stays_with_provider(&from, &other));
+        assert!(!redirect_stays_with_provider(&from, &downgrade));
     }
 
     #[tokio::test]

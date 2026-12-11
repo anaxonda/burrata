@@ -97,6 +97,7 @@ pub(crate) async fn save(
         })
     })
     .collect();
+    let warnings = path_warnings(&after, lidarr_key.as_deref(), connections).await;
     if dry_run_requested(a)? {
         let mut changes = Vec::new();
         collect_changes(&before_json, &after_json, "", &mut changes);
@@ -107,6 +108,7 @@ pub(crate) async fn save(
                 "credentials": credentials,
                 "sessionOnly": session_only,
                 "changed": !changes.is_empty() || !credentials.is_empty(),
+                "warnings": warnings,
             }),
         ));
     }
@@ -126,7 +128,83 @@ pub(crate) async fn save(
     .map_err(fail)?
     .map_err(fail)?;
     save_settings(store, &after).map_err(fail)?;
-    credential_summary(store, connections).map_err(fail)
+    let mut summary = credential_summary(store, connections).map_err(fail)?;
+    summary["warnings"] = json!(warnings);
+    Ok(summary)
+}
+
+/// Warnings (never errors) about the Lidarr folders: the settings are saved
+/// either way, since Lidarr may be down or mounted later.
+async fn path_warnings(
+    after: &ConnectorSettings,
+    new_key: Option<&str>,
+    connections: &Arc<ConnectionManager>,
+) -> Vec<String> {
+    let lidarr = &after.lidarr;
+    if !lidarr.enabled || lidarr.url.trim().is_empty() {
+        return Vec::new();
+    }
+    let mut warnings = Vec::new();
+    // Folders the daemon must be able to use, and what Lidarr is told.
+    let mut remotes: Vec<(String, String)> = Vec::new();
+    for mapping in &lidarr.path_map {
+        if !std::path::Path::new(&mapping.local).is_dir() {
+            warnings.push(format!(
+                "Mapped server folder {} does not exist on this host",
+                mapping.local
+            ));
+        }
+        remotes.push((
+            format!("Mapped Lidarr folder {}", mapping.remote),
+            mapping.remote.clone(),
+        ));
+    }
+    if !lidarr.staging_folder.is_empty() {
+        let staging = std::path::Path::new(&lidarr.staging_folder);
+        if !staging.is_dir() {
+            warnings.push(format!(
+                "Staging folder {} does not exist on this host",
+                lidarr.staging_folder
+            ));
+        }
+        let seen_by_lidarr = lidarr.to_lidarr_path(staging);
+        remotes.push((
+            format!("Staging folder as Lidarr sees it ({seen_by_lidarr})"),
+            seen_by_lidarr,
+        ));
+    }
+    if remotes.is_empty() {
+        return warnings;
+    }
+    let key = match new_key {
+        Some(key) if !key.is_empty() => Some(key.to_owned()),
+        Some(_) => None,
+        None => secret(connections, LIDARR_CREDENTIAL).await.ok().flatten(),
+    };
+    let Some(key) = key else {
+        warnings.push("Could not check what Lidarr can see: no Lidarr API key is saved".into());
+        return warnings;
+    };
+    let client = match LidarrClient::new(&lidarr.url, &key) {
+        Ok(client) => client,
+        Err(error) => {
+            warnings.push(format!("Could not check what Lidarr can see: {error}"));
+            return warnings;
+        }
+    };
+    for (label, remote) in remotes {
+        match client.can_see_folder(&remote).await {
+            Ok(true) => {}
+            Ok(false) => warnings.push(format!(
+                "{label} was not found by Lidarr: it cannot read files there (check the container mount or the path mapping)"
+            )),
+            Err(error) => {
+                warnings.push(format!("Could not check what Lidarr can see: {error}"));
+                break;
+            }
+        }
+    }
+    warnings
 }
 
 fn collect_changes(before: &Value, after: &Value, prefix: &str, out: &mut Vec<Value>) {
