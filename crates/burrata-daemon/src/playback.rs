@@ -9,6 +9,9 @@
 //! [`EventBus`] through [`PlaybackEvents`], with local paths and signed or
 //! private URLs removed.
 //!
+//! The speakers as an output target for clients (`speakers_*` tools) are
+//! offered when the config allows it and an output device exists.
+//!
 //! Not provided: queued-playback receipts (`play_tracks_queued`,
 //! `get_playback_operation`, `cancel_playback_operation`) and playing
 //! unsaved remote tracks (a Spotify lookup needs a provider session); both
@@ -17,6 +20,7 @@ use burrata_core::event_sink::EventSink;
 use burrata_engine::playback::PlaybackService;
 use burrata_service::{
     tracks::strip_native_playback_fields, BoxFuture, CommandError, ErrorCode, PlaybackFrontend,
+    SpeakerInfo,
 };
 use burrata_store::storage::Store;
 use serde_json::{json, Value};
@@ -48,11 +52,47 @@ fn clean(event: &str, mut payload: Value) -> Value {
 pub struct DaemonPlayback {
     service: Arc<PlaybackService>,
     store: Arc<Store>,
+    speakers: SpeakerInfo,
+}
+
+/// Whether clients may use this machine's speakers, and why not. Pure so the
+/// reasons are testable without an audio device.
+pub fn speaker_availability(enabled: bool, device: bool, server_name: &str) -> SpeakerInfo {
+    let reason = if !enabled {
+        Some("The server speakers are turned off (--no-speakers or --no-playback, or \"speakers\": false in daemon.json)")
+    } else if !device {
+        Some("The server has no audio output device")
+    } else {
+        None
+    };
+    SpeakerInfo {
+        available: reason.is_none(),
+        reason: reason.map(str::to_owned),
+        server_name: server_name.to_owned(),
+    }
+}
+
+/// A short name for this machine, shown as "<name> speakers".
+pub fn server_name() -> String {
+    std::env::var("HOSTNAME")
+        .ok()
+        .or_else(|| std::fs::read_to_string("/etc/hostname").ok())
+        .map(|host| host.trim().to_owned())
+        .filter(|host| !host.is_empty() && host.len() < 64 && !host.contains(char::is_control))
+        .unwrap_or_else(|| "Burrata server".into())
 }
 
 impl DaemonPlayback {
-    pub fn new(service: Arc<PlaybackService>, store: Arc<Store>) -> Arc<Self> {
-        Arc::new(Self { service, store })
+    pub fn new(
+        service: Arc<PlaybackService>,
+        store: Arc<Store>,
+        speakers: SpeakerInfo,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            service,
+            store,
+            speakers,
+        })
     }
 
     /// Saved tracks only; a missing id is the engine's own missing-track error.
@@ -92,6 +132,10 @@ fn clean_result(result: Result<Value, String>) -> Result<Value, CommandError> {
 }
 
 impl PlaybackFrontend for DaemonPlayback {
+    fn speakers(&self) -> SpeakerInfo {
+        self.speakers.clone()
+    }
+
     fn playback(
         &self,
         action: &str,

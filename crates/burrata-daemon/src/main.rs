@@ -26,6 +26,7 @@ OPTIONS:
     --tls-san NAME      extra certificate name (host or IP), repeatable;
                         only used when the certificate is first created
     --no-playback       do not construct the native playback engine
+    --no-speakers       do not offer this machine's speakers to clients
     --web-ui DIR        serve the built web UI (the `dist` directory) at `/`
                         on every listener; default: a `web` or `dist` directory
                         next to the executable, when it has an index.html
@@ -65,6 +66,7 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Parsed, String> {
     let mut tls_sans: Vec<String> = Vec::new();
     let mut allow_network = false;
     let mut start_playback = true;
+    let mut speakers = true;
     let mut web_ui: Option<PathBuf> = None;
     let mut args = args;
     while let Some(arg) = args.next() {
@@ -93,6 +95,7 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Parsed, String> {
             "--allow-network" => allow_network = true,
             "--tls-san" => tls_sans.push(args.next().ok_or("--tls-san needs a value")?),
             "--no-playback" => start_playback = false,
+            "--no-speakers" => speakers = false,
             "--web-ui" => {
                 web_ui = Some(PathBuf::from(args.next().ok_or("--web-ui needs a value")?))
             }
@@ -147,6 +150,7 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Parsed, String> {
     tls_sans.extend(file.tls_sans);
     config.tls_sans = tls_sans;
     config.start_playback = start_playback;
+    config.speakers = speakers && file.speakers;
     config.chain = chain;
     config.web_ui = web_ui.or_else(|| file.web_ui.map(PathBuf::from));
     Ok(Parsed::Run(config))

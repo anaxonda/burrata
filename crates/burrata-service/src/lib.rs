@@ -42,7 +42,7 @@ pub use error::{CommandError, ErrorCode};
 pub use events::{
     BusEvent, BusMessage, EventBus, NameFilter, Subscription, REPLAY_RING, SUBSCRIBER_BUFFER,
 };
-pub use frontend::PlaybackFrontend;
+pub use frontend::{PlaybackFrontend, SpeakerInfo};
 pub use hosts::{
     ArtistLinkHost, AutoTagHost, BrowserHost, CollectionImportHost, PlaylistEditHost,
     PlaylistEnrichmentHost, PlaylistExportHost, ProviderSessionHost, ReleaseDownloadHost, UiBridge,

@@ -194,6 +194,14 @@ export class HttpTransport implements Transport {
     if (this.playback && (event === "native-playback-state" || event === "native-playback-position")) {
       return this.playback.on(event, (payload) => (handler as TransportHandler<unknown>)({ event, id: 0, payload }));
     }
+    return this.listenServer(event, handler);
+  }
+
+  /**
+   * Subscribe to the daemon's own event stream, never to the browser player
+   * (the daemon-speaker remote control listens to the server's playback this way).
+   */
+  async listenServer<T>(event: string, handler: TransportHandler<T>): Promise<() => void> {
     if (!this.sourceImpl) throw new Error("This browser cannot receive Burrata events.");
     const wrapper = handler as TransportHandler<unknown>;
     let subscribers = this.subscribers.get(event);

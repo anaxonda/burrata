@@ -1131,6 +1131,27 @@ async fn cookie_sessions_stream_and_signed_stream_urls_need_no_headers() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn guests_never_use_the_server_speakers_and_owners_see_their_status() {
+    let w = web(true, false).await;
+    let owner = w.pair("owner", json!({})).await;
+    let guest = w.pair("guest", json!({})).await;
+    for tool in ["speakers_status", "speakers_take", "speakers_release"] {
+        let (_, refused) = w.call(&guest, tool, json!({"deviceId":"g"})).await;
+        assert_eq!(refused["isError"], json!(true), "{tool}: {refused}");
+        assert_eq!(
+            refused["structuredContent"]["error"]["code"], "TOKEN_SCOPE_DENIED",
+            "{tool}: {refused}"
+        );
+    }
+    let (status, answer) = w.call(&owner, "speakers_status", json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let result = &answer["structuredContent"]["result"];
+    assert!(result["available"].is_boolean(), "{answer}");
+    assert!(result["owner"].is_null(), "{answer}");
+    w.daemon.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn owner_sessions_save_and_hand_over_between_devices() {
     let w = web(true, false).await;
     let owner = w.pair("owner", json!({})).await;

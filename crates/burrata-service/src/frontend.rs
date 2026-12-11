@@ -6,7 +6,31 @@
 use crate::{BoxFuture, CommandError};
 use serde_json::Value;
 
+/// Whether this host's own speakers can take over a client's session
+/// (step U6). Only the headless daemon says yes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SpeakerInfo {
+    pub available: bool,
+    /// Why the speakers cannot be used (shown in place of the option).
+    pub reason: Option<String>,
+    pub server_name: String,
+}
+
+impl SpeakerInfo {
+    pub fn unavailable(reason: impl Into<String>) -> Self {
+        Self {
+            available: false,
+            reason: Some(reason.into()),
+            server_name: String::new(),
+        }
+    }
+}
+
 pub trait PlaybackFrontend: Send + Sync {
+    /// The speaker output target (default: not offered).
+    fn speakers(&self) -> SpeakerInfo {
+        SpeakerInfo::unavailable("This host plays on its own speakers")
+    }
     /// Execute a transport/queue action on the active engine (native, or the
     /// webview player when native playback is off).
     fn playback(
