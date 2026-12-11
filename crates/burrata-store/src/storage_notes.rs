@@ -3,9 +3,12 @@
 //! that the UI renders safely; the store keeps it as plain text.
 //!
 //! Target keys are opaque canonical strings computed by the caller:
-//! - `artist`: canonical artist id (e.g. `mb:<uuid>`) or `name:<normalized>`
-//! - `album`: release-group / canonical album key
-//! - `track`: the recording identity (`recordings.id`), shared across sources
+//! - `artist`: `mb:<MusicBrainz artist uuid>` when known, else `name:<normalized>`
+//! - `album`: `mb:<MusicBrainz release-group uuid>` when known, else
+//!   `album:<artist>|<album>`. Name keys keep working; `note_key_aliases` lets a
+//!   track that only knows the name find a note stored under the MusicBrainz key.
+//! - `track`: the recording identity (`recordings.id`), shared across sources;
+//!   or `version:<listing id>` for a note bound to one source version only
 //! - `playlist`: the collection id
 //! - `playlist_entry`: `<collection id>/<occurrence id>`; the occurrence id
 //!   survives reorders and disappears with the entry.
@@ -96,6 +99,71 @@ pub fn album_key(artist: &str, album: &str) -> Option<String> {
     Some(format!("album:{artist}|{album}"))
 }
 
+/// Key prefix of a track note bound to one source version (a listing id).
+pub const VERSION_KEY_PREFIX: &str = "version:";
+
+/// Key of a "this version only" track note.
+pub fn version_note_key(track_id: &str) -> String {
+    format!("{VERSION_KEY_PREFIX}{track_id}")
+}
+
+pub fn is_version_key(key: &str) -> bool {
+    key.strip_prefix(VERSION_KEY_PREFIX)
+        .is_some_and(|rest| !rest.is_empty())
+}
+
+fn mb_uuid(value: &serde_json::Value) -> Option<String> {
+    value
+        .as_str()
+        .filter(|id| uuid::Uuid::parse_str(id).is_ok())
+        .map(|id| id.to_ascii_lowercase())
+}
+
+/// `mb:<uuid>` of the track's primary artist, when a credit row that carries a
+/// MusicBrainz artist id names that artist. `sources` are the credit arrays a
+/// track carries (`catalog.artists`, `remoteCatalog.artistRefs`,
+/// `artistCredits`). Rows from other providers (non-UUID ids) never match.
+pub fn mb_artist_key(artist: &str, sources: &[&serde_json::Value]) -> Option<String> {
+    let wanted = burrata_core::matching::normalize_single_artist_name(&primary_artist(artist));
+    if wanted.is_empty() {
+        return None;
+    }
+    for source in sources {
+        for row in source.as_array().into_iter().flatten().take(32) {
+            let Some(id) = mb_uuid(&row["id"]).or_else(|| mb_uuid(&row["artist"]["id"])) else {
+                continue;
+            };
+            let names = [row["name"].as_str(), row["creditedAs"].as_str()];
+            if names.into_iter().flatten().any(|name| {
+                burrata_core::matching::normalize_single_artist_name(&primary_artist(name))
+                    == wanted
+            }) {
+                return Some(format!("mb:{id}"));
+            }
+        }
+    }
+    None
+}
+
+/// `mb:<uuid>` of the track's MusicBrainz release group, from its provenance.
+pub fn mb_album_key(provenance: &serde_json::Value) -> Option<String> {
+    mb_uuid(&provenance["musicbrainzReleaseGroupId"])
+        .or_else(|| mb_uuid(&provenance["releaseGroupId"]))
+        .map(|id| format!("mb:{id}"))
+}
+
+/// MusicBrainz artist key of a full track metadata/provenance pair.
+pub fn mb_artist_key_for(artist: &str, provenance: &serde_json::Value) -> Option<String> {
+    mb_artist_key(
+        artist,
+        &[
+            &provenance["catalog"]["artists"],
+            &provenance["remoteCatalog"]["artistRefs"],
+            &provenance["artistCredits"],
+        ],
+    )
+}
+
 fn split_entry_key(key: &str) -> Option<(&str, &str)> {
     key.rsplit_once('/')
         .filter(|(playlist, occurrence)| !playlist.is_empty() && !occurrence.is_empty())
@@ -114,7 +182,13 @@ pub(super) fn initialize(conn: &Connection) -> Result<()> {
             updated_at TEXT NOT NULL,
             UNIQUE(target_kind,target_key)
          );
-         CREATE INDEX IF NOT EXISTS notes_updated ON notes(updated_at);",
+         CREATE INDEX IF NOT EXISTS notes_updated ON notes(updated_at);
+         CREATE TABLE IF NOT EXISTS note_key_aliases(
+            target_kind TEXT NOT NULL,
+            alias_key TEXT NOT NULL,
+            canonical_key TEXT NOT NULL,
+            PRIMARY KEY(target_kind,alias_key,canonical_key)
+         );",
     )
     .map_err(err)
 }
@@ -273,6 +347,41 @@ impl Store {
         .map_err(err)
     }
 
+    /// Remembers that name key `alias_key` names the same artist/album as the
+    /// MusicBrainz key `canonical_key`, so a track that only knows the name
+    /// still finds a note stored under the MusicBrainz key.
+    pub fn add_note_key_alias(
+        &self,
+        kind: &str,
+        alias_key: &str,
+        canonical_key: &str,
+    ) -> Result<()> {
+        if !matches!(kind, "artist" | "album") || alias_key == canonical_key {
+            return Ok(());
+        }
+        let conn = self.lock_connection()?;
+        conn.execute(
+            "INSERT OR IGNORE INTO note_key_aliases(target_kind,alias_key,canonical_key) VALUES(?1,?2,?3)",
+            params![kind, alias_key, canonical_key],
+        )
+        .map_err(err)?;
+        Ok(())
+    }
+
+    /// Canonical keys recorded for a name key.
+    pub fn note_key_aliases(&self, kind: &str, alias_key: &str) -> Result<Vec<String>> {
+        let conn = self.lock_connection()?;
+        let mut statement = conn
+            .prepare("SELECT canonical_key FROM note_key_aliases WHERE target_kind=?1 AND alias_key=?2 ORDER BY canonical_key")
+            .map_err(err)?;
+        let rows = statement
+            .query_map(params![kind, alias_key], |row| row.get::<_, String>(0))
+            .map_err(err)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(err)?;
+        Ok(rows)
+    }
+
     pub fn get_note(&self, kind: &str, key: &str) -> Result<Option<Note>> {
         let conn = self.lock_connection()?;
         if kind == "playlist_entry" && !entry_exists(&conn, key)? {
@@ -333,13 +442,14 @@ impl Store {
         let conn = self.lock_connection()?;
         let mut statement = conn
             .prepare(
-                "SELECT l.metadata FROM notes n
-                 JOIN catalog_listings l ON l.id=n.target_key AND l.id=l.recording_id
+                "SELECT DISTINCT l.id,l.metadata FROM notes n
+                 JOIN catalog_listings l ON (l.id=n.target_key AND l.id=l.recording_id)
+                   OR n.target_key='version:'||l.id
                  WHERE n.target_kind='track'",
             )
             .map_err(err)?;
         let rows = statement
-            .query_map([], |row| row.get::<_, String>(0))
+            .query_map([], |row| row.get::<_, String>(1))
             .map_err(err)?
             .collect::<rusqlite::Result<Vec<_>>>()
             .map_err(err)?;
@@ -701,6 +811,74 @@ mod tests {
             .into_iter()
             .map(|t| t.id)
             .collect()
+    }
+
+    #[test]
+    fn has_note_filter_matches_version_and_musicbrainz_keyed_notes() {
+        let (_dir, store) = store();
+        let artist_mb = "11111111-2222-4333-8444-555555555555";
+        let group_mb = "66666666-7777-4888-9999-aaaaaaaaaaaa";
+        let mut ids = Vec::new();
+        for (id, provenance) in [
+            ("aaaaaaaaaaa", serde_json::json!({})),
+            (
+                "bbbbbbbbbbb",
+                serde_json::json!({"artistCredits":[{"name":"Fred again..","id":artist_mb}]}),
+            ),
+            (
+                "ccccccccccc",
+                serde_json::json!({"releaseGroupId":group_mb}),
+            ),
+            ("ddddddddddd", serde_json::json!({})),
+        ] {
+            let mut t = track(id);
+            t.artist = if id == "ddddddddddd" {
+                "Fred again.."
+            } else {
+                "Other"
+            }
+            .into();
+            if id == "bbbbbbbbbbb" {
+                t.artist = "Fred again..".into();
+            }
+            t.album = Some("Actual Life".into());
+            t.provenance = provenance;
+            store.save_track(&t).unwrap();
+            ids.push(t.id);
+        }
+        // A version-only note matches just its own listing.
+        store
+            .set_note("track", &version_note_key(&ids[0]), "", "v", None)
+            .unwrap();
+        assert_eq!(ids_of(&store, "library", None, true), [ids[0].clone()]);
+        // An artist note under the MusicBrainz key matches the track that carries the id.
+        store
+            .set_note("artist", &format!("mb:{artist_mb}"), "", "a", None)
+            .unwrap();
+        let noted = ids_of(&store, "library", None, true);
+        assert!(
+            noted.contains(&ids[1]) && !noted.contains(&ids[3]),
+            "{noted:?}"
+        );
+        // ...and a recorded name alias lets a track without MusicBrainz data find it.
+        store
+            .add_note_key_alias(
+                "artist",
+                &artist_key("Fred again..").unwrap(),
+                &format!("mb:{artist_mb}"),
+            )
+            .unwrap();
+        assert!(ids_of(&store, "library", None, true).contains(&ids[3]));
+        // Album notes keyed by release group.
+        store
+            .set_note("album", &format!("mb:{group_mb}"), "", "g", None)
+            .unwrap();
+        assert!(ids_of(&store, "library", None, true).contains(&ids[2]));
+        // Version notes are counted per album like track notes.
+        let counts = store
+            .track_note_album_counts(|m| m["album"].as_str().map(str::to_owned))
+            .unwrap();
+        assert_eq!(counts.get("Actual Life"), Some(&1));
     }
 
     #[test]

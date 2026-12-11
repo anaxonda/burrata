@@ -45,6 +45,23 @@ describe("AlbumDetailView", () => {
     expect(vi.mocked(call).mock.calls.filter(([command]) => command === "local_ownership")).toHaveLength(1);
   });
 
+  it("filters the album's tracks to the ones with a note", async () => {
+    vi.mocked(call).mockImplementation(async (command: string) => command === "notes_markers"
+      ? [{ entry: false, track: false, album: false, artist: false }, { entry: false, track: true, album: false, artist: false }]
+      : undefined);
+    const tracks = [trackA, trackB];
+    const target = render({ albumTracks: tracks, trackListProps: { tracks } });
+    await settle();
+    const rowTitles = () => [...target.querySelectorAll(".track-title, .title")].map(node => node.textContent?.trim());
+    expect(target.textContent).toContain("A");
+    const box = target.querySelector<HTMLInputElement>('input[aria-label="Has note"]')!;
+    box.click();
+    await vi.waitFor(() => expect(target.textContent).not.toContain("No tracks on this album have a note."));
+    await vi.waitFor(() => expect(target.querySelector("h2.album-tracks-title")?.textContent).toContain("1"));
+    expect(rowTitles().join(" ")).not.toContain("A —");
+    expect(vi.mocked(call)).toHaveBeenCalledWith("notes_markers", expect.objectContaining({ rows: expect.any(Array) }));
+  });
+
   it("plays a tagged work's movements in order without changing individual track actions", async () => {
     const movements = [trackA, trackB].map((track, index): Track => ({
       ...track, album: "Example Album", localPath: `/music/example/${index + 1}.flac`,

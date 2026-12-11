@@ -2,14 +2,14 @@
   import { modalDialog } from "./lib/modal-dialog";
   import { formatSeekTime } from "./lib/seek-preview";
   import { noteTargetArgs, noteTargetTitle, trackEditorContext, type NoteEditorRequest } from "./lib/note-editor";
-  import { defaultNoteLevel, noteFor, noteLevelChoices, removeNote, saveNote, type NoteKind } from "./lib/notes";
+  import { defaultNoteLevel, noteFor, noteLevelChoices, removeNote, saveNote, type NoteLevel } from "./lib/notes";
 
   let { request, onClose }: { request: NoteEditorRequest; onClose: () => void } = $props();
 
   const titleId = $props.id();
   const context = $derived(trackEditorContext(request));
   const choices = $derived(request.target ? [] : noteLevelChoices(context));
-  let kind = $state<NoteKind>("track");
+  let kind = $state<NoteLevel>("track");
   let body = $state("");
   let existing = $state(false);
   let anchored = $state(false);

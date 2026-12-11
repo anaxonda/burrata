@@ -489,7 +489,7 @@
         {#snippet titleButton(label: string)}
           <span class="title-line"><button class="track-title" disabled={upcomingYoutube} aria-label={upcomingYoutube ? `Upcoming YouTube video: ${track.title}` : `Play ${track.title}`} title={trackTitle?.(track, index) ?? track.title} onclick={(event) => { if (event.shiftKey || event.ctrlKey || event.metaKey) onRowSelect?.(track, event, index); else onPlay?.(track, tracks, index); }}>
             <strong>{label}{#if displayVersion}<small>{" "}({displayVersion})</small>{/if}</strong>
-          </button>{#if noteSets.get(noteKey(track, notePosition(track)))?.track}<NoteMark kind="track" {track} playlistId={notesPlaylistId} position={notePosition(track)} />{/if}</span>
+          </button>{#if noteSets.get(noteKey(track, notePosition(track)))?.version}<NoteMark kind="version" {track} playlistId={notesPlaylistId} position={notePosition(track)} />{/if}{#if noteSets.get(noteKey(track, notePosition(track)))?.track}<NoteMark kind="track" {track} playlistId={notesPlaylistId} position={notePosition(track)} />{/if}</span>
         {/snippet}
         {#if classicalRow}
           <div class="classical-heading">

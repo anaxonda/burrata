@@ -886,6 +886,8 @@ mutating or library-caching commands (refused with --read-only; release, artist 
   playlist <id> remove <trackId>... [--dry-run]  remove tracks (ids as listed by playlist <id>)
   note set <target> --body TEXT [--at SECONDS]   create or replace the note of a target
   note delete <target> [--dry-run]               delete a note
+      (track notes: --version-only binds the note to that one source version, on get/set/delete;
+       artist/album notes: --musicbrainz-id <uuid> keys the note by MusicBrainz id, names still work)
   bookmarks update <id> [--name N] [--note T] [--dry-run]   rename or annotate a bookmark
   bookmarks delete <id> [--dry-run]              delete a bookmark
   roots add <path> | roots remove <rootId> [--dry-run]   register or drop a music folder root
@@ -1068,8 +1070,9 @@ fn parse_note(rest: &[String], g: &Globals) -> Result<Action, String> {
             "--playlist",
             "--position",
             "--occurrence",
+            "--musicbrainz-id",
         ],
-        &["--dry-run"],
+        &["--dry-run", "--version-only"],
     )?;
     if verb == "list" {
         let mut m = Map::new();
@@ -1132,6 +1135,13 @@ fn parse_note(rest: &[String], g: &Globals) -> Result<Action, String> {
     insert_opt(&mut args, "album", o.val("--album"));
     insert_opt(&mut args, "playlistId", o.val("--playlist"));
     insert_opt(&mut args, "occurrenceId", o.val("--occurrence"));
+    insert_opt(&mut args, "musicbrainzId", o.val("--musicbrainz-id"));
+    if o.has("--version-only") {
+        if kind != Some("track") {
+            return Err("--version-only applies to track notes".into());
+        }
+        args.insert("versionOnly".into(), json!(true));
+    }
     if let Some(position) = o.val("--position") {
         let position = position
             .parse::<u64>()
@@ -4697,6 +4707,41 @@ mod tests {
             del.args,
             json!({"kind":"artist","artist":"Can","dryRun":true})
         );
+        let version = call_of(&[
+            "note",
+            "set",
+            "track",
+            "t1",
+            "--body",
+            "x",
+            "--version-only",
+        ]);
+        assert_eq!(version.args["versionOnly"], json!(true));
+        let mb = call_of(&[
+            "note",
+            "get",
+            "artist",
+            "Can",
+            "--musicbrainz-id",
+            "11111111-2222-4333-8444-555555555555",
+        ]);
+        assert_eq!(
+            mb.args["musicbrainzId"],
+            json!("11111111-2222-4333-8444-555555555555")
+        );
+        assert!(parse_args(
+            &s(&[
+                "note",
+                "set",
+                "album",
+                "t1",
+                "--body",
+                "x",
+                "--version-only"
+            ]),
+            None
+        )
+        .is_err());
         let list = call_of(&["note", "list", "live", "--kind", "album"]);
         assert_eq!(list.tool, "list_notes");
         assert_eq!(list.args["query"], json!("live"));

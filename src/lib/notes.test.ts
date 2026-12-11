@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { activeMarkers, defaultNoteLevel, noteLevelChoices, noteSummary, parseInline, parseNoteMarkdown, safeNoteLink } from "./notes";
+import { noteTargetArgs } from "./note-editor";
+import { activeMarkers, defaultNoteLevel, MARKER_GLYPH, noteLevelChoices, noteLevelOf, noteSummary, parseInline, parseNoteMarkdown, safeNoteLink } from "./notes";
 
 describe("note markdown", () => {
   it("renders bold, italic and links as structure, never as HTML", () => {
@@ -57,6 +58,18 @@ describe("markers and level picker", () => {
   it("lists active markers entry first", () => {
     expect(activeMarkers({ entry: true, track: true, album: false, artist: true })).toEqual(["entry", "track", "artist"]);
     expect(activeMarkers(undefined)).toEqual([]);
+  });
+  it("puts the version-only marker between the entry and the track marker", () => {
+    expect(activeMarkers({ entry: true, version: true, track: true, album: false, artist: false })).toEqual(["entry", "version", "track"]);
+    expect(MARKER_GLYPH.version).not.toBe(MARKER_GLYPH.track);
+  });
+  it("offers a version-only level for tracks and maps stored notes back to it", () => {
+    const kinds = noteLevelChoices({ inPlaylist: false, hasAlbum: true, hasArtist: true, hasVersion: true }).map(choice => choice.kind);
+    expect(kinds).toEqual(["track", "version", "album", "artist"]);
+    expect(noteLevelOf({ targetKind: "track", targetKey: "version:youtube:abc" })).toBe("version");
+    expect(noteLevelOf({ targetKind: "track", targetKey: "rec-1" })).toBe("track");
+    expect(noteTargetArgs({ track: { id: "t1" } as never }, "version")).toEqual({ kind: "track", trackId: "t1", versionOnly: true });
+    expect(noteTargetArgs({ track: { id: "t1" } as never }, "track")).toEqual({ kind: "track", trackId: "t1" });
   });
   it("defaults to the playlist entry inside a playlist and the track elsewhere", () => {
     expect(defaultNoteLevel({ inPlaylist: true })).toBe("playlist_entry");

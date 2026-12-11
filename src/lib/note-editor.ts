@@ -1,5 +1,5 @@
 import type { Track } from "./types";
-import type { NoteKind } from "./notes";
+import type { NoteKind, NoteLevel } from "./notes";
 
 export const OPEN_NOTE_EDITOR = "open-note-editor";
 
@@ -15,7 +15,7 @@ export type NoteEditorRequest = {
   position?: number | null;
   /** Playlist entry occurrence (survives reorders); preferred over `position`. */
   occurrenceId?: string | null;
-  initialKind?: NoteKind;
+  initialKind?: NoteLevel;
   /** Current playback position, offered as a time anchor for track notes. */
   currentPosition?: number;
   target?: { kind: NoteKind; label: string; args: Record<string, unknown> };
@@ -26,9 +26,10 @@ export function openNoteEditor(request: NoteEditorRequest) {
 }
 
 /** Arguments of the notes_* commands that address `kind` for this request. */
-export function noteTargetArgs(request: NoteEditorRequest, kind: NoteKind): Record<string, unknown> {
+export function noteTargetArgs(request: NoteEditorRequest, level: NoteLevel): Record<string, unknown> {
   if (request.target) return { ...request.target.args, kind: request.target.kind };
-  const args: Record<string, unknown> = { kind, trackId: request.track?.id };
+  const kind: NoteKind = level === "version" ? "track" : level;
+  const args: Record<string, unknown> = { kind, trackId: request.track?.id, ...(level === "version" ? { versionOnly: true } : {}) };
   if (kind === "playlist_entry") {
     args.playlistId = request.playlistId;
     if (request.occurrenceId) args.occurrenceId = request.occurrenceId;
@@ -49,5 +50,6 @@ export function trackEditorContext(request: NoteEditorRequest) {
     inPlaylist: Boolean(request.playlistId) && (Boolean(request.occurrenceId) || typeof request.position === "number" && request.position >= 0),
     hasAlbum: Boolean(track?.album?.trim()),
     hasArtist: Boolean(track?.artist?.trim()),
+    hasVersion: Boolean(track?.id),
   };
 }

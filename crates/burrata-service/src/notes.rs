@@ -3,9 +3,14 @@
 //! order used to show every note that applies to a playing track.
 //!
 //! Keys: `track` = the recording identity (so one note covers every source of
-//! the same recording); `artist` = `name:<normalized primary artist>` and
-//! `album` = `album:<normalized album artist>|<normalized album>` (an
-//! explicit `mb:<id>` key is also accepted); `playlist` = collection id;
+//! the same recording), or `version:<track id>` for a note bound to that one
+//! source version (`versionOnly`); `artist` = `mb:<MusicBrainz artist id>` when
+//! the track (or `musicbrainzId`) resolves one, else `name:<normalized primary
+//! artist>`; `album` = `mb:<MusicBrainz release-group id>` when resolvable, else
+//! `album:<normalized album artist>|<normalized album>`. Name keys keep working:
+//! an existing note under any candidate key is the one that is read, edited and
+//! deleted, and a note written under an MusicBrainz key records a name alias so
+//! tracks that only know the name still find it. `playlist` = collection id;
 //! `playlist_entry` = `<collection id>/<occurrence id>`.
 use crate::{
     args::{cursor_arg, optional_str_arg, usize_arg, MAX_PAGE},
@@ -14,7 +19,10 @@ use crate::{
 };
 use burrata_core::models::Track;
 use burrata_store::storage::{
-    notes::{entry_note_key, is_note_kind, Note},
+    notes::{
+        entry_note_key, is_note_kind, is_version_key, mb_album_key, mb_artist_key_for,
+        version_note_key, Note,
+    },
     Store,
 };
 use serde_json::{json, Value};
@@ -47,6 +55,8 @@ pub struct TrackRefs {
     pub artist: String,
     pub album: Option<String>,
     pub album_artist: Option<String>,
+    /// Track provenance, the source of MusicBrainz ids for artist/album keys.
+    pub provenance: Value,
 }
 
 impl From<&Track> for TrackRefs {
@@ -57,8 +67,75 @@ impl From<&Track> for TrackRefs {
             artist: track.artist.clone(),
             album: track.album.clone(),
             album_artist: track.album_artist.clone(),
+            provenance: track.provenance.clone(),
         }
     }
+}
+
+fn valid_mb_id(id: &str) -> Option<String> {
+    uuid::Uuid::parse_str(id.trim())
+        .ok()
+        .map(|id| format!("mb:{}", id.hyphenated()))
+}
+
+/// Candidate keys of an artist/album note, preferred first: the MusicBrainz key
+/// when resolvable, keys recorded as aliases of the name key, then the name key.
+fn candidate_keys(
+    store: &Store,
+    kind: &str,
+    mb: Option<String>,
+    name: Option<String>,
+) -> Vec<String> {
+    let mut keys: Vec<String> = Vec::new();
+    let mut push = |key: String| {
+        if !keys.contains(&key) {
+            keys.push(key);
+        }
+    };
+    if let Some(mb) = mb {
+        push(mb);
+    }
+    if let Some(name) = name {
+        for alias in store.note_key_aliases(kind, &name).unwrap_or_default() {
+            push(alias);
+        }
+        push(name);
+    }
+    keys
+}
+
+fn artist_candidates(
+    store: &Store,
+    artist: &str,
+    provenance: &Value,
+    mb_id: Option<&str>,
+) -> Vec<String> {
+    let mb = mb_id
+        .and_then(valid_mb_id)
+        .or_else(|| mb_artist_key_for(artist, provenance));
+    candidate_keys(store, "artist", mb, artist_key(artist))
+}
+
+fn album_candidates(
+    store: &Store,
+    artist: &str,
+    album: &str,
+    provenance: &Value,
+    mb_id: Option<&str>,
+) -> Vec<String> {
+    let mb = mb_id
+        .and_then(valid_mb_id)
+        .or_else(|| mb_album_key(provenance));
+    candidate_keys(store, "album", mb, album_key(artist, album))
+}
+
+/// The first candidate that already has a note, else the preferred (first) one.
+fn settled_key(store: &Store, kind: &str, candidates: &[String]) -> Option<String> {
+    candidates
+        .iter()
+        .find(|key| matches!(store.get_note(kind, key), Ok(Some(_))))
+        .or_else(|| candidates.first())
+        .cloned()
 }
 
 /// Targets that apply to a track, most specific first. `playlist` is the
@@ -91,7 +168,8 @@ pub fn targets_for_refs(
     Ok(targets)
 }
 
-/// Track, album and artist targets of a track.
+/// Version, track, album and artist targets of a track, most specific first.
+/// Album and artist yield every candidate key (MusicBrainz and name based).
 fn track_level_targets(store: &Store, track: &TrackRefs) -> Result<Vec<NoteTarget>, CommandError> {
     let mut targets = Vec::new();
     let recording = store
@@ -99,12 +177,17 @@ fn track_level_targets(store: &Store, track: &TrackRefs) -> Result<Vec<NoteTarge
         .map_err(|_| CommandError::invalid_argument("Track not found"))?;
     targets.push(NoteTarget {
         kind: "track".into(),
+        key: version_note_key(&track.id),
+        label: format!("{} (this version)", refs_label(track)),
+    });
+    targets.push(NoteTarget {
+        kind: "track".into(),
         key: recording,
         label: refs_label(track),
     });
     if let Some(album) = track.album.as_deref() {
         let artist = track.album_artist.as_deref().unwrap_or(&track.artist);
-        if let Some(key) = album_key(artist, album) {
+        for key in album_candidates(store, artist, album, &track.provenance, None) {
             targets.push(NoteTarget {
                 kind: "album".into(),
                 key,
@@ -112,7 +195,7 @@ fn track_level_targets(store: &Store, track: &TrackRefs) -> Result<Vec<NoteTarge
             });
         }
     }
-    if let Some(key) = artist_key(&track.artist) {
+    for key in artist_candidates(store, &track.artist, &track.provenance, None) {
         targets.push(NoteTarget {
             kind: "artist".into(),
             key,
@@ -138,6 +221,16 @@ fn playlist_target(store: &Store, playlist_id: &str) -> Result<NoteTarget, Comma
 
 fn text(a: &Value, key: &str, max: usize) -> Result<Option<String>, CommandError> {
     crate::args::optional_str_arg(a, key, max)
+}
+
+fn bool_flag(a: &Value, key: &str) -> Result<bool, CommandError> {
+    match a.get(key) {
+        None | Some(Value::Null) => Ok(false),
+        Some(Value::Bool(value)) => Ok(*value),
+        Some(_) => Err(CommandError::invalid_argument(format!(
+            "{key} must be a boolean"
+        ))),
+    }
 }
 
 fn track_arg(store: &Store, a: &Value) -> Result<Option<Track>, CommandError> {
@@ -196,23 +289,34 @@ pub fn resolve_target(store: &Store, a: &Value) -> Result<NoteTarget, CommandErr
     let track = track_arg(store, a)?;
     let target = match kind.as_str() {
         "track" => {
+            let version_only = bool_flag(a, "versionOnly")?;
             let key = match (explicit, &track) {
                 (Some(key), _) => key,
+                (None, Some(track)) if version_only => version_note_key(&track.id),
                 (None, Some(track)) => store
                     .recording_id(&track.id)
                     .map_err(|_| CommandError::invalid_argument("Track not found"))?,
                 _ => return Err(CommandError::invalid_argument("trackId is required")),
             };
-            NoteTarget {
-                kind,
-                key,
-                label: track.as_ref().map(track_label).unwrap_or_default(),
+            let mut label = track.as_ref().map(track_label).unwrap_or_default();
+            if is_version_key(&key) && !label.is_empty() {
+                label.push_str(" (this version)");
             }
+            NoteTarget { kind, key, label }
         }
         "artist" => {
             let name = text(a, "artist", 300)?.or(track.as_ref().map(|t| t.artist.clone()));
+            let provenance = track
+                .as_ref()
+                .map(|t| &t.provenance)
+                .unwrap_or(&Value::Null);
+            let mb_id = text(a, "musicbrainzId", 100)?;
+            let candidates = name
+                .as_deref()
+                .map(|name| artist_candidates(store, name, provenance, mb_id.as_deref()))
+                .unwrap_or_default();
             let key = explicit
-                .or_else(|| name.as_deref().and_then(artist_key))
+                .or_else(|| settled_key(store, "artist", &candidates))
                 .ok_or_else(|| CommandError::invalid_argument("artist or trackId is required"))?;
             NoteTarget {
                 kind,
@@ -228,8 +332,17 @@ pub fn resolve_target(store: &Store, a: &Value) -> Result<NoteTarget, CommandErr
                     .as_ref()
                     .map(|t| t.album_artist.clone().unwrap_or_else(|| t.artist.clone())))
                 .unwrap_or_default();
+            let provenance = track
+                .as_ref()
+                .map(|t| &t.provenance)
+                .unwrap_or(&Value::Null);
+            let mb_id = text(a, "musicbrainzId", 100)?;
+            let candidates = album
+                .as_deref()
+                .map(|name| album_candidates(store, &artist, name, provenance, mb_id.as_deref()))
+                .unwrap_or_default();
             let key = explicit
-                .or_else(|| album.as_deref().and_then(|name| album_key(&artist, name)))
+                .or_else(|| settled_key(store, "album", &candidates))
                 .ok_or_else(|| {
                     CommandError::invalid_argument("album or trackId with an album is required")
                 })?;
@@ -334,12 +447,20 @@ pub fn markers_for_rows(
             per_row.push(Vec::new());
             continue;
         };
+        // MusicBrainz ids come from the stored track's provenance.
+        let provenance = store
+            .get_track(&id)
+            .ok()
+            .flatten()
+            .map(|track| track.provenance)
+            .unwrap_or(Value::Null);
         let refs = TrackRefs {
             id,
             title: field("title").unwrap_or_default(),
             artist,
             album: field("album"),
             album_artist: field("albumArtist"),
+            provenance,
         };
         let occurrence = row
             .get("position")
@@ -366,14 +487,18 @@ pub fn markers_for_rows(
     Ok(per_row
         .into_iter()
         .map(|targets| {
-            let has = |kind: &str| {
-                targets
-                    .iter()
-                    .any(|t| t.kind == kind && existing.contains(&(t.kind.clone(), t.key.clone())))
+            let has_where = |kind: &str, version: Option<bool>| {
+                targets.iter().any(|t| {
+                    t.kind == kind
+                        && version.is_none_or(|version| is_version_key(&t.key) == version)
+                        && existing.contains(&(t.kind.clone(), t.key.clone()))
+                })
             };
+            let has = |kind: &str| has_where(kind, None);
             json!({
                 "entry": has("playlist_entry"),
-                "track": has("track"),
+                "track": has_where("track", Some(false)),
+                "version": has_where("track", Some(true)),
                 "album": has("album"),
                 "artist": has("artist"),
             })
@@ -503,7 +628,41 @@ pub fn set_note_value(store: &Store, a: &Value) -> Result<Value, CommandError> {
     let note = store
         .set_note(&target.kind, &target.key, &target.label, body, position)
         .map_err(invalid_or_failed)?;
+    record_name_alias(store, a, &target);
     Ok(json!({"note": note_json(note)}))
+}
+
+/// A note stored under a MusicBrainz key remembers the name key of the same
+/// artist/album, so tracks without MusicBrainz data still find it.
+fn record_name_alias(store: &Store, a: &Value, target: &NoteTarget) {
+    if !target.key.starts_with("mb:") || !matches!(target.kind.as_str(), "artist" | "album") {
+        return;
+    }
+    let track = track_arg(store, a).ok().flatten();
+    let name_key = if target.kind == "artist" {
+        text(a, "artist", 300)
+            .ok()
+            .flatten()
+            .or(track.as_ref().map(|t| t.artist.clone()))
+            .and_then(|name| artist_key(&name))
+    } else {
+        let album = text(a, "album", 300)
+            .ok()
+            .flatten()
+            .or(track.as_ref().and_then(|t| t.album.clone()));
+        let artist = text(a, "albumArtist", 300)
+            .ok()
+            .flatten()
+            .or(text(a, "artist", 300).ok().flatten())
+            .or(track
+                .as_ref()
+                .map(|t| t.album_artist.clone().unwrap_or_else(|| t.artist.clone())))
+            .unwrap_or_default();
+        album.and_then(|album| album_key(&artist, &album))
+    };
+    if let Some(name_key) = name_key {
+        let _ = store.add_note_key_alias(&target.kind, &name_key, &target.key);
+    }
 }
 
 /// `delete_note`; with `dryRun` only reports what would be deleted.
@@ -585,7 +744,11 @@ pub fn level_label(kind: &str) -> &'static str {
 }
 
 pub fn note_json(note: Note) -> Value {
-    let level = level_label(&note.target_kind);
+    let level = if note.target_kind == "track" && is_version_key(&note.target_key) {
+        "This version only"
+    } else {
+        level_label(&note.target_kind)
+    };
     let mut value = serde_json::to_value(&note).unwrap_or_else(|_| json!({}));
     value["level"] = json!(level);
     value
@@ -825,11 +988,11 @@ mod tests {
         let markers = markers_for_rows(&store, &rows, Some(&playlist.id)).unwrap();
         assert_eq!(
             markers[0],
-            json!({"entry":false,"track":true,"album":false,"artist":true})
+            json!({"entry":false,"version":false,"track":true,"album":false,"artist":true})
         );
         assert_eq!(
             markers[1],
-            json!({"entry":true,"track":true,"album":false,"artist":true})
+            json!({"entry":true,"version":false,"track":true,"album":false,"artist":true})
         );
         assert_eq!(markers[2]["entry"], false);
         let unknown = markers_for_rows(
@@ -903,5 +1066,128 @@ mod tests {
         assert!(resolve_target(&store, &json!({"kind":"album","artist":"A"})).is_err());
         assert!(resolve_target(&store, &json!({"kind":"album","trackId":track.id})).is_ok());
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn version_only_notes_bind_to_one_source_and_show_before_the_track_note() {
+        let (dir, store, track) = store_with_track();
+        let other = Track {
+            id: "spotify:abc".into(),
+            provider: "spotify".into(),
+            provider_id: "abc".into(),
+            ..track.clone()
+        };
+        store.save_track(&other).unwrap();
+        let version = set_note_value(
+            &store,
+            &json!({"kind": "track", "trackId": track.id, "versionOnly": true, "body": "live cut"}),
+        )
+        .unwrap();
+        assert_eq!(version["note"]["level"], "This version only");
+        assert_eq!(version["note"]["targetKey"], "version:youtube:aaaaaaaaaaa");
+        set_note_value(
+            &store,
+            &json!({"kind": "track", "trackId": track.id, "body": "about the recording"}),
+        )
+        .unwrap();
+        // The track note and the version note are distinct notes.
+        let stack = applicable_notes(&store, &json!({"trackId": track.id})).unwrap();
+        let bodies: Vec<&str> = stack.iter().map(|n| n["body"].as_str().unwrap()).collect();
+        assert_eq!(bodies, ["live cut", "about the recording"]);
+        // Another source of the same recording shares the track note, not the version note.
+        let get = get_notes_value(
+            &store,
+            &json!({"kind": "track", "trackId": other.id, "versionOnly": true}),
+        )
+        .unwrap();
+        assert!(get["note"].is_null());
+        let markers = markers_for_rows(
+            &store,
+            &[json!({"trackId": track.id, "artist": track.artist})],
+            None,
+        )
+        .unwrap();
+        assert_eq!(markers[0]["version"], true);
+        assert_eq!(markers[0]["track"], true);
+        // Delete addresses only the version note.
+        let deleted = delete_note_value(
+            &store,
+            &json!({"kind": "track", "trackId": track.id, "versionOnly": true}),
+        )
+        .unwrap();
+        assert_eq!(deleted["deleted"], true);
+        assert!(
+            get_notes_value(&store, &json!({"kind": "track", "trackId": track.id})).unwrap()
+                ["note"]
+                .is_object()
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    const MB_ARTIST: &str = "11111111-2222-4333-8444-555555555555";
+    const MB_GROUP: &str = "66666666-7777-4888-9999-aaaaaaaaaaaa";
+
+    #[test]
+    fn artist_and_album_notes_prefer_musicbrainz_keys_and_keep_name_keys_working() {
+        let (dir, store, track) = store_with_track();
+        // A track from another source for the same artist/album with no MusicBrainz data.
+        let plain = Track {
+            id: "local:plain".into(),
+            provider: "local".into(),
+            provider_id: "plain".into(),
+            artist: "Fred again..".into(),
+            ..track.clone()
+        };
+        store.save_track(&plain).unwrap();
+        // An old name-keyed note keeps being read and edited, never re-keyed.
+        let old = set_note_value(
+            &store,
+            &json!({"kind": "artist", "artist": "Fred again..", "body": "old name note"}),
+        )
+        .unwrap();
+        assert_eq!(old["note"]["targetKey"], "name:fred again");
+        let mut mb_track = Track {
+            id: "musicbrainz:rec".into(),
+            provider: "musicbrainz".into(),
+            provider_id: "rec".into(),
+            ..track.clone()
+        };
+        mb_track.provenance = json!({
+            "releaseGroupId": MB_GROUP,
+            "artistCredits": [{"name": "Fred again..", "id": MB_ARTIST}],
+        });
+        store.save_track(&mb_track).unwrap();
+        let edited = set_note_value(
+            &store,
+            &json!({"kind": "artist", "trackId": mb_track.id, "body": "edited"}),
+        )
+        .unwrap();
+        assert_eq!(edited["note"]["targetKey"], "name:fred again");
+        assert_eq!(edited["note"]["body"], "edited");
+        // With no existing note an MB-resolvable track writes the MusicBrainz key
+        // and records the name alias.
+        let album = set_note_value(
+            &store,
+            &json!({"kind": "album", "trackId": mb_track.id, "body": "album note"}),
+        )
+        .unwrap();
+        assert_eq!(album["note"]["targetKey"], format!("mb:{MB_GROUP}"));
+        let plain_stack = applicable_notes(&store, &json!({"trackId": plain.id})).unwrap();
+        assert!(plain_stack.iter().any(|n| n["body"] == "album note"));
+        let explicit = set_note_value(
+            &store,
+            &json!({"kind": "artist", "artist": "Someone Else", "musicbrainzId": MB_ARTIST.to_uppercase(), "body": "x"}),
+        )
+        .unwrap();
+        assert_eq!(explicit["note"]["targetKey"], format!("mb:{MB_ARTIST}"));
+        assert!(set_note_value(
+            &store,
+            &json!({"kind": "artist", "artist": "Q", "musicbrainzId": "nope", "body": "x"})
+        )
+        .unwrap()["note"]["targetKey"]
+            .as_str()
+            .unwrap()
+            .starts_with("name:"));
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

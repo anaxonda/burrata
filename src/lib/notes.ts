@@ -19,20 +19,24 @@ export type Note = {
 /** A track note pinned to a time on the progress bar. */
 export type NoteAnchor = { id: string; positionSeconds: number; body: string };
 
-export type NoteMarkerSet = { entry: boolean; track: boolean; album: boolean; artist: boolean };
-export const NO_MARKERS: NoteMarkerSet = { entry: false, track: false, album: false, artist: false };
+/** `version` is a track note bound to this one source version (absent from older servers). */
+export type NoteMarkerSet = { entry: boolean; track: boolean; album: boolean; artist: boolean; version?: boolean };
+export const NO_MARKERS: NoteMarkerSet = { entry: false, track: false, album: false, artist: false, version: false };
 
 export const NOTES_CHANGED_EVENT = "notes-changed";
 
 /** Where a note is shown. Colour and shape both differ so no legend is needed. */
-export type MarkerKind = "entry" | "track" | "album" | "artist";
-export const MARKER_GLYPH: Record<MarkerKind, string> = { entry: "▣", track: "✎", album: "●", artist: "●" };
+export type MarkerKind = "entry" | "version" | "track" | "album" | "artist";
+export const MARKER_GLYPH: Record<MarkerKind, string> = { entry: "▣", version: "◆", track: "✎", album: "●", artist: "●" };
 export const MARKER_LABEL: Record<MarkerKind, string> = {
   entry: "Note about this playlist entry",
+  version: "Note about this version of the track only",
   track: "Note about this track",
   album: "Note about this album",
   artist: "Note about this artist",
 };
+/** A note level the editor offers: a note kind, or the version-only flavour of a track note. */
+export type NoteLevel = NoteKind | "version";
 export const LEVEL_LABEL: Record<NoteKind, string> = {
   playlist_entry: "Only in this playlist",
   playlist: "Playlist",
@@ -44,28 +48,34 @@ export const LEVEL_LABEL: Record<NoteKind, string> = {
 /** Markers a row shows, in reading order (entry marker leads the row). */
 export function activeMarkers(set: NoteMarkerSet | undefined): MarkerKind[] {
   if (!set) return [];
-  return (["entry", "track", "album", "artist"] as const).filter(kind => set[kind]);
+  return (["entry", "version", "track", "album", "artist"] as const).filter(kind => set[kind]);
 }
 
-export const markerNoteKind = (kind: MarkerKind): NoteKind => (kind === "entry" ? "playlist_entry" : kind);
+export const markerNoteKind = (kind: MarkerKind): NoteKind => (kind === "entry" ? "playlist_entry" : kind === "version" ? "track" : kind);
 
-export type NoteLevelChoice = { kind: NoteKind; label: string; description: string };
+/** Whether a stored note is the version-only flavour of a track note. */
+export const isVersionNote = (note: Pick<Note, "targetKind" | "targetKey">): boolean => note.targetKind === "track" && note.targetKey.startsWith("version:");
+/** The editor level a stored note belongs to. */
+export const noteLevelOf = (note: Pick<Note, "targetKind" | "targetKey">): NoteLevel => (isVersionNote(note) ? "version" : note.targetKind);
+
+export type NoteLevelChoice = { kind: NoteLevel; label: string; description: string };
 
 /**
  * Levels the editor offers for a track. In a playlist the entry level is
  * offered first and is the default ("Only in this playlist"); elsewhere the
  * track is the default.
  */
-export function noteLevelChoices(context: { inPlaylist: boolean; hasAlbum: boolean; hasArtist: boolean }): NoteLevelChoice[] {
+export function noteLevelChoices(context: { inPlaylist: boolean; hasAlbum: boolean; hasArtist: boolean; hasVersion?: boolean }): NoteLevelChoice[] {
   const choices: NoteLevelChoice[] = [];
   if (context.inPlaylist) choices.push({ kind: "playlist_entry", label: "Only in this playlist", description: "Why this track is in this list; not shown elsewhere" });
   choices.push({ kind: "track", label: context.inPlaylist ? "About this track (everywhere)" : "This track", description: "Shown wherever this recording appears, from any source" });
+  if (context.hasVersion) choices.push({ kind: "version", label: "This version only", description: "Bound to this source or edition of the track (e.g. this live cut or remaster); other sources do not show it" });
   if (context.hasAlbum) choices.push({ kind: "album", label: "The album", description: "Shown on every track of this album" });
   if (context.hasArtist) choices.push({ kind: "artist", label: "The artist", description: "Shown on the artist and all their tracks" });
   return choices;
 }
 
-export function defaultNoteLevel(context: { inPlaylist: boolean }): NoteKind {
+export function defaultNoteLevel(context: { inPlaylist: boolean }): NoteLevel {
   return context.inPlaylist ? "playlist_entry" : "track";
 }
 
@@ -219,7 +229,7 @@ export async function notedTrackIds(tracks: readonly Track[], options: { include
     const sets = (await noteMarkers(chunk.map(track => noteRowRef(track)))) ?? [];
     chunk.forEach((track, index) => {
       const set = sets[index];
-      if (set && (set.track || set.entry || (options.includeAlbum && set.album))) noted.add(track.id);
+      if (set && (set.track || set.version || set.entry || (options.includeAlbum && set.album))) noted.add(track.id);
     });
   }
   return noted;
