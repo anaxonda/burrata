@@ -4912,7 +4912,7 @@ impl Store {
                     // in a rowid subquery (as the library text filter does).
                     let revision = crate::track_sort_sql::AVAILABILITY_MASK_REVISION;
                     let separator = u32::from(LISTING_SEARCH_SEPARATOR);
-                    let folded = format!("COALESCE(CASE WHEN l.sort_projection_revision={revision} THEN l.search_text END,(SELECT lower(COALESCE(json_extract(sl.metadata,'$.title'),''))||char({separator}) FROM catalog_listings sl WHERE sl.rowid=l.rowid))");
+                    let folded = format!("COALESCE(CASE WHEN l.sort_projection_revision={revision} THEN l.search_text END,(SELECT search_fold(COALESCE(json_extract(sl.metadata,'$.title'),''))||char({separator}) FROM catalog_listings sl WHERE sl.rowid=l.rowid))");
                     let title = format!(
                         "(' '||substr({folded},1,instr({folded},char({separator}))-1)||' ')"
                     );
@@ -4976,11 +4976,11 @@ impl Store {
             let separator = u32::from(LISTING_SEARCH_SEPARATOR);
             let fallback_text = ["title", "artist", "album", "version", "genre"]
                 .iter()
-                .map(|field| format!("unicode_lower(COALESCE(json_extract({fallback_json},'$.{field}'),''))||char({separator})"))
+                .map(|field| format!("search_fold(COALESCE(json_extract({fallback_json},'$.{field}'),''))||char({separator})"))
                 .collect::<Vec<_>>()
                 .join("||");
             conditions.push(format!("instr(COALESCE(CASE WHEN l.sort_projection_revision={search_revision} THEN l.search_text END,(SELECT {fallback_text} FROM catalog_listings sl JOIN recordings sr ON sr.id=sl.recording_id WHERE sl.rowid=l.rowid)),?)>0"));
-            let q = crate::track_sort_text::lowercase(query.trim())
+            let q = burrata_core::text_fold::search_fold(query.trim())
                 .replace(LISTING_SEARCH_SEPARATOR, "");
             values.push(q.into());
         }
@@ -5826,7 +5826,7 @@ impl Store {
         let terms = terms
             .iter()
             .map(|term| {
-                crate::track_sort_text::lowercase(term.trim()).replace(
+                burrata_core::text_fold::search_fold(term.trim()).replace(
                     [LISTING_SEARCH_SEPARATOR, LISTING_SEARCH_CREDITS_MARKER],
                     "",
                 )
@@ -5846,7 +5846,7 @@ impl Store {
             .collect::<Vec<_>>();
         let fallback_filter = terms
             .iter()
-            .map(|_| format!("instr(unicode_lower({effective}),?)>0"))
+            .map(|_| format!("instr(search_fold({effective}),?)>0"))
             .collect::<Vec<_>>();
         let (stored_filter, fallback_filter) = if terms.is_empty() {
             ("1".to_owned(), "1".to_owned())
@@ -8269,13 +8269,13 @@ impl Store {
         let mut values = Vec::<rusqlite::types::Value>::new();
         if let Some(query) = query.filter(|value| !value.trim().is_empty()) {
             conditions.push(format!(
-                "(instr(unicode_lower(COALESCE(json_extract({track_json},'$.title'),'')),?)>0
-                OR instr(unicode_lower(COALESCE(json_extract({track_json},'$.artist'),'')),?)>0
-                OR instr(unicode_lower(COALESCE(json_extract({track_json},'$.album'),'')),?)>0
-                OR instr(unicode_lower(COALESCE(json_extract({track_json},'$.version'),'')),?)>0
-                OR instr(unicode_lower(COALESCE(json_extract({track_json},'$.genre'),'')),?)>0)"
+                "(instr(search_fold(COALESCE(json_extract({track_json},'$.title'),'')),?)>0
+                OR instr(search_fold(COALESCE(json_extract({track_json},'$.artist'),'')),?)>0
+                OR instr(search_fold(COALESCE(json_extract({track_json},'$.album'),'')),?)>0
+                OR instr(search_fold(COALESCE(json_extract({track_json},'$.version'),'')),?)>0
+                OR instr(search_fold(COALESCE(json_extract({track_json},'$.genre'),'')),?)>0)"
             ));
-            let query = crate::track_sort_text::lowercase(query.trim());
+            let query = burrata_core::text_fold::search_fold(query.trim());
             values.extend([
                 query.clone().into(),
                 query.clone().into(),
@@ -9954,7 +9954,7 @@ fn listing_search_text_with_credits(
     let mut text = String::new();
     for field in LISTING_SEARCH_FIELDS {
         if let Some(value) = fields.get(field).and_then(serde_json::Value::as_str) {
-            text.push_str(&crate::track_sort_text::lowercase(value));
+            text.push_str(&burrata_core::text_fold::search_fold(value));
         }
         text.push(LISTING_SEARCH_SEPARATOR);
     }
@@ -9980,7 +9980,7 @@ fn listing_search_credits(metadata: &serde_json::Value) -> String {
                         .and_then(serde_json::Value::as_str)
                 });
             if let Some(name) = name.map(str::trim).filter(|name| !name.is_empty()) {
-                let folded = crate::track_sort_text::lowercase(name).replace(
+                let folded = burrata_core::text_fold::search_fold(name).replace(
                     [LISTING_SEARCH_SEPARATOR, LISTING_SEARCH_CREDITS_MARKER],
                     " ",
                 );
@@ -12249,6 +12249,103 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn library_search_is_accent_insensitive_and_rebuilds_stale_rows() {
+        let (_dir, store) = db();
+        let song = |id: &str, title: &str, artist: &str| Track {
+            title: title.into(),
+            artist: artist.into(),
+            ..track(id, "")
+        };
+        store
+            .save_library_tracks(&[
+                song("rosalia", "Malamente", "ROSALÍA"),
+                song("beyonce", "Halo", "Beyoncé"),
+                song("other", "Unrelated", "Someone Else"),
+            ])
+            .unwrap();
+        let page = |query: &str| {
+            store
+                .list_tracks_page(
+                    "library",
+                    None,
+                    50,
+                    0,
+                    Some(query),
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+                .unwrap()
+                .0
+                .into_iter()
+                .map(|track| track.title)
+                .collect::<Vec<_>>()
+        };
+        let words = |query: &str| {
+            store
+                .search_library_tracks(&[query.to_owned()], 30, 0)
+                .unwrap()
+                .1
+        };
+        let check = |label: &str| {
+            for query in ["rosalia", "Rosalia", "ROSALIA", "Rosalía", "rosalía"] {
+                assert_eq!(page(query), ["Malamente"], "{label} page {query}");
+                assert_eq!(words(query), 1, "{label} words {query}");
+            }
+            assert_eq!(page("beyonce"), ["Halo"], "{label}");
+            assert_eq!(words("beyonce"), 1, "{label}");
+            assert_eq!(words("Beyoncé"), 1, "{label}");
+        };
+        // Before any backfill the SQL fallback folds the metadata too.
+        check("fallback");
+        while store.backfill_sort_availability_batch(500).unwrap() != 0 {}
+        check("stored");
+        let stored: String = store
+            .connection
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT search_text FROM catalog_listings WHERE id='fixture:rosalia'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(
+            stored.contains("rosalia") && !stored.contains('í'),
+            "{stored:?}"
+        );
+
+        // Rows written under the previous projection revision (accent-bearing text) rebuild.
+        let current = crate::track_sort_sql::AVAILABILITY_MASK_REVISION;
+        store
+            .connection
+            .lock()
+            .unwrap()
+            .execute(
+                "UPDATE catalog_listings SET sort_projection_revision=?1,sort_availability_revision=?1,search_text=lower(json_extract(metadata,'$.title'))||char(31)||lower(json_extract(metadata,'$.artist'))||char(31)||char(31)||char(31)||char(31)||char(31)||char(30)",
+                [current - 1],
+            )
+            .unwrap();
+        check("stale");
+        while store.backfill_sort_availability_batch(500).unwrap() != 0 {}
+        check("rebuilt");
+        let revisions: i64 = store
+            .connection
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT COUNT(*) FROM catalog_listings WHERE in_library=1 AND sort_projection_revision=?1",
+                [current],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(revisions, 3);
     }
 
     #[test]

@@ -22,11 +22,6 @@
       "text": "𐐀 Tune",
       "query": "𐐨",
       "matches": true
-    },
-    {
-      "text": "Café",
-      "query": "cafe",
-      "matches": false
     }
   ],
   "sortCases": [

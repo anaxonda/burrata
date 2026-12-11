@@ -56,6 +56,17 @@ pub fn register_sqlite(connection: &Connection) -> std::result::Result<(), Strin
             },
         )
         .map_err(|error| error.to_string())?;
+    connection
+        .create_scalar_function(
+            "search_fold",
+            1,
+            FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
+            |context| {
+                let value: Option<String> = context.get(0)?;
+                Ok(value.map(|value| burrata_core::text_fold::search_fold(&value)))
+            },
+        )
+        .map_err(|error| error.to_string())?;
     Ok(())
 }
 
