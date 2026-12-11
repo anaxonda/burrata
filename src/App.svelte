@@ -205,6 +205,9 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import type { RadioStation, RadioTrackMetadata } from "./RadioView.svelte";
   import PlaybackQuality from "./PlaybackQuality.svelte";
   import PlayerOverflowMenu, { type OverflowItem } from "./PlayerOverflowMenu.svelte";
+  import OutputSelector from "./OutputSelector.svelte";
+  import WebOfferBanner from "./WebOfferBanner.svelte";
+  import { webDevice } from "./lib/web-device.svelte";
   import { playbarTier, playbarInline, phoneNowPlayingInline } from "./lib/playbar-layout";
   import LoudnessSettings from "./LoudnessSettings.svelte";
   import RemoteServerSettings from "./RemoteServerSettings.svelte";
@@ -1048,6 +1051,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     add("queue", { id: "queue", icon: "☰", label: "Queue and chapters", pressed: showQueue, onSelect: () => openPlayerPanel(showQueue ? null : "queue") });
     add("lyrics", { id: "lyrics", icon: "🎤", label: "Fullscreen lyrics", disabled: !playingTrack, onSelect: () => { showFullscreenLyrics = true; } });
     add("info", { id: "info", icon: "ⓘ", label: "Track details", disabled: !playingTrack, onSelect: () => openPlayerPanel("info") });
+    if (webDevice.active && playingTrack && !playingRadioStation) { const id = playingTrack.id; items.push({ id: "downloadHere", icon: "↓", label: "Download to this device", onSelect: () => { void webDevice.downloadTrack(id); } }); }
     return items;
   });
   function readLayoutWidth(kind: "sidebar" | "info", fallback: number) {
@@ -10124,6 +10128,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
   });
   // ---- Phone layout (single breakpoint, see phone-layout.css) -----------------
   const phone = $derived(isPhone());
+  $effect(() => { const failure = webDevice.error; if (failure) { error = failure; untrack(() => { webDevice.error = ""; }); } });
   const phoneNowPlaying = $derived(phone && showFullNowPlaying);
   let phoneMoreOpen = $state(false), phoneToolsOpen = $state(false);
   const phoneTab = $derived(phoneMoreOpen ? "more" : view === "search" ? "search" : view === "radio" ? "radio" : view === "history" ? "home" : view === "library" ? "library" : null);
@@ -11557,7 +11562,8 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
   {/if}
   {#if phone && showFullNowPlaying}<div class="phone-sheet-handle phone-np-handle" use:dragToDismiss={{ onDismiss: () => { showFullNowPlaying = false; }, sheetSelector: ".now-playing-view" }}><button type="button" aria-label="Close Now Playing" onclick={() => { showFullNowPlaying = false; }}><svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></button></div>{/if}
   <PhoneTabs active={phoneTab} moreOpen={phoneMoreOpen} badge={ytSupportBadge} onSelect={selectPhoneTab} />
-  <footer id="burrata-playback-controls" class:immersive-hidden={immersedNowPlaying && !playerRevealed && !showQueue && !showPlayingInfo} aria-label="Playback controls" class="player" class:compact={settings.compactPlaybackBar === true} class:radio-live={liveRadioPlayback} data-tier={playbarLayout} bind:offsetHeight={playerHeight} bind:clientWidth={playerWidth}>
+  <footer id="burrata-playback-controls" class:immersive-hidden={immersedNowPlaying && !playerRevealed && !showQueue && !showPlayingInfo} aria-label="Playback controls" class="player" class:has-offer={Boolean(webDevice.other)} class:compact={settings.compactPlaybackBar === true} class:radio-live={liveRadioPlayback} data-tier={playbarLayout} bind:offsetHeight={playerHeight} bind:clientWidth={playerWidth}>
+    <WebOfferBanner />
     <div class="now-playing">
       <button class="now-playing-open click-info" aria-label="Show playing track information" disabled={!playingTrack} oncontextmenu={openPlaybarDisplay} onclick={() => { infoTrack = null; if (phone) { openPlayerPanel(null); showFullNowPlaying = Boolean(playingTrack); } else openPlayerPanel("info"); }}>
       <div class="mini-art">
@@ -11593,7 +11599,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
         {#if barShows("autoplayRadio")}<button class="transport-mode" aria-label="Autoplay radio after queue" title={autoQueueRadio ? "Autoplay radio: on. Turn off related tracks after the queue." : "Autoplay radio: off. Turn on related tracks after the queue."} aria-pressed={autoQueueRadio} class:active={autoQueueRadio} onclick={()=>autoQueueRadio=!autoQueueRadio}>∞ Radio</button>{/if}
         {#if barShows("previous")}<button title="Previous recording" aria-label="Previous recording" onclick={() => { void advanceQueue(-1); }}>⏮</button>{/if}
         <button class="play-button" class:buffering={playbackLoading} aria-busy={playbackLoading} aria-label={playbackLoading ? "Pause loading playback" : paused ? "Play" : "Pause"} title={playbackLoading ? `${playbackLoadingLabel} · click to pause` : paused ? "Play" : "Pause"} onclick={toggleCurrentPlayback}>
-          <span class="play-button-icon" aria-hidden="true">{playbackLoading ? "Ⅱ" : paused ? "▶" : "Ⅱ"}</span>
+          <span class="play-button-icon" aria-hidden="true">{#if phone}<svg width="26" height="26" viewBox="0 0 24 24" fill="currentColor">{#if playbackLoading || !paused}<rect x="6" y="4.5" width="4" height="15" rx="1"/><rect x="14" y="4.5" width="4" height="15" rx="1"/>{:else}<path d="M7 4.8v14.4a1 1 0 0 0 1.5.86l11.6-7.2a1 1 0 0 0 0-1.72L8.5 3.94A1 1 0 0 0 7 4.8z"/>{/if}</svg>{:else}{playbackLoading ? "Ⅱ" : paused ? "▶" : "Ⅱ"}{/if}</span>
           {#if playbackLoading}
             <svg class="play-button-loading-ring" width="30" height="30" viewBox="0 0 30 30" aria-hidden="true" focusable="false">
               <path d="M15 2.5a12.5 12.5 0 0 1 12.5 12.5" />
@@ -11645,7 +11651,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       {#if barShows("fullscreen")}<button aria-label="Full-screen Now Playing" title={showFullNowPlaying ? "Exit full-screen Now Playing (Escape)" : "Full-screen Now Playing"} aria-pressed={showFullNowPlaying} disabled={!playingTrack} onclick={() => { const open = !showFullNowPlaying; openPlayerPanel(null); showFullNowPlaying = open; }}>⤢</button>{/if}
       {#if barShows("heart")}<button class="player-heart" aria-label={playbackActionTrack?.favorite?"Remove playing track from favorites":"Add playing track to favorites"} aria-pressed={playbackActionTrack?.favorite??false} disabled={!playbackActionTrack || Boolean(liveRadioPlayback&&!currentRadioSong)} title={playbackActionTrack?.favorite ? "Remove playing track from favorites" : "Add playing track to favorites"} onclick={()=>{const track=playbackActionTrack;if(track)void favorite(track);}}><HeartIcon filled={playbackActionTrack?.favorite ?? false} /></button>{/if}
       {#if barShows("queue")}<button class="queue-toggle" aria-label="Show playback queue and chapters" title="Queue and chapters" aria-pressed={showQueue} onclick={() => openPlayerPanel(showQueue ? null : "queue")}><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 5h16M3 10h16M3 15h8"/><path d="m16 14 5 4-5 4z"/></svg><span>Queue</span></button>{/if}
-      {#if barShows("volume")}<label class="player-volume-control" title="Volume">
+      {#if barShows("volume")}{#snippet volumeControl()}<label class="player-volume-control" title="Volume">
         <span aria-hidden="true">◖))</span>
         <input
           class="volume"
@@ -11662,13 +11668,15 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
 
           }}
         />
-      </label>{/if}
+      </label>{/snippet}
+        {#if webDevice.active?.player.output && !webDevice.active.guest && !phoneNowPlaying}<div class="player-output-volume"><OutputSelector output={webDevice.active.player.output} variant="bar" />{@render volumeControl()}</div>{:else}{@render volumeControl()}{/if}{/if}
       {#if barShows("lyrics")}<button bind:this={lyricsButton} title="Fullscreen lyrics" aria-label="Open fullscreen lyrics" disabled={!playingTrack} onclick={()=>showFullscreenLyrics=true}><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3M8 22h8"/></svg></button>{/if}
       {#if barShows("info")}<button title="Track details" aria-label="Show track details" onclick={() => openPlayerPanel("info")} disabled={!playingTrack}>ⓘ</button>{/if}
-      {#if playbarLayout !== "wide"}
+      {#if phoneNowPlaying && webDevice.active?.player.output && !webDevice.active.guest}<OutputSelector output={webDevice.active.player.output} variant="phone" />{/if}
+      {#if playbarLayout !== "wide" || playbarOverflowItems.length}
         <PlayerOverflowMenu items={playbarOverflowItems}
           volume={{ value: volume, disabled: !nativeSnapshot?.canVolume, onInput: (value) => { volume = value; void nativeCommand({action:"volume",volume:value}); } }}>
-          {#snippet extra()}{#if showSetTitleChoice || segmentDisplayArtwork}
+          {#snippet extra()}{#if webDevice.active?.player.output && !webDevice.active.guest && !phoneNowPlaying && playbarLayout !== "wide"}<OutputSelector output={webDevice.active.player.output} variant="menu" />{/if}{#if showSetTitleChoice || segmentDisplayArtwork}
             <PlaybackDisplayChoices titleMode={playbackDisplay.title} artworkMode={playbackDisplay.artwork === "both" ? "detected" : playbackDisplay.artwork}
               onTitleModeChange={showSetTitleChoice ? title => selectPlaybarDisplay({ title }) : undefined}
               onArtworkModeChange={segmentDisplayArtwork ? artwork => selectPlaybarDisplay({ artwork }) : undefined} />

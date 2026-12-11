@@ -13,6 +13,9 @@ footer.player {
   flex-wrap: unset;
 }
 
+/* "Continue here" strip across the top of the bar; only while another device offers a session. */
+footer.player.has-offer { --offer-h: 34px; padding-top: calc(4px + var(--offer-h)); min-height: calc(84px + var(--offer-h)); }
+
 footer.player > .now-playing {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -701,3 +704,7 @@ footer.player[data-tier="narrow"] .radio-live-meta { font-size: 9px; }
   footer.player[data-tier="narrow"] > .now-playing > .now-playing-open { gap: 6px; }
 }
 footer.player[data-tier="narrow"] > .now-playing > .now-playing-open { gap: 8px; }
+
+/* Web client: the output selector sits beside the volume control and takes its width from the slider, so no other control moves. */
+footer.player .player-output-volume { display: flex; align-items: center; gap: 5px; min-width: 0; flex: 0 1 115px; }
+footer.player .player-output-volume .player-volume-control { flex: 1 1 0; }

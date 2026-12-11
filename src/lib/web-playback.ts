@@ -235,7 +235,7 @@ export class WebPlaybackBackend implements PlaybackBackend {
       case "remove_many":
         return this.removeEntries(command.indices);
       case "reorder":
-        return this.reorder(command.from, command.to);
+        return this.reorder(command.from, command.to, command.expectedQueueRevision);
       case "sort_upcoming":
         return;
       case "pause":
@@ -451,8 +451,13 @@ export class WebPlaybackBackend implements PlaybackBackend {
     this.publish();
   }
 
-  private reorder(from: number, to: number): void {
+  /**
+   * Like the desktop engine, a reorder acknowledges with the new snapshot so the queue panel can chain
+   * multi-step moves on `queueRevision`; a stale expected revision is refused.
+   */
+  private reorder(from: number, to: number, expectedQueueRevision?: number): NativePlaybackSnapshot | void {
     const length = this.queue.length;
+    if (expectedQueueRevision !== undefined && expectedQueueRevision !== this.queueRevision) throw new Error("Queue revision changed");
     if (![from, to].every((i) => Number.isInteger(i) && i >= 0 && i < length) || from === to) return;
     const currentId = this.entryIds[this.index];
     const [track] = this.queue.splice(from, 1);
@@ -463,6 +468,7 @@ export class WebPlaybackBackend implements PlaybackBackend {
     this.queueRevision++;
     this.planNext();
     this.publish();
+    return this.snapshot();
   }
 
   // ------------------------------------------------------------ transport

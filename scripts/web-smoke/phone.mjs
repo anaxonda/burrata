@@ -140,6 +140,35 @@ async function phoneWalk({ P, check, sleep }) {
   check("tapping the mini-player opens Now Playing", await P.eval(`!!document.querySelector('.now-playing-view')`));
   await P.shot("04-now-playing");
   check("Now Playing pushed a history entry", (await hlen()) === h0 + 1);
+  check("play/pause is an SVG icon, not a font glyph", await P.eval(`!!document.querySelector('footer.player .play-button .play-button-icon svg')&&!/[\u2161\u25B6]/.test(document.querySelector('footer.player .play-button').textContent)`));
+  // Layout: artwork, title, artist, seek bar, transport, secondary row stack without overlapping, at three phone sizes.
+  const npLayout = () => P.eval(`(()=>{const r=(s)=>{const e=document.querySelector(s);if(!e)return null;const b=e.getBoundingClientRect();return {t:b.top,b:b.bottom,l:b.left,r:b.right,w:b.width,h:b.height}};
+    const art=r('.now-playing-view .hero-art'),title=r('footer.player .player-track-title'),artist=r('footer.player .player-track-artist'),seek=r('footer.player .player-scrubber'),tr=r('footer.player .player-transport'),play=r('footer.player .play-button'),sec=r('footer.player .player-right'),a=document.querySelector('footer.player .player-track-artist');
+    return {art,title,artist,seek,tr,play,sec,vw:innerWidth,vh:innerHeight,artistClipped:a?a.scrollHeight>a.clientHeight+1:null,hscroll:document.documentElement.scrollWidth>innerWidth}})()`);
+  const npCheck = async (label) => {
+    const L = await npLayout();
+    const order = [L.art, L.title, L.artist, L.seek, L.tr, L.sec];
+    const stacked = order.every((e, i) => e && (i === 0 || order[i - 1].b <= e.t + 0.5));
+    check(`Now Playing ${label}: artwork, title, artist, seek, transport, secondary stack without overlap`, stacked, JSON.stringify(order.map((e) => e && [Math.round(e.t), Math.round(e.b)])));
+    check(`Now Playing ${label}: artwork is square and fits the width`, Math.abs(L.art.w - L.art.h) < 2 && L.art.l >= 0 && L.art.r <= L.vw, `${L.art.w}x${L.art.h}`);
+    check(`Now Playing ${label}: artist line not clipped, nothing leaves the screen`, !L.artistClipped && L.sec.b <= L.vh + 0.5 && !L.hscroll);
+    check(`Now Playing ${label}: no big empty gap between artwork and controls (<=90px)`, L.title.t - L.art.b <= 90, String(Math.round(L.title.t - L.art.b)));
+  };
+  await npCheck("393x851");
+  for (const [w, hh, tag] of [[360, 740, "04b-now-playing-360x740"], [412, 915, "04c-now-playing-412x915"]]) {
+    await P.emulate({ width: w, height: hh, touch: true }); await sleep(700);
+    await P.shot(tag); await npCheck(`${w}x${hh}`);
+  }
+  await P.emulate({ width: 393, height: 851, touch: true }); await sleep(700);
+  // The Now Playing "more" menu carries Download to this device; the output control sits in the secondary row.
+  check("no floating web-player overlay", await P.eval(`!document.querySelector('.web-player-extras')`));
+  check("output control is in the Now Playing secondary row", await P.eval(`!!document.querySelector('footer.player .player-right .output-phone, footer.player .player-right .output-phone-unavailable')`));
+  await P.tap('footer.player .player-overflow-trigger'); await sleep(400);
+  check("Now Playing more menu offers Download to this device", await P.eval(`!![...document.querySelectorAll('.player-overflow-menu [role^="menuitem"]')].find(e=>e.textContent.includes('Download to this device'))`));
+  await P.shot("04d-now-playing-more-menu");
+  await P.key('Escape'); await P.tap('.phone-np-handle button'); await sleep(500);
+  if (!(await P.eval(`!document.querySelector('.now-playing-view')`))) await P.back();
+  await P.tap('footer.player .now-playing-open'); await sleep(600);
   // queue sheet over Now Playing
   await P.tap('footer.player .queue-toggle'); await sleep(600);
   check("queue opens as a sheet over Now Playing", await P.eval(`!!document.querySelector('.player-panel-host .playback-queue-panel')`));
@@ -172,13 +201,15 @@ async function phoneWalk({ P, check, sleep }) {
   await P.longPress('li[data-track-index="3"]'); await sleep(500);
   check("long press opens the row context menu", await P.eval(`!!document.querySelector('dialog[open].playlist-menu, [role="menu"], dialog[open]')`));
   await P.shot("08-long-press-menu");
+  check("row menu offers Download to this device", await P.eval(`!![...document.querySelectorAll('dialog[open] button, [role="menu"] button')].find(e=>e.textContent.includes('Download to this device'))`));
   await P.key('Escape');
   // tabs
   await P.tap(tab("Search")); await sleep(800); await P.shot("09-search");
   await P.tap(tab("Radio")); await sleep(800); await P.shot("10-radio");
   await P.tap(tab("Home")); await sleep(800); await P.shot("11-home-history");
   await P.tap(tab("More")); await sleep(500); await P.shot("12-more");
-  check("More sheet lists Settings", await P.eval(`!!document.querySelector('.phone-more-settings')`));
+  check("More sheet shows no 'could not be loaded' text", await P.eval(`!document.body.innerText.includes('could not be loaded')`));
+    check("More sheet lists Settings", await P.eval(`!!document.querySelector('.phone-more-settings')`));
   await P.tap('.phone-more-settings'); await sleep(800); await P.shot("13-settings");
   check("opening Settings from More closes the sheet", await P.eval(`!document.querySelector('.library-sidebar.drawer-open')`));
   // page back via the history stack
@@ -202,6 +233,7 @@ async function phoneWalk({ P, check, sleep }) {
   await P.touch("touchEnd", h.x + h.w/2, t.y + t.h/2); await sleep(900);
   const after = (await P.snap()).queue;
   check("touch drag reorders the queue", JSON.stringify(after) !== JSON.stringify(before) && after[2] === before[1], after.join(","));
+  check("queue reorder acknowledged (no move error)", await P.eval(`!document.querySelector('.playback-queue-panel').textContent.includes('Could not finish moving')`));
   // swipe left removes a row
   await P.swipeOn('article[data-queue-index="3"]', -170); await sleep(900);
   const removed = (await P.snap()).queue;
@@ -210,12 +242,16 @@ async function phoneWalk({ P, check, sleep }) {
   // swipe down on the queue handle closes the queue sheet
   await P.swipe(196, (await P.rect('.playback-queue-panel .phone-sheet-handle')).y + 20, 196, 600, 10, 16); await sleep(500);
   check("swipe down on the queue handle closes the queue sheet", await P.eval(`!document.querySelector('.player-panel-host')`));
+  const unsupported = await P.eval(`JSON.stringify([...new Set(window.__unsupported||[])])`);
+  say(`desktop-only commands answered "unsupported" by the web client (callers swallow them; informational): ${unsupported}`);
+  check("no 'desktop app' error text on screen", await P.eval(`!/only available in the Burrata desktop app|Unknown tool/.test(document.body.innerText)`));
 }
 
 try {
   const P = await browser("phone", 9470, { width: 393, height: 851 });
   const phone = { width: 393, height: 851, touch: true };
   await P.emulate(phone);
+  await P.send("Page.addScriptToEvaluateOnNewDocument", { source: "window.__unsupported=[];window.__burrataCallLog=(c,ok)=>{if(!ok)window.__unsupported.push(c)}" });
   await P.goto(`${BASE}/#pair=${pairCode()}`);
   await P.waitFor("!!window.__burrataWebPlayer", "web player installed");
   await P.waitFor(`document.body.innerText.includes("Night Drive")`, "library rows").catch(() => {});

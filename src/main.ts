@@ -4,6 +4,7 @@ import { call, capabilities, desktop } from "./lib/api";
 const tauriApp = () => capabilities().tauri;
 import { fetchSession, HttpTransport } from "./lib/http-transport";
 import { installWebPlayer } from "./lib/web-player";
+import { webDevice } from "./lib/web-device.svelte";
 import { startRemoteDesktop, type RemoteStatus } from "./lib/remote-server";
 import { setTransport } from "./lib/transport";
 import { beginBackupStartupReads } from "./lib/backup-startup-reads";
@@ -32,10 +33,7 @@ async function startWeb(): Promise<boolean> {
     http.setGuest(session.role === "guest");
     // Audio plays in this browser; the queue is synced to the daemon (owner) or kept here (guest).
     const player = await installWebPlayer(http, { guest: session.role === "guest" });
-    const { default: WebPlayerExtras } = await import("./WebPlayerExtras.svelte");
-    const extras = document.createElement("div");
-    document.body.append(extras);
-    mount(WebPlayerExtras, { target: extras, props: { player, http, guest: session.role === "guest" } });
+    webDevice.attach(player, http, session.role === "guest");
     return true;
   }
   const { default: PairBrowser } = await import("./PairBrowser.svelte");
@@ -70,10 +68,7 @@ async function startRemote(): Promise<"local" | "remote" | "blocked"> {
     const remote = await startRemoteDesktop(bridge, () => {
       void bridge.invoke("remote_set_enabled", { enabled: false }).finally(() => location.reload());
     });
-    const { default: WebPlayerExtras } = await import("./WebPlayerExtras.svelte");
-    const extras = document.createElement("div");
-    document.body.append(extras);
-    mount(WebPlayerExtras, { target: extras, props: { player: remote.player, http: remote.http, guest: false } });
+    webDevice.attach(remote.player, remote.http, false);
     return "remote";
   } catch (failure) {
     const { default: RemoteUnavailable } = await import("./RemoteUnavailable.svelte");
