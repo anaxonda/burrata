@@ -79,6 +79,7 @@ See [`docs/ci-builds.md`](ci-builds.md). In summary:
 - **Before every Rust push request:** run `scripts/burrata-dev check --worktree <path>`, a capped `cargo check --tests` (~2 min, 5 GB peak, `-j1`, serialized by a flock, one shared target dir). Exit 1 means compile errors; exit 3 means insufficient resources, so fall back to a CI `test_filter` dispatch.
 - `scripts/burrata-dev` also dispatches CI against an exact SHA, summarizes failures, and downloads artifacts.
 - `release.yml` with `linux_only=true`, no tag, and `source_ref` set to the SHA builds the installable Linux AppImage for live checks.
+- **Fast loop for agents:** run every cargo/npm build or test through `scripts/dev/heavy` (machine-wide two-slot limit, shared sccache, mold, lowest priority) and run `scripts/dev/prepush-check` (or `--quick` mid-work) before asking for a push. It catches stale test defaults, Unix-only test APIs and CI dependency gaps that otherwise cost a CI round. Use `scripts/dev/bottleneck-report` at milestones. Details: "Fast development loop" in `docs/ci-builds.md`.
 - **Never** change `[profile.release]` or `RUSTFLAGS` to make a build fit.
 
 ## 7. Approvals and the user's standing decisions

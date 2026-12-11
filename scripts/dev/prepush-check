@@ -1,0 +1,668 @@
+#!/usr/bin/env python3
+"""Local pre-push check: catch what CI would catch, before pushing.
+
+    scripts/dev/prepush-check [--base REF] [--quick]
+
+Runs, through scripts/dev/heavy where heavy: cargo fmt, burrata-dev check,
+tests of changed workspace crates, src-tauri lib tests filtered by changed
+modules, related vitest files, svelte-check, contract checks and MCP tests.
+Three static scans fail the check with actionable findings:
+
+  stale-default  a default/const value changed but a test still asserts the old one
+  platform       Unix-only APIs in changed Rust test code outside cfg(unix)
+  ci-deps        CI jobs missing apt packages (libdbus-1-dev) for the crates they build
+
+--quick runs only the static scans, fmt and the changed-crate tests.
+Exit status is non-zero when any step fails.
+"""
+
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+from dataclasses import dataclass
+from pathlib import Path
+
+
+# ---------------------------------------------------------------- git helpers
+
+def run_text(args, cwd=None, check=True):
+    result = subprocess.run(args, cwd=cwd, capture_output=True, text=True)
+    if check and result.returncode:
+        raise RuntimeError(f"{' '.join(args)}: {result.stderr.strip() or result.stdout.strip()}")
+    return result.stdout
+
+
+def repo_root():
+    return Path(run_text(["git", "rev-parse", "--show-toplevel"]).strip())
+
+
+def default_base(root):
+    """Merge-base with the branch upstream if set, else with origin/main."""
+    candidates = []
+    upstream = run_text(["git", "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"], cwd=root, check=False).strip()
+    if upstream:
+        candidates.append(upstream)
+    candidates += ["origin/main", "main"]
+    for ref in candidates:
+        base = run_text(["git", "merge-base", "HEAD", ref], cwd=root, check=False).strip()
+        if base:
+            return base
+    raise RuntimeError("Could not find a base ref; pass --base")
+
+
+def changed_files(root, base):
+    tracked = run_text(["git", "diff", "--name-only", "--diff-filter=ACMRT", base], cwd=root).split("\n")
+    untracked = run_text(["git", "ls-files", "-o", "--exclude-standard"], cwd=root).split("\n")
+    return sorted({f for f in tracked + untracked if f})
+
+
+def diff_text(root, base):
+    return run_text(["git", "diff", "-U0", "--no-color", base], cwd=root)
+
+
+# ------------------------------------------------------- path -> crate mapping
+
+def packages_from_metadata(metadata, root):
+    """Return {relative crate dir: package name} for workspace members."""
+    root = Path(root).resolve()
+    members = set(metadata["workspace_members"])
+    mapping = {}
+    for package in metadata["packages"]:
+        if package["id"] not in members:
+            continue
+        directory = Path(package["manifest_path"]).resolve().parent
+        try:
+            mapping[str(directory.relative_to(root))] = package["name"]
+        except ValueError:
+            continue
+    return mapping
+
+
+def changed_crates(files, crate_dirs):
+    """Workspace crates whose directory contains a changed file (longest prefix wins)."""
+    found = set()
+    for path in files:
+        best = None
+        for directory in crate_dirs:
+            if path == directory or path.startswith(directory + "/"):
+                if best is None or len(directory) > len(best):
+                    best = directory
+        if best is not None:
+            found.add(crate_dirs[best])
+    return sorted(found)
+
+
+# --------------------------------------------------- src-tauri lib test filters
+
+def module_filter_for_path(path):
+    """src-tauri/src/foo/bar.rs -> 'foo::bar::'; mod.rs/lib.rs collapse."""
+    prefix = "src-tauri/src/"
+    if not path.startswith(prefix) or not path.endswith(".rs"):
+        return None
+    parts = path[len(prefix):-3].split("/")
+    if parts == ["lib"]:
+        return None
+    if parts[-1] == "mod":
+        parts = parts[:-1]
+    if not parts or parts == ["main"] or parts[0] == "bin":
+        return None
+    return "::".join(parts) + "::"
+
+
+def inline_scopes(text):
+    """Column-0 `mod name {` / `fn name` items of a Rust file with 1-based line ranges.
+
+    Returns [(kind, name, start, end, is_test)].  Relies on rustfmt layout (closing
+    brace at column 0 for top-level items).
+    """
+    lines = text.split("\n")
+    scopes = []
+    pending_test = False
+    pending_cfg_test = False
+    index = 0
+    while index < len(lines):
+        line = lines[index]
+        stripped = line.strip()
+        if line.startswith("#[test]") or line.startswith("#[tokio::test"):
+            pending_test = True
+        elif line.startswith("#[cfg(test)]"):
+            pending_cfg_test = True
+        match = re.match(r"(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(mod|fn)\s+(\w+)", line)
+        if match and not stripped.endswith(";"):
+            kind, name = match.groups()
+            end = index
+            if "{" in line or not line.rstrip().endswith(";"):
+                end = index
+                while end < len(lines) and not lines[end].startswith("}"):
+                    end += 1
+            scopes.append((kind, name, index + 1, end + 1, (pending_test and kind == "fn") or (pending_cfg_test and kind == "mod") or name.endswith("_tests") or name == "tests"))
+            pending_test = pending_cfg_test = False
+        elif stripped and not stripped.startswith("#[") and not stripped.startswith("//"):
+            pending_test = pending_cfg_test = False
+        index += 1
+    return scopes
+
+
+def lib_filters_for_changed_lines(lib_text, changed_lines):
+    """Filters for changes in src-tauri/src/lib.rs: enclosing test modules/fns.
+
+    Changes in non-test code of lib.rs fall back to every inline test module."""
+    scopes = inline_scopes(lib_text)
+    filters = set()
+    outside = False
+    for number in changed_lines:
+        enclosing = [s for s in scopes if s[2] <= number <= s[3]]
+        mod = next((s for s in enclosing if s[0] == "mod" and s[4]), None)
+        test_fn = next((s for s in enclosing if s[0] == "fn" and s[4]), None)
+        if mod:
+            filters.add(mod[1] + "::")
+        elif test_fn:
+            filters.add(test_fn[1])
+        else:
+            outside = True
+    if outside:
+        filters |= {s[1] + "::" for s in scopes if s[0] == "mod" and s[4]}
+    return sorted(filters)
+
+
+def added_line_numbers(diff, path):
+    """1-based new-file line numbers added/changed in `path` according to a -U0 diff."""
+    numbers = []
+    current = None
+    for line in diff.split("\n"):
+        if line.startswith("+++ "):
+            current = line[6:] if line.startswith("+++ b/") else None
+        elif line.startswith("@@") and current == path:
+            match = re.match(r"@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@", line)
+            if match:
+                start = int(match.group(1))
+                count = int(match.group(2)) if match.group(2) is not None else 1
+                numbers.extend(range(start, start + count))
+    return numbers
+
+
+# --------------------------------------------------------- stale-default scan
+
+@dataclass(frozen=True)
+class DefaultChange:
+    path: str
+    ident: str
+    old: str
+    new: str
+
+
+VALUE = r"""(?P<val>"(?:[^"\\]|\\.)*"|\[[^\]]*\]|Duration::from_\w+\(\s*[\d_.]+\s*\)|-?[\d][\d_]*(?:\.\d+)?(?:_?[uif](?:8|16|32|64|128|size))?)"""
+DEFAULT_PATTERNS = [
+    # const NAME: T = VALUE;   /  static NAME ...  /  ts: const NAME = VALUE
+    re.compile(r"\b(?:const|static)\s+(?P<id>\w+)\s*(?::[^=]+)?=\s*" + VALUE),
+    # "key": VALUE   (json, ts object literals, schemas)
+    re.compile(r"""["'](?P<id>\w+)["']\s*:\s*""" + VALUE),
+    # key: VALUE (ts/rust struct literal or yaml) and key = VALUE on lines that mention default
+    re.compile(r"""default.*?\b(?P<id>[A-Za-z_]\w*)\s*[:=]\s*""" + VALUE, re.I),
+    re.compile(r"""(?P<id>[A-Za-z_]\w*)\s*[:=]\s*""" + VALUE + r""".*default""", re.I),
+    re.compile(r"""\b(?P<id>[a-z_]\w*)\s*:\s*""" + VALUE + r"\s*,?\s*$"),
+]
+
+
+def normalize_value(value):
+    value = value.strip()
+    match = re.match(r"Duration::from_\w+\(\s*([\d_.]+)\s*\)", value)
+    if match:
+        value = match.group(1)
+    value = re.sub(r"_?[uif](?:8|16|32|64|128|size)$", "", value)
+    if re.fullmatch(r"-?[\d_]+(?:\.\d+)?", value):
+        value = value.replace("_", "")
+    if len(value) >= 2 and value[0] == "'" and value[-1] == "'":
+        value = '"' + value[1:-1] + '"'
+    return re.sub(r"\s+", "", value)
+
+
+def extract_pairs(line):
+    pairs = set()
+    for pattern in DEFAULT_PATTERNS:
+        for match in pattern.finditer(line):
+            pairs.add((match.group("id"), normalize_value(match.group("val"))))
+    return pairs
+
+
+def parse_diff(diff):
+    """{path: (removed lines, added lines)} from a unified diff."""
+    files = {}
+    current = None
+    for line in diff.split("\n"):
+        if line.startswith("+++ "):
+            current = line[6:] if line.startswith("+++ b/") else None
+            if current:
+                files.setdefault(current, ([], []))
+        elif line.startswith("--- "):
+            continue
+        elif current and line.startswith("-"):
+            files[current][0].append(line[1:])
+        elif current and line.startswith("+"):
+            files[current][1].append(line[1:])
+    return files
+
+
+CODE_SUFFIXES = (".rs", ".ts", ".js", ".json", ".svelte", ".mjs", ".toml", ".py")
+
+
+def extract_default_changes(diff):
+    changes = []
+    for path, (removed, added) in parse_diff(diff).items():
+        if not path.endswith(CODE_SUFFIXES):
+            continue
+        old_pairs = set().union(*(extract_pairs(l) for l in removed)) if removed else set()
+        new_pairs = set().union(*(extract_pairs(l) for l in added)) if added else set()
+        new_by_id = {}
+        for ident, value in new_pairs:
+            new_by_id.setdefault(ident, set()).add(value)
+        for ident, value in sorted(old_pairs - new_pairs):
+            if ident in new_by_id:
+                for new in sorted(new_by_id[ident]):
+                    changes.append(DefaultChange(path, ident, value, new))
+    return changes
+
+
+def squash(text):
+    return re.sub(r"[_\s]", "", text).lower()
+
+
+def is_test_path(path):
+    return bool(re.search(r"(\.test\.(ts|js|mjs)|_tests?\.rs|/tests/|/tests\.rs$)", "/" + path)) or path.endswith(".test.ts")
+
+
+def rust_test_text_ranges(text):
+    """Line ranges (1-based inclusive) that are test code in a non-test Rust file."""
+    return [(s[2], s[3]) for s in inline_scopes(text) if s[4]]
+
+
+def find_stale_candidates(changes, files):
+    """files: {path: text} of candidate test sources. Returns report lines."""
+    prepared = {}
+    for path, text in files.items():
+        lines = text.split("\n")
+        prepared[path] = (lines, squash(text), text, [squash(l) for l in lines])
+    ranges_cache = {}
+    findings = []
+    seen = set()
+    for change in changes:
+        old = change.old
+        broad = old.startswith("[") or (old.startswith('"') and len(old) >= 10)
+        token = None if broad else re.compile(r"(?<![\w.])" + re.escape(old.strip('"')) + r"(?![\w.])")
+        ident_key = squash(change.ident)
+        old_key = squash(old)
+        for path, (lines, flat, raw, squashed) in prepared.items():
+            if (broad and old_key not in flat) or (not broad and (ident_key not in flat or old.strip('"') not in raw)):
+                continue
+            if path == change.path and not is_test_path(path):
+                if path not in ranges_cache:
+                    ranges_cache[path] = rust_test_text_ranges(raw) if path.endswith(".rs") else []
+                ranges = ranges_cache[path]
+            else:
+                ranges = None  # whole file is test code
+            for number, line in enumerate(lines, 1):
+                if ranges is not None and not any(a <= number <= b for a, b in ranges):
+                    continue
+                if broad:
+                    if old_key not in squashed[number - 1]:
+                        continue
+                else:
+                    if not token.search(line):
+                        continue
+                    if ident_key not in "".join(squashed[max(0, number - 4):number + 3]):
+                        continue
+                key = (path, number, change.ident, old)
+                if key in seen:
+                    continue
+                seen.add(key)
+                findings.append(
+                    f"{path}:{number}: still mentions old value {old} of `{change.ident}` "
+                    f"(now {change.new} in {change.path}): {line.strip()[:110]}"
+                )
+    return findings
+
+
+def candidate_test_files(root):
+    paths = []
+    for pattern, base in (("*.rs", "src-tauri/src"), ("*.rs", "src-tauri/tests"), ("*.test.ts", "src"), ("*.rs", "crates")):
+        directory = root / base
+        if directory.exists():
+            paths += [p for p in directory.rglob(pattern) if "target" not in p.parts and "node_modules" not in p.parts]
+    result = {}
+    for path in paths:
+        relative = str(path.relative_to(root))
+        text = path.read_text(errors="replace")
+        if relative.endswith(".rs") and not (is_test_path(relative) or "#[test]" in text or "#[cfg(test)]" in text or "tokio::test" in text):
+            continue
+        result[relative] = text
+    return result
+
+
+def stale_default_scan(root, diff):
+    changes = extract_default_changes(diff)
+    if not changes:
+        return []
+    return find_stale_candidates(changes, candidate_test_files(root))
+
+
+# -------------------------------------------------------------- platform scan
+
+PLATFORM_RULES = [
+    (re.compile(r"\bstd::os::unix\b|\bos::unix::|\bPermissionsExt\b|\bMetadataExt\b|\bFileTypeExt\b|\bOsStrExt\b|\bOsStringExt\b"), "Unix-only API; gate with #[cfg(unix)] or use a portable form"),
+    (re.compile(r"\bfrom_mode\s*\(|\bset_mode\s*\(|\bchmod\b"), "Unix permission bits; gate with #[cfg(unix)]"),
+    (re.compile(r"\bsymlink\s*\("), "std symlink is Unix-only (Windows has symlink_file/symlink_dir); gate with #[cfg(unix)]"),
+    (re.compile(r"""["']/tmp\b"""), "hard-coded /tmp; use tempfile / std::env::temp_dir()"),
+    (re.compile(r"""["']/dev/null["']"""), "/dev/null does not exist on Windows"),
+    (re.compile(r"""Command::new\(\s*"(?:sh|/bin/sh|bash|/bin/bash|true|false|sleep|cat)"\s*\)"""), "spawns a Unix-only program; gate with #[cfg(unix)]"),
+]
+PATH_SEPARATOR = re.compile(r"""(?:split|join)\(\s*(?:':'|":")\s*\)""")
+GATE = re.compile(r"""cfg\(\s*(?:unix|target_family\s*=\s*"unix"|target_os\s*=\s*"(?:linux|macos)"|any\(unix)""")
+
+
+def unix_gated(lines, index):
+    """True if 0-based line `index` is under a cfg(unix)-style gate."""
+    if any(re.match(r"#!\[cfg\(unix\)\]", l) for l in lines[:20]):
+        return True
+    if GATE.search(lines[index]) and "not(" not in lines[index]:
+        return True
+    # attributes directly above the line
+    k = index - 1
+    while k >= 0 and (lines[k].strip().startswith("#[") or not lines[k].strip()):
+        if GATE.search(lines[k]) and "not(" not in lines[k]:
+            return True
+        k -= 1
+    # enclosing blocks: walk upward, tracking brace depth
+    depth = 0
+    for j in range(index, -1, -1):
+        text = lines[j]
+        if j != index:
+            depth += text.count("}") - text.count("{")
+        else:
+            depth += text.count("}")
+        if depth < 0:
+            depth = 0
+            k = j - 1
+            while k >= 0 and (lines[k].strip().startswith("#[") or not lines[k].strip()):
+                if GATE.search(lines[k]) and "not(" not in lines[k]:
+                    return True
+                k -= 1
+            if GATE.search(lines[j]):
+                return True
+    return False
+
+
+def platform_findings(path, text, changed_numbers):
+    """Flag Unix-only APIs on changed lines inside Rust test code."""
+    if not path.endswith(".rs"):
+        return []
+    lines = text.split("\n")
+    ranges = None if is_test_path(path) else rust_test_text_ranges(text)
+    findings = []
+    for number in changed_numbers:
+        if number < 1 or number > len(lines):
+            continue
+        if ranges is not None and not any(a <= number <= b for a, b in ranges):
+            continue
+        line = lines[number - 1]
+        if line.strip().startswith("//"):
+            continue
+        index = number - 1
+        reasons = [reason for pattern, reason in PLATFORM_RULES if pattern.search(line)]
+        if PATH_SEPARATOR.search(line) and re.search(r"path", line, re.I):
+            reasons.append("':' as a path-list separator; use std::env::split_paths/join_paths")
+        if re.search(r"\.(set_modified|set_times)\s*\(", line):
+            context = "\n".join(lines[max(0, index - 8):index])
+            if re.search(r"\bFile::open\s*\(", context) and "OpenOptions" not in context:
+                reasons.append("set_modified on a File::open(..) handle: fails on Windows (read-only handle, directories); open with OpenOptions::write(true) on a file")
+        if reasons and not unix_gated(lines, index):
+            for reason in reasons:
+                findings.append(f"{path}:{number}: {reason}: {line.strip()[:100]}")
+    return findings
+
+
+def platform_scan(root, diff, files, untracked=()):
+    findings = []
+    for path in files:
+        if not path.endswith(".rs") or not (root / path).exists():
+            continue
+        if path in untracked:  # new file: every line counts as added
+            numbers = list(range(1, (root / path).read_text(errors="replace").count("\n") + 2))
+        else:
+            numbers = added_line_numbers(diff, path)
+        if not numbers:
+            continue
+        findings += platform_findings(path, (root / path).read_text(errors="replace"), numbers)
+    return findings
+
+
+# ------------------------------------------------------- CI consistency scan
+
+def split_jobs(text):
+    """{job id: job text} from a workflow file (textual; no YAML dependency)."""
+    jobs = {}
+    in_jobs = False
+    current = None
+    for line in text.split("\n"):
+        if re.match(r"^jobs:\s*$", line):
+            in_jobs = True
+            continue
+        if in_jobs and re.match(r"^\S", line) and line.strip():
+            in_jobs = False
+        if not in_jobs:
+            continue
+        match = re.match(r"^  ([A-Za-z0-9_-]+):\s*$", line)
+        if match:
+            current = match.group(1)
+            jobs[current] = []
+        elif current is not None:
+            jobs[current].append(line)
+    return {k: "\n".join(v) for k, v in jobs.items()}
+
+
+def apt_packages(job_text):
+    packages = set()
+    for match in re.finditer(r"apt(?:-get)?\s+install\s+([^\n]*(?:\\\n[^\n]*)*)", job_text):
+        for token in match.group(1).replace("\\\n", " ").split():
+            if re.fullmatch(r"[a-z0-9][a-z0-9+.\-]*", token):
+                packages.add(token)
+    return packages
+
+
+def cargo_commands(job_text):
+    return [m.group(0) for m in re.finditer(r"\bcargo\s+(?:build|test|check|clippy|bench|run|doc)\b[^\n|;&]*", job_text)]
+
+
+def job_runs_on_linux(job_text):
+    match = re.search(r"^\s*runs-on:\s*(.+)$", job_text, re.M)
+    if not match:
+        return True
+    value = match.group(1)
+    return "ubuntu" in value or "linux" in value or "matrix" in value or "inputs" in value
+
+
+def command_crates(command, workspace_crates, default_members):
+    """Workspace crates a cargo command builds. Manifest paths outside the workspace give nothing."""
+    manifest = re.search(r"--manifest-path\s+(\S+)", command)
+    if manifest:
+        path = manifest.group(1)
+        if path.startswith("src-tauri/Cargo.toml") or path == "src-tauri/Cargo.toml":
+            return {"burrata"}
+        return set()
+    packages = set(re.findall(r"(?:-p|--package)[ =](\S+)", command))
+    if packages:
+        return packages
+    if "--workspace" in command or "--all" in command.split():
+        return set(workspace_crates)
+    return set(default_members)
+
+
+def ci_consistency(workflows, dbus_crates, workspace_crates, default_members=("burrata",), reference=("ci.yml", "test")):
+    """workflows: {filename: text}. Returns finding strings."""
+    findings = []
+    parsed = {name: split_jobs(text) for name, text in workflows.items()}
+    ref_packages = set()
+    if reference[0] in parsed and reference[1] in parsed[reference[0]]:
+        ref_packages = {p for p in apt_packages(parsed[reference[0]][reference[1]]) if p.endswith("-dev")}
+    for name, jobs in parsed.items():
+        for job_id, text in jobs.items():
+            if not job_runs_on_linux(text):
+                continue
+            built = set()
+            for command in cargo_commands(text):
+                built |= command_crates(command, workspace_crates, default_members)
+            if not built:
+                continue
+            installed = apt_packages(text)
+            needs_dbus = sorted(built & set(dbus_crates))
+            if needs_dbus and "libdbus-1-dev" not in installed:
+                findings.append(
+                    f".github/workflows/{name}: job `{job_id}` builds {', '.join(needs_dbus)} (depends on libdbus-sys/keyring) "
+                    "but does not apt-install libdbus-1-dev"
+                )
+            if "burrata" in built and ref_packages and (name, job_id) != reference:
+                missing = sorted(ref_packages - installed)
+                if installed and missing:
+                    findings.append(
+                        f".github/workflows/{name}: job `{job_id}` builds the desktop crate but its apt list misses "
+                        f"{', '.join(missing)} (present in {reference[0]} job `{reference[1]}`)"
+                    )
+    return findings
+
+
+def dbus_dependents(root):
+    out = run_text(["cargo", "tree", "-i", "libdbus-sys", "--workspace", "--prefix", "none", "--offline"], cwd=root, check=False)
+    return sorted({m.group(1) for m in re.finditer(r"^(\S+) v\S+ \(/", out, re.M)})
+
+
+def ci_scan(root, metadata):
+    workflows = {p.name: p.read_text() for p in sorted((root / ".github/workflows").glob("*.yml"))}
+    members = set(metadata["workspace_members"])
+    names = [p["name"] for p in metadata["packages"] if p["id"] in members]
+    return ci_consistency(workflows, dbus_dependents(root), names)
+
+
+# ------------------------------------------------------------------ steps
+
+def find_heavy(root):
+    if os.environ.get("BURRATA_HEAVY"):
+        return [os.environ["BURRATA_HEAVY"]]
+    local = root / "scripts/dev/heavy"
+    if local.exists():
+        return [str(local)]
+    out = run_text(["git", "worktree", "list", "--porcelain"], cwd=root, check=False)
+    for line in out.split("\n"):
+        if line.startswith("worktree "):
+            candidate = Path(line[9:]) / "scripts/dev/heavy"
+            if candidate.exists():
+                return [str(candidate)]
+    print("prepush-check: scripts/dev/heavy not found; running without the build limit", file=sys.stderr)
+    return []
+
+
+class Report:
+    def __init__(self):
+        self.rows = []
+
+    def add(self, name, status, seconds, note=""):
+        self.rows.append((name, status, seconds, note))
+
+    def failed(self):
+        return any(status == "FAIL" for _, status, _, _ in self.rows)
+
+    def table(self):
+        width = max(len(r[0]) for r in self.rows) if self.rows else 10
+        out = [f"{'step'.ljust(width)}  status  time    note", "-" * (width + 30)]
+        for name, status, seconds, note in self.rows:
+            out.append(f"{name.ljust(width)}  {status.ljust(6)}  {seconds:5.1f}s  {note}")
+        return "\n".join(out)
+
+
+def run_command(report, name, args, root, note=""):
+    print(f"\n== {name}: {' '.join(args)}", flush=True)
+    started = time.time()
+    code = subprocess.run(args, cwd=root).returncode
+    report.add(name, "ok" if code == 0 else "FAIL", time.time() - started, note if code == 0 else f"exit {code}")
+    return code == 0
+
+
+def run_scan(report, name, producer):
+    started = time.time()
+    try:
+        findings = producer()
+    except Exception as error:  # a broken scan must not pass silently
+        findings = [f"scan error: {error}"]
+    for finding in findings:
+        print(f"  [{name}] {finding}")
+    report.add(name, "FAIL" if findings else "ok", time.time() - started, f"{len(findings)} finding(s)" if findings else "")
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--base", help="base ref (default: merge-base with the upstream or origin/main)")
+    parser.add_argument("--quick", action="store_true", help="static scans, fmt and changed-crate tests only")
+    args = parser.parse_args(argv)
+
+    root = repo_root()
+    base = args.base or default_base(root)
+    files = changed_files(root, base)
+    diff = diff_text(root, base)
+    print(f"prepush-check: base {base[:12]}, {len(files)} changed file(s){' (quick)' if args.quick else ''}")
+    if not files:
+        print("nothing changed")
+        return 0
+
+    metadata = json.loads(run_text(["cargo", "metadata", "--no-deps", "--format-version", "1", "--offline"], cwd=root))
+    crate_dirs = packages_from_metadata(metadata, root)
+    heavy = find_heavy(root)
+    report = Report()
+
+    run_scan(report, "stale-default", lambda: stale_default_scan(root, diff))
+    untracked = set(run_text(["git", "ls-files", "-o", "--exclude-standard"], cwd=root).split("\n"))
+    run_scan(report, "platform", lambda: platform_scan(root, diff, files, untracked))
+    run_scan(report, "ci-deps", lambda: ci_scan(root, metadata))
+
+    rust_changed = any(f.endswith((".rs", "Cargo.toml", "Cargo.lock")) for f in files)
+    if rust_changed:
+        run_command(report, "fmt", heavy + ["cargo", "fmt", "--all", "--", "--check"], root)
+    crates = [c for c in changed_crates(files, crate_dirs) if c != "burrata"]
+    for crate in crates:
+        run_command(report, f"test {crate}", heavy + ["cargo", "test", "--locked", "-p", crate], root)
+
+    if not args.quick:
+        if rust_changed:
+            run_command(report, "burrata-dev check", heavy + ["python3", "scripts/burrata-dev", "check"], root)
+        filters = set()
+        for path in files:
+            if path == "src-tauri/src/lib.rs":
+                numbers = added_line_numbers(diff, path)
+                filters |= set(lib_filters_for_changed_lines((root / path).read_text(), numbers))
+            else:
+                module = module_filter_for_path(path)
+                if module:
+                    filters.add(module)
+        if filters:
+            run_command(report, "src-tauri lib tests", heavy + ["cargo", "test", "--locked", "--lib", "--manifest-path", "src-tauri/Cargo.toml", "--", *sorted(filters)], root,
+                        note=f"{len(filters)} filter(s)")
+        frontend = [f for f in files if f.startswith("src/") and f.endswith((".ts", ".svelte", ".js"))]
+        if frontend:
+            run_command(report, "vitest related", heavy + ["npx", "vitest", "related", "--run", "--configLoader", "runner", *frontend], root)
+        if frontend or any(f in ("package.json", "tsconfig.json", "svelte.config.js", "vite.config.ts") for f in files):
+            run_command(report, "npm run check", heavy + ["npm", "run", "check"], root)
+        run_command(report, "check_contracts", ["python3", "scripts/check_contracts.py"], root)
+        if any(f.startswith("mcp/") for f in files):
+            run_command(report, "mcp tests", heavy + ["node", "--test", *sorted(str(p.relative_to(root)) for p in (root / "mcp").glob("*.test.js"))], root)
+
+    print("\n" + report.table())
+    if report.failed():
+        print("\nprepush-check FAILED: do not push until the rows above are fixed.")
+        return 1
+    print("\nprepush-check passed.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
