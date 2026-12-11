@@ -4462,7 +4462,7 @@ impl AutomationService {
                 .map(|service| service as Arc<dyn burrata_service::UiBridge>),
             discovery: self.state_with(|state| state.discovery.clone()),
             youtube_support: crate::youtube_support::global().map(|_| {
-                Arc::new(crate::youtube_support::GlobalYouTubeSupport)
+                Arc::new(burrata_service::youtube_host::ManagedYouTubeSupport::global())
                     as Arc<dyn burrata_service::YouTubeSupportHost>
             }),
             backups: self.state_with(|state| {

@@ -15,7 +15,7 @@ pub(super) struct Uses {
     pub count: usize,
     pub abandoned: bool,
 }
-pub(crate) struct ProviderInvocation {
+pub struct ProviderInvocation {
     pub args: Vec<std::ffi::OsString>,
     usage: HelperUse,
     _broker: Option<BrokerTasks>,
@@ -27,7 +27,7 @@ impl Drop for ProviderInvocation {
     }
 }
 impl ProviderInvocation {
-    pub(crate) fn complete(&mut self) {
+    pub fn complete(&mut self) {
         self.usage.completed = true;
         self.usage
             .manager
@@ -219,7 +219,7 @@ pub(super) async fn playback(
     manager: &YouTubeSupportManager,
     deadline: tokio::time::Instant,
     cancel: watch::Receiver<bool>,
-    trace: Option<burrata_providers::trace_sink::TraceHandle>,
+    trace: Option<crate::trace_sink::TraceHandle>,
 ) -> Result<ProviderInvocation, String> {
     manager.ensure_helper_admission()?;
     if *cancel.borrow() || deadline <= tokio::time::Instant::now() {

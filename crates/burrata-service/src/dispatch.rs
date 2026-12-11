@@ -566,6 +566,7 @@ mod tests {
                 "add_tracks_to_playlist",
                 "move_playlist_entry",
                 "remove_playlist_entries",
+                "update_youtube_support",
                 "set_download_layout",
                 "update_settings",
                 "retry_download",
@@ -598,7 +599,9 @@ mod tests {
                 "start_directory_scan",
                 "create_backup",
                 "set_backup_schedule",
-                "restore_backup"
+                "restore_backup",
+                "rollback_youtube_support",
+                "set_youtube_support_auto_update"
             ]
         );
         let mock = Mock::default();

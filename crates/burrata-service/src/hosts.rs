@@ -69,6 +69,14 @@ pub trait YouTubeSupportHost: Send + Sync {
     /// `channel` is `recommended`, `stable` or `nightly`.
     fn check_update<'a>(&'a self, channel: &'a str) -> BoxFuture<'a, Result<Value, String>>;
     fn update<'a>(&'a self, channel: &'a str) -> BoxFuture<'a, Result<Value, String>>;
+    /// `{from, to}` of a rollback after its checks, without changing anything.
+    fn rollback_plan(&self) -> Result<Value, String>;
+    /// Switch back to the previously installed (or bundled) yt-dlp.
+    fn rollback(&self) -> BoxFuture<'_, Result<Value, String>>;
+    /// Why YouTube might not work (optionally for one URL).
+    fn diagnose<'a>(&'a self, url: Option<&'a str>) -> BoxFuture<'a, Result<Value, String>>;
+    /// Turn automatic updates on or off; returns the status afterwards.
+    fn set_auto_update(&self, enabled: bool) -> BoxFuture<'_, Result<Value, String>>;
 }
 
 /// Automatic playlist enrichment (app-owned worker and sources). Both calls

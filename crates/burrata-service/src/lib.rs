@@ -36,6 +36,7 @@ mod spec;
 pub mod support;
 pub mod tracks;
 pub mod wait;
+pub mod youtube_host;
 
 pub use ctx::ServiceCtx;
 pub use dispatch::{

@@ -407,6 +407,52 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         store.clone(),
         connections.clone(),
     ));
+    // Managed yt-dlp: the daemon updates it on its own (stable channel, with
+    // checksums, a compatibility probe and rollback) while idle. The packaged
+    // yt-dlp, Node and BgUtils token provider are used when they sit next to
+    // the executable (`youtube-support/bgutil`, `tools/`); otherwise the
+    // system tools are.
+    let youtube_support = hosts::youtube_support(&data_dir);
+    {
+        let (jobs_store, settings_store) = (store.clone(), store.clone());
+        let playing = playback.clone();
+        let bus_events = events.clone();
+        youtube_support.spawn_update_scheduler(
+            burrata_providers::youtube_support::UpdateEnvironment {
+                uses_managed: Box::new(move || {
+                    settings_store
+                        .settings()
+                        .map(|s| burrata_providers::acquisition::uses_managed_ytdlp(&s.yt_dlp_path))
+                        .unwrap_or(false)
+                }),
+                active_downloads: Box::new(move || {
+                    jobs_store
+                        .list_jobs()
+                        .map(|jobs| {
+                            jobs.iter().any(|j| {
+                                !matches!(j.state.as_str(), "completed" | "failed" | "cancelled")
+                            })
+                        })
+                        .unwrap_or(true)
+                }),
+                playback_starting: Box::new(move || {
+                    playing.as_ref().is_some_and(|playback| {
+                        matches!(
+                            playback.snapshot()["status"].as_str(),
+                            Some("resolving" | "buffering")
+                        )
+                    })
+                }),
+                changed: Box::new(move |status| {
+                    burrata_core::event_sink::emit(
+                        bus_events.as_ref(),
+                        "youtube-support-state",
+                        status,
+                    )
+                }),
+            },
+        );
+    }
     let restart = Arc::new(backups::RestartSignal::default());
     let backup_manager = Arc::new(
         burrata_engine::backup_manager::BackupManager::with_optional_playback_and_staging(
@@ -459,7 +505,9 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         downloads,
         ui_bridge: None,
         discovery: Some(discovery),
-        youtube_support: None,
+        youtube_support: Some(Arc::new(
+            burrata_service::youtube_host::ManagedYouTubeSupport::of(youtube_support.clone()),
+        )),
         directory_browser: Some(directory_browser),
         backups: Some(backup_service),
         playback,

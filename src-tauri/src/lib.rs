@@ -231,7 +231,7 @@ pub use burrata_providers::youtube_music;
 use burrata_providers::{youtube_enrichment, youtube_enrichment_apply, youtube_enrichment_runner};
 #[path = "providers/identity/youtube_recording_metadata.rs"]
 pub(crate) mod youtube_recording_metadata;
-pub mod youtube_support;
+pub use burrata_providers::youtube_support;
 mod youtube_transcript;
 use acquisition::{AcquisitionManager, AcquisitionProvider};
 use app_context::AppContext as _;

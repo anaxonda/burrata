@@ -861,6 +861,8 @@ data commands (read-only):
   roots [list]                music folder roots; roots ls <rootId> [relativePath] lists sub-folders;
                               roots scan-status <jobId>
   files check                 are the registered library files where they should be
+  youtube [status]            yt-dlp / YouTube support state; youtube check [--channel recommended|stable|nightly]
+  youtube diagnose [url]      why YouTube might not work
   backup status [jobId]       the running (or a given) backup or restore job
   backup estimate [--media]   size estimate; backup list: scheduled backups; backup schedule: the schedule
   backup inspect <path>       verify an archive (returns a previewId); backup restore-preview <previewId> --mode M --components a,b
@@ -885,6 +887,7 @@ mutating or library-caching commands (refused with --read-only; release, artist 
                         [--days N] [--media|--no-media] [--keep-daily N] [--keep-weekly N] [--dry-run]
   backup restore <previewId> --mode merge|replace --components a,b,c [--token T] [--dry-run]
                         destructive, local only: --dry-run first, then repeat with the --token it prints
+  youtube update [--channel C] [--dry-run] | youtube rollback [--dry-run] | youtube auto-update on|off [--dry-run]
   files locate <trackId> <assetId> <path> [--dry-run]   re-point a missing file at a copy
   files forget <trackId> <assetId> [--dry-run]          drop the record of a gone file
   files relocate <oldRoot> <newRoot> [--dry-run]        re-link files after a folder moved
@@ -1233,6 +1236,91 @@ fn parse_watches(rest: &[String]) -> Result<Action, String> {
         }
         other => Err(format!(
             "unknown watches action {other}; use list, queue, pause, resume, check or cancel"
+        )),
+    }
+}
+
+/// `youtube [status]`, `check|diagnose` (read) and `update|rollback|auto-update`
+/// (mutating, `--dry-run`).
+fn parse_youtube(rest: &[String]) -> Result<Action, String> {
+    let verb = rest.first().map(String::as_str).unwrap_or("status");
+    let o = parse_opts(rest.get(1..).unwrap_or(&[]), &["--channel"], &["--dry-run"])?;
+    let mut m = Map::new();
+    let dry = o.has("--dry-run");
+    let channel = o.val("--channel");
+    if let Some(channel) = channel {
+        if !matches!(channel, "recommended" | "stable" | "nightly") {
+            return Err("--channel must be recommended, stable or nightly".into());
+        }
+    }
+    let read_only = || -> Result<(), String> {
+        if dry {
+            Err(format!(
+                "youtube {verb} is read only; --dry-run does not apply"
+            ))
+        } else {
+            Ok(())
+        }
+    };
+    match verb {
+        "status" => {
+            read_only()?;
+            if !o.pos.is_empty() || channel.is_some() {
+                return Err("usage: youtube status".into());
+            }
+            Ok(query("get_youtube_support_status", m, Shape::Record, true, None))
+        }
+        "check" => {
+            read_only()?;
+            if !o.pos.is_empty() {
+                return Err("usage: youtube check [--channel C]".into());
+            }
+            insert_opt(&mut m, "channel", channel);
+            Ok(query("check_youtube_support_update", m, Shape::Record, true, None))
+        }
+        "diagnose" => {
+            read_only()?;
+            if o.pos.len() > 1 || channel.is_some() {
+                return Err("usage: youtube diagnose [url]".into());
+            }
+            if let Some(url) = o.pos.first() {
+                m.insert("url".into(), json!(url));
+            }
+            Ok(query("diagnose_youtube_support", m, Shape::Record, true, None))
+        }
+        "update" => {
+            if !o.pos.is_empty() {
+                return Err("usage: youtube update [--channel C] [--dry-run]".into());
+            }
+            insert_opt(&mut m, "channel", channel);
+            if dry {
+                m.insert("dryRun".into(), json!(true));
+            }
+            Ok(mutating("update_youtube_support", Value::Object(m)))
+        }
+        "rollback" => {
+            if !o.pos.is_empty() || channel.is_some() {
+                return Err("usage: youtube rollback [--dry-run]".into());
+            }
+            if dry {
+                m.insert("dryRun".into(), json!(true));
+            }
+            Ok(mutating("rollback_youtube_support", Value::Object(m)))
+        }
+        "auto-update" => {
+            let enabled = match o.pos.as_slice() {
+                [v] if v == "on" => true,
+                [v] if v == "off" => false,
+                _ => return Err("usage: youtube auto-update on|off [--dry-run]".into()),
+            };
+            m.insert("enabled".into(), json!(enabled));
+            if dry {
+                m.insert("dryRun".into(), json!(true));
+            }
+            Ok(mutating("set_youtube_support_auto_update", Value::Object(m)))
+        }
+        other => Err(format!(
+            "unknown youtube action {other}; use status, check, diagnose, update, rollback or auto-update"
         )),
     }
 }
@@ -2016,6 +2104,7 @@ fn parse_command(cmd: &str, rest: &[String], g: &Globals) -> Result<Action, Stri
         "note" | "notes" => parse_note(rest, g)?,
         "bookmarks" | "bookmark" => parse_bookmarks(rest, g)?,
         "watches" | "watch" => parse_watches(rest)?,
+        "youtube" | "yt-dlp" => parse_youtube(rest)?,
         "backup" | "backups" => parse_backup(rest)?,
         "roots" => parse_roots(rest)?,
         "files" => parse_files(rest)?,
@@ -3152,6 +3241,36 @@ mod tests {
             &["watches", "queue"],
             &["watches", "frob"],
             &["watches", "list", "--dry-run"],
+        ] {
+            assert!(parse_args(&s(bad), None).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn youtube_commands_parse() {
+        assert_eq!(call_of(&["youtube"]).tool, "get_youtube_support_status");
+        assert_eq!(
+            call_of(&["youtube", "check", "--channel", "nightly"]).args,
+            json!({"channel":"nightly"})
+        );
+        assert_eq!(
+            call_of(&["youtube", "diagnose", "https://youtu.be/x"]).args,
+            json!({"url":"https://youtu.be/x"})
+        );
+        let update = call_of(&["youtube", "update", "--dry-run"]);
+        assert_eq!(update.tool, "update_youtube_support");
+        assert_eq!(update.args, json!({"dryRun":true}));
+        assert!(is_mutating(&action_of(&["youtube", "rollback"])));
+        assert!(!is_mutating(&action_of(&["youtube", "status"])));
+        let auto = call_of(&["youtube", "auto-update", "off", "--dry-run"]);
+        assert_eq!(auto.tool, "set_youtube_support_auto_update");
+        assert_eq!(auto.args, json!({"enabled":false,"dryRun":true}));
+        for bad in [
+            &["youtube", "frob"][..],
+            &["youtube", "auto-update"],
+            &["youtube", "auto-update", "maybe"],
+            &["youtube", "check", "--channel", "beta"],
+            &["youtube", "status", "--dry-run"],
         ] {
             assert!(parse_args(&s(bad), None).is_err(), "{bad:?}");
         }

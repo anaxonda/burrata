@@ -241,3 +241,37 @@ impl EngineHost for HeadlessEngineHost {
         })
     }
 }
+
+/// The daemon's managed yt-dlp: state under `<data dir>/youtube-support`, and
+/// also registered process-wide so downloads and playback use the managed copy.
+pub fn youtube_support(
+    data_dir: &Path,
+) -> burrata_providers::youtube_support::YouTubeSupportManager {
+    use burrata_providers::tools;
+    let yt = tools::bundled_executable("yt-dlp")
+        .unwrap_or_else(|| tools::executable("system:yt-dlp", "yt-dlp"));
+    let node = tools::bundled_executable("node")
+        .or_else(|| Some(tools::executable("system:node", "node")));
+    let packaged = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|dir| dir.join("youtube-support/bgutil")));
+    let helper = packaged
+        .as_ref()
+        .map(|dir| dir.join("server/build/main.js"))
+        .filter(|path| path.is_file());
+    let plugin = packaged
+        .as_ref()
+        .map(|dir| dir.join("plugin"))
+        .filter(|path| path.is_dir());
+    let manager = burrata_providers::youtube_support::YouTubeSupportManager::new(
+        data_dir.join("youtube-support"),
+        yt,
+        node,
+        helper,
+        plugin,
+    );
+    // The first daemon in a process owns the process-wide slot; a later one
+    // (tests) keeps its own manager for its tools.
+    let _ = burrata_providers::youtube_support::initialize_global(manager.clone());
+    manager
+}
