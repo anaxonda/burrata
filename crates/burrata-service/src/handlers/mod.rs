@@ -16,6 +16,7 @@ mod history;
 mod imports;
 mod library;
 mod library_edit;
+mod library_files;
 pub(crate) mod lidarr;
 mod misc;
 mod notes;
@@ -56,6 +57,7 @@ const GROUPS: &[(&[&str], Call)] = &[
     (notes::NAMES, notes::call),
     (bookmarks::NAMES, bookmarks::call),
     (library_edit::NAMES, library_edit::call),
+    (library_files::NAMES, library_files::call),
     (watches::NAMES, watches::call),
     (server_downloads::NAMES, server_downloads::call),
     (slskd_admin::NAMES, slskd_admin::call),

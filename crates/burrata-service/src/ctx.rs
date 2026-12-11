@@ -45,6 +45,8 @@ pub struct ServiceCtx {
     /// Live webview bridge; absent on a headless host.
     pub ui_bridge: Option<Arc<dyn crate::UiBridge>>,
     pub youtube_support: Option<Arc<dyn crate::YouTubeSupportHost>>,
+    /// Music-folder roots and indexing; absent on hosts without folder browsing.
+    pub directory_browser: Option<Arc<burrata_providers::directory_browser::DirectoryBrowser>>,
     /// Native playback engine, once the host has started it.
     pub playback: Option<Arc<burrata_engine::playback::PlaybackService>>,
     /// App-only playback seam (webview fallback, queued receipts, queue undo).

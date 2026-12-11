@@ -51,7 +51,7 @@ pub use burrata_providers::collection_sources;
 pub(crate) use burrata_providers::compilation_excerpt;
 pub use burrata_providers::connections;
 pub use burrata_providers::diagnostic_metrics;
-mod directory_browser;
+pub use burrata_providers::directory_browser;
 pub use burrata_providers::discogs_duration_orchestration;
 pub use burrata_providers::discogs_release_lexical_aliases;
 pub use burrata_providers::discovery;
@@ -67,7 +67,7 @@ pub(crate) use burrata_providers::isrc_crosswalk;
 pub use burrata_providers::jellyfin_client;
 mod legacy_chapter_playlist;
 mod legacy_discogs_credit;
-pub mod library_files;
+pub use burrata_providers::library_files;
 pub use burrata_providers::lidarr_metadata;
 #[cfg(target_os = "linux")]
 pub mod linux_webview_output;

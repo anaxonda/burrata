@@ -858,6 +858,11 @@ data commands (read-only):
   bookmarks list [TEXT] [--track ID]   seek-bar bookmarks
   watches [list]              Soulseek download watches
   deps                        yt-dlp, ffmpeg, ffprobe and JavaScript runtime check
+  roots [list]                music folder roots; roots ls <rootId> [relativePath] lists sub-folders;
+                              roots scan-status <jobId>
+  files check                 are the registered library files where they should be
+  files relocate-preview <oldRoot> <newRoot>   where moved files would be re-linked
+  files undo-info             the last relocation batch that can be undone
   note get <target>           one note, or note get --track <trackId> [--playlist ID --position N]
                               for every note that applies to a track, most specific first
   search <q> [--source a,b] [--kind artist,album,...] [--cursor C] [--page N]
@@ -870,6 +875,13 @@ mutating or library-caching commands (refused with --read-only; release, artist 
   note delete <target> [--dry-run]               delete a note
   bookmarks update <id> [--name N] [--note T] [--dry-run]   rename or annotate a bookmark
   bookmarks delete <id> [--dry-run]              delete a bookmark
+  roots add <path> | roots remove <rootId> [--dry-run]   register or drop a music folder root
+  roots scan <rootId> [--dry-run] | roots scan-cancel <jobId>   index a root in the background
+  files locate <trackId> <assetId> <path> [--dry-run]   re-point a missing file at a copy
+  files forget <trackId> <assetId> [--dry-run]          drop the record of a gone file
+  files relocate <oldRoot> <newRoot> [--dry-run]        re-link files after a folder moved
+  files undo-relocate [--dry-run]                       undo the last relocation
+  files remove-missing-downloads [trackId] [--dry-run]  drop Downloads entries whose files are gone
   watches queue <trackId> [--profile source|mp3] [--lossless] [--dry-run]
   watches pause|resume|check|cancel <id> [--dry-run]
   settings set key=value... [--dry-run]          change settings (numbers, true/false, JSON or text values;
@@ -1214,6 +1226,177 @@ fn parse_watches(rest: &[String]) -> Result<Action, String> {
         other => Err(format!(
             "unknown watches action {other}; use list, queue, pause, resume, check or cancel"
         )),
+    }
+}
+
+/// `roots [list]`, `roots add|remove|scan ...`, `roots ls <rootId> [path]`,
+/// `roots scan-status|scan-cancel <jobId>`.
+fn parse_roots(rest: &[String]) -> Result<Action, String> {
+    let verb = rest.first().map(String::as_str).unwrap_or("list");
+    let o = parse_opts(rest.get(1..).unwrap_or(&[]), &[], &["--dry-run"])?;
+    let dry = |mut args: Map<String, Value>| {
+        if o.has("--dry-run") {
+            args.insert("dryRun".into(), json!(true));
+        }
+        Value::Object(args)
+    };
+    let one = |what: &str| -> Result<String, String> {
+        if o.pos.len() == 1 {
+            Ok(o.pos[0].clone())
+        } else {
+            Err(format!("usage: roots {verb} <{what}>"))
+        }
+    };
+    match verb {
+        "list" => {
+            if !o.pos.is_empty() || o.has("--dry-run") {
+                return Err("usage: roots list".into());
+            }
+            Ok(query("list_directory_roots", Map::new(), Shape::Record, true, None))
+        }
+        "ls" => {
+            if o.pos.is_empty() || o.pos.len() > 2 || o.has("--dry-run") {
+                return Err("usage: roots ls <rootId> [relativePath]".into());
+            }
+            let mut m = Map::new();
+            m.insert("rootId".into(), json!(o.pos[0]));
+            if let Some(path) = o.pos.get(1) {
+                m.insert("relativePath".into(), json!(path));
+            }
+            Ok(query("list_directory_children", m, Shape::Record, true, None))
+        }
+        "add" => {
+            let mut m = Map::new();
+            m.insert("path".into(), json!(one("path")?));
+            Ok(mutating("add_directory_root", dry(m)))
+        }
+        "remove" => {
+            let mut m = Map::new();
+            m.insert("rootId".into(), json!(one("rootId")?));
+            Ok(mutating("remove_directory_root", dry(m)))
+        }
+        "scan" => {
+            let mut m = Map::new();
+            m.insert("rootId".into(), json!(one("rootId")?));
+            Ok(mutating("start_directory_scan", dry(m)))
+        }
+        "scan-status" | "scan-cancel" => {
+            if o.has("--dry-run") {
+                return Err(format!("usage: roots {verb} <jobId>"));
+            }
+            let mut m = Map::new();
+            m.insert("jobId".into(), json!(one("jobId")?));
+            if verb == "scan-cancel" {
+                Ok(mutating("cancel_directory_scan", Value::Object(m)))
+            } else {
+                Ok(query("get_directory_scan", m, Shape::Record, true, None))
+            }
+        }
+        other => Err(format!(
+            "unknown roots action {other}; use list, ls, add, remove, scan, scan-status or scan-cancel"
+        )),
+    }
+}
+
+/// `files check|relocate-preview|undo-info` (read) and `files locate|forget|
+/// relocate|undo-relocate|remove-missing-downloads` (mutating, `--dry-run`).
+fn parse_files(rest: &[String]) -> Result<Action, String> {
+    let (verb, tail) = rest.split_first().ok_or(
+        "files needs check, locate, forget, relocate-preview, relocate, undo-relocate, undo-info or remove-missing-downloads",
+    )?;
+    let o = parse_opts(tail, &[], &["--dry-run"])?;
+    let mut m = Map::new();
+    if o.has("--dry-run") {
+        m.insert("dryRun".into(), json!(true));
+    }
+    let need = |n: usize, usage: &str| -> Result<(), String> {
+        if o.pos.len() == n {
+            Ok(())
+        } else {
+            Err(format!("usage: files {verb} {usage}"))
+        }
+    };
+    let read_only = |m: &Map<String, Value>| {
+        if m.is_empty() {
+            Ok(())
+        } else {
+            Err(format!(
+                "files {verb} is read only; --dry-run does not apply"
+            ))
+        }
+    };
+    match verb.as_str() {
+        "check" => {
+            need(0, "")?;
+            read_only(&m)?;
+            Ok(query(
+                "check_library_files",
+                Map::new(),
+                Shape::Record,
+                true,
+                None,
+            ))
+        }
+        "undo-info" => {
+            need(0, "")?;
+            read_only(&m)?;
+            Ok(query(
+                "get_relocate_assets_undo",
+                Map::new(),
+                Shape::Record,
+                true,
+                None,
+            ))
+        }
+        "relocate-preview" => {
+            need(2, "<oldRoot> <newRoot>")?;
+            read_only(&m)?;
+            m.insert("oldRoot".into(), json!(o.pos[0]));
+            m.insert("newRoot".into(), json!(o.pos[1]));
+            Ok(query(
+                "preview_relocate_assets",
+                m,
+                Shape::Record,
+                true,
+                None,
+            ))
+        }
+        "relocate" => {
+            need(2, "<oldRoot> <newRoot>")?;
+            m.insert("oldRoot".into(), json!(o.pos[0]));
+            m.insert("newRoot".into(), json!(o.pos[1]));
+            Ok(mutating("relocate_assets", Value::Object(m)))
+        }
+        "undo-relocate" => {
+            need(0, "")?;
+            Ok(mutating("undo_relocate_assets", Value::Object(m)))
+        }
+        "locate" => {
+            need(3, "<trackId> <assetId> <path>")?;
+            m.insert("trackId".into(), json!(o.pos[0]));
+            m.insert("assetId".into(), json!(o.pos[1]));
+            m.insert("path".into(), json!(o.pos[2]));
+            Ok(mutating("locate_missing_track_file", Value::Object(m)))
+        }
+        "forget" => {
+            need(2, "<trackId> <assetId>")?;
+            m.insert("trackId".into(), json!(o.pos[0]));
+            m.insert("assetId".into(), json!(o.pos[1]));
+            Ok(mutating(
+                "remove_missing_track_file_record",
+                Value::Object(m),
+            ))
+        }
+        "remove-missing-downloads" => {
+            if o.pos.len() > 1 {
+                return Err("usage: files remove-missing-downloads [trackId]".into());
+            }
+            if let Some(track) = o.pos.first() {
+                m.insert("trackId".into(), json!(track));
+            }
+            Ok(mutating("remove_missing_downloads", Value::Object(m)))
+        }
+        other => Err(format!("unknown files action {other}")),
     }
 }
 
@@ -1644,6 +1827,8 @@ fn parse_command(cmd: &str, rest: &[String], g: &Globals) -> Result<Action, Stri
         "note" | "notes" => parse_note(rest, g)?,
         "bookmarks" | "bookmark" => parse_bookmarks(rest, g)?,
         "watches" | "watch" => parse_watches(rest)?,
+        "roots" => parse_roots(rest)?,
+        "files" => parse_files(rest)?,
         "deps" | "dependencies" => {
             parse_opts(rest, &[], &[])?;
             query("check_dependencies", Map::new(), Shape::Record, true, None)
@@ -2777,6 +2962,65 @@ mod tests {
             &["watches", "queue"],
             &["watches", "frob"],
             &["watches", "list", "--dry-run"],
+        ] {
+            assert!(parse_args(&s(bad), None).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn roots_and_files_parse() {
+        assert_eq!(call_of(&["roots"]).tool, "list_directory_roots");
+        let add = call_of(&["roots", "add", "/music", "--dry-run"]);
+        assert_eq!(add.tool, "add_directory_root");
+        assert_eq!(add.args, json!({"path":"/music","dryRun":true}));
+        assert_eq!(
+            call_of(&["roots", "ls", "r1", "Album"]).args,
+            json!({"rootId":"r1","relativePath":"Album"})
+        );
+        assert_eq!(
+            call_of(&["roots", "scan", "r1"]).tool,
+            "start_directory_scan"
+        );
+        assert_eq!(
+            call_of(&["roots", "scan-status", "j"]).tool,
+            "get_directory_scan"
+        );
+        assert!(!is_mutating(&action_of(&["roots", "scan-status", "j"])));
+        assert!(is_mutating(&action_of(&["roots", "remove", "r1"])));
+        assert_eq!(call_of(&["files", "check"]).tool, "check_library_files");
+        let locate = call_of(&["files", "locate", "t", "a", "/x.flac"]);
+        assert_eq!(locate.tool, "locate_missing_track_file");
+        assert_eq!(
+            locate.args,
+            json!({"trackId":"t","assetId":"a","path":"/x.flac"})
+        );
+        let rel = call_of(&["files", "relocate", "/o", "/n", "--dry-run"]);
+        assert_eq!(
+            rel.args,
+            json!({"oldRoot":"/o","newRoot":"/n","dryRun":true})
+        );
+        assert!(!is_mutating(&action_of(&[
+            "files",
+            "relocate-preview",
+            "/o",
+            "/n"
+        ])));
+        assert_eq!(
+            call_of(&["files", "forget", "t", "a"]).tool,
+            "remove_missing_track_file_record"
+        );
+        assert_eq!(
+            call_of(&["files", "remove-missing-downloads"]).args,
+            json!({})
+        );
+        for bad in [
+            &["roots", "add"][..],
+            &["roots", "frob"],
+            &["roots", "list", "--dry-run"],
+            &["files"],
+            &["files", "locate", "t"],
+            &["files", "check", "--dry-run"],
+            &["files", "frob"],
         ] {
             assert!(parse_args(&s(bad), None).is_err(), "{bad:?}");
         }

@@ -587,7 +587,15 @@ mod tests {
                 "remove_managed_slskd_share",
                 "save_managed_slskd_download_settings",
                 "start_organize_downloads",
-                "save_library_connectors"
+                "save_library_connectors",
+                "locate_missing_track_file",
+                "remove_missing_track_file_record",
+                "remove_missing_downloads",
+                "relocate_assets",
+                "undo_relocate_assets",
+                "add_directory_root",
+                "remove_directory_root",
+                "start_directory_scan"
             ]
         );
         let mock = Mock::default();

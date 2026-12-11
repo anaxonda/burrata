@@ -391,6 +391,9 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         store.clone(),
         connections.clone(),
     ));
+    let directory_browser = Arc::new(burrata_providers::directory_browser::DirectoryBrowser::new(
+        store.clone(),
+    ));
     let ctx = ServiceCtx {
         store,
         acquisition,
@@ -421,6 +424,7 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         ui_bridge: None,
         discovery: Some(discovery),
         youtube_support: None,
+        directory_browser: Some(directory_browser),
         playback,
         playback_frontend,
     };

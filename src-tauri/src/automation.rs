@@ -4465,6 +4465,7 @@ impl AutomationService {
                 Arc::new(crate::youtube_support::GlobalYouTubeSupport)
                     as Arc<dyn burrata_service::YouTubeSupportHost>
             }),
+            directory_browser: self.state_with(|state| Arc::new(state.directory_browser.clone())),
             playback: self.playback.get().cloned(),
             playback_frontend: self
                 .this

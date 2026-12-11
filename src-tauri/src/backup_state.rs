@@ -6603,7 +6603,7 @@ mod tests {
                     key,
                     concat!(
                         include_str!("../../crates/burrata-store/src/storage.rs"),
-                        include_str!("library_files.rs"),
+                        include_str!("../../crates/burrata-providers/src/library_files.rs"),
                         include_str!("../../crates/burrata-core/src/relocate_log.rs")
                     ),
                     true,

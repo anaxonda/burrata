@@ -1,6 +1,6 @@
 use crate::models::{LocalAsset, Settings};
 use crate::storage::Store;
-pub(crate) use burrata_core::relocate_log::{
+pub use burrata_core::relocate_log::{
     asset_path_key, RelocateMoveEntry, RelocateMoveLog, UndoRelocateAssetsResult,
     RELOCATE_MOVE_LOG_KEY,
 };
@@ -416,15 +416,15 @@ pub struct RelocateUndoSummary {
 }
 
 /// Canonicalize `path`, confirm it is a supported audio file, and read its byte size and SHA-256.
-pub(crate) fn validate_relocated_audio_file(path: &Path) -> Result<(PathBuf, u64, String), String> {
+pub fn validate_relocated_audio_file(path: &Path) -> Result<(PathBuf, u64, String), String> {
     let canonical = std::fs::canonicalize(path).map_err(|error| error.to_string())?;
-    if !canonical.is_file() || !crate::is_supported_import_audio(&canonical) {
+    if !canonical.is_file() || !burrata_core::file_identity::is_supported_import_audio(&canonical) {
         return Err("Choose an audio file".into());
     }
     let size_bytes = std::fs::metadata(&canonical)
         .map_err(|error| error.to_string())?
         .len();
-    let hash = crate::hash_path(&canonical)?;
+    let hash = burrata_core::file_identity::hash_file(&canonical)?;
     Ok((canonical, size_bytes, hash))
 }
 
@@ -484,7 +484,9 @@ pub(crate) fn preview_relocate_assets_with_limit(
 
     let candidate_audio_path = |candidate_path: &Path, asset: &LocalAsset| -> Option<String> {
         let canonical = std::fs::canonicalize(candidate_path).ok()?;
-        if !canonical.is_file() || !crate::is_supported_import_audio(&canonical) {
+        if !canonical.is_file()
+            || !burrata_core::file_identity::is_supported_import_audio(&canonical)
+        {
             return None;
         }
         let canonical_str = canonical.to_string_lossy().into_owned();
@@ -748,7 +750,7 @@ fn index_new_root_by_name(
                 }
                 continue;
             }
-            if !kind.is_file() || !crate::is_supported_import_audio(&path) {
+            if !kind.is_file() || !burrata_core::file_identity::is_supported_import_audio(&path) {
                 continue;
             }
             if visited_files >= scan_file_limit {
@@ -900,7 +902,7 @@ mod tests {
     fn f1_missing_configured_root_and_thirty_percent_threshold_trigger_banner() {
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("library.sqlite");
-        let store = crate::storage_open::open_store(&db).unwrap();
+        let store = crate::test_support::open_store(&db).unwrap();
 
         let missing_root = dir.path().join("missing-music");
         let settings = Settings {
@@ -1017,7 +1019,7 @@ mod tests {
     #[test]
     fn f1_storage_missing_filter_excludes_streaming_only_tracks() {
         let dir = tempfile::tempdir().unwrap();
-        let store = crate::storage_open::open_store(&dir.path().join("library.sqlite")).unwrap();
+        let store = crate::test_support::open_store(&dir.path().join("library.sqlite")).unwrap();
 
         let present_path = dir.path().join("present.flac");
         std::fs::write(&present_path, b"fLaC").unwrap();
@@ -1111,7 +1113,7 @@ mod tests {
     #[test]
     fn f2_relocate_assets_preview_apply_and_undo_relink_with_size_and_sha256_only() {
         let dir = tempfile::tempdir().unwrap();
-        let store = crate::storage_open::open_store(&dir.path().join("library.sqlite")).unwrap();
+        let store = crate::test_support::open_store(&dir.path().join("library.sqlite")).unwrap();
 
         let old_root = dir.path().join("OldMusic");
         let new_root = dir.path().join("MovedMusic");
@@ -1123,7 +1125,7 @@ mod tests {
         let new_exact = new_root.join("ArtistA").join("exact.flac");
         std::fs::create_dir_all(new_exact.parent().unwrap()).unwrap();
         std::fs::write(&new_exact, exact_bytes).unwrap();
-        let exact_hash = crate::hash_path(&new_exact).unwrap();
+        let exact_hash = burrata_core::file_identity::hash_file(&new_exact).unwrap();
         save_real_file_asset(&store, "exact", &old_exact, exact_bytes, &exact_hash, None);
 
         // 2. Fallback filename+size scan (relocated into different subfolder) -> relinkable (filenameScan)
@@ -1132,7 +1134,7 @@ mod tests {
         let new_scan = new_root.join("Flattened").join("moved.flac");
         std::fs::create_dir_all(new_scan.parent().unwrap()).unwrap();
         std::fs::write(&new_scan, scan_bytes).unwrap();
-        let scan_hash = crate::hash_path(&new_scan).unwrap();
+        let scan_hash = burrata_core::file_identity::hash_file(&new_scan).unwrap();
         save_real_file_asset(&store, "scan", &old_scan, scan_bytes, &scan_hash, None);
 
         // 3. Same relative path AND same byte length, DIFFERENT SHA-256 -> must NOT match (notFound)
@@ -1141,7 +1143,7 @@ mod tests {
         assert_eq!(original_bad.len(), altered_bad.len());
         let tmp_bad = dir.path().join("tmp-orig.flac");
         std::fs::write(&tmp_bad, original_bad).unwrap();
-        let orig_bad_hash = crate::hash_path(&tmp_bad).unwrap();
+        let orig_bad_hash = burrata_core::file_identity::hash_file(&tmp_bad).unwrap();
         let old_bad = old_root.join("wrong-hash.flac");
         let new_bad = new_root.join("wrong-hash.flac");
         std::fs::write(&new_bad, altered_bad).unwrap();
@@ -1163,14 +1165,14 @@ mod tests {
         std::fs::create_dir_all(new_dup_2.parent().unwrap()).unwrap();
         std::fs::write(&new_dup_1, dup_bytes).unwrap();
         std::fs::write(&new_dup_2, dup_bytes).unwrap();
-        let dup_hash = crate::hash_path(&new_dup_1).unwrap();
+        let dup_hash = burrata_core::file_identity::hash_file(&new_dup_1).unwrap();
         save_real_file_asset(&store, "dup", &old_dup, dup_bytes, &dup_hash, None);
 
         // 5. Collision guard: identical audio file at newRoot already claimed by another registered asset
         let claimed_bytes = b"fLaC-already-claimed-0005";
         let claimed_existing = new_root.join("claimed.flac");
         std::fs::write(&claimed_existing, claimed_bytes).unwrap();
-        let claimed_hash = crate::hash_path(&claimed_existing).unwrap();
+        let claimed_hash = burrata_core::file_identity::hash_file(&claimed_existing).unwrap();
         #[cfg(unix)]
         let registered_claim = {
             let aliased_root = dir.path().join("MovedMusicAlias");
@@ -1301,7 +1303,7 @@ mod tests {
     #[test]
     fn f2_filename_scan_is_bounded() {
         let dir = tempfile::tempdir().unwrap();
-        let store = crate::storage_open::open_store(&dir.path().join("library.sqlite")).unwrap();
+        let store = crate::test_support::open_store(&dir.path().join("library.sqlite")).unwrap();
         let old_root = dir.path().join("Old");
         let new_root = dir.path().join("New");
         std::fs::create_dir_all(&new_root).unwrap();
@@ -1313,7 +1315,7 @@ mod tests {
         let target_bytes = b"fLaC-beyond-limit";
         let target_file = new_root.join("z-target.flac");
         std::fs::write(&target_file, target_bytes).unwrap();
-        let target_hash = crate::hash_path(&target_file).unwrap();
+        let target_hash = burrata_core::file_identity::hash_file(&target_file).unwrap();
         save_real_file_asset(
             &store,
             "bounded",
@@ -1336,7 +1338,7 @@ mod tests {
     #[test]
     fn f2_empty_hash_at_exact_path_marks_unverifiable_and_skips_relink() {
         let dir = tempfile::tempdir().unwrap();
-        let store = crate::storage_open::open_store(&dir.path().join("library.sqlite")).unwrap();
+        let store = crate::test_support::open_store(&dir.path().join("library.sqlite")).unwrap();
         let old_root = dir.path().join("Old");
         let new_root = dir.path().join("New");
         std::fs::create_dir_all(&new_root).unwrap();
