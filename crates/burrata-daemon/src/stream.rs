@@ -1385,6 +1385,49 @@ mod tests {
     }
 
     #[test]
+    fn signed_links_expire_and_are_bounded() {
+        let dir = tempfile::tempdir().unwrap();
+        let devices = Arc::new(crate::tokens::TokenStore::open(dir.path()).unwrap());
+        let signer = StreamSigner::new(vec![7; 32], devices);
+        let now = 1_000_000;
+        let link = signer.sign("local:a", LOOPBACK_DEVICE, false, now);
+        let query = |link: &str| -> StreamQuery {
+            let pairs: std::collections::HashMap<String, String> =
+                url::form_urlencoded::parse(link.split('?').nth(1).unwrap().as_bytes())
+                    .into_owned()
+                    .collect();
+            StreamQuery {
+                dev: pairs.get("dev").cloned(),
+                exp: pairs.get("exp").cloned(),
+                sig: pairs.get("sig").cloned(),
+                ..Default::default()
+            }
+        };
+        let q = query(&link);
+        assert!(signer.verify("local:a", &q, false, now).is_ok());
+        assert!(signer
+            .verify("local:a", &q, false, now + SIGNED_TTL.as_secs())
+            .is_ok());
+        assert!(matches!(
+            signer.verify("local:a", &q, false, now + SIGNED_TTL.as_secs() + 1),
+            Err(SignedRefusal::Expired)
+        ));
+        // Another track, or the download variant, never verifies.
+        assert!(signer.verify("local:b", &q, false, now).is_err());
+        assert!(signer.verify("local:a", &q, true, now).is_err());
+        // A link minted for the far future is refused even with a valid MAC.
+        let future = query(&signer.sign("local:a", LOOPBACK_DEVICE, false, now + 7200));
+        assert!(matches!(
+            signer.verify("local:a", &future, false, now),
+            Err(SignedRefusal::Invalid)
+        ));
+        // Another signing key never verifies.
+        let devices = Arc::new(crate::tokens::TokenStore::open(dir.path()).unwrap());
+        let other = StreamSigner::new(vec![8; 32], devices);
+        assert!(other.verify("local:a", &q, false, now).is_err());
+    }
+
+    #[test]
     fn sniffing() {
         assert_eq!(classify_head(b"ID3\x03", None), Some(Container::Mp3));
         assert_eq!(classify_head(b"fLaC\0", None), Some(Container::Flac));

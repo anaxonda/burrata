@@ -62,6 +62,7 @@ jobs:
     outputs:
       native: ${{ steps.paths.outcome == 'skipped' || steps.paths.outputs.native == 'true' }}
       extension: ${{ steps.paths.outputs.extension }}
+      webui: ${{ steps.paths.outputs.webui }}
       full: ${{ github.event_name == 'pull_request' || github.event_name == 'schedule' || (github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/release' || startsWith(github.ref, 'refs/heads/release/') || github.ref_type == 'tag')) || (github.event_name == 'workflow_dispatch' && inputs.full_matrix && !inputs.test_filter && !inputs.vitest_files) }}
     steps:
       - uses: actions/checkout@v7
@@ -83,6 +84,8 @@ jobs:
             extension:
               - 'extension/**'
               - '!**/*.md'
+            webui:
+              - '{crates/burrata-daemon/**,crates/burrata-service/**,crates/burrata-remote/**,src/**,scripts/web-smoke/**,package.json,package-lock.json,vite.config.*}'
 
   extension:
     name: Browser extension checks
@@ -456,6 +459,46 @@ jobs:
           python-version: "3.12"
       - name: Run Linux frontend tests and record runtime
         run: python3 scripts/release/check_ci_runtime.py frontend -- npm test
+
+  web-smoke:
+    name: Web UI browser smoke (ubuntu-22.04)
+    needs: changes
+    if: needs.changes.outputs.native == 'true' && !inputs.live_only && !inputs.test_filter && !inputs.vitest_files && (needs.changes.outputs.webui == 'true' || needs.changes.outputs.full == 'true')
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    env:
+      RUSTC_WRAPPER: sccache
+      SCCACHE_GHA_ENABLED: "true"
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "24.21.0"
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: mozilla-actions/sccache-action@v0.0.9
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: . -> target
+          shared-key: "ci-web-smoke-${{ runner.os }}-${{ runner.arch }}"
+          save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/') || startsWith(github.ref, 'refs/heads/codex/integration-') || startsWith(github.ref, 'refs/tags/') }}
+          cache-on-failure: true
+      - name: Install daemon build prerequisites and ffmpeg
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake pkg-config ffmpeg libasound2-dev libssl-dev
+      - run: npm ci
+      - run: npm run build
+      - name: Build the daemon and the seeding example
+        run: cargo build --locked -p burrata-daemon --bins --examples
+      - name: Smoke test the daemon web UI in headless Chrome
+        timeout-minutes: 5
+        env:
+          CHROME: google-chrome
+        run: |
+          google-chrome --version
+          node scripts/web-smoke/run.mjs
 
   linux-direct-compat:
     name: Direct resolver compatibility (ubuntu-22.04)
