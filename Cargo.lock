@@ -607,6 +607,7 @@ version = "0.1.0"
 dependencies = [
  "burrata-core",
  "burrata-daemon",
+ "burrata-engine",
  "rustls",
  "serde",
  "serde_json",

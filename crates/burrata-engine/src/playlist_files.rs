@@ -560,19 +560,22 @@ pub fn relative_folder_names(settings: &Settings, path: &Path) -> Result<Vec<Str
     Ok(folders)
 }
 
-// Unit tests configure scratch roots explicitly. Never scan the developer's
-// real playlists while exercising imports and synchronization in a test database.
+// Tests configure scratch roots explicitly. Never scan the developer's real
+// playlists while exercising imports and synchronization in a test database.
+// `cfg(test)` only covers this crate's own tests, so dependent crates (the app,
+// daemon, service, remote and CLI) enable the `test-isolation` feature from
+// their dev-dependencies to get the same guard.
 fn standard_music_root() -> Option<PathBuf> {
     // A supplied isolation root is authoritative: reject it closed rather
     // than falling back to the user's real Music directory.
     if let Some(value) = std::env::var_os("BURRATA_ISOLATED_MUSIC_ROOT") {
         return value.to_str().and_then(isolated_music_root_from);
     }
-    #[cfg(not(test))]
+    #[cfg(not(any(test, feature = "test-isolation")))]
     {
         dirs::home_dir().map(|home| home.join("Music"))
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-isolation"))]
     {
         None
     }

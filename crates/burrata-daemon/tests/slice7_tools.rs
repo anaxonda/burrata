@@ -38,17 +38,8 @@ struct Harness {
 
 impl Harness {
     async fn start() -> Self {
-        // Never scan the developer's real ~/Music: point the standard music
-        // root at an empty isolated fixture (see playlist_files).
-        static ISOLATED: std::sync::Once = std::sync::Once::new();
-        ISOLATED.call_once(|| {
-            let root = std::path::PathBuf::from(format!(
-                "/tmp/burrata-launch.slice-{}/fixture/Music",
-                std::process::id()
-            ));
-            std::fs::create_dir_all(&root).unwrap();
-            std::env::set_var("BURRATA_ISOLATED_MUSIC_ROOT", &root);
-        });
+        // The dev-dependency `test-isolation` feature keeps the engine away from
+        // the developer's real ~/Music (see playlist_files).
         let dir = tempfile::tempdir().unwrap();
         let mut config = DaemonConfig::new(dir.path().join("data"));
         config.start_playback = false;

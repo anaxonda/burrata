@@ -27,4 +27,5 @@ async-trait = "0.1"
 reqwest = { version = "0.12", features = ["json", "rustls-tls"], default-features = false }
 
 [dev-dependencies]
+burrata-engine = { workspace = true, features = ["test-isolation"] }
 tokio = { version = "1", features = ["rt", "macros", "time", "test-util", "net", "io-util"] }

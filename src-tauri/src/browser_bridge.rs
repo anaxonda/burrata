@@ -2723,6 +2723,17 @@ mod playlist_sync_browser_tests {
     use crate::models::Settings;
 
     #[test]
+    fn dependent_crate_tests_never_consult_the_real_home_music_directory() {
+        // The engine's cfg(test) guard does not apply to dependents; the
+        // test-isolation feature must keep the real ~/Music out of reach.
+        let dirs = burrata_engine::playlist_files::effective_directories(&Settings::default());
+        assert!(
+            dirs.is_empty(),
+            "real Music root leaked into tests: {dirs:?}"
+        );
+    }
+
+    #[test]
     fn repeated_browser_playlist_positions_export_and_copy_as_duplicate_entries() {
         let dir = tempfile::tempdir().unwrap();
         let music = dir.path().join("Music");
