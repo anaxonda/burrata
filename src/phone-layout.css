@@ -216,24 +216,49 @@
 .app-shell.phone .phone-np-handle button { width: 96px; min-height: 48px; border: 0; background: transparent; box-shadow: none; color: var(--text); filter: drop-shadow(0 1px 3px #000a); }
 .app-shell.phone .playback-queue-panel .phone-sheet-handle span { width: 40px; height: 5px; border-radius: 3px; background: var(--line); }
 .app-shell.phone .now-playing-view .fullscreen-corner { display: none; }
-.app-shell.phone.phone-np > footer.player {
-  grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto auto; row-gap: 2px; padding: 6px 16px calc(8px + env(safe-area-inset-bottom, 0px));
-  z-index: 59; background: var(--surface);
+/*
+ * Layout, top to bottom: handle, artwork (square, as wide as fits), then the footer takes the rest of the
+ * screen and spreads title+artist, seek bar with times, transport row and secondary row evenly.
+ */
+.app-shell.phone {
+  --np-art: min(calc(100vw - 40px), 46dvh);
+  --np-stage: calc(env(safe-area-inset-top, 0px) + 60px + var(--np-art));
 }
-/* Title and artist sit above the scrubber; the artwork is already on the sheet. */
-.app-shell.phone.phone-np > footer.player > .now-playing { display: block; grid-column: 1; grid-row: 1; min-height: 0; }
-.app-shell.phone.phone-np > footer.player .now-playing-open { min-height: 0; padding: 0; border: 0; background: transparent; box-shadow: none; pointer-events: none; }
+.app-shell.phone .now-playing-view { --stage-height: calc(var(--np-stage) - env(safe-area-inset-top, 0px)); --cover-height: var(--np-art); }
+.app-shell.phone .now-playing-view .artwork-stage { padding: 48px 12px 12px; }
+.app-shell.phone.phone-np > footer.player {
+  position: fixed; left: 0; right: 0; bottom: 0; top: var(--np-stage); box-sizing: border-box; min-height: 0;
+  display: flex; flex-direction: column; justify-content: space-evenly; align-items: stretch; gap: 0;
+  padding: 4px 20px calc(8px + env(safe-area-inset-bottom, 0px)); z-index: 59; background: var(--surface); border-top: 0;
+}
+.app-shell.phone.phone-np > footer.player.has-offer { padding-top: calc(var(--offer-h) + 4px); }
+/* Title and artist: the artwork is already on the sheet. */
+.app-shell.phone.phone-np > footer.player > .now-playing { display: block; flex: 0 0 auto; min-height: 0; padding: 0; width: 100%; }
+.app-shell.phone.phone-np > footer.player .now-playing-open { display: block; min-height: 0; width: 100%; padding: 0; border: 0; background: transparent; box-shadow: none; pointer-events: none; text-align: left; }
 .app-shell.phone.phone-np > footer.player .mini-art,
 .app-shell.phone.phone-np > footer.player .station-info { display: none; }
-.app-shell.phone.phone-np > footer.player .player-track-title { font-size: 18px; }
-.app-shell.phone.phone-np > footer.player > .player-center { grid-column: 1; grid-row: 2; display: grid; gap: 2px; justify-items: stretch; }
-.app-shell.phone.phone-np > footer.player .player-scrubber { display: flex; }
-.app-shell.phone.phone-np > footer.player .player-transport { justify-content: space-between; gap: 0; }
+.app-shell.phone.phone-np > footer.player .player-track-copy { display: grid; flex: 1 1 auto; width: 100%; gap: 4px; }
+.app-shell.phone.phone-np > footer.player .player-track-title { font-size: 20px; line-height: 1.25; }
+.app-shell.phone.phone-np > footer.player .player-track-artist { font-size: 15px; line-height: 1.3; }
+/* Seek bar with times, then the transport row. */
+.app-shell.phone.phone-np > footer.player > .player-center { display: flex; flex-direction: column; flex: 0 0 auto; gap: 14px; width: 100%; min-width: 0; padding: 0; }
+.app-shell.phone.phone-np > footer.player .player-center > * { grid-column: auto; grid-row: auto; }
+.app-shell.phone.phone-np > footer.player .player-scrubber { display: flex; position: static; order: 1; width: 100%; height: auto; min-height: 28px; gap: 8px; align-items: center; }
+.app-shell.phone.phone-np > footer.player .player-scrubber .time { position: static; flex: 0 0 40px; width: 40px; height: auto; margin: 0; overflow: visible; clip: auto; font-size: 12px; }
+.app-shell.phone.phone-np > footer.player .player-scrubber .seek-control,
+.app-shell.phone.phone-np > footer.player .player-scrubber .seek { height: auto; min-height: 28px; }
+.app-shell.phone.phone-np > footer.player .player-transport { order: 2; display: flex; width: 100%; justify-content: space-between; align-items: center; gap: 0; }
 .app-shell.phone.phone-np > footer.player .player-transport > button { display: inline-grid; }
-.app-shell.phone.phone-np > footer.player .player-transport .play-button { width: 60px; height: 60px; }
-.app-shell.phone.phone-np > footer.player > .player-right { grid-column: 1; grid-row: 3; display: flex; justify-content: space-between; align-items: center; gap: 0; }
+.app-shell.phone.phone-np > footer.player .player-transport .play-button { width: 64px; height: 64px; min-width: 64px; }
+.app-shell.phone.phone-np > footer.player .player-transport .play-button-icon svg { width: 30px; height: 30px; }
+/* Secondary row: favorite, queue, lyrics, details, output, more. */
+.app-shell.phone.phone-np > footer.player > .player-right { display: flex; flex: 0 0 auto; width: 100%; justify-content: space-between; align-items: center; gap: 0; }
 .app-shell.phone.phone-np > footer.player > .player-right > * { min-width: 48px; min-height: 48px; }
+.app-shell.phone.phone-np > footer.player .player-overflow-trigger { width: 48px; height: 48px; min-width: 48px; }
+.app-shell.phone.phone-np > footer.player .player-overflow-menu { max-height: calc(100dvh - var(--np-stage) - 80px); }
 .app-shell.phone.phone-np > footer.player .queue-toggle span { display: none; }
+.app-shell.phone.phone-np > footer.player .player-right > .queue-toggle { width: 48px; min-width: 48px; }
+.app-shell.phone > footer.player .play-button-icon svg { display: block; }
 
 /* ---- Queue and info panels: bottom sheets over Now Playing --------------------------- */
 .app-shell.phone .player-panel-host,
@@ -270,12 +295,10 @@
 .app-shell.phone .notification-stack:not(.fullscreen) { inset-block-end: calc(var(--player-height, 64px) + var(--phone-tabs-height) + 8px); inset-inline: 8px; width: auto; }
 .app-shell.phone .notification-stack.fullscreen { inset-inline: 8px; width: auto; }
 
-/* Web-player extras (continue here / download) float above the mini-player and tab bar, or at the top over Now Playing. */
-@media (max-width: 700px) {
-  body .web-player-extras.web-player-extras { z-index: 50; bottom: calc(56px + env(safe-area-inset-bottom, 0px) + 76px + 8px); right: 8px; padding: 4px; border-radius: 12px; background: var(--surface, #191e1b); border: 1px solid var(--line, #2a322d); }
-  .web-player-extras .output-unavailable { display: none; }
-  body:has(.app-shell.phone-np) .web-player-extras.web-player-extras { z-index: 59; bottom: auto; top: calc(env(safe-area-inset-top, 0px) + 52px); }
-}
+/* "Continue here" banner: slim strip across the top of the player area (mini-player or Now Playing controls). */
+.app-shell.phone > footer.player { --offer-h: 36px; }
+.app-shell.phone > footer.player.has-offer { padding-top: var(--offer-h); min-height: calc(var(--phone-mini-height) + var(--offer-h)); }
+.app-shell.phone.phone-np > footer.player.has-offer { padding-top: calc(var(--offer-h) + 6px); }
 
 /* Radio station page: keep the hero readable on a narrow screen. */
 .app-shell.phone .radio-page h1 { font-size: 24px; line-height: 1.25; }

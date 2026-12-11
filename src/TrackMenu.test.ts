@@ -7,12 +7,32 @@ vi.mock("svelte", async () => await import("../node_modules/svelte/src/index-cli
 import TrackMenu from "./TrackMenu.svelte";
 import { SOURCE_OPENER } from "./lib/source-opening";
 import type { Track } from "./lib/types";
+import { webDevice } from "./lib/web-device.svelte";
 
 const track: Track = { id: "t1", provider: "library", providerId: "t1", sourceUrl: "", artist: "Artist", title: "Song", favorite: false, localPath: "/music/song.flac", provenance: {} };
 let destroy: (() => void) | undefined;
-afterEach(() => { destroy?.(); destroy = undefined; document.body.innerHTML = ""; vi.restoreAllMocks(); });
+afterEach(() => { webDevice.detach(); destroy?.(); destroy = undefined; document.body.innerHTML = ""; vi.restoreAllMocks(); });
 
 describe("TrackMenu", () => {
+  it("offers Download to this device only in the browser/remote client, and downloads that track", async () => {
+    globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver;
+    Object.defineProperty(HTMLDialogElement.prototype, "showModal", { configurable: true, value: function (this: HTMLDialogElement) { this.setAttribute("open", ""); } });
+    const labels = () => [...document.querySelectorAll<HTMLButtonElement>(".track-menu button")].map(button => button.textContent?.trim());
+    const first = mount(TrackMenu, { target: document.body, props: { track, onClose: vi.fn() } as never });
+    await tick();
+    expect(labels()).not.toContain("Download to this device");
+    unmount(first); document.body.innerHTML = "";
+    const download = vi.spyOn(webDevice, "downloadTrack").mockResolvedValue();
+    webDevice.active = { player: { otherSession: async () => null } as never, http: {} as never, guest: false };
+    const onClose = vi.fn();
+    const second = mount(TrackMenu, { target: document.body, props: { track, onClose } as never });
+    destroy = () => unmount(second); await tick();
+    const item = [...document.querySelectorAll<HTMLButtonElement>(".track-menu button")].find(button => button.textContent?.includes("Download to this device"))!;
+    item.click(); await tick();
+    expect(download).toHaveBeenCalledWith("t1");
+    expect(onClose).toHaveBeenCalled();
+  });
+
   it("keeps playback actions before library actions to match TrackList overflow", async () => {
     globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver;
     Object.defineProperty(HTMLDialogElement.prototype, "showModal", { configurable: true, value: function (this: HTMLDialogElement) { this.setAttribute("open", ""); } });

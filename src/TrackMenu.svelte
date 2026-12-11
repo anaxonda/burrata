@@ -7,6 +7,7 @@
   import MenuIcon from "./MenuIcon.svelte";
   import { trackSource } from "./lib/source-link";
   import type { Track } from "./lib/types";
+  import { webDevice } from "./lib/web-device.svelte";
   let { track, onClose, onNext, onQueue, onPlaylist, onFavorite, onDownload, onLocate, onUpgrade: _onUpgrade, onDetails, onCheckChapters, onShowRecordingCredits, onAddNote, catalogAlternatives = [], onSelect, onRemove, onRadio, onMoreInfo, onOpenMpv, onGoToAlbum, onArtist, onSearchYouTube, onOpenSource, albumActionLabel = "Go to album", onGoToAlbumUnavailable = false, radioBusy = false, anchor = null, playerHeight = 90 }: {
     track: Track; onClose: () => void; onNext?: () => void; onQueue?: () => void;
     catalogAlternatives?: readonly { label: string; title: string; subtitle?: string | null; play: () => void }[];
@@ -46,6 +47,7 @@
   {/if}
   {#if onLocate}<button type="button" onclick={() => action(onLocate!)}><MenuIcon name="search"/><span>Locate file…</span></button>{/if}
   {#if onDownload}<button onclick={() => action(onDownload!)}><MenuIcon name="download"/><span>{track.localAvailability === "missing" ? "Re-download…" : "Download options…"}</span></button>{/if}
+  {#if webDevice.active}<button onclick={() => action(() => void webDevice.downloadTrack(track.id))}><MenuIcon name="download"/><span>Download to this device</span></button>{/if}
   {#if onDetails}<button onclick={() => action(onDetails!)}><MenuIcon name="info"/><span>Track information</span></button>{/if}
   {#if onShowRecordingCredits}<button onclick={() => action(onShowRecordingCredits!)}><MenuIcon name="info"/><span>Recording credits</span></button>{/if}
   {#if onAddNote}<button onclick={() => action(onAddNote!)}><MenuIcon name="info"/><span>Add note…</span></button>{/if}

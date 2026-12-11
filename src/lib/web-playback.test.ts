@@ -158,6 +158,20 @@ describe("WebPlaybackBackend", () => {
     expect(backend.snapshot().trackId).toBe("x");
   });
 
+  it("acknowledges a reorder with the new queueRevision so multi-step moves chain, and refuses a stale one", async () => {
+    const { backend } = setup();
+    await backend.command({ action: "play", tracks: [track("a"), track("b"), track("c"), track("d")], index: 0 });
+    let revision = backend.snapshot().queueRevision!;
+    for (const [from, to] of [[3, 2], [2, 1], [1, 0]] as const) {
+      const ack = await backend.command({ action: "reorder", from, to, expectedQueueRevision: revision });
+      expect(ack && ack.queueRevision).toBe(revision + 1);
+      revision = ack!.queueRevision!;
+    }
+    expect(backend.snapshot().queue.map((t) => t.id)).toEqual(["d", "a", "b", "c"]);
+    await expect(backend.command({ action: "reorder", from: 1, to: 0, expectedQueueRevision: revision - 1 })).rejects.toThrow();
+    expect(backend.snapshot().queue.map((t) => t.id)).toEqual(["d", "a", "b", "c"]);
+  });
+
   it("skips a track the server cannot stream, then reports failure when all fail", async () => {
     const backend = new WebPlaybackBackend({
       signStream: async (id) => ({ url: `/s/${id}`, downloadUrl: `/d/${id}`, expiresInSeconds: 3600 }),

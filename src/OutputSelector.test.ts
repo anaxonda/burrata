@@ -24,8 +24,8 @@ function fakeOutput(status: unknown, target: "device" | "daemon" = "device") {
 let mounted: unknown = null;
 afterEach(() => { if (mounted) unmount(mounted as never); mounted = null; document.body.innerHTML = ""; });
 
-function render(output: ReturnType<typeof fakeOutput>) {
-  mounted = mount(OutputSelector, { target: document.body, props: { output: output as never } });
+function render(output: ReturnType<typeof fakeOutput>, variant: "bar" | "phone" = "bar") {
+  mounted = mount(OutputSelector, { target: document.body, props: { output: output as never, variant } });
   flushSync();
 }
 
@@ -60,5 +60,15 @@ describe("OutputSelector", () => {
     select.dispatchEvent(new Event("change", { bubbles: true }));
     await Promise.resolve(); flushSync();
     expect(output.useDevice).toHaveBeenCalled();
+  });
+
+  it("phone variant is one speaker control, and unavailable speakers explain themselves on tap", () => {
+    render(fakeOutput({ available: true, reason: null, serverName: "studio", owner: null }), "phone");
+    expect(document.querySelector(".output-phone select")).not.toBeNull();
+    unmount(mounted as never); document.body.innerHTML = "";
+    render(fakeOutput({ available: false, reason: "No audio device", serverName: "studio", owner: null }), "phone");
+    expect(document.querySelector(".output-phone-reason")).toBeNull();
+    document.querySelector<HTMLButtonElement>(".output-phone-unavailable button")!.click(); flushSync();
+    expect(document.querySelector(".output-phone-reason")?.textContent).toContain("No audio device");
   });
 });
