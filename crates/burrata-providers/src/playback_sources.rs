@@ -7041,7 +7041,12 @@ where
         }
         let title_matches = audio.resolved_title.as_deref().is_some_and(|title| {
             valid_anchor_title(title)
-                && crate::matching::normalize(title) == crate::matching::normalize(&anchors.title)
+                && (crate::matching::normalize(title)
+                    == crate::matching::normalize(&anchors.title)
+                    // The direct client's player response carries YouTube's
+                    // truncated display title while the anchor holds the full
+                    // recording title yt-dlp resolved from `track`.
+                    || acquisition::youtube_truncated_title_extends(title, &anchors.title))
         });
         let duration_matches = audio
             .duration_seconds

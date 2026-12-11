@@ -491,3 +491,52 @@ fn explicit_preview_disabled_production_policy_rejects_without_global_env_mutati
     // BURRATA_DIRECT_YOUTUBE=0 guard without enabling any actual network.
     assert!(explicit_preview_anchors(&track, &candidate, &audio, &trace).is_some());
 }
+#[tokio::test]
+async fn direct_transport_accepts_youtube_truncated_display_title_of_the_full_anchor_title() {
+    const FULL: &str = "Marion's Theme (From \"Raiders of the Lost Ark\" / Live at Walt Disney Concert Hall, Los Angeles / 2019)";
+    const CUT: &str = "Marion's Theme (From \"Raiders of the Lost Ark\" / Live at Walt Disney Concert Hall, Los Angeles...";
+    for (direct_title, accepted) in [
+        (CUT, true),
+        // An exact full title still matches.
+        (FULL, true),
+        // A cut of some other title, and a too-short prefix, never match.
+        ("Marion's Theme (From \"Raiders of the Lost Ark\" / Live at Hollywood Bowl, Los Angeles, a really long other title...", false),
+        ("Marion's Theme...", false),
+        // Only an ellipsis cut qualifies; a plain prefix does not.
+        ("Marion's Theme (From \"Raiders of the Lost Ark\" / Live at Walt Disney Concert Hall, Los Angeles", false),
+    ] {
+        let (_dir, _store, acquisition, _track, candidate, audio, trace) =
+            explicit_preview_fixture();
+        let anchors = VerifiedYoutubeRecordingAnchors {
+            kind: RecordingProofKind::Recording,
+            video_id: "rpCswezRrLs".into(),
+            channel_id: "UCzyMypIMUep5W0J3R3PC87Q".into(),
+            title: FULL.into(),
+            duration_seconds: 198.0,
+        };
+        let mut fresh = audio.clone();
+        fresh.resolved_title = Some(direct_title.into());
+        let (_stop, cancel) = watch::channel(false);
+        let result = try_direct_youtube_mapped_with_opportunity(
+            &acquisition,
+            &candidate,
+            &anchors,
+            cancel,
+            &trace,
+            PlaybackDeadline::after(Duration::from_secs(20)),
+            direct_youtube_recovery_deadline,
+            false,
+            move |_, _, _| async move {
+                Ok(crate::youtube_direct_experiment::DirectResolved {
+                    audio: fresh,
+                    valid_until_unix_ms: chrono::Utc::now().timestamp_millis() as f64 + 60_000.0,
+                    source_channel_id: Some("UCzyMypIMUep5W0J3R3PC87Q".into()),
+                })
+            },
+            |audio, _, _, _| async move { Ok(audio) },
+        )
+        .await
+        .unwrap();
+        assert_eq!(result.is_some(), accepted, "{direct_title}");
+    }
+}
