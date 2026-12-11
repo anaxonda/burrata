@@ -8,6 +8,7 @@
 //! handlers themselves still live in the app's `AutomationService::execute`
 //! and are reached through the [`Handler`] trait.
 
+pub mod analysis_jobs;
 pub mod args;
 pub mod artist_support;
 pub mod auth;

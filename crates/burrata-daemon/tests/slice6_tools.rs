@@ -1,0 +1,511 @@
+//! Slice 6 of the API gap audit (item 69): lyrics, transcript, loudness,
+//! waveform, selected analysis and track detections on the headless daemon.
+//! Nothing here reaches the network or needs ffmpeg: lyrics follow native
+//! playback (off in these tests), and analysis is exercised through dry runs,
+//! validation and the failure path of jobs on assets that do not exist.
+use burrata_core::models::Track;
+use burrata_daemon::{service::PERMISSIONS_KEY, start, DaemonConfig, RunningDaemon};
+use serde_json::{json, Value};
+use std::time::Duration;
+
+const READ_TOOLS: &[&str] = &[
+    "get_lyrics",
+    "search_lyric_candidates",
+    "get_youtube_transcript",
+    "get_loudness_analysis_status",
+    "get_waveform_analysis",
+    "get_selected_analysis",
+    "get_track_detections",
+];
+const CONTROL_TOOLS: &[&str] = &[
+    "select_lyric_candidate",
+    "translate_lyrics",
+    "cancel_loudness_analysis",
+    "cancel_waveform_analysis",
+    "cancel_selected_analysis",
+];
+const MANAGE_TOOLS: &[&str] = &[
+    "export_lyrics",
+    "start_loudness_analysis",
+    "start_waveform_analysis",
+    "start_selected_analysis",
+    "apply_selected_analysis",
+    "set_track_detection_enabled",
+    "review_recognition",
+];
+
+struct Harness {
+    dir: tempfile::TempDir,
+    daemon: RunningDaemon,
+    client: reqwest::Client,
+    base: String,
+}
+
+impl Harness {
+    async fn start() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = DaemonConfig::new(dir.path().join("data"));
+        config.start_playback = false;
+        let daemon = start(config).await.unwrap();
+        daemon
+            .service
+            .ctx
+            .store
+            .set_json_preference(
+                PERMISSIONS_KEY,
+                &json!({"read":true,"control":true,"manage":true}),
+            )
+            .unwrap();
+        let base = format!("http://{}", daemon.addr);
+        Self {
+            dir,
+            daemon,
+            client: reqwest::Client::new(),
+            base,
+        }
+    }
+
+    fn store(&self) -> &burrata_store::storage::Store {
+        &self.daemon.service.ctx.store
+    }
+
+    fn save_track(&self, id: &str) -> Track {
+        let track = Track {
+            id: format!("youtube:{id}vid"),
+            provider: "youtube".into(),
+            provider_id: format!("{id}vid"),
+            source_url: format!("https://example.test/{id}"),
+            title: "Fixture Song".into(),
+            artist: "Fixture Artist".into(),
+            duration_seconds: Some(200.0),
+            ..Default::default()
+        };
+        self.store().save_track(&track).unwrap();
+        track
+    }
+
+    async fn call_body(&self, token: &str, body: Value) -> Result<Value, String> {
+        let response = self
+            .client
+            .post(format!("{}/v1/call", self.base))
+            .bearer_auth(token)
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        let body: Value = response.json().await.unwrap();
+        if body["isError"] == json!(true) {
+            Err(body["structuredContent"]["error"]["code"]
+                .as_str()
+                .unwrap()
+                .to_owned())
+        } else {
+            Ok(body["structuredContent"]["result"].clone())
+        }
+    }
+
+    async fn full(&self, name: &str, arguments: Value) -> Result<Value, String> {
+        let token = self.daemon.tokens.full.clone();
+        self.call_body(&token, json!({"name":name,"arguments":arguments}))
+            .await
+    }
+
+    async fn read_only(&self, name: &str, arguments: Value) -> Result<Value, String> {
+        let token = self.daemon.tokens.read_only.clone();
+        self.call_body(&token, json!({"name":name,"arguments":arguments}))
+            .await
+    }
+
+    async fn dry(&self, name: &str, arguments: Value) -> Result<Value, String> {
+        let token = self.daemon.tokens.full.clone();
+        self.call_body(
+            &token,
+            json!({"name":name,"arguments":arguments,"dryRun":true}),
+        )
+        .await
+    }
+}
+
+fn no_paths(value: &Value, harness: &Harness) {
+    let text = value.to_string();
+    let root = harness.dir.path().to_string_lossy().into_owned();
+    assert!(!text.contains(&root), "host path leaked: {text}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn every_tool_is_listed_and_tiered() {
+    let h = Harness::start().await;
+    let listing: Value = h
+        .client
+        .get(format!("{}/v1/tools", h.base))
+        .bearer_auth(&h.daemon.tokens.full)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let names: Vec<&str> = listing["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    for tool in READ_TOOLS.iter().chain(CONTROL_TOOLS).chain(MANAGE_TOOLS) {
+        assert!(names.contains(tool), "{tool} is not listed");
+    }
+    // The read-only token reaches read tools only.
+    for tool in CONTROL_TOOLS.iter().chain(MANAGE_TOOLS) {
+        assert_eq!(
+            h.read_only(tool, json!({})).await.unwrap_err(),
+            "TOKEN_SCOPE_DENIED",
+            "{tool}"
+        );
+    }
+    assert_ne!(
+        h.read_only("get_loudness_analysis_status", json!({"jobId":"x"}))
+            .await
+            .unwrap_err(),
+        "TOKEN_SCOPE_DENIED"
+    );
+    // The user's own permission tiers apply to the full token too.
+    h.store()
+        .set_json_preference(
+            PERMISSIONS_KEY,
+            &json!({"read":true,"control":false,"manage":false}),
+        )
+        .unwrap();
+    for tool in MANAGE_TOOLS {
+        assert_eq!(
+            h.full(tool, json!({})).await.unwrap_err(),
+            "PERMISSION_DENIED",
+            "{tool}"
+        );
+    }
+    for tool in CONTROL_TOOLS {
+        assert_eq!(
+            h.full(tool, json!({})).await.unwrap_err(),
+            "PERMISSION_DENIED",
+            "{tool}"
+        );
+    }
+    h.daemon.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn lyrics_need_native_playback_and_validate_arguments() {
+    let h = Harness::start().await;
+    for tool in ["get_lyrics", "search_lyric_candidates"] {
+        assert_eq!(
+            h.full(tool, json!({})).await.unwrap_err(),
+            "UNSUPPORTED",
+            "{tool}"
+        );
+    }
+    assert_eq!(
+        h.full("select_lyric_candidate", json!({"scopeId":"s"}))
+            .await
+            .unwrap_err(),
+        "INVALID_ARGUMENT"
+    );
+    assert_eq!(
+        h.full(
+            "select_lyric_candidate",
+            json!({"scopeId":"s","candidateId":"c"})
+        )
+        .await
+        .unwrap_err(),
+        "UNSUPPORTED"
+    );
+    assert_eq!(
+        h.full("translate_lyrics", json!({"sourceHash":"h","lineStart":1}))
+            .await
+            .unwrap_err(),
+        "UNSUPPORTED"
+    );
+    assert_eq!(
+        h.full("export_lyrics", json!({"mode":"pdf"}))
+            .await
+            .unwrap_err(),
+        "INVALID_ARGUMENT"
+    );
+    assert_eq!(
+        h.dry("export_lyrics", json!({"mode":"embed"}))
+            .await
+            .unwrap_err(),
+        "INVALID_ARGUMENT"
+    );
+    assert_eq!(
+        h.full("get_youtube_transcript", json!({"videoId":"abc"}))
+            .await
+            .unwrap_err(),
+        "UNSUPPORTED"
+    );
+    assert_eq!(
+        h.full("get_youtube_transcript", json!({}))
+            .await
+            .unwrap_err(),
+        "INVALID_ARGUMENT"
+    );
+    h.daemon.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn loudness_validates_previews_and_reports_job_failure() {
+    let h = Harness::start().await;
+    let dry = h
+        .dry("start_loudness_analysis", json!({"assetIds":["a1","a2"]}))
+        .await
+        .unwrap();
+    assert_eq!(dry["dryRun"], true);
+    assert_eq!(dry["planned"]["assets"], 2);
+    // Album analysis needs 2+ tracks and zero gaps.
+    for args in [
+        json!({"assetIds":["a1"],"interTrackGapsSeconds":[]}),
+        json!({"assetIds":["a1","a2"],"interTrackGapsSeconds":[1.5]}),
+        json!({"assetIds":[]}),
+        json!({"assetIds":["a1","a1"]}),
+    ] {
+        assert_eq!(
+            h.dry("start_loudness_analysis", args.clone())
+                .await
+                .unwrap_err(),
+            "INVALID_ARGUMENT",
+            "{args}"
+        );
+    }
+    assert_eq!(
+        h.full("get_loudness_analysis_status", json!({"jobId":"nope"}))
+            .await
+            .unwrap_err(),
+        "NOT_FOUND"
+    );
+    // A real start on an asset that is not registered ends as a failed job.
+    let started = h
+        .full(
+            "start_loudness_analysis",
+            json!({"assetIds":["missing-asset"]}),
+        )
+        .await
+        .unwrap();
+    let job = started["jobId"].as_str().unwrap().to_owned();
+    let mut status = Value::Null;
+    for _ in 0..100 {
+        status = h
+            .full("get_loudness_analysis_status", json!({"jobId":job}))
+            .await
+            .unwrap();
+        if !matches!(status["status"].as_str(), Some("queued" | "running")) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(status["status"], "failed", "{status}");
+    no_paths(&status, &h);
+    // Cancelling a finished job is a harmless no-op.
+    let again = h
+        .full("cancel_loudness_analysis", json!({"jobId":job}))
+        .await
+        .unwrap();
+    assert_eq!(again["cancelled"], false);
+    assert_eq!(again["status"], "failed");
+    assert_eq!(
+        h.full("cancel_loudness_analysis", json!({"jobId":"nope"}))
+            .await
+            .unwrap_err(),
+        "NOT_FOUND"
+    );
+    h.daemon.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn waveform_and_selected_analysis_validate_and_preview() {
+    let h = Harness::start().await;
+    for args in [
+        json!({"assetId":"a1","binCount":0}),
+        json!({"assetId":"a1","binCount":5000}),
+        json!({"binCount":10}),
+    ] {
+        assert_eq!(
+            h.dry("start_waveform_analysis", args.clone())
+                .await
+                .unwrap_err(),
+            "INVALID_ARGUMENT",
+            "{args}"
+        );
+    }
+    // An unregistered asset has no hash to bind to.
+    assert_eq!(
+        h.dry(
+            "start_waveform_analysis",
+            json!({"assetId":"a1","binCount":64})
+        )
+        .await
+        .unwrap_err(),
+        "NOT_FOUND"
+    );
+    let dry = h
+        .dry(
+            "start_waveform_analysis",
+            json!({"assetId":"a1","binCount":64,"expectedHash":"h"}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(dry["planned"]["binCount"], 64);
+    assert_eq!(
+        h.full("get_waveform_analysis", json!({"jobId":"nope"}))
+            .await
+            .unwrap_err(),
+        "NOT_FOUND"
+    );
+    assert_eq!(
+        h.full("cancel_waveform_analysis", json!({"jobId":"nope"}))
+            .await
+            .unwrap_err(),
+        "NOT_FOUND"
+    );
+
+    let dry = h
+        .dry(
+            "start_selected_analysis",
+            json!({"kind":"asset","ids":["a1"],"fields":["bpm","key"]}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(dry["planned"]["items"], 1);
+    for args in [
+        json!({"kind":"disk","ids":["a1"],"fields":["bpm"]}),
+        json!({"kind":"asset","ids":["a1"],"fields":["tempo"]}),
+        json!({"kind":"asset","ids":["a1"],"fields":[]}),
+        json!({"kind":"asset","ids":[],"fields":["bpm"]}),
+    ] {
+        assert_eq!(
+            h.dry("start_selected_analysis", args.clone())
+                .await
+                .unwrap_err(),
+            "INVALID_ARGUMENT",
+            "{args}"
+        );
+    }
+    // Stream analysis needs native playback.
+    assert_eq!(
+        h.full(
+            "start_selected_analysis",
+            json!({"kind":"stream","ids":["t1"],"fields":["bpm"]})
+        )
+        .await
+        .unwrap_err(),
+        "UNSUPPORTED"
+    );
+    assert_eq!(
+        h.full(
+            "get_selected_analysis",
+            json!({"kind":"asset","jobId":"nope"})
+        )
+        .await
+        .unwrap_err(),
+        "NOT_FOUND"
+    );
+    assert_eq!(
+        h.dry(
+            "apply_selected_analysis",
+            json!({"kind":"asset","jobId":"nope","id":"a1","fields":["bpm"]})
+        )
+        .await
+        .unwrap_err(),
+        "NOT_FOUND"
+    );
+    assert_eq!(
+        h.full(
+            "apply_selected_analysis",
+            json!({"kind":"asset","jobId":"nope","id":"a1","fields":["bpm"],"policies":{"bpm":"overwrite"}})
+        )
+        .await
+        .unwrap_err(),
+        "INVALID_ARGUMENT"
+    );
+    h.daemon.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn detections_read_toggle_and_preview() {
+    let h = Harness::start().await;
+    let track = h.save_track("det1");
+    // Nothing is playing, so a track id is required.
+    assert_eq!(
+        h.full("get_track_detections", json!({})).await.unwrap_err(),
+        "INVALID_ARGUMENT"
+    );
+    assert_eq!(
+        h.full("get_track_detections", json!({"trackId":"youtube:nope"}))
+            .await
+            .unwrap_err(),
+        "NOT_FOUND"
+    );
+    let before = h
+        .full("get_track_detections", json!({"trackId":track.id}))
+        .await
+        .unwrap();
+    let was = before["enabled"].as_bool().unwrap();
+    assert!(before["resourceKey"].is_string());
+    let dry = h
+        .dry(
+            "set_track_detection_enabled",
+            json!({"trackId":track.id,"enabled":!was}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(dry["planned"], json!({"from":was,"to":!was}));
+    assert_eq!(
+        h.full("get_track_detections", json!({"trackId":track.id}))
+            .await
+            .unwrap()["enabled"],
+        was,
+        "dry run changes nothing"
+    );
+    let after = h
+        .full(
+            "set_track_detection_enabled",
+            json!({"trackId":track.id,"enabled":!was}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(after["enabled"], !was);
+    assert_eq!(
+        h.full("set_track_detection_enabled", json!({"trackId":track.id}))
+            .await
+            .unwrap_err(),
+        "INVALID_ARGUMENT"
+    );
+    no_paths(&after, &h);
+    h.daemon.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn recognition_review_previews_and_refuses_without_a_review() {
+    let h = Harness::start().await;
+    let dry = h
+        .dry(
+            "review_recognition",
+            json!({"assetId":"a1","fieldKeys":["title"]}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(dry["dryRun"], true);
+    assert_eq!(
+        h.full(
+            "review_recognition",
+            json!({"assetId":"a1","fieldKeys":["title"]})
+        )
+        .await
+        .unwrap_err(),
+        "NOT_FOUND"
+    );
+    assert_eq!(
+        h.full("review_recognition", json!({"assetId":"a1"}))
+            .await
+            .unwrap_err(),
+        "INVALID_ARGUMENT"
+    );
+    h.daemon.shutdown().await;
+}

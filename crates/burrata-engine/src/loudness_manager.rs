@@ -57,6 +57,116 @@ pub struct LoudnessAnalysisJobs {
 }
 
 impl LoudnessAnalysisJobs {
+    /// Validate a selection and run its analysis in the background; returns
+    /// the job id. One asset per job step, or one album programme analysis
+    /// when `inter_track_gaps_seconds` is given.
+    pub fn start(
+        self: &Arc<Self>,
+        store: Arc<Store>,
+        asset_ids: Vec<String>,
+        inter_track_gaps_seconds: Option<Vec<f64>>,
+        ffmpeg: std::path::PathBuf,
+        ffprobe: std::path::PathBuf,
+    ) -> Result<String, String> {
+        let is_album = inter_track_gaps_seconds.is_some();
+        let valid_count = if is_album {
+            (2..=200).contains(&asset_ids.len())
+        } else {
+            (1..=50).contains(&asset_ids.len())
+        };
+        if !valid_count {
+            return Err(if is_album {
+                "Select 2–200 local tracks for an album programme analysis".into()
+            } else {
+                "Select 1–50 local tracks for loudness analysis".into()
+            });
+        }
+        if asset_ids.iter().collect::<HashSet<_>>().len() != asset_ids.len() {
+            return Err("Selected loudness assets must be unique".into());
+        }
+        if inter_track_gaps_seconds.as_ref().is_some_and(|gaps| {
+            gaps.len() + 1 != asset_ids.len()
+                || gaps.iter().any(|gap| !gap.is_finite() || *gap != 0.0)
+        }) {
+            return Err("Album analysis currently requires zero-gap queue boundaries".into());
+        }
+        let job_id = uuid::Uuid::new_v4().to_string();
+        let (cancel, cancel_rx) = watch::channel(false);
+        self.insert(
+            LoudnessAnalysisJobStatus {
+                job_id: job_id.clone(),
+                status: "queued".into(),
+                total: asset_ids.len(),
+                completed: 0,
+                error: None,
+                resource: None,
+            },
+            cancel,
+        )?;
+        let jobs = self.clone();
+        let accepted_job_id = job_id.clone();
+        burrata_core::rt::spawn(async move {
+            let _ = jobs.update(&job_id, |status| status.status = "running".into());
+            if let Some(gaps) = inter_track_gaps_seconds {
+                let result = analyze_selected_album(
+                    store,
+                    asset_ids.clone(),
+                    gaps,
+                    ffmpeg,
+                    ffprobe,
+                    cancel_rx,
+                )
+                .await;
+                let _ = jobs.update(&job_id, |status| match result {
+                    Ok(record) => {
+                        status.completed = status.total;
+                        status.resource = Some(record.resource);
+                        status.status = "completed".into();
+                    }
+                    Err(error) if error.contains("cancelled") => status.status = "cancelled".into(),
+                    Err(error) => {
+                        status.status = "failed".into();
+                        status.error = Some(error);
+                    }
+                });
+            } else {
+                for asset_id in asset_ids {
+                    if *cancel_rx.borrow() {
+                        let _ = jobs.update(&job_id, |status| status.status = "cancelled".into());
+                        return;
+                    }
+                    let result = analyze_selected_assets(
+                        store.clone(),
+                        vec![asset_id],
+                        ffmpeg.clone(),
+                        ffprobe.clone(),
+                        cancel_rx.clone(),
+                    )
+                    .await;
+                    match result {
+                        Ok(_) => {
+                            let _ = jobs.update(&job_id, |status| status.completed += 1);
+                        }
+                        Err(error) if error.contains("cancelled") => {
+                            let _ =
+                                jobs.update(&job_id, |status| status.status = "cancelled".into());
+                            return;
+                        }
+                        Err(error) => {
+                            let _ = jobs.update(&job_id, |status| {
+                                status.status = "failed".into();
+                                status.error = Some(error);
+                            });
+                            return;
+                        }
+                    }
+                }
+                let _ = jobs.update(&job_id, |status| status.status = "completed".into());
+            }
+        });
+        Ok(accepted_job_id)
+    }
+
     pub fn insert(
         &self,
         status: LoudnessAnalysisJobStatus,

@@ -863,6 +863,10 @@ data commands (read-only):
   files check                 are the registered library files where they should be
   youtube [status]            yt-dlp / YouTube support state; youtube check [--channel recommended|stable|nightly]
   youtube diagnose [url]      why YouTube might not work
+  lyrics [show|search]        lyrics of the playing track / its candidates; lyrics export [--mode text|lrc]
+  transcript <videoId>        caption transcript of the YouTube video that is playing
+  analysis loudness-status <jobId> | waveform <jobId>|<assetId> <bins> | selected-status asset|stream <jobId>
+  detections [trackId]        songs detected inside a long recording
   backup status [jobId]       the running (or a given) backup or restore job
   backup estimate [--media]   size estimate; backup list: scheduled backups; backup schedule: the schedule
   backup inspect <path>       verify an archive (returns a previewId); backup restore-preview <previewId> --mode M --components a,b
@@ -888,6 +892,13 @@ mutating or library-caching commands (refused with --read-only; release, artist 
   backup restore <previewId> --mode merge|replace --components a,b,c [--token T] [--dry-run]
                         destructive, local only: --dry-run first, then repeat with the --token it prints
   youtube update [--channel C] [--dry-run] | youtube rollback [--dry-run] | youtube auto-update on|off [--dry-run]
+  lyrics select <scopeId> <candidateId> | lyrics translate <sourceHash> [--from N --to N] [--fallback]
+  lyrics export --mode embed --source-hash H [--dry-run]    write the lyrics into the audio file's tags
+  analysis loudness <assetId>... [--album] [--dry-run] | analysis loudness-cancel <jobId>
+  analysis waveform-start <assetId> <bins> [--dry-run] | analysis waveform-cancel <jobId>
+  analysis selected asset|stream --metrics bpm,key <id>... [--dry-run] | selected-cancel <kind> <jobId>
+  analysis apply asset|stream <jobId> <id> --metrics bpm,key [--replace bpm,key] [--dry-run]
+  detections on|off [trackId] [--dry-run]   | review <assetId> <field>... [--dry-run]
   files locate <trackId> <assetId> <path> [--dry-run]   re-point a missing file at a copy
   files forget <trackId> <assetId> [--dry-run]          drop the record of a gone file
   files relocate <oldRoot> <newRoot> [--dry-run]        re-link files after a folder moved
@@ -1322,6 +1333,270 @@ fn parse_youtube(rest: &[String]) -> Result<Action, String> {
         other => Err(format!(
             "unknown youtube action {other}; use status, check, diagnose, update, rollback or auto-update"
         )),
+    }
+}
+
+/// `lyrics`, `transcript`, `analysis` and `detections` (slice 6).
+fn parse_lyrics(rest: &[String]) -> Result<Action, String> {
+    let verb = rest.first().map(String::as_str).unwrap_or("show");
+    let o = parse_opts(
+        rest.get(1..).unwrap_or(&[]),
+        &["--from", "--to", "--mode", "--source-hash"],
+        &["--fallback", "--dry-run"],
+    )?;
+    let none = |usage: &str| -> Result<(), String> {
+        if o.pos.is_empty() && !o.has("--dry-run") {
+            Ok(())
+        } else {
+            Err(format!("usage: {usage}"))
+        }
+    };
+    match verb {
+        "show" | "get" => {
+            none("lyrics [show]")?;
+            Ok(query("get_lyrics", Map::new(), Shape::Record, true, None))
+        }
+        "search" => {
+            none("lyrics search")?;
+            Ok(query(
+                "search_lyric_candidates",
+                Map::new(),
+                Shape::Record,
+                true,
+                None,
+            ))
+        }
+        "select" => {
+            let [scope, candidate] = o.pos.as_slice() else {
+                return Err("usage: lyrics select <scopeId> <candidateId>".into());
+            };
+            Ok(mutating(
+                "select_lyric_candidate",
+                json!({"scopeId":scope,"candidateId":candidate}),
+            ))
+        }
+        "translate" => {
+            let [hash] = o.pos.as_slice() else {
+                return Err(
+                    "usage: lyrics translate <sourceHash> [--from N --to N] [--fallback]".into(),
+                );
+            };
+            let mut m = Map::new();
+            m.insert("sourceHash".into(), json!(hash));
+            insert_num(&mut m, "lineStart", "--from", o.val("--from"))?;
+            insert_num(&mut m, "lineEnd", "--to", o.val("--to"))?;
+            if o.has("--fallback") {
+                m.insert("useFallback".into(), json!(true));
+            }
+            Ok(mutating("translate_lyrics", Value::Object(m)))
+        }
+        "export" => {
+            if !o.pos.is_empty() {
+                return Err(
+                    "usage: lyrics export [--mode text|lrc|embed] [--source-hash H] [--dry-run]"
+                        .into(),
+                );
+            }
+            let mut m = Map::new();
+            if let Some(mode) = o.val("--mode") {
+                if !matches!(mode, "text" | "lrc" | "embed") {
+                    return Err("--mode must be text, lrc or embed".into());
+                }
+                m.insert("mode".into(), json!(mode));
+            }
+            insert_opt(&mut m, "sourceHash", o.val("--source-hash"));
+            if o.has("--dry-run") {
+                m.insert("dryRun".into(), json!(true));
+            }
+            let embed = o.val("--mode") == Some("embed");
+            if embed {
+                Ok(mutating("export_lyrics", Value::Object(m)))
+            } else {
+                Ok(query("export_lyrics", m, Shape::Record, true, None))
+            }
+        }
+        other => Err(format!(
+            "unknown lyrics action {other}; use show, search, select, translate or export"
+        )),
+    }
+}
+
+fn fields_arg(o: &Opts, flag: &str) -> Result<Value, String> {
+    let list = o
+        .val(flag)
+        .ok_or_else(|| format!("{flag} bpm,key is required"))?;
+    let fields: Vec<&str> = list.split(',').filter(|f| !f.is_empty()).collect();
+    if fields.is_empty() || fields.iter().any(|f| !matches!(*f, "bpm" | "key")) {
+        return Err(format!("{flag} must name bpm and/or key"));
+    }
+    Ok(json!(fields))
+}
+
+fn parse_analysis(rest: &[String]) -> Result<Action, String> {
+    let verb = rest.first().map(String::as_str).unwrap_or("");
+    let o = parse_opts(
+        rest.get(1..).unwrap_or(&[]),
+        &["--metrics", "--replace"],
+        &["--album", "--dry-run"],
+    )?;
+    let dry = |m: &mut Map<String, Value>| {
+        if o.has("--dry-run") {
+            m.insert("dryRun".into(), json!(true));
+        }
+    };
+    let kind = |i: usize| -> Result<String, String> {
+        match o.pos.get(i).map(String::as_str) {
+            Some(k @ ("asset" | "stream")) => Ok(k.to_owned()),
+            _ => Err("expected asset or stream".into()),
+        }
+    };
+    match verb {
+        "loudness" => {
+            if o.pos.is_empty() {
+                return Err("usage: analysis loudness <assetId>... [--album] [--dry-run]".into());
+            }
+            let mut m = Map::new();
+            m.insert("assetIds".into(), json!(o.pos));
+            if o.has("--album") {
+                m.insert("interTrackGapsSeconds".into(), json!(vec![0.0; o.pos.len() - 1]));
+            }
+            dry(&mut m);
+            Ok(mutating("start_loudness_analysis", Value::Object(m)))
+        }
+        "loudness-status" | "loudness-cancel" => {
+            let [job] = o.pos.as_slice() else {
+                return Err(format!("usage: analysis {verb} <jobId>"));
+            };
+            let m = json!({"jobId":job});
+            if verb == "loudness-cancel" {
+                Ok(mutating("cancel_loudness_analysis", m))
+            } else {
+                Ok(query("get_loudness_analysis_status", m.as_object().cloned().unwrap_or_default(), Shape::Record, true, None))
+            }
+        }
+        "waveform-start" => {
+            let [asset, bins] = o.pos.as_slice() else {
+                return Err("usage: analysis waveform-start <assetId> <bins> [--dry-run]".into());
+            };
+            let mut m = Map::new();
+            m.insert("assetId".into(), json!(asset));
+            m.insert("binCount".into(), json!(parse_num("bins", bins, 1)?));
+            dry(&mut m);
+            Ok(mutating("start_waveform_analysis", Value::Object(m)))
+        }
+        "waveform" => {
+            let mut m = Map::new();
+            match o.pos.as_slice() {
+                [job] => {
+                    m.insert("jobId".into(), json!(job));
+                }
+                [asset, bins] => {
+                    m.insert("assetId".into(), json!(asset));
+                    m.insert("binCount".into(), json!(parse_num("bins", bins, 1)?));
+                }
+                _ => return Err("usage: analysis waveform <jobId> | <assetId> <bins>".into()),
+            }
+            Ok(query("get_waveform_analysis", m, Shape::Record, true, None))
+        }
+        "waveform-cancel" => {
+            let [job] = o.pos.as_slice() else {
+                return Err("usage: analysis waveform-cancel <jobId>".into());
+            };
+            Ok(mutating("cancel_waveform_analysis", json!({"jobId":job})))
+        }
+        "selected" => {
+            let kind = kind(0)?;
+            if o.pos.len() < 2 {
+                return Err("usage: analysis selected asset|stream --metrics bpm,key <id>... [--dry-run]".into());
+            }
+            let mut m = Map::new();
+            m.insert("kind".into(), json!(kind));
+            m.insert("ids".into(), json!(&o.pos[1..]));
+            m.insert("fields".into(), fields_arg(&o, "--metrics")?);
+            dry(&mut m);
+            Ok(mutating("start_selected_analysis", Value::Object(m)))
+        }
+        "selected-status" | "selected-cancel" => {
+            let kind = kind(0)?;
+            let [_, job] = o.pos.as_slice() else {
+                return Err(format!("usage: analysis {verb} asset|stream <jobId>"));
+            };
+            let m = json!({"kind":kind,"jobId":job});
+            if verb == "selected-cancel" {
+                Ok(mutating("cancel_selected_analysis", m))
+            } else {
+                Ok(query("get_selected_analysis", m.as_object().cloned().unwrap_or_default(), Shape::Record, true, None))
+            }
+        }
+        "apply" => {
+            let kind = kind(0)?;
+            let [_, job, id] = o.pos.as_slice() else {
+                return Err("usage: analysis apply asset|stream <jobId> <id> --metrics bpm,key [--replace bpm,key] [--dry-run]".into());
+            };
+            let mut m = Map::new();
+            m.insert("kind".into(), json!(kind));
+            m.insert("jobId".into(), json!(job));
+            m.insert("id".into(), json!(id));
+            m.insert("fields".into(), fields_arg(&o, "--metrics")?);
+            if o.val("--replace").is_some() {
+                let replace = fields_arg(&o, "--replace")?;
+                let mut policies = Map::new();
+                for field in replace.as_array().into_iter().flatten() {
+                    if let Some(name) = field.as_str() {
+                        policies.insert(name.into(), json!("replace"));
+                    }
+                }
+                m.insert("policies".into(), Value::Object(policies));
+            }
+            dry(&mut m);
+            Ok(mutating("apply_selected_analysis", Value::Object(m)))
+        }
+        other => Err(format!(
+            "unknown analysis action {other}; use loudness, loudness-status, loudness-cancel, waveform-start, waveform, waveform-cancel, selected, selected-status, selected-cancel or apply"
+        )),
+    }
+}
+
+fn parse_detections(rest: &[String]) -> Result<Action, String> {
+    let verb = rest.first().map(String::as_str);
+    let (action, args) = match verb {
+        Some("on") | Some("off") => (verb, rest.get(1..).unwrap_or(&[])),
+        Some("review") => (verb, rest.get(1..).unwrap_or(&[])),
+        _ => (None, rest),
+    };
+    let o = parse_opts(args, &[], &["--dry-run"])?;
+    let mut m = Map::new();
+    if o.has("--dry-run") {
+        m.insert("dryRun".into(), json!(true));
+    }
+    match action {
+        None => {
+            if o.pos.len() > 1 || o.has("--dry-run") {
+                return Err("usage: detections [trackId]".into());
+            }
+            if let Some(id) = o.pos.first() {
+                m.insert("trackId".into(), json!(id));
+            }
+            Ok(query("get_track_detections", m, Shape::Record, true, None))
+        }
+        Some("review") => {
+            let Some((asset, fields)) = o.pos.split_first() else {
+                return Err("usage: detections review <assetId> <field>... [--dry-run]".into());
+            };
+            m.insert("assetId".into(), json!(asset));
+            m.insert("fieldKeys".into(), json!(fields));
+            Ok(mutating("review_recognition", Value::Object(m)))
+        }
+        Some(on_off) => {
+            if o.pos.len() > 1 {
+                return Err("usage: detections on|off [trackId] [--dry-run]".into());
+            }
+            m.insert("enabled".into(), json!(on_off == "on"));
+            if let Some(id) = o.pos.first() {
+                m.insert("trackId".into(), json!(id));
+            }
+            Ok(mutating("set_track_detection_enabled", Value::Object(m)))
+        }
     }
 }
 
@@ -2105,6 +2380,23 @@ fn parse_command(cmd: &str, rest: &[String], g: &Globals) -> Result<Action, Stri
         "bookmarks" | "bookmark" => parse_bookmarks(rest, g)?,
         "watches" | "watch" => parse_watches(rest)?,
         "youtube" | "yt-dlp" => parse_youtube(rest)?,
+        "lyrics" => parse_lyrics(rest)?,
+        "transcript" => match rest {
+            [video] => query(
+                "get_youtube_transcript",
+                {
+                    let mut m = Map::new();
+                    m.insert("videoId".into(), json!(video));
+                    m
+                },
+                Shape::Record,
+                true,
+                None,
+            ),
+            _ => return Err("usage: transcript <videoId>".into()),
+        },
+        "analysis" => parse_analysis(rest)?,
+        "detections" => parse_detections(rest)?,
         "backup" | "backups" => parse_backup(rest)?,
         "roots" => parse_roots(rest)?,
         "files" => parse_files(rest)?,
@@ -3271,6 +3563,99 @@ mod tests {
             &["youtube", "auto-update", "maybe"],
             &["youtube", "check", "--channel", "beta"],
             &["youtube", "status", "--dry-run"],
+        ] {
+            assert!(parse_args(&s(bad), None).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn lyrics_analysis_and_detection_commands_parse() {
+        assert_eq!(call_of(&["lyrics"]).tool, "get_lyrics");
+        assert_eq!(
+            call_of(&["lyrics", "search"]).tool,
+            "search_lyric_candidates"
+        );
+        let tr = call_of(&[
+            "lyrics",
+            "translate",
+            "h1",
+            "--from",
+            "0",
+            "--to",
+            "8",
+            "--fallback",
+        ]);
+        assert_eq!(
+            tr.args,
+            json!({"sourceHash":"h1","lineStart":0,"lineEnd":8,"useFallback":true})
+        );
+        assert!(!is_mutating(&action_of(&[
+            "lyrics", "export", "--mode", "lrc"
+        ])));
+        let embed = call_of(&[
+            "lyrics",
+            "export",
+            "--mode",
+            "embed",
+            "--source-hash",
+            "h",
+            "--dry-run",
+        ]);
+        assert_eq!(
+            embed.args,
+            json!({"mode":"embed","sourceHash":"h","dryRun":true})
+        );
+        assert!(is_mutating(&action_of(&[
+            "lyrics", "export", "--mode", "embed"
+        ])));
+        assert_eq!(
+            call_of(&["transcript", "abc"]).args,
+            json!({"videoId":"abc"})
+        );
+        let loud = call_of(&["analysis", "loudness", "a1", "a2", "--album", "--dry-run"]);
+        assert_eq!(loud.args["interTrackGapsSeconds"], json!([0.0]));
+        assert_eq!(loud.args["dryRun"], json!(true));
+        assert_eq!(
+            call_of(&["analysis", "waveform", "a1", "64"]).args,
+            json!({"assetId":"a1","binCount":64})
+        );
+        let sel = call_of(&[
+            "analysis",
+            "selected",
+            "asset",
+            "a1",
+            "--metrics",
+            "bpm,key",
+        ]);
+        assert_eq!(
+            sel.args,
+            json!({"kind":"asset","ids":["a1"],"fields":["bpm","key"]})
+        );
+        let apply = call_of(&[
+            "analysis",
+            "apply",
+            "asset",
+            "j",
+            "a1",
+            "--metrics",
+            "bpm",
+            "--replace",
+            "bpm",
+        ]);
+        assert_eq!(apply.args["policies"], json!({"bpm":"replace"}));
+        assert_eq!(call_of(&["detections"]).tool, "get_track_detections");
+        let on = call_of(&["detections", "off", "t1", "--dry-run"]);
+        assert_eq!(
+            on.args,
+            json!({"enabled":false,"trackId":"t1","dryRun":true})
+        );
+        for bad in [
+            &["lyrics", "frob"][..],
+            &["lyrics", "select", "a"],
+            &["lyrics", "export", "--mode", "pdf"],
+            &["analysis", "selected", "asset", "a", "--metrics", "tempo"],
+            &["analysis", "selected", "disk", "a", "--metrics", "bpm"],
+            &["transcript"],
         ] {
             assert!(parse_args(&s(bad), None).is_err(), "{bad:?}");
         }

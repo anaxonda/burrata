@@ -509,6 +509,7 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
             burrata_service::youtube_host::ManagedYouTubeSupport::of(youtube_support.clone()),
         )),
         directory_browser: Some(directory_browser),
+        analysis_jobs: Some(Arc::new(burrata_service::analysis_jobs::AnalysisJobs::new())),
         backups: Some(backup_service),
         playback,
         playback_frontend,

@@ -4,6 +4,7 @@
 use crate::{BoxFuture, CommandError, ServiceCtx};
 use serde_json::Value;
 
+mod analysis;
 mod artists;
 mod backups;
 mod bookmarks;
@@ -19,6 +20,7 @@ mod library;
 mod library_edit;
 mod library_files;
 pub(crate) mod lidarr;
+mod lyrics;
 mod misc;
 mod notes;
 mod organize;
@@ -62,6 +64,8 @@ const GROUPS: &[(&[&str], Call)] = &[
     (library_files::NAMES, library_files::call),
     (youtube_support::NAMES, youtube_support::call),
     (backups::NAMES, backups::call),
+    (lyrics::NAMES, lyrics::call),
+    (analysis::NAMES, analysis::call),
     (watches::NAMES, watches::call),
     (server_downloads::NAMES, server_downloads::call),
     (slskd_admin::NAMES, slskd_admin::call),

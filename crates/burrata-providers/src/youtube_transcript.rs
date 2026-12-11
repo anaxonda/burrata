@@ -9,7 +9,7 @@ const MAX_CUES: usize = 5_000;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct Transcript {
+pub struct Transcript {
     language: String,
     automatic: bool,
     lines: Vec<LyricsLine>,
@@ -126,7 +126,7 @@ fn caption_cues(bytes: &[u8], duration: Option<f64>) -> Vec<LyricsLine> {
     lines
 }
 
-pub(crate) async fn load(
+pub async fn load(
     video_id: &str,
     settings: &crate::models::Settings,
 ) -> Result<Option<Transcript>, String> {

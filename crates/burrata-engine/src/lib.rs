@@ -50,12 +50,13 @@ pub mod remote_player;
 pub mod restore_work_policy;
 pub mod storage_open;
 pub mod stream_analysis;
+pub mod waveform_analysis;
 
 // Facade paths used by the backup modules moved from the app crate.
 pub(crate) use burrata_core::{models, portable_playlist};
 pub(crate) use burrata_providers::{
     acquisition, artists, catalog_artist_corroboration, connections, lyrics, lyrics_discovery,
-    media, playing_track_detections,
+    media, playing_track_detections, tools,
 };
 pub(crate) use burrata_store::{spotify_mb_crosswalk, storage};
 

@@ -601,7 +601,14 @@ mod tests {
                 "set_backup_schedule",
                 "restore_backup",
                 "rollback_youtube_support",
-                "set_youtube_support_auto_update"
+                "set_youtube_support_auto_update",
+                "export_lyrics",
+                "start_loudness_analysis",
+                "start_waveform_analysis",
+                "start_selected_analysis",
+                "apply_selected_analysis",
+                "set_track_detection_enabled",
+                "review_recognition"
             ]
         );
         let mock = Mock::default();

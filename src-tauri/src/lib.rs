@@ -110,6 +110,7 @@ mod native_remote_recovery_composition_tests;
 pub(crate) use burrata_engine::native_session_migration;
 pub use burrata_engine::observed_analysis;
 use burrata_engine::opus_decoder_capability;
+use burrata_engine::waveform_analysis;
 mod ownership;
 pub use burrata_engine::pcm_tap;
 
@@ -205,7 +206,6 @@ pub use burrata_providers::verification_staging;
 pub use burrata_store::track_sort_sql;
 pub use burrata_store::track_sort_text;
 mod monochrome_relay;
-pub mod waveform_analysis;
 mod webview_audio_transcode;
 mod webview_audio_transport;
 pub mod webview_identification;
@@ -231,10 +231,10 @@ pub use burrata_providers::youtube_music;
 use burrata_providers::{youtube_enrichment, youtube_enrichment_apply, youtube_enrichment_runner};
 #[path = "providers/identity/youtube_recording_metadata.rs"]
 pub(crate) mod youtube_recording_metadata;
-pub use burrata_providers::youtube_support;
-mod youtube_transcript;
 use acquisition::{AcquisitionManager, AcquisitionProvider};
 use app_context::AppContext as _;
+pub use burrata_providers::youtube_support;
+use burrata_providers::youtube_transcript;
 pub(crate) use burrata_providers::youtube_web_search;
 use models::*;
 use std::{
@@ -10027,139 +10027,14 @@ fn start_loudness_analysis(
     asset_ids: Vec<String>,
     inter_track_gaps_seconds: Option<Vec<f64>>,
 ) -> Result<String> {
-    let is_album = inter_track_gaps_seconds.is_some();
-    let valid_count = if is_album {
-        (2..=200).contains(&asset_ids.len())
-    } else {
-        (1..=50).contains(&asset_ids.len())
-    };
-    if !valid_count {
-        return Err(if is_album {
-            "Select 2–200 local tracks for an album programme analysis".into()
-        } else {
-            "Select 1–50 local tracks for loudness analysis".into()
-        });
-    }
-    if asset_ids
-        .iter()
-        .collect::<std::collections::HashSet<_>>()
-        .len()
-        != asset_ids.len()
-    {
-        return Err("Selected loudness assets must be unique".into());
-    }
-    if inter_track_gaps_seconds.as_ref().is_some_and(|gaps| {
-        gaps.len() + 1 != asset_ids.len() || gaps.iter().any(|gap| !gap.is_finite() || *gap != 0.0)
-    }) {
-        return Err("Album analysis currently requires zero-gap queue boundaries".into());
-    }
-    let store = state.store.clone();
-    let analysis_settings = store.settings()?;
-    let ffmpeg = tools::executable(&analysis_settings.ffmpeg_path, "ffmpeg");
-    let ffprobe = tools::executable(&analysis_settings.ffprobe_path, "ffprobe");
-    let job_id = uuid::Uuid::new_v4().to_string();
-    let (cancel, cancel_rx) = tokio::sync::watch::channel(false);
-    state.loudness_analysis_jobs.insert(
-        loudness_manager::LoudnessAnalysisJobStatus {
-            job_id: job_id.clone(),
-            status: "queued".into(),
-            total: asset_ids.len(),
-            completed: 0,
-            error: None,
-            resource: None,
-        },
-        cancel,
-    )?;
-    let jobs = state.loudness_analysis_jobs.clone();
-    let accepted_job_id = job_id.clone();
-    spawn_loudness_analysis_task(async move {
-        let _ = jobs.update(&job_id, |status| status.status = "running".into());
-        if let Some(gaps) = inter_track_gaps_seconds {
-            let result = loudness_manager::analyze_selected_album(
-                store,
-                asset_ids.clone(),
-                gaps,
-                ffmpeg,
-                ffprobe,
-                cancel_rx,
-            )
-            .await;
-            let _ = jobs.update(&job_id, |status| match result {
-                Ok(record) => {
-                    status.completed = status.total;
-                    status.resource = Some(record.resource);
-                    status.status = "completed".into();
-                }
-                Err(error) if error.contains("cancelled") => status.status = "cancelled".into(),
-                Err(error) => {
-                    status.status = "failed".into();
-                    status.error = Some(error);
-                }
-            });
-        } else {
-            for asset_id in asset_ids {
-                let was_cancelled = { *cancel_rx.borrow() };
-                if was_cancelled {
-                    let _ = jobs.update(&job_id, |status| status.status = "cancelled".into());
-                    return;
-                }
-                let result = loudness_manager::analyze_selected_assets(
-                    store.clone(),
-                    vec![asset_id],
-                    ffmpeg.clone(),
-                    ffprobe.clone(),
-                    cancel_rx.clone(),
-                )
-                .await;
-                match result {
-                    Ok(_) => {
-                        let _ = jobs.update(&job_id, |status| status.completed += 1);
-                    }
-                    Err(error) if error.contains("cancelled") => {
-                        let _ = jobs.update(&job_id, |status| status.status = "cancelled".into());
-                        return;
-                    }
-                    Err(error) => {
-                        let _ = jobs.update(&job_id, |status| {
-                            status.status = "failed".into();
-                            status.error = Some(error);
-                        });
-                        return;
-                    }
-                }
-            }
-            let _ = jobs.update(&job_id, |status| status.status = "completed".into());
-        }
-    });
-    Ok(accepted_job_id)
-}
-
-fn spawn_loudness_analysis_task(task: impl std::future::Future<Output = ()> + Send + 'static) {
-    // This command is synchronous and may run on a Tauri command thread without
-    // a Tokio thread-local context. Tauri owns the application runtime.
-    tauri::async_runtime::spawn(task);
-}
-
-#[cfg(test)]
-mod loudness_task_launcher_tests {
-    use super::spawn_loudness_analysis_task;
-    use std::sync::mpsc;
-    use std::time::Duration;
-
-    #[test]
-    fn synchronous_command_launcher_works_without_tokio_context() {
-        let (finished, wait) = mpsc::channel();
-        std::thread::spawn(move || {
-            spawn_loudness_analysis_task(async move {
-                let _ = finished.send(());
-            });
-        })
-        .join()
-        .expect("synchronous launcher thread should not panic");
-
-        wait.recv_timeout(Duration::from_secs(5))
-            .expect("Tauri runtime should execute task without a Tokio caller context");
-    }
+    let settings = state.store.settings()?;
+    state.loudness_analysis_jobs.start(
+        state.store.clone(),
+        asset_ids,
+        inter_track_gaps_seconds,
+        tools::executable(&settings.ffmpeg_path, "ffmpeg"),
+        tools::executable(&settings.ffprobe_path, "ffprobe"),
+    )
 }
 
 #[tauri::command]

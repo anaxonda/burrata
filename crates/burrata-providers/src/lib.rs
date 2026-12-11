@@ -109,6 +109,7 @@ pub mod traxsource_duration_proof;
 pub mod verification_staging;
 pub mod youtube_direct_experiment;
 pub mod youtube_support;
+pub mod youtube_transcript;
 
 #[cfg(test)]
 #[path = "../../burrata-core/src/spotify_catalog_identity_test_fixtures.rs"]
