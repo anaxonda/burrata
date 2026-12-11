@@ -259,7 +259,11 @@ impl NetworkShare {
 impl NetworkShare {
     /// A party tool run on the embedded server's own service (local callers:
     /// the UI, MCP and the CLI; party guests reach it over HTTP instead).
-    pub async fn party(&self, name: &str, arguments: Value) -> Result<Value, burrata_service::CommandError> {
+    pub async fn party(
+        &self,
+        name: &str,
+        arguments: Value,
+    ) -> Result<Value, burrata_service::CommandError> {
         let slot = self.host.lock().await;
         let host = slot.as_ref().ok_or_else(|| {
             burrata_service::CommandError::new(
@@ -278,8 +282,12 @@ pub(crate) async fn party_tool(
     name: &str,
     arguments: Value,
 ) -> Result<Value, crate::automation::ToolError> {
-    let share = global().ok_or_else(|| crate::automation::ToolError::failed("Share on network is not ready"))?;
-    share.party(name, arguments).await.map_err(crate::automation::ToolError::from)
+    let share = global()
+        .ok_or_else(|| crate::automation::ToolError::failed("Share on network is not ready"))?;
+    share
+        .party(name, arguments)
+        .await
+        .map_err(crate::automation::ToolError::from)
 }
 
 /// The registry tools (`get_network_share`, `set_network_share`,
@@ -427,4 +435,3 @@ pub async fn party_remove_queue_item(
         .await
         .map_err(|error| error.message)
 }
-

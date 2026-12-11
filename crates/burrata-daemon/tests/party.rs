@@ -163,7 +163,6 @@ fn seed(source: &RunningDaemon, dir: &Path, name: &str, explicit: bool) -> Strin
     id
 }
 
-
 struct Net<'a> {
     host: &'a EmbeddedHost,
     http: Client,
@@ -257,7 +256,10 @@ async fn a_party_runs_from_link_to_end_with_server_side_limits() {
     let owner = owner_token(&host, &net.http).await;
 
     // No party yet: nobody can join, and the host sees it is off.
-    assert_eq!(result(&net.owner(&owner, "get_party", json!({})).await)["active"], false);
+    assert_eq!(
+        result(&net.owner(&owner, "get_party", json!({})).await)["active"],
+        false
+    );
     assert_eq!(host.status()["party"], false);
 
     // Start with tight limits so the test runs in seconds.
@@ -272,7 +274,10 @@ async fn a_party_runs_from_link_to_end_with_server_side_limits() {
     assert_eq!(started["active"], true, "{started}");
     let link = started["link"]["link"].as_str().unwrap();
     assert!(link.contains("/#party="), "{link}");
-    assert!(started["link"]["qrSvg"].as_str().unwrap().starts_with("<svg"));
+    assert!(started["link"]["qrSvg"]
+        .as_str()
+        .unwrap()
+        .starts_with("<svg"));
     let code = started["link"]["code"].as_str().unwrap().to_owned();
     assert_eq!(host.status()["party"], true);
     let status: Value = net
@@ -295,7 +300,11 @@ async fn a_party_runs_from_link_to_end_with_server_side_limits() {
         })
         .unwrap();
     let (code_status, _, plain) = net
-        .join(guest_invite["code"].as_str().unwrap(), "Plain", "client-plain-0001")
+        .join(
+            guest_invite["code"].as_str().unwrap(),
+            "Plain",
+            "client-plain-0001",
+        )
         .await;
     assert_eq!(code_status, 200);
     for (tool, args) in [
@@ -335,7 +344,12 @@ async fn a_party_runs_from_link_to_end_with_server_side_limits() {
     assert_eq!(session["party"], true);
     assert_eq!(session["displayName"], "Ann");
     // A party guest is still a guest: no settings, no transport control.
-    for tool in ["pause_playback", "set_party_settings", "party_end", "get_party"] {
+    for tool in [
+        "pause_playback",
+        "set_party_settings",
+        "party_end",
+        "get_party",
+    ] {
         let (_, body) = net.cookie_call(&ann, tool, json!({})).await;
         assert_eq!(error_code(&body), "TOKEN_SCOPE_DENIED", "{tool}: {body}");
     }
@@ -353,7 +367,11 @@ async fn a_party_runs_from_link_to_end_with_server_side_limits() {
 
     // Play next is off by default.
     let (_, denied) = net
-        .cookie_call(&ann, "party_add_to_queue", json!({"trackId": ids[0], "playNext": true}))
+        .cookie_call(
+            &ann,
+            "party_add_to_queue",
+            json!({"trackId": ids[0], "playNext": true}),
+        )
         .await;
     assert_eq!(error_code(&denied), "PERMISSION_DENIED", "{denied}");
 
@@ -423,25 +441,40 @@ async fn a_party_runs_from_link_to_end_with_server_side_limits() {
     // Guests see names, never guest ids.
     let (_, state) = net.cookie_call(&bob, "get_party_state", json!({})).await;
     let text = result(&state).to_string();
-    assert!(text.contains("Ann") && !text.contains("addedById"), "{text}");
+    assert!(
+        text.contains("Ann") && !text.contains("addedById"),
+        "{text}"
+    );
 
     // Host moderation: remove Bob's item from the queue.
     let bobs_entry = result(&bobs)["entryId"].as_str().unwrap().to_owned();
     let removed = net
-        .owner(&owner, "party_remove_queue_item", json!({"entryId": bobs_entry}))
+        .owner(
+            &owner,
+            "party_remove_queue_item",
+            json!({"entryId": bobs_entry}),
+        )
         .await;
     assert_eq!(result(&removed)["removed"], true, "{removed}");
     let after = net.owner(&owner, "get_party", json!({})).await;
     assert_eq!(result(&after)["queue"].as_array().unwrap().len(), 3);
     // Bob has room again (the rate limit has long passed).
     let unknown = net
-        .owner(&owner, "party_remove_queue_item", json!({"entryId": "nope"}))
+        .owner(
+            &owner,
+            "party_remove_queue_item",
+            json!({"entryId": "nope"}),
+        )
         .await;
     assert_eq!(error_code(&unknown), "NOT_FOUND");
 
     // Explicit filter and play next follow the host's settings.
     let set = net
-        .owner(&owner, "set_party_settings", json!({"explicitFilter": true, "allowPlayNext": true}))
+        .owner(
+            &owner,
+            "set_party_settings",
+            json!({"explicitFilter": true, "allowPlayNext": true}),
+        )
         .await;
     assert_eq!(result(&set)["settings"]["explicitFilter"], true);
     let (_, rude) = net
@@ -451,7 +484,11 @@ async fn a_party_runs_from_link_to_end_with_server_side_limits() {
     assert!(error_message(&rude).contains("explicit"));
     tokio::time::sleep(Duration::from_millis(1100)).await;
     let (_, next) = net
-        .cookie_call(&bob, "party_add_to_queue", json!({"trackId": ids[4], "playNext": true}))
+        .cookie_call(
+            &bob,
+            "party_add_to_queue",
+            json!({"trackId": ids[4], "playNext": true}),
+        )
         .await;
     assert_eq!(result(&next)["added"], true, "{next}");
     let bad = net
@@ -472,8 +509,12 @@ async fn a_party_runs_from_link_to_end_with_server_side_limits() {
     // start the current track silently (volume 0); without an output device the
     // engine cannot start and this part is skipped.
     let engine = source.service.ctx.playback.as_ref().expect("engine");
-    let _ = engine.execute(json!({"action": "volume", "volume": 0.0})).await;
-    let _ = engine.execute(json!({"action": "select", "index": 0})).await;
+    let _ = engine
+        .execute(json!({"action": "volume", "volume": 0.0}))
+        .await;
+    let _ = engine
+        .execute(json!({"action": "select", "index": 0}))
+        .await;
     let mut playing = false;
     for _ in 0..30 {
         let (_, _, status) = engine.queue_position();
@@ -528,7 +569,11 @@ async fn a_party_runs_from_link_to_end_with_server_side_limits() {
         .unwrap()
         .to_owned();
     let blocked = net
-        .owner(&owner, "party_block_guest", json!({"guestId": ann_id, "removeQueued": true}))
+        .owner(
+            &owner,
+            "party_block_guest",
+            json!({"guestId": ann_id, "removeQueued": true}),
+        )
         .await;
     assert_eq!(result(&blocked)["blocked"], true, "{blocked}");
     let ended = tokio::time::timeout(Duration::from_secs(5), async {
@@ -540,7 +585,10 @@ async fn a_party_runs_from_link_to_end_with_server_side_limits() {
         }
     })
     .await;
-    assert!(ended.is_ok(), "Ann's event stream must end when she is blocked");
+    assert!(
+        ended.is_ok(),
+        "Ann's event stream must end when she is blocked"
+    );
     let (status, _) = net.cookie_call(&ann, "get_party_state", json!({})).await;
     assert_eq!(status, 401);
     let (status, body, _) = net.join(&code, "Ann again", "client-ann-00001").await;
@@ -601,7 +649,10 @@ async fn party_guests_do_not_survive_a_restart_of_the_host() {
     };
     let owner = owner_token(&host, &net.http).await;
     let started = net.owner(&owner, "party_start", json!({})).await;
-    let code = result(&started)["link"]["code"].as_str().unwrap().to_owned();
+    let code = result(&started)["link"]["code"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     let (_, _, guest) = net.join(&code, "Ann", "client-ann-00002").await;
     let (status, _) = net.cookie_call(&guest, "get_party_state", json!({})).await;
     assert_eq!(status, 200);

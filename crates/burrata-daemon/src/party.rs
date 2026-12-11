@@ -168,7 +168,9 @@ fn bounded(key: &str, value: &Value, min: u64, max: u64) -> Result<u32, CommandE
         .filter(|n| (min..=max).contains(n))
         .map(|n| n as u32)
         .ok_or_else(|| {
-            CommandError::invalid_argument(format!("{key} must be a whole number from {min} to {max}"))
+            CommandError::invalid_argument(format!(
+                "{key} must be a whole number from {min} to {max}"
+            ))
         })
 }
 
@@ -270,7 +272,11 @@ pub fn is_explicit(track: &Track) -> bool {
                 let key = key.to_ascii_lowercase();
                 let named = matches!(
                     key.as_str(),
-                    "explicit" | "isexplicit" | "is_explicit" | "explicitcontent" | "explicit_content"
+                    "explicit"
+                        | "isexplicit"
+                        | "is_explicit"
+                        | "explicitcontent"
+                        | "explicit_content"
                 );
                 (named
                     && (value == &Value::Bool(true)
@@ -285,7 +291,9 @@ pub fn is_explicit(track: &Track) -> bool {
     }
     let labelled = |text: &str| {
         let text = text.to_ascii_lowercase();
-        text.contains("explicit") && !text.contains("non-explicit") && !text.contains("not explicit")
+        text.contains("explicit")
+            && !text.contains("non-explicit")
+            && !text.contains("not explicit")
     };
     flagged(&track.provenance, 0)
         || labelled(&track.title)
@@ -309,7 +317,10 @@ pub fn sanitize_name(raw: &str) -> Option<String> {
 
 fn sanitize_client(raw: Option<&str>) -> Option<String> {
     raw.map(str::trim)
-        .filter(|id| (8..=64).contains(&id.len()) && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'))
+        .filter(|id| {
+            (8..=64).contains(&id.len())
+                && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+        })
         .map(str::to_owned)
 }
 
@@ -413,7 +424,11 @@ fn object(arguments: &Value, allowed: &[&str]) -> Result<Map<String, Value>, Com
     let map = match arguments {
         Value::Null => Map::new(),
         Value::Object(map) => map.clone(),
-        _ => return Err(CommandError::invalid_argument("arguments must be an object")),
+        _ => {
+            return Err(CommandError::invalid_argument(
+                "arguments must be an object",
+            ))
+        }
     };
     if let Some(key) = map.keys().find(|k| !allowed.contains(&k.as_str())) {
         return Err(CommandError::invalid_argument(format!(
@@ -607,7 +622,12 @@ impl Party {
 
     /// The queue as a party sees it: now playing and the next tracks, each
     /// with who added it. `host` adds the adder's guest id.
-    fn queue_view(&self, ctx: &ServiceCtx, active: &Active, host: bool) -> Result<Value, CommandError> {
+    fn queue_view(
+        &self,
+        ctx: &ServiceCtx,
+        active: &Active,
+        host: bool,
+    ) -> Result<Value, CommandError> {
         let playback = engine(ctx)?;
         let (entries, index, _) = playback.queue_position();
         let offset = if entries.is_empty() { 0 } else { index };
@@ -653,7 +673,13 @@ impl Party {
         }))
     }
 
-    fn pending_for(active: &Active, device_id: &str, entries: &[String], index: usize, status: &str) -> usize {
+    fn pending_for(
+        active: &Active,
+        device_id: &str,
+        entries: &[String],
+        index: usize,
+        status: &str,
+    ) -> usize {
         let start = if status == "idle" { index } else { index + 1 };
         entries
             .iter()
@@ -707,7 +733,10 @@ impl Party {
                 object(arguments, &[])?;
                 self.vote_skip(ctx).await
             }
-            other => Err(err(ErrorCode::UnknownTool, format!("Unknown tool: {other}"))),
+            other => Err(err(
+                ErrorCode::UnknownTool,
+                format!("Unknown tool: {other}"),
+            )),
         }
     }
 
@@ -1063,12 +1092,18 @@ impl Party {
         let id = map
             .get("guestId")
             .and_then(Value::as_str)
-            .ok_or_else(|| CommandError::invalid_argument("guestId must be a guest id from get_party"))?
+            .ok_or_else(|| {
+                CommandError::invalid_argument("guestId must be a guest id from get_party")
+            })?
             .to_owned();
         let remove_queued = match map.get("removeQueued") {
             None | Some(Value::Null) => false,
             Some(Value::Bool(flag)) => *flag,
-            Some(_) => return Err(CommandError::invalid_argument("removeQueued must be a boolean")),
+            Some(_) => {
+                return Err(CommandError::invalid_argument(
+                    "removeQueued must be a boolean",
+                ))
+            }
         };
         let bound = self.bound()?;
         let _gate = self.gate.lock().await;
@@ -1127,7 +1162,11 @@ impl Party {
         Ok(())
     }
 
-    async fn remove_item(&self, ctx: &ServiceCtx, arguments: &Value) -> Result<Value, CommandError> {
+    async fn remove_item(
+        &self,
+        ctx: &ServiceCtx,
+        arguments: &Value,
+    ) -> Result<Value, CommandError> {
         let map = object(arguments, &["entryId"])?;
         let entry = map
             .get("entryId")
@@ -1203,18 +1242,27 @@ mod tests {
             check_add(&s, 0, Some(Duration::from_millis(19_200)), false, false),
             Err(Refusal::RateLimited { retry_after: 1 })
         );
-        assert_eq!(check_add(&s, 0, Some(Duration::from_secs(20)), false, false), Ok(()));
+        assert_eq!(
+            check_add(&s, 0, Some(Duration::from_secs(20)), false, false),
+            Ok(())
+        );
         let off = PartySettings {
             rate_limit_seconds: 0,
             ..settings()
         };
-        assert_eq!(check_add(&off, 0, Some(Duration::ZERO), false, false), Ok(()));
+        assert_eq!(
+            check_add(&off, 0, Some(Duration::ZERO), false, false),
+            Ok(())
+        );
     }
 
     #[test]
     fn play_next_and_explicit_follow_the_host_switches() {
         let mut s = settings();
-        assert_eq!(check_add(&s, 0, None, true, false), Err(Refusal::PlayNextOff));
+        assert_eq!(
+            check_add(&s, 0, None, true, false),
+            Err(Refusal::PlayNextOff)
+        );
         s.allow_play_next = true;
         assert_eq!(check_add(&s, 0, None, true, false), Ok(()));
         assert_eq!(check_add(&s, 0, None, false, true), Ok(()));
