@@ -4381,6 +4381,8 @@ pub struct AutomationService {
     audit: AutomationAudit,
     idempotency: burrata_service::IdempotencyCache,
     mutations: Arc<tokio::sync::Mutex<()>>,
+    /// Server-side download operations; the app's own destination is the device.
+    downloads: Arc<burrata_service::download_ops::DownloadService>,
     /// Handle to the owning `Arc`, for the `PlaybackFrontend` given to handlers.
     this: std::sync::Weak<AutomationService>,
 }
@@ -4449,6 +4451,7 @@ impl AutomationService {
                 .map(|service| service as Arc<dyn burrata_service::ArtistLinkHost>),
             playlist_edit: Some(Arc::new(PlaylistEdit)),
             playlist_export: Some(Arc::new(MixxxExport)),
+            downloads: self.downloads.clone(),
             release_downloads: self
                 .this
                 .upgrade()
@@ -4527,6 +4530,9 @@ impl AutomationService {
             audit: AutomationAudit::default(),
             idempotency: burrata_service::IdempotencyCache::new(),
             mutations: Arc::new(tokio::sync::Mutex::new(())),
+            downloads: burrata_service::download_ops::DownloadService::new(
+                burrata_service::download_ops::DESTINATION_DEVICE,
+            ),
         });
         let _ = service.load_or_create_token();
         service

@@ -577,6 +577,7 @@ const PORTABLE_APPLICATION_FIELDS: &[&str] = &[
     "downloadFallbackSources",
     "downloadFallbackAllowLossy",
     "soulseekWaitForSource",
+    "autoPickDownloadSource",
     "soulseekLosslessUpgrades",
     "embedLyricsOnDownload",
 ];
@@ -5469,6 +5470,7 @@ fn safe_setting_value(key: &str, value: &Value) -> bool {
         | "downloadFallbackEnabled"
         | "downloadFallbackAllowLossy"
         | "soulseekWaitForSource"
+        | "autoPickDownloadSource"
         | "soulseekLosslessUpgrades"
         | "embedLyricsOnDownload" => value.is_boolean(),
         _ => false,

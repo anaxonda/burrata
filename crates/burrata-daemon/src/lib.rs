@@ -51,7 +51,7 @@ pub const DEFAULT_LISTEN: &str = "127.0.0.1:0";
 pub const SHUTDOWN_GRACE: Duration = Duration::from_secs(3);
 pub(crate) const LOCK_FILE: &str = "daemon.lock";
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct DaemonConfig {
     pub data_dir: PathBuf,
     pub listen: SocketAddr,
@@ -78,6 +78,18 @@ pub struct DaemonConfig {
     pub web_ui: Option<PathBuf>,
     /// Browser TLS chain and the opt-in plain-HTTP listener (see [`chain`]).
     pub chain: chain::ChainConfig,
+    /// Credential store for source connections; `None` is the OS keyring.
+    /// Tests inject an in-memory one so they never touch the real keyring.
+    pub credentials: Option<Arc<dyn burrata_providers::connections::CredentialStore>>,
+}
+
+impl std::fmt::Debug for DaemonConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DaemonConfig")
+            .field("data_dir", &self.data_dir)
+            .field("listen", &self.listen)
+            .finish_non_exhaustive()
+    }
 }
 
 impl DaemonConfig {
@@ -92,6 +104,7 @@ impl DaemonConfig {
             speakers: true,
             web_ui: None,
             chain: chain::ChainConfig::default(),
+            credentials: None,
         }
     }
 }
@@ -289,12 +302,20 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         &data_dir.join("playback-history.sqlite"),
         store.library_write_barrier(),
     )?);
-    let connections = Arc::new(ConnectionManager::new(store.clone()));
+    let connections = Arc::new(match config.credentials.clone() {
+        Some(credentials) => ConnectionManager::with_keyring(store.clone(), credentials),
+        None => ConnectionManager::new(store.clone()),
+    });
     let analysis = Arc::new(AnalysisManager::new(
         events.clone(),
         store.clone(),
         Arc::new(hosts::HeadlessAnalysisHost),
     ));
+    // Downloads on this host land on the server. The tap runs post-download
+    // hooks for every finished job, whoever queued it.
+    let downloads = burrata_service::download_ops::DownloadService::new(
+        burrata_service::download_ops::DESTINATION_SERVER,
+    );
     let artists = Arc::new(ArtistService::new(store.clone())?);
     let autotagger = burrata_engine::autotag::AutoTagger::new(
         events.clone(),
@@ -303,12 +324,19 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         connections.clone(),
     );
     let autotag: Arc<dyn burrata_service::AutoTagHost> = autotagger;
+    downloads.set_connector(Arc::new(
+        burrata_service::connectors::LibraryConnector::new(
+            store.clone(),
+            connections.clone(),
+            events.clone(),
+        ),
+    ));
     let acquisition = Arc::new(AcquisitionManager::new(
         Arc::new(hosts::HeadlessAcquisitionHost {
             analysis: analysis.clone(),
             autotag: Some(autotag.clone()),
         }),
-        events.clone(),
+        downloads.event_tap(events.clone()),
         store.clone(),
         connections.clone(),
     ));
@@ -389,6 +417,7 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         playlist_edit: None,
         playlist_export: None,
         release_downloads: None,
+        downloads,
         ui_bridge: None,
         discovery: Some(discovery),
         youtube_support: None,

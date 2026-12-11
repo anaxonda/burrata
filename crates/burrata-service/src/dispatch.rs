@@ -579,6 +579,14 @@ mod tests {
                 "control_download_watch",
                 "save_connections",
                 "set_artist_override",
+                "enqueue_download",
+                "download_album",
+                "download_playlist",
+                "retry_download_operation",
+                "add_managed_slskd_share",
+                "remove_managed_slskd_share",
+                "save_managed_slskd_download_settings",
+                "start_organize_downloads",
                 "save_library_connectors"
             ]
         );

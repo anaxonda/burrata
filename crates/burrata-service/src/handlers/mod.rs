@@ -19,12 +19,15 @@ mod library_edit;
 pub(crate) mod lidarr;
 mod misc;
 mod notes;
+mod organize;
 mod playback;
 mod playlists;
 mod provider_host;
 mod radio;
 mod remote;
+mod server_downloads;
 mod settings;
+mod slskd_admin;
 mod speakers;
 mod ui;
 mod watches;
@@ -54,6 +57,9 @@ const GROUPS: &[(&[&str], Call)] = &[
     (bookmarks::NAMES, bookmarks::call),
     (library_edit::NAMES, library_edit::call),
     (watches::NAMES, watches::call),
+    (server_downloads::NAMES, server_downloads::call),
+    (slskd_admin::NAMES, slskd_admin::call),
+    (organize::NAMES, organize::call),
     (connections::NAMES, connections::call),
     (lidarr::NAMES, lidarr::call),
     (ui::NAMES, ui::call),

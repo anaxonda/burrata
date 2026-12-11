@@ -29,6 +29,9 @@ use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 use tokio::sync::OwnedMutexGuard;
 
+#[path = "media_organize.rs"]
+pub mod organize;
+
 const BPM_SAMPLE_RATE: u32 = 8_000;
 const BPM_FRAME_SAMPLES: usize = 80;
 const BPM_HIGHPASS_ALPHA: f64 = 0.5334880910911033; // exp(-2π * 800 Hz / 8 kHz)

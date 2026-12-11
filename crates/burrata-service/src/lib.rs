@@ -17,6 +17,8 @@ pub mod connectors;
 mod ctx;
 pub mod discovery;
 mod dispatch;
+pub mod download_ops;
+pub mod download_pick;
 mod effects;
 pub mod envelope;
 mod error;

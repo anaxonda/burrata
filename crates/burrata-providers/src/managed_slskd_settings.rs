@@ -137,7 +137,7 @@ fn read_settings() -> Result<ManagedDownloadSettings, String> {
     read_download_settings(&config, &compose)
 }
 
-fn validate(settings: &ManagedDownloadSettings) -> Result<(), String> {
+pub fn validate(settings: &ManagedDownloadSettings) -> Result<(), String> {
     if !(1..=500).contains(&settings.slots) {
         return Err("Download slots must be between 1 and 500".into());
     }

@@ -391,6 +391,7 @@ export interface Settings {
   downloadFallbackSources?: string[];
   downloadFallbackAllowLossy?: boolean;
   soulseekWaitForSource?: boolean;
+  autoPickDownloadSource?: boolean;
   soulseekLosslessUpgrades?: boolean;
   playlistDirectories?: string[];
   playlistMirroringEnabled?: boolean;

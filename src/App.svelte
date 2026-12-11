@@ -885,7 +885,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     downloadFallbackEnabled: false,
     downloadFallbackSources: [...defaultDownloadFallbackSources],
     downloadFallbackAllowLossy: false,
-    soulseekWaitForSource: false,
+    soulseekWaitForSource: false, autoPickDownloadSource: false,
     soulseekLosslessUpgrades: false,
     playlistMirroringEnabled: true,
     compactPlaybackBar: false,

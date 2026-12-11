@@ -1,0 +1,454 @@
+//! Downloads that run on the host: candidate search with scoring, enqueue
+//! with the client's pick or an automatic pick, and album/playlist
+//! operations. See [`crate::download_ops`].
+use crate::{
+    args::{optional_str_arg, str_arg, string_array},
+    download_ops::{self, job_json, EnqueueOptions, NewOperation, OperationParams, OperationTrack},
+    download_pick::{self, SourceOps},
+    support::{download_playlist_context, dry_run_requested, planned_change},
+    tracks::required_track,
+    BoxFuture, CommandError, ErrorCode, ServiceCtx,
+};
+use burrata_core::models::{Candidate, Track};
+use burrata_providers::acquisition::DownloadWatchRequest;
+use serde_json::{json, Value};
+
+pub(super) const NAMES: &[&str] = &[
+    "find_download_candidates",
+    "enqueue_download",
+    "download_album",
+    "download_playlist",
+    "list_download_operations",
+    "get_download_operation",
+    "cancel_download_operation",
+    "retry_download_operation",
+];
+
+fn candidate_arg(value: &Value, what: &str) -> Result<Candidate, CommandError> {
+    serde_json::from_value(value.clone())
+        .map_err(|e| CommandError::invalid_argument(format!("Invalid {what}: {e}")))
+}
+
+fn output_profile(a: &Value) -> Result<String, CommandError> {
+    let profile = optional_str_arg(a, "outputProfile", 16)?.unwrap_or_else(|| "source".into());
+    if !matches!(profile.as_str(), "source" | "mp3") {
+        return Err(CommandError::invalid_argument(
+            "outputProfile must be source or mp3",
+        ));
+    }
+    Ok(profile)
+}
+
+fn source_provider(a: &Value) -> Result<Option<String>, CommandError> {
+    let provider = optional_str_arg(a, "sourceProvider", 32)?;
+    if let Some(provider) = &provider {
+        if !burrata_providers::source_fallback::DOWNLOAD_SOURCE_PROVIDERS
+            .contains(&provider.as_str())
+        {
+            return Err(CommandError::invalid_argument(
+                "sourceProvider must be monochrome, slskd, youtube, soundcloud or bandcamp",
+            ));
+        }
+    }
+    Ok(provider)
+}
+
+fn bool_arg(a: &Value, key: &str) -> Result<Option<bool>, CommandError> {
+    match a.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Bool(value)) => Ok(Some(*value)),
+        Some(_) => Err(CommandError::invalid_argument(format!(
+            "{key} must be a boolean"
+        ))),
+    }
+}
+
+/// A candidate as a client chooses from: the candidate itself plus the
+/// match policy's verdict. No host paths appear in candidates.
+fn candidate_row(rank: usize, candidate: &Candidate, assessment: Option<&Value>) -> Value {
+    json!({
+        "rank": rank,
+        "provider": candidate.provider,
+        "score": candidate.score,
+        "candidate": candidate,
+        "assessment": assessment,
+    })
+}
+
+fn assessment_json(assessment: &burrata_core::recording_match::MatchAssessment) -> Value {
+    json!({
+        "action": assessment.action,
+        "relationship": assessment.relationship,
+        "proofStrength": assessment.proof_strength,
+        "accepted": download_pick::accepted(assessment),
+    })
+}
+
+fn picks(a: &Value) -> Result<std::collections::HashMap<String, Candidate>, CommandError> {
+    let mut map = std::collections::HashMap::new();
+    let Some(value) = a.get("picks") else {
+        return Ok(map);
+    };
+    let items = value
+        .as_array()
+        .ok_or_else(|| CommandError::invalid_argument("picks must be an array"))?;
+    if items.len() > 500 {
+        return Err(CommandError::invalid_argument("At most 500 picks"));
+    }
+    for item in items {
+        let track_id = str_arg(item, "trackId", 300)?;
+        let candidate = candidate_arg(
+            item.get("candidate")
+                .ok_or_else(|| CommandError::invalid_argument("A pick needs a candidate"))?,
+            "pick candidate",
+        )?;
+        if map.insert(track_id, candidate).is_some() {
+            return Err(CommandError::invalid_argument(
+                "A track can have only one pick",
+            ));
+        }
+    }
+    Ok(map)
+}
+
+fn operation_id(a: &Value) -> Result<Option<String>, CommandError> {
+    let id = optional_str_arg(a, "operationId", 36)?;
+    if let Some(id) = &id {
+        if uuid::Uuid::parse_str(id).is_err() {
+            return Err(CommandError::invalid_argument("operationId must be a UUID"));
+        }
+    }
+    Ok(id.map(|id| id.to_ascii_lowercase()))
+}
+
+fn signature(a: &Value) -> String {
+    let mut a = a.clone();
+    if let Some(object) = a.as_object_mut() {
+        object.remove("dryRun");
+        object.remove("operationId");
+    }
+    crate::canonical(&a)
+}
+
+async fn start_operation(
+    ctx: &ServiceCtx,
+    a: &Value,
+    kind: &'static str,
+    name: String,
+    tracks: Vec<Track>,
+    playlist_context: Option<burrata_core::models::DownloadPlaylistContext>,
+) -> Result<Value, CommandError> {
+    ctx.downloads
+        .check_destination(optional_str_arg(a, "destination", 16)?.as_deref())?;
+    let mut picks = picks(a)?;
+    let mut operation_tracks = Vec::with_capacity(tracks.len());
+    for track in tracks {
+        let pick = picks.remove(&track.id);
+        operation_tracks.push(OperationTrack { track, pick });
+    }
+    if let Some(stray) = picks.keys().next() {
+        return Err(CommandError::invalid_argument(format!(
+            "pick for {stray} is not one of the tracks"
+        )));
+    }
+    let params = OperationParams {
+        output_profile: output_profile(a)?,
+        playlist_context,
+        source_provider: source_provider(a)?,
+        auto: bool_arg(a, "auto")?.unwrap_or(true),
+    };
+    if dry_run_requested(a)? {
+        return Ok(planned_change(
+            if kind == "album" {
+                "download_album"
+            } else {
+                "download_playlist"
+            },
+            ctx.downloads
+                .plan(ctx, kind, &name, &operation_tracks, &params),
+        ));
+    }
+    let (id, reused) = ctx.downloads.start(
+        ctx,
+        NewOperation {
+            id: operation_id(a)?,
+            kind,
+            name,
+            tracks: operation_tracks,
+            params,
+            signature: signature(a),
+        },
+    )?;
+    let mut status = ctx.downloads.status(ctx, &id)?;
+    status["reused"] = json!(reused);
+    Ok(status)
+}
+
+pub(super) fn call<'a>(
+    ctx: &'a ServiceCtx,
+    name: &'a str,
+    a: Value,
+) -> BoxFuture<'a, Result<Value, CommandError>> {
+    Box::pin(async move {
+        match name {
+            "find_download_candidates" => {
+                let track = required_track(&ctx.store, &str_arg(&a, "trackId", 300)?)?;
+                let settings = ctx.store.settings().map_err(CommandError::failed)?;
+                let providers = if a.get("providers").is_some() {
+                    let list = string_array(&a, "providers", 5)?;
+                    for provider in &list {
+                        if !burrata_providers::source_fallback::DOWNLOAD_SOURCE_PROVIDERS
+                            .contains(&provider.as_str())
+                        {
+                            return Err(CommandError::invalid_argument(format!(
+                                "{provider} is not a download source"
+                            )));
+                        }
+                    }
+                    list
+                } else {
+                    download_pick::provider_order(
+                        &settings,
+                        source_provider(&a)?.as_deref(),
+                        ctx.acquisition.bandcamp_playback_enabled(),
+                    )
+                };
+                let (_stop, cancel) = tokio::sync::watch::channel(false);
+                let ops = download_ops::CtxSourceOps::new(ctx, settings.clone(), cancel);
+                let mut items = Vec::new();
+                let mut failures = Vec::new();
+                let mut recommended: Option<Candidate> = None;
+                for provider in &providers {
+                    let found = match ops.find(&track, provider).await {
+                        Ok(found) => found,
+                        Err(error) => {
+                            failures.push(format!("{provider}: {error}"));
+                            continue;
+                        }
+                    };
+                    let rows: Vec<(
+                        Candidate,
+                        Option<burrata_core::recording_match::MatchAssessment>,
+                    )> = download_pick::eligible_candidates(provider, found)
+                        .into_iter()
+                        .map(|candidate| {
+                            let assessment = ops.assess(&track, &candidate).ok();
+                            (candidate, assessment)
+                        })
+                        .collect();
+                    let verdicts: std::collections::HashMap<String, _> = rows
+                        .iter()
+                        .filter_map(|(c, a)| a.clone().map(|a| (c.id.clone(), a)))
+                        .collect();
+                    for candidate in download_pick::rank_candidates(rows) {
+                        let verdict = verdicts.get(&candidate.id);
+                        if recommended.is_none() && verdict.is_some_and(download_pick::accepted) {
+                            recommended = Some(candidate.clone());
+                        }
+                        let json = verdict.map(assessment_json);
+                        items.push(candidate_row(items.len() + 1, &candidate, json.as_ref()));
+                    }
+                }
+                Ok(json!({
+                    "trackId": track.id,
+                    "providers": providers,
+                    "autoPick": settings.auto_pick_download_source,
+                    "recommended": recommended.map(|c| c.id),
+                    "items": items,
+                    "failures": failures,
+                }))
+            }
+            "enqueue_download" => {
+                let track = required_track(&ctx.store, &str_arg(&a, "trackId", 300)?)?;
+                let destination = ctx
+                    .downloads
+                    .check_destination(optional_str_arg(&a, "destination", 16)?.as_deref())?;
+                let settings = ctx.store.settings().map_err(CommandError::failed)?;
+                let explicit = a
+                    .get("candidate")
+                    .filter(|v| !v.is_null())
+                    .map(|v| candidate_arg(v, "candidate"))
+                    .transpose()?;
+                let auto = bool_arg(&a, "auto")?;
+                if explicit.is_some() && auto == Some(true) {
+                    return Err(CommandError::invalid_argument(
+                        "Pass either a candidate or auto, not both",
+                    ));
+                }
+                let profile = output_profile(&a)?;
+                let playlist_context = download_playlist_context(&a)?;
+                let format_id = optional_str_arg(&a, "formatId", 300)?;
+                let chapter_ids = a
+                    .get("chapterIds")
+                    .map(|_| string_array(&a, "chapterIds", 500))
+                    .transpose()?;
+                let disposition = a
+                    .get("disposition")
+                    .map(|v| {
+                        serde_json::from_value(v.clone()).map_err(|e| {
+                            CommandError::invalid_argument(format!("Invalid file disposition: {e}"))
+                        })
+                    })
+                    .transpose()?;
+                // Without a candidate the host picks, when asked to or when
+                // the user turned automatic picking on.
+                let picked_by = if explicit.is_some() {
+                    "client"
+                } else if auto.unwrap_or(settings.auto_pick_download_source) {
+                    "auto"
+                } else {
+                    return Err(CommandError::invalid_argument(
+                        "Choose a candidate (find_download_candidates) or pass auto: true",
+                    ));
+                };
+                let candidate = match explicit {
+                    Some(candidate) => candidate,
+                    None => {
+                        let (_stop, cancel) = tokio::sync::watch::channel(false);
+                        let ops = download_ops::CtxSourceOps::new(ctx, settings.clone(), cancel);
+                        let providers = download_pick::provider_order(
+                            &settings,
+                            source_provider(&a)?.as_deref(),
+                            ctx.acquisition.bandcamp_playback_enabled(),
+                        );
+                        let resolution = download_pick::resolve_source(
+                            &ops,
+                            &track,
+                            &providers,
+                            None,
+                            None,
+                            settings.soulseek_wait_for_source,
+                        )
+                        .await;
+                        match resolution.candidate {
+                            Some(candidate) => candidate,
+                            None if resolution.waiting_for_soulseek => {
+                                if dry_run_requested(&a)? {
+                                    return Ok(planned_change(
+                                        "enqueue_download",
+                                        json!({"trackId": track.id, "pickedBy": "auto", "waitForSoulseek": true, "destination": destination}),
+                                    ));
+                                }
+                                let watch = ctx
+                                    .acquisition
+                                    .queue_download_watch(
+                                        DownloadWatchRequest {
+                                            track: track.clone(),
+                                            output_profile: profile,
+                                            playlist_context,
+                                            requires_lossless: false,
+                                        },
+                                        &settings,
+                                    )
+                                    .await
+                                    .map_err(CommandError::failed)?;
+                                return Ok(json!({
+                                    "watching": true,
+                                    "watchId": watch.id,
+                                    "destination": destination,
+                                    "pickedBy": "auto",
+                                }));
+                            }
+                            None => {
+                                return Err(CommandError::new(
+                                    ErrorCode::OperationFailed,
+                                    format!(
+                                        "No suitable source was found: {}",
+                                        resolution.failures.join("; ")
+                                    ),
+                                ))
+                            }
+                        }
+                    }
+                };
+                if dry_run_requested(&a)? {
+                    return Ok(planned_change(
+                        "enqueue_download",
+                        json!({
+                            "trackId": track.id,
+                            "pickedBy": picked_by,
+                            "candidate": candidate,
+                            "destination": destination,
+                            "outputProfile": profile,
+                        }),
+                    ));
+                }
+                let job = download_ops::enqueue_job(
+                    ctx,
+                    &settings,
+                    track,
+                    candidate,
+                    picked_by == "client",
+                    EnqueueOptions {
+                        destination,
+                        operation_id: None,
+                        output_profile: &profile,
+                        playlist_context,
+                        format_id,
+                        chapter_ids,
+                        disposition,
+                    },
+                )
+                .await
+                .map_err(CommandError::failed)?;
+                Ok(json!({"job": job_json(job), "destination": destination, "pickedBy": picked_by}))
+            }
+            "download_album" => {
+                let ids = string_array(&a, "trackIds", 500)?;
+                let mut tracks = Vec::with_capacity(ids.len());
+                for id in &ids {
+                    tracks.push(required_track(&ctx.store, id)?);
+                }
+                let title = optional_str_arg(&a, "name", 200)?
+                    .or_else(|| tracks.first().and_then(|t| t.album.clone()))
+                    .unwrap_or_else(|| "Album".into());
+                start_operation(ctx, &a, "album", title, tracks, None).await
+            }
+            "download_playlist" => {
+                let id = str_arg(&a, "playlistId", 300)?;
+                let collection = ctx
+                    .store
+                    .list_collections()
+                    .map_err(CommandError::failed)?
+                    .into_iter()
+                    .find(|c| c.id == id)
+                    .ok_or_else(|| {
+                        CommandError::new(ErrorCode::NotFound, "Playlist was not found")
+                    })?;
+                let tracks = ctx
+                    .store
+                    .list_tracks("collection", Some(&id))
+                    .map_err(CommandError::failed)?;
+                let context = burrata_core::models::DownloadPlaylistContext {
+                    id: collection.id,
+                    name: collection.name.clone(),
+                };
+                start_operation(ctx, &a, "playlist", collection.name, tracks, Some(context)).await
+            }
+            "list_download_operations" => {
+                let items = ctx.downloads.list(ctx);
+                Ok(json!({"total": items.len(), "items": items}))
+            }
+            "get_download_operation" => ctx.downloads.status(ctx, &str_arg(&a, "operationId", 36)?),
+            "cancel_download_operation" => {
+                ctx.downloads
+                    .cancel(ctx, &str_arg(&a, "operationId", 36)?)
+                    .await
+            }
+            "retry_download_operation" => {
+                let id = str_arg(&a, "operationId", 36)?;
+                if dry_run_requested(&a)? {
+                    return Ok(planned_change(
+                        "retry_download_operation",
+                        ctx.downloads.retry_preview(ctx, &id)?,
+                    ));
+                }
+                ctx.downloads.retry(ctx, &id).await
+            }
+            _ => Err(CommandError::new(
+                ErrorCode::UnknownTool,
+                format!("Unknown tool: {name}"),
+            )),
+        }
+    })
+}
