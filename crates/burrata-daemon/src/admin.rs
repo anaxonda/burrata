@@ -535,3 +535,99 @@ pub fn run_tls_command(
         _ => Err(TLS_HELP.to_owned()),
     }
 }
+
+pub const MANAGE_HELP: &str = "USAGE:
+    burrata-daemon [--data-dir DIR] manage status|enable|disable
+
+Remote management, set on the server itself (no desktop app needed).
+enable    set remoteManage in DATA_DIR/daemon.json. From the next start the
+          daemon lets manage/admin device tokens call manage tools and run
+          two-step deletions, and turns the manage permission switch on
+          (otherwise manage tools answer PERMISSION_DENIED). Restart a
+          running daemon to apply. `burrata-daemon --remote-manage` does the
+          same for one run without editing the file.
+disable   set remoteManage to false (the manage switch is left as it is).
+status    show the setting in daemon.json.
+";
+
+/// `manage status|enable|disable`: edits only `remoteManage` in `daemon.json`
+/// (other settings and their order are kept), atomically.
+pub fn run_manage_command(data_dir: &Path, args: &[String]) -> Result<String, String> {
+    let action = match args {
+        [action] => action.as_str(),
+        _ => return Err(MANAGE_HELP.to_owned()),
+    };
+    let path = data_dir.join(crate::FileConfig::FILE);
+    let mut file: serde_json::Map<String, Value> = match std::fs::read(&path) {
+        Ok(bytes) => serde_json::from_slice(&bytes)
+            .map_err(|error| format!("{} is invalid: {error}", path.display()))?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Default::default(),
+        Err(error) => return Err(format!("cannot read {}: {error}", path.display())),
+    };
+    let current = file
+        .get("remoteManage")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let wanted = match action {
+        "status" => {
+            return Ok(format!(
+                "remoteManage is {} ({})\n",
+                if current { "on" } else { "off" },
+                path.display()
+            ))
+        }
+        "enable" => true,
+        "disable" => false,
+        _ => return Err(MANAGE_HELP.to_owned()),
+    };
+    if wanted == current && file.contains_key("remoteManage") {
+        return Ok(format!(
+            "remoteManage is already {}\n",
+            if wanted { "on" } else { "off" }
+        ));
+    }
+    file.insert("remoteManage".into(), Value::Bool(wanted));
+    let text = serde_json::to_string_pretty(&file).map_err(|error| error.to_string())?;
+    std::fs::create_dir_all(data_dir)
+        .map_err(|error| format!("cannot create {}: {error}", data_dir.display()))?;
+    crate::secrets::write_owner_only(data_dir, crate::FileConfig::FILE, text.as_bytes())?;
+    let running = std::fs::read(data_dir.join(FULL_FILE)).is_ok();
+    Ok(format!(
+        "remoteManage is now {} in {}{}\n",
+        if wanted { "on" } else { "off" },
+        path.display(),
+        if running {
+            "; restart the running daemon to apply it"
+        } else {
+            ""
+        }
+    ))
+}
+
+#[cfg(test)]
+mod manage_tests {
+    use super::*;
+
+    #[test]
+    fn manage_enable_edits_only_remote_manage_and_status_reads_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let run = |action: &str| run_manage_command(dir.path(), &[action.to_owned()]);
+        assert!(run("status").unwrap().contains("off"));
+        std::fs::write(
+            dir.path().join("daemon.json"),
+            r#"{"listen":"0.0.0.0:8787","tlsSans":["nas.lan"]}"#,
+        )
+        .unwrap();
+        assert!(run("enable").unwrap().contains("now on"));
+        let config = crate::FileConfig::load(dir.path()).unwrap();
+        assert!(config.remote_manage);
+        assert_eq!(config.listen.as_deref(), Some("0.0.0.0:8787"));
+        assert_eq!(config.tls_sans, vec!["nas.lan"]);
+        assert!(run("enable").unwrap().contains("already on"));
+        assert!(run("status").unwrap().contains("on"));
+        assert!(run("disable").unwrap().contains("now off"));
+        assert!(!crate::FileConfig::load(dir.path()).unwrap().remote_manage);
+        assert!(run("bogus").is_err());
+        assert!(run_manage_command(dir.path(), &[]).is_err());
+    }
+}

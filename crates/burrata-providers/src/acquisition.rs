@@ -915,18 +915,107 @@ pub trait AcquisitionProvider: Send + Sync {
     ) -> Result<DownloadJob, String>;
 }
 
+/// First yt-dlp release that has the JavaScript runtime / remote component
+/// options (`--js-runtimes`, `--no-js-runtimes`, `--remote-components`,
+/// `--no-remote-components`). Older builds, such as a distribution's
+/// `/usr/bin/yt-dlp`, abort with "no such option" when they get them.
+const JS_RUNTIME_OPTIONS_SINCE: [u64; 3] = [2025, 11, 12];
+
+/// Whether a yt-dlp `--version` string (`2025.11.12`, nightly
+/// `2026.10.10.233141`) is new enough for the JS runtime options.
+pub fn ytdlp_supports_js_runtime_options(version: &str) -> bool {
+    let parts: Vec<u64> = version
+        .trim()
+        .split('.')
+        .map_while(|part| part.parse().ok())
+        .collect();
+    parts.len() >= 3 && parts[..3] >= JS_RUNTIME_OPTIONS_SINCE[..]
+}
+
+/// `--version` of a yt-dlp executable, cached per path and modification time
+/// (the managed copy is replaced by updates). `None` when it cannot be run.
+pub fn ytdlp_version_of(executable: &Path) -> Option<String> {
+    type Key = (std::path::PathBuf, Option<std::time::SystemTime>);
+    static CACHE: std::sync::LazyLock<std::sync::Mutex<HashMap<Key, Option<String>>>> =
+        std::sync::LazyLock::new(Default::default);
+    let modified = std::fs::metadata(executable)
+        .and_then(|meta| meta.modified())
+        .ok();
+    let key = (executable.to_path_buf(), modified);
+    if let Some(known) = CACHE.lock().ok().and_then(|cache| cache.get(&key).cloned()) {
+        return known;
+    }
+    let mut command = std::process::Command::new(executable);
+    command
+        .arg("--version")
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    crate::tools::configure_no_console(&mut command);
+    let version = command
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .and_then(|output| String::from_utf8(output.stdout).ok())
+        .map(|text| text.trim().to_owned())
+        .filter(|text| !text.is_empty());
+    if let Ok(mut cache) = CACHE.lock() {
+        cache.insert(key, version.clone());
+    }
+    version
+}
+
+/// Whether the yt-dlp these settings select understands the JS runtime
+/// options. Only the default selection (empty, `yt-dlp`, `bundled:`/`system:`
+/// names) is checked: it may resolve to an old distribution yt-dlp. A path the
+/// user chose explicitly is used as given (their choice, and running it just
+/// to ask its version would count as a yt-dlp call). A checked executable that
+/// cannot report a version gets none of the options (they only switch off
+/// optional downloads and engines).
+pub fn selected_ytdlp_supports_js_runtime_options(settings: &Settings) -> bool {
+    if !uses_managed_ytdlp(&settings.yt_dlp_path) {
+        return true;
+    }
+    ytdlp_version_of(&yt_dlp_executable(settings))
+        .is_some_and(|version| ytdlp_supports_js_runtime_options(&version))
+}
+
+/// As [`selected_ytdlp_supports_js_runtime_options`] for a configured yt-dlp
+/// string (call sites that only have the setting's text).
+pub fn configured_ytdlp_supports_js_runtime_options(configured: &str) -> bool {
+    if !uses_managed_ytdlp(configured) {
+        return true;
+    }
+    ytdlp_version_of(&crate::tools::executable(configured, "yt-dlp"))
+        .is_some_and(|version| ytdlp_supports_js_runtime_options(&version))
+}
+
+/// `--no-remote-components` for the yt-dlp at `executable`, only when it
+/// supports it (call sites that build their own argument lists).
+pub fn no_remote_components_args(executable: &Path) -> Vec<&'static str> {
+    if ytdlp_version_of(executable).is_some_and(|v| ytdlp_supports_js_runtime_options(&v)) {
+        vec!["--no-remote-components"]
+    } else {
+        Vec::new()
+    }
+}
+
 pub fn base_args(settings: &Settings) -> Vec<String> {
-    let mut args = vec![
-        "--ignore-config",
-        "--no-plugin-dirs",
-        "--no-remote-components",
-        "--no-js-runtimes",
-        "--no-color",
-    ]
-    .into_iter()
-    .map(str::to_owned)
-    .collect::<Vec<_>>();
-    if !settings.js_runtime_path.trim().is_empty() {
+    base_args_with(
+        settings,
+        selected_ytdlp_supports_js_runtime_options(settings),
+    )
+}
+
+fn base_args_with(settings: &Settings, js_options: bool) -> Vec<String> {
+    let mut args = vec!["--ignore-config", "--no-plugin-dirs"]
+        .into_iter()
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    if js_options {
+        args.extend(["--no-remote-components", "--no-js-runtimes"].map(str::to_owned));
+    }
+    args.push("--no-color".into());
+    if js_options && !settings.js_runtime_path.trim().is_empty() {
         let configured = settings
             .js_runtime_path
             .trim()
@@ -25233,5 +25322,87 @@ echo "$result"
             crate::recording_match::MatchAction::Accept,
             "{a:?}"
         );
+    }
+}
+
+#[cfg(test)]
+mod ytdlp_js_option_gate_tests {
+    use super::*;
+
+    #[test]
+    fn js_runtime_options_need_yt_dlp_2025_11_12_or_newer() {
+        for old in [
+            "2025.04.30",
+            "2025.11.11",
+            "2024.12.06",
+            "",
+            "garbage",
+            "2025.11",
+        ] {
+            assert!(!ytdlp_supports_js_runtime_options(old), "{old}");
+        }
+        for new in [
+            "2025.11.12",
+            "2025.12.01",
+            "2026.10.10.233141\n",
+            "2026.01.01",
+        ] {
+            assert!(ytdlp_supports_js_runtime_options(new), "{new}");
+        }
+    }
+
+    #[cfg(unix)]
+    fn fake_ytdlp(dir: &Path, version: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let path = dir.join(format!("yt-dlp-{version}"));
+        std::fs::write(&path, format!("#!/bin/sh\necho {version}\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
+    #[test]
+    fn base_args_omit_flags_the_selected_yt_dlp_does_not_know() {
+        let settings = Settings {
+            js_runtime_path: "/opt/node".into(),
+            ..Settings::default()
+        };
+        let old = base_args_with(&settings, false);
+        let new = base_args_with(&settings, true);
+        for flag in [
+            "--no-remote-components",
+            "--no-js-runtimes",
+            "--js-runtimes",
+        ] {
+            assert!(!old.iter().any(|a| a == flag), "{flag}");
+            assert!(new.iter().any(|a| a == flag), "{flag}");
+        }
+        for args in [&old, &new] {
+            assert!(args.iter().any(|a| a == "--ignore-config"));
+            assert!(args.iter().any(|a| a == "--no-color"));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_version_probe_reads_the_executable_and_gates_call_site_flags() {
+        let dir = tempfile::tempdir().unwrap();
+        for (version, expected) in [("2025.04.30", false), ("2026.10.10.233141", true)] {
+            let path = fake_ytdlp(dir.path(), version);
+            assert_eq!(ytdlp_version_of(&path).as_deref(), Some(version));
+            assert_eq!(
+                no_remote_components_args(&path).len(),
+                usize::from(expected)
+            );
+        }
+        assert_eq!(ytdlp_version_of(&dir.path().join("missing")), None);
+        assert!(no_remote_components_args(&dir.path().join("missing")).is_empty());
+        // A path chosen explicitly is used as given, without running it.
+        let custom = Settings {
+            yt_dlp_path: fake_ytdlp(dir.path(), "2020.01.01")
+                .to_string_lossy()
+                .into(),
+            ..Settings::default()
+        };
+        assert!(selected_ytdlp_supports_js_runtime_options(&custom));
     }
 }

@@ -4,24 +4,41 @@
 
 ## Install
 
-Linux x64 release builds attach `burrata-daemon` and `burrata-cli` in `burrata-daemon-linux-x64-<version>.tar.gz` (workflow artifact `daemon-linux-x64-<commit>`). Other platforms build from source: `cargo build --release -p burrata-daemon -p burrata-cli`.
+Linux x64 release builds attach `burrata-daemon-linux-x64-<version>.tar.gz` (workflow artifact `daemon-linux-x64-<commit>`). It is a self-contained directory; keep it together, because the daemon looks for these next to its own executable:
+
+| Path | What for |
+| --- | --- |
+| `burrata-daemon`, `burrata-cli` | the daemon and the command line client |
+| `web/` | the built web UI, served at `/` by default (a `dist` or `../share/burrata/web` directory also works; `--web-ui DIR` overrides) |
+| `tools/` | the same yt-dlp, Node, ffmpeg, ffprobe and fpcalc the desktop app bundles, with their licenses |
+| `youtube-support/bgutil/` | the BgUtils token provider (server build and yt-dlp plugin) YouTube needs, run with the bundled Node |
+
+With `tools/` and `youtube-support/` present the daemon uses the bundled yt-dlp (not the distribution's, which is often too old) and keeps it current with the same verified auto-update the desktop app uses; JavaScript runtime flags are only passed to a yt-dlp that supports them (2025.11.12 or newer). Without them it falls back to `yt-dlp`, `node` and `ffmpeg` on `PATH` and YouTube may not work. Other platforms build from source: `cargo build --release -p burrata-daemon -p burrata-cli` (and `npm run build` for the web UI).
 
 ```sh
-install -Dm755 burrata-daemon ~/.local/bin/burrata-daemon
-install -Dm755 burrata-cli ~/.local/bin/burrata-cli
-install -Dm644 packaging/burrata-daemon.service ~/.config/systemd/user/burrata-daemon.service
+tar -xzf burrata-daemon-linux-x64-<version>.tar.gz
+mkdir -p ~/.local/opt && mv burrata-daemon-linux-x64-<version> ~/.local/opt/burrata-daemon
+ln -sf ~/.local/opt/burrata-daemon/burrata-cli ~/.local/bin/burrata-cli     # a symlink is fine for the CLI
+install -Dm644 ~/.local/opt/burrata-daemon/burrata-daemon.service ~/.config/systemd/user/burrata-daemon.service
+# edit ExecStart in the unit to ~/.local/opt/burrata-daemon/burrata-daemon, and ReadWritePaths to include your music folder
 systemctl --user daemon-reload
 systemctl --user enable --now burrata-daemon
 loginctl enable-linger "$USER"   # optional: run while logged out
 ```
 
-## Run
+Do not copy `burrata-daemon` alone to another directory: it would lose `web/`, `tools/` and `youtube-support/`.
+
+## First setup on a headless server
 
 ```sh
-burrata-daemon [--data-dir DIR] [--listen ADDR] [--allow-network] [--tls-san NAME] [--no-playback]
+burrata-daemon token create --tier admin --name me          # a device token (see Network access)
+burrata-cli --data-dir ~/.local/share/org.burrata.daemon settings set musicDirectory=/srv/music/burrata
 ```
 
-By default it listens on an ephemeral loopback port and writes `automation.json` (full token) and `automation-read.json` (read-only token) into the data directory, owner-only. SIGTERM or SIGINT stop it gracefully. One daemon per data directory (`daemon.lock`). Audio plays on the daemon machine's default output; `--no-playback` skips the engine.
+- **Music and download folder.** There is no folder picker on a server. `settings set musicDirectory=/absolute/folder` (tool `update_settings`) sets the folder downloads land in; it must be an absolute path to an existing folder the daemon can write (checked with a throwaway file) and is stored resolved. `playlistDirectories=["/srv/playlists"]` works the same way (existing folders, at most 32). Tool locations (`ytDlpPath` and friends) stay unchangeable through automation. The desktop app keeps its own picker and still refuses these keys over automation.
+- **Speakers.** Audio plays on the machine's default output unless started with `--no-speakers` (or `"speakers": false` in `daemon.json`) or `--no-playback`. Either flag means the daemon builds no playback engine at all, so it never opens an audio device: `play_tracks`, `queue_tracks`, `resume_playback`, `seek_playback`, `speakers_take` and the other playback tools answer `UNSUPPORTED` with the reason, and `speakers_status` reports why. Browsers and apps play on their own devices from `/v1/stream`.
+- **Connector credentials** (Lidarr, Jellyfin, slskd, Discogs, ...). Stored in the OS keyring when it works. A server whose keyring is missing or locked falls back automatically to `DATA_DIR/secrets/credentials.enc` (0600), encrypted with ChaCha20-Poly1305 under a random key in `credentials.enc.key` (0600, separate file). `--secrets-file PATH` (or `"secretsFile"` in `daemon.json`) forces a file store at that path, key in `PATH.key`. Secrets are never logged or printed; deleting the key file makes the stored credentials unreadable, and a damaged file is an error, never silently empty. The encryption keeps secrets out of backups and casual reads; anyone who can read both files as the daemon user can decrypt them.
+- **Remote management from the server.** `burrata-daemon manage enable` (also `disable`, `status`) edits `remoteManage` in `daemon.json`; `burrata-daemon --remote-manage` does it for one run. Remote management also turns the manage permission switch on at start (manage tools otherwise answer `PERMISSION_DENIED`, even to admin tokens); restart a running daemon to apply it.
 
 ## CLI on the same machine
 
@@ -54,7 +71,7 @@ Off by default. To serve other devices, set `DATA_DIR/daemon.json` (or pass `--l
   Works with the daemon running (it goes through the daemon) or stopped. Tokens are stored hashed (`device-tokens.json`).
 - **Tiers.** `read`: read tools. `control`: plus playback and playlists. `manage`: plus manage tools, only when `remoteManage` is true. `admin`: like manage, plus two-step deletions (mint it on the device).
 - **Remote manage** (`remoteManage`, default false): without it, manage-scope tools answer `REMOTE_FORBIDDEN` for every token and deletions are refused.
-- **Deletions** (removals such as `remove_radio_station`, `remove_playlist_entries`, `clear_*`, `cancel_download`): admin token plus `remoteManage`, in two steps. Call with `"dryRun": true`; the answer carries a `confirmationToken` (bound to the tool, arguments and token; valid 2 minutes; single use). Repeat the call without `dryRun` and with `"confirmationToken": "..."`.
+- **Deletions** (removals such as `remove_radio_station`, `remove_playlist_entries`, `clear_*`, `cancel_download`): admin token plus `remoteManage`, in two steps. Call with `"dryRun": true`; the answer carries a `confirmationToken` (bound to the tool, arguments and token; valid 2 minutes; single use). Repeat the call without `dryRun` and with `"confirmationToken": "..."`. Both are fields of the call envelope, siblings of `name` and `arguments` (`{"name":"cancel_download","arguments":{"jobId":"J"},"dryRun":true}`); `arguments.dryRun` is a different, tool-level option and does not start the two-step flow. From the CLI: `burrata-cli call cancel_download --arg jobId=J --dry-run`, then `burrata-cli call cancel_download --arg jobId=J --confirmation-token TOKEN`.
 - **Never remote:** factory reset, wipe library, delete all downloads, account removal. They answer `REMOTE_FORBIDDEN` for any token.
 - **Privacy.** Event streams and state sent to network clients have local paths and signed or private URLs removed; remote clients cannot request `localPath` or provenance fields.
 - **Audit.** Every remote call is recorded with the token's name (`get_automation_audit` returns them under `remote`; changes and refusals are also appended to `DATA_DIR/remote-audit.log`).
@@ -76,3 +93,7 @@ curl --cacert cert.pem -H "Authorization: Bearer $(cat tv.token)" https://nas.la
 ```
 
 (`cert.pem` is `DATA_DIR/tls/cert.pem` copied to the client after you verified its fingerprint.)
+
+## Streaming formats
+
+`GET /v1/stream/<trackId>` serves browser-playable sources (MP3, FLAC, Opus, AAC/MP4) as they are, with byte ranges (`Accept-Ranges: bytes`); `start=` is ignored there (`X-Burrata-Start: 0`) and clients seek with `Range`. Other sources are transcoded live to Opus in WebM, or with `format=aac` to fragmented MP4 (for Safari): a transcode has no byte ranges (`Accept-Ranges: none`) and honours `start=<seconds>`. `format=aac` on a source that already is AAC (and `format=opus` on Opus) passes the file through unchanged rather than re-encoding it, so it answers like any pass-through source. `download=1&tags=1` writes a tagged temp file first and serves it with ranges.
