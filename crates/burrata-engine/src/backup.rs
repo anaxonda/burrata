@@ -392,7 +392,8 @@ mod tests {
         let manifest = fixture();
         let encoded = serde_json::to_vec(&manifest).unwrap();
         assert_eq!(BackupManifest::parse(&encoded).unwrap(), manifest);
-        let fixture_bytes = include_bytes!("../tests/fixtures/backup-v1-manifest.json");
+        let fixture_bytes =
+            include_bytes!("../../../src-tauri/tests/fixtures/backup-v1-manifest.json");
         let parsed_fixture = BackupManifest::parse(fixture_bytes).unwrap();
         assert_eq!(parsed_fixture.schema_version, 1);
     }

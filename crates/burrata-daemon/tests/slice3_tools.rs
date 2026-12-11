@@ -1,0 +1,495 @@
+//! Slice 3 of the API gap audit (item 69): library file health, relocation
+//! and music-folder roots on the headless daemon. Every file lives in a temp
+//! directory; no result carries a host path.
+use burrata_core::models::{LocalAsset, Track};
+use burrata_daemon::{service::PERMISSIONS_KEY, start, DaemonConfig, RunningDaemon};
+use serde_json::{json, Value};
+use std::path::Path;
+
+const READ_TOOLS: &[&str] = &[
+    "check_library_files",
+    "preview_relocate_assets",
+    "get_relocate_assets_undo",
+    "list_directory_roots",
+    "list_directory_children",
+    "browse_directory",
+    "get_directory_scan",
+];
+const CONTROL_TOOLS: &[&str] = &["cancel_directory_scan"];
+const MANAGE_TOOLS: &[&str] = &[
+    "locate_missing_track_file",
+    "remove_missing_track_file_record",
+    "remove_missing_downloads",
+    "relocate_assets",
+    "undo_relocate_assets",
+    "add_directory_root",
+    "remove_directory_root",
+    "start_directory_scan",
+];
+
+struct Harness {
+    dir: tempfile::TempDir,
+    daemon: RunningDaemon,
+    client: reqwest::Client,
+    base: String,
+}
+
+impl Harness {
+    async fn start() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = DaemonConfig::new(dir.path().join("data"));
+        config.start_playback = false;
+        let daemon = start(config).await.unwrap();
+        daemon
+            .service
+            .ctx
+            .store
+            .set_json_preference(
+                PERMISSIONS_KEY,
+                &json!({"read":true,"control":true,"manage":true}),
+            )
+            .unwrap();
+        let base = format!("http://{}", daemon.addr);
+        Self {
+            dir,
+            daemon,
+            client: reqwest::Client::new(),
+            base,
+        }
+    }
+
+    fn store(&self) -> &burrata_store::storage::Store {
+        &self.daemon.service.ctx.store
+    }
+
+    async fn call_body(&self, token: &str, body: Value) -> Result<Value, String> {
+        let response = self
+            .client
+            .post(format!("{}/v1/call", self.base))
+            .bearer_auth(token)
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        let body: Value = response.json().await.unwrap();
+        if body["isError"] == json!(true) {
+            Err(body["structuredContent"]["error"]["code"]
+                .as_str()
+                .unwrap()
+                .to_owned())
+        } else {
+            Ok(body["structuredContent"]["result"].clone())
+        }
+    }
+
+    async fn full(&self, name: &str, arguments: Value) -> Result<Value, String> {
+        let token = self.daemon.tokens.full.clone();
+        self.call_body(&token, json!({"name":name,"arguments":arguments}))
+            .await
+    }
+
+    async fn read_only(&self, name: &str, arguments: Value) -> Result<Value, String> {
+        let token = self.daemon.tokens.read_only.clone();
+        self.call_body(&token, json!({"name":name,"arguments":arguments}))
+            .await
+    }
+
+    async fn dry(&self, name: &str, arguments: Value) -> Result<Value, String> {
+        let token = self.daemon.tokens.full.clone();
+        self.call_body(
+            &token,
+            json!({"name":name,"arguments":arguments,"dryRun":true}),
+        )
+        .await
+    }
+
+    /// Register a downloaded file at `path` (written with `content`).
+    fn asset(&self, name: &str, path: &Path, content: &[u8]) -> LocalAsset {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, content).unwrap();
+        let track = Track {
+            id: format!("catalog:{name}"),
+            provider: "catalog".into(),
+            provider_id: name.into(),
+            artist: "Fixture Artist".into(),
+            title: name.into(),
+            provenance: json!({"publicationJobId":name}),
+            ..Track::default()
+        };
+        let asset: LocalAsset = serde_json::from_value(json!({
+            "id":name, "recordingId":track.id, "path":path,
+            "hash":burrata_core::file_identity::hash_file(path).unwrap(),
+            "sourceCodec":"flac", "finalCodec":"flac", "processing":"fixture", "track":track,
+            "sizeBytes":content.len(),
+        }))
+        .unwrap();
+        self.store().save_asset(&asset).unwrap();
+        asset
+    }
+}
+
+fn no_paths(value: &Value, harness: &Harness) {
+    let text = value.to_string();
+    let root = harness.dir.path().to_string_lossy().into_owned();
+    assert!(!text.contains(&root), "host path leaked: {text}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn every_new_tool_is_listed_and_tiered() {
+    let h = Harness::start().await;
+    let listing: Value = h
+        .client
+        .get(format!("{}/v1/tools", h.base))
+        .bearer_auth(&h.daemon.tokens.full)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let names: Vec<&str> = listing["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    for tool in READ_TOOLS.iter().chain(CONTROL_TOOLS).chain(MANAGE_TOOLS) {
+        assert!(names.contains(tool), "{tool} is not listed");
+    }
+    for (tool, args) in [
+        ("check_library_files", json!({})),
+        ("get_relocate_assets_undo", json!({})),
+        ("list_directory_roots", json!({})),
+    ] {
+        assert!(h.full(tool, args.clone()).await.is_ok(), "{tool}");
+        assert!(h.read_only(tool, args).await.is_ok(), "{tool} (read token)");
+    }
+    for tool in CONTROL_TOOLS.iter().chain(MANAGE_TOOLS) {
+        assert_eq!(
+            h.read_only(tool, json!({})).await.unwrap_err(),
+            "TOKEN_SCOPE_DENIED",
+            "{tool}"
+        );
+    }
+    h.store()
+        .set_json_preference(
+            PERMISSIONS_KEY,
+            &json!({"read":true,"control":true,"manage":false}),
+        )
+        .unwrap();
+    for tool in MANAGE_TOOLS {
+        assert_eq!(
+            h.full(tool, json!({})).await.unwrap_err(),
+            "PERMISSION_DENIED",
+            "{tool}"
+        );
+    }
+    assert_ne!(
+        h.full("cancel_directory_scan", json!({}))
+            .await
+            .unwrap_err(),
+        "PERMISSION_DENIED"
+    );
+    h.daemon.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn missing_files_locate_and_forget() {
+    let h = Harness::start().await;
+    let music = h.dir.path().join("music");
+    let original = music.join("one.flac");
+    let asset = h.asset("one", &original, b"one-audio");
+    let copy = h.dir.path().join("elsewhere/copy.flac");
+    std::fs::create_dir_all(copy.parent().unwrap()).unwrap();
+    std::fs::write(&copy, b"one-audio").unwrap();
+    let wrong = h.dir.path().join("elsewhere/other.flac");
+    std::fs::write(&wrong, b"different").unwrap();
+    let args = |p: &Path| json!({"trackId":asset.recording_id,"assetId":"one","path":p});
+
+    // Present original: both tools refuse.
+    assert!(h
+        .full(
+            "remove_missing_track_file_record",
+            json!({"trackId":asset.recording_id,"assetId":"one"})
+        )
+        .await
+        .is_err());
+    assert!(h
+        .full("locate_missing_track_file", args(&copy))
+        .await
+        .is_err());
+
+    std::fs::remove_file(&original).unwrap();
+    let report = h.full("check_library_files", json!({})).await.unwrap();
+    no_paths(&report, &h);
+    assert!(report["roots"].is_array());
+
+    // Dry run validates without changing anything.
+    let dry = h
+        .dry("locate_missing_track_file", args(&copy))
+        .await
+        .unwrap();
+    assert_eq!(dry["dryRun"], true);
+    no_paths(&dry, &h);
+    assert!(h
+        .dry("locate_missing_track_file", args(&wrong))
+        .await
+        .is_err());
+    assert_eq!(
+        h.full("locate_missing_track_file", args(&wrong))
+            .await
+            .unwrap_err(),
+        "OPERATION_FAILED"
+    );
+    let still = h.store().list_track_files(&asset.recording_id).unwrap();
+    assert_eq!(Path::new(&still[0].path), original);
+
+    let located = h
+        .full("locate_missing_track_file", args(&copy))
+        .await
+        .unwrap();
+    assert_eq!(located["located"], true);
+    no_paths(&located, &h);
+    let now = h.store().list_track_files(&asset.recording_id).unwrap();
+    assert_eq!(
+        Path::new(&now[0].path),
+        std::fs::canonicalize(&copy).unwrap()
+    );
+
+    // Forget the record of a second, missing file (dry run first).
+    let second = h.asset("two", &music.join("two.flac"), b"two-audio");
+    std::fs::remove_file(music.join("two.flac")).unwrap();
+    let forget = json!({"trackId":second.recording_id,"assetId":"two"});
+    let dry = h
+        .dry("remove_missing_track_file_record", forget.clone())
+        .await
+        .unwrap();
+    assert_eq!(dry["planned"]["fileMissing"], true);
+    assert_eq!(
+        h.store()
+            .list_track_files(&second.recording_id)
+            .unwrap()
+            .len(),
+        1
+    );
+    let removed = h
+        .full("remove_missing_track_file_record", forget.clone())
+        .await
+        .unwrap();
+    assert_eq!(removed["removed"], true);
+    assert!(h
+        .store()
+        .list_track_files(&second.recording_id)
+        .unwrap()
+        .is_empty());
+    assert_eq!(
+        h.full("remove_missing_track_file_record", forget)
+            .await
+            .unwrap_err(),
+        "OPERATION_FAILED"
+    );
+
+    // remove_missing_downloads previews its scope and runs.
+    let dry = h.dry("remove_missing_downloads", json!({})).await.unwrap();
+    assert_eq!(dry["planned"]["scope"], "all downloads");
+    let done = h.full("remove_missing_downloads", json!({})).await.unwrap();
+    assert!(done["removed"].is_number());
+    h.daemon.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn relocate_preview_apply_and_undo() {
+    let h = Harness::start().await;
+    let old_root = h.dir.path().join("old");
+    let new_root = h.dir.path().join("new");
+    let asset = h.asset("moved", &old_root.join("Artist/moved.flac"), b"moved-audio");
+    std::fs::create_dir_all(new_root.join("Artist")).unwrap();
+    std::fs::rename(
+        old_root.join("Artist/moved.flac"),
+        new_root.join("Artist/moved.flac"),
+    )
+    .unwrap();
+    let args = json!({"oldRoot":old_root,"newRoot":new_root});
+
+    let preview = h
+        .full("preview_relocate_assets", args.clone())
+        .await
+        .unwrap();
+    no_paths(&preview, &h);
+    assert_eq!(preview["relinkable"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        preview["relinkable"][0]["newRelativePath"],
+        "Artist/moved.flac"
+    );
+    assert!(h
+        .read_only("preview_relocate_assets", args.clone())
+        .await
+        .is_ok());
+
+    let dry = h.dry("relocate_assets", args.clone()).await.unwrap();
+    assert_eq!(dry["planned"]["wouldUpdate"], 1);
+    no_paths(&dry, &h);
+    assert_eq!(
+        Path::new(&h.store().list_track_files(&asset.recording_id).unwrap()[0].path),
+        old_root.join("Artist/moved.flac")
+    );
+
+    let applied = h.full("relocate_assets", args.clone()).await.unwrap();
+    assert_eq!(applied["updatedCount"], 1);
+    no_paths(&applied, &h);
+    assert!(h.store().list_track_files(&asset.recording_id).unwrap()[0]
+        .path
+        .contains("new"));
+    let undo = h.full("get_relocate_assets_undo", json!({})).await.unwrap();
+    assert_eq!(undo["undo"]["movedCount"], 1);
+    no_paths(&undo, &h);
+
+    let dry = h.dry("undo_relocate_assets", json!({})).await.unwrap();
+    assert_eq!(dry["dryRun"], true);
+    let undone = h.full("undo_relocate_assets", json!({})).await.unwrap();
+    no_paths(&undone, &h);
+    assert_eq!(
+        h.full("undo_relocate_assets", json!({})).await.is_err(),
+        true,
+        "nothing left to undo"
+    );
+    h.daemon.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn directory_roots_browse_and_scan() {
+    let h = Harness::start().await;
+    let root = h.dir.path().join("collection");
+    std::fs::create_dir_all(root.join("Album")).unwrap();
+    std::fs::write(root.join("Album/song.mp3"), b"not really audio").unwrap();
+
+    let dry = h
+        .dry("add_directory_root", json!({"path":root}))
+        .await
+        .unwrap();
+    assert_eq!(dry["planned"]["name"], "collection");
+    assert_eq!(
+        h.full("list_directory_roots", json!({})).await.unwrap()["total"],
+        0
+    );
+    assert!(h
+        .full(
+            "add_directory_root",
+            json!({"path":h.dir.path().join("nope")})
+        )
+        .await
+        .is_err());
+    let added = h
+        .full("add_directory_root", json!({"path":root}))
+        .await
+        .unwrap();
+    no_paths(&added, &h);
+    let id = added["root"]["id"].as_str().unwrap().to_owned();
+    let listed = h
+        .read_only("list_directory_roots", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(listed["total"], 1);
+    no_paths(&listed, &h);
+
+    let children = h
+        .read_only("list_directory_children", json!({"rootId":id}))
+        .await
+        .unwrap();
+    no_paths(&children, &h);
+    assert_eq!(children["directories"][0]["name"], "Album");
+    let page = h
+        .read_only(
+            "browse_directory",
+            json!({"rootId":id,"relativePath":"Album","limit":10}),
+        )
+        .await
+        .unwrap();
+    no_paths(&page, &h);
+    assert_eq!(page["total"], 1);
+    assert_eq!(page["files"][0]["name"], "song.mp3");
+    assert_eq!(
+        h.full("list_directory_children", json!({"rootId":"nope"}))
+            .await
+            .unwrap_err(),
+        "NOT_FOUND"
+    );
+    assert!(h
+        .full(
+            "browse_directory",
+            json!({"rootId":id,"relativePath":"../.."})
+        )
+        .await
+        .is_err());
+
+    // Scan: dry run, start, poll to the end.
+    assert_eq!(
+        h.dry("start_directory_scan", json!({"rootId":id}))
+            .await
+            .unwrap()["dryRun"],
+        true
+    );
+    assert_eq!(
+        h.full("start_directory_scan", json!({"rootId":"nope"}))
+            .await
+            .unwrap_err(),
+        "NOT_FOUND"
+    );
+    let scan = h
+        .full("start_directory_scan", json!({"rootId":id}))
+        .await
+        .unwrap();
+    no_paths(&scan, &h);
+    let job = scan["jobId"].as_str().unwrap().to_owned();
+    let mut state = String::new();
+    for _ in 0..100 {
+        let status = h
+            .read_only("get_directory_scan", json!({"jobId":job}))
+            .await
+            .unwrap();
+        no_paths(&status, &h);
+        state = status["state"].as_str().unwrap().to_owned();
+        if state != "running" {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert!(matches!(state.as_str(), "completed" | "failed"), "{state}");
+    let cancelled = h
+        .full("cancel_directory_scan", json!({"jobId":job}))
+        .await
+        .unwrap();
+    assert_eq!(cancelled["jobId"], job);
+    assert_eq!(
+        h.read_only("get_directory_scan", json!({"jobId":"nope"}))
+            .await
+            .unwrap_err(),
+        "NOT_FOUND"
+    );
+
+    // Removing a root: dry run keeps it.
+    assert_eq!(
+        h.dry("remove_directory_root", json!({"rootId":id}))
+            .await
+            .unwrap()["dryRun"],
+        true
+    );
+    assert_eq!(
+        h.full("list_directory_roots", json!({})).await.unwrap()["total"],
+        1
+    );
+    let removed = h
+        .full("remove_directory_root", json!({"rootId":id}))
+        .await
+        .unwrap();
+    assert_eq!(removed["removed"], true);
+    assert_eq!(
+        h.full("list_directory_roots", json!({})).await.unwrap()["total"],
+        0
+    );
+    assert!(
+        root.join("Album/song.mp3").is_file(),
+        "files are never touched"
+    );
+    h.daemon.shutdown().await;
+}

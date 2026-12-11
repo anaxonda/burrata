@@ -1,10 +1,12 @@
 //! Tauri-free provider clients for Burrata. Depends on `burrata-core` and
-//! `burrata-store`, never on the app, Tauri or axum.
+//! `burrata-store`, never on the app or Tauri.
 
 pub mod artwork_cache;
 pub mod browser_snapshot;
 pub mod diagnostic_metrics;
+pub mod directory_browser;
 pub mod env;
+pub mod library_files;
 pub mod tools;
 pub mod trace_sink;
 pub mod traxsource_clock;
@@ -106,6 +108,7 @@ pub mod source_preparation;
 pub mod traxsource_duration_proof;
 pub mod verification_staging;
 pub mod youtube_direct_experiment;
+pub mod youtube_support;
 
 #[cfg(test)]
 #[path = "../../burrata-core/src/spotify_catalog_identity_test_fixtures.rs"]

@@ -1,0 +1,505 @@
+//! Library file health, relocation of moved files and music-folder roots:
+//! the checks the app runs from Settings and Track Info, as tools. Results
+//! never carry host paths: roots are named by id, files by relative path.
+use crate::{
+    args::{optional_str_arg, str_arg, string_array, usize_arg},
+    support::{dry_run_requested, planned_change},
+    BoxFuture, CommandError, ErrorCode, ServiceCtx,
+};
+use burrata_providers::{
+    directory_browser::{DirectoryBrowseOptions, DirectoryBrowser},
+    library_files,
+};
+use serde_json::{json, Value};
+use std::{path::Path, sync::Arc};
+
+pub(super) const NAMES: &[&str] = &[
+    "check_library_files",
+    "locate_missing_track_file",
+    "remove_missing_track_file_record",
+    "remove_missing_downloads",
+    "preview_relocate_assets",
+    "relocate_assets",
+    "undo_relocate_assets",
+    "get_relocate_assets_undo",
+    "list_directory_roots",
+    "add_directory_root",
+    "remove_directory_root",
+    "list_directory_children",
+    "browse_directory",
+    "start_directory_scan",
+    "get_directory_scan",
+    "cancel_directory_scan",
+];
+
+/// Drop every key that names a host location (`path`, `*Root`, directories,
+/// file names, local URLs); relative paths stay.
+pub(crate) fn strip_host_paths(value: &mut Value) {
+    match value {
+        Value::Object(object) => {
+            object.retain(|key, value| {
+                let k = key.to_ascii_lowercase();
+                let host_key = k == "destination"
+                    || (k.contains("path") && !k.ends_with("relativepath"))
+                    || k.ends_with("root")
+                    || k.contains("directory") && !k.ends_with("directories")
+                    || k.ends_with("folder")
+                    || k.contains("filename");
+                !host_key
+                    && !value
+                        .as_str()
+                        .is_some_and(crate::tracks::is_local_resource_url)
+            });
+            object.values_mut().for_each(strip_host_paths);
+        }
+        Value::Array(items) => items.iter_mut().for_each(strip_host_paths),
+        _ => {}
+    }
+}
+
+/// Free text from the library layer that may quote a host path.
+pub(crate) fn safe_message(message: &str) -> String {
+    if message.contains('/') || message.contains('\\') {
+        "The operation failed; see the server log for details".into()
+    } else {
+        message.to_owned()
+    }
+}
+
+fn sanitized<T: serde::Serialize>(value: &T) -> Result<Value, CommandError> {
+    let mut value = serde_json::to_value(value)
+        .map_err(|_| CommandError::failed("Result could not be encoded"))?;
+    strip_host_paths(&mut value);
+    Ok(value)
+}
+
+fn browser(ctx: &ServiceCtx) -> Result<Arc<DirectoryBrowser>, CommandError> {
+    ctx.directory_browser.clone().ok_or_else(|| {
+        CommandError::new(
+            ErrorCode::Unsupported,
+            "Folder browsing is not available on this host",
+        )
+    })
+}
+
+async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, CommandError> {
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(|_| CommandError::failed("The operation did not finish"))?
+        .map_err(not_found_or_failed)
+}
+
+fn relative_to(root: &str, path: &str) -> String {
+    Path::new(path)
+        .strip_prefix(root)
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| {
+            Path::new(path)
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default()
+        })
+}
+
+/// Relocation preview as returned: rows without host paths, with the path of
+/// each match relative to the root it was found under.
+fn preview_json(preview: &library_files::RelocateAssetsPreview) -> Result<Value, CommandError> {
+    let mut value = serde_json::to_value(preview)
+        .map_err(|_| CommandError::failed("Result could not be encoded"))?;
+    if let Some(rows) = value["relinkable"].as_array_mut() {
+        for (row, candidate) in rows.iter_mut().zip(&preview.relinkable) {
+            row["oldRelativePath"] = json!(relative_to(&preview.old_root, &candidate.old_path));
+            row["newRelativePath"] = json!(relative_to(&preview.new_root, &candidate.new_path));
+        }
+    }
+    for (key, olds) in [
+        (
+            "ambiguous",
+            preview
+                .ambiguous
+                .iter()
+                .map(|r| r.old_path.clone())
+                .collect::<Vec<_>>(),
+        ),
+        (
+            "unverifiable",
+            preview
+                .unverifiable
+                .iter()
+                .map(|r| r.old_path.clone())
+                .collect(),
+        ),
+        (
+            "notFound",
+            preview
+                .not_found
+                .iter()
+                .map(|r| r.old_path.clone())
+                .collect(),
+        ),
+    ] {
+        if let Some(rows) = value[key].as_array_mut() {
+            for (row, old) in rows.iter_mut().zip(olds) {
+                row["oldRelativePath"] = json!(relative_to(&preview.old_root, &old));
+            }
+        }
+    }
+    strip_host_paths(&mut value);
+    Ok(value)
+}
+
+fn root_json(root: &burrata_providers::directory_browser::DirectoryRoot) -> Value {
+    json!({"id": root.id, "name": root.name})
+}
+
+fn require_root(browser: &DirectoryBrowser, id: &str) -> Result<(), CommandError> {
+    let roots = browser.roots().map_err(CommandError::failed)?;
+    if roots.iter().any(|root| root.id == id) {
+        Ok(())
+    } else {
+        Err(CommandError::new(
+            ErrorCode::NotFound,
+            "Directory root not found",
+        ))
+    }
+}
+
+/// Look up a track's file record (read only) for the previews of the
+/// missing-file tools.
+fn file_record(
+    ctx: &ServiceCtx,
+    track_id: &str,
+    asset_id: &str,
+) -> Result<burrata_core::models::LocalAsset, CommandError> {
+    ctx.store
+        .list_track_files(track_id)
+        .map_err(CommandError::failed)?
+        .into_iter()
+        .find(|asset| asset.id == asset_id)
+        .ok_or_else(|| {
+            CommandError::new(
+                ErrorCode::NotFound,
+                "This file record no longer belongs to the track",
+            )
+        })
+}
+
+fn original_is_gone(path: &str) -> Result<(), CommandError> {
+    match std::fs::metadata(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Ok(_) => Err(CommandError::failed(
+            "The original path is present again. Refresh Track Info.",
+        )),
+        Err(_) => Err(CommandError::failed(
+            "Could not verify that the original file is gone",
+        )),
+    }
+}
+
+fn path_arg(a: &Value, key: &str) -> Result<String, CommandError> {
+    let value = str_arg(a, key, 4096)?;
+    if value.trim().is_empty() {
+        return Err(CommandError::invalid_argument(format!(
+            "{key} must not be empty"
+        )));
+    }
+    Ok(value)
+}
+
+pub(super) fn call<'a>(
+    ctx: &'a ServiceCtx,
+    name: &'a str,
+    a: Value,
+) -> BoxFuture<'a, Result<Value, CommandError>> {
+    Box::pin(async move {
+        match name {
+            "check_library_files" => {
+                let store = ctx.store.clone();
+                let report = blocking(move || {
+                    let settings = store.settings()?;
+                    library_files::check_library_files_for_store(&store, &settings)
+                })
+                .await?;
+                sanitized(&report)
+            }
+            "locate_missing_track_file" => {
+                let track_id = str_arg(&a, "trackId", 300)?;
+                let asset_id = str_arg(&a, "assetId", 300)?;
+                let path = path_arg(&a, "path")?;
+                let dry = dry_run_requested(&a)?;
+                let store = ctx.store.clone();
+                let (t, s) = (track_id.clone(), asset_id.clone());
+                let _guard = if dry {
+                    None
+                } else {
+                    Some(ctx.mutations.lock().await)
+                };
+                blocking(move || {
+                    let (path, _size, hash) =
+                        library_files::validate_relocated_audio_file(Path::new(&path))?;
+                    if dry {
+                        let asset = store
+                            .list_track_files(&t)?
+                            .into_iter()
+                            .find(|asset| asset.id == s)
+                            .ok_or("This file record no longer belongs to the track")?;
+                        if std::fs::metadata(&asset.path).is_ok() {
+                            return Err("The original path is present again. Refresh Track Info."
+                                .to_owned());
+                        }
+                        if asset.hash != hash {
+                            return Err("Choose a copy of the original downloaded file".into());
+                        }
+                        return Ok(());
+                    }
+                    store.locate_missing_track_file(&t, &s, &path.to_string_lossy(), &hash)
+                })
+                .await?;
+                if dry {
+                    return Ok(planned_change(
+                        "locate_missing_track_file",
+                        json!({"trackId": track_id, "assetId": asset_id, "matchesOriginal": true}),
+                    ));
+                }
+                ctx.notify_library();
+                Ok(json!({"trackId": track_id, "assetId": asset_id, "located": true}))
+            }
+            "remove_missing_track_file_record" => {
+                let track_id = str_arg(&a, "trackId", 300)?;
+                let asset_id = str_arg(&a, "assetId", 300)?;
+                if dry_run_requested(&a)? {
+                    let asset = file_record(ctx, &track_id, &asset_id)?;
+                    original_is_gone(&asset.path)?;
+                    return Ok(planned_change(
+                        "remove_missing_track_file_record",
+                        json!({"trackId": track_id, "assetId": asset_id, "fileMissing": true}),
+                    ));
+                }
+                let _guard = ctx.mutations.lock().await;
+                let store = ctx.store.clone();
+                let (t, s) = (track_id.clone(), asset_id.clone());
+                blocking(move || store.remove_missing_track_file_record(&t, &s)).await?;
+                ctx.notify_library();
+                Ok(json!({"trackId": track_id, "assetId": asset_id, "removed": true}))
+            }
+            "remove_missing_downloads" => {
+                let track_id = optional_str_arg(&a, "trackId", 300)?;
+                if dry_run_requested(&a)? {
+                    return Ok(planned_change(
+                        "remove_missing_downloads",
+                        json!({
+                            "scope": if track_id.is_some() { "track" } else { "all downloads" },
+                            "trackId": track_id,
+                            "note": "Entries whose files are all gone are removed from Downloads; files are never deleted",
+                        }),
+                    ));
+                }
+                let _guard = ctx.mutations.lock().await;
+                let store = ctx.store.clone();
+                let removed =
+                    blocking(move || store.remove_missing_downloads(track_id.as_deref())).await?;
+                ctx.notify_library();
+                Ok(json!({"removed": removed}))
+            }
+            "preview_relocate_assets" => {
+                let (old_root, new_root) = (path_arg(&a, "oldRoot")?, path_arg(&a, "newRoot")?);
+                let store = ctx.store.clone();
+                let preview = blocking(move || {
+                    library_files::preview_relocate_assets(&store, &old_root, &new_root)
+                })
+                .await?;
+                preview_json(&preview)
+            }
+            "relocate_assets" => {
+                let (old_root, new_root) = (path_arg(&a, "oldRoot")?, path_arg(&a, "newRoot")?);
+                let asset_ids = if a.get("assetIds").is_some() {
+                    Some(string_array(&a, "assetIds", 5000)?)
+                } else {
+                    None
+                };
+                let store = ctx.store.clone();
+                if dry_run_requested(&a)? {
+                    let preview = blocking(move || {
+                        library_files::preview_relocate_assets(&store, &old_root, &new_root)
+                    })
+                    .await?;
+                    let selected = |id: &str| {
+                        asset_ids
+                            .as_ref()
+                            .is_none_or(|ids| ids.iter().any(|i| i == id))
+                    };
+                    let would_update = preview
+                        .relinkable
+                        .iter()
+                        .filter(|row| selected(&row.asset_id))
+                        .count();
+                    return Ok(planned_change(
+                        "relocate_assets",
+                        json!({
+                            "wouldUpdate": would_update,
+                            "preview": preview_json(&preview)?,
+                        }),
+                    ));
+                }
+                let _guard = ctx.mutations.lock().await;
+                let result = blocking(move || {
+                    library_files::apply_relocate_assets(
+                        &store,
+                        &old_root,
+                        &new_root,
+                        asset_ids.as_deref(),
+                    )
+                })
+                .await?;
+                ctx.notify_library();
+                sanitized(&result)
+            }
+            "undo_relocate_assets" => {
+                let store = ctx.store.clone();
+                if dry_run_requested(&a)? {
+                    let summary =
+                        blocking(move || library_files::get_relocate_assets_undo(&store)).await?;
+                    let summary = summary
+                        .ok_or_else(|| CommandError::new(ErrorCode::NotFound, "Nothing to undo"))?;
+                    return Ok(planned_change(
+                        "undo_relocate_assets",
+                        json!({"batch": sanitized(&summary)?}),
+                    ));
+                }
+                let _guard = ctx.mutations.lock().await;
+                let result = blocking(move || library_files::undo_relocate_assets(&store)).await?;
+                ctx.notify_library();
+                sanitized(&result)
+            }
+            "get_relocate_assets_undo" => {
+                let store = ctx.store.clone();
+                let summary =
+                    blocking(move || library_files::get_relocate_assets_undo(&store)).await?;
+                Ok(json!({"undo": summary.map(|s| sanitized(&s)).transpose()?}))
+            }
+            "list_directory_roots" => {
+                let browser = browser(ctx)?;
+                let roots = blocking(move || browser.roots()).await?;
+                Ok(
+                    json!({"items": roots.iter().map(root_json).collect::<Vec<_>>(), "total": roots.len()}),
+                )
+            }
+            "add_directory_root" => {
+                let path = path_arg(&a, "path")?;
+                let browser = browser(ctx)?;
+                if dry_run_requested(&a)? {
+                    let meta = std::fs::metadata(&path)
+                        .map_err(|_| CommandError::failed("Directory does not exist"))?;
+                    if !meta.is_dir() {
+                        return Err(CommandError::failed("Choose a directory"));
+                    }
+                    let name = Path::new(&path)
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    return Ok(planned_change("add_directory_root", json!({"name": name})));
+                }
+                let _guard = ctx.mutations.lock().await;
+                let root = blocking(move || browser.add_root(&path)).await?;
+                Ok(json!({"root": root_json(&root)}))
+            }
+            "remove_directory_root" => {
+                let root_id = str_arg(&a, "rootId", 300)?;
+                let browser = browser(ctx)?;
+                if dry_run_requested(&a)? {
+                    require_root(&browser, &root_id)?;
+                    return Ok(planned_change(
+                        "remove_directory_root",
+                        json!({"rootId": root_id}),
+                    ));
+                }
+                let _guard = ctx.mutations.lock().await;
+                let id = root_id.clone();
+                blocking(move || browser.remove_root(&id)).await?;
+                Ok(json!({"rootId": root_id, "removed": true}))
+            }
+            "list_directory_children" => {
+                let root_id = str_arg(&a, "rootId", 300)?;
+                let relative = optional_str_arg(&a, "relativePath", 4096)?.unwrap_or_default();
+                let browser = browser(ctx)?;
+                let children = blocking(move || browser.children(&root_id, &relative)).await?;
+                sanitized(&children)
+            }
+            "browse_directory" => {
+                let root_id = str_arg(&a, "rootId", 300)?;
+                let relative = optional_str_arg(&a, "relativePath", 4096)?.unwrap_or_default();
+                let offset = usize_arg(&a, "offset", 10_000_000)?.unwrap_or(0);
+                let limit = usize_arg(&a, "limit", 200)?.unwrap_or(50).max(1);
+                let options = DirectoryBrowseOptions {
+                    query: optional_str_arg(&a, "query", 512)?,
+                    sort_field: optional_str_arg(&a, "sortField", 64)?,
+                    sort_direction: optional_str_arg(&a, "sortDirection", 8)?,
+                    duration_min: a.get("durationMin").and_then(Value::as_f64),
+                    duration_max: a.get("durationMax").and_then(Value::as_f64),
+                };
+                let browser = browser(ctx)?;
+                let page = blocking(move || {
+                    browser.browse_with_options(&root_id, &relative, offset, limit, &options)
+                })
+                .await?;
+                let mut value = sanitized(&page)?;
+                // Files are addressed by asset id and relative path only.
+                if let Some(files) = value["files"].as_array_mut() {
+                    for (file, source) in files.iter_mut().zip(&page.files) {
+                        file["relativePath"] = json!(relative_to(&page.path, &source.path));
+                    }
+                }
+                Ok(value)
+            }
+            "start_directory_scan" => {
+                let root_id = str_arg(&a, "rootId", 300)?;
+                let browser = browser(ctx)?;
+                if dry_run_requested(&a)? {
+                    require_root(&browser, &root_id)?;
+                    return Ok(planned_change(
+                        "start_directory_scan",
+                        json!({"rootId": root_id}),
+                    ));
+                }
+                let scan = browser.start_scan(&root_id).map_err(not_found_or_failed)?;
+                scan_json(&scan)
+            }
+            "get_directory_scan" => {
+                let job_id = str_arg(&a, "jobId", 300)?;
+                let browser = browser(ctx)?;
+                let scan = browser.scan_status(&job_id).map_err(not_found_or_failed)?;
+                scan_json(&scan)
+            }
+            "cancel_directory_scan" => {
+                let job_id = str_arg(&a, "jobId", 300)?;
+                let browser = browser(ctx)?;
+                let scan = browser.cancel_scan(&job_id).map_err(not_found_or_failed)?;
+                scan_json(&scan)
+            }
+            other => Err(CommandError::new(
+                ErrorCode::UnknownTool,
+                format!("Unknown tool: {other}"),
+            )),
+        }
+    })
+}
+
+fn not_found_or_failed(message: String) -> CommandError {
+    if message.to_ascii_lowercase().contains("not found") || message.contains("not registered") {
+        CommandError::new(ErrorCode::NotFound, safe_message(&message))
+    } else {
+        CommandError::failed(safe_message(&message))
+    }
+}
+
+fn scan_json(
+    scan: &burrata_providers::directory_browser::DirectoryScan,
+) -> Result<Value, CommandError> {
+    let mut value = sanitized(scan)?;
+    if let Some(error) = scan.error.as_deref() {
+        value["error"] = json!(safe_message(error));
+    }
+    Ok(value)
+}

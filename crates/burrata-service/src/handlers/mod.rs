@@ -5,6 +5,7 @@ use crate::{BoxFuture, CommandError, ServiceCtx};
 use serde_json::Value;
 
 mod artists;
+mod backups;
 mod bookmarks;
 pub mod catalog_enrichment;
 mod connections;
@@ -16,6 +17,7 @@ mod history;
 mod imports;
 mod library;
 mod library_edit;
+mod library_files;
 pub(crate) mod lidarr;
 mod misc;
 mod notes;
@@ -32,6 +34,7 @@ mod speakers;
 mod ui;
 mod watches;
 mod webui;
+mod youtube_support;
 
 type Call =
     for<'a> fn(&'a ServiceCtx, &'a str, Value) -> BoxFuture<'a, Result<Value, CommandError>>;
@@ -56,6 +59,9 @@ const GROUPS: &[(&[&str], Call)] = &[
     (notes::NAMES, notes::call),
     (bookmarks::NAMES, bookmarks::call),
     (library_edit::NAMES, library_edit::call),
+    (library_files::NAMES, library_files::call),
+    (youtube_support::NAMES, youtube_support::call),
+    (backups::NAMES, backups::call),
     (watches::NAMES, watches::call),
     (server_downloads::NAMES, server_downloads::call),
     (slskd_admin::NAMES, slskd_admin::call),

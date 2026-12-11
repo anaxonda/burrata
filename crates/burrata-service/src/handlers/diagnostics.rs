@@ -87,17 +87,7 @@ pub(super) fn call<'a>(
             "update_youtube_support" => {
                 // Same guards as the Settings -> Troubleshooting update button.
                 let host = youtube_support(ctx)?;
-                if ctx
-                    .store
-                    .list_jobs()
-                    .map_err(CommandError::failed)?
-                    .iter()
-                    .any(|job| !matches!(job.state.as_str(), "completed" | "failed" | "cancelled"))
-                {
-                    return Err(CommandError::failed(
-                        "Finish or cancel active downloads before changing YouTube support",
-                    ));
-                }
+                super::youtube_support::refuse_while_downloading(ctx)?;
                 let channel = a
                     .get("channel")
                     .and_then(Value::as_str)
@@ -108,6 +98,27 @@ pub(super) fn call<'a>(
                         .map_err(CommandError::failed)?
                         .yt_dlp_path,
                 );
+                if crate::support::dry_run_requested(&a)? {
+                    if !matches!(channel, "recommended" | "stable" | "nightly") {
+                        return Err(CommandError::invalid_argument(
+                            "channel must be recommended, stable or nightly",
+                        ));
+                    }
+                    if channel != "recommended" && !managed {
+                        return Err(CommandError::failed(
+                            "Burrata uses an externally managed yt-dlp executable",
+                        ));
+                    }
+                    // What the update would install: the channel's newest release.
+                    let check = host
+                        .check_update(channel)
+                        .await
+                        .map_err(CommandError::failed)?;
+                    return Ok(crate::support::planned_change(
+                        "update_youtube_support",
+                        json!({"channel": channel, "check": check}),
+                    ));
+                }
                 let status = match channel {
                     "recommended" => host.update(channel).await,
                     "stable" | "nightly" if !managed => {

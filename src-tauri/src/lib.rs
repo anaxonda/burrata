@@ -27,13 +27,13 @@ mod artwork_resource_probe;
 pub mod automation;
 pub use burrata_engine::autotag;
 mod background_work_policy;
-pub mod backup;
-pub mod backup_archive;
-pub mod backup_auxiliary;
-pub(crate) mod backup_frontend_preferences;
-pub mod backup_manager;
-pub mod backup_staging;
-pub mod backup_state;
+pub use burrata_engine::backup;
+pub use burrata_engine::backup_archive;
+pub use burrata_engine::backup_auxiliary;
+pub use burrata_engine::backup_frontend_preferences;
+pub use burrata_engine::backup_manager;
+pub use burrata_engine::backup_staging;
+pub use burrata_engine::backup_state;
 pub use burrata_providers::bandcamp;
 pub use burrata_providers::bandcamp_artist_catalog;
 pub use burrata_providers::bandcamp_artist_http;
@@ -51,13 +51,13 @@ pub use burrata_providers::collection_sources;
 pub(crate) use burrata_providers::compilation_excerpt;
 pub use burrata_providers::connections;
 pub use burrata_providers::diagnostic_metrics;
-mod directory_browser;
+pub use burrata_providers::directory_browser;
 pub use burrata_providers::discogs_duration_orchestration;
 pub use burrata_providers::discogs_release_lexical_aliases;
 pub use burrata_providers::discovery;
 pub use burrata_providers::download_verification;
 pub mod external_player;
-mod factory_reset;
+pub use burrata_engine::factory_reset;
 pub use burrata_engine::failure_log;
 mod import_drop;
 pub use burrata_providers::import_metadata;
@@ -67,7 +67,7 @@ pub(crate) use burrata_providers::isrc_crosswalk;
 pub use burrata_providers::jellyfin_client;
 mod legacy_chapter_playlist;
 mod legacy_discogs_credit;
-pub mod library_files;
+pub use burrata_providers::library_files;
 pub use burrata_providers::lidarr_metadata;
 #[cfg(target_os = "linux")]
 pub mod linux_webview_output;
@@ -231,7 +231,7 @@ pub use burrata_providers::youtube_music;
 use burrata_providers::{youtube_enrichment, youtube_enrichment_apply, youtube_enrichment_runner};
 #[path = "providers/identity/youtube_recording_metadata.rs"]
 pub(crate) mod youtube_recording_metadata;
-pub mod youtube_support;
+pub use burrata_providers::youtube_support;
 mod youtube_transcript;
 use acquisition::{AcquisitionManager, AcquisitionProvider};
 use app_context::AppContext as _;
@@ -1203,6 +1203,27 @@ fn cancel_backup_job(state: State<'_, AppState>, job_id: String) -> Result<()> {
     state.backup_manager.cancel(&job_id)
 }
 
+/// The desktop app as the host of a staged restore: events through the bus,
+/// and a Tauri restart to apply it.
+struct AppRestoreHost(Arc<dyn app_context::AppContext>);
+impl backup_manager::RestoreHost for AppRestoreHost {
+    fn events(&self) -> Arc<dyn app_context::EventSink> {
+        self.0.events()
+    }
+    fn restart(&self) {
+        self.0.restart();
+    }
+}
+
+fn backup_hooks() -> backup_manager::BackupHooks {
+    backup_manager::BackupHooks {
+        app_version: env!("CARGO_PKG_VERSION"),
+        enrichment_progress: Arc::new(playlist_enrichment::progress),
+        preserve_connection: Arc::new(subsonic::preserve_current_connection),
+        headless: false,
+    }
+}
+
 #[tauri::command]
 fn restore_backup(
     state: State<'_, AppState>,
@@ -1211,7 +1232,9 @@ fn restore_backup(
     options: backup_manager::RestoreRequest,
 ) -> Result<serde_json::Value> {
     let job_id = state.backup_manager.start_restore(
-        Arc::new(app_context::TauriAppContext::new(app)),
+        Arc::new(AppRestoreHost(Arc::new(app_context::TauriAppContext::new(
+            app,
+        )))),
         preview_id,
         options,
     )?;
@@ -10875,7 +10898,7 @@ pub fn run() {
                 history.clone(),
                 playback.clone(),
                 backup_staging,
-            ));
+            ).with_hooks(backup_hooks()));
             backup_manager.start_scheduler(app_context::TauriAppContext::new(app.handle().clone()).events());
             automation.set_playback_service(playback.clone());
             startup_mark("playback.ready");

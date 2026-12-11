@@ -9,6 +9,7 @@
 pub mod acme;
 pub mod admin;
 pub mod artwork;
+pub mod backups;
 pub mod ca;
 pub mod chain;
 pub mod discovery;
@@ -224,6 +225,9 @@ pub struct RunningDaemon {
     pub tokens: http::Tokens,
     pub devices: Arc<tokens::TokenStore>,
     pub web: Arc<web::Web>,
+    /// Set when a staged restore asks for a restart; `main` then exits with
+    /// [`backups::RESTART_EXIT_CODE`].
+    pub restart: Arc<backups::RestartSignal>,
     shutdown: watch::Sender<bool>,
     server: JoinHandle<()>,
     network_server: Option<JoinHandle<()>>,
@@ -292,6 +296,15 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         .map_err(|error| format!("cannot create {}: {error}", data_dir.display()))?;
     let lock = lock_data_dir(&data_dir)?;
 
+    // A restore staged by `restore_backup` is applied now, before anything
+    // opens the databases, and cleaned up once they are open.
+    let backup_staging = burrata_engine::backup_staging::BackupStaging::open(&data_dir)
+        .map_err(|error| format!("cannot open the backup staging area: {error}"))?;
+    backup_staging
+        .cleanup_abandoned()
+        .map_err(|error| format!("cannot clean up the backup staging area: {error}"))?;
+    burrata_engine::backup_manager::apply_pending_restore_with_staging(&data_dir, &backup_staging)?;
+
     let bus = EventBus::new(None);
     let events: Arc<dyn EventSink> = bus.clone();
     let store = Arc::new(
@@ -302,6 +315,9 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         &data_dir.join("playback-history.sqlite"),
         store.library_write_barrier(),
     )?);
+    if let Err(error) = burrata_engine::backup_manager::finalize_pending_restore(&data_dir) {
+        eprintln!("burrata-daemon: restore cleanup needs review: {error}");
+    }
     let connections = Arc::new(match config.credentials.clone() {
         Some(credentials) => ConnectionManager::with_keyring(store.clone(), credentials),
         None => ConnectionManager::new(store.clone()),
@@ -391,6 +407,75 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         store.clone(),
         connections.clone(),
     ));
+    // Managed yt-dlp: the daemon updates it on its own (stable channel, with
+    // checksums, a compatibility probe and rollback) while idle. The packaged
+    // yt-dlp, Node and BgUtils token provider are used when they sit next to
+    // the executable (`youtube-support/bgutil`, `tools/`); otherwise the
+    // system tools are.
+    let youtube_support = hosts::youtube_support(&data_dir);
+    {
+        let (jobs_store, settings_store) = (store.clone(), store.clone());
+        let playing = playback.clone();
+        let bus_events = events.clone();
+        youtube_support.spawn_update_scheduler(
+            burrata_providers::youtube_support::UpdateEnvironment {
+                uses_managed: Box::new(move || {
+                    settings_store
+                        .settings()
+                        .map(|s| burrata_providers::acquisition::uses_managed_ytdlp(&s.yt_dlp_path))
+                        .unwrap_or(false)
+                }),
+                active_downloads: Box::new(move || {
+                    jobs_store
+                        .list_jobs()
+                        .map(|jobs| {
+                            jobs.iter().any(|j| {
+                                !matches!(j.state.as_str(), "completed" | "failed" | "cancelled")
+                            })
+                        })
+                        .unwrap_or(true)
+                }),
+                playback_starting: Box::new(move || {
+                    playing.as_ref().is_some_and(|playback| {
+                        matches!(
+                            playback.snapshot()["status"].as_str(),
+                            Some("resolving" | "buffering")
+                        )
+                    })
+                }),
+                changed: Box::new(move |status| {
+                    burrata_core::event_sink::emit(
+                        bus_events.as_ref(),
+                        "youtube-support-state",
+                        status,
+                    )
+                }),
+            },
+        );
+    }
+    let restart = Arc::new(backups::RestartSignal::default());
+    let backup_manager = Arc::new(
+        burrata_engine::backup_manager::BackupManager::with_optional_playback_and_staging(
+            data_dir.clone(),
+            store.clone(),
+            history.clone(),
+            playback.clone(),
+            backup_staging,
+        )
+        .with_hooks(backups::hooks()),
+    );
+    backup_manager.start_scheduler(events.clone());
+    let backup_service = Arc::new(burrata_service::backups::BackupService {
+        manager: backup_manager,
+        host: Arc::new(backups::DaemonRestoreHost {
+            events: events.clone(),
+            signal: restart.clone(),
+        }),
+        default_dir: data_dir.join("backups"),
+    });
+    let directory_browser = Arc::new(burrata_providers::directory_browser::DirectoryBrowser::new(
+        store.clone(),
+    ));
     let ctx = ServiceCtx {
         store,
         acquisition,
@@ -420,7 +505,11 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         downloads,
         ui_bridge: None,
         discovery: Some(discovery),
-        youtube_support: None,
+        youtube_support: Some(Arc::new(
+            burrata_service::youtube_host::ManagedYouTubeSupport::of(youtube_support.clone()),
+        )),
+        directory_browser: Some(directory_browser),
+        backups: Some(backup_service),
         playback,
         playback_frontend,
     };
@@ -629,6 +718,7 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         tokens,
         devices,
         web,
+        restart,
         shutdown,
         server,
         network_server,

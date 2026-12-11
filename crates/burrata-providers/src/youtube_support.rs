@@ -32,7 +32,7 @@ use burrata_core::{
 
 #[path = "youtube_provider_broker.rs"]
 mod provider_broker;
-pub(crate) use provider_broker::ProviderInvocation;
+pub use provider_broker::ProviderInvocation;
 
 const STABLE_REPO: &str = "yt-dlp/yt-dlp";
 const NIGHTLY_REPO: &str = "yt-dlp/yt-dlp-nightly-builds";
@@ -139,6 +139,14 @@ pub struct SupportDiagnosis {
     pub provider_available: bool,
     pub audio_accessible: bool,
     pub message: String,
+}
+
+/// The versions a rollback switches between (`@bundled` is the packaged one).
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RollbackPlan {
+    pub from: String,
+    pub to: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -291,8 +299,7 @@ impl YouTubeSupportManager {
         &self,
         executable: &Path,
     ) -> Result<(Command, tempfile::TempDir), String> {
-        let temp =
-            burrata_providers::acquisition::owned_helper_temp_dir(Some(&self.helper_temp_root()))?;
+        let temp = crate::acquisition::owned_helper_temp_dir(Some(&self.helper_temp_root()))?;
         let mut command = Command::new(executable);
         command
             .env("TMPDIR", temp.path())
@@ -479,7 +486,7 @@ impl YouTubeSupportManager {
         let wake = Arc::new(tokio::sync::Notify::new());
         let listener_wake = wake.clone();
         ytdlp_health::set_suspect_listener(Arc::new(move || listener_wake.notify_one()));
-        tauri::async_runtime::spawn(async move {
+        burrata_core::rt::spawn(async move {
             // Before the startup delay and before any yt-dlp child exists.
             let root = manager.helper_temp_root();
             let _ = tokio::task::spawn_blocking(move || {
@@ -967,13 +974,15 @@ impl YouTubeSupportManager {
         )))
     }
 
-    pub async fn rollback(&self) -> Result<SupportStatus, String> {
-        let _update_guard = self.update_lock.lock().await;
+    /// What [`rollback`](Self::rollback) would switch from and to, after the
+    /// same checks (no change is made).
+    pub fn rollback_plan(&self) -> Result<RollbackPlan, String> {
         let current = self
             .read_pointer("current.json")
             .ok_or("No managed YouTube version is active; bundled version is already protected")?;
         let previous = current
             .previous
+            .clone()
             .ok_or("No previous managed YouTube version is available")?;
         if previous != "@bundled" {
             validate_version(&previous)?;
@@ -988,10 +997,19 @@ impl YouTubeSupportManager {
                 );
             }
         }
+        Ok(RollbackPlan {
+            from: current.version,
+            to: previous,
+        })
+    }
+
+    pub async fn rollback(&self) -> Result<SupportStatus, String> {
+        let _update_guard = self.update_lock.lock().await;
+        let plan = self.rollback_plan()?;
         let next = VersionPointer {
-            version: previous,
+            version: plan.to,
             executable: executable_filename().to_owned(),
-            previous: Some(current.version),
+            previous: Some(plan.from),
         };
         self.write_pointer_atomically("current.json", &next)?;
         Ok(self.status().await)
@@ -1165,14 +1183,14 @@ impl YouTubeSupportManager {
     /// packaged, trusted plugin package search root. yt-dlp enumerates child
     /// directories of `--plugin-dirs`, so this must be the parent of the
     /// packaged `plugin/yt_dlp_plugins` tree.
-    pub(crate) async fn provider_invocation(&self) -> Result<ProviderInvocation, String> {
+    pub async fn provider_invocation(&self) -> Result<ProviderInvocation, String> {
         provider_broker::ordinary(self).await
     }
     pub(crate) async fn playback_provider_invocation(
         &self,
         deadline: tokio::time::Instant,
         cancel: tokio::sync::watch::Receiver<bool>,
-        trace: Option<burrata_providers::trace_sink::TraceHandle>,
+        trace: Option<crate::trace_sink::TraceHandle>,
     ) -> Result<ProviderInvocation, String> {
         provider_broker::playback(self, deadline, cancel, trace).await
     }
@@ -1591,7 +1609,7 @@ impl YouTubeSupportManager {
     }
 }
 
-impl burrata_providers::managed_youtube::ProviderInvocationHandle for ProviderInvocation {
+impl crate::managed_youtube::ProviderInvocationHandle for ProviderInvocation {
     fn args(&self) -> &[std::ffi::OsString] {
         &self.args
     }
@@ -1601,7 +1619,7 @@ impl burrata_providers::managed_youtube::ProviderInvocationHandle for ProviderIn
 }
 
 #[async_trait::async_trait]
-impl burrata_providers::managed_youtube::ManagedYoutube for YouTubeSupportManager {
+impl crate::managed_youtube::ManagedYoutube for YouTubeSupportManager {
     fn as_any(&self) -> &dyn std::any::Any {
         self
     }
@@ -1616,7 +1634,7 @@ impl burrata_providers::managed_youtube::ManagedYoutube for YouTubeSupportManage
     }
     async fn provider_invocation(
         &self,
-    ) -> Result<burrata_providers::managed_youtube::ProviderInvocation, String> {
+    ) -> Result<crate::managed_youtube::ProviderInvocation, String> {
         Ok(Box::new(
             YouTubeSupportManager::provider_invocation(self).await?,
         ))
@@ -1625,8 +1643,8 @@ impl burrata_providers::managed_youtube::ManagedYoutube for YouTubeSupportManage
         &self,
         deadline: tokio::time::Instant,
         cancel: tokio::sync::watch::Receiver<bool>,
-        trace: Option<burrata_providers::trace_sink::TraceHandle>,
-    ) -> Result<burrata_providers::managed_youtube::ProviderInvocation, String> {
+        trace: Option<crate::trace_sink::TraceHandle>,
+    ) -> Result<crate::managed_youtube::ProviderInvocation, String> {
         Ok(Box::new(
             YouTubeSupportManager::playback_provider_invocation(self, deadline, cancel, trace)
                 .await?,
@@ -1639,58 +1657,15 @@ impl burrata_providers::managed_youtube::ManagedYoutube for YouTubeSupportManage
 /// app data. Individual modules can then request the active executable and
 /// async provider arguments without changing their public command contracts.
 pub fn initialize_global(manager: YouTubeSupportManager) -> Result<(), String> {
-    burrata_providers::managed_youtube::initialize_global(Arc::new(manager))
+    crate::managed_youtube::initialize_global(Arc::new(manager))
 }
 pub fn global() -> Option<&'static YouTubeSupportManager> {
-    burrata_providers::managed_youtube::global()?
+    crate::managed_youtube::global()?
         .as_any()
         .downcast_ref::<YouTubeSupportManager>()
 }
-/// Service-layer view of the process-wide manager (see [`global`]).
-pub(crate) struct GlobalYouTubeSupport;
-impl GlobalYouTubeSupport {
-    fn manager() -> Result<&'static YouTubeSupportManager, String> {
-        global().ok_or_else(|| "YouTube support is not initialized".to_string())
-    }
-}
-impl burrata_service::YouTubeSupportHost for GlobalYouTubeSupport {
-    fn status(&self) -> burrata_service::BoxFuture<'_, Result<Value, String>> {
-        Box::pin(async move {
-            let manager = Self::manager()?;
-            serde_json::to_value(manager.status().await).map_err(|error| error.to_string())
-        })
-    }
-    fn check_update<'a>(
-        &'a self,
-        channel: &'a str,
-    ) -> burrata_service::BoxFuture<'a, Result<Value, String>> {
-        Box::pin(async move {
-            let manager = Self::manager()?;
-            let check = match channel {
-                "recommended" => manager.check_recommended_update().await,
-                "stable" => manager.check_stable_update().await?,
-                _ => manager.check_advanced_update().await?,
-            };
-            serde_json::to_value(check).map_err(|error| error.to_string())
-        })
-    }
-    fn update<'a>(
-        &'a self,
-        channel: &'a str,
-    ) -> burrata_service::BoxFuture<'a, Result<Value, String>> {
-        Box::pin(async move {
-            let manager = Self::manager()?;
-            let status = match channel {
-                "recommended" => manager.update_recommended().await,
-                "stable" => manager.update_stable(|_| {}).await,
-                _ => manager.update_advanced(|_| {}).await,
-            }?;
-            serde_json::to_value(status).map_err(|error| error.to_string())
-        })
-    }
-}
 pub fn active_executable() -> PathBuf {
-    burrata_providers::managed_youtube::active_executable()
+    crate::managed_youtube::active_executable()
 }
 
 pub fn verify_manifest_sha256(name: &str, bytes: &[u8], manifest: &[u8]) -> Result<(), String> {
@@ -2371,6 +2346,34 @@ fn now_secs() -> u64 {
 
 #[cfg(test)]
 mod tests {
+    /// Same helper the app uses to hand SIGTERM to its exit path (the app
+    /// keeps its own copy next to the Tauri wiring).
+    #[cfg(unix)]
+    async fn handoff_once(
+        termination: impl std::future::Future<Output = bool>,
+        mut stop: tokio::sync::watch::Receiver<bool>,
+        request_exit: impl FnOnce(),
+    ) -> bool {
+        let cancelled = async {
+            loop {
+                if *stop.borrow() {
+                    break;
+                }
+                if stop.changed().await.is_err() {
+                    break;
+                }
+            }
+        };
+        tokio::select! {
+            biased;
+            _ = cancelled => false,
+            received = termination => {
+                if received { request_exit(); }
+                received
+            }
+        }
+    }
+
     use super::*;
     #[tokio::test]
     async fn helper_reset_remains_recoverable_but_exit_closes_admission() {
@@ -2464,7 +2467,7 @@ mod tests {
         let (exit_requested, request) = tokio::sync::oneshot::channel();
         let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let called = calls.clone();
-        let listener = tokio::spawn(crate::shutdown_signal::handoff_once(
+        let listener = tokio::spawn(handoff_once(
             async move { termination.recv().await.is_some() },
             stop,
             move || {
@@ -2647,7 +2650,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "uses the official GitHub release and public YouTube audio"]
     async fn live_stable_update_uses_packaged_tools_and_isolated_app_data() {
-        let resources = Path::new(env!("CARGO_MANIFEST_DIR")).join("resources");
+        let resources = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../src-tauri/resources");
         let tools = resources.join("tools").join(target_triple());
         let bgutil = resources.join("youtube-support/bgutil");
         let data = tempfile::tempdir().unwrap();

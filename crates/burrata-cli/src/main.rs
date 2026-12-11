@@ -858,6 +858,16 @@ data commands (read-only):
   bookmarks list [TEXT] [--track ID]   seek-bar bookmarks
   watches [list]              Soulseek download watches
   deps                        yt-dlp, ffmpeg, ffprobe and JavaScript runtime check
+  roots [list]                music folder roots; roots ls <rootId> [relativePath] lists sub-folders;
+                              roots scan-status <jobId>
+  files check                 are the registered library files where they should be
+  youtube [status]            yt-dlp / YouTube support state; youtube check [--channel recommended|stable|nightly]
+  youtube diagnose [url]      why YouTube might not work
+  backup status [jobId]       the running (or a given) backup or restore job
+  backup estimate [--media]   size estimate; backup list: scheduled backups; backup schedule: the schedule
+  backup inspect <path>       verify an archive (returns a previewId); backup restore-preview <previewId> --mode M --components a,b
+  files relocate-preview <oldRoot> <newRoot>   where moved files would be re-linked
+  files undo-info             the last relocation batch that can be undone
   note get <target>           one note, or note get --track <trackId> [--playlist ID --position N]
                               for every note that applies to a track, most specific first
   search <q> [--source a,b] [--kind artist,album,...] [--cursor C] [--page N]
@@ -870,6 +880,19 @@ mutating or library-caching commands (refused with --read-only; release, artist 
   note delete <target> [--dry-run]               delete a note
   bookmarks update <id> [--name N] [--note T] [--dry-run]   rename or annotate a bookmark
   bookmarks delete <id> [--dry-run]              delete a bookmark
+  roots add <path> | roots remove <rootId> [--dry-run]   register or drop a music folder root
+  roots scan <rootId> [--dry-run] | roots scan-cancel <jobId>   index a root in the background
+  backup create [path] [--media] [--dry-run]    back up library, settings and history (poll: backup status)
+  backup cancel <jobId> | backup schedule-set [--enable|--disable] [--dest DIR] [--interval daily|weekly|custom]
+                        [--days N] [--media|--no-media] [--keep-daily N] [--keep-weekly N] [--dry-run]
+  backup restore <previewId> --mode merge|replace --components a,b,c [--token T] [--dry-run]
+                        destructive, local only: --dry-run first, then repeat with the --token it prints
+  youtube update [--channel C] [--dry-run] | youtube rollback [--dry-run] | youtube auto-update on|off [--dry-run]
+  files locate <trackId> <assetId> <path> [--dry-run]   re-point a missing file at a copy
+  files forget <trackId> <assetId> [--dry-run]          drop the record of a gone file
+  files relocate <oldRoot> <newRoot> [--dry-run]        re-link files after a folder moved
+  files undo-relocate [--dry-run]                       undo the last relocation
+  files remove-missing-downloads [trackId] [--dry-run]  drop Downloads entries whose files are gone
   watches queue <trackId> [--profile source|mp3] [--lossless] [--dry-run]
   watches pause|resume|check|cancel <id> [--dry-run]
   settings set key=value... [--dry-run]          change settings (numbers, true/false, JSON or text values;
@@ -1214,6 +1237,443 @@ fn parse_watches(rest: &[String]) -> Result<Action, String> {
         other => Err(format!(
             "unknown watches action {other}; use list, queue, pause, resume, check or cancel"
         )),
+    }
+}
+
+/// `youtube [status]`, `check|diagnose` (read) and `update|rollback|auto-update`
+/// (mutating, `--dry-run`).
+fn parse_youtube(rest: &[String]) -> Result<Action, String> {
+    let verb = rest.first().map(String::as_str).unwrap_or("status");
+    let o = parse_opts(rest.get(1..).unwrap_or(&[]), &["--channel"], &["--dry-run"])?;
+    let mut m = Map::new();
+    let dry = o.has("--dry-run");
+    let channel = o.val("--channel");
+    if let Some(channel) = channel {
+        if !matches!(channel, "recommended" | "stable" | "nightly") {
+            return Err("--channel must be recommended, stable or nightly".into());
+        }
+    }
+    let read_only = || -> Result<(), String> {
+        if dry {
+            Err(format!(
+                "youtube {verb} is read only; --dry-run does not apply"
+            ))
+        } else {
+            Ok(())
+        }
+    };
+    match verb {
+        "status" => {
+            read_only()?;
+            if !o.pos.is_empty() || channel.is_some() {
+                return Err("usage: youtube status".into());
+            }
+            Ok(query("get_youtube_support_status", m, Shape::Record, true, None))
+        }
+        "check" => {
+            read_only()?;
+            if !o.pos.is_empty() {
+                return Err("usage: youtube check [--channel C]".into());
+            }
+            insert_opt(&mut m, "channel", channel);
+            Ok(query("check_youtube_support_update", m, Shape::Record, true, None))
+        }
+        "diagnose" => {
+            read_only()?;
+            if o.pos.len() > 1 || channel.is_some() {
+                return Err("usage: youtube diagnose [url]".into());
+            }
+            if let Some(url) = o.pos.first() {
+                m.insert("url".into(), json!(url));
+            }
+            Ok(query("diagnose_youtube_support", m, Shape::Record, true, None))
+        }
+        "update" => {
+            if !o.pos.is_empty() {
+                return Err("usage: youtube update [--channel C] [--dry-run]".into());
+            }
+            insert_opt(&mut m, "channel", channel);
+            if dry {
+                m.insert("dryRun".into(), json!(true));
+            }
+            Ok(mutating("update_youtube_support", Value::Object(m)))
+        }
+        "rollback" => {
+            if !o.pos.is_empty() || channel.is_some() {
+                return Err("usage: youtube rollback [--dry-run]".into());
+            }
+            if dry {
+                m.insert("dryRun".into(), json!(true));
+            }
+            Ok(mutating("rollback_youtube_support", Value::Object(m)))
+        }
+        "auto-update" => {
+            let enabled = match o.pos.as_slice() {
+                [v] if v == "on" => true,
+                [v] if v == "off" => false,
+                _ => return Err("usage: youtube auto-update on|off [--dry-run]".into()),
+            };
+            m.insert("enabled".into(), json!(enabled));
+            if dry {
+                m.insert("dryRun".into(), json!(true));
+            }
+            Ok(mutating("set_youtube_support_auto_update", Value::Object(m)))
+        }
+        other => Err(format!(
+            "unknown youtube action {other}; use status, check, diagnose, update, rollback or auto-update"
+        )),
+    }
+}
+
+/// `backup status|estimate|list|schedule|inspect|restore-preview` (read) and
+/// `backup create|cancel|schedule-set|restore` (mutating).
+fn parse_backup(rest: &[String]) -> Result<Action, String> {
+    let (verb, tail) = rest.split_first().ok_or(
+        "backup needs status, estimate, list, schedule, inspect, restore-preview, create, cancel, schedule-set or restore",
+    )?;
+    let o = parse_opts(
+        tail,
+        &[
+            "--dest",
+            "--interval",
+            "--days",
+            "--keep-daily",
+            "--keep-weekly",
+            "--mode",
+            "--components",
+            "--token",
+        ],
+        &[
+            "--media",
+            "--no-media",
+            "--enable",
+            "--disable",
+            "--dry-run",
+        ],
+    )?;
+    let mut m = Map::new();
+    let dry = o.has("--dry-run");
+    let none = |what: &str| -> Result<(), String> {
+        if o.pos.is_empty() {
+            Ok(())
+        } else {
+            Err(format!("backup {what} takes no arguments"))
+        }
+    };
+    let read_only = || -> Result<(), String> {
+        if dry {
+            Err(format!(
+                "backup {verb} is read only; --dry-run does not apply"
+            ))
+        } else {
+            Ok(())
+        }
+    };
+    match verb.as_str() {
+        "status" => {
+            read_only()?;
+            if o.pos.len() > 1 {
+                return Err("usage: backup status [jobId]".into());
+            }
+            if let Some(id) = o.pos.first() {
+                m.insert("jobId".into(), json!(id));
+            }
+            Ok(query("get_backup_job", m, Shape::Record, true, None))
+        }
+        "estimate" => {
+            read_only()?;
+            none("estimate")?;
+            if o.has("--media") {
+                m.insert("includeMedia".into(), json!(true));
+            }
+            Ok(query("estimate_backup", m, Shape::Record, true, None))
+        }
+        "list" => {
+            read_only()?;
+            none("list")?;
+            Ok(query("list_backups", m, Shape::Record, true, None))
+        }
+        "schedule" => {
+            read_only()?;
+            none("schedule")?;
+            Ok(query("get_backup_schedule", m, Shape::Record, true, None))
+        }
+        "inspect" => {
+            read_only()?;
+            if o.pos.len() != 1 {
+                return Err("usage: backup inspect <path>".into());
+            }
+            m.insert("path".into(), json!(o.pos[0]));
+            Ok(query("inspect_backup", m, Shape::Record, true, None))
+        }
+        "restore-preview" | "restore" => {
+            if o.pos.len() != 1 {
+                return Err(format!(
+                    "usage: backup {verb} <previewId> --mode merge|replace --components a,b,c"
+                ));
+            }
+            let mode = o.val("--mode").ok_or("--mode merge|replace is required")?;
+            let components = o
+                .val("--components")
+                .ok_or("--components needs a comma-separated list of component ids")?;
+            m.insert("previewId".into(), json!(o.pos[0]));
+            m.insert("mode".into(), json!(mode));
+            m.insert(
+                "componentIds".into(),
+                json!(components
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|id| !id.is_empty())
+                    .collect::<Vec<_>>()),
+            );
+            if verb == "restore-preview" {
+                read_only()?;
+                return Ok(query(
+                    "preview_backup_restore",
+                    m,
+                    Shape::Record,
+                    true,
+                    None,
+                ));
+            }
+            insert_opt(&mut m, "confirmationToken", o.val("--token"));
+            if dry {
+                m.insert("dryRun".into(), json!(true));
+            }
+            Ok(mutating("restore_backup", Value::Object(m)))
+        }
+        "create" => {
+            if o.pos.len() > 1 {
+                return Err("usage: backup create [path] [--media] [--dry-run]".into());
+            }
+            if let Some(path) = o.pos.first() {
+                m.insert("path".into(), json!(path));
+            }
+            if o.has("--media") {
+                m.insert("includeMedia".into(), json!(true));
+            }
+            if dry {
+                m.insert("dryRun".into(), json!(true));
+            }
+            Ok(mutating("create_backup", Value::Object(m)))
+        }
+        "cancel" => {
+            read_only()?;
+            if o.pos.len() != 1 {
+                return Err("usage: backup cancel <jobId>".into());
+            }
+            m.insert("jobId".into(), json!(o.pos[0]));
+            Ok(mutating("cancel_backup_job", Value::Object(m)))
+        }
+        "schedule-set" => {
+            none("schedule-set")?;
+            if o.has("--enable") && o.has("--disable") {
+                return Err("choose --enable or --disable".into());
+            }
+            if o.has("--media") && o.has("--no-media") {
+                return Err("choose --media or --no-media".into());
+            }
+            if o.has("--enable") || o.has("--disable") {
+                m.insert("enabled".into(), json!(o.has("--enable")));
+            }
+            if o.has("--media") || o.has("--no-media") {
+                m.insert("includeMedia".into(), json!(o.has("--media")));
+            }
+            insert_opt(&mut m, "destination", o.val("--dest"));
+            insert_opt(&mut m, "interval", o.val("--interval"));
+            insert_num(&mut m, "intervalDays", "--days", o.val("--days"))?;
+            insert_num(
+                &mut m,
+                "retentionDaily",
+                "--keep-daily",
+                o.val("--keep-daily"),
+            )?;
+            insert_num(
+                &mut m,
+                "retentionWeekly",
+                "--keep-weekly",
+                o.val("--keep-weekly"),
+            )?;
+            if m.is_empty() && !dry {
+                return Err("backup schedule-set needs at least one option".into());
+            }
+            if dry {
+                m.insert("dryRun".into(), json!(true));
+            }
+            Ok(mutating("set_backup_schedule", Value::Object(m)))
+        }
+        other => Err(format!("unknown backup action {other}")),
+    }
+}
+
+/// `roots [list]`, `roots add|remove|scan ...`, `roots ls <rootId> [path]`,
+/// `roots scan-status|scan-cancel <jobId>`.
+fn parse_roots(rest: &[String]) -> Result<Action, String> {
+    let verb = rest.first().map(String::as_str).unwrap_or("list");
+    let o = parse_opts(rest.get(1..).unwrap_or(&[]), &[], &["--dry-run"])?;
+    let dry = |mut args: Map<String, Value>| {
+        if o.has("--dry-run") {
+            args.insert("dryRun".into(), json!(true));
+        }
+        Value::Object(args)
+    };
+    let one = |what: &str| -> Result<String, String> {
+        if o.pos.len() == 1 {
+            Ok(o.pos[0].clone())
+        } else {
+            Err(format!("usage: roots {verb} <{what}>"))
+        }
+    };
+    match verb {
+        "list" => {
+            if !o.pos.is_empty() || o.has("--dry-run") {
+                return Err("usage: roots list".into());
+            }
+            Ok(query("list_directory_roots", Map::new(), Shape::Record, true, None))
+        }
+        "ls" => {
+            if o.pos.is_empty() || o.pos.len() > 2 || o.has("--dry-run") {
+                return Err("usage: roots ls <rootId> [relativePath]".into());
+            }
+            let mut m = Map::new();
+            m.insert("rootId".into(), json!(o.pos[0]));
+            if let Some(path) = o.pos.get(1) {
+                m.insert("relativePath".into(), json!(path));
+            }
+            Ok(query("list_directory_children", m, Shape::Record, true, None))
+        }
+        "add" => {
+            let mut m = Map::new();
+            m.insert("path".into(), json!(one("path")?));
+            Ok(mutating("add_directory_root", dry(m)))
+        }
+        "remove" => {
+            let mut m = Map::new();
+            m.insert("rootId".into(), json!(one("rootId")?));
+            Ok(mutating("remove_directory_root", dry(m)))
+        }
+        "scan" => {
+            let mut m = Map::new();
+            m.insert("rootId".into(), json!(one("rootId")?));
+            Ok(mutating("start_directory_scan", dry(m)))
+        }
+        "scan-status" | "scan-cancel" => {
+            if o.has("--dry-run") {
+                return Err(format!("usage: roots {verb} <jobId>"));
+            }
+            let mut m = Map::new();
+            m.insert("jobId".into(), json!(one("jobId")?));
+            if verb == "scan-cancel" {
+                Ok(mutating("cancel_directory_scan", Value::Object(m)))
+            } else {
+                Ok(query("get_directory_scan", m, Shape::Record, true, None))
+            }
+        }
+        other => Err(format!(
+            "unknown roots action {other}; use list, ls, add, remove, scan, scan-status or scan-cancel"
+        )),
+    }
+}
+
+/// `files check|relocate-preview|undo-info` (read) and `files locate|forget|
+/// relocate|undo-relocate|remove-missing-downloads` (mutating, `--dry-run`).
+fn parse_files(rest: &[String]) -> Result<Action, String> {
+    let (verb, tail) = rest.split_first().ok_or(
+        "files needs check, locate, forget, relocate-preview, relocate, undo-relocate, undo-info or remove-missing-downloads",
+    )?;
+    let o = parse_opts(tail, &[], &["--dry-run"])?;
+    let mut m = Map::new();
+    if o.has("--dry-run") {
+        m.insert("dryRun".into(), json!(true));
+    }
+    let need = |n: usize, usage: &str| -> Result<(), String> {
+        if o.pos.len() == n {
+            Ok(())
+        } else {
+            Err(format!("usage: files {verb} {usage}"))
+        }
+    };
+    let read_only = |m: &Map<String, Value>| {
+        if m.is_empty() {
+            Ok(())
+        } else {
+            Err(format!(
+                "files {verb} is read only; --dry-run does not apply"
+            ))
+        }
+    };
+    match verb.as_str() {
+        "check" => {
+            need(0, "")?;
+            read_only(&m)?;
+            Ok(query(
+                "check_library_files",
+                Map::new(),
+                Shape::Record,
+                true,
+                None,
+            ))
+        }
+        "undo-info" => {
+            need(0, "")?;
+            read_only(&m)?;
+            Ok(query(
+                "get_relocate_assets_undo",
+                Map::new(),
+                Shape::Record,
+                true,
+                None,
+            ))
+        }
+        "relocate-preview" => {
+            need(2, "<oldRoot> <newRoot>")?;
+            read_only(&m)?;
+            m.insert("oldRoot".into(), json!(o.pos[0]));
+            m.insert("newRoot".into(), json!(o.pos[1]));
+            Ok(query(
+                "preview_relocate_assets",
+                m,
+                Shape::Record,
+                true,
+                None,
+            ))
+        }
+        "relocate" => {
+            need(2, "<oldRoot> <newRoot>")?;
+            m.insert("oldRoot".into(), json!(o.pos[0]));
+            m.insert("newRoot".into(), json!(o.pos[1]));
+            Ok(mutating("relocate_assets", Value::Object(m)))
+        }
+        "undo-relocate" => {
+            need(0, "")?;
+            Ok(mutating("undo_relocate_assets", Value::Object(m)))
+        }
+        "locate" => {
+            need(3, "<trackId> <assetId> <path>")?;
+            m.insert("trackId".into(), json!(o.pos[0]));
+            m.insert("assetId".into(), json!(o.pos[1]));
+            m.insert("path".into(), json!(o.pos[2]));
+            Ok(mutating("locate_missing_track_file", Value::Object(m)))
+        }
+        "forget" => {
+            need(2, "<trackId> <assetId>")?;
+            m.insert("trackId".into(), json!(o.pos[0]));
+            m.insert("assetId".into(), json!(o.pos[1]));
+            Ok(mutating(
+                "remove_missing_track_file_record",
+                Value::Object(m),
+            ))
+        }
+        "remove-missing-downloads" => {
+            if o.pos.len() > 1 {
+                return Err("usage: files remove-missing-downloads [trackId]".into());
+            }
+            if let Some(track) = o.pos.first() {
+                m.insert("trackId".into(), json!(track));
+            }
+            Ok(mutating("remove_missing_downloads", Value::Object(m)))
+        }
+        other => Err(format!("unknown files action {other}")),
     }
 }
 
@@ -1644,6 +2104,10 @@ fn parse_command(cmd: &str, rest: &[String], g: &Globals) -> Result<Action, Stri
         "note" | "notes" => parse_note(rest, g)?,
         "bookmarks" | "bookmark" => parse_bookmarks(rest, g)?,
         "watches" | "watch" => parse_watches(rest)?,
+        "youtube" | "yt-dlp" => parse_youtube(rest)?,
+        "backup" | "backups" => parse_backup(rest)?,
+        "roots" => parse_roots(rest)?,
+        "files" => parse_files(rest)?,
         "deps" | "dependencies" => {
             parse_opts(rest, &[], &[])?;
             query("check_dependencies", Map::new(), Shape::Record, true, None)
@@ -2777,6 +3241,187 @@ mod tests {
             &["watches", "queue"],
             &["watches", "frob"],
             &["watches", "list", "--dry-run"],
+        ] {
+            assert!(parse_args(&s(bad), None).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn youtube_commands_parse() {
+        assert_eq!(call_of(&["youtube"]).tool, "get_youtube_support_status");
+        assert_eq!(
+            call_of(&["youtube", "check", "--channel", "nightly"]).args,
+            json!({"channel":"nightly"})
+        );
+        assert_eq!(
+            call_of(&["youtube", "diagnose", "https://youtu.be/x"]).args,
+            json!({"url":"https://youtu.be/x"})
+        );
+        let update = call_of(&["youtube", "update", "--dry-run"]);
+        assert_eq!(update.tool, "update_youtube_support");
+        assert_eq!(update.args, json!({"dryRun":true}));
+        assert!(is_mutating(&action_of(&["youtube", "rollback"])));
+        assert!(!is_mutating(&action_of(&["youtube", "status"])));
+        let auto = call_of(&["youtube", "auto-update", "off", "--dry-run"]);
+        assert_eq!(auto.tool, "set_youtube_support_auto_update");
+        assert_eq!(auto.args, json!({"enabled":false,"dryRun":true}));
+        for bad in [
+            &["youtube", "frob"][..],
+            &["youtube", "auto-update"],
+            &["youtube", "auto-update", "maybe"],
+            &["youtube", "check", "--channel", "beta"],
+            &["youtube", "status", "--dry-run"],
+        ] {
+            assert!(parse_args(&s(bad), None).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn backup_commands_parse() {
+        assert_eq!(call_of(&["backup", "status"]).tool, "get_backup_job");
+        assert_eq!(
+            call_of(&["backup", "status", "j1"]).args,
+            json!({"jobId":"j1"})
+        );
+        assert_eq!(
+            call_of(&["backup", "estimate", "--media"]).args,
+            json!({"includeMedia":true})
+        );
+        assert_eq!(call_of(&["backup", "list"]).tool, "list_backups");
+        assert_eq!(call_of(&["backup", "schedule"]).tool, "get_backup_schedule");
+        assert_eq!(
+            call_of(&["backup", "inspect", "/a.burrata-backup"]).tool,
+            "inspect_backup"
+        );
+        let create = call_of(&["backup", "create", "/x", "--media", "--dry-run"]);
+        assert_eq!(create.tool, "create_backup");
+        assert_eq!(
+            create.args,
+            json!({"path":"/x","includeMedia":true,"dryRun":true})
+        );
+        assert!(is_mutating(&action_of(&["backup", "create"])));
+        assert!(!is_mutating(&action_of(&["backup", "status"])));
+        let set = call_of(&[
+            "backup",
+            "schedule-set",
+            "--enable",
+            "--dest",
+            "/d",
+            "--days",
+            "3",
+            "--no-media",
+        ]);
+        assert_eq!(
+            set.args,
+            json!({"enabled":true,"includeMedia":false,"destination":"/d","intervalDays":3})
+        );
+        let restore = call_of(&[
+            "backup",
+            "restore",
+            "p1",
+            "--mode",
+            "replace",
+            "--components",
+            "library,history",
+            "--token",
+            "tk",
+        ]);
+        assert_eq!(restore.tool, "restore_backup");
+        assert_eq!(
+            restore.args,
+            json!({"previewId":"p1","mode":"replace","componentIds":["library","history"],"confirmationToken":"tk"})
+        );
+        assert!(is_mutating(&action_of(&[
+            "backup",
+            "restore",
+            "p1",
+            "--mode",
+            "merge",
+            "--components",
+            "library",
+            "--dry-run"
+        ])));
+        assert_eq!(
+            call_of(&[
+                "backup",
+                "restore-preview",
+                "p1",
+                "--mode",
+                "merge",
+                "--components",
+                "library"
+            ])
+            .tool,
+            "preview_backup_restore"
+        );
+        for bad in [
+            &["backup"][..],
+            &["backup", "frob"],
+            &["backup", "inspect"],
+            &["backup", "restore", "p1"],
+            &["backup", "schedule-set"],
+            &["backup", "schedule-set", "--enable", "--disable"],
+            &["backup", "status", "--dry-run"],
+            &["backup", "cancel"],
+        ] {
+            assert!(parse_args(&s(bad), None).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn roots_and_files_parse() {
+        assert_eq!(call_of(&["roots"]).tool, "list_directory_roots");
+        let add = call_of(&["roots", "add", "/music", "--dry-run"]);
+        assert_eq!(add.tool, "add_directory_root");
+        assert_eq!(add.args, json!({"path":"/music","dryRun":true}));
+        assert_eq!(
+            call_of(&["roots", "ls", "r1", "Album"]).args,
+            json!({"rootId":"r1","relativePath":"Album"})
+        );
+        assert_eq!(
+            call_of(&["roots", "scan", "r1"]).tool,
+            "start_directory_scan"
+        );
+        assert_eq!(
+            call_of(&["roots", "scan-status", "j"]).tool,
+            "get_directory_scan"
+        );
+        assert!(!is_mutating(&action_of(&["roots", "scan-status", "j"])));
+        assert!(is_mutating(&action_of(&["roots", "remove", "r1"])));
+        assert_eq!(call_of(&["files", "check"]).tool, "check_library_files");
+        let locate = call_of(&["files", "locate", "t", "a", "/x.flac"]);
+        assert_eq!(locate.tool, "locate_missing_track_file");
+        assert_eq!(
+            locate.args,
+            json!({"trackId":"t","assetId":"a","path":"/x.flac"})
+        );
+        let rel = call_of(&["files", "relocate", "/o", "/n", "--dry-run"]);
+        assert_eq!(
+            rel.args,
+            json!({"oldRoot":"/o","newRoot":"/n","dryRun":true})
+        );
+        assert!(!is_mutating(&action_of(&[
+            "files",
+            "relocate-preview",
+            "/o",
+            "/n"
+        ])));
+        assert_eq!(
+            call_of(&["files", "forget", "t", "a"]).tool,
+            "remove_missing_track_file_record"
+        );
+        assert_eq!(
+            call_of(&["files", "remove-missing-downloads"]).args,
+            json!({})
+        );
+        for bad in [
+            &["roots", "add"][..],
+            &["roots", "frob"],
+            &["roots", "list", "--dry-run"],
+            &["files"],
+            &["files", "locate", "t"],
+            &["files", "check", "--dry-run"],
+            &["files", "frob"],
         ] {
             assert!(parse_args(&s(bad), None).is_err(), "{bad:?}");
         }

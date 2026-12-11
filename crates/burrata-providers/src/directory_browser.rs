@@ -86,7 +86,7 @@ impl DirectoryBrowseOptions {
         }
         let field = self.sort_field.as_deref().unwrap_or("filename");
         if !matches!(field, "filename" | "sourceOrder")
-            && crate::track_sort_sql::expression(field, "metadata").is_none()
+            && burrata_store::track_sort_sql::expression(field, "metadata").is_none()
         {
             return Err("Unsupported directory sort field".into());
         }
@@ -164,7 +164,7 @@ pub struct DirectoryBrowser {
 /// Stamp a finished local asset when its final path is inside a registered
 /// directory root. Acquisition calls this after publishing the file and before
 /// saving the asset; paths outside folder browsing roots are left untouched.
-pub(crate) fn stamp_registered_asset_fingerprint(
+pub fn stamp_registered_asset_fingerprint(
     store: &Store,
     asset: &mut LocalAsset,
 ) -> std::result::Result<bool, String> {
@@ -636,7 +636,7 @@ impl DirectoryBrowser {
                 let Ok(metadata) = serde_json::to_value(track) else {
                     continue;
                 };
-                crate::track_sort_sql::extend_available_fields(&metadata, &mut found);
+                burrata_store::track_sort_sql::extend_available_fields(&metadata, &mut found);
                 if found.iter().all(|present| *present) {
                     break;
                 }
@@ -1094,7 +1094,7 @@ fn directory_availability(files: &[DirectoryFile], options: &DirectoryBrowseOpti
             .filter(|track| directory_file_matches_availability_filters(&file.name, track, options))
         {
             if let Ok(metadata) = serde_json::to_value(track) {
-                crate::track_sort_sql::extend_available_fields(&metadata, &mut found);
+                burrata_store::track_sort_sql::extend_available_fields(&metadata, &mut found);
             }
             if found.iter().all(|present| *present) {
                 break;
@@ -1112,7 +1112,7 @@ fn sort_directory_files(
 ) -> Result<(Vec<DirectoryFile>, usize, [bool; 10])> {
     let (field, descending) = options.validate()?;
     let conn = rusqlite::Connection::open_in_memory().map_err(|e| e.to_string())?;
-    crate::track_sort_text::register_sqlite(&conn)?;
+    burrata_store::track_sort_text::register_sqlite(&conn)?;
     conn.execute_batch("CREATE TABLE files (ordinal INTEGER PRIMARY KEY,path TEXT NOT NULL,name TEXT NOT NULL,metadata TEXT,search_text TEXT NOT NULL)").map_err(|e| e.to_string())?;
     for (chunk_index, chunk) in files.chunks(100).enumerate() {
         let mut values = Vec::with_capacity(chunk.len() * 5);
@@ -1153,7 +1153,7 @@ fn sort_directory_files(
     }
     // Match shared parseDurationBound/wholeDuration: positive playable durations
     // and user bounds are compared in displayed whole-second buckets.
-    let duration = crate::track_sort_sql::expression("duration", "metadata")
+    let duration = burrata_store::track_sort_sql::expression("duration", "metadata")
         .expect("shared duration expression");
     let predicate = format!(
         "(?1 IS NULL OR ({duration})>=?1) AND (?2 IS NULL OR ({duration})<=?2) AND instr(search_text,?3)>0"
@@ -1173,7 +1173,7 @@ fn sort_directory_files(
     let expression = if matches!(field, "filename" | "sourceOrder") {
         "name COLLATE BINARY".to_owned()
     } else {
-        crate::track_sort_sql::expression(field, "metadata")
+        burrata_store::track_sort_sql::expression(field, "metadata")
             .ok_or("Unsupported directory sort field")?
     };
     let direction = if descending { "DESC" } else { "ASC" };
@@ -1418,7 +1418,7 @@ mod tests {
         let root = temp_path.join("music");
         fs::create_dir(&root).unwrap();
         let manager = DirectoryBrowser::new(Arc::new(
-            crate::storage_open::open_store(&temp_path.join("library.sqlite")).unwrap(),
+            crate::test_support::open_store(&temp_path.join("library.sqlite")).unwrap(),
         ));
         let registered = manager.add_root(root.to_str().unwrap()).unwrap();
         (temp, manager, registered)
