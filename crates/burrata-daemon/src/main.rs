@@ -258,8 +258,20 @@ async fn main() -> ExitCode {
     if daemon.web.ui_dir.is_some() {
         eprintln!("burrata-daemon serving the web UI; run `burrata-daemon pair` to pair a browser");
     }
-    termination().await;
-    eprintln!("burrata-daemon: shutting down");
+    let restart = daemon.restart.clone();
+    let restarting = tokio::select! {
+        _ = termination() => false,
+        _ = restart.wait() => true,
+    };
+    if restarting {
+        eprintln!("burrata-daemon: restarting to apply a restored backup (exit status 75)");
+    } else {
+        eprintln!("burrata-daemon: shutting down");
+    }
     daemon.shutdown().await;
-    ExitCode::SUCCESS
+    if restarting {
+        ExitCode::from(burrata_daemon::backups::RESTART_EXIT_CODE)
+    } else {
+        ExitCode::SUCCESS
+    }
 }

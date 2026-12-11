@@ -861,6 +861,9 @@ data commands (read-only):
   roots [list]                music folder roots; roots ls <rootId> [relativePath] lists sub-folders;
                               roots scan-status <jobId>
   files check                 are the registered library files where they should be
+  backup status [jobId]       the running (or a given) backup or restore job
+  backup estimate [--media]   size estimate; backup list: scheduled backups; backup schedule: the schedule
+  backup inspect <path>       verify an archive (returns a previewId); backup restore-preview <previewId> --mode M --components a,b
   files relocate-preview <oldRoot> <newRoot>   where moved files would be re-linked
   files undo-info             the last relocation batch that can be undone
   note get <target>           one note, or note get --track <trackId> [--playlist ID --position N]
@@ -877,6 +880,11 @@ mutating or library-caching commands (refused with --read-only; release, artist 
   bookmarks delete <id> [--dry-run]              delete a bookmark
   roots add <path> | roots remove <rootId> [--dry-run]   register or drop a music folder root
   roots scan <rootId> [--dry-run] | roots scan-cancel <jobId>   index a root in the background
+  backup create [path] [--media] [--dry-run]    back up library, settings and history (poll: backup status)
+  backup cancel <jobId> | backup schedule-set [--enable|--disable] [--dest DIR] [--interval daily|weekly|custom]
+                        [--days N] [--media|--no-media] [--keep-daily N] [--keep-weekly N] [--dry-run]
+  backup restore <previewId> --mode merge|replace --components a,b,c [--token T] [--dry-run]
+                        destructive, local only: --dry-run first, then repeat with the --token it prints
   files locate <trackId> <assetId> <path> [--dry-run]   re-point a missing file at a copy
   files forget <trackId> <assetId> [--dry-run]          drop the record of a gone file
   files relocate <oldRoot> <newRoot> [--dry-run]        re-link files after a folder moved
@@ -1226,6 +1234,187 @@ fn parse_watches(rest: &[String]) -> Result<Action, String> {
         other => Err(format!(
             "unknown watches action {other}; use list, queue, pause, resume, check or cancel"
         )),
+    }
+}
+
+/// `backup status|estimate|list|schedule|inspect|restore-preview` (read) and
+/// `backup create|cancel|schedule-set|restore` (mutating).
+fn parse_backup(rest: &[String]) -> Result<Action, String> {
+    let (verb, tail) = rest.split_first().ok_or(
+        "backup needs status, estimate, list, schedule, inspect, restore-preview, create, cancel, schedule-set or restore",
+    )?;
+    let o = parse_opts(
+        tail,
+        &[
+            "--dest",
+            "--interval",
+            "--days",
+            "--keep-daily",
+            "--keep-weekly",
+            "--mode",
+            "--components",
+            "--token",
+        ],
+        &[
+            "--media",
+            "--no-media",
+            "--enable",
+            "--disable",
+            "--dry-run",
+        ],
+    )?;
+    let mut m = Map::new();
+    let dry = o.has("--dry-run");
+    let none = |what: &str| -> Result<(), String> {
+        if o.pos.is_empty() {
+            Ok(())
+        } else {
+            Err(format!("backup {what} takes no arguments"))
+        }
+    };
+    let read_only = || -> Result<(), String> {
+        if dry {
+            Err(format!(
+                "backup {verb} is read only; --dry-run does not apply"
+            ))
+        } else {
+            Ok(())
+        }
+    };
+    match verb.as_str() {
+        "status" => {
+            read_only()?;
+            if o.pos.len() > 1 {
+                return Err("usage: backup status [jobId]".into());
+            }
+            if let Some(id) = o.pos.first() {
+                m.insert("jobId".into(), json!(id));
+            }
+            Ok(query("get_backup_job", m, Shape::Record, true, None))
+        }
+        "estimate" => {
+            read_only()?;
+            none("estimate")?;
+            if o.has("--media") {
+                m.insert("includeMedia".into(), json!(true));
+            }
+            Ok(query("estimate_backup", m, Shape::Record, true, None))
+        }
+        "list" => {
+            read_only()?;
+            none("list")?;
+            Ok(query("list_backups", m, Shape::Record, true, None))
+        }
+        "schedule" => {
+            read_only()?;
+            none("schedule")?;
+            Ok(query("get_backup_schedule", m, Shape::Record, true, None))
+        }
+        "inspect" => {
+            read_only()?;
+            if o.pos.len() != 1 {
+                return Err("usage: backup inspect <path>".into());
+            }
+            m.insert("path".into(), json!(o.pos[0]));
+            Ok(query("inspect_backup", m, Shape::Record, true, None))
+        }
+        "restore-preview" | "restore" => {
+            if o.pos.len() != 1 {
+                return Err(format!(
+                    "usage: backup {verb} <previewId> --mode merge|replace --components a,b,c"
+                ));
+            }
+            let mode = o.val("--mode").ok_or("--mode merge|replace is required")?;
+            let components = o
+                .val("--components")
+                .ok_or("--components needs a comma-separated list of component ids")?;
+            m.insert("previewId".into(), json!(o.pos[0]));
+            m.insert("mode".into(), json!(mode));
+            m.insert(
+                "componentIds".into(),
+                json!(components
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|id| !id.is_empty())
+                    .collect::<Vec<_>>()),
+            );
+            if verb == "restore-preview" {
+                read_only()?;
+                return Ok(query(
+                    "preview_backup_restore",
+                    m,
+                    Shape::Record,
+                    true,
+                    None,
+                ));
+            }
+            insert_opt(&mut m, "confirmationToken", o.val("--token"));
+            if dry {
+                m.insert("dryRun".into(), json!(true));
+            }
+            Ok(mutating("restore_backup", Value::Object(m)))
+        }
+        "create" => {
+            if o.pos.len() > 1 {
+                return Err("usage: backup create [path] [--media] [--dry-run]".into());
+            }
+            if let Some(path) = o.pos.first() {
+                m.insert("path".into(), json!(path));
+            }
+            if o.has("--media") {
+                m.insert("includeMedia".into(), json!(true));
+            }
+            if dry {
+                m.insert("dryRun".into(), json!(true));
+            }
+            Ok(mutating("create_backup", Value::Object(m)))
+        }
+        "cancel" => {
+            read_only()?;
+            if o.pos.len() != 1 {
+                return Err("usage: backup cancel <jobId>".into());
+            }
+            m.insert("jobId".into(), json!(o.pos[0]));
+            Ok(mutating("cancel_backup_job", Value::Object(m)))
+        }
+        "schedule-set" => {
+            none("schedule-set")?;
+            if o.has("--enable") && o.has("--disable") {
+                return Err("choose --enable or --disable".into());
+            }
+            if o.has("--media") && o.has("--no-media") {
+                return Err("choose --media or --no-media".into());
+            }
+            if o.has("--enable") || o.has("--disable") {
+                m.insert("enabled".into(), json!(o.has("--enable")));
+            }
+            if o.has("--media") || o.has("--no-media") {
+                m.insert("includeMedia".into(), json!(o.has("--media")));
+            }
+            insert_opt(&mut m, "destination", o.val("--dest"));
+            insert_opt(&mut m, "interval", o.val("--interval"));
+            insert_num(&mut m, "intervalDays", "--days", o.val("--days"))?;
+            insert_num(
+                &mut m,
+                "retentionDaily",
+                "--keep-daily",
+                o.val("--keep-daily"),
+            )?;
+            insert_num(
+                &mut m,
+                "retentionWeekly",
+                "--keep-weekly",
+                o.val("--keep-weekly"),
+            )?;
+            if m.is_empty() && !dry {
+                return Err("backup schedule-set needs at least one option".into());
+            }
+            if dry {
+                m.insert("dryRun".into(), json!(true));
+            }
+            Ok(mutating("set_backup_schedule", Value::Object(m)))
+        }
+        other => Err(format!("unknown backup action {other}")),
     }
 }
 
@@ -1827,6 +2016,7 @@ fn parse_command(cmd: &str, rest: &[String], g: &Globals) -> Result<Action, Stri
         "note" | "notes" => parse_note(rest, g)?,
         "bookmarks" | "bookmark" => parse_bookmarks(rest, g)?,
         "watches" | "watch" => parse_watches(rest)?,
+        "backup" | "backups" => parse_backup(rest)?,
         "roots" => parse_roots(rest)?,
         "files" => parse_files(rest)?,
         "deps" | "dependencies" => {
@@ -2962,6 +3152,98 @@ mod tests {
             &["watches", "queue"],
             &["watches", "frob"],
             &["watches", "list", "--dry-run"],
+        ] {
+            assert!(parse_args(&s(bad), None).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn backup_commands_parse() {
+        assert_eq!(call_of(&["backup", "status"]).tool, "get_backup_job");
+        assert_eq!(
+            call_of(&["backup", "status", "j1"]).args,
+            json!({"jobId":"j1"})
+        );
+        assert_eq!(
+            call_of(&["backup", "estimate", "--media"]).args,
+            json!({"includeMedia":true})
+        );
+        assert_eq!(call_of(&["backup", "list"]).tool, "list_backups");
+        assert_eq!(call_of(&["backup", "schedule"]).tool, "get_backup_schedule");
+        assert_eq!(
+            call_of(&["backup", "inspect", "/a.burrata-backup"]).tool,
+            "inspect_backup"
+        );
+        let create = call_of(&["backup", "create", "/x", "--media", "--dry-run"]);
+        assert_eq!(create.tool, "create_backup");
+        assert_eq!(
+            create.args,
+            json!({"path":"/x","includeMedia":true,"dryRun":true})
+        );
+        assert!(is_mutating(&action_of(&["backup", "create"])));
+        assert!(!is_mutating(&action_of(&["backup", "status"])));
+        let set = call_of(&[
+            "backup",
+            "schedule-set",
+            "--enable",
+            "--dest",
+            "/d",
+            "--days",
+            "3",
+            "--no-media",
+        ]);
+        assert_eq!(
+            set.args,
+            json!({"enabled":true,"includeMedia":false,"destination":"/d","intervalDays":3})
+        );
+        let restore = call_of(&[
+            "backup",
+            "restore",
+            "p1",
+            "--mode",
+            "replace",
+            "--components",
+            "library,history",
+            "--token",
+            "tk",
+        ]);
+        assert_eq!(restore.tool, "restore_backup");
+        assert_eq!(
+            restore.args,
+            json!({"previewId":"p1","mode":"replace","componentIds":["library","history"],"confirmationToken":"tk"})
+        );
+        assert!(is_mutating(&action_of(&[
+            "backup",
+            "restore",
+            "p1",
+            "--mode",
+            "merge",
+            "--components",
+            "library",
+            "--dry-run"
+        ])));
+        assert_eq!(
+            call_of(&[
+                "backup",
+                "restore-preview",
+                "p1",
+                "--mode",
+                "merge",
+                "--components",
+                "library"
+            ])
+            .tool,
+            "preview_backup_restore"
+        );
+        for bad in [
+            &["backup"][..],
+            &["backup", "frob"],
+            &["backup", "inspect"],
+            &["backup", "restore", "p1"],
+            &["backup", "schedule-set"],
+            &["backup", "schedule-set", "--enable", "--disable"],
+            &["backup", "status", "--dry-run"],
+            &["backup", "cancel"],
         ] {
             assert!(parse_args(&s(bad), None).is_err(), "{bad:?}");
         }

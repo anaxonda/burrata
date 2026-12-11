@@ -12,6 +12,7 @@ pub mod args;
 pub mod artist_support;
 pub mod auth;
 mod autotag_host;
+pub mod backups;
 pub mod catalog;
 pub mod connectors;
 mod ctx;

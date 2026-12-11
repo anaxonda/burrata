@@ -6,7 +6,15 @@ pub mod analysis;
 pub mod analysis_selection;
 pub mod analysis_stream_selection;
 pub mod autotag;
+pub mod backup;
+pub mod backup_archive;
+pub mod backup_auxiliary;
+pub mod backup_frontend_preferences;
+pub mod backup_manager;
+pub mod backup_staging;
+pub mod backup_state;
 pub mod decoder_worker;
+pub mod factory_reset;
 pub mod failure_log;
 pub mod failure_text;
 pub mod host;
@@ -40,7 +48,16 @@ pub mod recording_match_aliases;
 pub mod recording_timing_identity;
 pub mod remote_player;
 pub mod restore_work_policy;
+pub mod storage_open;
 pub mod stream_analysis;
+
+// Facade paths used by the backup modules moved from the app crate.
+pub(crate) use burrata_core::{models, portable_playlist};
+pub(crate) use burrata_providers::{
+    acquisition, artists, catalog_artist_corroboration, connections, lyrics, lyrics_discovery,
+    media, playing_track_detections,
+};
+pub(crate) use burrata_store::{spotify_mb_crosswalk, storage};
 
 /// Unit tests have no Tauri setup: install a shared multi-thread runtime handle
 /// (idempotent) so engine spawns run off the test thread.
@@ -71,4 +88,32 @@ pub(crate) fn open_test_store(
         path,
         std::sync::Arc::new(burrata_store::hooks::NoopStoreHooks),
     )
+}
+
+/// Test sink that records every emitted event in order.
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct RecordingEventSink {
+    events: std::sync::Mutex<Vec<(String, serde_json::Value)>>,
+}
+
+#[cfg(test)]
+impl RecordingEventSink {
+    pub(crate) fn new() -> std::sync::Arc<Self> {
+        std::sync::Arc::new(Self::default())
+    }
+
+    pub(crate) fn events(&self) -> Vec<(String, serde_json::Value)> {
+        self.events.lock().unwrap().clone()
+    }
+}
+
+#[cfg(test)]
+impl burrata_core::event_sink::EventSink for RecordingEventSink {
+    fn emit_json(&self, event: &str, payload: serde_json::Value) {
+        self.events
+            .lock()
+            .unwrap()
+            .push((event.to_owned(), payload));
+    }
 }

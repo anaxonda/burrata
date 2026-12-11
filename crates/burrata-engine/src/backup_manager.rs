@@ -1,6 +1,5 @@
 //! Backup jobs, archive previews, opt-in scheduling, and cold-start restore.
 
-use crate::app_context::{AppContext, EventSink};
 use crate::{
     backup::BackupMediaSummary,
     backup_archive::{
@@ -18,6 +17,7 @@ use crate::{
     playback_history::PlaybackHistory,
     storage::{RestorePermit, Store, StoreRestoreFreeze},
 };
+use burrata_core::event_sink::EventSink;
 use chrono::{DateTime, Datelike, Duration, Utc};
 use rusqlite::OptionalExtension;
 use serde::{Deserialize, Serialize};
@@ -361,6 +361,53 @@ struct OwnedArchive {
     destination: PathBuf,
 }
 
+/// One scheduled (automatic) archive the manager owns, as listed to callers.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArchiveListing {
+    pub file_name: String,
+    pub created_at: String,
+    pub cadence: String,
+    pub present: bool,
+    pub size_bytes: Option<u64>,
+}
+
+/// What a restore needs from its host: events, and a restart once a restore
+/// is staged (the staged profile is applied at the next start).
+pub trait RestoreHost: Send + Sync + 'static {
+    fn events(&self) -> Arc<dyn EventSink>;
+    /// Restart the process (the desktop app restarts itself; a daemon exits
+    /// so its supervisor starts it again).
+    fn restart(&self);
+}
+
+/// Host-specific behaviour of the backup manager.
+#[derive(Clone)]
+pub struct BackupHooks {
+    /// Version recorded in archives and previews.
+    pub app_version: &'static str,
+    /// Progress of the host's playlist-enrichment worker (the restore review
+    /// gate reports it).
+    pub enrichment_progress:
+        Arc<dyn Fn(&Store) -> crate::restore_work_policy::AutomaticWorkProgress + Send + Sync>,
+    /// Carry the current media-server connection into a staged restore.
+    pub preserve_connection: Arc<dyn Fn(&Store, &Store) -> Result<(), String> + Send + Sync>,
+    /// No webview to ask for preferences or playback state: a checkpoint is
+    /// taken from the native engine (when there is one) and the library alone.
+    pub headless: bool,
+}
+
+impl Default for BackupHooks {
+    fn default() -> Self {
+        Self {
+            app_version: env!("CARGO_PKG_VERSION"),
+            enrichment_progress: Arc::new(crate::restore_work_policy::no_enrichment_progress),
+            preserve_connection: Arc::new(|_, _| Ok(())),
+            headless: false,
+        }
+    }
+}
+
 pub struct BackupManager {
     data_dir: PathBuf,
     store: Arc<Store>,
@@ -374,6 +421,7 @@ pub struct BackupManager {
     schedule_job_running: AtomicBool,
     active_job: Mutex<Option<String>>,
     restore_freeze: Mutex<Option<RestoreFreeze>>,
+    hooks: BackupHooks,
 }
 
 impl BackupManager {
@@ -404,6 +452,18 @@ impl BackupManager {
         Self::build(data_dir, store, history, Some(playback), staging)
     }
 
+    /// A manager over an already opened staging directory, with or without a
+    /// playback engine (a daemon started without one still backs up).
+    pub fn with_optional_playback_and_staging(
+        data_dir: PathBuf,
+        store: Arc<Store>,
+        history: Arc<PlaybackHistory>,
+        playback: Option<Arc<PlaybackService>>,
+        staging: BackupStaging,
+    ) -> Self {
+        Self::build(data_dir, store, history, playback, staging)
+    }
+
     fn build(
         data_dir: PathBuf,
         store: Arc<Store>,
@@ -424,7 +484,15 @@ impl BackupManager {
             schedule_job_running: AtomicBool::new(false),
             active_job: Mutex::new(None),
             restore_freeze: Mutex::new(None),
+            hooks: BackupHooks::default(),
         }
+    }
+
+    /// Host-specific behaviour (app version, enrichment progress, connection
+    /// carry-over, headless checkpoints). Call before the manager is shared.
+    pub fn with_hooks(mut self, hooks: BackupHooks) -> Self {
+        self.hooks = hooks;
+        self
     }
 
     /// Capture both live SQLite databases under a deterministic lock order,
@@ -585,6 +653,23 @@ impl BackupManager {
         include_playback: bool,
         restore_purpose: bool,
     ) -> Result<(BackupStateOptions, Option<PlaybackBackupCheckpoint>), String> {
+        if self.hooks.headless {
+            // No webview: there are no frontend preferences or webview
+            // playback to capture. The native engine (when one runs) still
+            // checkpoints its queue and session.
+            let native = match (&self.playback, include_playback) {
+                (Some(playback), true) => Some(playback.checkpoint_for_backup()?)
+                    .filter(|checkpoint| checkpoint.engine == "native"),
+                _ => None,
+            };
+            return Ok((
+                BackupStateOptions {
+                    webview_playback: None,
+                    frontend_preferences: Some(serde_json::json!({})),
+                },
+                native,
+            ));
+        }
         let playback = self
             .playback
             .as_ref()
@@ -1303,7 +1388,7 @@ impl BackupManager {
         self.trim_finished_jobs();
         let manager = self.clone();
         let task_id = job_id.clone();
-        tauri::async_runtime::spawn_blocking(move || {
+        burrata_core::rt::spawn_blocking(move || {
             manager.run_create(
                 app.as_ref(),
                 &task_id,
@@ -1393,7 +1478,7 @@ impl BackupManager {
                 &auxiliary_inputs,
                 media_summary,
                 destination,
-                env!("CARGO_PKG_VERSION"),
+                self.hooks.app_version,
                 snapshot_id,
                 &job.cancel,
                 Some(&mut progress),
@@ -1567,8 +1652,42 @@ impl BackupManager {
             status.completed = completed;
             status.total = total;
             status.message = message;
-            crate::app_context::emit(app, "backup-progress", &*status);
+            burrata_core::event_sink::emit(app, "backup-progress", &*status);
         }
+    }
+
+    /// Scheduled archives recorded by this profile, newest first. Only
+    /// archives the manager itself wrote are listed.
+    pub fn list_archives(&self) -> Result<Vec<ArchiveListing>, String> {
+        let mut owned: Vec<OwnedArchive> = self
+            .store
+            .get_json_preference(OWNED_ARCHIVES_KEY)?
+            .map(serde_json::from_value)
+            .transpose()
+            .map_err(|e| e.to_string())?
+            .unwrap_or_default();
+        owned.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+        Ok(owned
+            .into_iter()
+            .map(|row| {
+                let size = fs::metadata(row.destination.join(&row.file_name))
+                    .ok()
+                    .filter(|meta| meta.is_file())
+                    .map(|meta| meta.len());
+                ArchiveListing {
+                    file_name: row.file_name,
+                    created_at: row.created_at,
+                    cadence: row.cadence,
+                    present: size.is_some(),
+                    size_bytes: size,
+                }
+            })
+            .collect())
+    }
+
+    /// The directory backups default to (inside the profile's data directory).
+    pub fn data_dir(&self) -> &Path {
+        &self.data_dir
     }
 
     pub fn get_schedule(&self) -> Result<BackupSchedule, String> {
@@ -1683,7 +1802,7 @@ impl BackupManager {
 
     pub fn start_scheduler(self: &Arc<Self>, app: Arc<dyn EventSink>) {
         let manager = self.clone();
-        tauri::async_runtime::spawn(async move {
+        burrata_core::rt::spawn(async move {
             let mut interval = tokio::time::interval(std::time::Duration::from_secs(60));
             interval.tick().await;
             loop {
@@ -1718,7 +1837,7 @@ impl BackupManager {
                         }
                     };
                 let manager_for_wait = manager.clone();
-                tauri::async_runtime::spawn(async move {
+                burrata_core::rt::spawn(async move {
                     loop {
                         tokio::time::sleep(std::time::Duration::from_secs(2)).await;
                         match manager_for_wait.status(&job_id).map(|status| status.state) {
@@ -1788,7 +1907,7 @@ impl BackupManager {
         Ok(())
     }
 
-    pub(crate) fn stage_factory_reset(&self, protected_paths: &[PathBuf]) -> Result<(), String> {
+    pub fn stage_factory_reset(&self, protected_paths: &[PathBuf]) -> Result<(), String> {
         const RESET: &str = "factory-reset";
         self.reserve_job(RESET)?;
         let result = pending_restore_exists(&self.data_dir).and_then(|pending| {
@@ -1934,7 +2053,7 @@ impl BackupManager {
     }
 }
 
-pub(crate) fn pending_restore_exists(data_dir: &Path) -> Result<bool, String> {
+pub fn pending_restore_exists(data_dir: &Path) -> Result<bool, String> {
     match fs::symlink_metadata(data_dir.join(PENDING_RESTORE_FILE)) {
         Ok(_) => Ok(true),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
@@ -1961,7 +2080,7 @@ fn hash_file_cancellable(path: &Path, canceled: &AtomicBool) -> Result<String, S
     Ok(format!("{:x}", hasher.finalize()))
 }
 
-pub(crate) use burrata_providers::playback_util::free_bytes_available;
+pub use burrata_providers::playback_util::free_bytes_available;
 
 fn sqlite_user_version(path: &Path) -> Result<u32, String> {
     let connection =
@@ -3098,7 +3217,7 @@ fn validate_installed_pair(data_dir: &Path) -> Result<(), String> {
 impl BackupManager {
     pub fn start_restore(
         self: &Arc<Self>,
-        app: Arc<dyn AppContext>,
+        app: Arc<dyn RestoreHost>,
         preview_id: String,
         request: RestoreRequest,
     ) -> Result<String, String> {
@@ -3189,7 +3308,7 @@ impl BackupManager {
         self.trim_finished_jobs();
         let manager = self.clone();
         let task_id = job_id.clone();
-        tauri::async_runtime::spawn_blocking(move || {
+        burrata_core::rt::spawn_blocking(move || {
             manager.run_restore(app.as_ref(), &task_id, job, &preview_id, request)
         });
         Ok(job_id)
@@ -3197,7 +3316,7 @@ impl BackupManager {
 
     fn run_restore(
         &self,
-        app: &dyn AppContext,
+        app: &dyn RestoreHost,
         job_id: &str,
         job: Arc<JobRecord>,
         preview_id: &str,
@@ -3321,7 +3440,7 @@ impl BackupManager {
                 omitted: self.store.list_assets()?.len() as u64,
             },
             &recovery_path,
-            env!("CARGO_PKG_VERSION"),
+            self.hooks.app_version,
             recovery_snapshot_id,
             &job.cancel,
             None,
@@ -3440,8 +3559,12 @@ impl BackupManager {
         let staged_database = stage_dir.join("burrata.sqlite");
         let staged_store =
             crate::storage_open::open_store(&staged_database).map_err(|error| error.to_string())?;
-        crate::restore_work_policy::pause_all_after_restore(&staged_store, &snapshot_id)?;
-        preserve_current_machine_state(&self.store, &staged_store)?;
+        crate::restore_work_policy::pause_all_after_restore(
+            &staged_store,
+            &snapshot_id,
+            self.hooks.enrichment_progress.as_ref(),
+        )?;
+        preserve_current_machine_state(&self.store, &staged_store, &self.hooks)?;
         let native_playback_engine = true;
         if options.include_playback {
             staged_store.set_json_preference("playbackEngine.v1", &serde_json::json!("native"))?;
@@ -3639,7 +3762,11 @@ fn checkpoint_restore_database(path: &Path) -> Result<(), String> {
 /// configuration from the profile that initiated the restore. Never copy
 /// arbitrary preference rows: several of them contain credentials, tokens,
 /// caches, or transient session state.
-fn preserve_current_machine_state(current: &Store, staged: &Store) -> Result<(), String> {
+fn preserve_current_machine_state(
+    current: &Store,
+    staged: &Store,
+    hooks: &BackupHooks,
+) -> Result<(), String> {
     let current_settings = current.settings()?;
     let mut staged_settings = staged.settings()?;
     staged_settings.music_directory = current_settings.music_directory;
@@ -3662,7 +3789,7 @@ fn preserve_current_machine_state(current: &Store, staged: &Store) -> Result<(),
         let safe = serde_json::to_value(typed).map_err(|error| error.to_string())?;
         staged.set_json_preference("connections", &safe)?;
     }
-    crate::subsonic::preserve_current_connection(current, staged)?;
+    (hooks.preserve_connection)(current, staged)?;
 
     if let Some(raw) = current.get_json_preference("connections_session_only")? {
         let accepted = [
@@ -4551,7 +4678,7 @@ mod tests {
     fn update_emits_backup_progress_through_event_sink() {
         let data = tempfile::tempdir().unwrap();
         let manager = create_manager(data.path());
-        let sink = crate::app_context::RecordingEventSink::new();
+        let sink = crate::RecordingEventSink::new();
         let job = JobRecord {
             cancel: Arc::new(AtomicBool::new(false)),
             status: Mutex::new(BackupJobStatus::new("job-1".into(), false)),
@@ -4825,7 +4952,7 @@ mod tests {
         .unwrap();
         let staged =
             crate::storage_open::open_store(&stage_dir.path().join("burrata.sqlite")).unwrap();
-        preserve_current_machine_state(&current, &staged).unwrap();
+        preserve_current_machine_state(&current, &staged, &BackupHooks::default()).unwrap();
 
         assert!(staged
             .get_library_track("local:archive-track")
@@ -5061,7 +5188,7 @@ mod tests {
         .unwrap();
         let staged_database = stage_dir.path().join("burrata.sqlite");
         let staged = crate::storage_open::open_store(&staged_database).unwrap();
-        preserve_current_machine_state(&manager.store, &staged).unwrap();
+        preserve_current_machine_state(&manager.store, &staged, &BackupHooks::default()).unwrap();
         drop(staged);
         checkpoint_restore_database(&staged_database).unwrap();
 
@@ -5618,7 +5745,11 @@ mod tests {
             .get_json_preference(crate::restore_work_policy::PREFERENCE_KEY)
             .unwrap()
             .is_none());
-        let policy = crate::restore_work_policy::state(&manager.store).unwrap();
+        let policy = crate::restore_work_policy::state(
+            &manager.store,
+            &crate::restore_work_policy::no_enrichment_progress,
+        )
+        .unwrap();
         assert!(!policy.review_required);
         assert!(policy.categories.iter().all(|category| !category.paused));
     }
@@ -5684,7 +5815,11 @@ mod tests {
                 .get("burrata.stream-media-analysis-enabled.v1"),
             Some(&Value::Bool(true))
         );
-        let policy = crate::restore_work_policy::state(&manager.store).unwrap();
+        let policy = crate::restore_work_policy::state(
+            &manager.store,
+            &crate::restore_work_policy::no_enrichment_progress,
+        )
+        .unwrap();
         assert!(policy.review_required);
         assert_eq!(
             policy

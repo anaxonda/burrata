@@ -39,7 +39,8 @@ pub(crate) fn strip_host_paths(value: &mut Value) {
         Value::Object(object) => {
             object.retain(|key, value| {
                 let k = key.to_ascii_lowercase();
-                let host_key = (k.contains("path") && !k.ends_with("relativepath"))
+                let host_key = k == "destination"
+                    || (k.contains("path") && !k.ends_with("relativepath"))
                     || k.ends_with("root")
                     || k.contains("directory") && !k.ends_with("directories")
                     || k.ends_with("folder")

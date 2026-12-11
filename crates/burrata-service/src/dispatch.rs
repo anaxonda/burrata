@@ -595,7 +595,10 @@ mod tests {
                 "undo_relocate_assets",
                 "add_directory_root",
                 "remove_directory_root",
-                "start_directory_scan"
+                "start_directory_scan",
+                "create_backup",
+                "set_backup_schedule",
+                "restore_backup"
             ]
         );
         let mock = Mock::default();

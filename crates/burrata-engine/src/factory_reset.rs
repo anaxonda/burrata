@@ -34,7 +34,7 @@ const DIRECTORIES: &[&str] = &[
 
 #[derive(Clone, Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct Status {
+pub struct Status {
     reset_id: Option<Uuid>,
     warning: Option<String>,
 }
@@ -57,12 +57,12 @@ enum Phase {
     Failed { warning: String },
 }
 
-pub(crate) enum Startup {
+pub enum Startup {
     Idle,
     ApplyCredentials { quarantine: PathBuf },
 }
 
-pub(crate) fn validate_confirmation(confirmation: &str) -> Result<(), String> {
+pub fn validate_confirmation(confirmation: &str) -> Result<(), String> {
     if confirmation == "RESET" {
         Ok(())
     } else {
@@ -70,7 +70,7 @@ pub(crate) fn validate_confirmation(confirmation: &str) -> Result<(), String> {
     }
 }
 
-pub(crate) fn stage(profile: &Path, protected_paths: &[PathBuf]) -> Result<(), String> {
+pub fn stage(profile: &Path, protected_paths: &[PathBuf]) -> Result<(), String> {
     for path in protected_paths {
         // Check both the configured name and its resolved location when it
         // exists. Existing download/backup folders cannot be part of the reset.
@@ -105,7 +105,7 @@ pub(crate) fn stage(profile: &Path, protected_paths: &[PathBuf]) -> Result<(), S
     )
 }
 
-pub(crate) fn prepare_startup(profile: &Path, restore_pending: bool) -> Result<Startup, String> {
+pub fn prepare_startup(profile: &Path, restore_pending: bool) -> Result<Startup, String> {
     let Some(mut journal) = read_journal(profile)? else {
         return Ok(Startup::Idle);
     };
@@ -174,7 +174,7 @@ fn fail(profile: &Path, journal: &mut Journal, warning: String) -> Result<Startu
     Ok(Startup::Idle)
 }
 
-pub(crate) fn finish(profile: &Path, warnings: Vec<String>) -> Result<(), String> {
+pub fn finish(profile: &Path, warnings: Vec<String>) -> Result<(), String> {
     let mut journal = read_journal(profile)?.ok_or("Factory reset startup marker is missing.")?;
     if !matches!(journal.phase, Phase::Applied) {
         return Err("Factory reset startup marker is in an unexpected state.".into());
@@ -238,7 +238,7 @@ fn joined_warning(warnings: &[String]) -> Option<String> {
     (!warnings.is_empty()).then(|| warnings.join(" "))
 }
 
-pub(crate) fn status(profile: &Path) -> Result<Status, String> {
+pub fn status(profile: &Path) -> Result<Status, String> {
     let Some(journal) = read_journal(profile)? else {
         return Ok(Status::default());
     };
@@ -255,7 +255,7 @@ pub(crate) fn status(profile: &Path) -> Result<Status, String> {
     })
 }
 
-pub(crate) fn acknowledge(profile: &Path, reset_id: Uuid) -> Result<(), String> {
+pub fn acknowledge(profile: &Path, reset_id: Uuid) -> Result<(), String> {
     let Some(journal) = read_journal(profile)? else {
         return Ok(());
     };
@@ -389,7 +389,7 @@ fn protect_user_files(directory: &Path) -> Result<(), String> {
                 .is_some_and(|ext| {
                     ext.eq_ignore_ascii_case("burrata-backup") || ext.eq_ignore_ascii_case("zip")
                 });
-            if archive || crate::is_supported_import_audio(&path) {
+            if archive || burrata_core::file_identity::is_supported_import_audio(&path) {
                 return Err(format!("Move the music file or backup outside Burrata's reset folders before retrying: {}", path.display()));
             }
             if kind.is_dir() {

@@ -70,7 +70,7 @@ const MAX_ARCHIVE_BYTES: u64 = MAX_TOTAL_UNCOMPRESSED_BYTES + 64 * 1024 * 1024;
 /// Sync directory metadata where the platform supports opening directories as
 /// files. Windows does not expose a portable directory-flush operation through
 /// std, so callers still sync each file and use same-directory atomic renames.
-pub(crate) fn sync_directory(path: &Path) -> io::Result<()> {
+pub fn sync_directory(path: &Path) -> io::Result<()> {
     #[cfg(unix)]
     {
         File::open(path)?.sync_all()

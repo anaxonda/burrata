@@ -13,8 +13,8 @@
 //!   `remoteManage`, in two steps. A `dryRun` call returns a
 //!   `confirmationToken` bound to the tool, the arguments and the token, valid
 //!   [`CONFIRMATION_TTL`] and usable once; the real call must echo it.
-//! - **Catastrophic actions** (factory reset, wipe library, delete all
-//!   downloads, account removal): never remote, whatever the token:
+//! - **Catastrophic actions** (factory reset, restoring a backup, wipe
+//!   library, delete all downloads, account removal): never remote, whatever the token:
 //!   `REMOTE_FORBIDDEN`.
 //! - Every remote call is audited with the token's name ([`RemoteAudit`]).
 use crate::tokens::{Device, Tier};
@@ -46,6 +46,7 @@ pub enum Class {
 }
 
 const CATASTROPHIC_NAMES: &[&str] = &[
+    "restore_backup",
     "factory_reset",
     "reset_profile",
     "wipe_library",
@@ -363,12 +364,16 @@ mod tests {
         ] {
             assert!(deletions.contains(&expected), "{expected} in {deletions:?}");
         }
-        // Nothing in the registry today is catastrophic; the names are
-        // refused regardless, and a new command matching them would be too.
-        assert!(registry()
+        // Only restore_backup (it replaces the whole profile) is catastrophic
+        // today; the other names are refused regardless, and a new command
+        // matching them would be too.
+        let catastrophic: Vec<_> = registry()
             .list()
             .iter()
-            .all(|s| classify(s) != Class::Catastrophic));
+            .filter(|s| classify(s) == Class::Catastrophic)
+            .map(|s| s.name.as_str())
+            .collect();
+        assert_eq!(catastrophic, ["restore_backup"]);
         for name in [
             "factory_reset",
             "wipe_library",
