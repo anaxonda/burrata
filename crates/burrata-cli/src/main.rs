@@ -662,10 +662,13 @@ impl From<&str> for CliError {
 
 // ---------- Requests ----------
 
-#[derive(Debug, PartialEq, Clone)]
+#[derive(Debug, PartialEq, Clone, Default)]
 struct Call {
     tool: String,
     args: Value,
+    /// Envelope-level fields (siblings of `name` and `arguments`):
+    /// `dryRun` and `confirmationToken` of a remote two-step deletion.
+    envelope: Map<String, Value>,
 }
 
 /// Parse `--arg key=value`: value is JSON when it parses as such, else a string.
@@ -696,6 +699,7 @@ fn build_generic(tool: &str, json_arg: Option<&str>, kvs: &[String]) -> Result<C
     Ok(Call {
         tool: tool.to_string(),
         args: Value::Object(map),
+        envelope: Map::new(),
     })
 }
 
@@ -931,7 +935,13 @@ other:
   events [--names a,b]        stream app events (Server-Sent Events) until Ctrl-C;
                               --format json prints each event as one JSON line,
                               compact (default) prints `seq name payload`
-  call <tool> [--json JSON] [--arg key=value ...]
+  call <tool> [--json JSON] [--arg key=value ...] [--dry-run] [--confirmation-token T]
+                              --dry-run and --confirmation-token are the envelope
+                              fields of a remote two-step deletion (admin token):
+                              `call cancel_download --arg jobId=J --dry-run` prints a
+                              confirmationToken; repeat without --dry-run and with
+                              --confirmation-token. (A tool's own dryRun argument is
+                              still --arg dryRun=true.)
   help
 exit codes: 0 ok, 2 usage, 3 app not running/unreachable, 4 tool error";
 
@@ -1014,6 +1024,7 @@ fn query(
         call: Call {
             tool: tool.into(),
             args: Value::Object(args),
+            ..Default::default()
         },
         shape,
         server_paged,
@@ -2319,6 +2330,7 @@ fn mutating(tool: &str, args: Value) -> Action {
         call: Call {
             tool: tool.into(),
             args,
+            ..Default::default()
         },
         shape: Shape::Record,
         server_paged: true,
@@ -2479,6 +2491,7 @@ fn parse_command(cmd: &str, rest: &[String], g: &Globals) -> Result<Action, Stri
         "call" => {
             let tool = rest.first().ok_or("call needs a tool name")?.clone();
             let (mut json_arg, mut kvs) = (None, Vec::new());
+            let mut envelope = Map::new();
             let mut i = 1;
             while i < rest.len() {
                 match rest[i].as_str() {
@@ -2490,10 +2503,29 @@ fn parse_command(cmd: &str, rest: &[String], g: &Globals) -> Result<Action, Stri
                         kvs.push(rest.get(i + 1).ok_or("--arg needs a value")?.clone());
                         i += 2;
                     }
+                    "--dry-run" => {
+                        envelope.insert("dryRun".into(), json!(true));
+                        i += 1;
+                    }
+                    "--confirmation-token" => {
+                        let token = rest
+                            .get(i + 1)
+                            .filter(|token| !token.trim().is_empty())
+                            .ok_or("--confirmation-token needs a value")?;
+                        envelope.insert("confirmationToken".into(), json!(token));
+                        i += 2;
+                    }
                     other => return Err(format!("unexpected argument: {other}")),
                 }
             }
-            Action::Call(build_generic(&tool, json_arg.as_deref(), &kvs)?)
+            if envelope.contains_key("dryRun") && envelope.contains_key("confirmationToken") {
+                return Err(
+                    "--dry-run and --confirmation-token are the two separate steps; use one".into(),
+                );
+            }
+            let mut call = build_generic(&tool, json_arg.as_deref(), &kvs)?;
+            call.envelope = envelope;
+            Action::Call(call)
         }
         "status" => query(
             "get_app_status",
@@ -3416,7 +3448,10 @@ fn print_value(v: &Value, raw: bool) {
 // ---------- Execution ----------
 
 fn call_tool(ep: &Endpoint, token: &str, call: &Call) -> Result<Value, CliError> {
-    let body = json!({"name": call.tool, "arguments": call.args});
+    let mut body = json!({"name": call.tool, "arguments": call.args});
+    for (key, value) in &call.envelope {
+        body[key] = value.clone();
+    }
     let (status, resp) =
         http(ep, token, "POST", "/call", Some(&body)).map_err(CliError::Unreachable)?;
     interpret_call(status, &resp).map_err(CliError::Tool)
@@ -3426,6 +3461,7 @@ fn tool_call(tool: &str, args: Value) -> Call {
     Call {
         tool: tool.into(),
         args,
+        ..Default::default()
     }
 }
 
@@ -4317,6 +4353,34 @@ mod tests {
             c.args,
             json!({"query":"a","limit":7,"name":"x y","ok":true})
         );
+    }
+
+    #[test]
+    fn generic_call_carries_envelope_dry_run_and_confirmation_token() {
+        let dry = call_of(&["call", "cancel_download", "--arg", "jobId=j1", "--dry-run"]);
+        assert_eq!(dry.args, json!({"jobId":"j1"}));
+        assert_eq!(dry.envelope.get("dryRun"), Some(&json!(true)));
+        let confirm = call_of(&[
+            "call",
+            "cancel_download",
+            "--arg",
+            "jobId=j1",
+            "--confirmation-token",
+            "tok",
+        ]);
+        assert_eq!(
+            confirm.envelope.get("confirmationToken"),
+            Some(&json!("tok"))
+        );
+        assert!(!confirm.envelope.contains_key("dryRun"));
+        let plain = call_of(&["call", "get_track"]);
+        assert!(plain.envelope.is_empty());
+        assert!(parse_args(
+            &s(&["call", "t", "--dry-run", "--confirmation-token", "x"]),
+            None
+        )
+        .is_err());
+        assert!(parse_args(&s(&["call", "t", "--confirmation-token"]), None).is_err());
     }
 
     #[test]

@@ -325,8 +325,12 @@ pub(super) fn call<'a>(
                 let previous = ctx.store.settings().map_err(CommandError::failed)?;
                 // An empty patch keeps the "allowed keys" error.
                 let (next, changes) = if !settings_patch.is_empty() || preference_patch.is_empty() {
-                    crate::shared::plan_settings_patch(&previous, &settings_patch)
-                        .map_err(CommandError::invalid_argument)?
+                    crate::shared::plan_settings_patch_for(
+                        &previous,
+                        &settings_patch,
+                        ctx.ui_bridge.is_none(),
+                    )
+                    .map_err(CommandError::invalid_argument)?
                 } else {
                     (previous.clone(), Vec::new())
                 };

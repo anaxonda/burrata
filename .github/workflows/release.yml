@@ -468,11 +468,19 @@ jobs:
           name="burrata-daemon-linux-x64-${RELEASE_TAG#v}"
           rm -rf "$out"
           mkdir -p "$out/$name"
+          bins=()
           for bin in burrata-daemon burrata-cli; do
-            cp "target/$TARGET/release/$bin" "$out/$name/" 2>/dev/null || cp "src-tauri/target/$TARGET/release/$bin" "$out/$name/"
+            if [ -f "target/$TARGET/release/$bin" ]; then bins+=(--binary "target/$TARGET/release/$bin"); else bins+=(--binary "src-tauri/target/$TARGET/release/$bin"); fi
           done
-          cp packaging/burrata-daemon.service docs/daemon.md LICENSE "$out/$name/"
+          # The tarball carries what the daemon finds next to its executable:
+          # the web UI (web/), yt-dlp/Node/ffmpeg/fpcalc (tools/) and the
+          # BgUtils token provider (youtube-support/bgutil/), the same files the
+          # desktop installers bundle (staged by the steps above).
+          python3 scripts/release/test-package-daemon.py
+          python3 scripts/release/package-daemon.py --destination "$out/$name" --target "$TARGET" --dist dist --resources src-tauri/resources "${bins[@]}" --file packaging/burrata-daemon.service --file docs/daemon.md --file LICENSE
           "$out/$name/burrata-daemon" --version
+          test -x "$out/$name/tools/yt-dlp" && test -x "$out/$name/tools/node" && test -f "$out/$name/youtube-support/bgutil/server/build/main.js" && test -f "$out/$name/web/index.html"
+          "$out/$name/tools/yt-dlp" --version
           tar -C "$out" -czf "$out/$name.tar.gz" "$name"
           rm -rf "$out/$name"
           (cd "$out" && sha256sum "$name.tar.gz" > "$name.tar.gz.sha256")

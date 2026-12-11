@@ -8,6 +8,7 @@ USAGE:
     burrata-daemon [--data-dir DIR] token create|list|revoke ...   (device tokens)
     burrata-daemon [--data-dir DIR] fingerprint                    (TLS certificate fingerprint)
     burrata-daemon [--data-dir DIR] tls status|set-dns-token|ca    (browser HTTPS setup)
+    burrata-daemon [--data-dir DIR] manage status|enable|disable   (remote management, set on the server)
     burrata-daemon [--data-dir DIR] pair [--ttl SECONDS]           (pair a browser: QR + short code)
     burrata-daemon [--data-dir DIR] guest create [--ttl SECONDS] [--network-wide]
 
@@ -25,8 +26,18 @@ OPTIONS:
                         listener still serves the local discovery files.
     --tls-san NAME      extra certificate name (host or IP), repeatable;
                         only used when the certificate is first created
+    --remote-manage     let manage/admin device tokens call manage tools for this
+                        run (like remoteManage in daemon.json) and turn the
+                        manage permission switch on; `manage enable` persists it
     --no-playback       do not construct the native playback engine
-    --no-speakers       do not offer this machine's speakers to clients
+    --no-speakers       never open an audio output on this machine: no playback
+                        engine is built, and play/queue/seek tools answer
+                        UNSUPPORTED (use a browser or app as the player)
+    --secrets-file PATH keep connector credentials (Lidarr, Jellyfin, slskd, ...)
+                        in this encrypted owner-only file (key in PATH.key)
+                        instead of the OS keyring. Without it the daemon uses
+                        the OS keyring when it works and otherwise
+                        DATA_DIR/secrets/credentials.enc automatically.
     --web-ui DIR        serve the built web UI (the `dist` directory) at `/`
                         on every listener; default: a `web` or `dist` directory
                         next to the executable, when it has an index.html
@@ -42,7 +53,7 @@ allowPlainHttp (testing only) adds a LAN-only HTTP listener on plainHttpPort
 
 DATA_DIR/daemon.json (optional): {\"listen\": \"0.0.0.0:8787\",
 \"remoteManage\": false, \"tlsSans\": [\"nas.lan\"]}. A non-loopback listen there counts as --allow-network;
-remoteManage (default false) lets manage/admin device tokens call manage tools
+remoteManage (default false; `manage enable` or --remote-manage on the server) lets manage/admin device tokens call manage tools
 and admin tokens run two-step deletions. Catastrophic actions are never remote.
 
 The API is the desktop app's automation API (/v1/tools, /v1/commands,
@@ -57,6 +68,7 @@ enum Parsed {
     Fingerprint(PathBuf),
     Web(PathBuf, String, Vec<String>),
     Tls(PathBuf, Vec<String>),
+    Manage(PathBuf, Vec<String>),
     Exit(ExitCode),
 }
 
@@ -67,7 +79,9 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Parsed, String> {
     let mut allow_network = false;
     let mut start_playback = true;
     let mut speakers = true;
+    let mut remote_manage = false;
     let mut web_ui: Option<PathBuf> = None;
+    let mut secrets_file: Option<PathBuf> = None;
     let mut args = args;
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -96,6 +110,12 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Parsed, String> {
             "--tls-san" => tls_sans.push(args.next().ok_or("--tls-san needs a value")?),
             "--no-playback" => start_playback = false,
             "--no-speakers" => speakers = false,
+            "--remote-manage" => remote_manage = true,
+            "--secrets-file" => {
+                secrets_file = Some(PathBuf::from(
+                    args.next().ok_or("--secrets-file needs a value")?,
+                ))
+            }
             "--web-ui" => {
                 web_ui = Some(PathBuf::from(args.next().ok_or("--web-ui needs a value")?))
             }
@@ -104,6 +124,12 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Parsed, String> {
                     .or_else(default_data_dir)
                     .ok_or("cannot determine a data directory; pass --data-dir")?;
                 return Ok(Parsed::Web(data_dir, arg, args.collect()));
+            }
+            "manage" => {
+                let data_dir = data_dir
+                    .or_else(default_data_dir)
+                    .ok_or("cannot determine a data directory; pass --data-dir")?;
+                return Ok(Parsed::Manage(data_dir, args.collect()));
             }
             "tls" => {
                 let data_dir = data_dir
@@ -145,13 +171,14 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Parsed, String> {
         .or(file_listen)
         .unwrap_or_else(|| DEFAULT_LISTEN.parse().expect("default listen"));
     config.allow_network = allow_network || (listen.is_none() && file_listen.is_some());
-    config.remote_manage = file.remote_manage;
+    config.remote_manage = file.remote_manage || remote_manage;
     let chain = file.chain();
     tls_sans.extend(file.tls_sans);
     config.tls_sans = tls_sans;
     config.start_playback = start_playback;
     config.speakers = speakers && file.speakers;
     config.chain = chain;
+    config.secrets_file = secrets_file.or_else(|| file.secrets_file.map(PathBuf::from));
     config.web_ui = web_ui.or_else(|| file.web_ui.map(PathBuf::from));
     Ok(Parsed::Run(config))
 }
@@ -179,6 +206,18 @@ async fn main() -> ExitCode {
             return match burrata_daemon::tls::read_fingerprint(&data_dir) {
                 Ok(fingerprint) => {
                     println!("SHA256:{fingerprint}");
+                    ExitCode::SUCCESS
+                }
+                Err(message) => {
+                    eprintln!("burrata-daemon: {message}");
+                    ExitCode::FAILURE
+                }
+            };
+        }
+        Ok(Parsed::Manage(data_dir, args)) => {
+            return match burrata_daemon::admin::run_manage_command(&data_dir, &args) {
+                Ok(text) => {
+                    print!("{text}");
                     ExitCode::SUCCESS
                 }
                 Err(message) => {

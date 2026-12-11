@@ -915,18 +915,79 @@ pub trait AcquisitionProvider: Send + Sync {
     ) -> Result<DownloadJob, String>;
 }
 
-pub fn base_args(settings: &Settings) -> Vec<String> {
-    let mut args = vec![
-        "--ignore-config",
-        "--no-plugin-dirs",
+/// Whether `--help` output lists all the JS runtime options Burrata passes.
+/// Older builds, such as a distribution's `/usr/bin/yt-dlp`, abort with "no
+/// such option" when they get them, so support is detected, not assumed.
+pub fn help_lists_js_runtime_options(help: &str) -> bool {
+    [
         "--no-remote-components",
+        "--js-runtimes",
         "--no-js-runtimes",
-        "--no-color",
     ]
-    .into_iter()
-    .map(str::to_owned)
-    .collect::<Vec<_>>();
-    if !settings.js_runtime_path.trim().is_empty() {
+    .iter()
+    .all(|option| help.contains(option))
+}
+
+/// Whether the yt-dlp at `executable` lists the JS runtime options in its
+/// `--help`; run once per path and modification time (the managed copy is
+/// replaced by updates) and cached. An executable that cannot be run gets none
+/// of them (they only switch off optional downloads and engines).
+pub fn ytdlp_supports_js_runtime_options_at(executable: &Path) -> bool {
+    type Key = (std::path::PathBuf, Option<std::time::SystemTime>);
+    static CACHE: std::sync::LazyLock<std::sync::Mutex<HashMap<Key, bool>>> =
+        std::sync::LazyLock::new(Default::default);
+    let modified = std::fs::metadata(executable)
+        .and_then(|meta| meta.modified())
+        .ok();
+    let key = (executable.to_path_buf(), modified);
+    if let Some(known) = CACHE.lock().ok().and_then(|cache| cache.get(&key).copied()) {
+        return known;
+    }
+    let mut command = std::process::Command::new(executable);
+    command
+        .arg("--help")
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    crate::tools::configure_no_console(&mut command);
+    let supported = command
+        .output()
+        .ok()
+        .and_then(|output| String::from_utf8(output.stdout).ok())
+        .is_some_and(|help| help_lists_js_runtime_options(&help));
+    if let Ok(mut cache) = CACHE.lock() {
+        cache.insert(key, supported);
+    }
+    supported
+}
+
+/// Whether the yt-dlp these settings select understands the JS runtime options.
+pub fn selected_ytdlp_supports_js_runtime_options(settings: &Settings) -> bool {
+    ytdlp_supports_js_runtime_options_at(&yt_dlp_executable(settings))
+}
+
+/// As [`selected_ytdlp_supports_js_runtime_options`] for a configured yt-dlp
+/// string (call sites that only have the setting's text).
+pub fn configured_ytdlp_supports_js_runtime_options(configured: &str) -> bool {
+    ytdlp_supports_js_runtime_options_at(&crate::tools::executable(configured, "yt-dlp"))
+}
+
+pub fn base_args(settings: &Settings) -> Vec<String> {
+    base_args_with(
+        settings,
+        selected_ytdlp_supports_js_runtime_options(settings),
+    )
+}
+
+fn base_args_with(settings: &Settings, js_options: bool) -> Vec<String> {
+    let mut args = vec!["--ignore-config", "--no-plugin-dirs"]
+        .into_iter()
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    if js_options {
+        args.extend(["--no-remote-components", "--no-js-runtimes"].map(str::to_owned));
+    }
+    args.push("--no-color".into());
+    if js_options && !settings.js_runtime_path.trim().is_empty() {
         let configured = settings
             .js_runtime_path
             .trim()
@@ -20127,7 +20188,7 @@ Remixer: Bugz in the Attic"
         std::fs::write(
             &executable,
             format!(
-                "#!/bin/sh\necho inspected >> '{}'\necho '{}'\n",
+                "#!/bin/sh\n[ \"$1\" = --help ] && exit 0\necho inspected >> '{}'\necho '{}'\n",
                 counter.display(),
                 output
             ),
@@ -22206,7 +22267,11 @@ Remixer: Bugz in the Attic"
         // parallel tests start the fake tool on filesystems that observe the
         // create/write/execute sequence more strictly.
         let staging = directory.path().join("fake-yt-dlp.staging");
-        std::fs::write(&staging, format!("#!/bin/sh\n{script}\n")).unwrap();
+        std::fs::write(
+            &staging,
+            format!("#!/bin/sh\n[ \"$1\" = --help ] && exit 0\n{script}\n"),
+        )
+        .unwrap();
         std::fs::set_permissions(&staging, std::fs::Permissions::from_mode(0o700)).unwrap();
         std::fs::rename(staging, &executable).unwrap();
         let settings = Settings {
@@ -22921,7 +22986,11 @@ echo "$result"
             soundcloud_marker.display(),
             youtube_marker.display(),
         );
-        std::fs::write(&executable, format!("#!/bin/sh\n{script}\n")).unwrap();
+        std::fs::write(
+            &executable,
+            format!("#!/bin/sh\n[ \"$1\" = --help ] && exit 0\n{script}\n"),
+        )
+        .unwrap();
         std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
         let settings = Settings {
             yt_dlp_path: executable.to_string_lossy().into(),
@@ -25255,5 +25324,77 @@ echo "$result"
             crate::recording_match::MatchAction::Accept,
             "{a:?}"
         );
+    }
+}
+
+#[cfg(test)]
+mod ytdlp_js_option_gate_tests {
+    use super::*;
+
+    #[test]
+    fn support_is_read_from_the_help_text() {
+        assert!(help_lists_js_runtime_options(
+            "  --js-runtimes R\n  --no-js-runtimes\n  --no-remote-components\n"
+        ));
+        assert!(!help_lists_js_runtime_options("  --no-plugin-dirs\n"));
+        assert!(!help_lists_js_runtime_options("  --js-runtimes R\n"));
+    }
+
+    #[cfg(unix)]
+    fn fake_ytdlp(dir: &Path, name: &str, help: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let path = dir.join(name);
+        std::fs::write(&path, format!("#!/bin/sh\ncat <<'EOF'\n{help}\nEOF\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
+    #[test]
+    fn base_args_omit_flags_the_selected_yt_dlp_does_not_know() {
+        let settings = Settings {
+            js_runtime_path: "/opt/node".into(),
+            ..Settings::default()
+        };
+        let old = base_args_with(&settings, false);
+        let new = base_args_with(&settings, true);
+        for flag in [
+            "--no-remote-components",
+            "--no-js-runtimes",
+            "--js-runtimes",
+        ] {
+            assert!(!old.iter().any(|a| a == flag), "{flag}");
+            assert!(new.iter().any(|a| a == flag), "{flag}");
+        }
+        for args in [&old, &new] {
+            assert!(args.iter().any(|a| a == "--ignore-config"));
+            assert!(args.iter().any(|a| a == "--no-color"));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_help_probe_gates_flags_for_default_and_custom_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = fake_ytdlp(dir.path(), "old", "--no-plugin-dirs");
+        let new = fake_ytdlp(
+            dir.path(),
+            "new",
+            "--js-runtimes R\n--no-js-runtimes\n--no-remote-components",
+        );
+        assert!(!ytdlp_supports_js_runtime_options_at(&old));
+        assert!(ytdlp_supports_js_runtime_options_at(&new));
+        assert!(!ytdlp_supports_js_runtime_options_at(
+            &dir.path().join("missing")
+        ));
+        for (path, expected) in [(&old, false), (&new, true)] {
+            let settings = Settings {
+                yt_dlp_path: path.to_string_lossy().into(),
+                js_runtime_path: "/opt/node".into(),
+                ..Settings::default()
+            };
+            let args = base_args(&settings);
+            assert_eq!(args.iter().any(|a| a == "--no-remote-components"), expected);
+            assert_eq!(args.iter().any(|a| a == "--js-runtimes"), expected);
+        }
     }
 }

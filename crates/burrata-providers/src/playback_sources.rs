@@ -23655,7 +23655,9 @@ mod tests {
             "channel_is_verified":true,"track":"Matthew","artists":["John Denver","Wrong Guest"]});
         std::fs::write(
             &executable,
-            format!("#!/bin/sh\ncat <<'FIXTURE'\n{output}\nFIXTURE\n"),
+            format!(
+                "#!/bin/sh\n[ \"$1\" = --help ] && exit 0\ncat <<'FIXTURE'\n{output}\nFIXTURE\n"
+            ),
         )
         .unwrap();
         std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
