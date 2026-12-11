@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+# Run a heavy build or test command under the machine-wide build limit.
+#
+#   scripts/dev/heavy cargo test --locked -p burrata-store
+#   scripts/dev/heavy npm test
+#
+# - At most BURRATA_HEAVY_SLOTS (default 2) heavy commands run at once across
+#   all worktrees and agents; the rest wait for a free slot instead of all
+#   crawling together and starving the user's playback.
+# - Rust builds share one sccache compile cache, so a fresh worktree reuses
+#   crates any other worktree already compiled, and link host binaries with
+#   mold. Both are applied only when installed.
+# - The command runs at the lowest CPU and I/O priority.
+set -euo pipefail
+
+if [ "$#" -eq 0 ]; then
+  echo "usage: scripts/dev/heavy <command> [args...]" >&2
+  exit 2
+fi
+
+slots="${BURRATA_HEAVY_SLOTS:-2}"
+lock_dir="${XDG_CACHE_HOME:-$HOME/.cache}/burrata-heavy"
+mkdir -p "$lock_dir"
+
+if command -v sccache >/dev/null 2>&1 && [ -z "${RUSTC_WRAPPER:-}" ]; then
+  export RUSTC_WRAPPER="$(command -v sccache)"
+  export SCCACHE_DIR="${SCCACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/sccache}"
+  export SCCACHE_CACHE_SIZE="${SCCACHE_CACHE_SIZE:-20G}"
+fi
+if command -v mold >/dev/null 2>&1; then
+  # Host target only: Android and other cross targets keep their own linker.
+  host_flags="-C link-arg=-fuse-ld=mold"
+  case " ${CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS:-} " in
+    *"fuse-ld=mold"*) ;;
+    *) export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS="${CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS:-} $host_flags" ;;
+  esac
+fi
+export CARGO_INCREMENTAL="${CARGO_INCREMENTAL:-0}"
+# With the slot limit in place each build may use more than one core.
+export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-3}"
+
+run() {
+  exec nice -n 19 ionice -c3 "$@"
+}
+
+waited=0
+while true; do
+  for i in $(seq 1 "$slots"); do
+    exec {fd}>"$lock_dir/slot$i"
+    if flock -n "$fd"; then
+      [ "$waited" -gt 0 ] && echo "heavy: got build slot $i after ${waited}s" >&2
+      run "$@"
+    fi
+    exec {fd}>&-
+  done
+  if [ "$waited" -eq 0 ]; then
+    echo "heavy: all $slots build slots busy; waiting" >&2
+  fi
+  sleep 5
+  waited=$((waited + 5))
+done
