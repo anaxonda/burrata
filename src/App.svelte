@@ -858,7 +858,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     playRadioOnClick: false,
     liveBpmEnabled: false,
     previewDelayMs: 250,
-    playbackStartupTimeoutSeconds: 20,
+    playbackStartupTimeoutSeconds: 30,
     matchingLevel: "balanced",
     theme: "dark",
     showProviderCounts: true,
