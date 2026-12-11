@@ -61,7 +61,7 @@ def kind_of(path):
     return "run" if (path / "run").exists() or (path / "output").exists() else "compile"
 
 
-def plan_profile(build, now, keep_seconds):
+def plan_profile(build, now, keep_seconds, keep_newest=1):
     """Return [(dir to remove, extra dirs to remove with it)] for one profile's build dir."""
     removals = []
     flat = {}
@@ -74,16 +74,16 @@ def plan_profile(build, now, keep_seconds):
         for h in (p for p in pkg_dir.iterdir() if p.is_dir()):
             groups.setdefault(kind_of(h), []).append(h)
         for members in groups.values():
-            removals += select_stale(members, now, keep_seconds, with_fingerprint=False)
+            removals += select_stale(members, now, keep_seconds, with_fingerprint=False, keep_newest=keep_newest)
     for members in flat.values():
-        removals += select_stale(members, now, keep_seconds, with_fingerprint=True)
+        removals += select_stale(members, now, keep_seconds, with_fingerprint=True, keep_newest=keep_newest)
     return removals
 
 
-def select_stale(members, now, keep_seconds, with_fingerprint):
+def select_stale(members, now, keep_seconds, with_fingerprint, keep_newest=1):
     members = sorted(members, key=lambda p: p.stat().st_mtime, reverse=True)
     out = []
-    for stale in members[1:]:
+    for stale in members[keep_newest:]:
         if now - stale.stat().st_mtime < keep_seconds:
             continue
         extra = []
@@ -95,11 +95,11 @@ def select_stale(members, now, keep_seconds, with_fingerprint):
     return out
 
 
-def prune_profile(profile, now, keep_seconds, dry_run):
+def prune_profile(profile, now, keep_seconds, dry_run, keep_newest=1, use_lock=True, deps=False):
     build = profile / "build"
-    if not build.is_dir():
+    if not build.is_dir() and not (deps and (profile / "deps").is_dir()):
         return 0, 0
-    lock_path = next((profile / n for n in (".cargo-build-lock", ".cargo-lock") if (profile / n).exists()), None)
+    lock_path = None if not use_lock else next((profile / n for n in (".cargo-build-lock", ".cargo-lock") if (profile / n).exists()), None)
     lock = None
     if lock_path is not None:
         lock = open(lock_path, "a+")
@@ -111,16 +111,177 @@ def prune_profile(profile, now, keep_seconds, dry_run):
             return 0, 0
     try:
         count = freed = 0
-        for stale, extra in plan_profile(build, now, keep_seconds):
+        removals = plan_profile(build, now, keep_seconds, keep_newest) if build.is_dir() else []
+        for stale, extra in removals:
             for path in [stale, *extra]:
                 freed += tree_size(path)
                 if not dry_run:
                     shutil.rmtree(path, ignore_errors=True)
             count += 1
+        if deps:
+            n, f = prune_deps(profile, now, keep_seconds, dry_run, keep_newest)
+            count += n
+            freed += f
         return count, freed
     finally:
         if lock:
             lock.close()
+
+
+DEP_RE = re.compile(r"^(?P<stem>.+)-(?P<hash>[0-9a-f]{16})(?P<ext>\.[A-Za-z0-9.]+)?$")
+LIB_EXTS = {".rlib", ".rmeta", ".so", ".dylib", ".dll", ".a"}
+
+
+def plan_deps(deps, now, keep_seconds, keep_newest=2):
+    """Group <deps> files by compile-unit hash and return [(hash, name, [files])] to remove.
+
+    A unit is (name, kind) with kind 'lib' (has .rlib/.rmeta/.so...) or 'bin' (extensionless
+    executable, e.g. a test binary).  Per unit the newest `keep_newest` hashes are kept;
+    older ones go unless any of their files changed within keep_seconds.  Removing a
+    unit's artifacts only costs a rebuild: cargo's fingerprint notices the missing output.
+    """
+    units = {}
+    for entry in deps.iterdir():
+        m = DEP_RE.match(entry.name)
+        if not m or not entry.is_file():
+            continue
+        h = units.setdefault(m["hash"], {"stem": m["stem"], "files": [], "kind": "other", "mtime": 0.0})
+        h["files"].append(entry)
+        h["mtime"] = max(h["mtime"], entry.lstat().st_mtime)
+        ext = m["ext"] or ""
+        if ext in LIB_EXTS:
+            h["kind"] = "lib"
+            h["stem"] = m["stem"][3:] if m["stem"].startswith("lib") else m["stem"]
+        elif not ext and h["kind"] == "other":
+            h["kind"] = "bin"
+    groups = {}
+    for hash_, info in units.items():
+        if info["kind"] == "other":
+            continue
+        groups.setdefault((info["stem"], info["kind"]), []).append((info["mtime"], hash_, info))
+    out = []
+    for members in groups.values():
+        members.sort(key=lambda t: t[0], reverse=True)
+        for mtime, hash_, info in members[keep_newest:]:
+            if now - mtime >= keep_seconds:
+                out.append((hash_, info["stem"], info["files"]))
+    return out
+
+
+def prune_deps(profile, now, keep_seconds, dry_run, keep_newest=2):
+    deps = profile / "deps"
+    if not deps.is_dir():
+        return 0, 0
+    count = freed = 0
+    fingerprint = profile / ".fingerprint"
+    for hash_, stem, files in plan_deps(deps, now, keep_seconds, keep_newest):
+        for f in files:
+            try:
+                freed += f.lstat().st_size
+                if not dry_run:
+                    f.unlink()
+            except OSError:
+                pass
+        fp = fingerprint / f"{stem}-{hash_}"
+        if fp.is_dir():
+            freed += tree_size(fp)
+            if not dry_run:
+                shutil.rmtree(fp, ignore_errors=True)
+        count += 1
+    return count, freed
+
+
+def profile_dirs(target):
+    """Profile dirs (contain build/ or deps/) at depth 1 (debug) or 2 (<triple>/debug)."""
+    found = []
+    for first in sorted(p for p in target.iterdir() if p.is_dir()):
+        if (first / "build").is_dir() or (first / "deps").is_dir():
+            found.append(first)
+            continue
+        try:
+            for second in sorted(p for p in first.iterdir() if p.is_dir()):
+                if (second / "build").is_dir() or (second / "deps").is_dir():
+                    found.append(second)
+        except OSError:
+            pass
+    return found
+
+
+def sibling_targets(projects=None):
+    projects = Path(projects or os.environ.get("BURRATA_PROJECTS_DIR", Path.home() / "projects"))
+    # burrata-s6 is the Android worktree and is never pruned from here.
+    skip = {"burrata-s6"}
+    out = []
+    for wt in sorted(projects.glob("burrata-s*")):
+        if wt.name not in skip and (wt / "src-tauri" / "target").is_dir():
+            resolved = (wt / "src-tauri" / "target").resolve()
+            if resolved not in out:
+                out.append(resolved)
+    shared = projects / ".burrata-target"
+    if shared.is_dir() and shared.resolve() not in out:
+        out.append(shared.resolve())
+    return out
+
+
+def cargo_uses(target):
+    """True when a running cargo/rustc/test process uses `target` (env CARGO_TARGET_DIR or cwd below its worktree)."""
+    target = Path(target).resolve()
+    worktrees = {target.parent.parent} if target.name == "target" else set()
+    projects = Path(os.environ.get("BURRATA_PROJECTS_DIR", Path.home() / "projects"))
+    for wt in projects.glob("burrata*"):  # worktrees whose src-tauri/target symlinks here
+        try:
+            if (wt / "src-tauri" / "target").resolve() == target:
+                worktrees.add(wt.resolve())
+        except OSError:
+            pass
+    for proc in Path("/proc").iterdir():
+        if not proc.name.isdigit():
+            continue
+        try:
+            comm = (proc / "comm").read_text().strip()
+            if not (comm.startswith(("cargo", "rustc", "rust-analyzer")) or "burrata" in comm):
+                continue
+            env = (proc / "environ").read_bytes().split(b"\0")
+            cwd = (proc / "cwd").resolve()
+        except OSError:
+            continue
+        for item in env:
+            if item.startswith(b"CARGO_TARGET_DIR="):
+                if Path(item.split(b"=", 1)[1].decode()).resolve() == target:
+                    return True
+        if any(cwd == wt or wt in cwd.parents for wt in worktrees):
+            return True
+    return False
+
+
+def ensure_free(target, floor_gb, siblings, now, min_age_min, keep_newest, dry_run):
+    """Prune stale outputs, without the cargo lock, until `floor_gb` GiB are free.
+
+    Only entries untouched for min_age_min minutes are removed, which also keeps clear of
+    whatever a running cargo is producing.  Sibling targets are skipped while a cargo
+    process uses them.  Returns bytes freed.
+    """
+    probe = target if target.exists() else target.parent
+    free = lambda: shutil.disk_usage(probe).free
+    if free() >= floor_gb * 2**30:
+        return 0
+    targets = [target] + ([t for t in sibling_targets() if t != target] if siblings else [])
+    total = 0
+    for t in targets:
+        if not t.is_dir():
+            continue
+        if t != target and cargo_uses(t):
+            print(f"prune: {t}: in use by a running cargo; skipped", file=sys.stderr)
+            continue
+        freed_here = 0
+        for profile in profile_dirs(t):
+            n, f = prune_profile(profile, now, min_age_min * 60, dry_run, keep_newest, use_lock=False, deps=True)
+            freed_here += f
+        total += freed_here
+        print(f"prune: {t}: freed {freed_here / 2**30:.2f} GiB (stale > {min_age_min} min, keep newest {keep_newest})", file=sys.stderr)
+        if not dry_run and free() >= floor_gb * 2**30:
+            break
+    return total
 
 
 def main(argv=None):
@@ -128,11 +289,21 @@ def main(argv=None):
     parser.add_argument("--target-dir")
     parser.add_argument("--keep-hours", type=float, default=float(os.environ.get("BURRATA_PRUNE_KEEP_HOURS", "6")))
     parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--ensure-free", type=float, metavar="GB",
+                        help="floor mode: only when free space is below GB, prune stale build/ and deps/ outputs "
+                             "older than --min-age-minutes without taking the cargo lock; keep newest --keep-newest per unit")
+    parser.add_argument("--siblings", action="store_true",
+                        help="with --ensure-free, also prune ~/projects/burrata-s*/src-tauri/target (not s6) and .burrata-target when no cargo uses them")
+    parser.add_argument("--min-age-minutes", type=float, default=30)
+    parser.add_argument("--keep-newest", type=int, default=2)
     args = parser.parse_args(argv)
     target = Path(args.target_dir).resolve() if args.target_dir else resolve_target_dir(os.getcwd())
+    now = time.time()
+    if args.ensure_free is not None:
+        ensure_free(target, args.ensure_free, args.siblings, now, args.min_age_minutes, args.keep_newest, args.dry_run)
+        return 0
     if not target.is_dir():
         return 0
-    now = time.time()
     total_count = total_freed = 0
     for profile in sorted(p for p in target.iterdir() if p.is_dir()):
         count, freed = prune_profile(profile, now, args.keep_hours * 3600, args.dry_run)

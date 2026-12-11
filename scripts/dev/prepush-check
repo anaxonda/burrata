@@ -14,6 +14,20 @@ Static scans fail the check with actionable findings:
   ci-deps        CI jobs missing apt packages (libdbus-1-dev) for the crates they build
 
 --quick runs only the static scans, fmt and the changed-crate tests.
+--summary-json [PATH] writes per-step timings, failure kinds and disk free before/after to
+~/projects/burrata/.cache/devloop/prepush-<sha>.json (see scripts/dev/bottleneck-report).
+
+Mirrors of ci.yml "Checks": audit-secrets (+test_audit_secrets), nested Cargo.lock --locked
+resolution, cargo fmt, check_contracts, the cheap script suites (CI_SCRIPT_CHECKS below:
+release/launcher/performance/profile guards, extension version guard, native-audio protocol),
+changed-crate tests, affected src-tauri lib tests (including those that exercise a changed
+shared crate), vitest related, svelte-check, extension/MCP/player tests and MCP build when
+those trees changed.  CI-only (not reproduced here; needs the matrix, a clean tree or hours):
+Windows/macOS legs, FFmpeg Opus trim diagnosis, npm ci + full vitest + vite build,
+cargo test --workspace with the decode fixture, check_playback_matching (nested cargo
+fmt/test/run of matching-audit and heldout-matching), the vendored CPAL macOS test, the
+playback-direct-youtube-experiment feature check, the web-smoke job (daemon build + headless
+Chrome), the playback red-team job, and every installer/bundle job.
 --full runs the whole src-tauri lib test suite instead of only the affected modules.
 
 Hang protection: every step has a wall-clock limit (--step-timeout, default 3600 s,
@@ -27,6 +41,7 @@ import argparse
 import json
 import os
 import re
+import shutil
 import queue
 import signal
 import subprocess
@@ -147,6 +162,91 @@ def changed_crates(files, crate_dirs):
                     best = directory
         if best is not None:
             found.add(crate_dirs[best])
+    return sorted(found)
+
+
+# ------------------------------------- shared crate -> src-tauri test modules
+
+PUB_ITEM_RE = re.compile(r"^\s*pub(?:\([^)]*\))?\s+(?:async\s+)?(?:unsafe\s+)?(?:fn|struct|enum|trait|type|const|static|mod)\s+(\w+)", re.M)
+
+
+def crate_ident(name):
+    return name.replace("-", "_")
+
+
+def crate_module_path(rel_in_crate):
+    """crates/x/src/foo/bar.rs (relative to the crate dir: src/foo/bar.rs) -> ['foo', 'bar']."""
+    if not rel_in_crate.startswith("src/") or not rel_in_crate.endswith(".rs"):
+        return None
+    parts = rel_in_crate[4:-3].split("/")
+    if parts[-1] in ("mod", "lib"):
+        parts = parts[:-1]
+    return parts
+
+
+def src_tauri_test_scopes(root):
+    """[(filter, text)]: src-tauri test code a shared-crate change can affect.
+
+    Whole-file test modules (file name contains 'test', or under tests/) map to 'mod::';
+    other files contribute their inline test scopes ('mod::scope::', or the scope name for
+    lib.rs, whose items are crate-root modules)."""
+    base = root / "src-tauri" / "src"
+    out = []
+    if not base.is_dir():
+        return out
+    for path in sorted(base.rglob("*.rs")):
+        rel = path.relative_to(base).as_posix()
+        if rel.startswith("bin/") or rel == "main.rs":
+            continue
+        text = path.read_text(errors="replace")
+        module = module_filter_for_path("src-tauri/src/" + rel)
+        if "test" in rel:
+            if module:
+                out.append((module, text))
+            continue
+        lines = text.split("\n")
+        for kind, name, start, end, is_test in inline_scopes(text):
+            if kind == "mod" and is_test:
+                prefix = "" if rel == "lib.rs" else (module or "")
+                out.append((f"{prefix}{name}::", "\n".join(lines[start - 1:end])))
+    return out
+
+
+def related_src_tauri_filters(root, files, crate_dirs, scopes=None):
+    """Test filters for src-tauri tests that exercise changed non-test files of shared crates.
+
+    A scope is related when it mentions `<crate>::<first module>` of a changed file, or, for
+    changes outside any module (lib.rs) or to crate-root re-exports, `<crate>::` together with
+    one of the changed file's public item names (>= 6 chars).  Over-selection is cheap;
+    missing a test (provider_split_tests vs crates/burrata-providers/src/slskd.rs) is not."""
+    wanted = []  # (crate ident, first module or None, symbols)
+    for path in files:
+        if not path.endswith(".rs") or is_test_path(path) or "/tests/" in path:
+            continue
+        crate_dir = max((d for d in crate_dirs if d != "src-tauri" and path.startswith(d + "/")), key=len, default=None)
+        if crate_dir is None:
+            continue
+        modpath = crate_module_path(path[len(crate_dir) + 1:])
+        if modpath is None:
+            continue
+        try:
+            text = (root / path).read_text(errors="replace")
+        except OSError:
+            continue
+        symbols = {m for m in PUB_ITEM_RE.findall(text) if len(m) >= 6}
+        wanted.append((crate_ident(crate_dirs[crate_dir]), modpath[0] if modpath else None, symbols))
+    if not wanted:
+        return []
+    scopes = src_tauri_test_scopes(root) if scopes is None else scopes
+    found = set()
+    for filt, text in scopes:
+        for ident, first, symbols in wanted:
+            if ident + "::" not in text:
+                continue
+            if first and re.search(rf"\b{ident}::{re.escape(first)}\b", text):
+                found.add(filt)
+            elif any(re.search(rf"\b{re.escape(sym)}\b", text) for sym in symbols):
+                found.add(filt)
     return sorted(found)
 
 
@@ -622,12 +722,68 @@ def find_heavy(root):
     return []
 
 
+# Cheap ci.yml Checks steps.  (name, command, trigger prefixes or None for always, slow)
+# Slow ones (>5 s) only run when a trigger prefix changed.
+CI_SCRIPT_CHECKS = [
+    ("ci: extension version guard", ["python3", "scripts/release/test_extension_version_guard.py"], ("scripts/release/", "extension/", ".github/"), False),
+    ("ci: finalize-appimage", ["python3", "scripts/release/test_finalize_appimage.py"], None, False),
+    ("ci: installed-smoke paths", ["python3", "scripts/release/test_smoke_installed.py"], ("scripts/release/", ".github/"), True),
+    ("ci: native audio protocol", ["node", "--test", "scripts/release/native-audio-protocol.test.mjs"], None, False),
+    ("ci: feed assembly", ["python3", "scripts/release/test-feed-assembly.py"], ("scripts/release/", ".github/"), True),
+    ("ci: audit-secrets tests", ["python3", "scripts/test_audit_secrets.py"], None, False),
+    ("ci: performance unittests", ["python3", "-m", "unittest", "discover", "-s", "scripts/performance", "-p", "test_*.py"], None, False),
+    ("ci: performance fixture tests", ["python3", "-m", "unittest", "discover", "-s", "scripts/performance/tests", "-p", "test_*.py"], None, False),
+    ("ci: process-profile-guard", ["bash", "scripts/dev/tests/process-profile-guard.test.sh"], None, False),
+    ("ci: isolated-music-root", ["bash", "scripts/dev/tests/isolated-music-root.test.sh"], None, False),
+    ("ci: automation-ready", ["bash", "scripts/dev/tests/automation-ready.test.sh"], None, False),
+    ("ci: frontend readiness fixtures", ["node", "--test", "--test-timeout=30000", "scripts/dev/tests/verify-frontend-modules.test.mjs"], None, False),
+    ("ci: provider worker fixtures", ["node", "--test", "scripts/provider-session-worker.test.mjs", "scripts/youtube-session-worker.test.mjs", "scripts/provider-session-auth-cache.test.mjs"], ("scripts/", "mcp/"), False),
+    ("ci: dev script tests", ["python3", "-m", "pytest", "scripts/dev/tests", "-q"], ("scripts/dev/",), False),
+]
+
+# Tree-triggered npm suites from ci.yml (run through heavy).
+CI_TREE_CHECKS = [
+    ("npm test:extension", ["npm", "run", "test:extension"], ("extension/",)),
+    ("npm build:mcp", ["npm", "run", "build:mcp"], ("mcp/", "scripts/build_mcp.mjs")),
+    ("npm test:player", ["npm", "run", "test:player"], ("src-tauri/src/player/",)),
+]
+
+
+def ci_script_checks(files):
+    """[(name, args)] of CI script steps worth running for this change set."""
+    out = []
+    for name, args, triggers, slow in CI_SCRIPT_CHECKS:
+        if slow and not (triggers and any(f.startswith(triggers) for f in files)):
+            continue
+        out.append((name, args))
+    return out
+
+
 class Report:
     def __init__(self):
         self.rows = []
 
     def add(self, name, status, seconds, note=""):
         self.rows.append((name, status, seconds, note))
+
+    def to_json(self, sha, base, disk_before, disk_after, total_seconds, quick):
+        def kind(status, note):
+            if status != "FAIL":
+                return None
+            if note.startswith("hung test"):
+                return "hung-test"
+            if note.startswith("step timeout"):
+                return "step-timeout"
+            if "finding" in note or note.startswith("scan error"):
+                return "scan"
+            return "exit"
+        return {
+            "sha": sha, "base": base, "quick": quick, "started": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+            "total_seconds": round(total_seconds, 1), "passed": not self.failed(),
+            "disk_free_before_bytes": disk_before, "disk_free_after_bytes": disk_after,
+            "steps": [{"name": n, "status": st, "seconds": round(sec, 1), "note": note, "failure_kind": kind(st, note)}
+                      for n, st, sec, note in self.rows],
+        }
 
     def failed(self):
         return any(status == "FAIL" for _, status, _, _ in self.rows)
@@ -747,17 +903,36 @@ def run_scan(report, name, producer):
     report.add(name, "FAIL" if findings else "ok", time.time() - started, f"{len(findings)} finding(s)" if findings else "")
 
 
+def devloop_dir():
+    return Path(os.environ.get("BURRATA_DEVLOOP_DIR", Path.home() / "projects/burrata/.cache/devloop"))
+
+
+def write_summary(root, base, report, path, disk_before, started, quick):
+    sha = git_ok(root, "rev-parse", "--short=12", "HEAD") or "unknown"
+    target = Path(path) if path else devloop_dir() / f"prepush-{sha}.json"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    data = report.to_json(sha, base[:12], disk_before, shutil.disk_usage(Path.home()).free, time.time() - started, quick)
+    tmp = target.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, indent=2) + "\n")
+    tmp.replace(target)
+    print(f"prepush-check: summary written to {target}")
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--base", help="base ref (default: upstream merge-base, claude-step-s, then origin/main)")
     parser.add_argument("--quick", action="store_true", help="static scans, fmt and changed-crate tests only")
     parser.add_argument("--full", action="store_true", help="run the whole src-tauri lib test suite, not just affected modules")
+    parser.add_argument("--summary-json", nargs="?", const="", default=None, metavar="PATH",
+                        help="write step timings to PATH (default ~/projects/burrata/.cache/devloop/prepush-<sha>.json)")
     parser.add_argument("--step-timeout", type=int, default=int(os.environ.get("BURRATA_STEP_TIMEOUT", DEFAULT_STEP_TIMEOUT)),
                         help="per-step wall-clock limit in seconds (default 3600)")
     parser.add_argument("--test-timeout", type=int, default=int(os.environ.get("BURRATA_TEST_TIMEOUT", DEFAULT_TEST_TIMEOUT)),
                         help="kill a cargo test run when one test exceeds this many seconds (default 300)")
     args = parser.parse_args(argv)
     timeouts = {"step_timeout": args.step_timeout}
+    run_started = time.time()
+    disk_before = shutil.disk_usage(Path.home()).free
 
     root = repo_root()
     base = args.base or default_base(root)
@@ -808,6 +983,10 @@ def main(argv=None):
                 module = module_filter_for_path(path)
                 if module:
                     filters.add(module)
+        related = related_src_tauri_filters(root, files, crate_dirs)
+        if related:
+            print(f"prepush-check: shared-crate changes also select src-tauri tests: {', '.join(related)}")
+            filters |= set(related)
         lib_cmd = heavy + ["cargo", "test", "--locked", "--lib", "--manifest-path", "src-tauri/Cargo.toml"]
         if args.full:
             run_command(report, "src-tauri lib tests", lib_cmd, root, note="full suite", test_timeout=args.test_timeout, **timeouts)
@@ -820,10 +999,17 @@ def main(argv=None):
         if frontend or any(f in ("package.json", "tsconfig.json", "svelte.config.js", "vite.config.ts") for f in files):
             run_command(report, "npm run check", heavy + ["npm", "run", "check"], root, **timeouts)
         run_command(report, "check_contracts", ["python3", "scripts/check_contracts.py"], root, **timeouts)
+        for name, cmd in ci_script_checks(files):
+            run_command(report, name, cmd, root, **timeouts)
+        for name, cmd, triggers in CI_TREE_CHECKS:
+            if any(f.startswith(triggers) for f in files):
+                run_command(report, name, heavy + cmd, root, **timeouts)
         if any(f.startswith("mcp/") for f in files):
             run_command(report, "mcp tests", heavy + ["node", "--test", *sorted(str(p.relative_to(root)) for p in (root / "mcp").glob("*.test.js"))], root, **timeouts)
 
     print("\n" + report.table())
+    if args.summary_json is not None:
+        write_summary(root, base, report, args.summary_json, disk_before, run_started, args.quick)
     if report.failed():
         print("\nprepush-check FAILED: do not push until the rows above are fixed.")
         return 1

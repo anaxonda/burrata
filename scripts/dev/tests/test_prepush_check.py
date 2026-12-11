@@ -344,5 +344,49 @@ class HangProtection(unittest.TestCase):
         self.assertEqual(pc.run_guarded(["python3", "-c", "raise SystemExit(3)"], ".")[0], 3)
 
 
+class SharedCrateRelated(unittest.TestCase):
+    def make_root(self):
+        import tempfile
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        (root / "crates/burrata-providers/src").mkdir(parents=True)
+        (root / "crates/burrata-providers/src/slskd.rs").write_text("pub struct SlskdClientThing;\npub fn helper_one() {}\n")
+        (root / "src-tauri/src").mkdir(parents=True)
+        (root / "src-tauri/src/provider_split_tests.rs").write_text("use burrata_providers::slskd::*;\n#[test]\nfn t() {}\n")
+        (root / "src-tauri/src/other_tests.rs").write_text("use burrata_providers::artists::X;\n")
+        (root / "src-tauri/src/lib.rs").write_text(
+            "#[cfg(test)]\nmod inline_tests {\n    use burrata_providers::SlskdClientThing;\n}\n\n#[cfg(test)]\nmod unrelated_tests {\n    fn a() {}\n}\n")
+        return root
+
+    def test_slskd_change_selects_provider_split_tests_and_symbol_users(self):
+        root = self.make_root()
+        dirs = {"crates/burrata-providers": "burrata-providers", "src-tauri": "burrata"}
+        got = pc.related_src_tauri_filters(root, ["crates/burrata-providers/src/slskd.rs"], dirs)
+        self.assertEqual(got, ["inline_tests::", "provider_split_tests::"])
+
+    def test_non_shared_or_test_files_select_nothing(self):
+        root = self.make_root()
+        dirs = {"crates/burrata-providers": "burrata-providers", "src-tauri": "burrata"}
+        self.assertEqual(pc.related_src_tauri_filters(root, ["src-tauri/src/lib.rs", "docs/x.md"], dirs), [])
+
+    def test_ci_script_checks_skip_slow_ones_unless_triggered(self):
+        names = [n for n, _ in pc.ci_script_checks(["src/App.svelte"])]
+        self.assertIn("ci: audit-secrets tests", names)
+        self.assertNotIn("ci: feed assembly", names)
+        names = [n for n, _ in pc.ci_script_checks(["scripts/release/foo.py"])]
+        self.assertIn("ci: feed assembly", names)
+
+    def test_report_json_classifies_failures(self):
+        r = pc.Report()
+        r.add("fmt", "ok", 1.0)
+        r.add("test x: t", "FAIL", 301.0, "hung test t over 300s")
+        r.add("audit", "FAIL", 1.0, "exit 1")
+        data = r.to_json("abc", "def", 10, 5, 303.0, False)
+        self.assertEqual([s["failure_kind"] for s in data["steps"]], [None, "hung-test", "exit"])
+        self.assertFalse(data["passed"])
+        self.assertEqual(data["disk_free_before_bytes"], 10)
+
+
 if __name__ == "__main__":
     unittest.main()

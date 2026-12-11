@@ -1,0 +1,207 @@
+#!/usr/bin/env python3
+"""Install a verified CI AppImage as the local Burrata, without interrupting playback.
+
+    scripts/dev/install-local <verified AppImage> [--now]
+
+Requires the <AppImage>.verified marker written by scripts/dev/fetch-installer (and re-hashes
+the file against it).  Then:
+  1. waits until Burrata is not playing/loading/buffering for two `burrata-cli --read-only
+     --format json status` checks 60 s apart (--now skips the wait),
+  2. stops the running app gracefully (SIGTERM; refuses to continue if it will not exit),
+  3. copies the AppImage to ~/.local/opt/burrata/Burrata_<ver>_amd64-<sha8>.AppImage and
+     swaps the ~/.local/bin/burrata symlink to it,
+  4. starts it with `setsid -f`, and after 30 s confirms the process is alive and the CLI
+     reports running,
+  5. otherwise rolls back: stops the new process, restores the previous symlink target and
+     restarts that.
+Test overrides (env): BURRATA_CLI, BURRATA_PKILL, BURRATA_PGREP, BURRATA_INSTALL_BIN,
+BURRATA_INSTALL_OPT, BURRATA_MOUNT_PATTERN, BURRATA_POLL_SECONDS (60), BURRATA_CONFIRM_SECONDS (30),
+BURRATA_STOP_WAIT_SECONDS (30).
+"""
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+BUSY = {"playing", "loading", "buffering"}
+
+
+def log(message):
+    print(f"install-local: {message}", file=sys.stderr, flush=True)
+
+
+def fail(message, code=1):
+    log(message)
+    sys.exit(code)
+
+
+def env_path(name, default):
+    return Path(os.environ.get(name) or default).expanduser()
+
+
+def env_cmd(name, default):
+    return os.environ.get(name, default).split()
+
+
+def sha256_file(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for chunk in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def load_marker(image):
+    marker = Path(str(image) + ".verified")
+    if not marker.is_file():
+        fail(f"{image} has no .verified marker; fetch it with scripts/dev/fetch-installer first")
+    try:
+        data = json.loads(marker.read_text())
+    except ValueError:
+        fail(f"{marker} is not valid JSON")
+    if data.get("file") != image.name or not re.fullmatch(r"[0-9a-f]{64}", data.get("sha256", "")):
+        fail(f"{marker} does not describe {image.name}")
+    if image.stat().st_size != data.get("size") or sha256_file(image) != data["sha256"]:
+        fail(f"{image} does not match its verified SHA256 (modified or truncated after verification)")
+    return data
+
+
+def status():
+    """Burrata's status string, or None when the app is not running / the CLI fails."""
+    result = subprocess.run(env_cmd("BURRATA_CLI", "burrata-cli") + ["--read-only", "--format", "json", "status"],
+                            capture_output=True, text=True, timeout=30)
+    if result.returncode:
+        return None
+    try:
+        return json.loads(result.stdout)
+    except ValueError:
+        return None
+
+
+def is_busy():
+    info = status()
+    return bool(info) and str(info.get("status", "")).lower() in BUSY
+
+
+def wait_until_idle(poll):
+    quiet = 0
+    while quiet < 2:
+        if is_busy():
+            if quiet:
+                log("playback resumed; restarting the idle wait")
+            else:
+                log("Burrata is playing/loading/buffering; waiting")
+            quiet = 0
+        else:
+            quiet += 1
+            log(f"idle check {quiet}/2")
+            if quiet == 2:
+                break
+        time.sleep(poll)
+
+
+def patterns(link):
+    """pgrep -f regexes for the app: the AppImage runtime (argv is the launch path, here the
+    bin symlink) and the mounted app binary (/tmp/.mount_burrat*/usr/bin/burrata)."""
+    mount = os.environ.get("BURRATA_MOUNT_PATTERN", r"^/tmp/\.mount_burrat[^/]*/usr/bin/burrata( |$)")
+    found = [rf"^(/bin/sh )?{re.escape(str(link))}( |$)"]
+    return found + ([mount] if mount else [])
+
+
+def running(pats):
+    return any(subprocess.run(env_cmd("BURRATA_PGREP", "pgrep") + ["-f", p], capture_output=True).returncode == 0 for p in pats)
+
+
+def stop(pats, wait):
+    if not running(pats):
+        return
+    for p in pats:
+        subprocess.run(env_cmd("BURRATA_PKILL", "pkill") + ["-TERM", "-f", p], capture_output=True)
+    deadline = time.time() + wait
+    while time.time() < deadline:
+        if not running(pats):
+            return
+        time.sleep(0.5)
+    fail(f"Burrata did not exit within {wait:.0f}s of SIGTERM; not forcing it", 4)
+
+
+def start(link):
+    subprocess.run(["setsid", "-f", str(link)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                   stderr=subprocess.DEVNULL, check=True)
+
+
+def swap_symlink(link, target):
+    tmp = link.with_name(link.name + ".new")
+    if tmp.is_symlink() or tmp.exists():
+        tmp.unlink()
+    tmp.symlink_to(target)
+    os.replace(tmp, link)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("appimage")
+    parser.add_argument("--now", action="store_true", help="do not wait for playback to stop")
+    args = parser.parse_args(argv)
+    image = Path(args.appimage).resolve()
+    if not image.is_file():
+        fail(f"{image} not found")
+    marker = load_marker(image)
+    ver = re.match(r"Burrata_(\d+\.\d+\.\d+[^_]*)_amd64", image.name)
+    if not ver:
+        fail(f"cannot read the version from {image.name} (expected Burrata_<ver>_amd64*.AppImage)")
+    dest_name = f"Burrata_{ver.group(1)}_amd64-{marker['commit'][:8]}.AppImage"
+    bin_link = env_path("BURRATA_INSTALL_BIN", "~/.local/bin/burrata")
+    opt_dir = env_path("BURRATA_INSTALL_OPT", "~/.local/opt/burrata")
+    poll = float(os.environ.get("BURRATA_POLL_SECONDS", 60))
+    confirm = float(os.environ.get("BURRATA_CONFIRM_SECONDS", 30))
+    stop_wait = float(os.environ.get("BURRATA_STOP_WAIT_SECONDS", 30))
+    previous = Path(os.readlink(bin_link)) if bin_link.is_symlink() else None
+
+    if not args.now:
+        wait_until_idle(poll)
+    opt_dir.mkdir(parents=True, exist_ok=True)
+    dest = opt_dir / dest_name
+    if shutil.disk_usage(opt_dir).free < image.stat().st_size * 2:
+        fail(f"not enough free space under {opt_dir}")
+    if not dest.exists() or sha256_file(dest) != marker["sha256"]:
+        partial = dest.with_name(dest.name + ".part")
+        shutil.copyfile(image, partial)
+        if sha256_file(partial) != marker["sha256"]:
+            partial.unlink()
+            fail("copy to the install directory does not match the verified SHA256 (disk full?)")
+        partial.chmod(0o755)
+        os.replace(partial, dest)
+
+    pats = patterns(bin_link)
+    stop(pats, stop_wait)
+    swap_symlink(bin_link, dest)
+    log(f"{bin_link} -> {dest}; starting")
+    start(bin_link)
+    time.sleep(confirm)
+    info = status()
+    if running(pats[:1]) and info and info.get("running", True):
+        log(f"confirmed running ({dest_name}, status {info.get('status')})")
+        return 0
+
+    log("new version is not running after the confirmation wait; rolling back")
+    try:
+        stop(pats, stop_wait)
+    except SystemExit:
+        log("could not stop the new process; leaving it for manual cleanup")
+    if previous is not None:
+        swap_symlink(bin_link, previous)
+        start(bin_link)
+        log(f"restored {bin_link} -> {previous} and restarted it")
+    return 5
+
+
+if __name__ == "__main__":
+    sys.exit(main())

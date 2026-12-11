@@ -1,0 +1,128 @@
+#!/usr/bin/env python3
+"""Download and verify the CI Linux installer artifact.
+
+    scripts/dev/fetch-installer <run-id|sha> [--dir DIR]
+
+Downloads the `burrata-linux-<sha>` artifact of a CI run (a run id, or a commit sha /
+prefix, in which case the newest successful CI run of that commit) into
+~/projects/burrata/.cache/installers/<sha12>/ (never /tmp: the scratchpad quota truncated
+an AppImage once), verifies every file against SHA256SUMS.txt, writes
+<AppImage>.verified (the marker scripts/dev/install-local requires) and prints the verified
+AppImage path on stdout.  Any mismatch, missing file or low disk space exits non-zero
+with a message on stderr, and no marker is written.
+"""
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+MIN_FREE_BYTES = 2 * 2**30
+
+
+def fail(message):
+    print(f"fetch-installer: {message}", file=sys.stderr)
+    sys.exit(1)
+
+
+def gh(*args):
+    result = subprocess.run(["gh", *args], capture_output=True, text=True)
+    if result.returncode:
+        fail(f"gh {' '.join(args[:3])} failed: {result.stderr.strip() or result.stdout.strip()}")
+    return result.stdout
+
+
+def resolve_run(ref):
+    """(run id, head sha) for a run id or a commit sha/prefix."""
+    if ref.isdigit() and len(ref) >= 9:  # run ids are long; short hex-looking digit strings are shas
+        info = json.loads(gh("run", "view", ref, "--json", "headSha,conclusion,status"))
+        return ref, info["headSha"]
+    sha = ref
+    if not re.fullmatch(r"[0-9a-f]{7,40}", sha):
+        fail(f"not a run id or sha: {ref}")
+    full = subprocess.run(["git", "rev-parse", "--verify", sha + "^{commit}"], capture_output=True, text=True)
+    if full.returncode == 0:
+        sha = full.stdout.strip()
+    runs = json.loads(gh("run", "list", "--workflow", "ci.yml", "--commit", sha, "--limit", "20",
+                         "--json", "databaseId,conclusion,headSha,event"))
+    runs = [r for r in runs if r["conclusion"] == "success"]
+    if not runs:
+        fail(f"no successful CI run found for commit {sha}")
+    return str(runs[0]["databaseId"]), runs[0]["headSha"]
+
+
+def sha256_file(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for chunk in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def verify_sums(directory):
+    """Check every SHA256SUMS.txt entry; returns {name: digest}.  Exits on any problem."""
+    sums = directory / "SHA256SUMS.txt"
+    if not sums.is_file():
+        fail(f"{sums} missing from the artifact; refusing to trust the download")
+    entries = {}
+    for line in sums.read_text().splitlines():
+        if not line.strip():
+            continue
+        digest, _, name = line.partition("  ")
+        name = name.strip().lstrip("*").removeprefix("./")
+        if not re.fullmatch(r"[0-9a-f]{64}", digest) or not name or "/" in name:
+            fail(f"malformed SHA256SUMS.txt line: {line!r}")
+        entries[name] = digest
+    if not entries:
+        fail("SHA256SUMS.txt is empty")
+    for name, digest in entries.items():
+        path = directory / name
+        if not path.is_file():
+            fail(f"{name} is listed in SHA256SUMS.txt but missing (truncated or incomplete download)")
+        actual = sha256_file(path)
+        if actual != digest:
+            fail(f"SHA256 MISMATCH for {name}: expected {digest}, got {actual} ({path.stat().st_size} bytes on disk)")
+    return entries
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("ref", help="CI run id or commit sha")
+    parser.add_argument("--dir", default=os.environ.get("BURRATA_INSTALLERS_DIR", str(Path.home() / "projects/burrata/.cache/installers")))
+    parser.add_argument("--verify-only", metavar="DIR", help="verify an already downloaded directory (used by tests)")
+    args = parser.parse_args(argv)
+    if args.verify_only:
+        target = Path(args.verify_only)
+        sha = args.ref
+    else:
+        run_id, sha = resolve_run(args.ref)
+        base = Path(args.dir)
+        base.mkdir(parents=True, exist_ok=True)
+        if shutil.disk_usage(base).free < MIN_FREE_BYTES:
+            fail(f"less than {MIN_FREE_BYTES // 2**30} GiB free under {base}")
+        target = base / sha[:12]
+        if target.exists():
+            shutil.rmtree(target)
+        target.mkdir()
+        print(f"fetch-installer: downloading burrata-linux-{sha} from run {run_id} into {target}", file=sys.stderr)
+        gh("run", "download", run_id, "-n", f"burrata-linux-{sha}", "-D", str(target))
+    entries = verify_sums(target)
+    images = sorted(n for n in entries if n.endswith(".AppImage"))
+    if len(images) != 1:
+        fail(f"expected exactly one AppImage in SHA256SUMS.txt, found {images}")
+    image = target / images[0]
+    image.chmod(image.stat().st_mode | 0o111)
+    marker = {"sha256": entries[images[0]], "commit": sha, "file": images[0], "size": image.stat().st_size}
+    Path(str(image) + ".verified").write_text(json.dumps(marker) + "\n")
+    print(f"fetch-installer: verified {len(entries)} file(s) against SHA256SUMS.txt", file=sys.stderr)
+    print(image)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

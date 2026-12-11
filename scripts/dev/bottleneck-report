@@ -5,6 +5,13 @@
 
 CI numbers come from `gh run list` and `gh run view` (skipped with a note when
 gh is unavailable).  Nothing is modified.
+
+    scripts/dev/bottleneck-report --prepush-runs 20 --local-only
+
+--prepush-runs N summarises the last N `prepush-check --summary-json` files in
+$BURRATA_DEVLOOP_DIR (default ~/projects/burrata/.cache/devloop): slowest steps, failures
+by kind and disk free before/after each run.  --local-only skips the gh-based CI section;
+--no-targets skips the (slow) target directory sizing.
 """
 
 import argparse
@@ -150,19 +157,63 @@ def targets_section():
     print(f"  total listed: {sum(r[0] for r in rows):.1f} GiB")
 
 
+def prepush_section(count, directory=None):
+    directory = Path(directory or os.environ.get("BURRATA_DEVLOOP_DIR", Path.home() / "projects/burrata/.cache/devloop"))
+    print(f"\n== Local pre-push runs: last {count} in {directory}")
+    files = sorted(directory.glob("prepush-*.json"), key=lambda p: p.stat().st_mtime, reverse=True)[:count] if directory.is_dir() else []
+    if not files:
+        print("  none (run scripts/dev/prepush-check --summary-json)")
+        return
+    runs = []
+    for f in files:
+        try:
+            runs.append(json.loads(f.read_text()))
+        except (OSError, ValueError):
+            print(f"  skipped unreadable {f.name}")
+    steps = defaultdict(list)
+    kinds = Counter()
+    failing = Counter()
+    for run_ in runs:
+        for step in run_.get("steps", []):
+            steps[step["name"]].append(step["seconds"])
+            if step.get("failure_kind"):
+                kinds[step["failure_kind"]] += 1
+                failing[step["name"]] += 1
+    total = [r.get("total_seconds", 0) for r in runs]
+    print(f"  {len(runs)} run(s), {sum(1 for r in runs if r.get('passed'))} passed; total time median {fmt(median(total))}, max {fmt(max(total) if total else None)}")
+    print("  slowest steps (max / median seconds, runs):")
+    for name, values in sorted(steps.items(), key=lambda kv: max(kv[1]), reverse=True)[:8]:
+        print(f"    {max(values):7.1f}s / {median(values):6.1f}s  x{len(values):<3} {name}")
+    print("  failures by kind: " + (", ".join(f"{k}={v}" for k, v in kinds.most_common()) or "none"))
+    if failing:
+        print("  most failing steps: " + ", ".join(f"{n} ({c})" for n, c in failing.most_common(5)))
+    print("  disk free before -> after (GiB):")
+    for run_ in runs[:10]:
+        before, after = run_.get("disk_free_before_bytes"), run_.get("disk_free_after_bytes")
+        if before is not None and after is not None:
+            print(f"    {run_.get('sha', '?')[:10]}  {before / 2**30:6.1f} -> {after / 2**30:6.1f}  ({(after - before) / 2**30:+.1f})")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--branch", help="branch (default: current)")
     parser.add_argument("--runs", type=int, default=30)
+    parser.add_argument("--prepush-runs", type=int, default=10, help="local prepush-check summaries to include (0 to skip)")
+    parser.add_argument("--local-only", action="store_true", help="skip the CI (gh) section")
+    parser.add_argument("--no-targets", action="store_true", help="skip target directory sizing (slow du)")
     args = parser.parse_args()
     branch = args.branch
     if not branch:
         out, _ = run(["git", "branch", "--show-current"])
         branch = (out or "main").strip() or "main"
-    ci_section(branch, args.runs)
+    if not args.local_only:
+        ci_section(branch, args.runs)
+    if args.prepush_runs:
+        prepush_section(args.prepush_runs)
     local_section()
     sccache_section()
-    targets_section()
+    if not args.no_targets:
+        targets_section()
     return 0
 
 
