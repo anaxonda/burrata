@@ -313,5 +313,36 @@ class AuditSecrets(unittest.TestCase):
         self.assertEqual(subprocess.run(command, cwd=root, capture_output=True).returncode, 0)
 
 
+class HangProtection(unittest.TestCase):
+    def test_watch_flags_test_over_limit(self):
+        w = pc.SlowTestWatch(300)
+        w.feed("test a::b::slow has been running for over 60 seconds", 1000)
+        self.assertIsNone(w.overdue(1100))
+        self.assertEqual(w.overdue(1000 + 240), "a::b::slow")
+
+    def test_watch_clears_finished_test(self):
+        w = pc.SlowTestWatch(300)
+        w.feed("test x has been running for over 60 seconds", 0)
+        w.feed("test x ... ok", 100)
+        self.assertIsNone(w.overdue(10000))
+
+    def test_run_guarded_kills_hung_test(self):
+        script = ("import time,sys\n"
+                  "print('test hang::me has been running for over 60 seconds', flush=True)\n"
+                  "time.sleep(60)\n")
+        started = __import__("time").time()
+        code, note = pc.run_guarded(["python3", "-c", script], ".", step_timeout=50, test_timeout=61, poll=0.2)
+        self.assertEqual(code, 1)
+        self.assertIn("hung test hang::me", note)
+        self.assertLess(__import__("time").time() - started, 20)
+
+    def test_run_guarded_step_timeout(self):
+        code, note = pc.run_guarded(["python3", "-c", "import time; time.sleep(60)"], ".", step_timeout=1, poll=0.2)
+        self.assertEqual((code, note), (1, "step timeout 1s"))
+
+    def test_run_guarded_passes_exit_code(self):
+        self.assertEqual(pc.run_guarded(["python3", "-c", "raise SystemExit(3)"], ".")[0], 3)
+
+
 if __name__ == "__main__":
     unittest.main()

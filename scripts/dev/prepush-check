@@ -14,6 +14,12 @@ Static scans fail the check with actionable findings:
   ci-deps        CI jobs missing apt packages (libdbus-1-dev) for the crates they build
 
 --quick runs only the static scans, fmt and the changed-crate tests.
+--full runs the whole src-tauri lib test suite instead of only the affected modules.
+
+Hang protection: every step has a wall-clock limit (--step-timeout, default 3600 s,
+env BURRATA_STEP_TIMEOUT). cargo test steps also watch libtest's "test X has been
+running for over 60 seconds" lines; a test still running after --test-timeout seconds
+(default 300, env BURRATA_TEST_TIMEOUT) kills the run and is reported as FAIL by name.
 Exit status is non-zero when any step fails.
 """
 
@@ -21,8 +27,11 @@ import argparse
 import json
 import os
 import re
+import queue
+import signal
 import subprocess
 import sys
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -631,12 +640,100 @@ class Report:
         return "\n".join(out)
 
 
-def run_command(report, name, args, root, note=""):
+DEFAULT_STEP_TIMEOUT = 3600
+DEFAULT_TEST_TIMEOUT = 300
+SLOW_RE = re.compile(r"^test (\S+) has been running for over (\d+) seconds")
+DONE_RE = re.compile(r"^test (\S+) \.\.\. (?:ok|FAILED|ignored)")
+
+
+class SlowTestWatch:
+    """Tracks libtest slow-test warnings; a test is overdue once it has run `limit` seconds."""
+
+    def __init__(self, limit):
+        self.limit = limit
+        self.running = {}  # test name -> estimated start time
+
+    def feed(self, line, now):
+        m = SLOW_RE.match(line)
+        if m:
+            self.running.setdefault(m.group(1), now - int(m.group(2)))
+            return
+        m = DONE_RE.match(line)
+        if m:
+            self.running.pop(m.group(1), None)
+
+    def overdue(self, now):
+        for name, started in self.running.items():
+            if now - started >= self.limit:
+                return name
+        return None
+
+
+def kill_group(proc):
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        try:
+            os.killpg(proc.pid, sig)
+        except ProcessLookupError:
+            return
+        try:
+            proc.wait(timeout=10)
+            return
+        except subprocess.TimeoutExpired:
+            continue
+
+
+def run_guarded(args, cwd, step_timeout=DEFAULT_STEP_TIMEOUT, test_timeout=None, poll=1.0):
+    """Run args streaming output. Returns (exit code, failure note or '').
+    test_timeout (seconds) enables slow-test detection on libtest output."""
+    proc = subprocess.Popen(args, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                            text=True, errors="replace", start_new_session=True)
+    lines = queue.Queue()
+
+    def reader():
+        for line in proc.stdout:
+            lines.put(line)
+        lines.put(None)
+
+    threading.Thread(target=reader, daemon=True).start()
+    watch = SlowTestWatch(test_timeout) if test_timeout else None
+    started = time.time()
+    eof = False
+    while not eof:
+        try:
+            line = lines.get(timeout=poll)
+        except queue.Empty:
+            line = ""
+        now = time.time()
+        if line is None:
+            eof = True
+        elif line:
+            sys.stdout.write(line)
+            sys.stdout.flush()
+            if watch:
+                watch.feed(line.rstrip("\n"), now)
+        if watch:
+            hung = watch.overdue(now)
+            if hung:
+                kill_group(proc)
+                return 1, f"hung test {hung} over {test_timeout}s"
+        if now - started > step_timeout:
+            kill_group(proc)
+            return 1, f"step timeout {step_timeout}s"
+    return proc.wait(), ""
+
+
+def run_command(report, name, args, root, note="", step_timeout=None, test_timeout=None):
     print(f"\n== {name}: {' '.join(args)}", flush=True)
     started = time.time()
-    code = subprocess.run(args, cwd=root).returncode
-    report.add(name, "ok" if code == 0 else "FAIL", time.time() - started, note if code == 0 else f"exit {code}")
-    return code == 0
+    if step_timeout is None:
+        step_timeout = int(os.environ.get("BURRATA_STEP_TIMEOUT", DEFAULT_STEP_TIMEOUT))
+    code, failure = run_guarded(args, root, step_timeout, test_timeout)
+    ok = code == 0
+    if failure.startswith("hung test "):
+        report.add(f"{name}: {failure.split()[2]}", "FAIL", time.time() - started, failure)
+        return False
+    report.add(name, "ok" if ok else "FAIL", time.time() - started, note if ok else (failure or f"exit {code}"))
+    return ok
 
 
 def run_scan(report, name, producer):
@@ -654,7 +751,13 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--base", help="base ref (default: upstream merge-base, claude-step-s, then origin/main)")
     parser.add_argument("--quick", action="store_true", help="static scans, fmt and changed-crate tests only")
+    parser.add_argument("--full", action="store_true", help="run the whole src-tauri lib test suite, not just affected modules")
+    parser.add_argument("--step-timeout", type=int, default=int(os.environ.get("BURRATA_STEP_TIMEOUT", DEFAULT_STEP_TIMEOUT)),
+                        help="per-step wall-clock limit in seconds (default 3600)")
+    parser.add_argument("--test-timeout", type=int, default=int(os.environ.get("BURRATA_TEST_TIMEOUT", DEFAULT_TEST_TIMEOUT)),
+                        help="kill a cargo test run when one test exceeds this many seconds (default 300)")
     args = parser.parse_args(argv)
+    timeouts = {"step_timeout": args.step_timeout}
 
     root = repo_root()
     base = args.base or default_base(root)
@@ -679,14 +782,14 @@ def main(argv=None):
 
     rust_changed = any(f.endswith((".rs", "Cargo.toml", "Cargo.lock")) for f in files)
     if rust_changed:
-        run_command(report, "fmt", heavy + ["cargo", "fmt", "--all", "--", "--check"], root)
+        run_command(report, "fmt", heavy + ["cargo", "fmt", "--all", "--", "--check"], root, **timeouts)
     crates = [c for c in changed_crates(files, crate_dirs) if c != "burrata"]
     for crate in crates:
-        run_command(report, f"test {crate}", heavy + ["cargo", "test", "--locked", "-p", crate], root)
+        run_command(report, f"test {crate}", heavy + ["cargo", "test", "--locked", "-p", crate], root, test_timeout=args.test_timeout, **timeouts)
 
     if not args.quick:
         if rust_changed:
-            run_command(report, "burrata-dev check", heavy + ["python3", "scripts/burrata-dev", "check"], root)
+            run_command(report, "burrata-dev check", heavy + ["python3", "scripts/burrata-dev", "check"], root, **timeouts)
         filters = set()
         for path in files:
             if path == "src-tauri/src/lib.rs":
@@ -696,17 +799,20 @@ def main(argv=None):
                 module = module_filter_for_path(path)
                 if module:
                     filters.add(module)
-        if filters:
-            run_command(report, "src-tauri lib tests", heavy + ["cargo", "test", "--locked", "--lib", "--manifest-path", "src-tauri/Cargo.toml", "--", *sorted(filters)], root,
-                        note=f"{len(filters)} filter(s)")
+        lib_cmd = heavy + ["cargo", "test", "--locked", "--lib", "--manifest-path", "src-tauri/Cargo.toml"]
+        if args.full:
+            run_command(report, "src-tauri lib tests", lib_cmd, root, note="full suite", test_timeout=args.test_timeout, **timeouts)
+        elif filters:
+            run_command(report, "src-tauri lib tests", lib_cmd + ["--", *sorted(filters)], root,
+                        note=f"{len(filters)} filter(s)", test_timeout=args.test_timeout, **timeouts)
         frontend = [f for f in files if f.startswith("src/") and f.endswith((".ts", ".svelte", ".js"))]
         if frontend:
-            run_command(report, "vitest related", heavy + ["npx", "vitest", "related", "--run", "--configLoader", "runner", *frontend], root)
+            run_command(report, "vitest related", heavy + ["npx", "vitest", "related", "--run", "--configLoader", "runner", *frontend], root, **timeouts)
         if frontend or any(f in ("package.json", "tsconfig.json", "svelte.config.js", "vite.config.ts") for f in files):
-            run_command(report, "npm run check", heavy + ["npm", "run", "check"], root)
-        run_command(report, "check_contracts", ["python3", "scripts/check_contracts.py"], root)
+            run_command(report, "npm run check", heavy + ["npm", "run", "check"], root, **timeouts)
+        run_command(report, "check_contracts", ["python3", "scripts/check_contracts.py"], root, **timeouts)
         if any(f.startswith("mcp/") for f in files):
-            run_command(report, "mcp tests", heavy + ["node", "--test", *sorted(str(p.relative_to(root)) for p in (root / "mcp").glob("*.test.js"))], root)
+            run_command(report, "mcp tests", heavy + ["node", "--test", *sorted(str(p.relative_to(root)) for p in (root / "mcp").glob("*.test.js"))], root, **timeouts)
 
     print("\n" + report.table())
     if report.failed():

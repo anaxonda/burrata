@@ -1,0 +1,167 @@
+#!/usr/bin/env bash
+# Fast local live check: build the debug app (shared sccache via heavy), launch it in an
+# ISOLATED profile on a private headless display with a private muted audio sink and a
+# private D-Bus session bus (fake secret service, so no keyring), expose its automation
+# endpoint for burrata-cli, and tear everything down on exit. No installer needed.
+#
+#   scripts/dev/live-debug                       # build, launch, hold until Ctrl-C / TERM
+#   scripts/dev/live-debug --no-build            # reuse the existing debug binary
+#   scripts/dev/live-debug -- CMD [ARGS...]      # launch, run CMD with the env below, tear down
+#   scripts/dev/live-debug --shot FILE           # also save a screenshot of the private display
+#
+# While running, CMD (and the env file .cache/live-debug/env, `source` it in another shell)
+# gets: DISPLAY (or WAYLAND_DISPLAY), BURRATA_DATA_DIR (burrata-cli reads automation.json
+# there), BURRATA_ISOLATED_MUSIC_ROOT, BURRATA_LIVE_DEBUG_PID. Example:
+#   scripts/dev/live-debug -- burrata-cli --help
+#
+# Safety: only a fresh /tmp/burrata-launch.* profile is used (launch-current.sh --isolated-profile
+# conventions: BURRATA_ISOLATED_MUSIC_ROOT under the profile, BURRATA_MULTI_INSTANCE=1). The
+# user's profile, keyring, ~/Music, display and speakers are never touched: private display
+# (Xvfb, else Xvnc, else weston headless), private dbus-daemon with scripts/dev/fake-secret-service.py,
+# and a throwaway muted null sink (the launch aborts when none can be created). Only processes
+# and the sink module this script started are stopped. The frontend runs on a script-owned Vite
+# server on port 1420 (BURRATA_PROTECTED_FRONTEND=1), so it fails clearly if 1420 is busy.
+set -euo pipefail
+
+root="$(cd "$(dirname "$0")/../.." && pwd)"
+build=1
+shot=""
+cmd=()
+while (($#)); do
+  case "$1" in
+    --no-build) build=0 ;;
+    --shot) shot="${2:?--shot needs a file}"; shift ;;
+    --) shift; cmd=("$@"); break ;;
+    -h|--help) sed -n '2,25p' "$0"; exit 0 ;;
+    *) echo "unknown argument: $1 (see --help)" >&2; exit 2 ;;
+  esac
+  shift
+done
+
+t0=$SECONDS
+stamp() { printf 'live-debug: %s (%ss)\n' "$1" "$((SECONDS - t0))" >&2; }
+
+work="$(mktemp -d /tmp/burrata-live-debug.XXXXXX)"
+profile="$(mktemp -d /tmp/burrata-launch.XXXXXX)"
+printf 'burrata isolated memory run\n' > "$profile/.burrata-isolated-profile"
+env_file="$root/.cache/live-debug/env"
+pids=()
+sink_module=""
+launch_pid=""
+
+cleanup() {
+  trap - EXIT INT TERM
+  set +e
+  if [[ -n "$launch_pid" ]] && kill -0 "$launch_pid" 2>/dev/null; then
+    kill -TERM "$launch_pid" 2>/dev/null   # launch-current.sh's trap stops the app and Vite
+    for _ in $(seq 1 40); do kill -0 "$launch_pid" 2>/dev/null || break; sleep 0.25; done
+    kill -KILL "$launch_pid" 2>/dev/null
+  fi
+  for ((i=${#pids[@]}-1; i>=0; i--)); do kill -TERM "${pids[i]}" 2>/dev/null; done
+  for p in "${pids[@]}"; do wait "$p" 2>/dev/null; done
+  [[ -z "$sink_module" ]] || pactl unload-module "$sink_module" >/dev/null 2>&1
+  rm -f "$env_file"
+  # Both paths were created above with these exact patterns; refuse anything else.
+  [[ "$profile" == /tmp/burrata-launch.* ]] && rm -rf -- "$profile"
+  [[ "$work" == /tmp/burrata-live-debug.* ]] && rm -rf -- "$work"
+  stamp "torn down"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+if ((build)); then
+  stamp "building debug app (heavy cargo build, shared sccache)"
+  "$root/scripts/dev/heavy" cargo build --locked --manifest-path "$root/src-tauri/Cargo.toml" >"$work/build.log" 2>&1 || {
+    tail -40 "$work/build.log" >&2; echo "live-debug: build failed" >&2; exit 1; }
+  tail -1 "$work/build.log" >&2
+  stamp "build done"
+fi
+app="${BURRATA_APP_BINARY:-$root/src-tauri/target/debug/burrata}"
+[[ -x "$app" ]] || { echo "live-debug: no debug binary at $app (run without --no-build)" >&2; exit 1; }
+
+# ---- private display ----
+display_env=()
+if command -v Xvfb >/dev/null; then
+  n=$((200 + $$ % 700)); while [[ -e "/tmp/.X11-unix/X$n" ]]; do n=$((n + 1)); done
+  Xvfb ":$n" -screen 0 1600x1000x24 -nolisten tcp >"$work/display.log" 2>&1 &
+  pids+=("$!"); display_env=(DISPLAY=":$n"); disp_kind=Xvfb
+elif command -v Xvnc >/dev/null; then
+  n=$((200 + $$ % 700)); while [[ -e "/tmp/.X11-unix/X$n" ]]; do n=$((n + 1)); done
+  Xvnc ":$n" -geometry 1600x1000 -depth 24 -SecurityTypes None -rfbunixpath "$work/vnc.sock" -nolisten tcp >"$work/display.log" 2>&1 &
+  pids+=("$!"); display_env=(DISPLAY=":$n"); disp_kind=Xvnc
+elif command -v weston >/dev/null; then
+  sock="burrata-live-debug-$$"
+  weston --backend=headless --renderer=pixman --shell=kiosk-shell.so --no-config --socket="$sock" >"$work/display.log" 2>&1 &
+  pids+=("$!"); display_env=(WAYLAND_DISPLAY="$sock" GDK_BACKEND=wayland); disp_kind=weston
+else
+  echo "live-debug: no headless display server found (Xvfb, Xvnc or weston)" >&2; exit 1
+fi
+for _ in $(seq 1 60); do
+  if [[ "$disp_kind" == weston ]]; then [[ -S "${XDG_RUNTIME_DIR:-/run/user/$UID}/$sock" ]] && break
+  elif [[ -S "/tmp/.X11-unix/X$n" ]]; then break; fi
+  sleep 0.25
+done
+stamp "private $disp_kind display up"
+
+# ---- private session bus + fake secret service (no keyring) ----
+bus="unix:path=$work/bus"
+dbus-daemon --session --nofork --address="$bus" >"$work/dbus.log" 2>&1 &
+pids+=("$!")
+for _ in $(seq 1 40); do [[ -S "$work/bus" ]] && break; sleep 0.1; done
+DBUS_SESSION_BUS_ADDRESS="$bus" python3 "$root/scripts/dev/fake-secret-service.py" >"$work/secrets.log" 2>&1 &
+pids+=("$!")
+sleep 1
+
+# ---- private muted null sink ----
+sink="burrata_live_debug_$$"
+sink_module="$(pactl load-module module-null-sink "sink_name=$sink" "sink_properties=device.description=BurrataLiveDebug" 2>/dev/null || true)"
+if [[ ! "$sink_module" =~ ^[0-9]+$ ]]; then
+  sink_module=""
+  echo "live-debug: cannot create a private null sink (pactl/pipewire-pulse missing); refusing to risk audible output" >&2
+  exit 1
+fi
+pactl set-sink-mute "$sink" 1 >/dev/null 2>&1 || true
+
+# ---- launch via launch-current.sh conventions ----
+launch_env=(env -u TMPDIR TMPDIR=/tmp "${display_env[@]}"
+  DBUS_SESSION_BUS_ADDRESS="$bus" PULSE_SINK="$sink" PIPEWIRE_NODE="$sink"
+  BURRATA_PROTECTED_FRONTEND=1 BURRATA_AUTOMATION_REGISTRATION_TIMEOUT_SECONDS=120
+  BURRATA_APP_BINARY="$app")
+"${launch_env[@]}" "$root/scripts/dev/launch-current.sh" --isolated-profile "$profile" >"$work/launch.log" 2>&1 &
+launch_pid=$!
+ready=0
+for _ in $(seq 1 600); do
+  if grep -q "MCP confirms the app is running" "$work/launch.log" 2>/dev/null; then ready=1; break; fi
+  kill -0 "$launch_pid" 2>/dev/null || break
+  sleep 0.5
+done
+if ((!ready)); then
+  tail -30 "$work/launch.log" >&2
+  [[ ! -f "$profile/app.log" ]] || tail -20 "$profile/app.log" >&2
+  echo "live-debug: app did not become ready" >&2; exit 1
+fi
+stamp "app ready (MCP handshake confirmed)"
+
+data_dir="$profile/data/org.burrata.discovery"
+export BURRATA_DATA_DIR="$data_dir" BURRATA_ISOLATED_MUSIC_ROOT="$profile/fixture/Music" BURRATA_LIVE_DEBUG_PID="$$"
+for kv in "${display_env[@]}"; do export "${kv?}"; done
+mkdir -p "$(dirname "$env_file")"
+{
+  for v in BURRATA_DATA_DIR BURRATA_ISOLATED_MUSIC_ROOT BURRATA_LIVE_DEBUG_PID; do printf 'export %s=%q\n' "$v" "${!v}"; done
+  for kv in "${display_env[@]}"; do printf 'export %s=%q\n' "${kv%%=*}" "${kv#*=}"; done
+} > "$env_file"
+
+if [[ -n "$shot" ]]; then
+  if [[ "$disp_kind" != weston ]] && command -v import >/dev/null; then import -window root "$shot" || true
+  else echo "live-debug: no screenshot tool for $disp_kind (needs ImageMagick import)" >&2; fi
+fi
+
+if ((${#cmd[@]})); then
+  set +e
+  "${cmd[@]}"
+  status=$?
+  exit "$status"
+fi
+echo "live-debug: running. BURRATA_DATA_DIR=$BURRATA_DATA_DIR  (source $env_file in another shell). Ctrl-C to stop." >&2
+wait "$launch_pid" || true

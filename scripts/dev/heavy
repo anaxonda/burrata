@@ -11,6 +11,8 @@
 #   crates any other worktree already compiled, and link host binaries with
 #   mold. Both are applied only when installed.
 # - The command runs at the lowest CPU and I/O priority.
+# - After a cargo command, stale target/*/build/<pkg>/<hash> dirs are pruned
+#   (newest per package kept) unless another cargo holds the target dir lock.
 set -euo pipefail
 
 if [ "$#" -eq 0 ]; then
@@ -44,7 +46,15 @@ export CARGO_INCREMENTAL="${CARGO_INCREMENTAL:-0}"
 export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-3}"
 
 run() {
-  exec nice -n 19 ionice -c3 "$@"
+  # Not exec: after a cargo command, prune stale build-script outputs from this
+  # worktree's target dir (see prune-build-outputs; skipped while another cargo
+  # holds the target dir lock). Set BURRATA_PRUNE=0 to disable.
+  local status=0
+  nice -n 19 ionice -c3 "$@" || status=$?
+  if [ "$(basename "$1")" = cargo ] && [ "${BURRATA_PRUNE:-1}" != 0 ]; then
+    "$(dirname "${BASH_SOURCE[0]}")/prune-build-outputs" || true
+  fi
+  exit "$status"
 }
 
 waited=0
