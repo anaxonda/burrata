@@ -1041,3 +1041,47 @@ it("uses compact numbered playlist rows without putting listening dates on a thi
     first.querySelector<HTMLButtonElement>(".position-play")!.click();
     expect(onPlay).toHaveBeenCalledWith(longTracks[94], longTracks, 94);
   });
+
+describe("phone touch gestures", () => {
+  const touch = (type: string, target: Element, x: number) => {
+    const event = new MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: 10 });
+    Object.assign(event, { pointerId: 1, pointerType: "touch" });
+    target.dispatchEvent(event);
+  };
+  const swipe = (row: Element, from: number, to: number) => { touch("pointerdown", row, from); touch("pointermove", row, (from + to) / 2); touch("pointermove", row, to); touch("pointerup", row, to); };
+
+  it("swipe right plays next and swipe left adds to the queue", async () => {
+    const onNext = vi.fn(), onQueue = vi.fn();
+    const target = render({ presentation: "playlist", onNext, onQueue });
+    await tick();
+    const rows = target.querySelectorAll("li[data-track-index]");
+    swipe(rows[0]!, 20, 200);
+    expect(onNext).toHaveBeenCalledWith(tracks[0]);
+    swipe(rows[1]!, 200, 20);
+    expect(onQueue).toHaveBeenCalledWith(tracks[1]);
+  });
+
+  it("swipe left removes when the list supports it (queue and playlist rows)", async () => {
+    const onSwipeRemove = vi.fn(), onQueue = vi.fn();
+    const target = render({ presentation: "playlist", onNext: vi.fn(), onQueue, onSwipeRemove });
+    await tick();
+    swipe(target.querySelectorAll("li[data-track-index]")[1]!, 200, 20);
+    expect(onSwipeRemove).toHaveBeenCalledWith(tracks[1], 1);
+    expect(onQueue).not.toHaveBeenCalled();
+  });
+
+  it("long press opens the existing row menu through onContext", async () => {
+    vi.useFakeTimers();
+    try {
+      const onContext = vi.fn();
+      const target = render({ presentation: "playlist", onContext, onNext: vi.fn() });
+      await tick();
+      const row = target.querySelector("li[data-track-index]")!;
+      touch("pointerdown", row, 30);
+      vi.advanceTimersByTime(600);
+      expect(onContext).toHaveBeenCalledTimes(1);
+      expect(onContext.mock.calls[0]![0]).toBe(tracks[0]);
+      expect((onContext.mock.calls[0]![1] as MouseEvent).type).toBe("contextmenu");
+    } finally { vi.useRealTimers(); }
+  });
+});

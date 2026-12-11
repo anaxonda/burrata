@@ -15,6 +15,7 @@
     "test:extension": "node --test extension/tests/*.test.mjs",
     "test:mcp": "node --test mcp/*.test.js",
     "test:web-smoke": "node scripts/web-smoke/run.mjs",
+    "test:web-smoke:phone": "node scripts/web-smoke/phone.mjs",
     "mcp:start": "node mcp/server.js",
     "extension:chrome": "python3 scripts/build_browser_extension.py",
     "test:player": "node src-tauri/src/player/player.test.cjs",

@@ -205,7 +205,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import type { RadioStation, RadioTrackMetadata } from "./RadioView.svelte";
   import PlaybackQuality from "./PlaybackQuality.svelte";
   import PlayerOverflowMenu, { type OverflowItem } from "./PlayerOverflowMenu.svelte";
-  import { playbarTier, playbarInline, playbarInOverflow } from "./lib/playbar-layout";
+  import { playbarTier, playbarInline, phoneNowPlayingInline } from "./lib/playbar-layout";
   import LoudnessSettings from "./LoudnessSettings.svelte";
   import RemoteServerSettings from "./RemoteServerSettings.svelte";
   import FlexibleMatchingSettings from "./FlexibleMatchingSettings.svelte";
@@ -409,6 +409,10 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import VirtualResults from "./VirtualResults.svelte";
   import { downloadStateLabel, downloadSourceLabel, downloadPeer, downloadTitle, downloadTransferDetail } from "./lib/download-display";
   import LibrarySidebar from "./LibrarySidebar.svelte";
+  import PhoneTabs from "./PhoneTabs.svelte";
+  import { dragToDismiss } from "./lib/touch-gestures";
+  import { isPhone } from "./lib/phone.svelte";
+  import { armPageBack, installBackStack, pushLayer } from "./lib/back-stack";
   import AddRadioStationDialog from "./AddRadioStationDialog.svelte";
   import { PlaybackQueue, savePlaybackQueue, loadPlaybackQueue } from "./lib/playback-queue";
   import { applyPendingBackupPlaybackRestore, type BackupPlaybackRestoreAck } from "./lib/backup-playback-hydration";
@@ -1030,10 +1034,10 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
   let playerHeight = $state(96);
   let playerWidth = $state(0);
   const playbarLayout = $derived(playbarTier(playerWidth));
-  const barShows = (control: Parameters<typeof playbarInline>[1]) => playbarInline(playbarLayout, control);
+  const barShows = (control: Parameters<typeof playbarInline>[1]) => phoneNowPlaying ? phoneNowPlayingInline.has(control) : playbarInline(playbarLayout, control);
   const playbarOverflowItems = $derived.by<OverflowItem[]>(() => {
     const t = playbarLayout, items: OverflowItem[] = [];
-    const add = (control: Parameters<typeof playbarInline>[1], item: OverflowItem) => { if (playbarInOverflow(t, control)) items.push(item); };
+    const add = (control: Parameters<typeof playbarInline>[1], item: OverflowItem) => { if (!barShows(control)) items.push(item); };
     add("shuffle", { id: "shuffle", icon: "⤨", label: shuffleEnabled ? "Shuffle: on" : "Shuffle: off", pressed: shuffleEnabled, keepOpen: true, onSelect: toggleShuffle });
     add("autoplayRadio", { id: "autoplayRadio", icon: "∞", label: "Autoplay radio after queue", pressed: autoQueueRadio, keepOpen: true, onSelect: () => { autoQueueRadio = !autoQueueRadio; } });
     add("previous", { id: "previous", icon: "⏮", label: "Previous recording", onSelect: () => { void advanceQueue(-1); } });
@@ -10118,6 +10122,41 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     onAlbum: (track: Track) => void openTrackAlbum(track), onInfo: (track: Track) => void openPlayerPanel("info", track),
     onContext: (track: Track, event: MouseEvent) => { actionTrack = track; actionAnchor = { x: event.clientX, y: event.clientY }; },
   });
+  // ---- Phone layout (single breakpoint, see phone-layout.css) -----------------
+  const phone = $derived(isPhone());
+  const phoneNowPlaying = $derived(phone && showFullNowPlaying);
+  let phoneMoreOpen = $state(false), phoneToolsOpen = $state(false);
+  const phoneTab = $derived(phoneMoreOpen ? "more" : view === "search" ? "search" : view === "radio" ? "radio" : view === "history" ? "home" : view === "library" ? "library" : null);
+  function selectPhoneTab(tab: "home" | "search" | "library" | "radio" | "more") {
+    if (tab === "more") { phoneMoreOpen = !phoneMoreOpen; return; }
+    phoneMoreOpen = false;
+    if (showFullNowPlaying) showFullNowPlaying = false;
+    if (showQueue || showPlayingInfo) openPlayerPanel(null);
+    if (tab === "home") void openPlaylist("history");
+    else if (tab === "library") {
+      if (view === "library" && (libraryBrowser.tab !== "tracks" || libraryBrowser.entity)) navigateLibraryBrowser(initialLibraryBrowserState());
+      if (view !== "library" || librarySource !== "all") void chooseLibrarySource("all");
+    } else if (view !== tab) void navigate(tab);
+  }
+  /** One history entry per open sheet, so the back gesture closes the top sheet first. */
+  function backLayer(open: () => boolean, close: () => void) {
+    $effect(() => {
+      if (!phone || !open()) return;
+      return pushLayer(close);
+    });
+  }
+  backLayer(() => phoneMoreOpen, () => { phoneMoreOpen = false; });
+  backLayer(() => phoneToolsOpen, () => { phoneToolsOpen = false; });
+  backLayer(() => showFullNowPlaying, () => { showFullNowPlaying = false; });
+  backLayer(() => showQueue || showPlayingInfo, () => { openPlayerPanel(null); });
+  $effect(() => {
+    if (!phone) return;
+    installBackStack({ canGoBack: () => backRoutes.length > 0 && !restoringRoute, goBack: () => void travelRoute("back") });
+  });
+  $effect(() => { if (phone && backRoutes.length) armPageBack(); });
+  $effect(() => { if (!phone) { phoneMoreOpen = false; phoneToolsOpen = false; } });
+  // Opening a page from the More sheet or the tools sheet leaves the sheet behind.
+  $effect(() => { void view; untrack(() => { phoneMoreOpen = false; phoneToolsOpen = false; }); });
 </script>
 
 <svelte:window onpointermove={revealImmersivePlayer} onkeydown={keyboard} onpointerdown={dismissHistoryFiltersOutside} ondragover={preventFileDropNavigation} ondrop={preventFileDropNavigation} bind:innerWidth={screenWidth} />
@@ -10214,9 +10253,9 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
   {/if}
 {/snippet}
 <!-- Keep the compact rail and 280px pane minimums in sync with the 624px docking rule in desktop-layout.css. -->
-<div class:light={settings.theme === "light" || settings.theme === "system" && systemLight} class:has-player-panel={showPlayingInfo || showQueue} class="app-shell" inert={startupPending} aria-busy={startupPending} style={`--player-height: ${playerHeight}px; --library-sidebar-width:${sidebarLayoutWidth}px; --info-panel-width:clamp(280px, calc(${screenWidth - 280}px - var(--library-sidebar-width)), ${infoPanelWidth}px)`}>
+<div class:light={settings.theme === "light" || settings.theme === "system" && systemLight} class:has-player-panel={showPlayingInfo || showQueue} class:phone class:phone-np={phone && showFullNowPlaying} class:phone-more={phone && phoneMoreOpen} class="app-shell" inert={startupPending} aria-busy={startupPending} style={`--player-height: ${playerHeight}px; --library-sidebar-width:${sidebarLayoutWidth}px; --info-panel-width:clamp(280px, calc(${screenWidth - 280}px - var(--library-sidebar-width)), ${infoPanelWidth}px)`}>
   {#if !showFullNowPlaying}<a class="skip-navigation" href="#main-content">Skip to main content</a>{/if}
-  <LibrarySidebar inert={showFullNowPlaying} call={startupPending && !startupError ? undefined : call} signedInSources={signedInSidebarSources} showAccountPlaylists={sidebarLayout.showAccountPlaylists} onRemotePlaylist={(source,url) => void openRemotePlaylist(source,url)} compact={sidebarCompact} drawerMode={sidebarNarrow} onToggleCollapsed={toggleSidebarCollapsed} favoritesPlaylistId={playlistPreferences.favoritesPlaylistId} playlistNames={sidebarLayout.names??{}} onRadioContext={(station,event)=>radioActions={station,anchor:{x:event.clientX,y:event.clientY}}} {radioStations} activeRadioStationId={selectedRadioStationId} {playingRadioStationId} radioPaused={paused} onRadioStation={selectRadioStation} onAddRadio={()=>{showAddRadio=true;}} width={sidebarWidth} onWidthChange={(width)=>saveLayoutWidth("sidebar",width)} {view} collections={namedCollections} browserImports={sidebarImports} {localPlaylistIds} activeSource="all" activeCollectionId={view === "collections" || view === "charts" ? collectionId : ""}
+  <LibrarySidebar bind:drawerRequested={phoneMoreOpen} inert={showFullNowPlaying} call={startupPending && !startupError ? undefined : call} signedInSources={signedInSidebarSources} showAccountPlaylists={sidebarLayout.showAccountPlaylists} onRemotePlaylist={(source,url) => void openRemotePlaylist(source,url)} compact={sidebarCompact} drawerMode={sidebarNarrow} onToggleCollapsed={toggleSidebarCollapsed} favoritesPlaylistId={playlistPreferences.favoritesPlaylistId} playlistNames={sidebarLayout.names??{}} onRadioContext={(station,event)=>radioActions={station,anchor:{x:event.clientX,y:event.clientY}}} {radioStations} activeRadioStationId={selectedRadioStationId} {playingRadioStationId} radioPaused={paused} onRadioStation={selectRadioStation} onAddRadio={()=>{showAddRadio=true;}} width={sidebarWidth} onWidthChange={(width)=>saveLayoutWidth("sidebar",width)} {view} collections={namedCollections} browserImports={sidebarImports} {localPlaylistIds} activeSource="all" activeCollectionId={view === "collections" || view === "charts" ? collectionId : ""}
     onDirectoryBrowser={() => { directoryBrowserVisited = true; if (view !== "directory-browser") void navigate("directory-browser"); }}
     selectedFolder={view === "directory-browser" ? directoryLocation : null} rootsRevision={directoryRootsRevision} onSelectFolder={browseFolder} onRootsChanged={() => directoryRootsRevision++}
     onNavigate={(next) => { if (next === "library") { if (view === "library" && (libraryBrowser.tab !== "tracks" || libraryBrowser.entity)) navigateLibraryBrowser(initialLibraryBrowserState()); if (view !== "library" || librarySource !== "all") void chooseLibrarySource("all"); } else if (view !== next || (next === "search" && searchRelease)) void navigate(next as View); }}
@@ -10866,8 +10905,11 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       <div class="workspace" class:track-info-open={showTrackDetails} class:other-panel={showPlayingInfo || showQueue || showDownloads}>
         <section class="track-area">
           {#snippet mainTrackFilters()}
-          <div class="table-tools" class:compact-tools={playlistHeroVisible || view === "library"}
+          <div class="phone-tools-bar"><button type="button" class="phone-tools-open" aria-haspopup="dialog" aria-expanded={phoneToolsOpen} onclick={() => phoneToolsOpen = true}>Sort and filter</button><span class="phone-tools-count" aria-hidden="true">{sorted.length}{localPageTotal>tracks.length?`/${localPageTotal}`:""} tracks</span></div>
+          {#if phoneToolsOpen}<button type="button" class="phone-sheet-scrim" aria-label="Close sort and filter" onclick={() => phoneToolsOpen = false}></button>{/if}
+          <div class="table-tools" class:phone-sheet-open={phoneToolsOpen} class:compact-tools={playlistHeroVisible || view === "library"}
             class:playlist-pinned-tools={playlistHeroVisible} bind:offsetHeight={playlistFiltersHeight}>
+            <div class="phone-sheet-head"><strong>Sort and filter</strong><button type="button" onclick={() => phoneToolsOpen = false}>Done</button></div>
             {#if view === "collections"}
               {#if localPlaylistSelectionMode}
                 <button disabled={!selectedLocalOccurrenceTracks.length} onclick={() => void addTracksToPlaylist(selectedLocalOccurrenceTracks)}>Add {selectedLocalOccurrenceTracks.length || "selected"} to playlist</button>
@@ -11004,7 +11046,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
               {@render mainTrackFilters()}
             {/if}
             {#if virtualized && startRow > 0}<div class="track-list-virtual-spacer" aria-hidden="true" style={`height:${startRow * rowHeight}px`}></div>{/if}
-            <TrackList {playbackFailed} {playingFromStream} notesPlaylistId={view === "collections" ? collectionId : null} reorderable={view === "collections" && sort === "rank" && !descending && !filter.trim() && localFilter === "all" && !durationMinimum && !durationMaximum && !notedOnly && !playlistReordering && !localPageLoading} reorderCount={view === "collections" ? playlistMoveLimit : undefined} onReorder={movePlaylistEntry} onInvertSelection={() => {if(view === "collections") selectedLocalOccurrences = invertSelection(localOccurrenceRows.map(row=>row.key),selectedLocalOccurrences); else {checked=invertSelection(sorted.map(track=>track.id),checked);mergeConfirmed=false;}}} onAlbum={(track) => void openTrackAlbum(track)} tracks={virtualized ? visibleTracks : sorted} logicalRowCount={sorted.length} fixedRowHeight={virtualized ? rowHeight : undefined} rowKeys={(virtualized ? visibleTracks : sorted).map((track,index) => `${track.id}:${(virtualized ? startRow : 0) + index}`)} focusedRowKey={view === "collections" ? focusedPlaylistRowKey : null} showLibraryStatus={view === "collections"} listLabel="Recordings" presentation="playlist" playingTrack={playingTrack} bufferingTrack={loadingPlaybackTrack} {paused} selectionMode={view === "collections" ? localPlaylistSelectionMode : batchSelectionMode} selectedTrackId={selected?.id} selectedTrackIds={view === "collections" ? selectedLocalOccurrences : checked} selectionKeys={view === "collections" ? localOccurrenceRows.slice(virtualized ? startRow : 0, virtualized ? endRow : sorted.length).map(row => row.key) : undefined} selectionLabel={(track, index) => view === "collections" ? `Select occurrence ${(virtualized ? startRow : 0) + index + 1}: ${track.title} for playlist` : `Select ${track.title}`} trackTitle={(track) => [track.title, bpmAnnotation(track), analysisAnnotation(track, "key")].filter(Boolean).join("\n")} position={(_, index) => (virtualized ? startRow : 0) + index + 1} meta={(track) => [track.bpm != null ? `${analysisAnnotation(track, "bpm") ? "≈" : ""}${String(track.bpm)} BPM` : "", track.key ? `${analysisAnnotation(track, "key") ? "≈" : ""}${track.key}` : "", !track.album && track.label ? track.label : "", track.disposition === "shortlist" ? "Shortlisted" : "", rowDownloadFeedback[track.id] ?? ""].filter(Boolean).join(" · ")} onPlay={(track, _window, index) => select(track, "click", (virtualized ? startRow : 0) + index)} onRowSelect={(track, event) => selectTrackRow(track, event)} onFavorite={favorite} onDownload={(track) => void openDownloadChooser(track, undefined, undefined, currentSavedPlaylistContext())} onArtist={(track) => void discoverArtist(track)} onContext={(track, event) => { actionTrack = track; const rect = event.type === "contextmenu" ? null : (event.currentTarget as HTMLElement).getBoundingClientRect(); actionAnchor = rect ? { x: rect.right, y: rect.bottom } : { x: event.clientX, y: event.clientY }; }} onSelect={(track, event, index) => { const checkedNow = (event.currentTarget as HTMLInputElement).checked; if (view === "collections") toggleLocalOccurrence((virtualized ? startRow : 0) + index, checkedNow); else { checked = checkedNow ? [...new Set([...checked, track.id])] : checked.filter(id => id !== track.id); mergeConfirmed = false; } }} virtualizationThreshold={100000} />
+            <TrackList {playbackFailed} {playingFromStream} onNext={(track) => queueArtistTracks([track], "next")} onQueue={(track) => queueArtistTracks([track], "append")} onSwipeRemove={view === "collections" && collectionId ? (track) => void removePlaylistRecordingOccurrences(track) : undefined} notesPlaylistId={view === "collections" ? collectionId : null} reorderable={view === "collections" && sort === "rank" && !descending && !filter.trim() && localFilter === "all" && !durationMinimum && !durationMaximum && !notedOnly && !playlistReordering && !localPageLoading} reorderCount={view === "collections" ? playlistMoveLimit : undefined} onReorder={movePlaylistEntry} onInvertSelection={() => {if(view === "collections") selectedLocalOccurrences = invertSelection(localOccurrenceRows.map(row=>row.key),selectedLocalOccurrences); else {checked=invertSelection(sorted.map(track=>track.id),checked);mergeConfirmed=false;}}} onAlbum={(track) => void openTrackAlbum(track)} tracks={virtualized ? visibleTracks : sorted} logicalRowCount={sorted.length} fixedRowHeight={virtualized ? rowHeight : undefined} rowKeys={(virtualized ? visibleTracks : sorted).map((track,index) => `${track.id}:${(virtualized ? startRow : 0) + index}`)} focusedRowKey={view === "collections" ? focusedPlaylistRowKey : null} showLibraryStatus={view === "collections"} listLabel="Recordings" presentation="playlist" playingTrack={playingTrack} bufferingTrack={loadingPlaybackTrack} {paused} selectionMode={view === "collections" ? localPlaylistSelectionMode : batchSelectionMode} selectedTrackId={selected?.id} selectedTrackIds={view === "collections" ? selectedLocalOccurrences : checked} selectionKeys={view === "collections" ? localOccurrenceRows.slice(virtualized ? startRow : 0, virtualized ? endRow : sorted.length).map(row => row.key) : undefined} selectionLabel={(track, index) => view === "collections" ? `Select occurrence ${(virtualized ? startRow : 0) + index + 1}: ${track.title} for playlist` : `Select ${track.title}`} trackTitle={(track) => [track.title, bpmAnnotation(track), analysisAnnotation(track, "key")].filter(Boolean).join("\n")} position={(_, index) => (virtualized ? startRow : 0) + index + 1} meta={(track) => [track.bpm != null ? `${analysisAnnotation(track, "bpm") ? "≈" : ""}${String(track.bpm)} BPM` : "", track.key ? `${analysisAnnotation(track, "key") ? "≈" : ""}${track.key}` : "", !track.album && track.label ? track.label : "", track.disposition === "shortlist" ? "Shortlisted" : "", rowDownloadFeedback[track.id] ?? ""].filter(Boolean).join(" · ")} onPlay={(track, _window, index) => select(track, "click", (virtualized ? startRow : 0) + index)} onRowSelect={(track, event) => selectTrackRow(track, event)} onFavorite={favorite} onDownload={(track) => void openDownloadChooser(track, undefined, undefined, currentSavedPlaylistContext())} onArtist={(track) => void discoverArtist(track)} onContext={(track, event) => { actionTrack = track; const rect = event.type === "contextmenu" ? null : (event.currentTarget as HTMLElement).getBoundingClientRect(); actionAnchor = rect ? { x: rect.right, y: rect.bottom } : { x: event.clientX, y: event.clientY }; }} onSelect={(track, event, index) => { const checkedNow = (event.currentTarget as HTMLInputElement).checked; if (view === "collections") toggleLocalOccurrence((virtualized ? startRow : 0) + index, checkedNow); else { checked = checkedNow ? [...new Set([...checked, track.id])] : checked.filter(id => id !== track.id); mergeConfirmed = false; } }} virtualizationThreshold={100000} />
             {#if virtualized && endRow < sorted.length}<div class="track-list-virtual-spacer" aria-hidden="true" style={`height:${(sorted.length - endRow) * rowHeight}px`}></div>{/if}
             {#if !sorted.length}<div class="empty">
                 <span>♫</span>
@@ -11513,9 +11555,11 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       loadLyrics={()=>call("get_current_track_lyrics",{visibleTrack:currentVisibleLyricsTrack()})} findLyrics={()=>call("search_current_track_lyric_candidates",{visibleTrack:currentVisibleLyricsTrack()})} chooseLyrics={(scopeId,candidateId)=>call("select_current_track_lyric_candidate",{visibleTrack:currentVisibleLyricsTrack(),scopeId,candidateId})} saveLyrics={async(sourceHash)=>{const result=await call("save_current_track_lyrics_to_file",{visibleTrack:currentVisibleLyricsTrack(),sourceHash});await refreshCurrentAssetFiles();return result;}} exportLyrics={(sourceHash,text)=>call("export_current_track_lyrics_text",{visibleTrack:currentVisibleLyricsTrack(),sourceHash,text})} translationLanguage={lyricsTranslationLanguage} changeTranslationLanguage={changeLyricsTranslationLanguage}
       translationEnabled={lyricsTranslationEnabled} translationCredentialPresent={lyricsTranslationCredentialPresent} translateLyrics={translateCurrentTrackLyrics} />
   {/if}
+  {#if phone && showFullNowPlaying}<div class="phone-sheet-handle phone-np-handle" use:dragToDismiss={{ onDismiss: () => { showFullNowPlaying = false; }, sheetSelector: ".now-playing-view" }}><button type="button" aria-label="Close Now Playing" onclick={() => { showFullNowPlaying = false; }}><svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></button></div>{/if}
+  <PhoneTabs active={phoneTab} moreOpen={phoneMoreOpen} badge={ytSupportBadge} onSelect={selectPhoneTab} />
   <footer id="burrata-playback-controls" class:immersive-hidden={immersedNowPlaying && !playerRevealed && !showQueue && !showPlayingInfo} aria-label="Playback controls" class="player" class:compact={settings.compactPlaybackBar === true} class:radio-live={liveRadioPlayback} data-tier={playbarLayout} bind:offsetHeight={playerHeight} bind:clientWidth={playerWidth}>
     <div class="now-playing">
-      <button class="now-playing-open click-info" aria-label="Show playing track information" disabled={!playingTrack} oncontextmenu={openPlaybarDisplay} onclick={() => { infoTrack = null; openPlayerPanel("info"); }}>
+      <button class="now-playing-open click-info" aria-label="Show playing track information" disabled={!playingTrack} oncontextmenu={openPlaybarDisplay} onclick={() => { infoTrack = null; if (phone) { openPlayerPanel(null); showFullNowPlaying = Boolean(playingTrack); } else openPlayerPanel("info"); }}>
       <div class="mini-art">
         {#if segmentDisplayArtwork && playbackDisplay.artwork !== "set"}<img src={segmentDisplayArtwork} alt="Detected track artwork" />{:else if playingTrack?.artworkUrl && (artworkDisplayUrls[playingTrack.artworkUrl] || !failedArtwork[playingTrack.artworkUrl])}{@const artworkSource = playingTrack.artworkUrl}{#key artworkSource}<img
           src={artworkDisplayUrls[artworkSource] ?? artworkSource}

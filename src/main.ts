@@ -13,6 +13,7 @@ import "./style.css";
 import "./desktop-layout.css";
 import "./player.css";
 import "./dropdown.css";
+import "./phone-layout.css";
 startupMark("main.start");
 const target = document.getElementById("app")!;
 
