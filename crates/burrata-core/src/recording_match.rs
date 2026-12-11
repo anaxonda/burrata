@@ -5059,6 +5059,69 @@ fn build_comparison(
                 key != family && key.split_whitespace().last() == Some(family)
             })
     });
+    // Official-release performer-set rule. A multi-credit request (classical
+    // catalogs list composer, soloist, orchestra and conductor together) is a
+    // set: an auto-generated Topic or distributor-delivered upload credited to
+    // a subset of those names, on the identical album with the same title and
+    // runtime, is that release. Another recording by a credited orchestra sits
+    // on another album and does not qualify.
+    let official_release_performer_set = candidate.provider == "youtube"
+        && meta["provider"] == "youtube"
+        && meta["sourceMetadataOrigin"] == "ytDlpFullInfo"
+        && meta["identityMetadataUncertain"] != true
+        && !artist_array_observation.uncertain
+        && !request_credit_source_uncertain
+        && candidate
+            .id
+            .strip_prefix("youtube:")
+            .is_some_and(|id| meta["resolvedProviderId"].as_str() == Some(id))
+        // Only an auto-generated Topic channel qualifies: its stem is one
+        // credited performer. A distributor description lists every credit, so
+        // a request with an extra credit stays unmatched there.
+        && [candidate.uploader.as_deref(), meta["channel"].as_str()]
+            .into_iter()
+            .flatten()
+            .filter_map(|channel| channel.trim().strip_suffix(" - Topic"))
+            .any(|stem| {
+                request_credit_parts
+                    .iter()
+                    .any(|credit| norm_artist(credit) == norm_artist(stem))
+            })
+        && request_credit_parts.len() >= 2
+        && !names.is_empty()
+        && names.iter().all(|name| {
+            request_credit_parts
+                .iter()
+                .any(|credit| norm_artist(credit) == norm_artist(name))
+        })
+        && track
+            .album
+            .as_deref()
+            .map(norm)
+            .filter(|album| !album.is_empty())
+            .zip(
+                [
+                    meta["youtubeGeneratedAlbum"].as_str(),
+                    meta["album"].as_str(),
+                ]
+                .into_iter()
+                .flatten()
+                .map(norm)
+                .find(|album| !album.is_empty()),
+            )
+            .is_some_and(|(requested, observed)| requested == observed)
+        && title == Comparison::Agree
+        && target_runtime
+            .zip(candidate_runtime)
+            .is_some_and(|(a, b)| (a - b).abs() <= 2.0)
+        && version != Comparison::Conflict
+        && isrc != Comparison::Conflict
+        && requested_guests.is_empty()
+        && track.provenance["manualFields"]["artist"] != true;
+    if official_release_performer_set {
+        artists = Comparison::Agree;
+        artists_flexible = Comparison::Agree;
+    }
     if stage_name_credit_match {
         artists = Comparison::Agree;
         artists_flexible = Comparison::Agree;

@@ -698,3 +698,73 @@ fn classical_plain_captions_still_match_with_a_credited_composer() {
         "{assessment:?}"
     );
 }
+
+const RACH: &str = "Piano Concerto No. 2 in C Minor, Op. 18: II. Adagio sostenuto";
+const RACH_ALBUM: &str = "Rachmaninoff: Piano Concerto No. 2, Cello Sonata";
+const RACH_CREDITS: &str =
+    "Sergei Rachmaninoff, Anna Fedorova, Nordwestdeutsche Philharmonie, Laércio Diniz";
+
+fn rachmaninoff_request() -> Track {
+    Track {
+        provider: "spotify".into(),
+        album: Some(RACH_ALBUM.into()),
+        ..request(RACH, RACH_CREDITS, 728.8)
+    }
+}
+
+fn rachmaninoff_upload(id: &str, channel: &str, artist: &str, album: &str) -> Candidate {
+    extracted(id, RACH, channel, &[artist], album, 729.0)
+}
+
+#[test]
+fn rachmaninoff_topic_upload_agrees_with_any_credited_performer() {
+    let track = rachmaninoff_request();
+    for level in [MatchLevel::Balanced, MatchLevel::Flexible] {
+        let fedorova = rachmaninoff_upload(
+            "b4IL0wk_7dc",
+            "Anna Fedorova - Topic",
+            "Anna Fedorova",
+            RACH_ALBUM,
+        );
+        let assessment = assess(&track, &fedorova, level, MatchStage::Resolved);
+        assert_eq!(
+            assessment.dimensions.artists,
+            Comparison::Agree,
+            "{assessment:?}"
+        );
+        assert_eq!(assessment.action, MatchAction::Accept, "{assessment:?}");
+    }
+    // Another album by a credited orchestra is a different recording.
+    let other = rachmaninoff_upload(
+        "SPgIMPXUqpo",
+        "Nordwestdeutsche Philharmonie - Topic",
+        "Nordwestdeutsche Philharmonie",
+        "Rachmaninoff: Complete Piano Concertos",
+    );
+    let assessment = assess(&track, &other, MatchLevel::Balanced, MatchStage::Resolved);
+    assert_ne!(assessment.action, MatchAction::Accept, "{assessment:?}");
+    // An uncredited performer never agrees.
+    let stranger = rachmaninoff_upload("AAAAAAAAAAA", "Lang Lang - Topic", "Lang Lang", RACH_ALBUM);
+    let assessment = assess(
+        &track,
+        &stranger,
+        MatchLevel::Balanced,
+        MatchStage::Resolved,
+    );
+    assert_ne!(assessment.action, MatchAction::Accept, "{assessment:?}");
+}
+
+#[test]
+fn pop_request_with_a_credited_featured_artist_control() {
+    let track = request("Song", "Main Artist, Other Person", 200.0);
+    let wrong = extracted(
+        "BBBBBBBBBBB",
+        "Song",
+        "Someone Else - Topic",
+        &["Someone Else"],
+        "X",
+        200.0,
+    );
+    let assessment = assess(&track, &wrong, MatchLevel::Balanced, MatchStage::Resolved);
+    assert_ne!(assessment.action, MatchAction::Accept, "{assessment:?}");
+}
