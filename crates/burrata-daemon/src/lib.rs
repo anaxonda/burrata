@@ -426,16 +426,25 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
             true,
         ));
         if config.chain.allow_plain_http {
-            let bind: SocketAddr = SocketAddr::new(
-                config.listen.ip(),
-                config
-                    .chain
-                    .plain_http_port
-                    .unwrap_or_else(|| bound.port().wrapping_add(1)),
-            );
-            let plain = tokio::net::TcpListener::bind(bind)
-                .await
-                .map_err(|error| format!("cannot listen on {bind} (plain HTTP): {error}"))?;
+            let ip = config.listen.ip();
+            let explicit = config.chain.plain_http_port;
+            // Unset: listen port + 1, or an ephemeral port when that is
+            // impossible (ephemeral listen port, or the neighbour is taken).
+            let first = explicit.unwrap_or(if config.listen.port() == 0 {
+                0
+            } else {
+                bound.port().wrapping_add(1)
+            });
+            let bind = SocketAddr::new(ip, first);
+            let plain = match tokio::net::TcpListener::bind(bind).await {
+                Ok(plain) => plain,
+                Err(_) if explicit.is_none() && first != 0 => {
+                    tokio::net::TcpListener::bind(SocketAddr::new(ip, 0))
+                        .await
+                        .map_err(|error| format!("cannot listen on {ip}:0 (plain HTTP): {error}"))?
+                }
+                Err(error) => return Err(format!("cannot listen on {bind} (plain HTTP): {error}")),
+            };
             plain_http_addr = Some(plain.local_addr().map_err(|error| error.to_string())?);
             let plain_app = remote_http::router(bus.clone(), remote_state.clone())
                 .merge(web::router(web.clone(), remote_state.clone(), None, false))
