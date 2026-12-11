@@ -5901,7 +5901,8 @@ impl Store {
                 .collect::<Vec<_>>()
                 .join(" AND ");
             let note_sql = format!(
-                "SELECT l.rowid FROM notes n JOIN catalog_listings l ON l.id=l.recording_id AND l.recording_id=n.target_key
+                "SELECT DISTINCT l.rowid FROM notes n JOIN catalog_listings l
+                   ON (l.id=l.recording_id AND l.recording_id=n.target_key) OR n.target_key='version:'||l.id
                  WHERE n.target_kind='track' AND {membership} AND {note_filter}"
             );
             let patterns = terms
@@ -10132,26 +10133,75 @@ fn note_filter_condition(conn: &Connection, from_sql: &str) -> Result<String> {
             .and_then(|album| notes::album_key(&artist, album)))
     })
     .map_err(err)?;
+    conn.create_scalar_function("burrata_note_artist_mb_key", 4, flags, |context| {
+        let source = |index: usize| -> rusqlite::Result<serde_json::Value> {
+            Ok(context
+                .get::<Option<String>>(index)?
+                .and_then(|raw| serde_json::from_str(&raw).ok())
+                .unwrap_or(serde_json::Value::Null))
+        };
+        let artist = context.get::<Option<String>>(0)?.unwrap_or_default();
+        Ok(notes::mb_artist_key(
+            &artist,
+            &[&source(1)?, &source(2)?, &source(3)?],
+        ))
+    })
+    .map_err(err)?;
+    conn.create_scalar_function("burrata_note_album_mb_key", 1, flags, |context| {
+        let id = context
+            .get::<Option<String>>(0)?
+            .map(serde_json::Value::String)
+            .unwrap_or(serde_json::Value::Null);
+        Ok(notes::mb_album_key(
+            &serde_json::json!({"releaseGroupId": id}),
+        ))
+    })
+    .map_err(err)?;
     let kinds = conn
-        .prepare("SELECT DISTINCT target_kind FROM notes")
+        .prepare("SELECT DISTINCT target_kind,target_key LIKE 'mb:%' FROM notes")
         .map_err(err)?
-        .query_map([], |row| row.get::<_, String>(0))
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?))
+        })
         .map_err(err)?
-        .collect::<std::result::Result<std::collections::HashSet<_>, _>>()
+        .collect::<std::result::Result<Vec<_>, _>>()
         .map_err(err)?;
+    let has_kind = |kind: &str| kinds.iter().any(|(k, _)| k == kind);
+    let has_mb = |kind: &str| kinds.iter().any(|(k, mb)| k == kind && *mb);
     let metadata = "CASE WHEN r.manual_metadata='{}' THEN l.metadata ELSE json_patch(l.metadata,COALESCE(r.manual_metadata,'{}')) END";
     let mut any = Vec::new();
-    if kinds.contains("track") {
-        any.push("EXISTS(SELECT 1 FROM notes n WHERE n.target_kind='track' AND n.target_key=l.recording_id)".to_owned());
+    if has_kind("track") {
+        any.push("EXISTS(SELECT 1 FROM notes n WHERE n.target_kind='track' AND (n.target_key=l.recording_id OR n.target_key='version:'||l.id))".to_owned());
     }
-    if kinds.contains("playlist_entry") && from_sql.contains("playlist_ordered_entries e") {
+    if has_kind("playlist_entry") && from_sql.contains("playlist_ordered_entries e") {
         any.push("EXISTS(SELECT 1 FROM notes n WHERE n.target_kind='playlist_entry' AND n.target_key=e.collection_id||'/'||e.occurrence_id)".to_owned());
     }
-    if kinds.contains("artist") {
-        any.push(format!("EXISTS(SELECT 1 FROM notes n WHERE n.target_kind='artist' AND n.target_key=burrata_note_artist_key(json_extract({metadata},'$.artist')))"));
-    }
-    if kinds.contains("album") {
-        any.push(format!("EXISTS(SELECT 1 FROM notes n WHERE n.target_kind='album' AND n.target_key=burrata_note_album_key(COALESCE(json_extract({metadata},'$.albumArtist'),json_extract({metadata},'$.artist')),json_extract({metadata},'$.album')))"));
+    // Name keys always match; a note stored under a MusicBrainz key is found
+    // through the track's own MusicBrainz ids or a recorded name alias.
+    for (kind, name_key, mb_key) in [
+        (
+            "artist",
+            format!("burrata_note_artist_key(json_extract({metadata},'$.artist'))"),
+            format!("burrata_note_artist_mb_key(json_extract({metadata},'$.artist'),json_extract({metadata},'$.provenance.catalog.artists'),json_extract({metadata},'$.provenance.remoteCatalog.artistRefs'),json_extract({metadata},'$.provenance.artistCredits'))"),
+        ),
+        (
+            "album",
+            format!("burrata_note_album_key(COALESCE(json_extract({metadata},'$.albumArtist'),json_extract({metadata},'$.artist')),json_extract({metadata},'$.album'))"),
+            format!("burrata_note_album_mb_key(COALESCE(json_extract({metadata},'$.provenance.musicbrainzReleaseGroupId'),json_extract({metadata},'$.provenance.releaseGroupId')))"),
+        ),
+    ] {
+        if !has_kind(kind) {
+            continue;
+        }
+        let mut keys = format!("n.target_key={name_key}");
+        if has_mb(kind) {
+            keys.push_str(&format!(
+                " OR n.target_key={mb_key} OR n.target_key IN (SELECT a.canonical_key FROM note_key_aliases a WHERE a.target_kind='{kind}' AND a.alias_key={name_key})"
+            ));
+        }
+        any.push(format!(
+            "EXISTS(SELECT 1 FROM notes n WHERE n.target_kind='{kind}' AND ({keys}))"
+        ));
     }
     Ok(if any.is_empty() {
         "0".to_owned()

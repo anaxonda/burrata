@@ -2125,7 +2125,7 @@
       {/each}
     </nav>
     {#if section === "overview"}
-      {#if selectedArtist?.name}<NoteCard kind="artist" label={selectedArtist.name} args={{ artist: selectedArtist.name }} heading="Artist note" addLabel="Add artist note" />{/if}
+      {#if selectedArtist?.name}<NoteCard kind="artist" label={selectedArtist.name} args={{ artist: selectedArtist.name, ...(selectedArtist.artist.provider === "musicbrainz" ? { musicbrainzId: selectedArtist.artist.id } : {}) }} heading="Artist note" addLabel="Add artist note" />{/if}
       {@const lastfmCoverage = profile?.sourceCoverage?.find(coverage => coverage.provider === "lastfm")}
       {@const topSortSources = topProvider === "lastfm" ? ["lastfm-top-tracks"] : [topProvider === "youtube-music" ? "youtube" : "spotify"]}
       {#if profile || topProvider === "youtube-music"}

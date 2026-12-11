@@ -1,7 +1,7 @@
 <script lang="ts">
   import NoteBody from "./NoteBody.svelte";
   import { openNoteEditor } from "./lib/note-editor";
-  import { MARKER_GLYPH, MARKER_LABEL, NOTES_CHANGED_EVENT, noteStack, type MarkerKind, type Note } from "./lib/notes";
+  import { isVersionNote, MARKER_GLYPH, MARKER_LABEL, NOTES_CHANGED_EVENT, noteLevelOf, noteStack, type MarkerKind, type Note } from "./lib/notes";
   import type { Track } from "./lib/types";
   import { onMount } from "svelte";
 
@@ -58,8 +58,8 @@
       {#if failed}<p>Could not load notes.</p>
       {:else if !notes.length}<p>No notes.</p>{/if}
       {#each notes as note (note.id)}
-        <section class:focus={note.targetKind === (kind === "entry" ? "playlist_entry" : kind)}>
-          <header><strong>{note.level}</strong><button type="button" class="note-edit" onclick={() => { close(); openNoteEditor({ track, playlistId, position, initialKind: note.targetKind }); }}>Edit</button></header>
+        <section class:focus={kind === "version" ? isVersionNote(note) : note.targetKind === (kind === "entry" ? "playlist_entry" : kind) && !isVersionNote(note)}>
+          <header><strong>{note.level}</strong><button type="button" class="note-edit" onclick={() => { close(); openNoteEditor({ track, playlistId, position, initialKind: noteLevelOf(note) }); }}>Edit</button></header>
           <NoteBody body={note.body} />
         </section>
       {/each}
@@ -72,6 +72,7 @@
   .note-mark{display:inline-grid;place-items:center;min-width:14px;height:14px;margin:0 3px;padding:0;border:0;background:transparent;font-size:11px;line-height:1;cursor:pointer;vertical-align:baseline}
   .note-track{color:#e0a030}
   .note-entry{color:#4a90e2}
+  .note-version{color:#e8743b;font-size:9px}
   .note-album{color:#3fb8a8;font-size:8px}
   .note-artist{color:#c77dd6;font-size:8px}
   .note-mark:hover,.note-mark:focus-visible{filter:brightness(1.25)}

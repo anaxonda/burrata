@@ -18,6 +18,7 @@
   import type { AlbumDetailMetadata, AlbumDetailSelectOption, AlbumLoudnessAnalysisStart, AlbumLoudnessAnalysisStatus } from "./lib/album-detail-view";
   import type { LoudnessResourceIdentity } from "./lib/loudness-normalization";
   import type { Track } from "./lib/types";
+  import { NOTES_CHANGED_EVENT, notedTrackIds } from "./lib/notes";
   import type { ArtworkLookup } from "./lib/visible-artwork";
 
   type SharedTrackListProps = Omit<ComponentProps<typeof TrackList>, "presentation">;
@@ -75,9 +76,33 @@
   let localActionStatus = $state("");
   let actionOwnerGeneration = 0;
   let destroyed = false;
-  const visibleCount = $derived(visibleTrackCount || trackListProps.tracks.length);
+  // "Has note": keep the album's tracks that carry their own note (the album
+  // note itself applies to every track, so it does not narrow anything).
+  let notedOnly = $state(false);
+  let notedIds = $state<Set<string> | null>(null);
+  let notedRevision = $state(0);
+  $effect(() => {
+    const refresh = () => notedRevision++;
+    window.addEventListener(NOTES_CHANGED_EVENT, refresh);
+    return () => window.removeEventListener(NOTES_CHANGED_EVENT, refresh);
+  });
+  $effect(() => {
+    void notedRevision;
+    if (!notedOnly) { notedIds = null; return; }
+    let current = true;
+    void notedTrackIds(trackListProps.tracks).then(ids => { if (current) notedIds = ids; }).catch(() => { if (current) notedIds = new Set(); });
+    return () => { current = false; };
+  });
+  const noteFiltered = $derived(notedOnly && notedIds !== null);
+  const listProps = $derived.by(() => {
+    if (!noteFiltered) return trackListProps;
+    const keep = trackListProps.tracks.map(track => notedIds!.has(track.id));
+    const pick = <T,>(items: T[] | undefined) => items?.filter((_, index) => keep[index]);
+    return { ...trackListProps, tracks: pick(trackListProps.tracks)!, rowKeys: pick(trackListProps.rowKeys), orderedRows: undefined };
+  });
+  const visibleCount = $derived(noteFiltered ? listProps.tracks.length : visibleTrackCount || trackListProps.tracks.length);
   const workRows = $derived(
-    !loading && !trackListProps.orderedRows && !filterValue.trim() && sortValue === "sourceOrder" && sortDirection === "asc"
+    !noteFiltered && !loading && !trackListProps.orderedRows && !filterValue.trim() && sortValue === "sourceOrder" && sortDirection === "asc"
       && availabilityValue === "all" && !minDuration && !maxDuration && trackListProps.tracks.length === actionTrackCount
       ? classicalTrackListRows(trackListProps.tracks, trackListProps.rowKeys)
       : undefined,
@@ -327,6 +352,7 @@
   <h2 class="album-tracks-title">Tracks <span>{visibleCount}</span></h2>
   <div class="track-controls sticky-toolbar compact-track-filter-bar">
     <input aria-label="Filter tracks" placeholder="Filter tracks" value={filterValue} oninput={event => onFilterChange?.(event.currentTarget.value)} />
+    <label class="notes-filter"><input type="checkbox" aria-label="Has note" bind:checked={notedOnly} /> Has note</label>
     {#if sortOptions.length}<select aria-label="Sort tracks" value={sortValue} onchange={event => onSortChange?.(event.currentTarget.value)}>{#each sortOptions as option (option.value)}<option value={option.value} disabled={option.disabled}>{option.label}</option>{/each}</select>{/if}
     {#if onDirectionChange || availabilityOptions.length || onDurationChange}
       <TrackDurationFilter {minDuration} {maxDuration} includeDuration={Boolean(onDurationChange)} onchange={onDurationChange}
@@ -339,10 +365,11 @@
     {/if}
   </div>
   {@render notices?.()}
-  {#if trackListProps.tracks.length}<TrackList {...trackListProps} showLibraryStatus libraryMembership={ownership.ids(analysisIdentity)} orderedRows={workRows ?? trackListProps.orderedRows} onPlayWork={playWork} presentation="playlist" />{:else}<p class="empty-message" role={loading ? "status" : undefined}>{loading ? loadingMessage : emptyMessage}</p>{/if}
+  {#if listProps.tracks.length}<TrackList {...listProps} showLibraryStatus libraryMembership={ownership.ids(analysisIdentity)} orderedRows={workRows ?? listProps.orderedRows} onPlayWork={playWork} presentation="playlist" />{:else}<p class="empty-message" role={loading || (notedOnly && notedIds === null) ? "status" : undefined}>{loading ? loadingMessage : noteFiltered ? "No tracks on this album have a note." : emptyMessage}</p>{/if}
 </section>
 
 <style>
+  .compact-track-filter-bar .notes-filter{display:inline-flex;flex-direction:row;align-self:center;align-items:center;gap:.3rem;font-size:.82rem;color:var(--muted,#a3a8ae);white-space:nowrap}.notes-filter input[type=checkbox]{flex:0 0 auto;width:16px;height:16px;min-width:0;padding:0;margin:0}
   .lidarr-badge{display:inline-block;padding:1px 9px;border:1px solid var(--line);border-radius:999px;font-size:11px;font-weight:650;color:var(--text,#eee)}.lidarr-badge[data-standing="wanted"]{border-color:color-mix(in srgb,#d9a21b 70%,var(--line));color:#d9a21b}.lidarr-badge[data-standing="inLidarr"]{border-color:color-mix(in srgb,#2e9e5b 70%,var(--line));color:#2e9e5b}
   .album-tracks-title { margin: 0; }
   .album-track-scope { display:flex; flex-wrap:wrap; align-items:center; gap:6px; }
