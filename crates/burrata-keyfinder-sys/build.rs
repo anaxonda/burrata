@@ -49,7 +49,11 @@ fn main() {
     match std::env::var("CARGO_CFG_TARGET_OS").as_deref() {
         Ok("linux") => println!("cargo:rustc-link-lib=dylib=stdc++"),
         Ok("macos") => println!("cargo:rustc-link-lib=dylib=c++"),
-        Ok("android") => println!("cargo:rustc-link-lib=static=c++_static"),
+        Ok("android") => {
+            // Passed as a plain -l so the NDK clang driver resolves it from its own sysroot.
+            println!("cargo:rustc-link-lib=dylib=c++_static");
+            println!("cargo:rustc-link-lib=dylib=c++abi");
+        }
         _ => {}
     }
     if std::env::var("CARGO_CFG_TARGET_FAMILY").as_deref() == Ok("unix") {
