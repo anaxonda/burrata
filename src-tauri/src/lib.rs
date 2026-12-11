@@ -2322,73 +2322,7 @@ async fn save_managed_slskd_download_settings(
 
 #[tauri::command]
 async fn test_connections(state: State<'_, AppState>) -> Result<serde_json::Value> {
-    let mut results = Vec::new();
-    let settings = state.connections.settings()?;
-    if settings.slskd.enabled {
-        let result = match state.connections.slskd() {
-            Ok(Some(config)) => match slskd::SlskdClient::new(&config.base_url, &config.api_key) {
-                Ok(client) => client.check_connection().await,
-                Err(error) => Err(error),
-            },
-            Ok(None) => Err("slskd is not configured".into()),
-            Err(error) => Err(error),
-        };
-        results.push(serde_json::json!({"provider":"slskd","available":result.is_ok(),"message":result.err().unwrap_or_else(|| "Connected; completed files will use the configured local folder.".into())}));
-    }
-    let http = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(8))
-        .user_agent("Burrata/0.1")
-        .build()
-        .map_err(|e| e.to_string())?;
-    for (provider, enabled) in [
-        ("discogs", settings.discogs_enabled),
-        ("lastfm", settings.lastfm_enabled),
-    ] {
-        if !enabled {
-            continue;
-        }
-        let result: Result<()> = async {
-            let credential = state
-                .connections
-                .credential(provider)?
-                .ok_or_else(|| format!("Configure a {provider} credential first"))?;
-            let request = if provider == "discogs" {
-                http.get("https://api.discogs.com/oauth/identity")
-                    .header("Authorization", format!("Discogs token={credential}"))
-            } else {
-                http.get("https://ws.audioscrobbler.com/2.0/").query(&[
-                    ("method", "artist.getInfo"),
-                    ("artist", "Daft Punk"),
-                    ("format", "json"),
-                    ("api_key", credential.as_str()),
-                ])
-            };
-            let response = request
-                .send()
-                .await
-                .map_err(|_| format!("Could not reach {provider}; check the connection"))?;
-            if !response.status().is_success() {
-                return Err(format!(
-                    "{provider} rejected the request (HTTP {})",
-                    response.status().as_u16()
-                ));
-            }
-            let body: serde_json::Value = response
-                .json()
-                .await
-                .map_err(|_| format!("{provider} returned an invalid response"))?;
-            if body.get("error").is_some() {
-                return Err(format!("{provider} rejected the API key"));
-            }
-            Ok(())
-        }
-        .await;
-        results.push(serde_json::json!({"provider":provider,"available":result.is_ok(),"message":result.err().unwrap_or_else(|| "Connected".into())}));
-    }
-    if results.is_empty() {
-        results.push(serde_json::json!({"provider":"Sources","available":false,"message":"Enable and save a source connection first."}));
-    }
-    Ok(serde_json::Value::Array(results))
+    connections::test_connections(&state.connections).await
 }
 
 #[tauri::command]

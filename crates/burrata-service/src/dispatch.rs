@@ -258,6 +258,16 @@ pub fn canonical(value: &Value) -> String {
     sorted(value).to_string()
 }
 
+/// What the replay cache remembers of a call's arguments: a digest, so
+/// write-only secrets (connection credentials) are not kept in memory.
+fn fingerprint(value: &Value) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(canonical(value).as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
 /// Validate the call-envelope `idempotencyKey`.
 pub fn check_idempotency_key(key: &str) -> Result<(), CommandError> {
     if key.is_empty() || key.len() > IDEMPOTENCY_KEY_MAX || key.chars().any(char::is_control) {
@@ -330,7 +340,7 @@ impl Registry {
             spec.scope != Scope::Read,
         ) {
             let cache_key = (request.principal, spec.name.clone(), key.clone());
-            match idempotency.claim(&cache_key, &canonical(&request.arguments), Instant::now())? {
+            match idempotency.claim(&cache_key, &fingerprint(&request.arguments), Instant::now())? {
                 Claim::Replay(result) => return Ok(result),
                 Claim::Run => {
                     claim = Some(ClaimGuard {
@@ -559,7 +569,16 @@ mod tests {
                 "set_download_layout",
                 "update_settings",
                 "retry_download",
-                "delete_note"
+                "delete_note",
+                "update_track_bookmark",
+                "delete_track_bookmark",
+                "update_track",
+                "save_library_tracks",
+                "restore_collection",
+                "queue_download_watch",
+                "control_download_watch",
+                "save_connections",
+                "set_artist_override"
             ]
         );
         let mock = Mock::default();

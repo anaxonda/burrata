@@ -11,7 +11,7 @@ use burrata_core::{
     recording_match::{MatchAssessment, MatchLevel},
 };
 use burrata_engine::{
-    analysis::AnalysisHost,
+    analysis::{AnalysisHost, AnalysisManager},
     host::{EngineHost, NativeAudioTransport},
 };
 use burrata_providers::{
@@ -26,13 +26,17 @@ use burrata_store::storage::Store;
 use std::{path::Path, sync::Arc, time::Duration};
 use tokio::sync::watch;
 
-/// Acquisition seam without a playback owner, tagger or analysis queue.
+/// Acquisition seam without a playback owner or tagger. Finished downloads
+/// are queued for analysis on the daemon's own manager.
 ///
-/// TODO (step T): `queue_autotag`/`queue_analysis` should reach the daemon's own
-/// managers once the tagger is constructible without the app; staged
-/// recognition (`staged_recognition`) and the YouTube explicit-AAC transport
-/// are app-side.
-pub struct HeadlessAcquisitionHost;
+/// TODO (step T): `queue_autotag` stays a no-op: the auto-tagger
+/// (`src-tauri/src/autotag.rs`) is app-side and must move into a crate before
+/// the daemon can run it (see docs for the list of what it needs). Staged
+/// recognition (`verify_staged_file`) and the YouTube explicit-AAC transport
+/// are app-side too.
+pub struct HeadlessAcquisitionHost {
+    pub analysis: Arc<AnalysisManager>,
+}
 
 #[async_trait]
 impl AcquisitionHost for HeadlessAcquisitionHost {
@@ -50,7 +54,12 @@ impl AcquisitionHost for HeadlessAcquisitionHost {
         Ok(false)
     }
     fn queue_autotag(&self, _: &str) {}
-    fn queue_analysis(&self, _: Vec<String>) {}
+    fn queue_analysis(&self, asset_ids: Vec<String>) {
+        // Same call as the app host: new assets, no force (already analysed
+        // ones are skipped). A failure only means the files are analysed by
+        // the next library-wide run.
+        let _ = self.analysis.queue(Some(asset_ids), false);
+    }
     async fn verify_staged_file(
         &self,
         _: &Store,
