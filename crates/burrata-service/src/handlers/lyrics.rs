@@ -1,0 +1,321 @@
+//! Lyrics of the track that is playing: read, search candidates, choose,
+//! translate and export (as text, or embedded into the audio file). Lyrics
+//! follow native playback, so a host without it answers `UNSUPPORTED`. The
+//! detected-song (live recognition) identity of the desktop player is not
+//! reachable here. Results carry no host paths.
+use super::library_files::strip_host_paths;
+use crate::{
+    args::{optional_str_arg, str_arg, usize_arg},
+    support::{dry_run_requested, planned_change},
+    BoxFuture, CommandError, ErrorCode, ServiceCtx,
+};
+use burrata_providers::{lyrics, lyrics_autoplay_metadata, lyrics_discovery, lyrics_translation};
+use serde_json::{json, Value};
+
+pub(super) const NAMES: &[&str] = &[
+    "get_lyrics",
+    "search_lyric_candidates",
+    "select_lyric_candidate",
+    "translate_lyrics",
+    "export_lyrics",
+    "get_youtube_transcript",
+];
+
+/// Lyrics are matched to what native playback is playing right now.
+fn playing_snapshot(ctx: &ServiceCtx) -> Result<Value, CommandError> {
+    let playback = ctx.playback.as_ref().ok_or_else(|| {
+        CommandError::new(
+            ErrorCode::Unsupported,
+            "Lyrics follow native playback, which is not running on this host",
+        )
+    })?;
+    let snapshot = playback.snapshot_page(0, 1);
+    let saved = lyrics_autoplay_metadata::lookup_id(&snapshot)
+        .and_then(|id| ctx.store.get_track(id).ok().flatten());
+    Ok(lyrics_autoplay_metadata::with_saved_metadata(
+        snapshot,
+        saved.as_ref(),
+    ))
+}
+
+fn encode<T: serde::Serialize>(value: &T) -> Result<Value, CommandError> {
+    let mut value = serde_json::to_value(value)
+        .map_err(|_| CommandError::failed("Result could not be encoded"))?;
+    strip_host_paths(&mut value);
+    Ok(value)
+}
+
+fn failed(message: String) -> CommandError {
+    CommandError::failed(super::library_files::safe_message(&message))
+}
+
+fn plain_text(document: &lyrics::LyricsResponse) -> Option<String> {
+    if let Some(lines) = document.lines.as_ref() {
+        return Some(
+            lines
+                .iter()
+                .map(|line| line.text.as_str())
+                .collect::<Vec<_>>()
+                .join("\n"),
+        );
+    }
+    document.plain_lyrics.clone()
+}
+
+async fn current_document(ctx: &ServiceCtx, snapshot: &Value) -> lyrics::LyricsResponse {
+    // The chosen candidate (this session or remembered) wins over the automatic match.
+    if let Some(selected) = lyrics_discovery::selected(snapshot, None)
+        .or_else(|| lyrics_discovery::remembered(&ctx.store, snapshot, None))
+    {
+        return selected.document;
+    }
+    lyrics::get_current_track_lyrics_with_catalog(snapshot, None, &ctx.store, &ctx.artists).await
+}
+
+pub(super) fn call<'a>(
+    ctx: &'a ServiceCtx,
+    name: &'a str,
+    a: Value,
+) -> BoxFuture<'a, Result<Value, CommandError>> {
+    Box::pin(async move {
+        match name {
+            "get_lyrics" => {
+                let snapshot = playing_snapshot(ctx)?;
+                encode(&lyrics_discovery::current(&snapshot, None, &ctx.store, &ctx.artists).await)
+            }
+            "search_lyric_candidates" => {
+                let snapshot = playing_snapshot(ctx)?;
+                encode(&lyrics_discovery::search(&snapshot, None, &ctx.store, &ctx.artists).await)
+            }
+            "select_lyric_candidate" => {
+                let scope_id = str_arg(&a, "scopeId", 128)?;
+                let candidate_id = str_arg(&a, "candidateId", 64)?;
+                let snapshot = playing_snapshot(ctx)?;
+                let result = lyrics_discovery::choose(&snapshot, None, &scope_id, &candidate_id)
+                    .map_err(failed)?;
+                lyrics_discovery::remember(&ctx.store, &scope_id, &candidate_id).map_err(failed)?;
+                encode(&result)
+            }
+            "translate_lyrics" => {
+                let source_hash = str_arg(&a, "sourceHash", 128)?;
+                let start = usize_arg(&a, "lineStart", 1_000_000)?;
+                let end = usize_arg(&a, "lineEnd", 1_000_000)?;
+                let use_fallback = a
+                    .get("useFallback")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let snapshot = playing_snapshot(ctx)?;
+                let current = current_document(ctx, &snapshot).await;
+                if !matches!(current.status.as_str(), "synced" | "unsynced") {
+                    return Err(CommandError::failed(
+                        "Current playback does not have available lyrics to translate",
+                    ));
+                }
+                if current.source_hash.as_deref() != Some(source_hash.as_str()) {
+                    return Err(CommandError::failed(
+                        "Current lyrics changed; call get_lyrics again before translating",
+                    ));
+                }
+                let lines = current.lines.ok_or_else(|| {
+                    CommandError::failed("Current playback does not have translatable lyrics")
+                })?;
+                let manager = ctx.connections.clone();
+                let connection = tokio::task::spawn_blocking(move || {
+                    if use_fallback {
+                        manager.lyrics_translation_using_fallback()
+                    } else {
+                        manager.lyrics_translation()
+                    }
+                })
+                .await
+                .map_err(|_| CommandError::failed("The operation did not finish"))?
+                .map_err(failed)?
+                .ok_or_else(|| {
+                    CommandError::failed("Lyrics translation is disabled in Connections")
+                })?;
+                let response = match (start, end) {
+                    (None, None) => {
+                        lyrics_translation::translate_current_document(
+                            connection,
+                            source_hash,
+                            lines,
+                        )
+                        .await
+                    }
+                    (Some(start), Some(end)) => {
+                        lyrics_translation::translate_current_chunk(
+                            connection,
+                            source_hash,
+                            lines,
+                            start,
+                            end,
+                        )
+                        .await
+                    }
+                    _ => {
+                        return Err(CommandError::invalid_argument(
+                            "lineStart and lineEnd go together",
+                        ))
+                    }
+                }
+                .map_err(failed)?;
+                encode(&response)
+            }
+            "export_lyrics" => export(ctx, &a).await,
+            "get_youtube_transcript" => {
+                let video_id = str_arg(&a, "videoId", 32)?;
+                let playback = ctx.playback.as_ref().ok_or_else(|| {
+                    CommandError::new(
+                        ErrorCode::Unsupported,
+                        "The transcript follows native playback, which is not running on this host",
+                    )
+                })?;
+                let current_upload = || {
+                    let snapshot = playback.snapshot_page(0, 1);
+                    let track = &snapshot["track"];
+                    let candidate = &snapshot["candidate"];
+                    let id_of = |url: &Value| {
+                        burrata_core::source_url::youtube_video_id(url.as_str().unwrap_or_default())
+                    };
+                    track["provider"].as_str() == Some("youtube")
+                        && track["providerId"].as_str() == Some(video_id.as_str())
+                        && id_of(&track["sourceUrl"]).as_deref() == Some(video_id.as_str())
+                        && (candidate.is_null()
+                            || (candidate["provider"].as_str() == Some("youtube")
+                                && id_of(&candidate["url"]).as_deref() == Some(video_id.as_str())))
+                };
+                if !current_upload() {
+                    return Err(CommandError::failed(
+                        "The current YouTube video is not that video",
+                    ));
+                }
+                let settings = ctx.store.settings().map_err(CommandError::failed)?;
+                let result = burrata_providers::youtube_transcript::load(&video_id, &settings)
+                    .await
+                    .map_err(failed)?;
+                if !current_upload() {
+                    return Err(CommandError::failed("The current YouTube video changed"));
+                }
+                Ok(match result {
+                    Some(transcript) => encode(&transcript)?,
+                    None => json!({"available": false}),
+                })
+            }
+            other => Err(CommandError::new(
+                ErrorCode::UnknownTool,
+                format!("Unknown tool: {other}"),
+            )),
+        }
+    })
+}
+
+async fn export(ctx: &ServiceCtx, a: &Value) -> Result<Value, CommandError> {
+    let mode = optional_str_arg(a, "mode", 16)?.unwrap_or_else(|| "text".into());
+    if !matches!(mode.as_str(), "text" | "lrc" | "embed") {
+        return Err(CommandError::invalid_argument(
+            "mode must be text, lrc or embed",
+        ));
+    }
+    let source_hash = optional_str_arg(a, "sourceHash", 128)?;
+    let dry = dry_run_requested(a)?;
+    if mode == "embed" && source_hash.is_none() {
+        return Err(CommandError::invalid_argument(
+            "sourceHash is required to embed lyrics",
+        ));
+    }
+    let snapshot = playing_snapshot(ctx)?;
+    let current = lyrics_discovery::current(&snapshot, None, &ctx.store, &ctx.artists).await;
+    if let Some(expected) = source_hash.as_deref() {
+        if current.document.source_hash.as_deref() != Some(expected) {
+            return Err(CommandError::failed(
+                "Displayed lyrics changed; call get_lyrics again before exporting",
+            ));
+        }
+    }
+    if !matches!(current.document.status.as_str(), "synced" | "unsynced") {
+        return Err(CommandError::failed("No lyrics are available to export"));
+    }
+    if mode != "embed" {
+        let text = if mode == "lrc" {
+            lyrics::embedding_text(&current.document)
+        } else {
+            plain_text(&current.document)
+        }
+        .filter(|text| !text.trim().is_empty() && text.len() <= 131_072)
+        .ok_or_else(|| CommandError::failed("No lyrics text is available to export"))?;
+        return Ok(json!({
+            "mode": mode,
+            "sourceHash": current.document.source_hash,
+            "fileName": "lyrics.txt",
+            "text": text,
+        }));
+    }
+    // Embed into the registered audio file of the track that is playing.
+    let (scope, _, id) = lyrics_discovery::context(&snapshot, None)
+        .ok_or_else(|| CommandError::failed("No current lyrics scope"))?;
+    let id = id.ok_or_else(|| CommandError::failed("No current track"))?;
+    let track = ctx
+        .store
+        .get_track(&id)
+        .map_err(CommandError::failed)?
+        .ok_or_else(|| CommandError::failed("Current track unavailable"))?;
+    let path = snapshot["track"]["localPath"]
+        .as_str()
+        .filter(|_| {
+            snapshot["engine"] == "native"
+                && matches!(
+                    snapshot["status"].as_str(),
+                    Some("playing" | "paused" | "buffering")
+                )
+        })
+        .or(track.local_path.as_deref())
+        .ok_or_else(|| CommandError::failed("Download this song before saving lyrics"))?;
+    let asset = ctx
+        .store
+        .get_asset_by_path(path)
+        .map_err(CommandError::failed)?
+        .ok_or_else(|| CommandError::failed("Registered local file unavailable"))?;
+    if asset.recording_id != id || track.playback_range.is_some() {
+        return Err(CommandError::failed(
+            "Lyrics must belong to the full selected audio file",
+        ));
+    }
+    let text = lyrics::embedding_text(&current.document)
+        .ok_or_else(|| CommandError::failed("No source lyrics available to embed"))?;
+    if dry {
+        return Ok(planned_change(
+            "export_lyrics",
+            json!({"mode":"embed","assetId":asset.id,"status":current.document.status,"bytes":text.len()}),
+        ));
+    }
+    let source_hash = source_hash.unwrap_or_default();
+    let _guard = ctx.mutations.lock().await;
+    // The playing track must not have changed while the lyrics loaded.
+    let again = lyrics_discovery::context(&playing_snapshot(ctx)?, None).map(|v| v.0);
+    if again.as_deref() != Some(scope.as_str()) {
+        return Err(CommandError::failed(
+            "Playback changed before saving lyrics",
+        ));
+    }
+    let settings = ctx.store.settings().map_err(CommandError::failed)?;
+    let _writer_lease = ctx
+        .store
+        .try_library_write()
+        .map_err(CommandError::failed)?;
+    let updated = burrata_providers::media::embed_lyrics(
+        &asset,
+        &settings,
+        &text,
+        json!({"sourceHash":source_hash,"provider":current.document.provider,"credit":current.document.matched,"selectionNotice":current.selection_notice}),
+    )
+    .await
+    .map_err(failed)?;
+    ctx.store
+        .save_lyric_asset(&updated, &asset.hash)
+        .map_err(CommandError::failed)?;
+    if let Some(id) = updated.track.provenance["retagJournalId"].as_str() {
+        burrata_providers::media::acknowledge_retag_journal(&settings, id).map_err(failed)?;
+    }
+    ctx.notify_library();
+    Ok(json!({"saved":true,"assetId":updated.id}))
+}

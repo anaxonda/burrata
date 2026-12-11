@@ -603,7 +603,29 @@ mod tests {
                 "rollback_youtube_support",
                 "set_youtube_support_auto_update",
                 "repair_soulseek_metadata",
-                "export_mp3"
+                "export_mp3",
+                "export_lyrics",
+                "start_loudness_analysis",
+                "start_waveform_analysis",
+                "start_selected_analysis",
+                "apply_selected_analysis",
+                "set_track_detection_enabled",
+                "review_recognition",
+                "apply_portable_playlist_import",
+                "import_local_playlist",
+                "place_imported_playlist_items",
+                "set_playlist_mirror_options",
+                "set_history_mirror_options",
+                "sync_playlists",
+                "resume_playlist_mirror",
+                "save_playlist_hierarchy",
+                "set_remote_playlist_write_sync_enabled",
+                "reset_application_settings",
+                "clear_playback_history",
+                "factory_reset",
+                "set_playlist_shortcut",
+                "set_playlist_shortcut_binding",
+                "set_favorites_playlist"
             ]
         );
         let mock = Mock::default();

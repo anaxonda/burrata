@@ -17,6 +17,7 @@ pub mod download_organize;
 pub mod event_sink;
 pub mod file_identity;
 pub mod import_evidence;
+pub mod imports;
 pub mod legacy_discogs_credit;
 pub mod match_observation;
 pub mod match_policy;

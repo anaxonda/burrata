@@ -60,8 +60,8 @@ pub mod external_player;
 pub use burrata_engine::factory_reset;
 pub use burrata_engine::failure_log;
 mod import_drop;
+pub use burrata_core::imports;
 pub use burrata_providers::import_metadata;
-pub mod imports;
 pub mod install_integration;
 pub(crate) use burrata_providers::isrc_crosswalk;
 pub use burrata_providers::jellyfin_client;
@@ -110,6 +110,7 @@ mod native_remote_recovery_composition_tests;
 pub(crate) use burrata_engine::native_session_migration;
 pub use burrata_engine::observed_analysis;
 use burrata_engine::opus_decoder_capability;
+use burrata_engine::waveform_analysis;
 mod ownership;
 pub use burrata_engine::pcm_tap;
 
@@ -141,12 +142,10 @@ use playing_track_detections::{
 mod acquisition_split_tests;
 pub(crate) use burrata_engine::playing_track_identification;
 mod playlist_enrichment;
-pub mod playlist_files;
-pub mod playlist_hierarchy;
-mod playlist_incremental;
-pub mod playlist_mirror_options;
+use burrata_engine::playlist_incremental;
+pub use burrata_engine::playlist_sync;
+pub use burrata_engine::{playlist_files, playlist_hierarchy, playlist_mirror_options};
 pub use burrata_providers::playlist_preferences;
-pub mod playlist_sync;
 pub mod playlist_watch;
 #[cfg(test)]
 mod provider_split_tests;
@@ -205,7 +204,6 @@ pub use burrata_providers::verification_staging;
 pub use burrata_store::track_sort_sql;
 pub use burrata_store::track_sort_text;
 mod monochrome_relay;
-pub mod waveform_analysis;
 mod webview_audio_transcode;
 mod webview_audio_transport;
 pub mod webview_identification;
@@ -231,10 +229,10 @@ pub use burrata_providers::youtube_music;
 use burrata_providers::{youtube_enrichment, youtube_enrichment_apply, youtube_enrichment_runner};
 #[path = "providers/identity/youtube_recording_metadata.rs"]
 pub(crate) mod youtube_recording_metadata;
-pub use burrata_providers::youtube_support;
-mod youtube_transcript;
 use acquisition::{AcquisitionManager, AcquisitionProvider};
 use app_context::AppContext as _;
+pub use burrata_providers::youtube_support;
+use burrata_providers::youtube_transcript;
 pub(crate) use burrata_providers::youtube_web_search;
 use models::*;
 use std::{
@@ -1825,61 +1823,17 @@ async fn import_local_playlist(
     path: String,
     refresh: Option<bool>,
 ) -> Result<playlist_files::LocalPlaylistImport> {
-    let _library_write = state.store.try_library_write()?;
-    let settings = state.store.settings()?;
-    let existing = state
-        .store
-        .list_asset_paths()?
-        .into_iter()
-        .map(PathBuf::from)
-        .collect::<std::collections::HashSet<_>>();
-    for file in playlist_files::referenced_local_files(&settings, &path)? {
-        app.asset_protocol_scope()
-            .allow_file(&file)
-            .map_err(|e| e.to_string())?;
-        if existing.contains(&file) {
-            continue;
-        }
-        let Ok(mut track) = media::inspect_local_file(&file, &settings).await else {
-            continue;
-        };
-        track.provenance["readOnly"] = serde_json::json!(true);
-        let hash = track
-            .id
-            .strip_prefix("local:")
-            .unwrap_or(&track.id)
-            .to_owned();
-        let asset = LocalAsset {
-            sample_rate: None,
-            channels: None,
-            bit_depth: None,
-            duration_seconds: None,
-            size_bytes: None,
-            bitrate_origin: None,
-            id: uuid::Uuid::new_v4().to_string(),
-            recording_id: track.id.clone(),
-            path: file.to_string_lossy().into_owned(),
-            hash,
-            source_codec: track.provenance["codec"]
-                .as_str()
-                .unwrap_or("unknown")
-                .into(),
-            final_codec: track.provenance["codec"]
-                .as_str()
-                .unwrap_or("unknown")
-                .into(),
-            source_bitrate: track.provenance["bitrateKbps"].as_f64(),
-            final_bitrate: track.provenance["bitrateKbps"].as_f64(),
-            processing: "external-readonly".into(),
-            track,
-        };
-        state.store.save_asset(&asset)?;
-    }
-    if refresh.unwrap_or(false) {
-        playlist_sync::refresh_discovered_playlist(&state.store, &settings, &path)
-    } else {
-        playlist_sync::import_discovered_playlist(&state.store, &settings, &path)
-    }
+    playlist_sync::import_local_playlist_with_files(
+        &state.store,
+        &path,
+        refresh.unwrap_or(false),
+        |file| {
+            app.asset_protocol_scope()
+                .allow_file(file)
+                .map_err(|e| e.to_string())
+        },
+    )
+    .await
 }
 #[tauri::command]
 async fn get_playlist_preferences(
@@ -10006,139 +9960,14 @@ fn start_loudness_analysis(
     asset_ids: Vec<String>,
     inter_track_gaps_seconds: Option<Vec<f64>>,
 ) -> Result<String> {
-    let is_album = inter_track_gaps_seconds.is_some();
-    let valid_count = if is_album {
-        (2..=200).contains(&asset_ids.len())
-    } else {
-        (1..=50).contains(&asset_ids.len())
-    };
-    if !valid_count {
-        return Err(if is_album {
-            "Select 2–200 local tracks for an album programme analysis".into()
-        } else {
-            "Select 1–50 local tracks for loudness analysis".into()
-        });
-    }
-    if asset_ids
-        .iter()
-        .collect::<std::collections::HashSet<_>>()
-        .len()
-        != asset_ids.len()
-    {
-        return Err("Selected loudness assets must be unique".into());
-    }
-    if inter_track_gaps_seconds.as_ref().is_some_and(|gaps| {
-        gaps.len() + 1 != asset_ids.len() || gaps.iter().any(|gap| !gap.is_finite() || *gap != 0.0)
-    }) {
-        return Err("Album analysis currently requires zero-gap queue boundaries".into());
-    }
-    let store = state.store.clone();
-    let analysis_settings = store.settings()?;
-    let ffmpeg = tools::executable(&analysis_settings.ffmpeg_path, "ffmpeg");
-    let ffprobe = tools::executable(&analysis_settings.ffprobe_path, "ffprobe");
-    let job_id = uuid::Uuid::new_v4().to_string();
-    let (cancel, cancel_rx) = tokio::sync::watch::channel(false);
-    state.loudness_analysis_jobs.insert(
-        loudness_manager::LoudnessAnalysisJobStatus {
-            job_id: job_id.clone(),
-            status: "queued".into(),
-            total: asset_ids.len(),
-            completed: 0,
-            error: None,
-            resource: None,
-        },
-        cancel,
-    )?;
-    let jobs = state.loudness_analysis_jobs.clone();
-    let accepted_job_id = job_id.clone();
-    spawn_loudness_analysis_task(async move {
-        let _ = jobs.update(&job_id, |status| status.status = "running".into());
-        if let Some(gaps) = inter_track_gaps_seconds {
-            let result = loudness_manager::analyze_selected_album(
-                store,
-                asset_ids.clone(),
-                gaps,
-                ffmpeg,
-                ffprobe,
-                cancel_rx,
-            )
-            .await;
-            let _ = jobs.update(&job_id, |status| match result {
-                Ok(record) => {
-                    status.completed = status.total;
-                    status.resource = Some(record.resource);
-                    status.status = "completed".into();
-                }
-                Err(error) if error.contains("cancelled") => status.status = "cancelled".into(),
-                Err(error) => {
-                    status.status = "failed".into();
-                    status.error = Some(error);
-                }
-            });
-        } else {
-            for asset_id in asset_ids {
-                let was_cancelled = { *cancel_rx.borrow() };
-                if was_cancelled {
-                    let _ = jobs.update(&job_id, |status| status.status = "cancelled".into());
-                    return;
-                }
-                let result = loudness_manager::analyze_selected_assets(
-                    store.clone(),
-                    vec![asset_id],
-                    ffmpeg.clone(),
-                    ffprobe.clone(),
-                    cancel_rx.clone(),
-                )
-                .await;
-                match result {
-                    Ok(_) => {
-                        let _ = jobs.update(&job_id, |status| status.completed += 1);
-                    }
-                    Err(error) if error.contains("cancelled") => {
-                        let _ = jobs.update(&job_id, |status| status.status = "cancelled".into());
-                        return;
-                    }
-                    Err(error) => {
-                        let _ = jobs.update(&job_id, |status| {
-                            status.status = "failed".into();
-                            status.error = Some(error);
-                        });
-                        return;
-                    }
-                }
-            }
-            let _ = jobs.update(&job_id, |status| status.status = "completed".into());
-        }
-    });
-    Ok(accepted_job_id)
-}
-
-fn spawn_loudness_analysis_task(task: impl std::future::Future<Output = ()> + Send + 'static) {
-    // This command is synchronous and may run on a Tauri command thread without
-    // a Tokio thread-local context. Tauri owns the application runtime.
-    tauri::async_runtime::spawn(task);
-}
-
-#[cfg(test)]
-mod loudness_task_launcher_tests {
-    use super::spawn_loudness_analysis_task;
-    use std::sync::mpsc;
-    use std::time::Duration;
-
-    #[test]
-    fn synchronous_command_launcher_works_without_tokio_context() {
-        let (finished, wait) = mpsc::channel();
-        std::thread::spawn(move || {
-            spawn_loudness_analysis_task(async move {
-                let _ = finished.send(());
-            });
-        })
-        .join()
-        .expect("synchronous launcher thread should not panic");
-
-        wait.recv_timeout(Duration::from_secs(5))
-            .expect("Tauri runtime should execute task without a Tokio caller context");
-    }
+    let settings = state.store.settings()?;
+    state.loudness_analysis_jobs.start(
+        state.store.clone(),
+        asset_ids,
+        inter_track_gaps_seconds,
+        tools::executable(&settings.ffmpeg_path, "ffmpeg"),
+        tools::executable(&settings.ffprobe_path, "ffprobe"),
+    )
 }
 
 #[tauri::command]

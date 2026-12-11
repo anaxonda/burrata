@@ -2716,3 +2716,65 @@ mod tests {
         ));
     }
 }
+
+#[cfg(test)]
+mod playlist_sync_browser_tests {
+    use super::*;
+    use crate::models::Settings;
+
+    #[test]
+    fn repeated_browser_playlist_positions_export_and_copy_as_duplicate_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let music = dir.path().join("Music");
+        std::fs::create_dir_all(&music).unwrap();
+        let store = crate::storage_open::open_store(&dir.path().join("db.sqlite")).unwrap();
+        let entries = (1..=3)
+            .map(|position| serde_json::json!({
+                "providerId":"1234567890123456789012","artist":"Artist","title":"Track","position":position
+            }))
+            .collect::<Vec<_>>();
+        let snapshot: BrowserSnapshot = serde_json::from_value(serde_json::json!({
+            "schemaVersion":1,"provider":"spotify","kind":"playlist","title":"Repeated",
+            "sourceUrl":"https://open.spotify.com/playlist/1234567890123456789012",
+            "capturedAt":"2026-10-12T12:00:00Z","complete":true,"expectedTotal":3,"warnings":[],
+            "entries":entries
+        }))
+        .unwrap();
+        let chart = validate_snapshot(&snapshot).unwrap();
+        let imported = store.import_browser_chart(&chart, &snapshot).unwrap();
+        let settings = Settings {
+            music_directory: music.to_string_lossy().into_owned(),
+            ..Settings::default()
+        };
+        assert_eq!(
+            store
+                .load_browser_import(&imported.id)
+                .unwrap()
+                .tracks
+                .len(),
+            3
+        );
+        let mirror = music
+            .join("Playlists/Spotify")
+            .join(format!("{}.m3u8", imported.collection_id));
+        crate::playlist_sync::sync_playlists(&store, &settings).unwrap();
+        let contents = std::fs::read_to_string(&mirror).unwrap();
+        assert_eq!(
+            contents
+                .lines()
+                .filter(|line| line.starts_with("#EXTINF:"))
+                .count(),
+            3
+        );
+        let personal_id =
+            crate::playlist_sync::ensure_editable_collection(&store, &imported.collection_id)
+                .unwrap();
+        assert_eq!(
+            store
+                .list_tracks("collection", Some(&personal_id))
+                .unwrap()
+                .len(),
+            3
+        );
+    }
+}

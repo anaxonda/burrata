@@ -176,7 +176,7 @@ impl WaveformAnalysisJobs {
         }
         let jobs = self.clone();
         let task_id = job_id.clone();
-        tauri::async_runtime::spawn(async move {
+        burrata_core::rt::spawn(async move {
             let _writer_lease = writer_lease;
             if let Ok(mut value) = status.lock() {
                 value.status = "running".into();
@@ -710,7 +710,7 @@ mod tests {
             ..Track::default()
         };
         store.save_track(&track).unwrap();
-        let hash = crate::media::hash_file(path).unwrap();
+        let hash = burrata_core::file_identity::hash_file(path).unwrap();
         let metadata = std::fs::metadata(path).unwrap();
         let asset = LocalAsset {
             id: id.into(),

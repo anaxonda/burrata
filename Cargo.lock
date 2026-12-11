@@ -620,6 +620,7 @@ name = "burrata-core"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "csv",
  "icu_collator",
  "icu_locale_core",
  "icu_normalizer",
@@ -679,6 +680,7 @@ dependencies = [
  "burrata-providers",
  "burrata-store",
  "chrono",
+ "dirs",
  "futures-util",
  "icu_collator",
  "libc",
@@ -770,6 +772,7 @@ dependencies = [
 name = "burrata-service"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "axum",
  "burrata-core",
  "burrata-engine",

@@ -46,6 +46,13 @@ pub trait AutoTagHost: Send + Sync {
         &'a self,
         asset_id: &'a str,
     ) -> BoxFuture<'a, Result<Value, String>>;
+    /// Apply the chosen fields of a two-excerpt recognition review; the
+    /// reviewed asset, serialised (callers strip file paths).
+    fn apply_recognition_review<'a>(
+        &'a self,
+        asset_id: &'a str,
+        field_keys: &'a [String],
+    ) -> BoxFuture<'a, Result<Value, String>>;
     fn review(&self, asset_id: &str, provider_id: &str) -> Result<Value, String>;
     /// The reviewed asset, serialised as the manager returns it (callers strip
     /// file paths).

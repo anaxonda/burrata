@@ -1090,6 +1090,67 @@ pub fn resume_history_mirror(
 
 /// Import a discovered source only once. Reopening its canonical path returns the original
 /// collection binding, including after the source file has temporarily disappeared.
+/// Register the local audio files a playlist file points at (read-only,
+/// already-known files are skipped) and then import or refresh the playlist.
+/// `allow_file` lets a host widen its file access scope for each file first.
+pub async fn import_local_playlist_with_files(
+    store: &Store,
+    path: &str,
+    refresh: bool,
+    mut allow_file: impl FnMut(&Path) -> Result<()>,
+) -> Result<playlist_files::LocalPlaylistImport> {
+    let _library_write = store.try_library_write()?;
+    let settings = store.settings()?;
+    let existing = store
+        .list_asset_paths()?
+        .into_iter()
+        .map(std::path::PathBuf::from)
+        .collect::<std::collections::HashSet<_>>();
+    for file in playlist_files::referenced_local_files(&settings, path)? {
+        allow_file(&file)?;
+        if existing.contains(&file) {
+            continue;
+        }
+        let Ok(mut track) = crate::media::inspect_local_file(&file, &settings).await else {
+            continue;
+        };
+        track.provenance["readOnly"] = serde_json::json!(true);
+        let hash = track
+            .id
+            .strip_prefix("local:")
+            .unwrap_or(&track.id)
+            .to_owned();
+        let codec = track.provenance["codec"]
+            .as_str()
+            .unwrap_or("unknown")
+            .to_owned();
+        let asset = crate::models::LocalAsset {
+            sample_rate: None,
+            channels: None,
+            bit_depth: None,
+            duration_seconds: None,
+            size_bytes: None,
+            bitrate_origin: None,
+            id: uuid::Uuid::new_v4().to_string(),
+            recording_id: track.id.clone(),
+            path: file.to_string_lossy().into_owned(),
+            hash,
+            source_codec: codec.clone(),
+            final_codec: codec,
+            source_bitrate: track.provenance["bitrateKbps"].as_f64(),
+            final_bitrate: track.provenance["bitrateKbps"].as_f64(),
+            processing: "external-readonly".into(),
+            track,
+        };
+        store.save_asset(&asset)?;
+    }
+    if refresh {
+        refresh_discovered_playlist(store, &settings, path)
+    } else {
+        import_discovered_playlist(store, &settings, path)
+    }
+}
+
 pub fn import_discovered_playlist(
     store: &Store,
     settings: &Settings,
@@ -3128,7 +3189,7 @@ fn relative_path_resource(mirror_directory: &Path, asset: &Path) -> Result<Strin
 
 /// Export available local files to a deterministic Mixxx-compatible M3U8 location.
 /// Remote and unavailable entries are reported and never emitted as stream URLs.
-pub(crate) fn validate_dj_xml_target_root(value: &str) -> Result<()> {
+pub fn validate_dj_xml_target_root(value: &str) -> Result<()> {
     burrata_core::dj_target_root::target_root(value).map(|_| ())
 }
 
@@ -3146,7 +3207,7 @@ fn dj_playlist_ids(
         .map(|(id, _)| id.as_str())
 }
 
-pub(crate) fn automatic_mirrors_enabled(store: &Store, settings: &Settings) -> Result<bool> {
+pub fn automatic_mirrors_enabled(store: &Store, settings: &Settings) -> Result<bool> {
     if settings.playlist_mirroring_enabled {
         return Ok(true);
     }
@@ -3504,7 +3565,9 @@ fn current_collection_tracks_from_snapshots(
             .collect::<Vec<_>>();
         let saved_tracks = store.get_tracks(&ids)?;
         let tracks = merge_snapshot_track_state(snapshot.tracks.clone(), saved_tracks);
-        Ok(crate::browser_bridge::expand_playlist_occurrences(tracks))
+        Ok(burrata_core::browser_import::expand_playlist_occurrences(
+            tracks,
+        ))
     } else {
         store.list_tracks("collection", Some(collection_id))
     }
@@ -4596,7 +4659,7 @@ fn mirrors_dir(settings: &Settings) -> Option<PathBuf> {
 /// path already bound in sync state (or the bound Favorites path) under this
 /// device's managed mirror root is eligible. Reads are capped at the playlist
 /// format's 2 MB limit and the current bytes must match the stored baseline hash.
-pub(crate) fn legacy_mirror_has_search_fallback(
+pub fn legacy_mirror_has_search_fallback(
     store: &Store,
     collection_id: &str,
 ) -> std::result::Result<bool, String> {
@@ -5492,7 +5555,7 @@ fn archive_chart_snapshot(
             &path,
             render_named_m3u(
                 &snapshot.title,
-                &crate::browser_bridge::expand_playlist_occurrences(snapshot.tracks.clone()),
+                &burrata_core::browser_import::expand_playlist_occurrences(snapshot.tracks.clone()),
                 "",
             )
             .as_bytes(),
@@ -8416,7 +8479,7 @@ mod tests {
             ..Track::default()
         };
         let merged = merge_snapshot_track_state(vec![snapshot], vec![saved]);
-        let occurrences = crate::browser_bridge::expand_playlist_occurrences(merged);
+        let occurrences = burrata_core::browser_import::expand_playlist_occurrences(merged);
         assert_eq!(occurrences.len(), 2);
         assert_eq!(
             occurrences
@@ -9198,61 +9261,6 @@ mod tests {
             .unwrap()
             .paused_mirrors
             .contains(&collection.id));
-    }
-
-    #[test]
-    fn repeated_browser_playlist_positions_export_and_copy_as_duplicate_entries() {
-        let dir = tempfile::tempdir().unwrap();
-        let music = dir.path().join("Music");
-        fs::create_dir_all(&music).unwrap();
-        let store = crate::storage_open::open_store(&dir.path().join("db.sqlite")).unwrap();
-        let entries = (1..=3)
-            .map(|position| serde_json::json!({
-                "providerId":"1234567890123456789012","artist":"Artist","title":"Track","position":position
-            }))
-            .collect::<Vec<_>>();
-        let snapshot: crate::browser_bridge::BrowserSnapshot =
-            serde_json::from_value(serde_json::json!({
-                "schemaVersion":1,"provider":"spotify","kind":"playlist","title":"Repeated",
-                "sourceUrl":"https://open.spotify.com/playlist/1234567890123456789012",
-                "capturedAt":"2026-10-12T12:00:00Z","complete":true,"expectedTotal":3,"warnings":[],
-                "entries":entries
-            }))
-            .unwrap();
-        let chart = crate::browser_bridge::validate_snapshot(&snapshot).unwrap();
-        let imported = store.import_browser_chart(&chart, &snapshot).unwrap();
-        let settings = Settings {
-            music_directory: music.to_string_lossy().into_owned(),
-            ..Settings::default()
-        };
-        assert_eq!(
-            store
-                .load_browser_import(&imported.id)
-                .unwrap()
-                .tracks
-                .len(),
-            3
-        );
-        let mirror = music
-            .join("Playlists/Spotify")
-            .join(format!("{}.m3u8", imported.collection_id));
-        sync_playlists(&store, &settings).unwrap();
-        let contents = fs::read_to_string(&mirror).unwrap();
-        assert_eq!(
-            contents
-                .lines()
-                .filter(|line| line.starts_with("#EXTINF:"))
-                .count(),
-            3
-        );
-        let personal_id = ensure_editable_collection(&store, &imported.collection_id).unwrap();
-        assert_eq!(
-            store
-                .list_tracks("collection", Some(&personal_id))
-                .unwrap()
-                .len(),
-            3
-        );
     }
 
     #[test]

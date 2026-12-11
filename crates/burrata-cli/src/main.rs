@@ -863,6 +863,14 @@ data commands (read-only):
   files check                 are the registered library files where they should be
   youtube [status]            yt-dlp / YouTube support state; youtube check [--channel recommended|stable|nightly]
   youtube diagnose [url]      why YouTube might not work
+  lyrics [show|search]        lyrics of the playing track / its candidates; lyrics export [--mode text|lrc]
+  transcript <videoId>        caption transcript of the YouTube video that is playing
+  analysis loudness-status <jobId> | waveform <jobId>|<assetId> <bins> | selected-status asset|stream <jobId>
+  detections [trackId]        songs detected inside a long recording
+  portable export <playlistId> [--purpose P] [--preview]   portable M3U8 text of a playlist; portable history [--preview]
+  portable resolve <trackId>  playable source remembered by an imported portable track
+  portable local              playlist files found in the playlist folders (by id)
+  mirror get <playlistId> | mirror history | bindings [spotify|youtube]
   backup status [jobId]       the running (or a given) backup or restore job
   backup estimate [--media]   size estimate; backup list: scheduled backups; backup schedule: the schedule
   backup inspect <path>       verify an archive (returns a previewId); backup restore-preview <previewId> --mode M --components a,b
@@ -886,8 +894,25 @@ mutating or library-caching commands (refused with --read-only; release, artist 
   backup cancel <jobId> | backup schedule-set [--enable|--disable] [--dest DIR] [--interval daily|weekly|custom]
                         [--days N] [--media|--no-media] [--keep-daily N] [--keep-weekly N] [--dry-run]
   backup restore <previewId> --mode merge|replace --components a,b,c [--token T] [--dry-run]
-                        destructive, local only: --dry-run first, then repeat with the --token it prints
+                        destructive, local only: --dry-run first, then repeat with the planned.confirmationToken it prints
   youtube update [--channel C] [--dry-run] | youtube rollback [--dry-run] | youtube auto-update on|off [--dry-run]
+  lyrics select <scopeId> <candidateId> | lyrics translate <sourceHash> [--from N --to N] [--fallback]
+  lyrics export --mode embed --source-hash H [--dry-run]    write the lyrics into the audio file's tags
+  analysis loudness <assetId>... [--album] [--dry-run] | analysis loudness-cancel <jobId>
+  analysis waveform-start <assetId> <bins> [--dry-run] | analysis waveform-cancel <jobId>
+  analysis selected asset|stream --metrics bpm,key <id>... [--dry-run] | selected-cancel <kind> <jobId>
+  analysis apply asset|stream <jobId> <id> --metrics bpm,key [--replace bpm,key] [--dry-run]
+  detections on|off [trackId] [--dry-run]   | review <assetId> <field>... [--dry-run]
+  portable import-preview <file> [--mode M] [--target ID] [--name N]   preview an import (nothing changes)
+  portable import <file> --preview-id P --hash H [--name N] [--folder F] [--dry-run]
+  portable local-import <fileId> [--refresh] [--dry-run]
+  mirror set <playlistId> [--included true|false] [--dj-xml true|false] [--dry-run]
+  mirror history-set <days|all> [--dry-run] | mirror sync [--dry-run] | mirror resume <playlistId> [--dry-run]
+  hierarchy-save <file.json> [--dry-run] | bindings write-sync <provider> on|off [--dry-run]
+  reset settings|history|factory [--dry-run] [--token T] [--confirm RESET]
+                        destructive, local only: --dry-run first, then repeat with the planned.confirmationToken it prints
+                        (factory also needs --confirm RESET and restarts the daemon)
+  prefs [get] | prefs shortcut <slot> [playlistId] | prefs binding <slot> <keys> | prefs favorites <playlistId>  [--dry-run]
   files locate <trackId> <assetId> <path> [--dry-run]   re-point a missing file at a copy
   files forget <trackId> <assetId> [--dry-run]          drop the record of a gone file
   files relocate <oldRoot> <newRoot> [--dry-run]        re-link files after a folder moved
@@ -1322,6 +1347,573 @@ fn parse_youtube(rest: &[String]) -> Result<Action, String> {
         other => Err(format!(
             "unknown youtube action {other}; use status, check, diagnose, update, rollback or auto-update"
         )),
+    }
+}
+
+/// `lyrics`, `transcript`, `analysis` and `detections` (slice 6).
+fn parse_lyrics(rest: &[String]) -> Result<Action, String> {
+    let verb = rest.first().map(String::as_str).unwrap_or("show");
+    let o = parse_opts(
+        rest.get(1..).unwrap_or(&[]),
+        &["--from", "--to", "--mode", "--source-hash"],
+        &["--fallback", "--dry-run"],
+    )?;
+    let none = |usage: &str| -> Result<(), String> {
+        if o.pos.is_empty() && !o.has("--dry-run") {
+            Ok(())
+        } else {
+            Err(format!("usage: {usage}"))
+        }
+    };
+    match verb {
+        "show" | "get" => {
+            none("lyrics [show]")?;
+            Ok(query("get_lyrics", Map::new(), Shape::Record, true, None))
+        }
+        "search" => {
+            none("lyrics search")?;
+            Ok(query(
+                "search_lyric_candidates",
+                Map::new(),
+                Shape::Record,
+                true,
+                None,
+            ))
+        }
+        "select" => {
+            let [scope, candidate] = o.pos.as_slice() else {
+                return Err("usage: lyrics select <scopeId> <candidateId>".into());
+            };
+            Ok(mutating(
+                "select_lyric_candidate",
+                json!({"scopeId":scope,"candidateId":candidate}),
+            ))
+        }
+        "translate" => {
+            let [hash] = o.pos.as_slice() else {
+                return Err(
+                    "usage: lyrics translate <sourceHash> [--from N --to N] [--fallback]".into(),
+                );
+            };
+            let mut m = Map::new();
+            m.insert("sourceHash".into(), json!(hash));
+            insert_num(&mut m, "lineStart", "--from", o.val("--from"))?;
+            insert_num(&mut m, "lineEnd", "--to", o.val("--to"))?;
+            if o.has("--fallback") {
+                m.insert("useFallback".into(), json!(true));
+            }
+            Ok(mutating("translate_lyrics", Value::Object(m)))
+        }
+        "export" => {
+            if !o.pos.is_empty() {
+                return Err(
+                    "usage: lyrics export [--mode text|lrc|embed] [--source-hash H] [--dry-run]"
+                        .into(),
+                );
+            }
+            let mut m = Map::new();
+            if let Some(mode) = o.val("--mode") {
+                if !matches!(mode, "text" | "lrc" | "embed") {
+                    return Err("--mode must be text, lrc or embed".into());
+                }
+                m.insert("mode".into(), json!(mode));
+            }
+            insert_opt(&mut m, "sourceHash", o.val("--source-hash"));
+            if o.has("--dry-run") {
+                m.insert("dryRun".into(), json!(true));
+            }
+            let embed = o.val("--mode") == Some("embed");
+            if embed {
+                Ok(mutating("export_lyrics", Value::Object(m)))
+            } else {
+                Ok(query("export_lyrics", m, Shape::Record, true, None))
+            }
+        }
+        other => Err(format!(
+            "unknown lyrics action {other}; use show, search, select, translate or export"
+        )),
+    }
+}
+
+fn fields_arg(o: &Opts, flag: &str) -> Result<Value, String> {
+    let list = o
+        .val(flag)
+        .ok_or_else(|| format!("{flag} bpm,key is required"))?;
+    let fields: Vec<&str> = list.split(',').filter(|f| !f.is_empty()).collect();
+    if fields.is_empty() || fields.iter().any(|f| !matches!(*f, "bpm" | "key")) {
+        return Err(format!("{flag} must name bpm and/or key"));
+    }
+    Ok(json!(fields))
+}
+
+fn parse_analysis(rest: &[String]) -> Result<Action, String> {
+    let verb = rest.first().map(String::as_str).unwrap_or("");
+    let o = parse_opts(
+        rest.get(1..).unwrap_or(&[]),
+        &["--metrics", "--replace"],
+        &["--album", "--dry-run"],
+    )?;
+    let dry = |m: &mut Map<String, Value>| {
+        if o.has("--dry-run") {
+            m.insert("dryRun".into(), json!(true));
+        }
+    };
+    let kind = |i: usize| -> Result<String, String> {
+        match o.pos.get(i).map(String::as_str) {
+            Some(k @ ("asset" | "stream")) => Ok(k.to_owned()),
+            _ => Err("expected asset or stream".into()),
+        }
+    };
+    match verb {
+        "loudness" => {
+            if o.pos.is_empty() {
+                return Err("usage: analysis loudness <assetId>... [--album] [--dry-run]".into());
+            }
+            let mut m = Map::new();
+            m.insert("assetIds".into(), json!(o.pos));
+            if o.has("--album") {
+                m.insert("interTrackGapsSeconds".into(), json!(vec![0.0; o.pos.len() - 1]));
+            }
+            dry(&mut m);
+            Ok(mutating("start_loudness_analysis", Value::Object(m)))
+        }
+        "loudness-status" | "loudness-cancel" => {
+            let [job] = o.pos.as_slice() else {
+                return Err(format!("usage: analysis {verb} <jobId>"));
+            };
+            let m = json!({"jobId":job});
+            if verb == "loudness-cancel" {
+                Ok(mutating("cancel_loudness_analysis", m))
+            } else {
+                Ok(query("get_loudness_analysis_status", m.as_object().cloned().unwrap_or_default(), Shape::Record, true, None))
+            }
+        }
+        "waveform-start" => {
+            let [asset, bins] = o.pos.as_slice() else {
+                return Err("usage: analysis waveform-start <assetId> <bins> [--dry-run]".into());
+            };
+            let mut m = Map::new();
+            m.insert("assetId".into(), json!(asset));
+            m.insert("binCount".into(), json!(parse_num("bins", bins, 1)?));
+            dry(&mut m);
+            Ok(mutating("start_waveform_analysis", Value::Object(m)))
+        }
+        "waveform" => {
+            let mut m = Map::new();
+            match o.pos.as_slice() {
+                [job] => {
+                    m.insert("jobId".into(), json!(job));
+                }
+                [asset, bins] => {
+                    m.insert("assetId".into(), json!(asset));
+                    m.insert("binCount".into(), json!(parse_num("bins", bins, 1)?));
+                }
+                _ => return Err("usage: analysis waveform <jobId> | <assetId> <bins>".into()),
+            }
+            Ok(query("get_waveform_analysis", m, Shape::Record, true, None))
+        }
+        "waveform-cancel" => {
+            let [job] = o.pos.as_slice() else {
+                return Err("usage: analysis waveform-cancel <jobId>".into());
+            };
+            Ok(mutating("cancel_waveform_analysis", json!({"jobId":job})))
+        }
+        "selected" => {
+            let kind = kind(0)?;
+            if o.pos.len() < 2 {
+                return Err("usage: analysis selected asset|stream --metrics bpm,key <id>... [--dry-run]".into());
+            }
+            let mut m = Map::new();
+            m.insert("kind".into(), json!(kind));
+            m.insert("ids".into(), json!(&o.pos[1..]));
+            m.insert("fields".into(), fields_arg(&o, "--metrics")?);
+            dry(&mut m);
+            Ok(mutating("start_selected_analysis", Value::Object(m)))
+        }
+        "selected-status" | "selected-cancel" => {
+            let kind = kind(0)?;
+            let [_, job] = o.pos.as_slice() else {
+                return Err(format!("usage: analysis {verb} asset|stream <jobId>"));
+            };
+            let m = json!({"kind":kind,"jobId":job});
+            if verb == "selected-cancel" {
+                Ok(mutating("cancel_selected_analysis", m))
+            } else {
+                Ok(query("get_selected_analysis", m.as_object().cloned().unwrap_or_default(), Shape::Record, true, None))
+            }
+        }
+        "apply" => {
+            let kind = kind(0)?;
+            let [_, job, id] = o.pos.as_slice() else {
+                return Err("usage: analysis apply asset|stream <jobId> <id> --metrics bpm,key [--replace bpm,key] [--dry-run]".into());
+            };
+            let mut m = Map::new();
+            m.insert("kind".into(), json!(kind));
+            m.insert("jobId".into(), json!(job));
+            m.insert("id".into(), json!(id));
+            m.insert("fields".into(), fields_arg(&o, "--metrics")?);
+            if o.val("--replace").is_some() {
+                let replace = fields_arg(&o, "--replace")?;
+                let mut policies = Map::new();
+                for field in replace.as_array().into_iter().flatten() {
+                    if let Some(name) = field.as_str() {
+                        policies.insert(name.into(), json!("replace"));
+                    }
+                }
+                m.insert("policies".into(), Value::Object(policies));
+            }
+            dry(&mut m);
+            Ok(mutating("apply_selected_analysis", Value::Object(m)))
+        }
+        other => Err(format!(
+            "unknown analysis action {other}; use loudness, loudness-status, loudness-cancel, waveform-start, waveform, waveform-cancel, selected, selected-status, selected-cancel or apply"
+        )),
+    }
+}
+
+fn parse_detections(rest: &[String]) -> Result<Action, String> {
+    let verb = rest.first().map(String::as_str);
+    let (action, args) = match verb {
+        Some("on") | Some("off") => (verb, rest.get(1..).unwrap_or(&[])),
+        Some("review") => (verb, rest.get(1..).unwrap_or(&[])),
+        _ => (None, rest),
+    };
+    let o = parse_opts(args, &[], &["--dry-run"])?;
+    let mut m = Map::new();
+    if o.has("--dry-run") {
+        m.insert("dryRun".into(), json!(true));
+    }
+    match action {
+        None => {
+            if o.pos.len() > 1 || o.has("--dry-run") {
+                return Err("usage: detections [trackId]".into());
+            }
+            if let Some(id) = o.pos.first() {
+                m.insert("trackId".into(), json!(id));
+            }
+            Ok(query("get_track_detections", m, Shape::Record, true, None))
+        }
+        Some("review") => {
+            let Some((asset, fields)) = o.pos.split_first() else {
+                return Err("usage: detections review <assetId> <field>... [--dry-run]".into());
+            };
+            m.insert("assetId".into(), json!(asset));
+            m.insert("fieldKeys".into(), json!(fields));
+            Ok(mutating("review_recognition", Value::Object(m)))
+        }
+        Some(on_off) => {
+            if o.pos.len() > 1 {
+                return Err("usage: detections on|off [trackId] [--dry-run]".into());
+            }
+            m.insert("enabled".into(), json!(on_off == "on"));
+            if let Some(id) = o.pos.first() {
+                m.insert("trackId".into(), json!(id));
+            }
+            Ok(mutating("set_track_detection_enabled", Value::Object(m)))
+        }
+    }
+}
+
+fn read_text_file(path: &str) -> Result<String, String> {
+    let text = std::fs::read_to_string(path).map_err(|e| format!("cannot read {path}: {e}"))?;
+    if text.len() > 2 * 1024 * 1024 {
+        return Err("the file is larger than 2 MB".into());
+    }
+    Ok(text)
+}
+
+fn parse_bool_word(flag: &str, v: &str) -> Result<bool, String> {
+    match v {
+        "true" | "on" | "yes" => Ok(true),
+        "false" | "off" | "no" => Ok(false),
+        _ => Err(format!("{flag} must be true or false")),
+    }
+}
+
+/// `portable ...`, `mirror ...`, `hierarchy-save` and `bindings` (slice 7).
+fn parse_portable(rest: &[String]) -> Result<Action, String> {
+    let verb = rest.first().map(String::as_str).unwrap_or("local");
+    let o = parse_opts(
+        rest.get(1..).unwrap_or(&[]),
+        &[
+            "--purpose",
+            "--mode",
+            "--target",
+            "--name",
+            "--folder",
+            "--preview-id",
+            "--hash",
+        ],
+        &["--preview", "--refresh", "--dry-run"],
+    )?;
+    let mut m = Map::new();
+    if o.has("--dry-run") {
+        m.insert("dryRun".into(), json!(true));
+    }
+    let options = |purpose: Option<&str>| -> Result<Value, String> {
+        if let Some(p) = purpose {
+            if !matches!(p, "share" | "mirror" | "history") {
+                return Err("--purpose must be share, mirror or history".into());
+            }
+            return Ok(json!({"purpose":p}));
+        }
+        Ok(json!({}))
+    };
+    match verb {
+        "export" | "history" => {
+            let mut args = Map::new();
+            let tool = if verb == "export" {
+                let [id] = o.pos.as_slice() else {
+                    return Err("usage: portable export <playlistId> [--purpose P] [--preview]".into());
+                };
+                args.insert("collectionId".into(), json!(id));
+                if o.has("--preview") { "preview_portable_playlist_export" } else { "render_portable_playlist_export" }
+            } else {
+                if !o.pos.is_empty() {
+                    return Err("usage: portable history [--preview]".into());
+                }
+                if o.has("--preview") { "preview_history_playlist_export" } else { "render_history_playlist_export" }
+            };
+            args.insert("options".into(), options(o.val("--purpose"))?);
+            Ok(query(tool, args, Shape::Record, true, None))
+        }
+        "resolve" => {
+            let [id] = o.pos.as_slice() else {
+                return Err("usage: portable resolve <trackId>".into());
+            };
+            m.insert("trackId".into(), json!(id));
+            Ok(query("resolve_portable_playback_candidate", m, Shape::Record, true, None))
+        }
+        "local" => {
+            if !o.pos.is_empty() {
+                return Err("usage: portable local".into());
+            }
+            Ok(query("scan_local_playlists", Map::new(), Shape::Record, true, None))
+        }
+        "local-import" => {
+            let [id] = o.pos.as_slice() else {
+                return Err("usage: portable local-import <fileId> [--refresh] [--dry-run]".into());
+            };
+            m.insert("playlistId".into(), json!(id));
+            if o.has("--refresh") {
+                m.insert("refresh".into(), json!(true));
+            }
+            Ok(mutating("import_local_playlist", Value::Object(m)))
+        }
+        "import-preview" | "import" => {
+            let [file] = o.pos.as_slice() else {
+                return Err(format!("usage: portable {verb} <file>"));
+            };
+            m.insert("text".into(), json!(read_text_file(file)?));
+            if verb == "import-preview" {
+                let mut opts = Map::new();
+                insert_opt(&mut opts, "mode", o.val("--mode"));
+                insert_opt(&mut opts, "targetCollectionId", o.val("--target"));
+                insert_opt(&mut opts, "destinationName", o.val("--name"));
+                insert_opt(&mut opts, "destinationFolderPath", o.val("--folder"));
+                m.insert("options".into(), Value::Object(opts));
+                return Ok(mutating("preview_portable_playlist_import", Value::Object(m)));
+            }
+            let preview = o.val("--preview-id").ok_or("--preview-id is required")?;
+            let hash = o.val("--hash").ok_or("--hash is required")?;
+            m.insert("previewId".into(), json!(preview));
+            m.insert("expectedSourceHash".into(), json!(hash));
+            insert_opt(&mut m, "destinationName", o.val("--name"));
+            insert_opt(&mut m, "destinationFolderPath", o.val("--folder"));
+            Ok(mutating("apply_portable_playlist_import", Value::Object(m)))
+        }
+        other => Err(format!(
+            "unknown portable action {other}; use export, history, resolve, local, local-import, import-preview or import"
+        )),
+    }
+}
+
+fn parse_mirror(rest: &[String]) -> Result<Action, String> {
+    let verb = rest.first().map(String::as_str).unwrap_or("");
+    let o = parse_opts(
+        rest.get(1..).unwrap_or(&[]),
+        &["--included", "--dj-xml"],
+        &["--dry-run"],
+    )?;
+    let mut m = Map::new();
+    let dry = o.has("--dry-run");
+    let one = |what: &str| -> Result<String, String> {
+        match o.pos.as_slice() {
+            [v] => Ok(v.clone()),
+            _ => Err(format!("usage: mirror {verb} <{what}>")),
+        }
+    };
+    match verb {
+        "get" => {
+            m.insert("collectionId".into(), json!(one("playlistId")?));
+            Ok(query(
+                "get_playlist_mirror_options",
+                m,
+                Shape::Record,
+                true,
+                None,
+            ))
+        }
+        "history" => Ok(query(
+            "get_history_mirror_options",
+            m,
+            Shape::Record,
+            true,
+            None,
+        )),
+        "set" => {
+            m.insert("collectionId".into(), json!(one("playlistId")?));
+            let mut opts = Map::new();
+            if let Some(v) = o.val("--included") {
+                opts.insert("included".into(), json!(parse_bool_word("--included", v)?));
+            }
+            if let Some(v) = o.val("--dj-xml") {
+                opts.insert(
+                    "includeDjXml".into(),
+                    json!(parse_bool_word("--dj-xml", v)?),
+                );
+            }
+            m.insert("options".into(), Value::Object(opts));
+            if dry {
+                m.insert("dryRun".into(), json!(true));
+            }
+            Ok(mutating("set_playlist_mirror_options", Value::Object(m)))
+        }
+        "history-set" => {
+            let v = one("days|all")?;
+            let days = if v == "all" {
+                Value::Null
+            } else {
+                json!(parse_num("days", &v, 1)?)
+            };
+            m.insert("options".into(), json!({"recentDays":days}));
+            if dry {
+                m.insert("dryRun".into(), json!(true));
+            }
+            Ok(mutating("set_history_mirror_options", Value::Object(m)))
+        }
+        "sync" => {
+            if !o.pos.is_empty() {
+                return Err("usage: mirror sync [--dry-run]".into());
+            }
+            if dry {
+                m.insert("dryRun".into(), json!(true));
+            }
+            Ok(mutating("sync_playlists", Value::Object(m)))
+        }
+        "resume" => {
+            m.insert("collectionId".into(), json!(one("playlistId")?));
+            if dry {
+                m.insert("dryRun".into(), json!(true));
+            }
+            Ok(mutating("resume_playlist_mirror", Value::Object(m)))
+        }
+        other => Err(format!(
+            "unknown mirror action {other}; use get, history, set, history-set, sync or resume"
+        )),
+    }
+}
+
+fn parse_bindings(rest: &[String]) -> Result<Action, String> {
+    let o = parse_opts(rest, &[], &["--dry-run"])?;
+    let mut m = Map::new();
+    match o.pos.as_slice() {
+        [] => Ok(query(
+            "list_remote_playlist_bindings",
+            m,
+            Shape::Record,
+            true,
+            None,
+        )),
+        [p] if matches!(p.as_str(), "spotify" | "youtube") => {
+            m.insert("provider".into(), json!(p));
+            Ok(query(
+                "list_remote_playlist_bindings",
+                m,
+                Shape::Record,
+                true,
+                None,
+            ))
+        }
+        [w, p, v] if w == "write-sync" && matches!(p.as_str(), "spotify" | "youtube") => {
+            m.insert("provider".into(), json!(p));
+            m.insert("enabled".into(), json!(parse_bool_word("on|off", v)?));
+            if o.has("--dry-run") {
+                m.insert("dryRun".into(), json!(true));
+            }
+            Ok(mutating(
+                "set_remote_playlist_write_sync_enabled",
+                Value::Object(m),
+            ))
+        }
+        _ => Err(
+            "usage: bindings [spotify|youtube] | bindings write-sync <provider> on|off [--dry-run]"
+                .into(),
+        ),
+    }
+}
+
+/// `reset settings|history|factory`: destructive, local only, two-step.
+fn parse_reset(rest: &[String]) -> Result<Action, String> {
+    let verb = rest.first().map(String::as_str).unwrap_or("");
+    let o = parse_opts(
+        rest.get(1..).unwrap_or(&[]),
+        &["--token", "--confirm"],
+        &["--dry-run"],
+    )?;
+    if !o.pos.is_empty() {
+        return Err(
+            "usage: reset settings|history|factory [--dry-run] [--token T] [--confirm RESET]"
+                .into(),
+        );
+    }
+    let tool = match verb {
+        "settings" => "reset_application_settings",
+        "history" => "clear_playback_history",
+        "factory" => "factory_reset",
+        other => {
+            return Err(format!(
+                "unknown reset target {other}; use settings, history or factory"
+            ))
+        }
+    };
+    if verb != "factory" && o.val("--confirm").is_some() {
+        return Err("--confirm RESET applies to reset factory only".into());
+    }
+    let mut m = Map::new();
+    if o.has("--dry-run") {
+        m.insert("dryRun".into(), json!(true));
+    }
+    insert_opt(&mut m, "confirmationToken", o.val("--token"));
+    insert_opt(&mut m, "confirmation", o.val("--confirm"));
+    Ok(mutating(tool, Value::Object(m)))
+}
+
+fn parse_prefs(rest: &[String]) -> Result<Action, String> {
+    let o = parse_opts(rest, &[], &["--dry-run"])?;
+    let mut m = Map::new();
+    if o.has("--dry-run") {
+        m.insert("dryRun".into(), json!(true));
+    }
+    match o.pos.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
+        [] | ["get"] => Ok(query("get_playlist_preferences", Map::new(), Shape::Record, true, None)),
+        ["shortcut", slot, rest @ ..] if rest.len() <= 1 => {
+            m.insert("slot".into(), json!(parse_num("slot", slot, 0)?));
+            if let Some(id) = rest.first() {
+                m.insert("collectionId".into(), json!(id));
+            }
+            Ok(mutating("set_playlist_shortcut", Value::Object(m)))
+        }
+        ["binding", slot, keys] => {
+            m.insert("slot".into(), json!(parse_num("slot", slot, 0)?));
+            m.insert("binding".into(), json!(keys));
+            Ok(mutating("set_playlist_shortcut_binding", Value::Object(m)))
+        }
+        ["favorites", id] => {
+            m.insert("collectionId".into(), json!(id));
+            Ok(mutating("set_favorites_playlist", Value::Object(m)))
+        }
+        _ => Err("usage: prefs [get] | prefs shortcut <slot> [playlistId] | prefs binding <slot> <keys> | prefs favorites <playlistId>".into()),
     }
 }
 
@@ -2105,6 +2697,42 @@ fn parse_command(cmd: &str, rest: &[String], g: &Globals) -> Result<Action, Stri
         "bookmarks" | "bookmark" => parse_bookmarks(rest, g)?,
         "watches" | "watch" => parse_watches(rest)?,
         "youtube" | "yt-dlp" => parse_youtube(rest)?,
+        "lyrics" => parse_lyrics(rest)?,
+        "transcript" => match rest {
+            [video] => query(
+                "get_youtube_transcript",
+                {
+                    let mut m = Map::new();
+                    m.insert("videoId".into(), json!(video));
+                    m
+                },
+                Shape::Record,
+                true,
+                None,
+            ),
+            _ => return Err("usage: transcript <videoId>".into()),
+        },
+        "analysis" => parse_analysis(rest)?,
+        "detections" => parse_detections(rest)?,
+        "portable" => parse_portable(rest)?,
+        "reset" => parse_reset(rest)?,
+        "prefs" => parse_prefs(rest)?,
+        "mirror" => parse_mirror(rest)?,
+        "bindings" => parse_bindings(rest)?,
+        "hierarchy-save" => {
+            let o = parse_opts(rest, &[], &["--dry-run"])?;
+            let [file] = o.pos.as_slice() else {
+                return Err("usage: hierarchy-save <file.json> [--dry-run]".into());
+            };
+            let hierarchy: Value = serde_json::from_str(&read_text_file(file)?)
+                .map_err(|e| format!("{file} is not valid JSON: {e}"))?;
+            let mut m = Map::new();
+            m.insert("hierarchy".into(), hierarchy);
+            if o.has("--dry-run") {
+                m.insert("dryRun".into(), json!(true));
+            }
+            mutating("save_playlist_hierarchy", Value::Object(m))
+        }
         "backup" | "backups" => parse_backup(rest)?,
         "roots" => parse_roots(rest)?,
         "files" => parse_files(rest)?,
@@ -3271,6 +3899,205 @@ mod tests {
             &["youtube", "auto-update", "maybe"],
             &["youtube", "check", "--channel", "beta"],
             &["youtube", "status", "--dry-run"],
+        ] {
+            assert!(parse_args(&s(bad), None).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn lyrics_analysis_and_detection_commands_parse() {
+        assert_eq!(call_of(&["lyrics"]).tool, "get_lyrics");
+        assert_eq!(
+            call_of(&["lyrics", "search"]).tool,
+            "search_lyric_candidates"
+        );
+        let tr = call_of(&[
+            "lyrics",
+            "translate",
+            "h1",
+            "--from",
+            "0",
+            "--to",
+            "8",
+            "--fallback",
+        ]);
+        assert_eq!(
+            tr.args,
+            json!({"sourceHash":"h1","lineStart":0,"lineEnd":8,"useFallback":true})
+        );
+        assert!(!is_mutating(&action_of(&[
+            "lyrics", "export", "--mode", "lrc"
+        ])));
+        let embed = call_of(&[
+            "lyrics",
+            "export",
+            "--mode",
+            "embed",
+            "--source-hash",
+            "h",
+            "--dry-run",
+        ]);
+        assert_eq!(
+            embed.args,
+            json!({"mode":"embed","sourceHash":"h","dryRun":true})
+        );
+        assert!(is_mutating(&action_of(&[
+            "lyrics", "export", "--mode", "embed"
+        ])));
+        assert_eq!(
+            call_of(&["transcript", "abc"]).args,
+            json!({"videoId":"abc"})
+        );
+        let loud = call_of(&["analysis", "loudness", "a1", "a2", "--album", "--dry-run"]);
+        assert_eq!(loud.args["interTrackGapsSeconds"], json!([0.0]));
+        assert_eq!(loud.args["dryRun"], json!(true));
+        assert_eq!(
+            call_of(&["analysis", "waveform", "a1", "64"]).args,
+            json!({"assetId":"a1","binCount":64})
+        );
+        let sel = call_of(&[
+            "analysis",
+            "selected",
+            "asset",
+            "a1",
+            "--metrics",
+            "bpm,key",
+        ]);
+        assert_eq!(
+            sel.args,
+            json!({"kind":"asset","ids":["a1"],"fields":["bpm","key"]})
+        );
+        let apply = call_of(&[
+            "analysis",
+            "apply",
+            "asset",
+            "j",
+            "a1",
+            "--metrics",
+            "bpm",
+            "--replace",
+            "bpm",
+        ]);
+        assert_eq!(apply.args["policies"], json!({"bpm":"replace"}));
+        assert_eq!(call_of(&["detections"]).tool, "get_track_detections");
+        let on = call_of(&["detections", "off", "t1", "--dry-run"]);
+        assert_eq!(
+            on.args,
+            json!({"enabled":false,"trackId":"t1","dryRun":true})
+        );
+        for bad in [
+            &["lyrics", "frob"][..],
+            &["lyrics", "select", "a"],
+            &["lyrics", "export", "--mode", "pdf"],
+            &["analysis", "selected", "asset", "a", "--metrics", "tempo"],
+            &["analysis", "selected", "disk", "a", "--metrics", "bpm"],
+            &["transcript"],
+        ] {
+            assert!(parse_args(&s(bad), None).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn portable_mirror_and_binding_commands_parse() {
+        let export = call_of(&["portable", "export", "p1", "--purpose", "mirror"]);
+        assert_eq!(export.tool, "render_portable_playlist_export");
+        assert_eq!(
+            export.args,
+            json!({"collectionId":"p1","options":{"purpose":"mirror"}})
+        );
+        assert_eq!(
+            call_of(&["portable", "export", "p1", "--preview"]).tool,
+            "preview_portable_playlist_export"
+        );
+        assert_eq!(
+            call_of(&["portable", "history"]).tool,
+            "render_history_playlist_export"
+        );
+        assert_eq!(call_of(&["portable"]).tool, "scan_local_playlists");
+        let li = call_of(&["portable", "local-import", "ab12", "--refresh", "--dry-run"]);
+        assert_eq!(
+            li.args,
+            json!({"playlistId":"ab12","refresh":true,"dryRun":true})
+        );
+        assert!(is_mutating(&action_of(&[
+            "portable",
+            "local-import",
+            "ab12"
+        ])));
+        assert_eq!(
+            call_of(&["mirror", "get", "p1"]).tool,
+            "get_playlist_mirror_options"
+        );
+        let set = call_of(&[
+            "mirror",
+            "set",
+            "p1",
+            "--included",
+            "false",
+            "--dj-xml",
+            "on",
+            "--dry-run",
+        ]);
+        assert_eq!(
+            set.args,
+            json!({"collectionId":"p1","options":{"included":false,"includeDjXml":true},"dryRun":true})
+        );
+        assert_eq!(
+            call_of(&["mirror", "history-set", "all"]).args,
+            json!({"options":{"recentDays":null}})
+        );
+        assert_eq!(
+            call_of(&["mirror", "sync", "--dry-run"]).args,
+            json!({"dryRun":true})
+        );
+        assert_eq!(call_of(&["bindings"]).tool, "list_remote_playlist_bindings");
+        assert_eq!(
+            call_of(&["bindings", "write-sync", "spotify", "off"]).args,
+            json!({"provider":"spotify","enabled":false})
+        );
+        for bad in [
+            &["portable", "frob"][..],
+            &["portable", "export"],
+            &["portable", "export", "p", "--purpose", "zip"],
+            &["portable", "import", "/nonexistent-fake-file"],
+            &["mirror", "set"],
+            &["mirror", "history-set", "0"],
+            &["bindings", "write-sync", "tidal", "on"],
+        ] {
+            assert!(parse_args(&s(bad), None).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn reset_and_prefs_commands_parse() {
+        let dry = call_of(&["reset", "settings", "--dry-run"]);
+        assert_eq!(dry.tool, "reset_application_settings");
+        assert_eq!(dry.args, json!({"dryRun":true}));
+        let real = call_of(&[
+            "reset",
+            "factory",
+            "--token",
+            "fake-token",
+            "--confirm",
+            "RESET",
+        ]);
+        assert_eq!(real.tool, "factory_reset");
+        assert_eq!(
+            real.args,
+            json!({"confirmationToken":"fake-token","confirmation":"RESET"})
+        );
+        assert!(is_mutating(&action_of(&["reset", "history"])));
+        assert_eq!(call_of(&["prefs"]).tool, "get_playlist_preferences");
+        assert_eq!(
+            call_of(&["prefs", "shortcut", "2", "p1"]).args,
+            json!({"slot":2,"collectionId":"p1"})
+        );
+        for bad in [
+            &["reset"][..],
+            &["reset", "everything"],
+            &["reset", "history", "--confirm", "RESET"],
+            &["reset", "settings", "extra"],
+            &["prefs", "binding", "1"],
         ] {
             assert!(parse_args(&s(bad), None).is_err(), "{bad:?}");
         }

@@ -4473,6 +4473,14 @@ impl AutomationService {
                 })
             }),
             directory_browser: self.state_with(|state| Arc::new(state.directory_browser.clone())),
+            analysis_jobs: self.state_with(|state| {
+                Arc::new(burrata_service::analysis_jobs::AnalysisJobs {
+                    loudness: state.loudness_analysis_jobs.clone(),
+                    waveform: state.waveform_analysis_jobs.clone(),
+                    selection: state.analysis_selection_jobs.clone(),
+                    stream_selection: state.stream_analysis_selection_jobs.clone(),
+                })
+            }),
             playback: self.playback.get().cloned(),
             playback_frontend: self
                 .this

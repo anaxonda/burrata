@@ -40,6 +40,16 @@ impl crate::AutoTagHost for burrata_engine::autotag::AutoTagger {
         Self::review(self, asset_id, provider_id)
             .map(|job| serde_json::to_value(job).unwrap_or(Value::Null))
     }
+    fn apply_recognition_review<'a>(
+        &'a self,
+        asset_id: &'a str,
+        field_keys: &'a [String],
+    ) -> crate::BoxFuture<'a, Result<Value, String>> {
+        Box::pin(async move {
+            let asset = Self::apply_recognition_review(self, asset_id, field_keys).await?;
+            Ok(serde_json::to_value(asset).unwrap_or_else(|_| json!({})))
+        })
+    }
     fn apply_review<'a>(
         &'a self,
         asset_id: &'a str,

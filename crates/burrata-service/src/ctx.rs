@@ -49,6 +49,8 @@ pub struct ServiceCtx {
     pub backups: Option<Arc<crate::backups::BackupService>>,
     /// Music-folder roots and indexing; absent on hosts without folder browsing.
     pub directory_browser: Option<Arc<burrata_providers::directory_browser::DirectoryBrowser>>,
+    /// Explicit analysis jobs (loudness, waveform, selected BPM/key).
+    pub analysis_jobs: Option<Arc<crate::analysis_jobs::AnalysisJobs>>,
     /// Native playback engine, once the host has started it.
     pub playback: Option<Arc<burrata_engine::playback::PlaybackService>>,
     /// App-only playback seam (webview fallback, queued receipts, queue undo).

@@ -4,15 +4,18 @@
 use crate::{BoxFuture, CommandError, ServiceCtx};
 use serde_json::Value;
 
+mod analysis;
 mod artists;
 mod backups;
 mod bookmarks;
 pub mod catalog_enrichment;
 mod connections;
+mod destructive;
 mod diagnostics;
 mod discovery;
 mod downloads;
 mod enrichment;
+mod extras;
 mod history;
 mod imports;
 mod library;
@@ -20,11 +23,13 @@ mod library_edit;
 mod library_files;
 mod library_maintenance;
 pub(crate) mod lidarr;
+mod lyrics;
 mod misc;
 mod notes;
 mod organize;
 mod playback;
 mod playlists;
+mod portable;
 mod provider_host;
 mod radio;
 mod remote;
@@ -64,6 +69,11 @@ const GROUPS: &[(&[&str], Call)] = &[
     (youtube_support::NAMES, youtube_support::call),
     (backups::NAMES, backups::call),
     (library_maintenance::NAMES, library_maintenance::call),
+    (lyrics::NAMES, lyrics::call),
+    (analysis::NAMES, analysis::call),
+    (portable::NAMES, portable::call),
+    (destructive::NAMES, destructive::call),
+    (extras::NAMES, extras::call),
     (watches::NAMES, watches::call),
     (server_downloads::NAMES, server_downloads::call),
     (slskd_admin::NAMES, slskd_admin::call),

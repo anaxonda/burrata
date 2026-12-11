@@ -5,7 +5,7 @@ use std::{fs, path::Path};
 
 pub(crate) use burrata_store::playlist_incremental::{install, revisions, Cache, Revisions};
 
-pub(crate) fn stamp_path(hash: &mut Sha256, path: &Path) {
+pub fn stamp_path(hash: &mut Sha256, path: &Path) {
     hash.update(path.to_string_lossy().as_bytes());
     match fs::symlink_metadata(path) {
         Ok(metadata) => {
@@ -23,7 +23,7 @@ pub(crate) fn stamp_path(hash: &mut Sha256, path: &Path) {
 }
 
 /// Walk metadata only. Never read audio, playlist bodies, or immutable archives.
-pub(crate) fn fingerprint(
+pub fn fingerprint(
     roots: &[std::path::PathBuf],
     archive_root: Option<&Path>,
 ) -> Result<String, String> {

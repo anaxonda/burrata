@@ -824,6 +824,15 @@ impl PlaybackHistory {
         })
     }
 
+    /// Number of recorded plays.
+    pub fn count(&self) -> Result<u64, String> {
+        self.lock_connection()?
+            .query_row("SELECT COUNT(*) FROM playback_history", [], |row| {
+                row.get(0)
+            })
+            .map_err(|e| e.to_string())
+    }
+
     pub fn clear(&self) -> Result<(), String> {
         self.lock_connection()?
             .execute("DELETE FROM playback_history", [])

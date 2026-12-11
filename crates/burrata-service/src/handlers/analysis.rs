@@ -1,0 +1,455 @@
+//! Explicit analysis jobs (loudness, waveform, selected BPM/key) and the
+//! track-detection options of a recording. Jobs run in the host's shared
+//! registries (`ServiceCtx::analysis_jobs`); results carry ids and values,
+//! never host paths.
+use super::library_files::{safe_message, strip_host_paths};
+use crate::{
+    analysis_jobs::AnalysisJobs,
+    args::{optional_str_arg, str_arg, string_array, usize_arg},
+    support::{dry_run_requested, planned_change},
+    BoxFuture, CommandError, ErrorCode, ServiceCtx,
+};
+use burrata_core::analysis_model::{AnalysisMetric, ApplyAnalysisSelection, FieldPolicy};
+use serde_json::{json, Value};
+use std::{collections::BTreeMap, collections::BTreeSet, sync::Arc};
+
+pub(super) const NAMES: &[&str] = &[
+    "start_loudness_analysis",
+    "get_loudness_analysis_status",
+    "cancel_loudness_analysis",
+    "start_waveform_analysis",
+    "get_waveform_analysis",
+    "cancel_waveform_analysis",
+    "start_selected_analysis",
+    "get_selected_analysis",
+    "cancel_selected_analysis",
+    "apply_selected_analysis",
+    "get_track_detections",
+    "set_track_detection_enabled",
+    "review_recognition",
+];
+
+fn jobs(ctx: &ServiceCtx) -> Result<Arc<AnalysisJobs>, CommandError> {
+    ctx.analysis_jobs.clone().ok_or_else(|| {
+        CommandError::new(
+            ErrorCode::Unsupported,
+            "Analysis jobs are not available on this host",
+        )
+    })
+}
+
+fn failed(message: String) -> CommandError {
+    if message.contains("not found") {
+        CommandError::new(ErrorCode::NotFound, safe_message(&message))
+    } else {
+        CommandError::failed(safe_message(&message))
+    }
+}
+
+fn encode<T: serde::Serialize>(value: &T) -> Result<Value, CommandError> {
+    let mut value = serde_json::to_value(value)
+        .map_err(|_| CommandError::failed("Result could not be encoded"))?;
+    strip_host_paths(&mut value);
+    Ok(value)
+}
+
+fn metrics(a: &Value) -> Result<BTreeSet<AnalysisMetric>, CommandError> {
+    let names = string_array(a, "fields", 2)?;
+    if names.is_empty() {
+        return Err(CommandError::invalid_argument(
+            "fields must name bpm and/or key",
+        ));
+    }
+    names
+        .iter()
+        .map(|name| match name.as_str() {
+            "bpm" => Ok(AnalysisMetric::Bpm),
+            "key" => Ok(AnalysisMetric::Key),
+            _ => Err(CommandError::invalid_argument(
+                "fields must name bpm and/or key",
+            )),
+        })
+        .collect()
+}
+
+fn kind(a: &Value) -> Result<&str, CommandError> {
+    match a.get("kind").and_then(Value::as_str) {
+        Some(kind @ ("asset" | "stream")) => Ok(kind),
+        _ => Err(CommandError::invalid_argument(
+            "kind must be asset or stream",
+        )),
+    }
+}
+
+fn tool_paths(ctx: &ServiceCtx) -> Result<(std::path::PathBuf, std::path::PathBuf), CommandError> {
+    let settings = ctx.store.settings().map_err(CommandError::failed)?;
+    Ok((
+        burrata_providers::tools::executable(&settings.ffmpeg_path, "ffmpeg"),
+        burrata_providers::tools::executable(&settings.ffprobe_path, "ffprobe"),
+    ))
+}
+
+/// A saved track and the key its detections are stored under.
+fn detection_target(
+    ctx: &ServiceCtx,
+    a: &Value,
+) -> Result<
+    (
+        String,
+        burrata_providers::playing_track_detections::DetectionResourceKey,
+    ),
+    CommandError,
+> {
+    let id = match optional_str_arg(a, "trackId", 300)? {
+        Some(id) => id,
+        None => ctx
+            .playback
+            .as_ref()
+            .and_then(|playback| {
+                playback.snapshot_page(0, 1)["track"]["id"]
+                    .as_str()
+                    .map(str::to_owned)
+            })
+            .ok_or_else(|| {
+                CommandError::invalid_argument("trackId is required when nothing is playing")
+            })?,
+    };
+    let track = crate::tracks::required_track(&ctx.store, &id)?;
+    let key =
+        burrata_providers::playing_track_detections::saved_track_detection_key(&ctx.store, &track)
+            .ok_or_else(|| {
+                CommandError::failed(
+                    "This track has no stable saved source identity for detections",
+                )
+            })?;
+    Ok((id, key))
+}
+
+pub(super) fn call<'a>(
+    ctx: &'a ServiceCtx,
+    name: &'a str,
+    a: Value,
+) -> BoxFuture<'a, Result<Value, CommandError>> {
+    Box::pin(async move {
+        match name {
+            "start_loudness_analysis" => {
+                let asset_ids = string_array(&a, "assetIds", 200)?;
+                if asset_ids.is_empty()
+                    || asset_ids.iter().collect::<BTreeSet<_>>().len() != asset_ids.len()
+                {
+                    return Err(CommandError::invalid_argument(
+                        "assetIds must be a non-empty list without repeats",
+                    ));
+                }
+                let gaps = match a.get("interTrackGapsSeconds") {
+                    None | Some(Value::Null) => None,
+                    Some(Value::Array(items)) => Some(
+                        items
+                            .iter()
+                            .map(|v| {
+                                v.as_f64().ok_or_else(|| {
+                                    CommandError::invalid_argument(
+                                        "interTrackGapsSeconds must be numbers",
+                                    )
+                                })
+                            })
+                            .collect::<Result<Vec<_>, _>>()?,
+                    ),
+                    Some(_) => {
+                        return Err(CommandError::invalid_argument(
+                            "interTrackGapsSeconds must be an array",
+                        ))
+                    }
+                };
+                let jobs = jobs(ctx)?;
+                let (ffmpeg, ffprobe) = tool_paths(ctx)?;
+                if dry_run_requested(&a)? {
+                    // Same validation the real start does, without starting.
+                    let album = gaps.is_some();
+                    let ok = if album {
+                        (2..=200).contains(&asset_ids.len())
+                            && gaps.as_ref().is_some_and(|g| {
+                                g.len() + 1 == asset_ids.len()
+                                    && g.iter().all(|gap| gap.is_finite() && *gap == 0.0)
+                            })
+                    } else {
+                        (1..=50).contains(&asset_ids.len())
+                    };
+                    if !ok {
+                        return Err(CommandError::invalid_argument(
+                            "Select 1-50 tracks (or 2-200 with zero gaps for an album)",
+                        ));
+                    }
+                    return Ok(planned_change(
+                        name,
+                        json!({"assets":asset_ids.len(),"album":album}),
+                    ));
+                }
+                let job_id = jobs
+                    .loudness
+                    .start(ctx.store.clone(), asset_ids, gaps, ffmpeg, ffprobe)
+                    .map_err(failed)?;
+                Ok(json!({"jobId": job_id}))
+            }
+            "get_loudness_analysis_status" => {
+                let job_id = str_arg(&a, "jobId", 300)?;
+                encode(&jobs(ctx)?.loudness.status(&job_id).map_err(failed)?)
+            }
+            "cancel_loudness_analysis" => {
+                let job_id = str_arg(&a, "jobId", 300)?;
+                let jobs = jobs(ctx)?;
+                let status = jobs.loudness.status(&job_id).map_err(failed)?;
+                if matches!(status.status.as_str(), "completed" | "failed" | "cancelled") {
+                    // Already over: cancelling again changes nothing.
+                    return Ok(json!({"cancelled": false, "status": status.status}));
+                }
+                if jobs.loudness.cancel(&job_id).is_err() {
+                    return Ok(json!({"cancelled": false, "status": status.status}));
+                }
+                Ok(json!({"cancelled": true}))
+            }
+            "start_waveform_analysis" => {
+                let asset_id = str_arg(&a, "assetId", 300)?;
+                let bin_count = usize_arg(&a, "binCount", 4096)?
+                    .filter(|n| *n >= 1)
+                    .ok_or_else(|| CommandError::invalid_argument("binCount must be 1-4096"))?;
+                let hash = hash_of(ctx, &a, &asset_id)?;
+                let jobs = jobs(ctx)?;
+                if dry_run_requested(&a)? {
+                    return Ok(planned_change(
+                        name,
+                        json!({"assetId":asset_id,"binCount":bin_count,"fileHash":hash}),
+                    ));
+                }
+                let (ffmpeg, _) = tool_paths(ctx)?;
+                let job_id = jobs
+                    .waveform
+                    .start(ctx.store.clone(), asset_id, hash, bin_count, ffmpeg)
+                    .map_err(failed)?;
+                Ok(json!({"jobId": job_id}))
+            }
+            "get_waveform_analysis" => {
+                if let Some(job_id) = optional_str_arg(&a, "jobId", 300)? {
+                    return encode(&jobs(ctx)?.waveform.status(&job_id).map_err(failed)?);
+                }
+                let asset_id = str_arg(&a, "assetId", 300)?;
+                let bin_count = usize_arg(&a, "binCount", 4096)?
+                    .filter(|n| *n >= 1)
+                    .ok_or_else(|| CommandError::invalid_argument("binCount must be 1-4096"))?;
+                let hash = hash_of(ctx, &a, &asset_id)?;
+                let cached = burrata_engine::waveform_analysis::cached_waveform(
+                    ctx.store.clone(),
+                    asset_id,
+                    hash,
+                    bin_count,
+                )
+                .await
+                .map_err(failed)?;
+                Ok(match cached {
+                    Some(waveform) => encode(&waveform)?,
+                    None => json!({"cached": false}),
+                })
+            }
+            "cancel_waveform_analysis" => {
+                let job_id = str_arg(&a, "jobId", 300)?;
+                jobs(ctx)?.waveform.cancel(&job_id).map_err(failed)?;
+                Ok(json!({"cancelled": true}))
+            }
+            "start_selected_analysis" => {
+                let kind = kind(&a)?;
+                let ids = string_array(&a, "ids", 200)?;
+                if ids.is_empty() || ids.iter().collect::<BTreeSet<_>>().len() != ids.len() {
+                    return Err(CommandError::invalid_argument(
+                        "ids must be a non-empty list without repeats",
+                    ));
+                }
+                let fields = metrics(&a)?;
+                let jobs = jobs(ctx)?;
+                if dry_run_requested(&a)? {
+                    return Ok(planned_change(
+                        name,
+                        json!({"kind":kind,"items":ids.len(),"fields":fields.len()}),
+                    ));
+                }
+                if kind == "asset" {
+                    encode(
+                        &jobs
+                            .selection
+                            .start(ctx.store.clone(), ids, fields)
+                            .map_err(failed)?,
+                    )
+                } else {
+                    let playback = ctx.playback.as_ref().ok_or_else(|| {
+                        CommandError::new(
+                            ErrorCode::Unsupported,
+                            "Stream analysis needs native playback on this host",
+                        )
+                    })?;
+                    encode(
+                        &jobs
+                            .stream_selection
+                            .start(
+                                ctx.store.clone(),
+                                ctx.acquisition.clone(),
+                                playback.observed_analysis_manager(),
+                                ids,
+                                fields,
+                            )
+                            .map_err(failed)?,
+                    )
+                }
+            }
+            "get_selected_analysis" => {
+                let job_id = str_arg(&a, "jobId", 300)?;
+                let jobs = jobs(ctx)?;
+                if kind(&a)? == "asset" {
+                    encode(&jobs.selection.get(&job_id).map_err(failed)?)
+                } else {
+                    encode(&jobs.stream_selection.get(&job_id).map_err(failed)?)
+                }
+            }
+            "cancel_selected_analysis" => {
+                let job_id = str_arg(&a, "jobId", 300)?;
+                let jobs = jobs(ctx)?;
+                if kind(&a)? == "asset" {
+                    jobs.selection.cancel(&job_id).map_err(failed)?;
+                } else {
+                    jobs.stream_selection.cancel(&job_id).map_err(failed)?;
+                }
+                Ok(json!({"cancelled": true}))
+            }
+            "apply_selected_analysis" => {
+                let kind = kind(&a)?;
+                let job_id = str_arg(&a, "jobId", 300)?;
+                let id = str_arg(&a, "id", 300)?;
+                let fields = metrics(&a)?;
+                let mut policies = BTreeMap::new();
+                for field in &fields {
+                    let key = match field {
+                        AnalysisMetric::Bpm => "bpm",
+                        AnalysisMetric::Key => "key",
+                    };
+                    let policy = match a["policies"][key].as_str() {
+                        None | Some("fillMissing") => FieldPolicy::FillMissing,
+                        Some("replace") => FieldPolicy::Replace,
+                        Some(_) => {
+                            return Err(CommandError::invalid_argument(
+                                "policies must be fillMissing or replace",
+                            ))
+                        }
+                    };
+                    policies.insert(*field, policy);
+                }
+                let selection = ApplyAnalysisSelection { fields, policies };
+                let jobs = jobs(ctx)?;
+                // The job must exist and be finished enough to apply.
+                let job_state = if kind == "asset" {
+                    jobs.selection.get(&job_id).map_err(failed)?.state
+                } else {
+                    jobs.stream_selection.get(&job_id).map_err(failed)?.state
+                };
+                if dry_run_requested(&a)? {
+                    return Ok(planned_change(
+                        name,
+                        json!({"kind":kind,"id":id,"jobState":job_state,
+                            "fields":selection.fields.len()}),
+                    ));
+                }
+                let _guard = ctx.mutations.lock().await;
+                let _writer = ctx
+                    .store
+                    .try_library_write()
+                    .map_err(CommandError::failed)?;
+                let track = if kind == "asset" {
+                    jobs.selection
+                        .apply(&ctx.store, &job_id, &id, &selection)
+                        .await
+                } else {
+                    jobs.stream_selection
+                        .apply(&ctx.store, &job_id, &id, &selection)
+                        .await
+                }
+                .map_err(failed)?;
+                ctx.notify_library();
+                let mut value = encode(&track)?;
+                crate::tracks::strip_file_fields(&mut value);
+                Ok(value)
+            }
+            "get_track_detections" => {
+                let (_, key) = detection_target(ctx, &a)?;
+                encode(
+                    &burrata_providers::playing_track_detections::read(&ctx.store, &key)
+                        .map_err(failed)?,
+                )
+            }
+            "set_track_detection_enabled" => {
+                let enabled = a
+                    .get("enabled")
+                    .and_then(Value::as_bool)
+                    .ok_or_else(|| CommandError::invalid_argument("enabled must be a boolean"))?;
+                let (id, key) = detection_target(ctx, &a)?;
+                if dry_run_requested(&a)? {
+                    let current =
+                        burrata_providers::playing_track_detections::read(&ctx.store, &key)
+                            .map_err(failed)?;
+                    return Ok(planned_change(
+                        name,
+                        json!({"from":current.enabled,"to":enabled}),
+                    ));
+                }
+                encode(
+                    &burrata_providers::playing_track_detections::set_enabled(
+                        &ctx.store,
+                        &key,
+                        enabled,
+                        Some(&id),
+                    )
+                    .map_err(failed)?,
+                )
+            }
+            "review_recognition" => {
+                let asset_id = str_arg(&a, "assetId", 300)?;
+                let fields = string_array(&a, "fieldKeys", 8)?;
+                let autotag = ctx
+                    .autotag
+                    .clone()
+                    .ok_or_else(|| CommandError::failed("Autotag manager is not configured"))?;
+                if dry_run_requested(&a)? {
+                    return Ok(planned_change(
+                        name,
+                        json!({"assetId":asset_id,"fieldKeys":fields}),
+                    ));
+                }
+                let mut value = autotag
+                    .apply_recognition_review(&asset_id, &fields)
+                    .await
+                    .map_err(failed)?;
+                if let Some(obj) = value.as_object_mut() {
+                    obj.remove("path");
+                    if let Some(track) = obj.get_mut("track").and_then(Value::as_object_mut) {
+                        track.remove("localPath");
+                        crate::tracks::strip_file_fields(&mut track["provenance"]);
+                    }
+                }
+                strip_host_paths(&mut value);
+                Ok(value)
+            }
+            other => Err(CommandError::new(
+                ErrorCode::UnknownTool,
+                format!("Unknown tool: {other}"),
+            )),
+        }
+    })
+}
+
+/// The file hash the asset must still have: given, or the registered one.
+fn hash_of(ctx: &ServiceCtx, a: &Value, asset_id: &str) -> Result<String, CommandError> {
+    if let Some(hash) = optional_str_arg(a, "expectedHash", 128)? {
+        return Ok(hash);
+    }
+    ctx.store
+        .get_asset_by_id(asset_id)
+        .map_err(CommandError::failed)?
+        .map(|asset| asset.hash)
+        .ok_or_else(|| CommandError::new(ErrorCode::NotFound, "Audio asset was not found"))
+}
