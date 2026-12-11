@@ -3,7 +3,8 @@ __pycache__/
 *.pyc
 dist/
 .cache/
-src-tauri/target/
+src-tauri/target
+src-tauri/resources
 scripts/**/target/
 src-tauri/recognizer/target/
 src-tauri/resources/

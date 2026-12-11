@@ -34,6 +34,8 @@ debug = 1
 
 [profile.dev.package."*"]
 opt-level = 1
+# Dependencies need no debug info locally; keeps the shared build folder small.
+debug = 0
 
 [profile.test]
 debug = 0
