@@ -5028,7 +5028,10 @@ impl PlaybackService {
                     Ok((_, paused)) => {
                         // A snapshot taken at the very end of a track has
                         // nothing left to resolve; settle it like a natural end.
-                        let finished = settle_restored_track_end(s);
+                        // A paused restore onto a live radio entry must not
+                        // connect to the stream: stay stopped until played.
+                        let finished =
+                            settle_restored_track_end(s) || defer_paused_radio_restore(s, paused);
                         if !finished {
                             begin_operation(
                                 s,
@@ -9235,6 +9238,18 @@ const RESTORED_END_TOLERANCE_SECONDS: f64 = 0.5;
 /// the next entry starts from zero (or the queue finishes on the last entry),
 /// matching `advance(_, ended = true)`. Returns true when the queue finished
 /// and nothing should be resolved.
+/// A paused restore onto a live radio entry has nothing to preload; it waits
+/// stopped (no resolution, no network) until the user plays it.
+fn defer_paused_radio_restore(state: &mut State, paused: bool) -> bool {
+    if !paused || !state.track().is_some_and(|track| track.provider == "radio") {
+        return false;
+    }
+    state.status = "stopped".into();
+    state.message = "Press play to tune in".into();
+    state.position = 0.;
+    true
+}
+
 fn settle_restored_track_end(state: &mut State) -> bool {
     let duration = state.track().and_then(|track| match &track.playback_range {
         Some(range) => Some(range.end_time - range.start_time),
@@ -16767,6 +16782,20 @@ mod tests {
         state.index = 2;
         replace_play_queue(&mut state, vec![queued("d1")], 0);
         assert_eq!(queue_ids(&state), ["d1", "x", "y"]);
+    }
+
+    #[test]
+    fn paused_restore_of_a_live_radio_entry_never_resolves() {
+        let mut state = State::default();
+        let mut radio = queued("radio0");
+        radio.provider = "radio".into();
+        replace_play_queue(&mut state, vec![radio], 0);
+        state.status = "playing".into();
+        assert!(defer_paused_radio_restore(&mut state, true));
+        assert_eq!(state.status, "stopped");
+        assert!(!defer_paused_radio_restore(&mut state, false));
+        replace_play_queue(&mut state, vec![queued("plain0")], 0);
+        assert!(!defer_paused_radio_restore(&mut state, true));
     }
 
     #[test]

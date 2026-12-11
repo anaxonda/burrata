@@ -277,7 +277,8 @@ async fn explicit_preview_second_slot_compares_all_anchors_and_preflight_without
             false,
             move |id, budget, _| async move {
                 assert_eq!(id, "rpCswezRrLs");
-                assert!((1..=6000).contains(&budget));
+                let cap = 6000.max(crate::youtube_extraction_estimate::p90().as_millis());
+                assert!((1..=cap).contains(&u128::from(budget)));
                 Ok(crate::youtube_direct_experiment::DirectResolved {
                     audio: fresh,
                     valid_until_unix_ms: chrono::Utc::now().timestamp_millis() as f64 + 60_000.0,

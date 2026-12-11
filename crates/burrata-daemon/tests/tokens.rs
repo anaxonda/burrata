@@ -174,3 +174,24 @@ async fn token_routes_need_the_full_loopback_token() {
     assert_eq!(bad.status(), 400);
     daemon.shutdown().await;
 }
+
+#[test]
+fn a_briefly_held_lock_without_a_discovery_file_is_waited_out() {
+    // A forked child (or a daemon mid-start/stop) can keep the lock a moment
+    // while no discovery file exists; the command must wait, not fail.
+    let dir = tempfile::tempdir().unwrap();
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(dir.path().join("daemon.lock"))
+        .unwrap();
+    lock.lock().unwrap();
+    let releaser = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        drop(lock);
+    });
+    let listed = run_token_command(dir.path(), &args(&["list"])).unwrap();
+    releaser.join().unwrap();
+    assert!(!listed.contains("brt_"));
+}

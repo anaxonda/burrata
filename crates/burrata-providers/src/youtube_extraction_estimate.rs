@@ -37,14 +37,24 @@ impl DurationWindow {
 
 static WINDOW: Mutex<DurationWindow> = Mutex::new(DurationWindow(VecDeque::new()));
 
-/// Record the duration of a successful YouTube extraction.
+/// Record the duration of a successful YouTube extraction. Unit tests never
+/// write the process-wide window, so parallel tests cannot change each
+/// other's budgets.
 pub fn record_success(duration: Duration) {
+    if cfg!(test) {
+        return;
+    }
     if let Ok(mut window) = WINDOW.lock() {
         window.record(duration);
     }
 }
 
 pub fn p90() -> Duration {
+    #[cfg(test)]
+    {
+        return DEFAULT_P90;
+    }
+    #[cfg(not(test))]
     WINDOW
         .lock()
         .map(|window| window.p90())

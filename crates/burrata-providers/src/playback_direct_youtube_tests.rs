@@ -155,10 +155,15 @@ async fn seek_recovery_aac_is_exact_video_bounded_and_validated_before_use() {
         |audio, _, _, validation_deadline| {
             validations.fetch_add(1, Ordering::SeqCst);
             async move {
+                // The recovery budget is max(6 s, learned p90) from now.
+                let cap = Duration::from_secs(6).max(crate::youtube_extraction_estimate::p90());
+                // One second of slack for scheduling between the test's own
+                // start and the recovery deadline's `now`.
                 assert!(
-                    validation_deadline.instant() < deadline.instant() - Duration::from_secs(13)
+                    validation_deadline.instant()
+                        < deadline.instant() - (Duration::from_secs(19) - cap)
                 );
-                assert!(validation_deadline.remaining() <= Duration::from_secs(6));
+                assert!(validation_deadline.remaining() <= cap);
                 Ok(audio)
             }
         },

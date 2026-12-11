@@ -47,16 +47,31 @@ fn backend(data_dir: &Path) -> Result<Backend, String> {
         .write(true)
         .open(data_dir.join(LOCK_FILE))
         .map_err(|error| format!("cannot open the daemon lock file: {error}"))?;
-    if lock.try_lock().is_ok() {
-        return Ok(Backend::Direct {
-            store: TokenStore::open(data_dir)?,
-            _lock: lock,
-        });
-    }
-    let file: Value = std::fs::read(data_dir.join(FULL_FILE))
-        .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .ok_or("the daemon is running but its discovery file is missing")?;
+    // The lock can be held briefly without a daemon: a concurrent fork in this
+    // process (a spawned child inherits the descriptor until it execs, which
+    // keeps a released flock alive on macOS), or a daemon still starting or
+    // stopping before/after its discovery file exists. Retry while there is no
+    // discovery file before concluding the daemon is running.
+    let mut attempts = 0;
+    let file: Value = loop {
+        if lock.try_lock().is_ok() {
+            return Ok(Backend::Direct {
+                store: TokenStore::open(data_dir)?,
+                _lock: lock,
+            });
+        }
+        let discovery = std::fs::read(data_dir.join(FULL_FILE))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok());
+        match discovery {
+            Some(file) => break file,
+            None if attempts < 100 => {
+                attempts += 1;
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            None => return Err("the daemon is running but its discovery file is missing".into()),
+        }
+    };
     let url = file["url"].as_str().unwrap_or_default();
     let token = file["token"].as_str().unwrap_or_default();
     // `http://127.0.0.1:PORT/automation` -> `http://127.0.0.1:PORT`.

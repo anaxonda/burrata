@@ -5650,6 +5650,14 @@ fn own_source_first_attempt_budget(
         remaining / 2
     }
 }
+/// Budget for one catalog-fallback YouTube candidate attempt (mapped, ISRC or
+/// MusicBrainz release): the old fixed cap, grown to the learned extraction
+/// attempt cap, but never into the final extraction reserve the rest of the
+/// request still needs, and never below the old cap.
+fn catalog_attempt_budget(remaining: Duration, base: Duration, attempt_cap: Duration) -> Duration {
+    let available = remaining.saturating_sub(crate::acquisition::PLAYBACK_EXTRACTION_RESERVE);
+    base.max(attempt_cap.min(available))
+}
 const OWN_SOURCE_RETRY_DELAY: Duration = Duration::from_secs(1);
 /// A retry shorter than this cannot finish a typical extraction.
 const OWN_SOURCE_RETRY_MIN: Duration = Duration::from_secs(8);
@@ -8039,7 +8047,11 @@ async fn resolve_serial(
                         // A dead remembered source must leave time to verify a
                         // different candidate in the same provider.
                         let mapping_deadline = if attempt_limit > 1 {
-                            PlaybackDeadline::at(deadline.cap(Duration::from_millis(3500)))
+                            PlaybackDeadline::at(deadline.cap(catalog_attempt_budget(
+                                deadline.remaining(),
+                                Duration::from_millis(3500),
+                                crate::youtube_extraction_estimate::attempt_cap(),
+                            )))
                         } else {
                             deadline
                         };
@@ -8271,7 +8283,11 @@ async fn resolve_serial(
                     let candidate = release.candidate(track);
                     if !candidate_failed(&candidate, failed) {
                         let attempt_deadline =
-                            PlaybackDeadline::at(deadline.cap(Duration::from_secs(4)));
+                            PlaybackDeadline::at(deadline.cap(catalog_attempt_budget(
+                                deadline.remaining(),
+                                Duration::from_secs(4),
+                                crate::youtube_extraction_estimate::attempt_cap(),
+                            )));
                         total_candidate_attempts += 1;
                         provider_attempt_count += 1;
                         alias_pass.attempted(&provider);
@@ -8746,7 +8762,11 @@ async fn resolve_serial(
                         let candidate = release.candidate(track);
                         if !candidate_failed(&candidate, failed) {
                             let attempt_deadline =
-                                PlaybackDeadline::at(deadline.cap(Duration::from_secs(4)));
+                                PlaybackDeadline::at(deadline.cap(catalog_attempt_budget(
+                                    deadline.remaining(),
+                                    Duration::from_secs(4),
+                                    crate::youtube_extraction_estimate::attempt_cap(),
+                                )));
                             total_candidate_attempts += 1;
                             provider_attempt_count += 1;
                             alias_pass.attempted(&provider);
@@ -15281,6 +15301,31 @@ mod tests {
         ] {
             assert!(direct_youtube_explicit_id(&track, &changed, 2).is_none());
         }
+    }
+
+    #[test]
+    fn catalog_attempts_grow_to_the_learned_cap_but_keep_the_reserve() {
+        let base = Duration::from_secs(4);
+        let cap = Duration::from_secs(12);
+        // Fixed 4 s caps starved slow extractors on a 30 s deadline.
+        assert_eq!(
+            catalog_attempt_budget(Duration::from_secs(30), base, cap),
+            cap
+        );
+        // The extraction reserve is left for later attempts.
+        assert_eq!(
+            catalog_attempt_budget(Duration::from_secs(16), base, cap),
+            Duration::from_secs(8)
+        );
+        // Never below the old cap, and a faster estimate never shrinks it.
+        assert_eq!(
+            catalog_attempt_budget(Duration::from_secs(9), base, cap),
+            base
+        );
+        assert_eq!(
+            catalog_attempt_budget(Duration::from_secs(30), base, Duration::from_secs(2)),
+            base
+        );
     }
 
     #[test]
