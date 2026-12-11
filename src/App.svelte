@@ -9256,7 +9256,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
         void call<Settings>("get_settings").then(fresh => {
           // Only the changed keys, so unsaved edits elsewhere in Settings survive.
           const next = { ...settings } as Record<string, unknown>;
-          for (const key of keys) if (key in fresh) next[key] = (fresh as Record<string, unknown>)[key];
+          for (const key of keys) if (key in fresh) next[key] = (fresh as unknown as Record<string, unknown>)[key];
           settings = next as unknown as Settings;
         }).catch(() => {});
       });

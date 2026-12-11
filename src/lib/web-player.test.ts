@@ -56,7 +56,8 @@ describe("installWebPlayer", () => {
     const other = { deviceId: "phone", deviceName: "Chrome on Android", updatedAt: "now", session: { ...session, position: 20 } };
     const http = fakeHttp({ session }, other);
     const player = await installWebPlayer(http as never, { guest: false, storage: new MemoryStorage() as never });
-    expect(http.setPlayback).toHaveBeenCalledWith(player.backend);
+    expect(http.setPlayback).toHaveBeenCalledWith(player.output);
+    expect(player.output).not.toBeNull();
     expect(player.backend.snapshot()).toMatchObject({ trackId: "t1", paused: true });
     expect(http.calls[0]).toMatchObject({ tool: "session_get", args: { deviceId: player.deviceId } });
     const offered = await player.otherSession();

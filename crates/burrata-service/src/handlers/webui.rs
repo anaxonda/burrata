@@ -113,9 +113,19 @@ async fn session_save(ctx: &ServiceCtx, a: &Value) -> Result<Value, CommandError
     if session.to_string().len() > MAX_SESSION_BYTES {
         return Err(CommandError::invalid_argument("session is too large"));
     }
+    put_session(ctx, &device_id, &device_name, session).await
+}
+
+/// Store `session` as the newest entry of `device_id`.
+pub(super) async fn put_session(
+    ctx: &ServiceCtx,
+    device_id: &str,
+    device_name: &str,
+    session: Value,
+) -> Result<Value, CommandError> {
     let _guard = ctx.mutations.lock().await;
     let mut sessions = load_sessions(ctx)?;
-    sessions.retain(|entry| entry.get("deviceId").and_then(Value::as_str) != Some(&device_id));
+    sessions.retain(|entry| entry.get("deviceId").and_then(Value::as_str) != Some(device_id));
     let updated_at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
     sessions.insert(
         0,
@@ -128,7 +138,7 @@ async fn session_save(ctx: &ServiceCtx, a: &Value) -> Result<Value, CommandError
     Ok(json!({"deviceId": device_id, "updatedAt": updated_at}))
 }
 
-fn load_sessions(ctx: &ServiceCtx) -> Result<Vec<Value>, CommandError> {
+pub(super) fn load_sessions(ctx: &ServiceCtx) -> Result<Vec<Value>, CommandError> {
     Ok(
         match ctx
             .store

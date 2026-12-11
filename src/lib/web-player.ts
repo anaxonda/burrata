@@ -1,6 +1,7 @@
 import { GuestStore } from "./guest-store";
 import type { HttpTransport } from "./http-transport";
 import type { ClientSession, SavedClientSession } from "./playback-backend";
+import { OutputController } from "./speaker-output";
 import type { Track } from "./types";
 import { WebPlaybackBackend, wantsAac } from "./web-playback";
 
@@ -25,7 +26,10 @@ export function browserDeviceName(userAgent: string = navigator.userAgent): stri
 }
 
 export interface WebPlayer {
+  /** The player of this device (browser audio or the desktop's native engine). */
   backend: WebPlaybackBackend;
+  /** The output selector's model; null for guests (they never use the server speakers). */
+  output: OutputController | null;
   deviceId: string;
   /** The most recent session saved by another of the owner's devices. */
   otherSession(): Promise<SavedClientSession | null>;
@@ -77,7 +81,8 @@ export async function installWebPlayer(
       timer ??= setTimeout(flush, SAVE_DELAY_MS);
     },
   });
-  http.setPlayback(backend);
+  const output = options.guest ? null : new OutputController({ local: backend, http, deviceId, deviceName });
+  http.setPlayback(output ?? backend);
   // Diagnostic seam for browser qualification runs (read-only).
   (globalThis as { __burrataWebPlayer?: unknown }).__burrataWebPlayer = { diagnostics: () => backend.diagnostics(), snapshot: () => backend.snapshot() };
   window.addEventListener("pagehide", () => { if (timer) { clearTimeout(timer); flush(); } });
@@ -95,8 +100,11 @@ export async function installWebPlayer(
     /* no saved session */
   }
 
+  if (output) void output.refresh().then(() => output.watchServer());
+
   return {
     backend,
+    output,
     deviceId,
     otherSession: async () => {
       if (options.guest) return null;

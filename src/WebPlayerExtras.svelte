@@ -1,4 +1,5 @@
 <script lang="ts">
+  import OutputSelector from "./OutputSelector.svelte";
   import { downloadToThisDevice } from "./lib/guest-store";
   import type { HttpTransport } from "./lib/http-transport";
   import type { SavedClientSession } from "./lib/playback-backend";
@@ -15,8 +16,9 @@
   }
 
   $effect(() => {
-    current = player.backend.snapshot().track;
-    const stop = player.backend.on("native-playback-state", (payload) => {
+    const source = player.output ?? player.backend;
+    current = source.snapshot().track;
+    const stop = source.on("native-playback-state", (payload) => {
       current = (payload as { track: Track | null }).track;
     });
     void refreshOther();
@@ -55,6 +57,7 @@
 </script>
 
 <div class="web-player-extras" role="region" aria-label="This device">
+  {#if player.output && !guest}<OutputSelector output={player.output} />{/if}
   {#if other && otherTrack}
     <button type="button" class="continue-here" onclick={continueHere}>
       Continue here: {otherTrack.title} (from {other.deviceName})

@@ -69,6 +69,10 @@ pub struct DaemonConfig {
     /// Construct the native playback engine (cheap; the audio device is only
     /// opened when something plays).
     pub start_playback: bool,
+    /// Offer this machine's speakers to clients as an output target
+    /// (`--no-speakers`, config `speakers: false` turn it off). Needs
+    /// `start_playback` and an audio output device.
+    pub speakers: bool,
     /// Built web UI directory served at `/` (`--web-ui`, config `webUi`);
     /// `None` falls back to a packaged `web`/`dist` next to the executable.
     pub web_ui: Option<PathBuf>,
@@ -85,6 +89,7 @@ impl DaemonConfig {
             remote_manage: false,
             tls_sans: Vec::new(),
             start_playback: true,
+            speakers: true,
             web_ui: None,
             chain: chain::ChainConfig::default(),
         }
@@ -144,6 +149,13 @@ pub struct FileConfig {
     /// Do not look for Tailscale.
     #[serde(default)]
     pub disable_tailscale: bool,
+    /// Offer the server's speakers to clients (default true).
+    #[serde(default = "default_true")]
+    pub speakers: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 impl FileConfig {
@@ -310,8 +322,21 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
     } else {
         None
     };
+    let speaker_info = {
+        let wanted = config.speakers && playback.is_some();
+        // Probing opens the default output device for an instant (cached).
+        let device = wanted
+            && tokio::task::spawn_blocking(burrata_engine::native_output::output_device_available)
+                .await
+                .unwrap_or(false);
+        playback::speaker_availability(
+            config.speakers && config.start_playback,
+            device || !wanted,
+            &playback::server_name(),
+        )
+    };
     let playback_frontend = playback.as_ref().map(|service| {
-        playback::DaemonPlayback::new(service.clone(), store.clone())
+        playback::DaemonPlayback::new(service.clone(), store.clone(), speaker_info)
             as Arc<dyn burrata_service::PlaybackFrontend>
     });
     let discovery = Arc::new(burrata_providers::discovery::DiscoveryService::new(

@@ -21,6 +21,7 @@ mod provider_host;
 mod radio;
 mod remote;
 mod settings;
+mod speakers;
 mod ui;
 mod webui;
 
@@ -47,6 +48,7 @@ const GROUPS: &[(&[&str], Call)] = &[
     (notes::NAMES, notes::call),
     (ui::NAMES, ui::call),
     (webui::NAMES, webui::call),
+    (speakers::NAMES, speakers::call),
 ];
 
 /// Whether `name` has been migrated to a service handler.

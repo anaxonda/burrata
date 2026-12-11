@@ -329,3 +329,262 @@ async fn plays_a_fixture_pauses_seeks_and_streams_state_events() {
 
     daemon.shutdown().await;
 }
+
+fn session_json(ids: &[&String], index: usize, position: f64) -> Value {
+    json!({
+        "queue": ids.iter().map(|id| json!({"id": id, "title": "x", "artist": "y"})).collect::<Vec<_>>(),
+        "index": index, "position": position, "repeat": "off", "shuffle": false, "volume": 1.0,
+    })
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn speakers_are_refused_when_disabled_or_when_there_is_no_engine() {
+    let _serial = SERIAL.lock().await;
+    // --no-speakers: the status says why and a hand-over is refused.
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = DaemonConfig::new(dir.path().to_path_buf());
+    config.speakers = false;
+    let daemon = start(config).await.unwrap();
+    let t = target(&daemon);
+    let status = t
+        .call(&t.full_token, "speakers_status", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(status["available"], false, "{status}");
+    assert!(status["reason"].as_str().unwrap().contains("turned off"));
+    assert_eq!(
+        t.call(&t.full_token, "speakers_take", json!({"deviceId":"d"}))
+            .await
+            .unwrap_err(),
+        "UNSUPPORTED"
+    );
+    daemon.shutdown().await;
+    // --no-playback: no engine, so no speakers either.
+    let dir = tempfile::tempdir().unwrap();
+    let daemon = start_daemon(dir.path(), false).await;
+    let t = target(&daemon);
+    let status = t
+        .call(&t.full_token, "speakers_status", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(status["available"], false, "{status}");
+    daemon.shutdown().await;
+}
+
+#[test]
+fn speaker_availability_explains_why_the_option_is_hidden() {
+    use burrata_daemon::playback::speaker_availability;
+    assert!(speaker_availability(true, true, "studio").available);
+    let off = speaker_availability(false, true, "studio");
+    assert!(!off.available && off.reason.unwrap().contains("turned off"));
+    let no_device = speaker_availability(true, false, "studio");
+    assert!(!no_device.available && no_device.reason.unwrap().contains("no audio output device"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn speakers_take_a_client_session_at_its_position_and_hand_it_back_paused() {
+    let _serial = SERIAL.lock().await;
+    if !burrata_engine::native_output::output_device_available() {
+        eprintln!("skipped: no audio output device on this host");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let daemon = start_daemon(dir.path(), true).await;
+    let a = seed(&daemon, dir.path(), "a", 60);
+    let b = seed(&daemon, dir.path(), "b", 60);
+    let c = seed(&daemon, dir.path(), "c", 60);
+    let t = target(&daemon);
+    // Silent fixtures, and no sound even if they were not.
+    t.call(&t.full_token, "set_volume", json!({"volume":0.0}))
+        .await
+        .unwrap();
+
+    let status = t
+        .call(&t.full_token, "speakers_status", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(status["available"], true, "{status}");
+    assert!(status["owner"].is_null());
+
+    // Guests (read tier) can neither see nor use the speakers.
+    for tool in ["speakers_status", "speakers_take", "speakers_release"] {
+        assert_eq!(
+            t.call(&t.read_token, tool, json!({"deviceId":"dev-1"}))
+                .await
+                .unwrap_err(),
+            "TOKEN_SCOPE_DENIED",
+            "{tool}"
+        );
+    }
+    // A hand-over needs the client's saved session.
+    assert_eq!(
+        t.call(&t.full_token, "speakers_take", json!({"deviceId":"nobody"}))
+            .await
+            .unwrap_err(),
+        "NOT_FOUND"
+    );
+
+    // The client was on track 2 of 3, 10 s in.
+    t.call(
+        &t.full_token,
+        "session_save",
+        json!({"deviceId":"dev-1","deviceName":"Chrome on Linux","session":session_json(&[&a,&b,&c],1,10.0)}),
+    )
+    .await
+    .unwrap();
+    let taken = t
+        .call(
+            &t.full_token,
+            "speakers_take",
+            json!({"deviceId":"dev-1","play":true}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(taken["skipped"], 0, "{taken}");
+    no_private_fields(&taken);
+    // The take returns once the engine has accepted the queue; audio follows.
+    let waited = t
+        .call(
+            &t.read_token,
+            "wait_for",
+            json!({"condition":{"type":"playbackState","state":"playing"},"timeoutMs":15000}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(waited["matched"], true, "{waited}");
+    let state = t
+        .call(&t.read_token, "playback_state", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(
+        queue_ids(&state),
+        vec![a.clone(), b.clone(), c.clone()],
+        "{state}"
+    );
+    assert_eq!(state["trackId"], json!(b), "{state}");
+    assert_eq!(state["status"], "playing", "{state}");
+    assert!(state["position"].as_f64().unwrap() >= 10.0, "{state}");
+    let status = t
+        .call(&t.full_token, "speakers_status", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(status["owner"]["deviceId"], "dev-1");
+
+    // The remote control: the daemon seeks, then the device takes the session back.
+    t.call(&t.full_token, "seek_playback", json!({"position":25.0}))
+        .await
+        .unwrap();
+    // Another device cannot release it.
+    assert_eq!(
+        t.call(
+            &t.full_token,
+            "speakers_release",
+            json!({"deviceId":"dev-2"})
+        )
+        .await
+        .unwrap_err(),
+        "BUSY"
+    );
+    let released = t
+        .call(
+            &t.full_token,
+            "speakers_release",
+            json!({"deviceId":"dev-1"}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(released["wasPlaying"], true, "{released}");
+    assert_eq!(released["session"]["index"], 1, "{released}");
+    assert!(
+        released["session"]["position"].as_f64().unwrap() >= 25.0,
+        "{released}"
+    );
+    assert_eq!(
+        released["session"]["volume"], 1.0,
+        "the client keeps its own volume"
+    );
+    no_private_fields(&released);
+    let paused = t
+        .call(&t.read_token, "playback_state", json!({}))
+        .await
+        .unwrap();
+    assert_ne!(
+        paused["status"], "playing",
+        "the daemon pauses on take-back: {paused}"
+    );
+    let saved = t
+        .call(&t.full_token, "session_get", json!({"deviceId":"dev-1"}))
+        .await
+        .unwrap();
+    assert!(
+        saved["session"]["position"].as_f64().unwrap() >= 25.0,
+        "{saved}"
+    );
+    let status = t
+        .call(&t.full_token, "speakers_status", json!({}))
+        .await
+        .unwrap();
+    assert!(status["owner"].is_null(), "{status}");
+    // Releasing again is refused (the device no longer owns the speakers).
+    assert_eq!(
+        t.call(
+            &t.full_token,
+            "speakers_release",
+            json!({"deviceId":"dev-1"})
+        )
+        .await
+        .unwrap_err(),
+        "BUSY"
+    );
+    daemon.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn speakers_hand_over_skips_tracks_the_server_does_not_have() {
+    let _serial = SERIAL.lock().await;
+    if !burrata_engine::native_output::output_device_available() {
+        eprintln!("skipped: no audio output device on this host");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let daemon = start_daemon(dir.path(), true).await;
+    let a = seed(&daemon, dir.path(), "a", 30);
+    let b = seed(&daemon, dir.path(), "b", 30);
+    let ghost = "local:ghost".to_owned();
+    let t = target(&daemon);
+    t.call(&t.full_token, "set_volume", json!({"volume":0.0}))
+        .await
+        .unwrap();
+    // The current track (index 1) is not on the server: continue with the next one that is.
+    t.call(
+        &t.full_token,
+        "session_save",
+        json!({"deviceId":"d","session":session_json(&[&a,&ghost,&b],1,9.0)}),
+    )
+    .await
+    .unwrap();
+    let taken = t
+        .call(
+            &t.full_token,
+            "speakers_take",
+            json!({"deviceId":"d","play":false}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(taken["skipped"], 1, "{taken}");
+    let state = t
+        .call(&t.read_token, "playback_state", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(queue_ids(&state), vec![a, b.clone()], "{state}");
+    assert_eq!(state["trackId"], json!(b), "{state}");
+    assert_ne!(
+        state["status"], "playing",
+        "play:false hands over paused: {state}"
+    );
+    assert!(
+        state["position"].as_f64().unwrap() < 1.0,
+        "a different track starts from its beginning: {state}"
+    );
+    daemon.shutdown().await;
+}
