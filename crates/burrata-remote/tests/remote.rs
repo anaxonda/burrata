@@ -372,3 +372,36 @@ async fn the_loopback_proxy_streams_ranges_and_refuses_everything_else() {
     assert_eq!(http.get(&missing).send().await.unwrap().status(), 404);
     server.daemon.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn burrata_daemon_pair_prints_a_link_the_app_can_redeem() {
+    let server = server().await;
+    let data_dir = server.dir.path().join("data");
+    let printed = tokio::task::spawn_blocking(move || {
+        burrata_daemon::admin::run_web_command(&data_dir, "pair", &[])
+    })
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(
+        printed.contains("Burrata app (Settings > Connect to a Burrata server)"),
+        "{printed}"
+    );
+    assert!(
+        printed.contains(&format!("Certificate fingerprint: {}", server.fingerprint)),
+        "{printed}"
+    );
+    // The pasted block (as a user copies it) parses to a payload that pairs.
+    let payload = PairingPayload::parse(&printed).unwrap();
+    assert_eq!(payload.fingerprint, Some(server.fingerprint));
+    let device = RemoteClient::pair(
+        &server.address,
+        payload.fingerprint,
+        &payload.code,
+        "Test app",
+    )
+    .await
+    .unwrap();
+    assert!(device.token.starts_with("brt_"));
+    server.daemon.shutdown().await;
+}

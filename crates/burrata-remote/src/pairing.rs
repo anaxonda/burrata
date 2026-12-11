@@ -74,12 +74,14 @@ impl PairingPayload {
         if text.is_empty() {
             return Err("paste the pairing link or code".into());
         }
-        // Pasted CLI output may carry other lines: pick the first link.
-        let link = text.split_whitespace().find(|word| {
-            word.starts_with("burrata://")
-                || word.starts_with("https://")
-                || word.starts_with("http://")
-        });
+        // Pasted CLI output may carry other lines (and the browser link): the
+        // app link, which also carries the fingerprint, wins over any other.
+        let words = || text.split_whitespace();
+        let link = words()
+            .find(|word| word.starts_with("burrata://"))
+            .or_else(|| {
+                words().find(|word| word.starts_with("https://") || word.starts_with("http://"))
+            });
         match link {
             Some(link) if link.starts_with("burrata://") => Self::from_app_link(link),
             Some(link) => Self::from_browser_link(link),
@@ -193,6 +195,10 @@ mod tests {
         // Pasted with surrounding text, as the CLI prints it.
         let pasted = format!("Burrata app:\n{link}\nCertificate fingerprint: {FP}\n");
         assert_eq!(PairingPayload::parse(&pasted).unwrap(), payload);
+        // The whole `burrata-daemon pair` output starts with the browser link.
+        let whole =
+            format!("https://10.0.0.9:7878/#pair=ABCDEFGH\n\nPairing code: ABCD-EFGH\n{pasted}");
+        assert_eq!(PairingPayload::parse(&whole).unwrap(), payload);
     }
 
     #[test]
