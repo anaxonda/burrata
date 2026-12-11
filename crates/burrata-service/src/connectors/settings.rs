@@ -36,6 +36,54 @@ pub struct LidarrSettings {
     /// Folder the daemon downloads into and Lidarr can read; used to keep the
     /// relative layout when copying loose tracks to the extras folder.
     pub staging_folder: String,
+    /// Server path -> Lidarr path, like Lidarr's own "Remote Path Mappings":
+    /// the daemon and Lidarr often see the same folder under different names
+    /// (host `/srv/media/downloads`, Lidarr container `/media/downloads`).
+    /// The longest matching `local` prefix wins.
+    pub path_map: Vec<PathMapping>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct PathMapping {
+    /// Folder as the daemon sees it.
+    pub local: String,
+    /// The same folder as Lidarr sees it.
+    pub remote: String,
+}
+
+impl LidarrSettings {
+    /// The path Lidarr must be given for a path the daemon wrote. A path
+    /// under no mapping is passed through unchanged.
+    pub fn to_lidarr_path(&self, path: &std::path::Path) -> String {
+        let best = self
+            .path_map
+            .iter()
+            .filter(|m| !m.local.is_empty())
+            .filter_map(|m| {
+                let rest = path.strip_prefix(&m.local).ok()?;
+                Some((m.local.len(), m, rest))
+            })
+            .max_by_key(|(len, _, _)| *len);
+        match best {
+            Some((_, mapping, rest)) => {
+                let mut out = mapping.remote.trim_end_matches(['/', '\\']).to_owned();
+                if out.is_empty() && !mapping.remote.is_empty() {
+                    out.push('/');
+                }
+                for part in rest.components() {
+                    if let std::path::Component::Normal(name) = part {
+                        if !out.ends_with('/') {
+                            out.push('/');
+                        }
+                        out.push_str(&name.to_string_lossy());
+                    }
+                }
+                out
+            }
+            None => path.to_string_lossy().into_owned(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
@@ -88,6 +136,24 @@ pub fn validate_settings(settings: &ConnectorSettings) -> Result<(), String> {
         super::clean_base_url("Jellyfin", &settings.jellyfin.url)?;
     }
     absolute_or_empty("lidarr.stagingFolder", &settings.lidarr.staging_folder)?;
+    if settings.lidarr.path_map.len() > 32 {
+        return Err("lidarr.pathMap has too many entries (at most 32)".into());
+    }
+    let mut seen = std::collections::HashSet::new();
+    for mapping in &settings.lidarr.path_map {
+        absolute_or_empty("lidarr.pathMap local", &mapping.local)?;
+        if mapping.local.is_empty() || mapping.remote.is_empty() {
+            return Err("Each lidarr.pathMap entry needs a local and a remote folder".into());
+        }
+        if mapping.remote.chars().any(char::is_control) || !mapping.remote.starts_with('/') {
+            return Err(
+                "lidarr.pathMap remote must be an absolute folder path as Lidarr sees it".into(),
+            );
+        }
+        if !seen.insert(mapping.local.trim_end_matches('/').to_owned()) {
+            return Err("lidarr.pathMap lists the same local folder twice".into());
+        }
+    }
     absolute_or_empty("extrasFolder", &settings.extras_folder)
 }
 

@@ -24,7 +24,8 @@ pub use pipeline::{
 };
 pub use settings::{
     credential_summary, load_settings, save_settings, validate_settings, ConnectorSettings,
-    ImportMode, JellyfinNotifySettings, LidarrSettings, JELLYFIN_CREDENTIAL, LIDARR_CREDENTIAL,
+    ImportMode, JellyfinNotifySettings, LidarrSettings, PathMapping, JELLYFIN_CREDENTIAL,
+    LIDARR_CREDENTIAL,
 };
 
 /// Validate an HTTP(S) base URL (no credentials, query or fragment) and

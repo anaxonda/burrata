@@ -166,13 +166,14 @@ pub(super) fn call<'a>(
                     .await?
             }
             "seek_playback" => {
-                let n = a
-                    .get("position")
-                    .and_then(Value::as_f64)
-                    .filter(|v| v.is_finite() && *v >= 0.)
-                    .ok_or_else(|| {
-                        CommandError::invalid_argument("position must be nonnegative seconds")
-                    })?;
+                let n = a.get("position").and_then(Value::as_f64).ok_or_else(|| {
+                    CommandError::invalid_argument("position must be a number of seconds")
+                })?;
+                if !n.is_finite() || n < 0. {
+                    return Err(CommandError::invalid_argument(
+                        "position must be a finite, nonnegative number of seconds",
+                    ));
+                }
                 frontend(ctx)?
                     .playback("seek", vec![], None, Some(n), None)
                     .await?

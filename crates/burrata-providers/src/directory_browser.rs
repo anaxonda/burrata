@@ -106,15 +106,27 @@ impl DirectoryBrowseOptions {
         Ok((field, descending))
     }
 }
-#[derive(Clone, Debug, Serialize, PartialEq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "lowercase")]
 pub enum ScanState {
     Running,
     Completed,
     Cancelled,
     Failed,
+    /// The host stopped while the job was running. Index again to continue;
+    /// files indexed so far are kept.
+    Interrupted,
 }
-#[derive(Clone, Debug, Serialize)]
+/// One file a directory index could not index, and why.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScanFailure {
+    pub relative_path: String,
+    pub reason: String,
+}
+const MAX_SCAN_FAILURES: usize = 200;
+const SCAN_JOBS_KEY: &str = "directoryScanJobs.v1";
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DirectoryScan {
     pub job_id: String,
@@ -125,6 +137,9 @@ pub struct DirectoryScan {
     pub reused: usize,
     pub inspected: usize,
     pub failed: usize,
+    /// The first files that failed, with reasons (capped).
+    #[serde(default)]
+    pub failures: Vec<ScanFailure>,
     pub total: Option<usize>,
     pub error: Option<String>,
 }
@@ -198,13 +213,46 @@ pub fn stamp_registered_asset_fingerprint(
 
 impl DirectoryBrowser {
     pub fn new(store: Arc<Store>) -> Self {
-        Self {
+        // Index jobs saved by an earlier run stay visible; one that was still
+        // running was cut off by the restart and is marked interrupted.
+        let mut restored = HashMap::new();
+        let mut changed = false;
+        if let Ok(Some(saved)) = store.get_json_preference(SCAN_JOBS_KEY) {
+            if let Ok(saved) = serde_json::from_value::<Vec<DirectoryScan>>(saved) {
+                for mut status in saved.into_iter().take(32) {
+                    if status.state == ScanState::Running {
+                        status.state = ScanState::Interrupted;
+                        status.error = Some(
+                            "The host restarted while this index was running; start the index again to continue (files already indexed are kept)"
+                                .into(),
+                        );
+                        changed = true;
+                    }
+                    let (cancel, _) = watch::channel(false);
+                    restored.insert(status.job_id.clone(), ScanJob { status, cancel });
+                }
+            }
+        }
+        let manager = Self {
             inner: Arc::new(Inner {
                 store,
                 roots_gate: Mutex::new(()),
-                jobs: Mutex::new(HashMap::new()),
+                jobs: Mutex::new(restored),
                 availability_jobs: Mutex::new(HashMap::new()),
             }),
+        };
+        if changed {
+            manager.persist_scans();
+        }
+        manager
+    }
+    fn persist_scans(&self) {
+        let statuses: Vec<DirectoryScan> = match self.inner.jobs.lock() {
+            Ok(jobs) => jobs.values().map(|job| job.status.clone()).collect(),
+            Err(_) => return,
+        };
+        if let Ok(value) = serde_json::to_value(statuses) {
+            let _ = self.inner.store.set_json_preference(SCAN_JOBS_KEY, &value);
         }
     }
     pub fn roots(&self) -> Result<Vec<DirectoryRoot>> {
@@ -701,6 +749,7 @@ impl DirectoryBrowser {
             reused: 0,
             inspected: 0,
             failed: 0,
+            failures: Vec::new(),
             total: None,
             error: None,
         };
@@ -741,11 +790,34 @@ impl DirectoryBrowser {
         Ok(job.status.clone())
     }
     fn update(&self, job_id: &str, change: impl FnOnce(&mut DirectoryScan)) {
+        let mut save = false;
         if let Ok(mut jobs) = self.inner.jobs.lock() {
             if let Some(job) = jobs.get_mut(job_id) {
+                let before = job.status.state.clone();
                 change(&mut job.status);
+                // Progress is saved every 100 files and on every state change.
+                save = job.status.state != before
+                    || (job.status.completed > 0 && job.status.completed % 100 == 0)
+                    || job.status.total.is_some() && job.status.completed == 0;
             }
         }
+        if save {
+            self.persist_scans();
+        }
+    }
+    fn record_failure(&self, job_id: &str, root: &DirectoryRoot, relative: &str, reason: &str) {
+        let reason = reason.replace(&root.path, "<root>");
+        self.update(job_id, |job| {
+            job.failed += 1;
+            job.error =
+                Some("Some files could not be indexed; see failures for the reasons".into());
+            if job.failures.len() < MAX_SCAN_FAILURES {
+                job.failures.push(ScanFailure {
+                    relative_path: relative.to_owned(),
+                    reason,
+                });
+            }
+        });
     }
     async fn run_scan(
         &self,
@@ -838,11 +910,9 @@ impl DirectoryBrowser {
                 let before = match contained_path(&root, &relative).and_then(|_| fingerprint(file))
                 {
                     Ok(value) => value,
-                    Err(_) => {
-                        self.update(&job_id, |job| {
-                            job.completed += 1;
-                            job.failed += 1;
-                        });
+                    Err(error) => {
+                        self.update(&job_id, |job| job.completed += 1);
+                        self.record_failure(&job_id, &root, &relative, &error);
                         continue;
                     }
                 };
@@ -885,13 +955,29 @@ impl DirectoryBrowser {
                         Ok(track) => {
                             self.commit_inspection(&root, &relative, &before, track, &cancel)
                         }
-                        Err(_) => Err("Audio metadata could not be inspected".into()),
+                        Err(error) => {
+                            Err(format!("Audio metadata could not be inspected: {error}"))
+                        }
                     }
                 };
                 if *cancel.borrow() {
                     break 'chunks;
                 }
-                self.update(&job_id,|job|{job.completed+=1;if result.is_ok(){job.indexed+=1;if reused{job.reused+=1;}else{job.inspected+=1;}}else{job.failed+=1;job.error=Some("Some files could not be indexed; changed existing audio requires review".into());}});
+                match &result {
+                    Ok(()) => self.update(&job_id, |job| {
+                        job.completed += 1;
+                        job.indexed += 1;
+                        if reused {
+                            job.reused += 1;
+                        } else {
+                            job.inspected += 1;
+                        }
+                    }),
+                    Err(reason) => {
+                        self.update(&job_id, |job| job.completed += 1);
+                        self.record_failure(&job_id, &root, &relative, reason);
+                    }
+                }
             }
         }
         self.update(&job_id, |job| {
@@ -2411,6 +2497,48 @@ mod tests {
                 .as_deref(),
             Some(legacy.id.as_str())
         );
+    }
+    #[tokio::test]
+    async fn failed_files_record_their_reason_and_a_running_scan_is_interrupted_by_a_restart() {
+        let (_temp, manager, root) = fixture();
+        fs::write(Path::new(&root.path).join("broken.mp3"), b"not audio").unwrap();
+        let started = manager.start_scan(&root.id).unwrap();
+        let done = tokio::time::timeout(std::time::Duration::from_secs(20), async {
+            loop {
+                let status = manager.scan_status(&started.job_id).unwrap();
+                if status.state != ScanState::Running {
+                    break status;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(done.failed, 1, "{done:?}");
+        assert_eq!(done.failures.len(), 1);
+        assert_eq!(done.failures[0].relative_path, "broken.mp3");
+        assert!(!done.failures[0].reason.is_empty());
+        assert!(!done.failures[0].reason.contains(root.path.as_str()));
+        // A job that was still running when the host stopped.
+        let mut running = done.clone();
+        running.job_id = "running-job".into();
+        running.state = ScanState::Running;
+        running.error = None;
+        let store = manager.inner.store.clone();
+        let mut saved = vec![done.clone(), running];
+        saved.truncate(2);
+        store
+            .set_json_preference(SCAN_JOBS_KEY, &serde_json::to_value(&saved).unwrap())
+            .unwrap();
+        let restarted = DirectoryBrowser::new(store);
+        let finished = restarted.scan_status(&done.job_id).unwrap();
+        assert_eq!(finished.state, ScanState::Completed);
+        assert_eq!(finished.failures.len(), 1);
+        let cut_off = restarted.scan_status("running-job").unwrap();
+        assert_eq!(cut_off.state, ScanState::Interrupted);
+        assert!(cut_off.error.unwrap().contains("start the index again"));
+        // Indexing again is allowed: an interrupted job does not block it.
+        assert!(restarted.start_scan(&root.id).is_ok());
     }
     #[test]
     fn changed_legacy_asset_is_unavailable_and_never_overwrites_saved_metadata() {

@@ -48,6 +48,15 @@ async fn handle(State(fake): State<Fake>, request: Request<Body>) -> impl IntoRe
         key,
         body: serde_json::from_slice(&bytes).unwrap_or(Value::Null),
     };
+    // Folder-visibility checks made when settings are saved are not part of
+    // the import conversation the tests assert on.
+    if seen.path == "/api/v1/filesystem" {
+        let (status, value) = (fake.responder)(&seen, 0);
+        return (
+            axum::http::StatusCode::from_u16(status).unwrap(),
+            axum::Json(value),
+        );
+    }
     let index = {
         let mut all = fake.seen.lock().unwrap();
         all.push(seen.clone());
@@ -555,4 +564,160 @@ fn credential_names_are_registered_for_reset() {
         env.connections.credential("lidarr").unwrap().as_deref(),
         Some("a")
     );
+}
+
+#[test]
+fn path_mapping_uses_the_longest_server_prefix_and_passes_other_paths_through() {
+    let lidarr = LidarrSettings {
+        path_map: vec![
+            PathMapping {
+                local: "/srv/data/media".into(),
+                remote: "/media".into(),
+            },
+            PathMapping {
+                local: "/srv/data/media/downloads".into(),
+                remote: "/dl/".into(),
+            },
+        ],
+        ..LidarrSettings::default()
+    };
+    let map = |p: &str| lidarr.to_lidarr_path(std::path::Path::new(p));
+    assert_eq!(map("/srv/data/media/music/A/B"), "/media/music/A/B");
+    assert_eq!(map("/srv/data/media/downloads/burrata/A"), "/dl/burrata/A");
+    assert_eq!(map("/srv/data/media/downloads"), "/dl");
+    assert_eq!(map("/srv/data/mediax/A"), "/srv/data/mediax/A");
+    assert_eq!(map("/elsewhere/A"), "/elsewhere/A");
+    let mut settings = ConnectorSettings::default();
+    settings.lidarr.path_map = vec![PathMapping {
+        local: "relative".into(),
+        remote: "/m".into(),
+    }];
+    assert!(validate_settings(&settings).is_err());
+    settings.lidarr.path_map = vec![PathMapping {
+        local: "/a".into(),
+        remote: "m".into(),
+    }];
+    assert!(validate_settings(&settings).is_err());
+}
+
+/// Lidarr that sees only `visible` folders and accepts scans.
+fn lidarr_with_folders(visible: &'static [&'static str]) -> Responder {
+    let base = lidarr(vec![("completed", None)]);
+    Arc::new(move |seen, index| {
+        if seen.path == "/api/v1/filesystem" {
+            let wanted = seen
+                .query
+                .split('&')
+                .find_map(|kv| kv.strip_prefix("path="))
+                .unwrap_or("");
+            let wanted = wanted.replace("%2F", "/");
+            let dirs: Vec<Value> = visible
+                .iter()
+                .filter(|v| {
+                    let parent = v
+                        .trim_end_matches('/')
+                        .rsplit_once('/')
+                        .map(|(p, _)| if p.is_empty() { "/" } else { p })
+                        .unwrap_or("/");
+                    parent == wanted
+                })
+                .map(|v| json!({"type": "folder", "path": v}))
+                .collect();
+            return (
+                200,
+                json!({"parent": "/", "directories": dirs, "files": []}),
+            );
+        }
+        base(seen, index)
+    })
+}
+
+#[tokio::test]
+async fn the_scan_gets_the_lidarr_path_and_a_foreign_album_is_staged_then_cleaned() {
+    let env = env();
+    let (lurl, lseen) = serve(lidarr_with_folders(&["/media/downloads"])).await;
+    // The daemon's library is not visible to Lidarr: files are copied into
+    // the staging folder, which Lidarr sees as /media/downloads/burrata.
+    let library = env.dir.join("library/Art/Alb");
+    std::fs::create_dir_all(&library).unwrap();
+    std::fs::write(library.join("01.flac"), b"a").unwrap();
+    std::fs::write(library.join("02.flac"), b"b").unwrap();
+    let stage = env.dir.join("share/burrata");
+    std::fs::create_dir_all(&stage).unwrap();
+    save(
+        &env.store,
+        &env.connections,
+        &json!({"settings": {
+            "lidarr": {"enabled": true, "url": lurl, "importMode": "copy",
+                "stagingFolder": stage,
+                "pathMap": [{"local": env.dir.join("share"), "remote": "/media/downloads"}]}},
+            "lidarrApiKey": LIDARR_KEY}),
+    )
+    .await
+    .unwrap();
+    let mut event = album_event(&env.dir);
+    event.paths = vec![library.join("01.flac"), library.join("02.flac")];
+    let outcome = env.connector().on_download_finished(event).await;
+    assert_eq!(outcome.status, ImportStatus::Available, "{outcome:?}");
+    let seen = lseen.lock().unwrap();
+    let post = seen.iter().find(|s| s.method == "POST").unwrap();
+    assert_eq!(
+        post.body["path"],
+        "/media/downloads/burrata/burrata-job-1/Alb"
+    );
+    // Copy mode: originals stay; our hand-over copy is gone.
+    assert!(library.join("01.flac").exists());
+    assert!(!stage.join("burrata-job-1").exists());
+}
+
+#[tokio::test]
+async fn saving_warns_when_lidarr_cannot_see_a_mapped_or_staging_folder() {
+    let env = env();
+    let (lurl, _seen) = serve(lidarr_with_folders(&["/media/downloads"])).await;
+    let share = env.dir.join("share");
+    std::fs::create_dir_all(share.join("staging")).unwrap();
+    let saved = save(
+        &env.store,
+        &env.connections,
+        &json!({"settings": {
+            "lidarr": {"enabled": true, "url": lurl,
+                "stagingFolder": share.join("staging"),
+                "pathMap": [
+                    {"local": &share, "remote": "/media/downloads"},
+                    {"local": env.dir.join("nowhere"), "remote": "/media/missing"}]}},
+            "lidarrApiKey": LIDARR_KEY}),
+    )
+    .await
+    .unwrap();
+    let warnings: Vec<String> = saved["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|w| w.as_str().unwrap().to_owned())
+        .collect();
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w.contains("nowhere") && w.contains("does not exist")),
+        "{warnings:?}"
+    );
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w.contains("/media/missing") && w.contains("not found by Lidarr")),
+        "{warnings:?}"
+    );
+    // /media/downloads is visible, but the staging folder maps below it and
+    // is not listed.
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w.contains("Staging folder as Lidarr sees it")),
+        "{warnings:?}"
+    );
+    assert!(
+        !warnings.iter().any(|w| w.contains("/media/downloads was")),
+        "{warnings:?}"
+    );
+    assert_no_secrets(&env, &saved.to_string());
 }
