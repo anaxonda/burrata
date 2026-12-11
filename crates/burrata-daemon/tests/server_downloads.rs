@@ -877,16 +877,27 @@ async fn read_tokens_search_but_cannot_download_and_destinations_are_checked() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn post_download_hooks_run_once_per_completed_job() {
-    use burrata_service::download_ops::{DownloadFinished, PostDownloadHook};
-    struct Seen(Mutex<Vec<DownloadFinished>>);
+async fn post_download_hook_gets_one_album_event_with_all_files() {
+    use burrata_service::connectors::{
+        DownloadKind, ImportStatus, PostDownloadEvent, PostDownloadHook, PostDownloadOutcome,
+    };
+    struct Seen(Mutex<Vec<PostDownloadEvent>>);
     impl PostDownloadHook for Seen {
-        fn download_finished<'a>(
+        fn on_download_finished<'a>(
             &'a self,
-            finished: &'a DownloadFinished,
-        ) -> burrata_service::BoxFuture<'a, ()> {
-            self.0.lock().unwrap().push(finished.clone());
-            Box::pin(async {})
+            event: PostDownloadEvent,
+        ) -> burrata_service::BoxFuture<'a, PostDownloadOutcome> {
+            let job_id = event.job_id.clone();
+            self.0.lock().unwrap().push(event);
+            Box::pin(async move {
+                PostDownloadOutcome {
+                    job_id,
+                    status: ImportStatus::Skipped,
+                    message: None,
+                    library_paths: Vec::new(),
+                    jellyfin: "disabled",
+                }
+            })
         }
     }
     let h = Harness::start().await;
@@ -902,18 +913,17 @@ async fn post_download_hooks_run_once_per_completed_job() {
         .unwrap();
     h.wait_operation(&op_id(&started), &["completed"]).await;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-    while seen.0.lock().unwrap().len() < 2 {
-        assert!(tokio::time::Instant::now() < deadline, "hooks never ran");
+    while seen.0.lock().unwrap().is_empty() {
+        assert!(tokio::time::Instant::now() < deadline, "hook never ran");
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    let finished = seen.0.lock().unwrap().clone();
-    assert_eq!(finished.len(), 2, "once per job");
-    for f in &finished {
-        assert_eq!(f.destination, "server");
-        assert_eq!(f.operation_id.as_deref(), Some(op_id(&started).as_str()));
-        assert!(f.job.output_path.is_some(), "hooks may read the file");
-    }
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    let events = seen.0.lock().unwrap();
+    assert_eq!(events.len(), 1, "once per album");
+    assert_eq!(events[0].kind, DownloadKind::Album);
+    assert_eq!(events[0].paths.len(), 2);
+    assert!(events[0].paths.iter().all(|p| p.is_file()));
+    drop(events);
     h.finish().await;
 }
 

@@ -2,14 +2,13 @@
 //!
 //! Queue records use the dedicated durable autotag table and are enqueued only
 //! after a newly downloaded asset has been committed to the managed library.
-use crate::app_context::EventSink;
-use crate::{
-    artists::ArtistService,
-    media,
+use crate::restore_work_policy::{self, AutomaticWorkKind};
+use burrata_core::{
+    event_sink::EventSink,
     models::{Candidate, DownloadJob, LocalAsset, Settings, Track},
-    restore_work_policy::{self, AutomaticWorkKind},
-    Store,
 };
+use burrata_providers::{artists::ArtistService, media};
+use burrata_store::storage::Store;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -25,7 +24,7 @@ const MAX_PROVIDER_ATTEMPTS: u32 = 8;
 
 /// Notify the frontend that an auto-tag job changed.
 fn publish_status(events: &dyn EventSink, job: &AutoTagJob) {
-    crate::app_context::emit(events, "autotag-status", job);
+    burrata_core::event_sink::emit(events, "autotag-status", job);
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -69,9 +68,9 @@ struct SongRecOutcome {
 
 // Recognition agreement is independent of optional catalog enrichment.
 // The result alone does not authorize catalog tags or identity binding.
-pub(crate) fn consistent_songrec_excerpts(
-    first: Option<crate::radio::RadioTrackMetadata>,
-    second: Option<crate::radio::RadioTrackMetadata>,
+pub fn consistent_songrec_excerpts(
+    first: Option<burrata_providers::radio::RadioTrackMetadata>,
+    second: Option<burrata_providers::radio::RadioTrackMetadata>,
 ) -> Option<AudioRecognition> {
     let (Some(artist_a), Some(artist_b)) = (first, second) else {
         return None;
@@ -89,7 +88,7 @@ pub(crate) fn consistent_songrec_excerpts(
         .isrc
         .as_deref()
         .zip(identifiers_b.isrc.as_deref())
-        .is_some_and(|(a, b)| !crate::recording_identity::same_isrc(a, b))
+        .is_some_and(|(a, b)| !burrata_core::recording_identity::same_isrc(a, b))
     {
         return None;
     }
@@ -109,13 +108,13 @@ pub(crate) fn consistent_songrec_excerpts(
     {
         return None;
     }
-    let agreeing_identifiers = crate::recording_identity::RecognitionIdentifiers {
+    let agreeing_identifiers = burrata_core::recording_identity::RecognitionIdentifiers {
         isrc: identifiers_a
             .isrc
             .as_deref()
             .zip(identifiers_b.isrc.as_deref())
-            .filter(|(a, b)| crate::recording_identity::same_isrc(a, b))
-            .and_then(|(a, _)| crate::recording_identity::normalize_isrc(a)),
+            .filter(|(a, b)| burrata_core::recording_identity::same_isrc(a, b))
+            .and_then(|(a, _)| burrata_core::recording_identity::normalize_isrc(a)),
         shazam_id: identifiers_a
             .shazam_id
             .as_ref()
@@ -132,7 +131,7 @@ pub(crate) fn consistent_songrec_excerpts(
     let recognized_isrc = identifiers_a
         .isrc
         .or(identifiers_b.isrc)
-        .and_then(|isrc| crate::recording_identity::normalize_isrc(&isrc));
+        .and_then(|isrc| burrata_core::recording_identity::normalize_isrc(&isrc));
     Some(AudioRecognition {
         provider: "songrec".into(),
         artist: artist_a.artist.clone(),
@@ -263,11 +262,17 @@ pub struct AutoTagSettings {
     pub acoustid_configured: bool,
 }
 
+/// Stamps a just-retagged asset's directory-browser fingerprint (the folder
+/// browser is app-side; a host without one passes no stamper).
+pub type FingerprintStamper =
+    Arc<dyn Fn(&Store, &mut LocalAsset) -> Result<bool, String> + Send + Sync>;
+
 #[derive(Clone)]
 pub struct AutoTagger {
+    fingerprint_stamper: Option<FingerprintStamper>,
     store: Arc<Store>,
     artists: Arc<ArtistService>,
-    connections: Arc<crate::connections::ConnectionManager>,
+    connections: Arc<burrata_providers::connections::ConnectionManager>,
     events: Arc<dyn EventSink>,
     sender: mpsc::UnboundedSender<String>,
     workers: Arc<Semaphore>,
@@ -283,10 +288,21 @@ impl AutoTagger {
         events: Arc<dyn EventSink>,
         store: Arc<Store>,
         artists: Arc<ArtistService>,
-        connections: Arc<crate::connections::ConnectionManager>,
+        connections: Arc<burrata_providers::connections::ConnectionManager>,
+    ) -> Arc<Self> {
+        Self::new_with_stamper(events, store, artists, connections, None)
+    }
+
+    pub fn new_with_stamper(
+        events: Arc<dyn EventSink>,
+        store: Arc<Store>,
+        artists: Arc<ArtistService>,
+        connections: Arc<burrata_providers::connections::ConnectionManager>,
+        fingerprint_stamper: Option<FingerprintStamper>,
     ) -> Arc<Self> {
         let (sender, receiver) = mpsc::unbounded_channel::<String>();
         let manager = Arc::new(Self {
+            fingerprint_stamper,
             store,
             artists,
             connections,
@@ -305,11 +321,11 @@ impl AutoTagger {
 
     fn start_workers(self: &Arc<Self>, receiver: mpsc::UnboundedReceiver<String>) {
         let manager = self.clone();
-        tauri::async_runtime::spawn(async move {
+        burrata_core::rt::spawn(async move {
             let mut receiver = receiver;
             while let Some(asset_id) = receiver.recv().await {
                 let worker = manager.clone();
-                tauri::async_runtime::spawn(async move {
+                burrata_core::rt::spawn(async move {
                     if let Err(error) = worker.process_asset(&asset_id).await {
                         eprintln!("Autotag job for {asset_id} failed: {error}");
                         if let Ok(Some(job)) = worker.records().map(|jobs| {
@@ -323,7 +339,7 @@ impl AutoTagger {
                                     .to_std()
                                     .unwrap_or_default();
                                 let delayed = worker.clone();
-                                tauri::async_runtime::spawn(async move {
+                                burrata_core::rt::spawn(async move {
                                     tokio::time::sleep(delay).await;
                                     delayed.schedule(&asset_id);
                                 });
@@ -336,7 +352,7 @@ impl AutoTagger {
         // Resume queued and due retry records after app startup only when the
         // user has reviewed and explicitly resumed restored AutoTag work.
         let manager = self.clone();
-        tauri::async_runtime::spawn(async move {
+        burrata_core::rt::spawn(async move {
             if restore_work_policy::is_paused(&manager.store, AutomaticWorkKind::AssetAutotag) {
                 return;
             }
@@ -354,7 +370,7 @@ impl AutoTagger {
                                 .to_std()
                                 .unwrap_or_default();
                             let delayed = manager.clone();
-                            tauri::async_runtime::spawn(async move {
+                            burrata_core::rt::spawn(async move {
                                 tokio::time::sleep(delay).await;
                                 delayed.schedule(&job.asset_id);
                             });
@@ -550,7 +566,7 @@ impl AutoTagger {
             return Ok(());
         }
         let connection_settings = self.connections.settings().unwrap_or_default();
-        let credentials = crate::artists::ArtistCredentials {
+        let credentials = burrata_providers::artists::ArtistCredentials {
             discogs_token: if connection_settings.discogs_enabled {
                 self.connections.credential("discogs").ok().flatten()
             } else {
@@ -651,7 +667,7 @@ impl AutoTagger {
         &self,
         job: &mut AutoTagJob,
         asset: &LocalAsset,
-        credentials: &crate::artists::ArtistCredentials,
+        credentials: &burrata_providers::artists::ArtistCredentials,
     ) -> Result<(), String> {
         if job.asset_id != asset.id || job.input_hash != asset.hash || job.version != VERSION {
             return Err("Autotag job no longer matches the asset content hash".into());
@@ -796,7 +812,7 @@ impl AutoTagger {
         if requested.artist.trim().is_empty() || requested.title.trim().is_empty() {
             return Ok(None);
         }
-        let client = match crate::monochrome::Client::new() {
+        let client = match burrata_providers::monochrome::Client::new() {
             Ok(client) => client,
             Err(_) => return Ok(None),
         };
@@ -821,12 +837,12 @@ impl AutoTagger {
         }
         let candidate = &candidates[0];
         let settings = self.store.settings().map_err(|e| e.to_string())?;
-        let assessment = crate::recording_match_context::assess(
+        let assessment = burrata_providers::recording_match_context::assess(
             &self.store,
             &requested,
             candidate,
             settings.matching_level,
-            crate::recording_match::MatchStage::Resolved,
+            burrata_providers::recording_match::MatchStage::Resolved,
         );
         let Some(metadata_track) =
             accepted_acquisition_catalog_metadata(&asset.track, &locator, candidate, &assessment)
@@ -893,7 +909,7 @@ impl AutoTagger {
             return Ok(None);
         };
         let (reported, fields) =
-            crate::acquisition::source_reported_track_for_lookup_from_candidate(
+            burrata_providers::acquisition::source_reported_track_for_lookup_from_candidate(
                 &asset.track,
                 &candidate,
             );
@@ -960,10 +976,9 @@ impl AutoTagger {
             // its audio bytes/hash untouched. Refresh the cheap directory-
             // browser stat stamp before persisting the asset so folder
             // browsing does not treat this just-retagged row as stale.
-            let _ = crate::directory_browser::stamp_registered_asset_fingerprint(
-                &self.store,
-                &mut updated,
-            );
+            if let Some(stamp) = &self.fingerprint_stamper {
+                let _ = stamp(&self.store, &mut updated);
+            }
         }
         job.input_hash = updated.hash.clone();
         job.status = status.into();
@@ -1040,7 +1055,7 @@ impl AutoTagger {
             return Ok(source_tag_repair_noop(&asset, "source_binding_unverified"));
         };
         let (reported, fields) =
-            crate::acquisition::source_reported_track_for_lookup_from_candidate(
+            burrata_providers::acquisition::source_reported_track_for_lookup_from_candidate(
                 &asset.track,
                 candidate,
             );
@@ -1094,13 +1109,13 @@ impl AutoTagger {
         source: &Track,
         path: &str,
         acoustid_key: Option<&str>,
-        credentials: &crate::artists::ArtistCredentials,
+        credentials: &burrata_providers::artists::ArtistCredentials,
     ) -> Result<AutoTagLookup, String> {
         // Use exact-source metadata to form a catalog query when downloaded
         // track fields are incomplete. Auto-apply is still checked against the
         // original track, so this lookup alone cannot verify its identity.
         let (search_source, source_reported_fields) =
-            crate::acquisition::source_reported_track_for_lookup(source);
+            burrata_providers::acquisition::source_reported_track_for_lookup(source);
         let source_reported_identity = source_reported_fields
             .iter()
             .any(|field| matches!(field.as_str(), "artist" | "title"));
@@ -1355,7 +1370,7 @@ impl AutoTagger {
     async fn discogs_match(
         &self,
         source: &Track,
-        credentials: &crate::artists::ArtistCredentials,
+        credentials: &burrata_providers::artists::ArtistCredentials,
     ) -> Result<Vec<AutoTagCandidate>, String> {
         let Some(album) = source
             .album
@@ -1407,7 +1422,7 @@ impl AutoTagger {
                 .and_then(|artist| artist["id"].as_i64())
                 .map(|id| id.to_string());
             let Some(artist_id) = artist_id else { continue };
-            let selected_artist = crate::artists::ArtistRef {
+            let selected_artist = burrata_providers::artists::ArtistRef {
                 provider: "discogs".into(),
                 id: artist_id,
             };
@@ -1509,8 +1524,8 @@ impl AutoTagger {
             .await
             .map_err(|e| e.to_string())?;
         let mut command =
-            tokio::process::Command::new(crate::tools::executable("fpcalc", "fpcalc"));
-        crate::tools::configure_no_console_tokio(&mut command);
+            tokio::process::Command::new(burrata_providers::tools::executable("fpcalc", "fpcalc"));
+        burrata_providers::tools::configure_no_console_tokio(&mut command);
         command
             .args(["-json", "-length", "120", path])
             .stdin(Stdio::null())
@@ -1977,7 +1992,7 @@ fn monochrome_acquisition_locator(track: &Track) -> Option<MonochromeAcquisition
         return None;
     }
     let raw_url = acquisition["url"].as_str()?;
-    let parsed = crate::acquisition::validate_source_url(raw_url, "monochrome").ok()?;
+    let parsed = burrata_providers::acquisition::validate_source_url(raw_url, "monochrome").ok()?;
     if parsed.host_str() != Some("tracks.monochrome.st")
         || parsed.path() != format!("/track/{id}")
         || parsed.query().is_some()
@@ -1994,14 +2009,14 @@ fn monochrome_acquisition_locator(track: &Track) -> Option<MonochromeAcquisition
 }
 
 fn accepted_acquisition_catalog_match(
-    candidate: &crate::models::Candidate,
-    assessment: &crate::recording_match::MatchAssessment,
+    candidate: &burrata_core::models::Candidate,
+    assessment: &burrata_providers::recording_match::MatchAssessment,
 ) -> bool {
-    assessment.action == crate::recording_match::MatchAction::Accept
+    assessment.action == burrata_providers::recording_match::MatchAction::Accept
         && matches!(
             assessment.relationship,
-            crate::recording_match::MatchRelationship::Exact
-                | crate::recording_match::MatchRelationship::Probable
+            burrata_providers::recording_match::MatchRelationship::Exact
+                | burrata_providers::recording_match::MatchRelationship::Probable
         )
         && candidate.permission != "restricted"
 }
@@ -2009,8 +2024,8 @@ fn accepted_acquisition_catalog_match(
 fn accepted_acquisition_catalog_metadata(
     source: &Track,
     locator: &MonochromeAcquisitionLocator,
-    candidate: &crate::models::Candidate,
-    assessment: &crate::recording_match::MatchAssessment,
+    candidate: &burrata_core::models::Candidate,
+    assessment: &burrata_providers::recording_match::MatchAssessment,
 ) -> Option<Track> {
     if !exact_monochrome_locator_match(locator, candidate)
         || !accepted_acquisition_catalog_match(candidate, assessment)
@@ -2061,7 +2076,7 @@ fn accepted_acquisition_catalog_metadata(
     if source.isrc.is_none() && manual["isrc"] != true {
         promoted.isrc = metadata["isrc"]
             .as_str()
-            .and_then(crate::recording_identity::normalize_isrc);
+            .and_then(burrata_core::recording_identity::normalize_isrc);
         if promoted.isrc.is_some() {
             fields.push("isrc");
         }
@@ -2088,7 +2103,7 @@ fn bounded_catalog_text(value: &Value, max_len: usize) -> Option<String> {
 
 fn exact_monochrome_locator_match(
     locator: &MonochromeAcquisitionLocator,
-    candidate: &crate::models::Candidate,
+    candidate: &burrata_core::models::Candidate,
 ) -> bool {
     candidate.provider == "monochrome"
         && candidate.id == format!("monochrome:{}", locator.provider_id)
@@ -2106,7 +2121,7 @@ fn accepted_acquisition_isrc_backfill(source: &Track) -> bool {
         && source
             .isrc
             .as_deref()
-            .and_then(crate::recording_identity::normalize_isrc)
+            .and_then(burrata_core::recording_identity::normalize_isrc)
             .is_some()
 }
 
@@ -2138,7 +2153,7 @@ fn accepted_acquisition_catalog_metadata_backfill(source: &Track) -> bool {
                 Some("isrc") => source
                     .isrc
                     .as_deref()
-                    .and_then(crate::recording_identity::normalize_isrc)
+                    .and_then(burrata_core::recording_identity::normalize_isrc)
                     .is_some(),
                 _ => false,
             })
@@ -2645,7 +2660,7 @@ fn recognition_metadata(
         "isrc" => recognition
             .isrc
             .as_deref()
-            .and_then(crate::recording_identity::normalize_isrc)
+            .and_then(burrata_core::recording_identity::normalize_isrc)
             .is_none(),
         _ => true,
     }) {
@@ -2669,7 +2684,7 @@ fn recognition_metadata(
                 recognition
                     .isrc
                     .as_deref()
-                    .and_then(crate::recording_identity::normalize_isrc)
+                    .and_then(burrata_core::recording_identity::normalize_isrc)
             })
             .flatten(),
         provenance: json!({
@@ -2750,7 +2765,7 @@ fn unique_musicbrainz_rows_for_isrc(results: &Value, isrc: &str) -> Vec<Value> {
                 codes
                     .iter()
                     .filter_map(Value::as_str)
-                    .any(|code| crate::recording_identity::same_isrc(code, isrc))
+                    .any(|code| burrata_core::recording_identity::same_isrc(code, isrc))
             })
         })
         .filter(|row| {
@@ -2835,7 +2850,7 @@ fn render_artist_credit(value: &Value) -> Option<String> {
 }
 
 fn executable_available(name: &str) -> bool {
-    crate::tools::executable(name, name).is_file()
+    burrata_providers::tools::executable(name, name).is_file()
 }
 
 fn completed_source_candidate<'a>(
@@ -2949,16 +2964,16 @@ async fn songrec_excerpt(
     path: &str,
     start: f64,
     ffmpeg_path: &str,
-) -> Result<Option<crate::radio::RadioTrackMetadata>, String> {
+) -> Result<Option<burrata_providers::radio::RadioTrackMetadata>, String> {
     songrec_excerpt_guarded(path, start, ffmpeg_path, || Ok(())).await
 }
 
-pub(crate) async fn songrec_excerpt_guarded(
+pub async fn songrec_excerpt_guarded(
     path: &str,
     start: f64,
     ffmpeg_path: &str,
     check: impl Fn() -> Result<(), String>,
-) -> Result<Option<crate::radio::RadioTrackMetadata>, String> {
+) -> Result<Option<burrata_providers::radio::RadioTrackMetadata>, String> {
     check()?;
     // Own the entire private directory across both awaits. Dropping a cancelled
     // request also drops its excerpt, rather than skipping manual cleanup.
@@ -2967,8 +2982,9 @@ pub(crate) async fn songrec_excerpt_guarded(
         .tempdir()
         .map_err(|error| format!("Cannot create recognition excerpt directory: {error}"))?;
     let wav = temporary.path().join("excerpt.wav");
-    let mut ffmpeg = tokio::process::Command::new(crate::tools::executable(ffmpeg_path, "ffmpeg"));
-    crate::tools::configure_no_console_tokio(&mut ffmpeg);
+    let mut ffmpeg =
+        tokio::process::Command::new(burrata_providers::tools::executable(ffmpeg_path, "ffmpeg"));
+    burrata_providers::tools::configure_no_console_tokio(&mut ffmpeg);
     ffmpeg
         .args(["-nostdin", "-v", "error", "-y", "-ss"])
         .arg(format!("{start:.3}"))
@@ -2985,7 +3001,7 @@ pub(crate) async fn songrec_excerpt_guarded(
         return Ok(None);
     }
     check()?;
-    let station = crate::radio::RadioStation {
+    let station = burrata_providers::radio::RadioStation {
         id: "autotag-recognition".into(),
         name: "Local autotag recognition".into(),
         stream_url: String::new(),
@@ -3002,7 +3018,7 @@ pub(crate) async fn songrec_excerpt_guarded(
     };
     let output = tokio::time::timeout(
         Duration::from_secs(50),
-        crate::radio::recognize_captured_sample_guarded(&station, &wav, check),
+        burrata_providers::radio::recognize_captured_sample_guarded(&station, &wav, check),
     )
     .await;
     match output {
@@ -3051,7 +3067,7 @@ mod tests {
 
     #[test]
     fn publish_status_emits_autotag_status_payload() {
-        let sink = crate::app_context::RecordingEventSink::new();
+        let sink = burrata_providers::test_support::RecordingEventSink::new();
         let job = persisted_job("hash-1", "queued");
         publish_status(sink.as_ref(), &job);
         let events = sink.events();
@@ -3193,8 +3209,7 @@ mod tests {
 
     fn retry_test_store() -> (tempfile::TempDir, Store) {
         let directory = tempfile::tempdir().unwrap();
-        let store =
-            crate::storage_open::open_store(&directory.path().join("retry.sqlite")).unwrap();
+        let store = crate::open_test_store(&directory.path().join("retry.sqlite")).unwrap();
         (directory, store)
     }
 
@@ -3331,8 +3346,12 @@ mod tests {
     #[test]
     fn restored_autotag_startup_is_inert_until_explicit_resume() {
         let (_directory, store) = retry_test_store();
-        crate::restore_work_policy::pause_all_after_restore(&store, "snapshot-restore-review")
-            .unwrap();
+        crate::restore_work_policy::pause_all_after_restore(
+            &store,
+            "snapshot-restore-review",
+            &crate::restore_work_policy::no_enrichment_progress,
+        )
+        .unwrap();
         assert!(!queued_job_allowed(&store, false));
         assert!(queued_job_allowed(&store, true));
     }
@@ -3365,7 +3384,7 @@ mod tests {
             duration_seconds: Some(180.0),
             ..Track::default()
         };
-        let exact = crate::models::Candidate {
+        let exact = burrata_core::models::Candidate {
             id: "monochrome:12345678901234567".into(),
             provider: "monochrome".into(),
             url: "https://tracks.monochrome.st/track/12345678901234567".into(),
@@ -3377,13 +3396,13 @@ mod tests {
                 "provider":"monochrome", "trackId":"12345678901234567",
                 "catalogTitle":"Title", "artistNames":["Artist"], "isrc":"USABC2600001"
             })),
-            ..crate::models::Candidate::default()
+            ..burrata_core::models::Candidate::default()
         };
-        let assessment = crate::recording_match::assess(
+        let assessment = burrata_providers::recording_match::assess(
             &request,
             &exact,
-            crate::recording_match::MatchLevel::Balanced,
-            crate::recording_match::MatchStage::Resolved,
+            burrata_providers::recording_match::MatchLevel::Balanced,
+            burrata_providers::recording_match::MatchStage::Resolved,
         );
         assert!(accepted_acquisition_catalog_match(&exact, &assessment));
 
@@ -3392,11 +3411,11 @@ mod tests {
         // Candidate.title is also derived from the canonical Monochrome result;
         // keep the fixture internally consistent so it cannot leak the requested title.
         wrong_recording.title = "Artist - Other Title".into();
-        let rejected = crate::recording_match::assess(
+        let rejected = burrata_providers::recording_match::assess(
             &request,
             &wrong_recording,
-            crate::recording_match::MatchLevel::Balanced,
-            crate::recording_match::MatchStage::Resolved,
+            burrata_providers::recording_match::MatchLevel::Balanced,
+            burrata_providers::recording_match::MatchStage::Resolved,
         );
         assert!(!accepted_acquisition_catalog_match(
             &wrong_recording,
@@ -3414,7 +3433,7 @@ mod tests {
             provider_id: "12345678901234567".into(),
             url: "https://tracks.monochrome.st/track/12345678901234567".into(),
         };
-        let candidate = crate::models::Candidate {
+        let candidate = burrata_core::models::Candidate {
             id: "monochrome:12345678901234567".into(),
             provider: "monochrome".into(),
             url: locator.url.clone(),
@@ -3428,13 +3447,13 @@ mod tests {
                 "isrc":"USABC2600001", "album":"Release", "albumArtist":"Wrong Album Artist",
                 "releaseDate":"2024-03-01", "genre":"Wrong Genre", "label":"Wrong Label"
             })),
-            ..crate::models::Candidate::default()
+            ..burrata_core::models::Candidate::default()
         };
-        let assessment = crate::recording_match::assess(
+        let assessment = burrata_providers::recording_match::assess(
             &source,
             &candidate,
-            crate::recording_match::MatchLevel::Balanced,
-            crate::recording_match::MatchStage::Resolved,
+            burrata_providers::recording_match::MatchLevel::Balanced,
+            burrata_providers::recording_match::MatchStage::Resolved,
         );
         let metadata =
             accepted_acquisition_catalog_metadata(&source, &locator, &candidate, &assessment)
@@ -3462,7 +3481,7 @@ mod tests {
             provider_id: "12345678901234567".into(),
             url: "https://tracks.monochrome.st/track/12345678901234567".into(),
         };
-        let mut candidate = crate::models::Candidate {
+        let mut candidate = burrata_core::models::Candidate {
             id: "monochrome:12345678901234567".into(),
             provider: "monochrome".into(),
             url: locator.url.clone(),
@@ -3475,13 +3494,13 @@ mod tests {
                 "catalogTitle":"Other Title", "artistNames":["Artist"],
                 "album":"Wrong Release", "isrc":"USABC2600001"
             })),
-            ..crate::models::Candidate::default()
+            ..burrata_core::models::Candidate::default()
         };
-        let rejected = crate::recording_match::assess(
+        let rejected = burrata_providers::recording_match::assess(
             &source,
             &candidate,
-            crate::recording_match::MatchLevel::Balanced,
-            crate::recording_match::MatchStage::Resolved,
+            burrata_providers::recording_match::MatchLevel::Balanced,
+            burrata_providers::recording_match::MatchStage::Resolved,
         );
         assert!(
             accepted_acquisition_catalog_metadata(&source, &locator, &candidate, &rejected)
@@ -3490,11 +3509,11 @@ mod tests {
 
         candidate.title = "Artist - Title".into();
         candidate.source_metadata.as_mut().unwrap()["catalogTitle"] = json!("Title");
-        let accepted = crate::recording_match::assess(
+        let accepted = burrata_providers::recording_match::assess(
             &source,
             &candidate,
-            crate::recording_match::MatchLevel::Balanced,
-            crate::recording_match::MatchStage::Resolved,
+            burrata_providers::recording_match::MatchLevel::Balanced,
+            burrata_providers::recording_match::MatchStage::Resolved,
         );
         let mut wrong_locator = locator;
         wrong_locator.provider_id = "12345678901234568".into();
@@ -3516,11 +3535,11 @@ mod tests {
             "url":"https://tracks.monochrome.st/track/12345678901234567"
         }});
         let locator = monochrome_acquisition_locator(&source).unwrap();
-        let matching = crate::models::Candidate {
+        let matching = burrata_core::models::Candidate {
             id: "monochrome:12345678901234567".into(),
             provider: "monochrome".into(),
             url: "https://tracks.monochrome.st/track/12345678901234567".into(),
-            ..crate::models::Candidate::default()
+            ..burrata_core::models::Candidate::default()
         };
         assert!(exact_monochrome_locator_match(&locator, &matching));
         let mut wrong_id = matching.clone();
@@ -3641,34 +3660,35 @@ mod tests {
 
     #[test]
     fn accepted_backfill_requires_shared_accept_and_exact_or_probable_relationship() {
-        let candidate = crate::models::Candidate {
+        let candidate = burrata_core::models::Candidate {
             permission: "unknown".into(),
-            ..crate::models::Candidate::default()
+            ..burrata_core::models::Candidate::default()
         };
-        let mut assessment = crate::recording_match::MatchAssessment {
+        let mut assessment = burrata_providers::recording_match::MatchAssessment {
             alternative_kind: None,
-            action: crate::recording_match::MatchAction::Accept,
-            relationship: crate::recording_match::MatchRelationship::Exact,
-            proof_strength: crate::recording_match::ProofStrength::MetadataOnly,
+            action: burrata_providers::recording_match::MatchAction::Accept,
+            relationship: burrata_providers::recording_match::MatchRelationship::Exact,
+            proof_strength: burrata_providers::recording_match::ProofStrength::MetadataOnly,
             evidence: None,
             reasons: vec![],
-            dimensions: crate::recording_match::MatchDimensions {
-                title: crate::recording_match::Comparison::Agree,
-                artists: crate::recording_match::Comparison::Agree,
-                guests: crate::recording_match::Comparison::Unknown,
-                version: crate::recording_match::Comparison::Unknown,
-                runtime: crate::recording_match::Comparison::Agree,
-                isrc: crate::recording_match::Comparison::Unknown,
-                work: crate::recording_match::Comparison::Unknown,
+            dimensions: burrata_providers::recording_match::MatchDimensions {
+                title: burrata_providers::recording_match::Comparison::Agree,
+                artists: burrata_providers::recording_match::Comparison::Agree,
+                guests: burrata_providers::recording_match::Comparison::Unknown,
+                version: burrata_providers::recording_match::Comparison::Unknown,
+                runtime: burrata_providers::recording_match::Comparison::Agree,
+                isrc: burrata_providers::recording_match::Comparison::Unknown,
+                work: burrata_providers::recording_match::Comparison::Unknown,
             },
         };
         assert!(accepted_acquisition_catalog_match(&candidate, &assessment));
-        assessment.relationship = crate::recording_match::MatchRelationship::Alternative;
+        assessment.relationship =
+            burrata_providers::recording_match::MatchRelationship::Alternative;
         assert!(!accepted_acquisition_catalog_match(&candidate, &assessment));
-        assessment.relationship = crate::recording_match::MatchRelationship::Probable;
-        assessment.action = crate::recording_match::MatchAction::Inspect;
+        assessment.relationship = burrata_providers::recording_match::MatchRelationship::Probable;
+        assessment.action = burrata_providers::recording_match::MatchAction::Inspect;
         assert!(!accepted_acquisition_catalog_match(&candidate, &assessment));
-        assessment.action = crate::recording_match::MatchAction::Accept;
+        assessment.action = burrata_providers::recording_match::MatchAction::Accept;
         let mut restricted = candidate;
         restricted.permission = "restricted".into();
         assert!(!accepted_acquisition_catalog_match(
@@ -3758,7 +3778,7 @@ mod tests {
         source.provider = "youtube".into();
         source.provider_id = "video-123".into();
         source.source_url = "https://youtube.com/watch?v=video-123".into();
-        let audio_candidate = crate::models::Candidate {
+        let audio_candidate = burrata_core::models::Candidate {
             id: source.id.clone(),
             provider: source.provider.clone(),
             url: source.source_url.clone(),
@@ -3768,10 +3788,11 @@ mod tests {
                 "artists":["Los Niños de Sara"],
                 "catalogTitle":"La Cubanita"
             })),
-            ..crate::models::Candidate::default()
+            ..burrata_core::models::Candidate::default()
         };
         source.provenance = json!({"audioCandidate":audio_candidate});
-        let (search_source, fields) = crate::acquisition::source_reported_track_for_lookup(&source);
+        let (search_source, fields) =
+            burrata_providers::acquisition::source_reported_track_for_lookup(&source);
         assert_eq!(search_source.artist, "Los Niños de Sara");
         assert_eq!(search_source.title, "La Cubanita");
         assert_eq!(fields, vec!["artist".to_owned()]);
@@ -3933,7 +3954,7 @@ mod tests {
         let candidate = completed_source_candidate(&asset, &job).unwrap();
         assert!(has_bound_yt_dlp_metadata(&asset.track, candidate));
         let (reported, fields) =
-            crate::acquisition::source_reported_track_for_lookup_from_candidate(
+            burrata_providers::acquisition::source_reported_track_for_lookup_from_candidate(
                 &asset.track,
                 candidate,
             );
@@ -3951,9 +3972,9 @@ mod tests {
         );
     }
 
-    fn synthetic_songrec_metadata() -> crate::radio::RadioTrackMetadata {
-        crate::radio::RadioTrackMetadata {
-            identifiers: Some(crate::recording_identity::RecognitionIdentifiers {
+    fn synthetic_songrec_metadata() -> burrata_providers::radio::RadioTrackMetadata {
+        burrata_providers::radio::RadioTrackMetadata {
+            identifiers: Some(burrata_core::recording_identity::RecognitionIdentifiers {
                 isrc: Some("USABC2600001".into()),
                 shazam_id: Some("12345".into()),
                 apple_music_url: Some("https://music.apple.com/us/song/12345".into()),

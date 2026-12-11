@@ -13,6 +13,10 @@
 //! desktop app and phone. The choice is recorded in the job's track
 //! provenance (`downloadDestination`) so UIs can show it.
 use crate::{
+    connectors::{
+        AlbumMeta, DownloadKind, ImportStatus, LibraryConnector, PostDownloadEvent,
+        PostDownloadHook,
+    },
     download_pick::{self, SourceOps},
     support::safe_job,
     BoxFuture, CommandError, ErrorCode, ServiceCtx,
@@ -51,40 +55,6 @@ const MAX_RUNNING: usize = 8;
 const NOTIFIED_MEMORY: usize = 4096;
 const WEB_SEARCH_BUDGET: Duration = Duration::from_secs(22);
 const MONITOR_INTERVAL: Duration = Duration::from_millis(500);
-
-/// A download that reached `completed`. Paths are server-internal: hooks run
-/// in the service and may read the finished file, but this value is never
-/// serialised into a tool result.
-#[derive(Debug, Clone)]
-pub struct DownloadFinished {
-    pub job: DownloadJob,
-    /// `server` or `device`, as recorded when the download was queued.
-    pub destination: String,
-    pub operation_id: Option<String>,
-}
-
-impl DownloadFinished {
-    pub fn from_job(job: &DownloadJob) -> Self {
-        Self {
-            destination: job.track.provenance[PROVENANCE_DESTINATION]
-                .as_str()
-                .unwrap_or(DESTINATION_SERVER)
-                .to_owned(),
-            operation_id: job.track.provenance[PROVENANCE_OPERATION]
-                .as_str()
-                .map(str::to_owned),
-            job: job.clone(),
-        }
-    }
-}
-
-/// Attached to finished downloads, for example to ask a Lidarr server to
-/// import the new files and a Jellyfin server to refresh. A hook runs once per
-/// completed job, on its own task; a slow or failing hook never delays or
-/// fails the download.
-pub trait PostDownloadHook: Send + Sync {
-    fn download_finished<'a>(&'a self, finished: &'a DownloadFinished) -> BoxFuture<'a, ()>;
-}
 
 /// Why a track of an operation is where it is.
 mod track_state {
@@ -171,6 +141,7 @@ pub struct DownloadService {
     >,
     operations: Mutex<VecDeque<Arc<Operation>>>,
     hooks: RwLock<Vec<Arc<dyn PostDownloadHook>>>,
+    connector: RwLock<Option<Arc<LibraryConnector>>>,
     notified: Mutex<(HashSet<String>, VecDeque<String>)>,
 }
 
@@ -184,6 +155,7 @@ impl DownloadService {
             organize_previews: Mutex::new(Vec::new()),
             operations: Mutex::new(VecDeque::new()),
             hooks: RwLock::new(Vec::new()),
+            connector: RwLock::new(None),
             notified: Mutex::new((HashSet::new(), VecDeque::new())),
         })
     }
@@ -215,31 +187,72 @@ impl DownloadService {
         }
     }
 
+    /// Attach a post-download hook (the shared `connectors::PostDownloadHook`).
     pub fn add_hook(&self, hook: Arc<dyn PostDownloadHook>) {
         if let Ok(mut hooks) = self.hooks.write() {
             hooks.push(hook);
         }
     }
 
-    /// Run the hooks for a completed job, once per job.
-    pub fn job_finished(&self, job: &DownloadJob) {
-        if job.state != "completed" {
-            return;
+    /// Register the library connector: it receives finished downloads and
+    /// emits the `server-download-status` queued/downloading transitions.
+    pub fn set_connector(&self, connector: Arc<LibraryConnector>) {
+        self.add_hook(connector.clone());
+        if let Ok(mut slot) = self.connector.write() {
+            *slot = Some(connector);
         }
-        {
-            let Ok(mut notified) = self.notified.lock() else {
-                return;
-            };
-            if !notified.0.insert(job.id.clone()) {
-                return;
-            }
-            notified.1.push_back(job.id.clone());
-            while notified.1.len() > NOTIFIED_MEMORY {
-                if let Some(old) = notified.1.pop_front() {
-                    notified.0.remove(&old);
-                }
+    }
+
+    pub(crate) fn emit_job_status(&self, job_id: &str, status: ImportStatus) {
+        if let Ok(slot) = self.connector.read() {
+            if let Some(connector) = slot.as_ref() {
+                connector.emit_status(job_id, status, None);
             }
         }
+    }
+
+    /// Remember `key`; false when it was already seen.
+    fn first_time(&self, key: String) -> bool {
+        let Ok(mut notified) = self.notified.lock() else {
+            return false;
+        };
+        if !notified.0.insert(key.clone()) {
+            return false;
+        }
+        notified.1.push_back(key);
+        while notified.1.len() > NOTIFIED_MEMORY {
+            if let Some(old) = notified.1.pop_front() {
+                notified.0.remove(&old);
+            }
+        }
+        true
+    }
+
+    fn album_operation(&self, job: &DownloadJob) -> Option<Arc<Operation>> {
+        let id = job.track.provenance[PROVENANCE_OPERATION].as_str()?;
+        self.find(id).filter(|op| op.kind == "album")
+    }
+
+    fn event_for(jobs: &[&DownloadJob], kind: DownloadKind) -> PostDownloadEvent {
+        let first = jobs[0];
+        PostDownloadEvent {
+            job_id: first.id.clone(),
+            paths: jobs
+                .iter()
+                .filter_map(|job| job.output_path.as_deref().map(std::path::PathBuf::from))
+                .collect(),
+            kind,
+            album: AlbumMeta {
+                artist: Some(first.track.artist.clone()).filter(|a| !a.is_empty()),
+                album: first.track.album.clone().filter(|a| !a.is_empty()),
+                musicbrainz_release_group_id: first.track.provenance["musicbrainzReleaseGroupId"]
+                    .as_str()
+                    .map(str::to_owned),
+            },
+        }
+    }
+
+    fn run_hooks(&self, event: PostDownloadEvent) {
         let hooks: Vec<Arc<dyn PostDownloadHook>> =
             self.hooks.read().map(|h| h.clone()).unwrap_or_default();
         if hooks.is_empty() {
@@ -248,11 +261,25 @@ impl DownloadService {
         let Ok(handle) = tokio::runtime::Handle::try_current() else {
             return;
         };
-        let finished = DownloadFinished::from_job(job);
         for hook in hooks {
-            let finished = finished.clone();
-            handle.spawn(async move { hook.download_finished(&finished).await });
+            let event = event.clone();
+            handle.spawn(async move {
+                hook.on_download_finished(event).await;
+            });
         }
+    }
+
+    /// Run the hooks for a completed job, once per job. Tracks of an album
+    /// operation are held back and handed over together (kind Album) by the
+    /// operation monitor once the album is done.
+    pub fn job_finished(&self, job: &DownloadJob) {
+        if job.state != "completed" || !self.first_time(job.id.clone()) {
+            return;
+        }
+        if self.album_operation(job).is_some() {
+            return;
+        }
+        self.run_hooks(Self::event_for(&[job], DownloadKind::Track));
     }
 
     /// An event sink that forwards to `inner` and runs the post-download
@@ -562,13 +589,24 @@ impl DownloadService {
                 .map(|i| i.tracks.iter().filter_map(|t| t.job_id.clone()).collect())
                 .unwrap_or_default();
             let mut active = false;
+            let mut done: Vec<DownloadJob> = Vec::new();
             for id in &jobs {
                 if let Ok(Some(job)) = ctx.store.get_job_if_exists(id) {
+                    if job.state == "downloading" && self.first_time(format!("dl:{}", job.id)) {
+                        self.emit_job_status(&job.id, ImportStatus::Downloading);
+                    }
                     if job.state == "completed" {
                         self.job_finished(&job);
+                        done.push(job);
                     } else if !job_terminal(&job.state) {
                         active = true;
                     }
+                }
+            }
+            if !active && op.kind == "album" && !done.is_empty() {
+                let refs: Vec<&DownloadJob> = done.iter().collect();
+                if self.first_time(format!("album:{}:{}", op.id, refs.len())) {
+                    self.run_hooks(Self::event_for(&refs, DownloadKind::Album));
                 }
             }
             let snapshot = op_state(ctx, op);
@@ -1128,7 +1166,9 @@ pub async fn enqueue_job(
         chapter_ids: options.chapter_ids,
         playlist_context: options.playlist_context,
     };
-    ctx.acquisition.enqueue(request, settings.clone()).await
+    let job = ctx.acquisition.enqueue(request, settings.clone()).await?;
+    ctx.downloads.emit_job_status(&job.id, ImportStatus::Queued);
+    Ok(job)
 }
 
 /// A job as a tool returns it, with where it was queued.

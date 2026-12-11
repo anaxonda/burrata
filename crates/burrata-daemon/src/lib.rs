@@ -316,15 +316,30 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
     let downloads = burrata_service::download_ops::DownloadService::new(
         burrata_service::download_ops::DESTINATION_SERVER,
     );
+    let artists = Arc::new(ArtistService::new(store.clone())?);
+    let autotagger = burrata_engine::autotag::AutoTagger::new(
+        events.clone(),
+        store.clone(),
+        artists.clone(),
+        connections.clone(),
+    );
+    let autotag: Arc<dyn burrata_service::AutoTagHost> = autotagger;
+    downloads.set_connector(Arc::new(
+        burrata_service::connectors::LibraryConnector::new(
+            store.clone(),
+            connections.clone(),
+            events.clone(),
+        ),
+    ));
     let acquisition = Arc::new(AcquisitionManager::new(
         Arc::new(hosts::HeadlessAcquisitionHost {
             analysis: analysis.clone(),
+            autotag: Some(autotag.clone()),
         }),
         downloads.event_tap(events.clone()),
         store.clone(),
         connections.clone(),
     ));
-    let artists = Arc::new(ArtistService::new(store.clone())?);
     let playback = if config.start_playback {
         // The daemon has no webview session to migrate: it owns the queue
         // natively from the start (an existing queue in this store is kept).
@@ -386,7 +401,7 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         events,
         mutations: Arc::new(tokio::sync::Mutex::new(())),
         // TODO (step T): remote playlists need a ProviderTransport (managed
-        // browser session); autotag, provider session, browser import,
+        // browser session); provider session, browser import,
         // collection import, playlist enrichment, artist links, mixxx export,
         // release downloads, YouTube support and the UI bridge are app-side
         // hosts. Queued-playback receipts are not implemented (see
@@ -394,7 +409,7 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         remote_playlists: None,
         provider_reads: Some(Arc::new(Default::default())),
         provider_session: None,
-        autotag: None,
+        autotag: Some(autotag),
         browser: None,
         playlist_enrichment: None,
         collection_imports: None,

@@ -586,7 +586,8 @@ mod tests {
                 "add_managed_slskd_share",
                 "remove_managed_slskd_share",
                 "save_managed_slskd_download_settings",
-                "start_organize_downloads"
+                "start_organize_downloads",
+                "save_library_connectors"
             ]
         );
         let mock = Mock::default();

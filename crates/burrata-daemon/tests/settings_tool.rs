@@ -125,3 +125,119 @@ async fn update_settings_patches_validates_and_announces() {
     assert_eq!(store.settings().unwrap().theme, "light");
     daemon.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn update_settings_covers_the_preferences_the_settings_page_saves_elsewhere() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = DaemonConfig::new(dir.path().to_path_buf());
+    config.start_playback = false;
+    let daemon = start(config).await.unwrap();
+    let base = format!("http://{}", daemon.addr);
+    let token = daemon.tokens.full.clone();
+    let store = daemon.service.ctx.store.clone();
+    store
+        .set_json_preference(
+            burrata_daemon::service::PERMISSIONS_KEY,
+            &json!({"read":true,"control":true,"manage":true}),
+        )
+        .unwrap();
+    let playlist = store.create_collection("Gym").unwrap();
+    let other = store.create_collection("Chill").unwrap();
+
+    // Dry run previews every key and writes nothing.
+    let patch = json!({
+        "radioRecognitionEnabled": false,
+        "includeRadioSongsInHistory": false,
+        "loudness": {"mode": "track", "targetLufs": -16.0},
+        "favoritesPlaylistId": playlist.id,
+        "playlistShortcuts": {"1": playlist.id, "2": other.id},
+        "playlistShortcutBindings": {"3": "Ctrl+Shift+3"},
+        "autotagEnabled": false,
+        "autotagShazamFallback": false,
+    });
+    let dry = call(&base, &token, json!({"settings":patch,"dryRun":true})).await;
+    assert_eq!(dry["isError"], false, "{dry}");
+    let keys: Vec<String> = dry["structuredContent"]["result"]["planned"]["changes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["key"].as_str().unwrap().to_owned())
+        .collect();
+    for key in [
+        "radioRecognitionEnabled",
+        "includeRadioSongsInHistory",
+        "loudness",
+        "favoritesPlaylistId",
+        "playlistShortcuts",
+        "playlistShortcutBindings",
+        "autotagEnabled",
+        "autotagShazamFallback",
+    ] {
+        assert!(
+            keys.contains(&key.to_owned()),
+            "{key} missing from {keys:?}"
+        );
+    }
+    assert!(store
+        .get_json_preference("radioRecognitionEnabled.v1")
+        .unwrap()
+        .is_none());
+
+    let applied = call(&base, &token, json!({"settings":patch})).await;
+    assert_eq!(applied["isError"], false, "{applied}");
+    assert_eq!(
+        store
+            .get_json_preference("radioRecognitionEnabled.v1")
+            .unwrap(),
+        Some(json!(false))
+    );
+    assert!(!burrata_engine::playback_history::include_radio_songs_in_history(&store).unwrap());
+    let loudness = burrata_engine::loudness_manager::load_settings(&store).unwrap();
+    assert_eq!(loudness.target_lufs, -16.0);
+    assert_eq!(
+        serde_json::to_value(&loudness).unwrap()["mode"],
+        json!("track")
+    );
+    let preferences = burrata_providers::playlist_preferences::load(&store).unwrap();
+    assert_eq!(preferences.favorites_playlist_id, playlist.id);
+    assert_eq!(
+        preferences.shortcuts[0].as_deref(),
+        Some(playlist.id.as_str())
+    );
+    assert_eq!(preferences.shortcuts[1].as_deref(), Some(other.id.as_str()));
+    assert_eq!(preferences.shortcut_bindings[2], "Ctrl+Shift+3");
+    let tagger = daemon
+        .service
+        .ctx
+        .autotag
+        .as_ref()
+        .unwrap()
+        .settings()
+        .unwrap();
+    assert_eq!(tagger["enabled"], false);
+    assert_eq!(tagger["shazamFallback"], false);
+
+    // Repeating the patch is a no-op.
+    let again = call(&base, &token, json!({"settings":patch})).await;
+    assert_eq!(again["structuredContent"]["result"]["changed"], false);
+
+    // Bad values are rejected without partial writes.
+    for bad in [
+        json!({"radioRecognitionEnabled": "yes"}),
+        json!({"loudness": {"bogus": 1}}),
+        json!({"loudness": {"targetLufs": 40.0}}),
+        json!({"playlistShortcuts": {"10": null}}),
+        json!({"playlistShortcutBindings": {"1": 5}}),
+        json!({"favoritesPlaylistId": ""}),
+    ] {
+        let rejected = call(&base, &token, json!({"settings":bad})).await;
+        assert_eq!(rejected["isError"], true, "{bad}: {rejected}");
+    }
+    // The error for an unknown key lists the preference keys too.
+    let unknown = call(&base, &token, json!({"settings":{"nope":1}})).await;
+    assert!(unknown["structuredContent"]["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("playlistShortcuts"));
+    daemon.shutdown().await;
+}

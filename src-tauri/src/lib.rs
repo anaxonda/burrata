@@ -25,7 +25,7 @@ mod artwork_display;
 mod artwork_protocol_trace;
 mod artwork_resource_probe;
 pub mod automation;
-pub mod autotag;
+pub use burrata_engine::autotag;
 mod background_work_policy;
 pub mod backup;
 pub mod backup_archive;
@@ -154,8 +154,8 @@ pub use burrata_core::portable_playlist;
 pub use burrata_providers::provider_read_requests;
 pub mod providers;
 pub(crate) use burrata_engine::queued_playback;
+pub(crate) use burrata_engine::recognition_input;
 pub use burrata_providers::radio;
-mod recognition_input;
 pub mod recording_filename;
 pub mod recording_identity;
 pub mod remote_mode;
@@ -10855,7 +10855,7 @@ pub fn run() {
                     let _ = handle.emit("automation-library-changed", serde_json::json!({"at":chrono::Utc::now().to_rfc3339()}));
                 }));
             }
-            let autotag = autotag::AutoTagger::new(app_context::TauriAppContext::new(app.handle().clone()).events(), store.clone(), artists.clone(), connections.clone());
+            let autotag = autotag::AutoTagger::new_with_stamper(app_context::TauriAppContext::new(app.handle().clone()).events(), store.clone(), artists.clone(), connections.clone(), Some(Arc::new(|store: &Store, asset: &mut models::LocalAsset| directory_browser::stamp_registered_asset_fingerprint(store, asset))));
             acquisition_host.set_autotag_manager(autotag.clone());
             acquisition.start_download_watch_scheduler();
             let recovery_acquisition = acquisition.clone();

@@ -1,0 +1,521 @@
+//! Connector tests against fake Lidarr and Jellyfin HTTP servers.
+use super::*;
+use crate::handlers::lidarr::{album_status_value, save, status_value};
+use axum::{body::Body, extract::State, http::Request, response::IntoResponse, Router};
+use burrata_core::event_sink::EventSink;
+use burrata_providers::connections::{ConnectionManager, CredentialStore};
+use burrata_store::storage::Store;
+use serde_json::{json, Value};
+use std::{
+    collections::HashMap,
+    path::PathBuf,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+const LIDARR_KEY: &str = "lidarr-secret-key-123";
+const JELLY_KEY: &str = "jellyfin-secret-key-456";
+
+#[derive(Debug, Clone)]
+struct Seen {
+    method: String,
+    path: String,
+    query: String,
+    key: Option<String>,
+    body: Value,
+}
+
+type Responder = Arc<dyn Fn(&Seen, usize) -> (u16, Value) + Send + Sync>;
+
+#[derive(Clone)]
+struct Fake {
+    seen: Arc<Mutex<Vec<Seen>>>,
+    responder: Responder,
+}
+
+async fn handle(State(fake): State<Fake>, request: Request<Body>) -> impl IntoResponse {
+    let (parts, body) = request.into_parts();
+    let bytes = axum::body::to_bytes(body, 1 << 20).await.unwrap();
+    let key = parts
+        .headers
+        .get("x-api-key")
+        .or_else(|| parts.headers.get("x-emby-token"))
+        .map(|v| v.to_str().unwrap().to_owned());
+    let seen = Seen {
+        method: parts.method.to_string(),
+        path: parts.uri.path().to_owned(),
+        query: parts.uri.query().unwrap_or("").to_owned(),
+        key,
+        body: serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    };
+    let index = {
+        let mut all = fake.seen.lock().unwrap();
+        all.push(seen.clone());
+        all.iter()
+            .filter(|s| s.method == seen.method && s.path == seen.path)
+            .count()
+            - 1
+    };
+    let (status, value) = (fake.responder)(&seen, index);
+    (
+        axum::http::StatusCode::from_u16(status).unwrap(),
+        axum::Json(value),
+    )
+}
+
+async fn serve(responder: Responder) -> (String, Arc<Mutex<Vec<Seen>>>) {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let app = Router::new().fallback(handle).with_state(Fake {
+        seen: seen.clone(),
+        responder,
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (url, seen)
+}
+
+/// Lidarr that accepts the scan and reports `states` for the command in turn.
+fn lidarr(states: Vec<(&'static str, Option<&'static str>)>) -> Responder {
+    Arc::new(
+        move |seen, index| match (seen.method.as_str(), seen.path.as_str()) {
+            ("POST", "/api/v1/command") => (201, json!({"id": 7})),
+            ("GET", "/api/v1/command/7") => {
+                let (status, message) = states[index.min(states.len() - 1)];
+                (200, json!({"id": 7, "status": status, "message": message}))
+            }
+            ("GET", "/api/v1/album") => (
+                200,
+                json!([{"id": 3, "title": "Alb", "monitored": true,
+                "artist": {"artistName": "Art"},
+                "statistics": {"totalTrackCount": 2, "trackFileCount": 2}}]),
+            ),
+            ("GET", "/api/v1/trackfile") => (
+                200,
+                json!([{"path": "/music/Art/Alb/01.flac"}, {"path": "/music/Art/Alb/02.flac"}]),
+            ),
+            ("GET", "/api/v1/system/status") => (200, json!({"version": "2.4.0.1"})),
+            ("GET", "/api/v1/rootfolder") => (
+                200,
+                json!([{"path": "/music", "freeSpace": 5, "accessible": true}]),
+            ),
+            _ => (404, json!({})),
+        },
+    )
+}
+
+fn jellyfin(updated_ok: bool) -> Responder {
+    Arc::new(move |seen, _| match seen.path.as_str() {
+        "/Library/Media/Updated" if updated_ok => (204, Value::Null),
+        "/Library/Refresh" => (204, Value::Null),
+        _ => (500, json!({})),
+    })
+}
+
+#[derive(Default)]
+struct MemoryKeyring(Mutex<HashMap<String, String>>);
+impl CredentialStore for MemoryKeyring {
+    fn get(&self, p: &str) -> Result<Option<String>, String> {
+        Ok(self.0.lock().unwrap().get(p).cloned())
+    }
+    fn set(&self, p: &str, s: &str) -> Result<(), String> {
+        self.0.lock().unwrap().insert(p.into(), s.into());
+        Ok(())
+    }
+    fn delete(&self, p: &str) -> Result<(), String> {
+        self.0.lock().unwrap().remove(p);
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+struct Events(Mutex<Vec<(String, Value)>>);
+impl EventSink for Events {
+    fn emit_json(&self, event: &str, payload: Value) {
+        self.0.lock().unwrap().push((event.into(), payload));
+    }
+}
+
+struct Env {
+    dir: PathBuf,
+    store: Arc<Store>,
+    connections: Arc<ConnectionManager>,
+    keyring: Arc<MemoryKeyring>,
+    events: Arc<Events>,
+}
+
+fn env() -> Env {
+    let dir = std::env::temp_dir().join(format!("burrata-lc-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let store = Arc::new(
+        Store::open(
+            &dir.join("library.sqlite"),
+            Arc::new(burrata_store::hooks::NoopStoreHooks),
+        )
+        .unwrap(),
+    );
+    let keyring = Arc::new(MemoryKeyring::default());
+    Env {
+        dir,
+        connections: Arc::new(ConnectionManager::with_keyring(
+            store.clone(),
+            keyring.clone(),
+        )),
+        store,
+        keyring,
+        events: Arc::new(Events::default()),
+    }
+}
+
+impl Env {
+    async fn configure(&self, lidarr: Option<&str>, jelly: Option<&str>, extras: &str, mode: &str) {
+        let settings = json!({
+            "lidarr": {"enabled": lidarr.is_some(), "url": lidarr.unwrap_or(""),
+                "importMode": mode, "stagingFolder": self.dir.join("stage")},
+            "jellyfin": {"enabled": jelly.is_some(), "url": jelly.unwrap_or("")},
+            "extrasFolder": extras,
+        });
+        save(
+            &self.store,
+            &self.connections,
+            &json!({"settings": settings, "lidarrApiKey": LIDARR_KEY, "jellyfinApiKey": JELLY_KEY}),
+        )
+        .await
+        .unwrap();
+    }
+
+    fn connector(&self) -> LibraryConnector {
+        LibraryConnector::new(
+            self.store.clone(),
+            self.connections.clone(),
+            self.events.clone(),
+        )
+        .with_poll(PollConfig {
+            interval: Duration::from_millis(5),
+            timeout: Duration::from_millis(200),
+        })
+    }
+
+    fn statuses(&self) -> Vec<String> {
+        self.events
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(name, _)| name == STATUS_EVENT)
+            .map(|(_, p)| p["status"].as_str().unwrap().to_owned())
+            .collect()
+    }
+}
+
+fn album_event(dir: &std::path::Path) -> PostDownloadEvent {
+    PostDownloadEvent {
+        job_id: "job-1".into(),
+        paths: vec![
+            dir.join("stage/Art/Alb/01.flac"),
+            dir.join("stage/Art/Alb/02.flac"),
+        ],
+        kind: DownloadKind::Album,
+        album: AlbumMeta {
+            artist: Some("Art".into()),
+            album: Some("Alb".into()),
+            musicbrainz_release_group_id: Some("rg-1".into()),
+        },
+    }
+}
+
+fn assert_no_secrets(env: &Env, extra: &str) {
+    let events = format!("{:?}", env.events.0.lock().unwrap());
+    for secret in [LIDARR_KEY, JELLY_KEY] {
+        assert!(!events.contains(secret));
+        assert!(!extra.contains(secret));
+    }
+}
+
+#[tokio::test]
+async fn album_is_scanned_polled_and_jellyfin_gets_the_imported_paths() {
+    let env = env();
+    let (lurl, lseen) = serve(lidarr(vec![
+        ("queued", None),
+        ("started", None),
+        ("completed", None),
+    ]))
+    .await;
+    let (jurl, jseen) = serve(jellyfin(true)).await;
+    env.configure(Some(&lurl), Some(&jurl), "", "copy").await;
+    let event = album_event(&env.dir);
+    let outcome = env.connector().on_download_finished(event).await;
+
+    assert_eq!(outcome.status, ImportStatus::Available, "{outcome:?}");
+    assert_eq!(outcome.jellyfin, "notified");
+    assert_eq!(env.statuses(), ["importing", "available"]);
+    let lseen = lseen.lock().unwrap();
+    let post = &lseen[0];
+    assert_eq!(post.method, "POST");
+    assert_eq!(post.path, "/api/v1/command");
+    assert_eq!(post.key.as_deref(), Some(LIDARR_KEY));
+    assert_eq!(post.body["name"], "DownloadedAlbumsScan");
+    assert_eq!(post.body["importMode"], "Copy");
+    assert_eq!(
+        post.body["path"],
+        env.dir.join("stage/Art/Alb").to_string_lossy().as_ref()
+    );
+    let polls = lseen
+        .iter()
+        .filter(|s| s.path == "/api/v1/command/7")
+        .count();
+    assert_eq!(polls, 3);
+    assert!(lseen
+        .iter()
+        .any(|s| s.path == "/api/v1/album" && s.query == "foreignAlbumId=rg-1"));
+    let jseen = jseen.lock().unwrap();
+    assert_eq!(jseen.len(), 1);
+    assert_eq!(jseen[0].path, "/Library/Media/Updated");
+    assert_eq!(jseen[0].key.as_deref(), Some(JELLY_KEY));
+    let paths: Vec<&str> = jseen[0].body["Updates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|u| u["Path"].as_str().unwrap())
+        .collect();
+    assert_eq!(paths, ["/music/Art/Alb/01.flac", "/music/Art/Alb/02.flac"]);
+    assert_no_secrets(&env, &serde_json::to_string(&outcome).unwrap());
+}
+
+#[tokio::test]
+async fn move_mode_is_sent_as_move() {
+    let env = env();
+    let (lurl, lseen) = serve(lidarr(vec![("completed", None)])).await;
+    env.configure(Some(&lurl), None, "", "move").await;
+    let outcome = env
+        .connector()
+        .on_download_finished(album_event(&env.dir))
+        .await;
+    assert_eq!(outcome.status, ImportStatus::Available);
+    assert_eq!(outcome.jellyfin, "disabled");
+    assert_eq!(lseen.lock().unwrap()[0].body["importMode"], "Move");
+}
+
+#[tokio::test]
+async fn failed_lidarr_command_is_a_clear_failed_status_and_jellyfin_is_not_called() {
+    let env = env();
+    let (lurl, _) = serve(lidarr(vec![
+        ("started", None),
+        ("failed", Some("No matching album found")),
+    ]))
+    .await;
+    let (jurl, jseen) = serve(jellyfin(true)).await;
+    env.configure(Some(&lurl), Some(&jurl), "", "move").await;
+    let outcome = env
+        .connector()
+        .on_download_finished(album_event(&env.dir))
+        .await;
+    assert_eq!(outcome.status, ImportStatus::Failed);
+    let message = outcome.message.clone().unwrap();
+    assert!(message.contains("Lidarr import failed"), "{message}");
+    assert!(message.contains("No matching album found"));
+    assert_eq!(env.statuses(), ["importing", "failed"]);
+    assert!(jseen.lock().unwrap().is_empty());
+    assert_no_secrets(&env, &message);
+}
+
+#[tokio::test]
+async fn a_command_that_never_finishes_times_out_as_failed() {
+    let env = env();
+    let (lurl, _) = serve(lidarr(vec![("started", None)])).await;
+    env.configure(Some(&lurl), None, "", "move").await;
+    let outcome = env
+        .connector()
+        .on_download_finished(album_event(&env.dir))
+        .await;
+    assert_eq!(outcome.status, ImportStatus::Failed);
+    assert!(outcome.message.unwrap().contains("did not finish in time"));
+}
+
+#[tokio::test]
+async fn bad_lidarr_key_is_reported_without_the_key() {
+    let env = env();
+    let (lurl, _) = serve(Arc::new(|_, _| (401, json!({})))).await;
+    env.configure(Some(&lurl), None, "", "move").await;
+    let outcome = env
+        .connector()
+        .on_download_finished(album_event(&env.dir))
+        .await;
+    assert_eq!(outcome.status, ImportStatus::Failed);
+    let message = outcome.message.unwrap();
+    assert!(message.contains("rejected the API key"), "{message}");
+    assert_no_secrets(&env, &message);
+}
+
+#[tokio::test]
+async fn disabled_connectors_make_no_calls_and_emit_nothing() {
+    let env = env();
+    let (lurl, lseen) = serve(lidarr(vec![("completed", None)])).await;
+    let (jurl, jseen) = serve(jellyfin(true)).await;
+    env.configure(None, None, "", "move").await;
+    // URLs saved but both switched off.
+    let _ = (&lurl, &jurl);
+    let outcome = env
+        .connector()
+        .on_download_finished(album_event(&env.dir))
+        .await;
+    assert_eq!(outcome.status, ImportStatus::Skipped);
+    assert!(env.statuses().is_empty());
+    assert!(lseen.lock().unwrap().is_empty());
+    assert!(jseen.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn loose_tracks_go_to_the_extras_folder_not_lidarr() {
+    let env = env();
+    let (lurl, lseen) = serve(lidarr(vec![("completed", None)])).await;
+    let (jurl, jseen) = serve(jellyfin(true)).await;
+    let extras = env.dir.join("extras");
+    env.configure(Some(&lurl), Some(&jurl), extras.to_str().unwrap(), "copy")
+        .await;
+    let source = env.dir.join("stage/Art/Single/song.flac");
+    std::fs::create_dir_all(source.parent().unwrap()).unwrap();
+    std::fs::write(&source, b"audio").unwrap();
+    let event = PostDownloadEvent {
+        job_id: "job-2".into(),
+        paths: vec![source.clone()],
+        kind: DownloadKind::Track,
+        album: AlbumMeta::default(),
+    };
+    let outcome = env.connector().on_download_finished(event).await;
+    assert_eq!(outcome.status, ImportStatus::Available, "{outcome:?}");
+    let target = extras.join("Art/Single/song.flac");
+    assert_eq!(std::fs::read(&target).unwrap(), b"audio");
+    assert!(source.exists(), "copy mode keeps the source");
+    assert_eq!(outcome.library_paths, vec![target.clone()]);
+    assert!(lseen.lock().unwrap().is_empty());
+    let jseen = jseen.lock().unwrap();
+    assert_eq!(
+        jseen[0].body["Updates"][0]["Path"],
+        target.to_string_lossy().as_ref()
+    );
+    assert_eq!(env.statuses(), ["importing", "available"]);
+}
+
+#[tokio::test]
+async fn tracks_without_an_extras_folder_are_left_alone() {
+    let env = env();
+    let (lurl, lseen) = serve(lidarr(vec![("completed", None)])).await;
+    env.configure(Some(&lurl), None, "", "move").await;
+    let event = PostDownloadEvent {
+        job_id: "j".into(),
+        paths: vec![env.dir.join("stage/x.flac")],
+        kind: DownloadKind::Track,
+        album: AlbumMeta::default(),
+    };
+    let outcome = env.connector().on_download_finished(event).await;
+    assert_eq!(outcome.status, ImportStatus::Skipped);
+    assert!(lseen.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn jellyfin_falls_back_to_a_full_refresh_and_reports_failure() {
+    let env = env();
+    let (lurl, _) = serve(lidarr(vec![("completed", None)])).await;
+    let (jurl, jseen) = serve(jellyfin(false)).await;
+    env.configure(Some(&lurl), Some(&jurl), "", "move").await;
+    let outcome = env
+        .connector()
+        .on_download_finished(album_event(&env.dir))
+        .await;
+    assert_eq!(outcome.status, ImportStatus::Available);
+    assert_eq!(outcome.jellyfin, "notifiedFullRefresh");
+    let paths: Vec<String> = jseen
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|s| s.path.clone())
+        .collect();
+    assert_eq!(paths, ["/Library/Media/Updated", "/Library/Refresh"]);
+
+    // Both endpoints failing is reported, files stay imported.
+    let (jurl, _) = serve(Arc::new(|_, _| (500, json!({})))).await;
+    env.configure(Some(&lurl), Some(&jurl), "", "move").await;
+    let outcome = env
+        .connector()
+        .on_download_finished(album_event(&env.dir))
+        .await;
+    assert_eq!(outcome.jellyfin, "failed");
+    assert!(outcome
+        .message
+        .unwrap()
+        .contains("Jellyfin returned HTTP 500"));
+}
+
+#[tokio::test]
+async fn tools_save_dry_run_status_and_album_lookup_never_echo_keys() {
+    let env = env();
+    let (lurl, _) = serve(lidarr(vec![("completed", None)])).await;
+    let args = json!({
+        "settings": {"lidarr": {"enabled": true, "url": lurl, "importMode": "copy"}},
+        "lidarrApiKey": LIDARR_KEY,
+    });
+    let mut dry = args.clone();
+    dry["dryRun"] = json!(true);
+    let planned = save(&env.store, &env.connections, &dry).await.unwrap();
+    assert_eq!(planned["dryRun"], true);
+    assert_eq!(planned["planned"]["credentials"][0]["action"], "set");
+    assert!(!planned.to_string().contains(LIDARR_KEY));
+    assert!(!load_settings(&env.store).unwrap().lidarr.enabled);
+    assert!(env.keyring.0.lock().unwrap().is_empty());
+
+    let saved = save(&env.store, &env.connections, &args).await.unwrap();
+    assert!(!saved.to_string().contains(LIDARR_KEY));
+    assert_eq!(saved["lidarrCredential"]["present"], true);
+    assert_eq!(saved["settings"]["lidarr"]["importMode"], "copy");
+    assert_eq!(
+        env.keyring.0.lock().unwrap().get("lidarr").unwrap(),
+        LIDARR_KEY
+    );
+
+    let status = status_value(&env.store, &env.connections).await.unwrap();
+    assert_eq!(status["lidarr"]["version"], "2.4.0.1");
+    assert_eq!(status["lidarr"]["rootFolders"][0]["path"], "/music");
+    assert!(!status.to_string().contains(LIDARR_KEY));
+
+    let album = album_status_value(
+        &env.store,
+        &env.connections,
+        &json!({"releaseGroupId": "rg-1"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(album["album"]["inLidarr"], true);
+    assert_eq!(album["album"]["wanted"], false);
+    assert_eq!(album["album"]["trackFileCount"], 2);
+
+    // Bad input is rejected before anything is written.
+    for bad in [
+        json!({"settings": {"lidarr": {"url": "ftp://x"}}}),
+        json!({"settings": {"lidarr": {"enabled": true, "url": "http://u:p@host"}}}),
+        json!({"settings": {"nope": 1}}),
+        json!({"settings": {"extrasFolder": "relative/path"}}),
+        json!({"settings": {"lidarr": {"importMode": "delete"}}}),
+        json!({"lidarrApiKey": 5}),
+    ] {
+        assert!(
+            save(&env.store, &env.connections, &bad).await.is_err(),
+            "{bad}"
+        );
+    }
+}
+
+#[test]
+fn credential_names_are_registered_for_reset() {
+    let env = env();
+    env.connections
+        .set_credential("lidarr", "a", false)
+        .unwrap();
+    env.connections
+        .set_credential("jellyfin_notify", "b", false)
+        .unwrap();
+    assert_eq!(
+        env.connections.credential("lidarr").unwrap().as_deref(),
+        Some("a")
+    );
+}

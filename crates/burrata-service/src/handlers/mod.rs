@@ -16,6 +16,7 @@ mod history;
 mod imports;
 mod library;
 mod library_edit;
+pub(crate) mod lidarr;
 mod misc;
 mod notes;
 mod organize;
@@ -60,6 +61,7 @@ const GROUPS: &[(&[&str], Call)] = &[
     (slskd_admin::NAMES, slskd_admin::call),
     (organize::NAMES, organize::call),
     (connections::NAMES, connections::call),
+    (lidarr::NAMES, lidarr::call),
     (ui::NAMES, ui::call),
     (webui::NAMES, webui::call),
     (speakers::NAMES, speakers::call),

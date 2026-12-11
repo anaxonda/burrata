@@ -32,7 +32,15 @@ pub trait ProviderSessionHost: Send + Sync {
 /// Auto-tagger. Jobs and assets are returned serialised.
 pub trait AutoTagHost: Send + Sync {
     fn records(&self) -> Result<Vec<Value>, String>;
+    /// Queue a just-downloaded managed asset; false when it is not eligible
+    /// or tagging is paused.
+    fn queue_new_download(&self, asset_id: &str) -> Result<bool, String>;
     fn retry(&self, asset_id: &str) -> Result<bool, String>;
+    /// `{enabled, shazamFallback, fpcalcAvailable, songrecAvailable,
+    /// acoustidConfigured}`.
+    fn settings(&self) -> Result<Value, String>;
+    /// Save the two user toggles; returns the settings as `settings` does.
+    fn save_settings(&self, enabled: bool, shazam_fallback: bool) -> Result<Value, String>;
     /// `{assetId, changed, fields, identityStatus}`.
     fn repair_download_source_tags<'a>(
         &'a self,
