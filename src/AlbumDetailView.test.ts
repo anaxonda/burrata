@@ -7,6 +7,7 @@ vi.mock("svelte", async () => await import("../node_modules/svelte/src/index-cli
 import AlbumDetailView from "./AlbumDetailView.svelte";
 import AlbumDetailViewHarness from "./AlbumDetailViewHarness.svelte";
 import { call } from "./lib/api";
+import { webDevice } from "./lib/web-device.svelte";
 import type { Track } from "./lib/types";
 
 vi.mock("./lib/api", () => ({ call: vi.fn(async () => ({ status: "running", completed: 0, total: 2 })) }));
@@ -197,5 +198,45 @@ describe("AlbumDetailView", () => {
     cleanup?.(); cleanup = undefined;
     finishStart({ jobId: "late-job", playbackTracks: [trackA, trackB] }); await settle();
     expect(call).toHaveBeenCalledWith("cancel_loudness_analysis", { jobId: "late-job" });
+  });
+
+  describe("connected to a server", () => {
+    function connect(callTool: (tool: string, args: Record<string, unknown>) => unknown, guest = false) {
+      const http = { callTool: vi.fn(async (tool: string, args: Record<string, unknown> = {}) => callTool(tool, args)) };
+      webDevice.attach({ otherSession: async () => null } as never, http as never, guest);
+      return http;
+    }
+    afterEach(() => webDevice.detach());
+
+    it("downloads the album on the server and shows where it stands in Lidarr", async () => {
+      const group = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
+      const http = connect((tool) => tool === "get_lidarr_status" ? { lidarr: { configured: true, reachable: true } }
+        : tool === "lidarr_album_status" ? { album: { inLidarr: true, monitored: true, wanted: true } }
+        : { operationId: "o1", kind: "album", name: "Example Album", state: "matching" });
+      const onDownloadAlbum = vi.fn();
+      const tracks = [{ ...trackA, provenance: { musicbrainzReleaseGroupId: group } }, trackB];
+      const target = render({ albumTracks: tracks, trackListProps: { tracks }, onDownloadAlbum });
+      await vi.waitFor(() => expect(target.querySelector(".lidarr-badge")?.textContent).toBe("Wanted in Lidarr"));
+      expect(http.callTool).toHaveBeenCalledWith("lidarr_album_status", { releaseGroupId: group });
+      const option = target.querySelector<HTMLButtonElement>(".download-album-action")!;
+      expect(option.textContent?.trim()).toBe("Download on the server");
+      option.click(); await settle();
+      const started = http.callTool.mock.calls.find(([tool]) => tool === "download_album")!;
+      expect(started[1]).toMatchObject({ trackIds: ["a", "b"], destination: "server", name: "Example Album" });
+      expect(onDownloadAlbum).not.toHaveBeenCalled();
+      expect(target.querySelector(".album-action-status")?.textContent).toContain("on the server");
+    });
+
+    it("has no Lidarr badge when Lidarr is not set up and no download menu for a guest", async () => {
+      connect((tool) => tool === "get_lidarr_status" ? { lidarr: { configured: false } } : {});
+      const target = render({ onDownloadAlbum: vi.fn() });
+      await settle();
+      expect(target.querySelector(".lidarr-badge")).toBeNull();
+      cleanup?.(); cleanup = undefined; webDevice.detach();
+      connect(() => ({}), true);
+      const guest = render({ onDownloadAlbum: vi.fn() });
+      await settle();
+      expect(guest.querySelector(".download-menu")).toBeNull();
+    });
   });
 });

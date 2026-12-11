@@ -1,0 +1,28 @@
+<script lang="ts">
+  import { destinationAvailability, offersDestinationChoice, type DownloadDestination } from "./lib/server-downloads";
+
+  let {
+    value = $bindable<DownloadDestination>("device"),
+    legend = "Download to",
+    name = "download-destination",
+  }: { value?: DownloadDestination; legend?: string; name?: string } = $props();
+
+  const availability = destinationAvailability();
+</script>
+
+{#if offersDestinationChoice(availability)}
+  <fieldset class="download-destination">
+    <legend>{legend}</legend>
+    <label><input type="radio" {name} value="device" bind:group={value} /> This device</label>
+    <label><input type="radio" {name} value="server" bind:group={value} /> The server</label>
+  </fieldset>
+{:else if availability.server}
+  <p class="download-destination-note" role="note">This download runs on the server and is added to its library.</p>
+{/if}
+
+<style>
+  .download-destination { display: flex; flex-wrap: wrap; gap: 6px 16px; align-items: center; margin: 10px 0; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; }
+  .download-destination legend { padding: 0 4px; color: var(--muted); font-size: 11px; font-weight: 650; }
+  .download-destination label { display: flex; gap: 6px; align-items: center; font-size: 13px; }
+  .download-destination-note { margin: 8px 0; color: var(--muted); font-size: 12px; }
+</style>

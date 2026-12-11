@@ -601,7 +601,9 @@ mod tests {
                 "set_backup_schedule",
                 "restore_backup",
                 "rollback_youtube_support",
-                "set_youtube_support_auto_update"
+                "set_youtube_support_auto_update",
+                "repair_soulseek_metadata",
+                "export_mp3"
             ]
         );
         let mock = Mock::default();

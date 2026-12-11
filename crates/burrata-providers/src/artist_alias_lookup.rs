@@ -288,6 +288,42 @@ where
     result
 }
 
+/// Whether a download's recording match can use artist aliases for this
+/// track: its credits come from a catalog that carries identity (Spotify,
+/// MusicBrainz or Discogs) or it has an ISRC from a store or local file.
+pub fn download_identity_eligible(track: &Track) -> bool {
+    track.provider == "spotify"
+        || track.provider == "catalog"
+            && matches!(
+                track.provenance["catalogProvider"].as_str(),
+                Some("musicbrainz" | "discogs")
+            )
+        || matches!(
+            track.provider.as_str(),
+            "beatport" | "traxsource" | "local" | "radio_song"
+        ) && track.isrc.is_some()
+}
+
+/// Warm the alias cache for a download so the match policy can use artist
+/// aliases (the app's `prepare_download_match_identity`). Does nothing for
+/// tracks that are not eligible or when alias discovery is turned off.
+pub async fn prepare_download_match_identity(
+    acquisition: &AcquisitionManager,
+    track: &Track,
+    cancel: watch::Receiver<bool>,
+    trace: &dyn SourceTraceSink,
+) -> Result<(), String> {
+    if !enabled() || !download_identity_eligible(track) {
+        return Ok(());
+    }
+    let deadline = PlaybackDeadline::after(Duration::from_secs(8));
+    let _ = lookup(acquisition, track, cancel.clone(), deadline, trace).await;
+    if *cancel.borrow() {
+        return Err("Download identity preparation cancelled".into());
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -692,5 +728,29 @@ mod tests {
         .await;
         assert!(result.is_err());
         assert_eq!(calls.load(Ordering::SeqCst), 0);
+    }
+}
+
+#[cfg(test)]
+mod download_identity_tests {
+    use super::*;
+
+    fn track(provider: &str, isrc: Option<&str>) -> Track {
+        let mut track = Track::default();
+        track.provider = provider.into();
+        track.isrc = isrc.map(str::to_owned);
+        track
+    }
+
+    #[test]
+    fn download_identity_is_for_catalog_backed_tracks() {
+        assert!(download_identity_eligible(&track("spotify", None)));
+        assert!(!download_identity_eligible(&track("youtube", None)));
+        assert!(!download_identity_eligible(&track("local", None)));
+        assert!(download_identity_eligible(&track("local", Some("USX"))));
+        let mut catalog = track("catalog", None);
+        assert!(!download_identity_eligible(&catalog));
+        catalog.provenance = json!({"catalogProvider": "musicbrainz"});
+        assert!(download_identity_eligible(&catalog));
     }
 }

@@ -18,6 +18,7 @@ mod imports;
 mod library;
 mod library_edit;
 mod library_files;
+mod library_maintenance;
 pub(crate) mod lidarr;
 mod misc;
 mod notes;
@@ -62,6 +63,7 @@ const GROUPS: &[(&[&str], Call)] = &[
     (library_files::NAMES, library_files::call),
     (youtube_support::NAMES, youtube_support::call),
     (backups::NAMES, backups::call),
+    (library_maintenance::NAMES, library_maintenance::call),
     (watches::NAMES, watches::call),
     (server_downloads::NAMES, server_downloads::call),
     (slskd_admin::NAMES, slskd_admin::call),

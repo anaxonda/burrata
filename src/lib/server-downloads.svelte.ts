@@ -1,0 +1,198 @@
+import { transport } from "./transport";
+import {
+  isActivePhase,
+  jobPhase,
+  operationPhase,
+  type ImportReport,
+  type ImportStatus,
+  type ServerPhase,
+} from "./server-download-phase";
+import { serverClient } from "./server-downloads";
+import type { DownloadJob } from "./types";
+
+export interface ServerDownloadItem {
+  id: string;
+  kind: "track" | "album" | "playlist";
+  title: string;
+  detail: string;
+  phase: ServerPhase;
+  /** Why it failed, or the server's note on the import. */
+  message: string | null;
+  /** 0..1 while downloading. */
+  progress: number | null;
+  createdAt: string;
+  /** Tracks finished of tracks requested, for albums and playlists. */
+  counts: { done: number; total: number } | null;
+  operationId?: string;
+  jobId?: string;
+}
+
+interface OperationSummary {
+  operationId: string;
+  kind: "album" | "playlist";
+  name: string;
+  createdAt: string;
+  state: string;
+  counts: { requested?: number; completed?: number; jobFailed?: number; skipped?: number; failed?: number };
+}
+
+interface OperationFull extends OperationSummary {
+  tracks?: { jobId?: string | null; job?: { state?: string; progress?: number; error?: string | null } | null; reason?: string | null; state?: string }[];
+}
+
+type ServerJob = DownloadJob;
+
+const EVENTS = ["server-download-status", "download-progress", "download-operation"] as const;
+const REFRESH_DEBOUNCE_MS = 250;
+const POLL_MS = 4000;
+
+/** Pure: the item for one operation, given its job reports. */
+export function operationItem(operation: OperationFull, reports: Map<string, ImportReport>): ServerDownloadItem {
+  const tracks = operation.tracks ?? [];
+  const jobReports = tracks.flatMap((t) => (t.jobId && reports.has(t.jobId) ? [reports.get(t.jobId)!] : []));
+  const phase = operationPhase(operation, jobReports);
+  const failure = jobReports.find((r) => r.status === "failed")?.message
+    ?? tracks.find((t) => t.job?.error)?.job?.error
+    ?? tracks.find((t) => t.reason && (t.state === "failed" || t.state === "skipped"))?.reason
+    ?? null;
+  const progressed = tracks.map((t) => t.job?.progress).filter((p): p is number => typeof p === "number");
+  const total = operation.counts.requested ?? tracks.length;
+  return {
+    id: `op:${operation.operationId}`,
+    kind: operation.kind,
+    title: operation.name,
+    detail: operation.kind === "album" ? "Album" : "Playlist",
+    phase,
+    message: phase === "failed" || phase === "partial" ? failure : jobReports.find((r) => r.message)?.message ?? null,
+    progress: phase === "downloading" && progressed.length && total ? progressed.reduce((a, b) => a + b, 0) / total : null,
+    createdAt: operation.createdAt,
+    counts: { done: operation.counts.completed ?? 0, total },
+    operationId: operation.operationId,
+  };
+}
+
+/** Pure: the item for one single-track job. */
+export function jobItem(job: ServerJob, reports: Map<string, ImportReport>): ServerDownloadItem {
+  const report = reports.get(job.id);
+  const phase = jobPhase(job.state, report);
+  return {
+    id: `job:${job.id}`,
+    kind: "track",
+    title: job.track.title || "Untitled recording",
+    detail: job.track.artist,
+    phase,
+    message: phase === "failed" ? (report?.status === "failed" ? report.message : job.error) ?? null : report?.message ?? null,
+    progress: phase === "downloading" ? job.progress : null,
+    createdAt: job.createdAt,
+    counts: null,
+    jobId: job.id,
+  };
+}
+
+/**
+ * Follows the downloads running on the server: single tracks (download jobs)
+ * and albums/playlists (operations), with the import status the server
+ * reports on its event stream.
+ */
+export class ServerDownloadTracker {
+  items = $state.raw<ServerDownloadItem[]>([]);
+  error = $state("");
+  private reports = new Map<string, ImportReport>();
+  private stops: (() => void)[] = [];
+  private timer: ReturnType<typeof setTimeout> | null = null;
+  private poll: ReturnType<typeof setInterval> | null = null;
+  private running = false;
+  private refreshing: Promise<void> | null = null;
+
+  /** Start following (idempotent). Returns a function that stops it. */
+  start(): () => void {
+    if (this.running || !serverClient()) return () => this.stop();
+    this.running = true;
+    for (const event of EVENTS) {
+      void transport()
+        .listen<Record<string, unknown>>(event, (message) => {
+          if (event === "server-download-status") this.noteStatus(message.payload);
+          this.scheduleRefresh();
+        })
+        .then((stop) => (this.running ? this.stops.push(stop) : stop()))
+        .catch(() => {});
+    }
+    this.poll = setInterval(() => {
+      if (this.items.some((item) => isActivePhase(item.phase))) void this.refresh();
+    }, POLL_MS);
+    void this.refresh();
+    return () => this.stop();
+  }
+
+  stop(): void {
+    this.running = false;
+    for (const stop of this.stops.splice(0)) stop();
+    if (this.timer) clearTimeout(this.timer);
+    if (this.poll) clearInterval(this.poll);
+    this.timer = this.poll = null;
+  }
+
+  private noteStatus(payload: unknown): void {
+    const { jobId, status, message } = (payload ?? {}) as { jobId?: string; status?: ImportStatus; message?: string | null };
+    if (typeof jobId === "string" && typeof status === "string") this.reports.set(jobId, { status, message });
+  }
+
+  private scheduleRefresh(): void {
+    if (this.timer) return;
+    this.timer = setTimeout(() => {
+      this.timer = null;
+      void this.refresh();
+    }, REFRESH_DEBOUNCE_MS);
+  }
+
+  refresh(): Promise<void> {
+    this.refreshing ??= this.load().finally(() => (this.refreshing = null));
+    return this.refreshing;
+  }
+
+  private async load(): Promise<void> {
+    const http = serverClient();
+    if (!http) return;
+    try {
+      const [jobs, operations] = await Promise.all([
+        http.callTool<{ items: ServerJob[] }>("download_jobs", { limit: 100 }),
+        http.callTool<{ items: OperationSummary[] }>("list_download_operations"),
+      ]);
+      const full = await Promise.all(
+        operations.items.map((op) => http.callTool<OperationFull>("get_download_operation", { operationId: op.operationId }).catch(() => op as OperationFull)),
+      );
+      const grouped = new Set(
+        full.flatMap((op) => (op.tracks ?? []).map((t) => t.jobId).filter((id): id is string => Boolean(id))),
+      );
+      const singles = jobs.items.filter(
+        (job) => !grouped.has(job.id) && !(job.track.provenance as Record<string, unknown>)?.downloadOperationId,
+      );
+      this.items = [
+        ...full.map((op) => operationItem(op, this.reports)),
+        ...singles.map((job) => jobItem(job, this.reports)),
+      ].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+      this.error = "";
+    } catch (failure) {
+      this.error = failure instanceof Error ? failure.message : String(failure);
+    }
+  }
+
+  async cancel(item: ServerDownloadItem): Promise<void> {
+    const http = serverClient();
+    if (!http) return;
+    if (item.operationId) await http.callTool("cancel_download_operation", { operationId: item.operationId });
+    else if (item.jobId) await http.callTool("cancel_download", { jobId: item.jobId });
+    await this.refresh();
+  }
+
+  async retry(item: ServerDownloadItem): Promise<void> {
+    const http = serverClient();
+    if (!http) return;
+    if (item.operationId) await http.callTool("retry_download_operation", { operationId: item.operationId });
+    else if (item.jobId) await http.callTool("retry_download", { jobId: item.jobId });
+    this.reports.delete(item.jobId ?? "");
+    await this.refresh();
+  }
+}
+
+export const serverDownloads = new ServerDownloadTracker();

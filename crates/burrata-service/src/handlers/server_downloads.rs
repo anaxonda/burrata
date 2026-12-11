@@ -214,6 +214,7 @@ pub(super) fn call<'a>(
                     )
                 };
                 let (_stop, cancel) = tokio::sync::watch::channel(false);
+                let _ = download_ops::prepare_identity(ctx, &track, cancel.clone()).await;
                 let ops = download_ops::CtxSourceOps::new(ctx, settings.clone(), cancel);
                 let mut items = Vec::new();
                 let mut failures = Vec::new();
@@ -305,6 +306,7 @@ pub(super) fn call<'a>(
                     Some(candidate) => candidate,
                     None => {
                         let (_stop, cancel) = tokio::sync::watch::channel(false);
+                        let _ = download_ops::prepare_identity(ctx, &track, cancel.clone()).await;
                         let ops = download_ops::CtxSourceOps::new(ctx, settings.clone(), cancel);
                         let providers = download_pick::provider_order(
                             &settings,

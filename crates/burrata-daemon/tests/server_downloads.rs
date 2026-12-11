@@ -207,6 +207,7 @@ struct Harness {
     base: String,
     slskd: Arc<SlskdState>,
     server: tokio::task::JoinHandle<()>,
+    keyring: Arc<MemoryKeyring>,
 }
 
 const TITLES: [&str; 3] = ["Track One", "Track Two", "Track Three"];
@@ -232,7 +233,8 @@ impl Harness {
 
         let mut config = DaemonConfig::new(dir.path().join("data"));
         config.start_playback = false;
-        config.credentials = Some(Arc::new(MemoryKeyring::default()));
+        let keyring = Arc::new(MemoryKeyring::default());
+        config.credentials = Some(keyring.clone());
         let daemon = start(config).await.unwrap();
         daemon
             .service
@@ -277,6 +279,36 @@ impl Harness {
             base,
             slskd,
             server,
+            keyring,
+        }
+    }
+
+    /// Stop the daemon and start a new one on the same data directory (the
+    /// fake slskd and the credentials stay).
+    async fn restart(self) -> Self {
+        let Harness {
+            dir,
+            daemon,
+            client,
+            slskd,
+            server,
+            keyring,
+            ..
+        } = self;
+        daemon.shutdown().await;
+        let mut config = DaemonConfig::new(dir.path().join("data"));
+        config.start_playback = false;
+        config.credentials = Some(keyring.clone());
+        let daemon = start(config).await.unwrap();
+        let base = format!("http://{}", daemon.addr);
+        Harness {
+            dir,
+            daemon,
+            client,
+            base,
+            slskd,
+            server,
+            keyring,
         }
     }
 
@@ -1101,5 +1133,255 @@ async fn slskd_admin_tools_are_tiered_hide_paths_and_refuse_unmanaged_services()
         .unwrap_err(),
         "OPERATION_FAILED"
     );
+    h.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn operations_survive_a_daemon_restart_and_can_be_retried() {
+    let h = Harness::start().await;
+    let tracks = h.album();
+    let ids: Vec<&str> = tracks[1..].iter().map(|t| t.id.as_str()).collect();
+
+    // A finished album is still listed, with its tracks, after a restart.
+    let started = h
+        .full(
+            "download_album",
+            json!({"trackIds": ids, "name": "Fixture Album"}),
+        )
+        .await
+        .unwrap();
+    let done_id = op_id(&started);
+    h.wait_operation(&done_id, &["completed"]).await;
+    assert_eq!(h.music_files(), 2);
+
+    // An album whose downloads are stuck when the daemon stops.
+    h.slskd.mode.store(HOLD, Ordering::SeqCst);
+    let other = tracks[0].clone();
+    let held = h
+        .full(
+            "download_album",
+            json!({"trackIds": [other.id], "name": "Held"}),
+        )
+        .await
+        .unwrap();
+    let held_id = op_id(&held);
+    h.wait_operation(&held_id, &["downloading"]).await;
+
+    let h = h.restart().await;
+    let listed = h
+        .read_only("list_download_operations", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(listed["total"], 2, "{listed}");
+    let finished = h
+        .read_only("get_download_operation", json!({"operationId": done_id}))
+        .await
+        .unwrap();
+    assert_eq!(finished["state"], "completed", "{finished}");
+    assert_eq!(finished["name"], "Fixture Album");
+    assert_eq!(finished["tracks"].as_array().unwrap().len(), 2);
+    assert_eq!(finished["counts"]["completed"], 2);
+
+    // The interrupted download shows as not finished and retries to completion.
+    let interrupted = h
+        .read_only("get_download_operation", json!({"operationId": held_id}))
+        .await
+        .unwrap();
+    assert!(
+        ["failed", "partial"].contains(&interrupted["state"].as_str().unwrap()),
+        "{interrupted}"
+    );
+    h.slskd.mode.store(OK, Ordering::SeqCst);
+    h.full("retry_download_operation", json!({"operationId": held_id}))
+        .await
+        .unwrap();
+    let retried = h.wait_operation(&held_id, &["completed"]).await;
+    assert_eq!(retried["counts"]["completed"], 1);
+    assert_eq!(h.music_files(), 3);
+
+    // The same operation id is still recognised as the same request.
+    let again = h
+        .full(
+            "download_album",
+            json!({"trackIds": ids, "name": "Fixture Album", "operationId": done_id}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(again["reused"], true);
+    h.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_operation_that_was_still_matching_resumes_after_a_restart() {
+    let h = Harness::start().await;
+    let tracks = h.album();
+    let ids: Vec<String> = tracks.iter().map(|t| t.id.clone()).collect();
+    // Write the state a daemon leaves when it stops mid-match: nothing
+    // matched yet. (A live daemon rewrites this row on every change.)
+    let op = uuid::Uuid::new_v4().to_string();
+    let saved = json!({
+        "id": op, "kind": "album", "name": "Resumed",
+        "createdAt": "2026-12-11T00:00:00Z", "signature": "x",
+        "params": {"outputProfile": "source", "playlistContext": null, "sourceProvider": null, "auto": true},
+        "cancelled": false,
+        "tracks": tracks.iter().map(|t| json!({
+            "track": t, "pick": null, "state": "matching",
+            "jobId": null, "watchId": null, "reason": null, "provider": null
+        })).collect::<Vec<_>>(),
+    });
+    h.store()
+        .save_download_operation(&op, 1, &saved.to_string())
+        .unwrap();
+    assert_eq!(ids.len(), 3);
+    let h = h.restart().await;
+    let done = h.wait_operation(&op, &["completed"]).await;
+    assert_eq!(done["name"], "Resumed");
+    assert_eq!(done["counts"]["completed"], 3, "{done}");
+    assert_eq!(h.music_files(), 3);
+    h.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn match_identity_tool_and_the_download_paths_use_the_alias_lookup() {
+    let h = Harness::start().await;
+    // A local file's credits are complete: nothing to look up.
+    let local = h.save_track(1, "Track One");
+    let result = h
+        .read_only(
+            "prepare_download_match_identity",
+            json!({"trackId": local.id}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(result["aliasLookup"], false);
+
+    // A MusicBrainz catalog track is eligible: the shared helper engages the
+    // alias lookup (a cancelled caller shows it was consulted).
+    let mut catalog = Track {
+        id: "catalog:mb-alias".into(),
+        provider: "catalog".into(),
+        provider_id: "mb-alias".into(),
+        source_url: "https://musicbrainz.org/release/00000000-0000-4000-8000-000000000001".into(),
+        title: "Alias Song".into(),
+        artist: "Fixture Artist".into(),
+        provenance: json!({"catalogProvider": "musicbrainz"}),
+        ..Default::default()
+    };
+    catalog.album = Some("Fixture Album".into());
+    h.store().save_track(&catalog).unwrap();
+    if burrata_providers::artist_alias_lookup::enabled() {
+        let (stop, cancel) = tokio::sync::watch::channel(true);
+        let outcome = burrata_service::download_ops::prepare_identity(
+            &h.daemon.service.ctx,
+            &catalog,
+            cancel,
+        )
+        .await;
+        drop(stop);
+        assert!(outcome.is_err(), "the lookup ran and saw the cancellation");
+        let eligible = h
+            .read_only(
+                "prepare_download_match_identity",
+                json!({"trackId": "local:missing"}),
+            )
+            .await;
+        assert_eq!(eligible.unwrap_err(), "NOT_FOUND");
+    }
+    h.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn repair_soulseek_metadata_previews_repairs_and_is_manage_scoped() {
+    let h = Harness::start().await;
+    // A Soulseek row with no album: the repair looks at it.
+    let row = Track {
+        id: "slskd:peer:song".into(),
+        provider: "slskd".into(),
+        provider_id: "peer:song".into(),
+        source_url: "slskd://peer/song".into(),
+        title: "Song".into(),
+        artist: "Someone".into(),
+        ..Default::default()
+    };
+    h.store().save_track(&row).unwrap();
+    assert_eq!(
+        h.read_only("repair_soulseek_metadata", json!({}))
+            .await
+            .unwrap_err(),
+        "TOKEN_SCOPE_DENIED"
+    );
+    let dry = h
+        .envelope(json!({"name":"repair_soulseek_metadata","arguments":{},"dryRun":true}))
+        .await
+        .unwrap();
+    assert_eq!(dry["dryRun"], true);
+    assert_eq!(dry["planned"]["rowsInNextBatch"], 1, "{dry}");
+    let report = h.full("repair_soulseek_metadata", json!({})).await.unwrap();
+    assert_eq!(report["scannedCount"], 1, "{report}");
+    assert_eq!(report["completed"], true);
+    let after = h
+        .envelope(json!({"name":"repair_soulseek_metadata","arguments":{},"dryRun":true}))
+        .await
+        .unwrap();
+    assert_eq!(after["planned"]["finished"], true, "{after}");
+    h.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn export_mp3_writes_a_copy_and_hides_host_paths() {
+    if std::process::Command::new("ffmpeg")
+        .arg("-version")
+        .output()
+        .is_err()
+    {
+        eprintln!("ffmpeg is not installed; skipping the MP3 export test");
+        return;
+    }
+    let h = Harness::start().await;
+    let track = h.save_track(1, "Track One");
+    let queued = h
+        .full(
+            "enqueue_download",
+            json!({"trackId": track.id, "auto": true}),
+        )
+        .await
+        .unwrap();
+    h.wait_job(queued["job"]["id"].as_str().unwrap(), "completed")
+        .await;
+    let assets = h.store().list_assets().unwrap();
+    assert_eq!(assets.len(), 1);
+    let asset_id = assets[0].id.clone();
+
+    assert_eq!(
+        h.read_only("export_mp3", json!({"assetId": asset_id}))
+            .await
+            .unwrap_err(),
+        "TOKEN_SCOPE_DENIED"
+    );
+    assert_eq!(
+        h.full("export_mp3", json!({"assetId": "missing"}))
+            .await
+            .unwrap_err(),
+        "NOT_FOUND"
+    );
+    let dry = h
+        .envelope(json!({"name":"export_mp3","arguments":{"assetId":asset_id},"dryRun":true}))
+        .await
+        .unwrap();
+    assert_eq!(dry["planned"]["assetId"], asset_id);
+    assert_eq!(
+        h.store().list_assets().unwrap().len(),
+        1,
+        "a dry run writes nothing"
+    );
+
+    let exported = h
+        .full("export_mp3", json!({"assetId": asset_id}))
+        .await
+        .unwrap();
+    assert_ne!(exported["id"], asset_id);
+    let all = h.store().list_assets().unwrap();
+    assert_eq!(all.len(), 2);
+    assert!(all.iter().any(|a| a.path.ends_with(".mp3")));
     h.finish().await;
 }

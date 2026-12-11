@@ -6,6 +6,10 @@
   import type { ComponentProps, Snippet } from "svelte";
   import { onDestroy } from "svelte";
   import { call } from "./lib/api";
+  import { transport } from "./lib/transport";
+  import { albumLidarrStanding, destinationAvailability, downloadAlbumOnServer, lidarrBadgeLabel, type LidarrStanding } from "./lib/server-downloads";
+  import { serverDownloads } from "./lib/server-downloads.svelte";
+  import { webDevice } from "./lib/web-device.svelte";
   import TrackList from "./TrackList.svelte";
   import NoteCard from "./NoteCard.svelte";
   import TrackDurationFilter from "./TrackDurationFilter.svelte";
@@ -52,6 +56,12 @@
   const ownership = albumOwnershipCounts(() => loading ? [] : [{
     key: analysisIdentity, tracks: albumTracks, total: ownershipTotal, release: ownershipRelease,
   }]);
+  // Connected to a server (web UI or remote mode) an album downloads on the server; the desktop app in
+  // local mode downloads to this device. A guest session cannot download.
+  const serverAlbum = destinationAvailability().server;
+  const deviceAlbum = !transport().capabilities().web && !webDevice.active;
+  const downloadAllowed = $derived(Boolean(onDownloadAlbum) && (serverAlbum || deviceAlbum));
+  let lidarrStanding = $state<LidarrStanding>("absent");
   let downloadActions = $state<HTMLDetailsElement | null>(null);
   let moreMenu = $state<HTMLDetailsElement | null>(null);
   let loudnessAnalysisJobId = $state("");
@@ -92,6 +102,14 @@
     loudnessAnalysisError = ""; loudnessAlbumResource = null; loudnessPlaybackTracks = [];
   }
   $effect(() => resetAnalysis(analysisIdentity));
+  // "In Lidarr" / "Wanted in Lidarr", when the server has Lidarr set up.
+  $effect(() => {
+    if (!serverAlbum || loading || !albumTracks.length) { lidarrStanding = "absent"; return; }
+    const tracks = albumTracks, title = metadata.title, artist = metadata.artist;
+    let current = true;
+    void albumLidarrStanding(artist, title, tracks).then((standing) => { if (current) lidarrStanding = standing; });
+    return () => { current = false; };
+  });
   onDestroy(() => {
     destroyed = true;
     const jobId = loudnessAnalysisJobId;
@@ -229,6 +247,13 @@
     localActionStatus = "";
     try {
       const actionTracks = await resolveActionTracks();
+      if (serverAlbum) {
+        const started = await downloadAlbumOnServer(actionTracks, { name: metadata.title });
+        localActionStatus = `Downloading ${metadata.title} on the server (${started.state}).`;
+        void serverDownloads.refresh();
+        closeDownloadMenu();
+        return;
+      }
       const receipt = await onDownloadAlbum(actionTracks);
       const result = receipt && typeof receipt === "object" ? receipt as { status?: string; queuedJobs?: unknown[]; failed?: Array<{reason?:string}>; skipped?: unknown[] } : null;
       if (result?.status === "failed" || result?.status === "busy" || result?.status === "empty") throw new Error(result.failed?.[0]?.reason || "No album tracks could be prepared.");
@@ -257,14 +282,15 @@
       {#if metadata.artistNames?.length}<p class="artists">{#each metadata.artistNames as artist, index}<span>{#if index > 0}<span aria-hidden="true"> · </span>{/if}{#if onArtistClick}<button class="artist-credit" onclick={() => onArtistClick?.(artist)}>{artist}</button>{:else}{artist}{/if}</span>{/each}</p>{:else if metadata.artist}<p class="artists">{#if onArtistClick}<button class="artist-credit" onclick={() => onArtistClick?.(metadata.artist!)}>{metadata.artist}</button>{:else}{metadata.artist}{/if}</p>{/if}
       {#if metadata.year || metadata.scopeLabel}<p class="album-meta release-meta">{metadata.year ?? ""}{#if metadata.scopeLabel}<span>{metadata.year ? " · " : ""}{metadata.scopeLabel}</span>{/if}</p>{/if}
       {#if ownership.label(analysisIdentity)}<p class="album-meta">{ownership.label(analysisIdentity)}</p>{/if}
+      {#if lidarrStanding !== "absent"}<p class="album-meta"><span class="lidarr-badge" data-standing={lidarrStanding}>{lidarrBadgeLabel(lidarrStanding)}</span></p>{/if}
       {@render headerActions?.()}
       <div class="hero-actions">
         <button class="primary" disabled={actionTrackCount < 1 || loading} onclick={() => void playAlbum()}>{playAlbumLabel}</button>
         <button disabled={actionTrackCount < 1 || loading} onclick={() => void queueAlbum()}>{queueAlbumLabel}</button>
-        {#if onDownloadAlbum}<details class="album-menu album-actions-menu download-menu" bind:this={downloadActions} ontoggle={() => { if (downloadActions?.open) openMenu("download"); }}>
+        {#if downloadAllowed}<details class="album-menu album-actions-menu download-menu" bind:this={downloadActions} ontoggle={() => { if (downloadActions?.open) openMenu("download"); }}>
           <summary class="dropdown-trigger" aria-label={`Download album options for ${metadata.title}`}>{downloadAlbumLabel}<MenuIcon name="arrow-down" /></summary>
           <div class="menu-content dropdown-menu" role="group" aria-label={`Download options for ${metadata.title}`}>
-            <button class="download-album-action dropdown-option" type="button" disabled={actionTrackCount < 1 || loading} onclick={() => void downloadAlbum()}>{downloadAlbumLabel}</button>
+            <button class="download-album-action dropdown-option" type="button" disabled={actionTrackCount < 1 || loading} onclick={() => void downloadAlbum()}>{serverAlbum ? "Download on the server" : downloadAlbumLabel}</button>
           </div>
         </details>{/if}
         {#if onAddAlbumToPlaylist}<button class="add-album-playlist" disabled={actionTrackCount < 1 || loading} onclick={() => void runAlbumCallback("Could not add album to playlist", items => onAddAlbumToPlaylist?.(items, metadata.title))}>Add to playlist</button>{/if}
@@ -317,6 +343,7 @@
 </section>
 
 <style>
+  .lidarr-badge{display:inline-block;padding:1px 9px;border:1px solid var(--line);border-radius:999px;font-size:11px;font-weight:650;color:var(--text,#eee)}.lidarr-badge[data-standing="wanted"]{border-color:color-mix(in srgb,#d9a21b 70%,var(--line));color:#d9a21b}.lidarr-badge[data-standing="inLidarr"]{border-color:color-mix(in srgb,#2e9e5b 70%,var(--line));color:#2e9e5b}
   .album-tracks-title { margin: 0; }
   .album-track-scope { display:flex; flex-wrap:wrap; align-items:center; gap:6px; }
   .album-detail{display:flex;flex-direction:column;gap:1rem;min-width:0;min-height:0;padding:1rem;color:var(--text,#eee);background:var(--panel,#17191c);border-radius:12px;box-sizing:border-box}.album-detail.owns-scroll{height:100%;overflow:auto;flex:1}.album-detail:not(.owns-scroll){height:auto;overflow:visible;flex-shrink:0}.album-detail input,.album-detail select{font:inherit;color:inherit;background:var(--surface);border:1px solid var(--line);border-radius:var(--button-radius,7px);padding:.5rem .65rem}.artists{overflow-wrap:anywhere}.artists,.album-meta{margin:.35rem 0;color:var(--muted,#a3a8ae)}.artist-credit{max-width:100%;border:0!important;background:transparent!important;padding:0!important;text-align:left;white-space:normal;overflow-wrap:anywhere;text-decoration:underline}.hero-actions{display:flex;gap:.45rem;margin-top:.85rem;flex-wrap:wrap}

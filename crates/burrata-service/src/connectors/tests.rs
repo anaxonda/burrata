@@ -283,6 +283,43 @@ async fn album_is_scanned_polled_and_jellyfin_gets_the_imported_paths() {
 }
 
 #[tokio::test]
+async fn a_missing_release_group_is_found_from_lidarrs_own_album_metadata() {
+    let env = env();
+    let base = lidarr(vec![("completed", None)]);
+    let responder: Responder = Arc::new(move |seen, index| {
+        if seen.path == "/api/v1/album/lookup" {
+            return (
+                200,
+                json!([
+                    {"id": 0, "title": "Alb", "foreignAlbumId": "not-held"},
+                    {"id": 3, "title": "Other", "foreignAlbumId": "rg-other"},
+                    {"id": 3, "title": "Alb", "foreignAlbumId": "rg-9", "monitored": true,
+                     "artist": {"artistName": "Art"}}
+                ]),
+            );
+        }
+        base(seen, index)
+    });
+    let (lurl, lseen) = serve(responder).await;
+    let (jurl, _jseen) = serve(jellyfin(true)).await;
+    env.configure(Some(&lurl), Some(&jurl), "", "copy").await;
+    let mut event = album_event(&env.dir);
+    event.album.musicbrainz_release_group_id = None;
+    let outcome = env.connector().on_download_finished(event).await;
+
+    assert_eq!(outcome.status, ImportStatus::Available, "{outcome:?}");
+    let lseen = lseen.lock().unwrap();
+    let lookup = lseen
+        .iter()
+        .find(|s| s.path == "/api/v1/album/lookup")
+        .expect("Lidarr was asked for the album");
+    assert!(lookup.query.contains("term=Art"), "{}", lookup.query);
+    assert!(lseen
+        .iter()
+        .any(|s| s.path == "/api/v1/album" && s.query == "foreignAlbumId=rg-9"));
+}
+
+#[tokio::test]
 async fn move_mode_is_sent_as_move() {
     let env = env();
     let (lurl, lseen) = serve(lidarr(vec![("completed", None)])).await;

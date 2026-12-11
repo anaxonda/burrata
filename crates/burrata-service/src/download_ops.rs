@@ -33,6 +33,7 @@ use burrata_providers::{
     acquisition::{AcquisitionProvider, DownloadWatchRequest},
     playback_util::PlaybackDeadline,
 };
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
     collections::{HashSet, VecDeque},
@@ -67,6 +68,21 @@ mod track_state {
     pub const CANCELLED: &str = "cancelled";
 }
 
+fn intern_state(state: &str) -> &'static str {
+    [
+        track_state::PENDING,
+        track_state::MATCHING,
+        track_state::QUEUED,
+        track_state::WATCHING,
+        track_state::SKIPPED,
+        track_state::FAILED,
+        track_state::CANCELLED,
+    ]
+    .into_iter()
+    .find(|known| *known == state)
+    .unwrap_or(track_state::FAILED)
+}
+
 fn job_terminal(state: &str) -> bool {
     matches!(state, "completed" | "failed" | "cancelled" | "interrupted")
 }
@@ -94,7 +110,8 @@ struct OpInner {
 }
 
 /// Request parameters shared by every track of an operation.
-#[derive(Clone)]
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct OperationParams {
     pub output_profile: String,
     pub playlist_context: Option<DownloadPlaylistContext>,
@@ -105,6 +122,8 @@ pub struct OperationParams {
 
 struct Operation {
     id: String,
+    /// Start order, kept across restarts.
+    seq: i64,
     kind: &'static str,
     name: String,
     destination: &'static str,
@@ -245,9 +264,7 @@ impl DownloadService {
             album: AlbumMeta {
                 artist: Some(first.track.artist.clone()).filter(|a| !a.is_empty()),
                 album: first.track.album.clone().filter(|a| !a.is_empty()),
-                musicbrainz_release_group_id: first.track.provenance["musicbrainzReleaseGroupId"]
-                    .as_str()
-                    .map(str::to_owned),
+                musicbrainz_release_group_id: release_group_id(&first.track.provenance),
             },
         }
     }
@@ -291,6 +308,81 @@ impl DownloadService {
             inner,
             service: self.clone(),
         })
+    }
+
+    /// Load the operations saved by an earlier run. Tracks that were still
+    /// being matched are matched again; the rest keep their state (their jobs
+    /// were closed by the download queue's own restart handling, so they show
+    /// as failed or interrupted and can be retried).
+    pub fn restore(self: &Arc<Self>, ctx: &ServiceCtx) -> usize {
+        let saved = match ctx.store.list_download_operations() {
+            Ok(saved) => saved,
+            Err(_) => return 0,
+        };
+        let mut restored = 0;
+        for (id, seq, payload) in saved {
+            let Ok(saved) = serde_json::from_str::<SavedOperation>(&payload) else {
+                let _ = ctx.store.delete_download_operation(&id);
+                continue;
+            };
+            let mut indices = Vec::new();
+            let tracks: Vec<OpTrack> = saved
+                .tracks
+                .into_iter()
+                .enumerate()
+                .map(|(index, t)| {
+                    let mut state = intern_state(&t.state);
+                    if matches!(state, track_state::PENDING | track_state::MATCHING) {
+                        if saved.cancelled {
+                            state = track_state::CANCELLED;
+                        } else {
+                            state = track_state::PENDING;
+                            indices.push(index);
+                        }
+                    }
+                    OpTrack {
+                        track: t.track,
+                        pick: t.pick,
+                        state,
+                        job_id: t.job_id,
+                        watch_id: t.watch_id,
+                        reason: t.reason,
+                        provider: t.provider,
+                    }
+                })
+                .collect();
+            let op = Arc::new(Operation {
+                id: saved.id,
+                seq,
+                kind: if saved.kind == "album" {
+                    "album"
+                } else {
+                    "playlist"
+                },
+                name: saved.name,
+                destination: self.destination,
+                created_at: saved.created_at,
+                signature: saved.signature,
+                params: saved.params,
+                inner: Mutex::new(OpInner {
+                    matching: !indices.is_empty(),
+                    tracks,
+                    cancelled: saved.cancelled,
+                    cancel: None,
+                }),
+            });
+            if let Ok(mut operations) = self.operations.lock() {
+                if operations.iter().any(|existing| existing.id == op.id) {
+                    continue;
+                }
+                operations.push_back(op.clone());
+            }
+            restored += 1;
+            if !indices.is_empty() {
+                self.spawn_worker(ctx.clone(), op, indices);
+            }
+        }
+        restored
     }
 
     fn find(&self, id: &str) -> Option<Arc<Operation>> {
@@ -346,6 +438,7 @@ impl DownloadService {
         let indices: Vec<usize> = (0..new.tracks.len()).collect();
         let op = Arc::new(Operation {
             id: id.clone(),
+            seq: chrono::Utc::now().timestamp_micros(),
             kind: new.kind,
             name: new.name,
             destination: self.destination,
@@ -379,12 +472,15 @@ impl DownloadService {
                 .position(|o| o.inner.lock().map(|i| !i.matching).unwrap_or(true));
             match drop_at {
                 Some(index) => {
-                    operations.remove(index);
+                    if let Some(old) = operations.remove(index) {
+                        let _ = ctx.store.delete_download_operation(&old.id);
+                    }
                 }
                 None => break,
             }
         }
         drop(operations);
+        persist(ctx, &op);
         self.spawn_worker(ctx.clone(), op, indices);
         Ok((id, false))
     }
@@ -476,6 +572,9 @@ impl DownloadService {
                     "A source choice is required for this track".into(),
                 )),
                 None => {
+                    // Artist aliases make the match policy as tolerant as the
+                    // app's; an unreachable lookup only means fewer aliases.
+                    let _ = prepare_identity(&ctx, &track, cancel.clone()).await;
                     let resolution = download_pick::resolve_source(
                         &ops,
                         &track,
@@ -634,6 +733,7 @@ impl DownloadService {
     }
 
     fn emit(&self, ctx: &ServiceCtx, op: &Arc<Operation>, track_index: Option<usize>) {
+        persist(ctx, op);
         let mut payload = status_summary(ctx, op);
         if let Some(index) = track_index {
             if let Ok(inner) = op.inner.lock() {
@@ -855,6 +955,62 @@ impl DownloadService {
                 "source": if t.pick.is_some() { "pick" } else if params.auto { "auto" } else { "needsChoice" },
             })).collect::<Vec<_>>(),
         })
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SavedTrack {
+    track: Track,
+    pick: Option<Candidate>,
+    state: String,
+    job_id: Option<String>,
+    watch_id: Option<String>,
+    reason: Option<String>,
+    provider: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SavedOperation {
+    id: String,
+    kind: String,
+    name: String,
+    created_at: String,
+    signature: String,
+    params: OperationParams,
+    cancelled: bool,
+    tracks: Vec<SavedTrack>,
+}
+
+/// Save the operation so it survives a restart of the host.
+fn persist(ctx: &ServiceCtx, op: &Arc<Operation>) {
+    let Ok(inner) = op.inner.lock() else { return };
+    let saved = SavedOperation {
+        id: op.id.clone(),
+        kind: op.kind.to_owned(),
+        name: op.name.clone(),
+        created_at: op.created_at.clone(),
+        signature: op.signature.clone(),
+        params: op.params.clone(),
+        cancelled: inner.cancelled,
+        tracks: inner
+            .tracks
+            .iter()
+            .map(|t| SavedTrack {
+                track: t.track.clone(),
+                pick: t.pick.clone(),
+                state: t.state.to_owned(),
+                job_id: t.job_id.clone(),
+                watch_id: t.watch_id.clone(),
+                reason: t.reason.clone(),
+                provider: t.provider.clone(),
+            })
+            .collect(),
+    };
+    drop(inner);
+    if let Ok(payload) = serde_json::to_string(&saved) {
+        let _ = ctx.store.save_download_operation(&op.id, op.seq, &payload);
     }
 }
 
@@ -1121,6 +1277,49 @@ impl SourceOps for CtxSourceOps {
     }
 }
 
+/// The MusicBrainz release group a track belongs to, from whichever
+/// provenance field a catalog, MusicBrainz lookup or embedded tag filled.
+pub fn release_group_id(provenance: &Value) -> Option<String> {
+    [
+        &provenance["musicbrainzReleaseGroupId"],
+        &provenance["releaseGroupId"],
+        &provenance["catalog"]["releaseGroupId"],
+        &provenance["embeddedIdentifiers"]["musicbrainzReleaseGroupId"],
+    ]
+    .into_iter()
+    .filter_map(Value::as_str)
+    .find(|id| burrata_store::spotify_mb_crosswalk::valid_mbid(id))
+    .map(str::to_ascii_lowercase)
+}
+
+/// Record the release group under `musicbrainzReleaseGroupId` so Lidarr and
+/// Jellyfin lookups can use it.
+pub fn stamp_release_group_id(track: &mut Track) {
+    if !track.provenance.is_object() {
+        return;
+    }
+    if let Some(id) = release_group_id(&track.provenance) {
+        track.provenance["musicbrainzReleaseGroupId"] = json!(id);
+    }
+}
+
+/// Warm the artist-alias cache for `track` so the match policy can accept a
+/// credit that differs by alias, as the app does before it matches a download.
+pub async fn prepare_identity(
+    ctx: &ServiceCtx,
+    track: &Track,
+    cancel: watch::Receiver<bool>,
+) -> Result<(), String> {
+    let trace = burrata_providers::playback_sources::SourceTrace::new(None, None, None);
+    burrata_providers::artist_alias_lookup::prepare_download_match_identity(
+        &ctx.acquisition,
+        track,
+        cancel,
+        &trace,
+    )
+    .await
+}
+
 /// How one job is queued.
 #[derive(Default)]
 pub struct EnqueueOptions<'a> {
@@ -1146,6 +1345,7 @@ pub async fn enqueue_job(
     if !track.provenance.is_object() {
         track.provenance = json!({});
     }
+    stamp_release_group_id(&mut track);
     track.provenance[PROVENANCE_DESTINATION] = json!(options.destination);
     if let Some(id) = options.operation_id {
         track.provenance[PROVENANCE_OPERATION] = json!(id);
@@ -1179,4 +1379,44 @@ pub fn job_json(job: DownloadJob) -> Value {
         value["destination"] = destination;
     }
     value
+}
+
+#[cfg(test)]
+mod release_group_tests {
+    use super::*;
+
+    const GROUP: &str = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
+
+    #[test]
+    fn release_group_comes_from_whichever_field_the_source_filled() {
+        for provenance in [
+            json!({"musicbrainzReleaseGroupId": GROUP}),
+            json!({"releaseGroupId": GROUP.to_uppercase()}),
+            json!({"catalog": {"releaseGroupId": GROUP}}),
+            json!({"embeddedIdentifiers": {"musicbrainzReleaseGroupId": GROUP}}),
+        ] {
+            assert_eq!(release_group_id(&provenance).as_deref(), Some(GROUP));
+        }
+        assert_eq!(release_group_id(&json!({"releaseGroupId": "nope"})), None);
+        assert_eq!(release_group_id(&json!({})), None);
+        assert_eq!(release_group_id(&Value::Null), None);
+    }
+
+    #[test]
+    fn stamping_fills_the_key_lidarr_lookups_read() {
+        let mut track = Track::default();
+        track.provenance = json!({"catalogProvider": "musicbrainz", "releaseGroupId": GROUP});
+        stamp_release_group_id(&mut track);
+        assert_eq!(track.provenance["musicbrainzReleaseGroupId"], GROUP);
+        let event_group = release_group_id(&track.provenance);
+        assert_eq!(event_group.as_deref(), Some(GROUP));
+
+        let mut unknown = Track::default();
+        unknown.provenance = json!({"catalogProvider": "discogs"});
+        stamp_release_group_id(&mut unknown);
+        assert!(unknown
+            .provenance
+            .get("musicbrainzReleaseGroupId")
+            .is_none());
+    }
 }
