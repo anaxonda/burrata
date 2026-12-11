@@ -3,6 +3,7 @@ import { call, capabilities, desktop } from "./lib/api";
 
 const tauriApp = () => capabilities().tauri;
 import { fetchSession, HttpTransport } from "./lib/http-transport";
+import { installWebPlayer } from "./lib/web-player";
 import { setTransport } from "./lib/transport";
 import { beginBackupStartupReads } from "./lib/backup-startup-reads";
 import { installNativeDropdowns } from "./lib/native-dropdown";
@@ -27,6 +28,12 @@ async function startWeb(): Promise<boolean> {
   const session = await fetchSession().catch(() => null);
   if (session) {
     http.setGuest(session.role === "guest");
+    // Audio plays in this browser; the queue is synced to the daemon (owner) or kept here (guest).
+    const player = await installWebPlayer(http, { guest: session.role === "guest" });
+    const { default: WebPlayerExtras } = await import("./WebPlayerExtras.svelte");
+    const extras = document.createElement("div");
+    document.body.append(extras);
+    mount(WebPlayerExtras, { target: extras, props: { player, http, guest: session.role === "guest" } });
     return true;
   }
   const { default: PairBrowser } = await import("./PairBrowser.svelte");

@@ -355,13 +355,6 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
     let service = DaemonService::new(ctx, bus.clone(), &data_dir);
     let tokens = discovery::load_or_create_tokens(&data_dir);
     let devices = Arc::new(tokens::TokenStore::open(&data_dir)?);
-    let remote_state = remote_http::RemoteState::new(
-        service.clone(),
-        devices.clone(),
-        remote::RemotePolicy {
-            remote_manage: config.remote_manage,
-        },
-    );
     let ui_dir = config
         .web_ui
         .clone()
@@ -372,6 +365,14 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         data_dir.clone(),
         devices.clone(),
         config.remote_manage,
+    );
+    let remote_state = remote_http::RemoteState::new(
+        service.clone(),
+        devices.clone(),
+        remote::RemotePolicy {
+            remote_manage: config.remote_manage,
+        },
+        web.signer(),
     );
     let loopback_tokens = Arc::new(tokens.clone());
     let app = http::router(

@@ -9121,7 +9121,8 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     const restorePlayback = async () => {
       playbackStartupError = null;
       try {
-        await timeStartupStep("playback.migrate", () => migrateNativePlayback(call, backupStartupReadStorage, {volume,shuffle:shuffleEnabled}, restored ? {queue:restored.snapshot(),position} : undefined));
+        // A browser player owns its own queue: there is no native store to migrate.
+        if (tauriApp()) await timeStartupStep("playback.migrate", () => migrateNativePlayback(call, backupStartupReadStorage, {volume,shuffle:shuffleEnabled}, restored ? {queue:restored.snapshot(),position} : undefined));
         if (disposed) return;
         await timeStartupStep("playback.nativeInit", () => nativeBridge.initialize(snapshot => {
           if (!disposed) applyNativeSnapshot(snapshot);
@@ -9135,8 +9136,8 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       }
     };
     const retryPlayback = () => { void restorePlayback(); };
-    if (tauriApp()) { retryPlaybackStartup = retryPlayback; retryPlayback(); }
-    // Browser sessions have no native engine to adopt yet (web playback is a later step).
+    if (tauriApp() || capabilities().webPlayback) { retryPlaybackStartup = retryPlayback; retryPlayback(); }
+    // Browser sessions without a web player have nothing to adopt.
     else if (desktop()) playbackControlsOwned = true;
     const deferred = (task: () => void) => afterStartup(() => { if (!disposed) task(); });
     if (playingTrack) void cacheCover(playingTrack);

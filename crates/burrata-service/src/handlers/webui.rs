@@ -55,7 +55,109 @@ pub(super) const NAMES: &[&str] = &[
     "remove_from_collection",
     "save_sidebar_layout",
     "playback_command",
+    "session_save",
+    "session_get",
 ];
+
+const SESSIONS_KEY: &str = "clientSessions.v1";
+const MAX_SESSIONS: usize = 20;
+const MAX_SESSION_BYTES: usize = 512 * 1024;
+const MAX_SESSION_QUEUE: usize = 1000;
+
+/// Save one device's browser-player session (queue, position, settings).
+/// Sessions are keyed by the device id the client chose and kept newest-first,
+/// at most [`MAX_SESSIONS`]; `session_get` hands the latest to another device.
+async fn session_save(ctx: &ServiceCtx, a: &Value) -> Result<Value, CommandError> {
+    let text = |name: &str, max: usize| -> Result<String, CommandError> {
+        a.get(name)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| {
+                !value.is_empty()
+                    && value.chars().count() <= max
+                    && !value.chars().any(char::is_control)
+            })
+            .map(str::to_owned)
+            .ok_or_else(|| {
+                CommandError::invalid_argument(format!(
+                    "{name} must be 1-{max} printable characters"
+                ))
+            })
+    };
+    let device_id = text("deviceId", 80)?;
+    let device_name = a
+        .get("deviceName")
+        .and_then(Value::as_str)
+        .map(|name| {
+            name.chars()
+                .filter(|c| !c.is_control())
+                .take(80)
+                .collect::<String>()
+        })
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or_else(|| "Browser".into());
+    let mut session = a
+        .get("session")
+        .cloned()
+        .filter(Value::is_object)
+        .ok_or_else(|| CommandError::invalid_argument("session must be an object"))?;
+    let queue_len = session
+        .get("queue")
+        .and_then(Value::as_array)
+        .map(Vec::len)
+        .ok_or_else(|| CommandError::invalid_argument("session.queue must be an array"))?;
+    if queue_len > MAX_SESSION_QUEUE {
+        return Err(CommandError::invalid_argument("session queue is too long"));
+    }
+    strip_file_fields(&mut session);
+    if session.to_string().len() > MAX_SESSION_BYTES {
+        return Err(CommandError::invalid_argument("session is too large"));
+    }
+    let _guard = ctx.mutations.lock().await;
+    let mut sessions = load_sessions(ctx)?;
+    sessions.retain(|entry| entry.get("deviceId").and_then(Value::as_str) != Some(&device_id));
+    let updated_at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    sessions.insert(
+        0,
+        json!({"deviceId": device_id, "deviceName": device_name, "updatedAt": updated_at, "session": session}),
+    );
+    sessions.truncate(MAX_SESSIONS);
+    ctx.store
+        .set_json_preference(SESSIONS_KEY, &Value::Array(sessions))
+        .map_err(failed)?;
+    Ok(json!({"deviceId": device_id, "updatedAt": updated_at}))
+}
+
+fn load_sessions(ctx: &ServiceCtx) -> Result<Vec<Value>, CommandError> {
+    Ok(
+        match ctx
+            .store
+            .get_json_preference(SESSIONS_KEY)
+            .map_err(failed)?
+        {
+            Some(Value::Array(entries)) => entries,
+            _ => Vec::new(),
+        },
+    )
+}
+
+/// The saved session of `deviceId`, or (without it) the most recent one saved
+/// by any device other than `excludeDeviceId`. `null` when there is none.
+fn session_get(ctx: &ServiceCtx, a: &Value) -> Result<Value, CommandError> {
+    let wanted = a.get("deviceId").and_then(Value::as_str);
+    let excluded = a.get("excludeDeviceId").and_then(Value::as_str);
+    let found = load_sessions(ctx)?.into_iter().find(|entry| {
+        let id = entry.get("deviceId").and_then(Value::as_str);
+        match wanted {
+            Some(wanted) => id == Some(wanted),
+            None => id != excluded,
+        }
+    });
+    Ok(found.map_or(Value::Null, |mut entry| {
+        strip_file_fields(&mut entry);
+        entry
+    }))
+}
 
 fn parse<T: DeserializeOwned>(a: &Value) -> Result<T, CommandError> {
     serde_json::from_value(a.clone()).map_err(|e| CommandError::invalid_argument(e.to_string()))
@@ -707,6 +809,8 @@ pub(super) fn call<'a>(
                     burrata_providers::sidebar_layout::save(&ctx.store, layout).map_err(failed)?;
                 to_json(saved)
             }
+            "session_save" => session_save(ctx, &a).await,
+            "session_get" => session_get(ctx, &a),
             "playback_command" => {
                 let mut command = a
                     .get("command")

@@ -38,6 +38,7 @@ pub struct RemoteState {
     devices: Arc<TokenStore>,
     policy: RemotePolicy,
     confirmations: Arc<Confirmations>,
+    signer: Arc<crate::stream::StreamSigner>,
 }
 
 impl RemoteState {
@@ -45,10 +46,12 @@ impl RemoteState {
         service: Arc<DaemonService>,
         devices: Arc<TokenStore>,
         policy: RemotePolicy,
+        signer: Arc<crate::stream::StreamSigner>,
     ) -> Self {
         Self {
             service,
             devices,
+            signer,
             policy,
             confirmations: Arc::new(Confirmations::default()),
         }
@@ -60,6 +63,10 @@ impl RemoteState {
         &self.service
     }
 
+    pub fn signer(&self) -> &Arc<crate::stream::StreamSigner> {
+        &self.signer
+    }
+
     pub fn device(&self, headers: &HeaderMap) -> Option<Device> {
         device(self, headers)
     }
@@ -67,9 +74,10 @@ impl RemoteState {
 
 pub fn router(bus: Arc<EventBus>, state: RemoteState) -> Router {
     let events_state = state.clone();
-    // Streaming accepts device tokens; cookie sessions for the web player come with U4.
+    // Streaming accepts device tokens, cookie sessions and signed links.
     let stream_service = state.service.clone();
     let stream_devices = state.devices.clone();
+    let stream_signer = state.signer.clone();
     let auth: events_http::Authenticator =
         Arc::new(move |headers| device(&events_state, headers).is_some());
     Router::new()
@@ -89,6 +97,7 @@ pub fn router(bus: Arc<EventBus>, state: RemoteState) -> Router {
         .merge(crate::stream::router(
             stream_service,
             crate::stream::device_authorizer(stream_devices),
+            stream_signer,
         ))
 }
 

@@ -1,4 +1,5 @@
 import { WEB_EMPTY_RESULTS, supportsOnWeb, toolFor } from "./http-commands";
+import type { PlaybackBackend } from "./playback-backend";
 import type { Transport, TransportCapabilities, TransportEvent, TransportHandler } from "./transport";
 
 /** Header every browser POST carries; a cross-site form cannot set it. */
@@ -57,6 +58,7 @@ export class HttpTransport implements Transport {
   private lastSeq: number | null = null;
   private streamTimer: ReturnType<typeof setTimeout> | null = null;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private playback: PlaybackBackend | null = null;
 
   constructor(private readonly options: HttpTransportOptions = {}) {
     this.base = (options.base ?? "").replace(/\/$/, "");
@@ -69,9 +71,52 @@ export class HttpTransport implements Transport {
     this.guest = guest;
   }
 
+  /**
+   * Route the player commands and native-playback events to a browser player
+   * (the daemon has no speaker to drive for a web client).
+   */
+  setPlayback(backend: PlaybackBackend | null): void {
+    this.playback = backend;
+  }
+
+  /** Mint signed stream/download URLs for a track (`<audio src>` cannot send headers). */
+  async signStream(trackId: string): Promise<{ url: string; downloadUrl: string; expiresInSeconds: number }> {
+    const response = await this.fetchImpl(`${this.base}/v1/stream/sign`, {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json", [CSRF_HEADER]: "1" },
+      body: JSON.stringify({ trackId }),
+    });
+    if (response.status === 401) this.options.onUnauthorized?.();
+    if (!response.ok) throw new WebCallError("Could not authorize audio for this track.", "FAILED", response.status);
+    const body = (await response.json()) as { url: string; downloadUrl: string; expiresInSeconds: number };
+    return { ...body, url: `${this.base}${body.url}`, downloadUrl: `${this.base}${body.downloadUrl}` };
+  }
+
+  /** A signed artwork URL for OS media controls, which cannot send the cookie. */
+  async signArtwork(key: string): Promise<string | null> {
+    if (/^(data:|blob:|https:)/.test(key)) return key;
+    const response = await this.fetchImpl(`${this.base}/v1/assets/artwork/sign`, {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json", [CSRF_HEADER]: "1" },
+      body: JSON.stringify({ keys: [key] }),
+    });
+    if (!response.ok) return null;
+    const body = (await response.json()) as { urls?: Record<string, string> };
+    const url = body.urls?.[key];
+    return url ? `${new URL(this.base || location.origin).origin}${url}` : null;
+  }
+
+  /** Call a registry tool directly (no UI command mapping). */
+  async callTool<T>(tool: string, args: Record<string, unknown> = {}): Promise<T> {
+    return this.invoke<T>(tool, args);
+  }
+
   capabilities(): TransportCapabilities {
     return {
       tauri: false,
+      webPlayback: this.playback !== null,
       fileDialogs: false,
       fileDrop: false,
       assetUrls: true,
@@ -93,6 +138,11 @@ export class HttpTransport implements Transport {
       (this.options.openWindow ?? ((target: string) => window.open(target, "_blank", "noopener,noreferrer")))(url);
       return undefined as T;
     }
+    if (this.playback) {
+      if (command === "playback_command") return (await this.playback.command(args.command as never)) as T;
+      if (command === "get_playback_snapshot") return this.playback.snapshot() as T;
+      if (command === "get_live_playback_estimates") return null as T;
+    }
     const mapping = toolFor(command);
     // Diagnostic seam for browser qualification runs: reports every command and whether the web client supports it.
     (globalThis as { __burrataCallLog?: (command: string, supported: boolean) => void }).__burrataCallLog?.(command, supportsOnWeb(command));
@@ -105,11 +155,16 @@ export class HttpTransport implements Transport {
         "UNSUPPORTED_ON_WEB",
       );
     }
+    const result = await this.invoke<unknown>(mapping.tool, withoutNulls(mapping.args ? mapping.args(args) : args));
+    return (mapping.result ? mapping.result(result) : result) as T;
+  }
+
+  private async invoke<T>(tool: string, args: Record<string, unknown>): Promise<T> {
     const response = await this.fetchImpl(`${this.base}/v1/call`, {
       method: "POST",
       credentials: "same-origin",
       headers: { "Content-Type": "application/json", [CSRF_HEADER]: "1" },
-      body: JSON.stringify({ name: mapping.tool, arguments: withoutNulls(mapping.args ? mapping.args(args) : args) }),
+      body: JSON.stringify({ name: tool, arguments: args }),
     });
     if (response.status === 401) this.options.onUnauthorized?.();
     let body: Envelope | null = null;
@@ -126,8 +181,7 @@ export class HttpTransport implements Transport {
         response.status,
       );
     }
-    const result = body.structuredContent?.result;
-    return (mapping.result ? mapping.result(result) : result) as T;
+    return body.structuredContent?.result as T;
   }
 
   /**
@@ -137,6 +191,9 @@ export class HttpTransport implements Transport {
    * subscriptions that changed it, resuming from the last seen sequence.
    */
   async listen<T>(event: string, handler: TransportHandler<T>): Promise<() => void> {
+    if (this.playback && (event === "native-playback-state" || event === "native-playback-position")) {
+      return this.playback.on(event, (payload) => (handler as TransportHandler<unknown>)({ event, id: 0, payload }));
+    }
     if (!this.sourceImpl) throw new Error("This browser cannot receive Burrata events.");
     const wrapper = handler as TransportHandler<unknown>;
     let subscribers = this.subscribers.get(event);

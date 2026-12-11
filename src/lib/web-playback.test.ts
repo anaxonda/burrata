@@ -1,0 +1,243 @@
+import { describe, expect, it, vi } from "vitest";
+import type { NativePlaybackSnapshot, Track } from "./types";
+import { WebPlaybackBackend, wantsAac, type WebPlaybackDeps } from "./web-playback";
+
+class FakeAudio {
+  src = "";
+  currentTime = 0;
+  duration = NaN;
+  paused = true;
+  volume = 1;
+  preload = "";
+  readyState = 4;
+  private handlers = new Map<string, Set<() => void>>();
+  addEventListener(name: string, handler: () => void) {
+    if (!this.handlers.has(name)) this.handlers.set(name, new Set());
+    this.handlers.get(name)!.add(handler);
+  }
+  fire(name: string) { for (const handler of this.handlers.get(name) ?? []) handler(); }
+  async play() { this.paused = false; this.fire("playing"); }
+  pause() { this.paused = true; }
+  load() {}
+  removeAttribute(name: string) { if (name === "src") this.src = ""; }
+}
+
+const track = (id: string, extra: Partial<Track> = {}): Track =>
+  ({ id, provider: "local", providerId: id, sourceUrl: id, title: `Title ${id}`, artist: "Artist", favorite: false, provenance: null, durationSeconds: 100, ...extra }) as Track;
+
+function setup(options: { transcoded?: boolean; mediaSession?: unknown; onPlayed?: WebPlaybackDeps["onPlayed"]; preferAac?: boolean } = {}) {
+  const audios: FakeAudio[] = [];
+  const fetchCalls: string[] = [];
+  const signStream = vi.fn(async (id: string) => ({ url: `/v1/stream/${id}?dev=d&exp=1&sig=s`, downloadUrl: `/v1/stream/${id}/download?dev=d`, expiresInSeconds: 3600 }));
+  const backend = new WebPlaybackBackend({
+    signStream,
+    createAudio: () => { const audio = new FakeAudio(); audios.push(audio); return audio as unknown as HTMLAudioElement; },
+    fetch: (async (url: string, init?: RequestInit) => {
+      fetchCalls.push(`${init?.method} ${url}`);
+      return new Response(null, { status: 200, headers: { "accept-ranges": options.transcoded ? "none" : "bytes", "x-burrata-duration": "100", "content-type": "audio/flac" } });
+    }) as unknown as typeof fetch,
+    mediaSession: (options.mediaSession ?? null) as MediaSession | null,
+    onPlayed: options.onPlayed,
+    preferAac: options.preferAac,
+  });
+  const states: NativePlaybackSnapshot[] = [];
+  backend.on("native-playback-state", (payload) => states.push(payload as NativePlaybackSnapshot));
+  return { backend, audios, fetchCalls, signStream, states };
+}
+const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+describe("WebPlaybackBackend", () => {
+  it("plays a queue through a signed URL and reports the native snapshot shape", async () => {
+    const { backend, audios, fetchCalls } = setup();
+    await backend.command({ action: "play", tracks: [track("a"), track("b")], index: 0 });
+    expect(audios[0].src).toBe("/v1/stream/a?dev=d&exp=1&sig=s");
+    expect(fetchCalls[0]).toBe("HEAD /v1/stream/a?dev=d&exp=1&sig=s");
+    const snapshot = backend.snapshot();
+    expect(snapshot).toMatchObject({ engine: "native", status: "playing", paused: false, trackId: "a", currentIndex: 0, duration: 100, canSeek: true });
+    expect(snapshot.queueEntryIds).toHaveLength(2);
+    expect(snapshot.queueEntryIds![0]).toBe(snapshot.entryId);
+  });
+
+  it("asks for AAC when the browser cannot play Opus in WebM", async () => {
+    const { backend, audios } = setup({ preferAac: true });
+    await backend.command({ action: "play", tracks: [track("a")], index: 0 });
+    expect(audios[0].src).toContain("format=aac");
+    expect(wantsAac("Mozilla/5.0 (Macintosh) AppleWebKit/605 Version/17 Safari/605")).toBe(true);
+    expect(wantsAac("Mozilla/5.0 Chrome/120 Safari/537")).toBe(false);
+    expect(wantsAac("Mozilla/5.0 (iPhone) AppleWebKit Version/17 Mobile Safari/604")).toBe(true);
+  });
+
+  it("seeks pass-through sources with currentTime and transcodes by restarting with ?start=", async () => {
+    const pass = setup();
+    await pass.backend.command({ action: "play", tracks: [track("a")], index: 0 });
+    await pass.backend.command({ action: "seek", position: 42 });
+    expect(pass.audios[0].currentTime).toBe(42);
+    expect(pass.audios[0].src).not.toContain("start=");
+
+    const transcoded = setup({ transcoded: true });
+    await transcoded.backend.command({ action: "play", tracks: [track("a")], index: 0 });
+    await transcoded.backend.command({ action: "seek", position: 30.5 });
+    expect(transcoded.audios[0].src).toContain("start=30.500");
+    transcoded.audios[0].currentTime = 2;
+    expect(transcoded.backend.snapshot().position).toBeCloseTo(32.5);
+  });
+
+  it("moves between tracks, preloads the next into the second element and swaps without a gap", async () => {
+    const { backend, audios, signStream } = setup();
+    await backend.command({ action: "play", tracks: [track("a"), track("b"), track("c")], index: 0 });
+    await settle();
+    expect(audios[1].src).toContain("/v1/stream/b");
+    const before = signStream.mock.calls.length;
+    await backend.command({ action: "next" });
+    expect(backend.snapshot().trackId).toBe("b");
+    expect(audios[1].paused).toBe(false);
+    expect(audios[0].src).toBe("");
+    // b was already signed and probed: nothing new was fetched for it.
+    expect(signStream.mock.calls.filter(([id]) => id === "b")).toHaveLength(1);
+    expect(signStream.mock.calls.length).toBeGreaterThanOrEqual(before);
+    await settle();
+    expect(audios[0].src).toContain("/v1/stream/c");
+  });
+
+  it("advances when a track ends, honours repeat modes and stops at the end", async () => {
+    const { backend, audios } = setup();
+    await backend.command({ action: "play", tracks: [track("a"), track("b")], index: 0 });
+    const active = () => audios.find((audio) => audio.src && !audio.paused)!;
+    active().fire("ended");
+    await settle();
+    expect(backend.snapshot().trackId).toBe("b");
+    active().fire("ended");
+    await settle();
+    expect(backend.snapshot()).toMatchObject({ status: "ended", paused: true, naturalQueueEnd: true });
+
+    await backend.command({ action: "repeat", mode: "all" });
+    await backend.command({ action: "select", index: 1 });
+    active().fire("ended");
+    await settle();
+    expect(backend.snapshot().trackId).toBe("a");
+
+    await backend.command({ action: "repeat", mode: "one" });
+    const again = active();
+    again.currentTime = 50;
+    again.fire("ended");
+    await settle();
+    expect(backend.snapshot().trackId).toBe("a");
+    expect(again.currentTime).toBe(0);
+  });
+
+  it("plays a full shuffle cycle without repeats and goes back through history", async () => {
+    const { backend } = setup();
+    const ids = ["a", "b", "c", "d"];
+    await backend.command({ action: "play", tracks: ids.map((id) => track(id)), index: 0 });
+    await backend.command({ action: "shuffle", enabled: true });
+    const seen = [backend.snapshot().trackId];
+    for (let i = 0; i < 3; i++) {
+      await backend.command({ action: "next" });
+      seen.push(backend.snapshot().trackId);
+    }
+    expect(new Set(seen).size).toBe(4);
+    await backend.command({ action: "previous" });
+    expect(backend.snapshot().trackId).toBe(seen[2]);
+  });
+
+  it("edits the queue: next, append, reorder, remove and tracks the current entry", async () => {
+    const { backend } = setup();
+    await backend.command({ action: "play", tracks: [track("a"), track("b")], index: 0 });
+    await backend.command({ action: "queue", tracks: [track("x")], mode: "next", origin: "userQueued" });
+    await backend.command({ action: "queue", tracks: [track("y")], mode: "append" });
+    let snapshot = backend.snapshot();
+    expect(snapshot.queue.map((t) => t.id)).toEqual(["a", "x", "b", "y"]);
+    expect(snapshot.queueUserQueuedEntryIds).toEqual([snapshot.queueEntryIds![1]]);
+    await backend.command({ action: "reorder", from: 3, to: 0 });
+    snapshot = backend.snapshot();
+    expect(snapshot.queue.map((t) => t.id)).toEqual(["y", "a", "x", "b"]);
+    expect(snapshot.currentIndex).toBe(1);
+    await backend.command({ action: "remove", index: 0 });
+    expect(backend.snapshot()).toMatchObject({ currentIndex: 0, trackId: "a" });
+    await backend.command({ action: "remove", index: 0 });
+    expect(backend.snapshot().trackId).toBe("x");
+  });
+
+  it("skips a track the server cannot stream, then reports failure when all fail", async () => {
+    const backend = new WebPlaybackBackend({
+      signStream: async (id) => ({ url: `/s/${id}`, downloadUrl: `/d/${id}`, expiresInSeconds: 3600 }),
+      createAudio: () => new FakeAudio() as unknown as HTMLAudioElement,
+      fetch: (async (url: string) => new Response(null, { status: url.endsWith("/bad") ? 404 : 200 })) as unknown as typeof fetch,
+      mediaSession: null,
+    });
+    await backend.command({ action: "play", tracks: [track("bad"), track("good")], index: 0 });
+    expect(backend.snapshot()).toMatchObject({ trackId: "good", status: "playing" });
+    const allBad = new WebPlaybackBackend({
+      signStream: async (id) => ({ url: `/s/${id}`, downloadUrl: `/d/${id}`, expiresInSeconds: 3600 }),
+      createAudio: () => new FakeAudio() as unknown as HTMLAudioElement,
+      fetch: (async () => new Response(null, { status: 404 })) as unknown as typeof fetch,
+      mediaSession: null,
+    });
+    await allBad.command({ action: "play", tracks: [track("bad"), track("worse")], index: 0 });
+    expect(allBad.snapshot()).toMatchObject({ status: "failed", paused: true });
+    expect(allBad.snapshot().playerMessage).toMatch(/no playable source/);
+  });
+
+  it("sets MediaSession metadata and routes lock-screen actions to the player", async () => {
+    const handlers = new Map<string, (details?: unknown) => void>();
+    const session = { metadata: null as unknown, playbackState: "none", setActionHandler: (name: string, handler: () => void) => handlers.set(name, handler), setPositionState: vi.fn() };
+    const Metadata = vi.fn(function (this: Record<string, unknown>, init: Record<string, unknown>) { Object.assign(this, init); });
+    vi.stubGlobal("MediaMetadata", Metadata);
+    const { backend } = setup({ mediaSession: session });
+    await backend.command({ action: "play", tracks: [track("a", { album: "Album" }), track("b")], index: 0 });
+    expect(session.metadata).toMatchObject({ title: "Title a", artist: "Artist", album: "Album" });
+    expect(session.playbackState).toBe("playing");
+    handlers.get("nexttrack")!();
+    await settle();
+    expect(backend.snapshot().trackId).toBe("b");
+    handlers.get("pause")!();
+    expect(backend.snapshot().paused).toBe(true);
+    expect(session.playbackState).toBe("paused");
+    handlers.get("play")!();
+    await settle();
+    expect(backend.snapshot().paused).toBe(false);
+    handlers.get("seekto")!({ seekTime: 12 });
+    await settle();
+    expect(backend.snapshot().position).toBe(12);
+    vi.unstubAllGlobals();
+  });
+
+  it("records a play after five seconds and exports/adopts sessions", async () => {
+    const played: string[] = [];
+    const { backend, audios } = setup({ onPlayed: (t) => played.push(t.id) });
+    await backend.command({ action: "play", tracks: [track("a"), track("b")], index: 1 });
+    audios[0].currentTime = 2;
+    audios[0].fire("timeupdate");
+    expect(played).toEqual([]);
+    audios[0].currentTime = 6;
+    audios[0].fire("timeupdate");
+    audios[0].fire("timeupdate");
+    expect(played).toEqual(["b"]);
+    const session = backend.exportSession();
+    expect(session).toMatchObject({ index: 1, repeat: "off", shuffle: false });
+    expect(session.position).toBeCloseTo(6);
+
+    const other = setup();
+    await other.backend.adopt({ ...session, position: 33 }, false);
+    expect(other.backend.snapshot()).toMatchObject({ trackId: "b", paused: true, status: "paused" });
+    expect(other.audios[0].currentTime).toBe(0);
+    other.audios[0].fire("loadedmetadata");
+    expect(other.audios[0].currentTime).toBe(33);
+    await other.backend.command({ action: "resume" });
+    expect(other.backend.snapshot().paused).toBe(false);
+  });
+
+  it("sets volume locally and emits state and position events", async () => {
+    const { backend, audios, states } = setup();
+    await backend.command({ action: "play", tracks: [track("a")], index: 0 });
+    await backend.command({ action: "volume", volume: 0.25 });
+    expect(audios[0].volume).toBe(0.25);
+    expect(backend.snapshot().volume).toBe(0.25);
+    const positions: unknown[] = [];
+    backend.on("native-playback-position", (event) => positions.push(event));
+    audios[0].currentTime = 3;
+    audios[0].fire("timeupdate");
+    expect(positions[0]).toMatchObject({ position: 3, generation: backend.snapshot().generation });
+    expect(states[states.length - 1].revision).toBeGreaterThan(states[0].revision);
+  });
+});

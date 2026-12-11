@@ -36,6 +36,7 @@ export const WEB_LOCAL_COMMANDS: readonly string[] = ["open_external_url"];
  */
 export const WEB_EMPTY_RESULTS: Readonly<Record<string, unknown>> = Object.freeze({
   get_diagnostics: [],
+  get_analysis_status_for_assets: [],
   sync_playlists: { synchronized: 0, warnings: [] },
 });
 

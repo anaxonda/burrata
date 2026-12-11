@@ -94,6 +94,56 @@ describe("HttpTransport.call", () => {
   });
 });
 
+describe("HttpTransport browser playback", () => {
+  it("answers player commands and native events from the browser player, not the server", async () => {
+    const fetchMock = vi.fn();
+    const http = new HttpTransport({ fetch: fetchMock });
+    const handlers = new Set<(payload: unknown) => void>();
+    const backend = {
+      snapshot: vi.fn(() => ({ status: "idle" })),
+      command: vi.fn(async () => undefined),
+      on: vi.fn((_event: string, handler: (payload: unknown) => void) => { handlers.add(handler); return () => handlers.delete(handler); }),
+      dispose: vi.fn(),
+    };
+    expect(http.capabilities().webPlayback).toBe(false);
+    http.setPlayback(backend as never);
+    expect(http.capabilities().webPlayback).toBe(true);
+    expect(await http.call("get_playback_snapshot")).toEqual({ status: "idle" });
+    await http.call("playback_command", { command: { action: "pause" } });
+    expect(backend.command).toHaveBeenCalledWith({ action: "pause" });
+    expect(await http.call("get_live_playback_estimates")).toBeNull();
+    const seen: unknown[] = [];
+    const stop = await http.listen("native-playback-state", (event) => seen.push(event));
+    for (const handler of handlers) handler({ revision: 3 });
+    expect(seen).toEqual([{ event: "native-playback-state", id: 0, payload: { revision: 3 } }]);
+    stop();
+    expect(handlers.size).toBe(0);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("mints signed stream URLs with the CSRF header, and signed artwork URLs", async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(reply({ url: "/v1/stream/t?dev=d&exp=1&sig=s", downloadUrl: "/v1/stream/t/download?dev=d&exp=1&sig=s", expiresInSeconds: 3600 }))
+      .mockResolvedValueOnce(reply({ urls: { "asset:1:h": "/v1/assets/artwork?key=asset%3A1%3Ah&exp=1&sig=s" } }));
+    const http = new HttpTransport({ fetch: fetchMock, base: "https://box:7443" });
+    const signed = await http.signStream("t");
+    expect(fetchMock.mock.calls[0][0]).toBe("https://box:7443/v1/stream/sign");
+    expect(fetchMock.mock.calls[0][1].headers["X-Burrata-Request"]).toBe("1");
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({ trackId: "t" });
+    expect(signed.url).toBe("https://box:7443/v1/stream/t?dev=d&exp=1&sig=s");
+    expect(signed.downloadUrl).toContain("/download?");
+    expect(await http.signArtwork("asset:1:h")).toBe("https://box:7443/v1/assets/artwork?key=asset%3A1%3Ah&exp=1&sig=s");
+    expect(await http.signArtwork("https://img.example/x.jpg")).toBe("https://img.example/x.jpg");
+  });
+
+  it("calls registry tools directly for session sync", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(reply(envelope({ deviceId: "d" })));
+    const http = new HttpTransport({ fetch: fetchMock });
+    expect(await http.callTool("session_save", { deviceId: "d", session: {} })).toEqual({ deviceId: "d" });
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({ name: "session_save", arguments: { deviceId: "d", session: {} } });
+  });
+});
+
 describe("HttpTransport.listen", () => {
   it("filters by name, wraps events and resumes with since after a hard close", async () => {
     FakeSource.all = [];

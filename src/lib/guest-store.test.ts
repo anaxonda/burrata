@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { GuestStore, HISTORY_LIMIT, downloadToThisDevice } from "./guest-store";
 
 const memory = () => {
@@ -47,7 +47,13 @@ describe("GuestStore", () => {
     expect(storage.map.size).toBe(0);
   });
 
-  it("download to this device is a stub until the stream endpoint exists", async () => {
-    await expect(downloadToThisDevice("x")).rejects.toThrow(/not available yet/);
+  it("downloads through a signed download URL the browser saves", async () => {
+    const save = vi.fn();
+    const sign = vi.fn(async (id: string) => ({ downloadUrl: `/v1/stream/${id}/download?dev=d&exp=1&sig=s` }));
+    await downloadToThisDevice("local:x", { sign, save });
+    expect(sign).toHaveBeenCalledWith("local:x");
+    expect(save).toHaveBeenCalledWith("/v1/stream/local:x/download?dev=d&exp=1&sig=s");
+    await expect(downloadToThisDevice("y", { sign: async () => { throw new Error("no"); }, save })).rejects.toThrow("no");
+    expect(save).toHaveBeenCalledTimes(1);
   });
 });

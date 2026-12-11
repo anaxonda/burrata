@@ -50,6 +50,8 @@ pub fn router(
 ) -> Router {
     let tokens = Arc::new(tokens);
     let stream_tokens = tokens.clone();
+    let stream_devices = devices.clone();
+    let stream_signer = remote.signer().clone();
     let stream_service = service.clone();
     let events_tokens = tokens.clone();
     let events_remote = remote.clone();
@@ -77,7 +79,8 @@ pub fn router(
         .merge(events_http::router(bus, auth))
         .merge(crate::stream::router(
             stream_service,
-            crate::stream::loopback_authorizer(stream_tokens),
+            crate::stream::loopback_authorizer(stream_tokens, stream_devices),
+            stream_signer,
         ))
 }
 

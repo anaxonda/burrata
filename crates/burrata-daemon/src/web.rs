@@ -234,6 +234,8 @@ pub struct Web {
     setup: std::sync::RwLock<Value>,
     /// HMAC key for signed artwork URLs.
     url_key: Vec<u8>,
+    /// Signed stream links (same key, its own context).
+    signer: Arc<crate::stream::StreamSigner>,
 }
 
 impl Web {
@@ -244,22 +246,32 @@ impl Web {
         remote_manage: bool,
     ) -> Arc<Self> {
         let data_dir_for_key = data_dir.clone();
+        let url_key = crate::secrets::url_hmac_key(&data_dir_for_key).unwrap_or_else(|_| {
+            // No writable secrets directory: sign with a per-process key
+            // (links die with the process, which is the safe failure).
+            let mut key = Uuid::new_v4().as_bytes().to_vec();
+            key.extend_from_slice(Uuid::new_v4().as_bytes());
+            key
+        });
         Arc::new(Self {
             ui_dir,
             data_dir,
+            signer: Arc::new(crate::stream::StreamSigner::new(
+                url_key.clone(),
+                devices.clone(),
+            )),
             devices,
             invites: Invitations::default(),
             remote_manage,
             urls: OnceLock::new(),
             setup: std::sync::RwLock::new(json!({"state":"pending"})),
-            url_key: crate::secrets::url_hmac_key(&data_dir_for_key).unwrap_or_else(|_| {
-                // No writable secrets directory: sign with a per-process key
-                // (links die with the process, which is the safe failure).
-                let mut key = Uuid::new_v4().as_bytes().to_vec();
-                key.extend_from_slice(Uuid::new_v4().as_bytes());
-                key
-            }),
+            url_key,
         })
+    }
+
+    /// Signs stream links; shared with the stream routes.
+    pub fn signer(&self) -> Arc<crate::stream::StreamSigner> {
+        self.signer.clone()
     }
 
     /// Publish the TLS chain status (`/v1/web/setup`).
@@ -381,7 +393,7 @@ pub fn csrf_header_present(headers: &HeaderMap) -> bool {
 }
 
 /// `Origin`, when sent, must be this host (a browser sends it on POSTs).
-fn same_origin(headers: &HeaderMap) -> bool {
+pub(crate) fn same_origin(headers: &HeaderMap) -> bool {
     let Some(origin) = headers.get(header::ORIGIN) else {
         return true;
     };
@@ -449,7 +461,8 @@ pub fn router(
         .route("/v1/web/setup", get(setup))
         .route("/v1/web/ca.crt", get(ca_certificate))
         .route("/v1/assets/artwork", get(artwork))
-        .route("/v1/assets/artwork/sign", post(sign_artwork));
+        .route("/v1/assets/artwork/sign", post(sign_artwork))
+        .route("/v1/stream/sign", post(sign_stream));
     if loopback.is_some() {
         router = router.route("/v1/web/invitations", post(create_invitation));
     }
@@ -841,6 +854,58 @@ async fn sign_artwork(
     json_response(
         StatusCode::OK,
         json!({"urls": urls, "expiresInSeconds": crate::artwork::SIGNED_TTL.as_secs()}),
+    )
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StreamSignBody {
+    track_id: String,
+}
+
+/// Mint 1-hour signed stream and download links for one track, bound to the
+/// caller's device, so `<audio src>` and a plain download link work without
+/// custom headers. Guests may mint them (they can stream and download).
+async fn sign_stream(
+    State(state): State<WebState>,
+    headers: HeaderMap,
+    body: Result<Json<StreamSignBody>, axum::extract::rejection::JsonRejection>,
+) -> Response {
+    if let Err(refusal) = reader_for_post(&state, &headers) {
+        return refusal;
+    }
+    let Ok(Json(body)) = body else {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "INVALID_ARGUMENT",
+            "expected {\"trackId\":\"...\"}",
+        );
+    };
+    if body.track_id.is_empty()
+        || body.track_id.len() > 300
+        || body.track_id.chars().any(char::is_control)
+    {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "INVALID_ARGUMENT",
+            "trackId must be 1-300 characters",
+        );
+    }
+    // A loopback discovery token has no device: its links are bound to a
+    // fixed marker; every other caller is its own device.
+    let device_id = match state.remote.device(&headers) {
+        Some(device) => device.id,
+        None => crate::stream::LOOPBACK_DEVICE.to_owned(),
+    };
+    let now = now_unix();
+    let signer = state.web.signer();
+    json_response(
+        StatusCode::OK,
+        json!({
+            "url": signer.sign(&body.track_id, &device_id, false, now),
+            "downloadUrl": signer.sign(&body.track_id, &device_id, true, now),
+            "expiresInSeconds": crate::stream::SIGNED_TTL.as_secs(),
+        }),
     )
 }
 

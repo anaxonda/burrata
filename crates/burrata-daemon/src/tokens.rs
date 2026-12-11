@@ -324,6 +324,21 @@ impl TokenStore {
         Some(device)
     }
 
+    /// The live (not revoked, not expired) device with this id. Used to
+    /// validate signed stream links; does not touch the last-used time.
+    pub fn lookup(&self, id: &str) -> Option<Device> {
+        let state = self.state.lock().ok()?;
+        let record = state.file.tokens.iter().find(|record| record.id == id)?;
+        if record.expires_at.is_some_and(|at| at <= Utc::now()) {
+            return None;
+        }
+        Some(Device {
+            id: record.id.clone(),
+            name: record.name.clone(),
+            tier: record.tier,
+        })
+    }
+
     /// Write pending last-used times.
     pub fn flush(&self) {
         if let Ok(mut state) = self.state.lock() {

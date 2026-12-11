@@ -37,6 +37,8 @@ export interface TransportCapabilities {
   web?: boolean;
   /** The browser session is a guest: server writes are refused and personal data stays in this browser. */
   guest?: boolean;
+  /** Audio plays in this browser (HTMLAudioElement), not on the daemon or a native engine. */
+  webPlayback?: boolean;
 }
 
 export interface Transport {

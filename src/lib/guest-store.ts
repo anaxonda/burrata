@@ -115,10 +115,28 @@ export class GuestStore {
 }
 
 /**
- * Stub for "Download to this device". TODO(U3): fetch the daemon's
- * `/v1/stream/{id}` (transcoded file) and save it with the File System Access
- * API or a blob download. The streaming endpoint does not exist yet.
+ * "Download to this device": ask the daemon for a signed download link (the
+ * transcoded or tagged file, named `Artist - Title.ext`) and let the browser
+ * save it. Nothing is written on the server.
  */
-export async function downloadToThisDevice(_trackId: string): Promise<never> {
-  throw new Error("Downloading to this device is not available yet (needs the audio stream endpoint).");
+export async function downloadToThisDevice(
+  trackId: string,
+  deps: {
+    sign: (trackId: string) => Promise<{ downloadUrl: string }>;
+    save?: (url: string) => void;
+  },
+): Promise<void> {
+  const { downloadUrl } = await deps.sign(trackId);
+  (deps.save ?? saveViaAnchor)(downloadUrl);
+}
+
+function saveViaAnchor(url: string): void {
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  // The response carries Content-Disposition: attachment, which names the file.
+  anchor.rel = "noopener";
+  anchor.style.display = "none";
+  document.body.append(anchor);
+  anchor.click();
+  anchor.remove();
 }

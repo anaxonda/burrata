@@ -29,6 +29,12 @@
 //!   `X-Burrata-Gain-Db` (track loudness gain when a verified measurement
 //!   exists). Query: `format=auto|source|opus|aac`, `start=<s>`, download only
 //!   `tags=0|1`.
+//! * Browsers: cookie sessions (owner and guest) are accepted for these GET
+//!   and HEAD requests (nothing here changes state; `SameSite=Strict` and the
+//!   same-origin rule apply). An `<audio>` element cannot send headers, so a
+//!   session also mints short-lived signed links with `POST /v1/stream/sign`
+//!   (see [`StreamSigner`]): HMAC over track, device, kind and expiry, valid
+//!   for one hour and only while the device token is still live.
 use crate::{service::DaemonService, tokens::Device};
 use axum::{
     body::Body,
@@ -40,7 +46,9 @@ use axum::{
 use burrata_core::models::Track;
 use bytes::Bytes;
 use futures_util::{Stream, StreamExt};
+use hmac::{Hmac, Mac};
 use serde::Deserialize;
+use sha2::Sha256;
 use std::{
     collections::HashMap,
     path::{Path as FsPath, PathBuf},
@@ -131,17 +139,127 @@ impl StreamLimits {
     }
 }
 
+/// Lifetime of a signed stream link.
+pub const SIGNED_TTL: Duration = Duration::from_secs(60 * 60);
+const SIGN_CONTEXT: &str = "burrata-stream-v1";
+/// Device id signed for callers that hold a loopback discovery token.
+pub const LOOPBACK_DEVICE: &str = "loopback";
+
+/// Mints and checks signed stream links (`?dev=&exp=&sig=`). The signature
+/// covers the track, the device and whether it is the download variant, so a
+/// link cannot be re-targeted; `format` and `start` stay free so a player can
+/// seek a transcode without asking for a new link.
+pub struct StreamSigner {
+    key: Vec<u8>,
+    devices: Arc<crate::tokens::TokenStore>,
+}
+
+impl StreamSigner {
+    pub fn new(key: Vec<u8>, devices: Arc<crate::tokens::TokenStore>) -> Self {
+        Self { key, devices }
+    }
+
+    fn mac(&self, id: &str, device: &str, download: bool, exp: u64) -> Hmac<Sha256> {
+        let mut mac = Hmac::<Sha256>::new_from_slice(&self.key).expect("HMAC accepts any key");
+        for part in [
+            SIGN_CONTEXT,
+            if download { "download" } else { "stream" },
+            id,
+            device,
+            &exp.to_string(),
+        ] {
+            mac.update(part.as_bytes());
+            mac.update(b"\n");
+        }
+        mac
+    }
+
+    /// The relative URL for `id`, valid until `now + SIGNED_TTL`.
+    pub fn sign(&self, id: &str, device: &str, download: bool, now: u64) -> String {
+        let exp = now + SIGNED_TTL.as_secs();
+        let sig: String = self
+            .mac(id, device, download, exp)
+            .finalize()
+            .into_bytes()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        let encoded: String = url::form_urlencoded::byte_serialize(id.as_bytes()).collect();
+        let tail = if download { "/download" } else { "" };
+        format!("/v1/stream/{encoded}{tail}?dev={device}&exp={exp}&sig={sig}")
+    }
+
+    fn verify(
+        &self,
+        id: &str,
+        query: &StreamQuery,
+        download: bool,
+        now: u64,
+    ) -> Result<Caller, SignedRefusal> {
+        let (Some(device), Some(exp), Some(sig)) = (
+            query.dev.as_deref(),
+            query
+                .exp
+                .as_deref()
+                .and_then(|text| text.parse::<u64>().ok()),
+            query.sig.as_deref(),
+        ) else {
+            return Err(SignedRefusal::Invalid);
+        };
+        let provided: Option<Vec<u8>> = (sig.len() % 2 == 0 && sig.is_ascii())
+            .then(|| {
+                (0..sig.len())
+                    .step_by(2)
+                    .map(|i| u8::from_str_radix(&sig[i..i + 2], 16).ok())
+                    .collect()
+            })
+            .flatten();
+        let provided = provided.ok_or(SignedRefusal::Invalid)?;
+        self.mac(id, device, download, exp)
+            .verify_slice(&provided)
+            .map_err(|_| SignedRefusal::Invalid)?;
+        if exp < now {
+            return Err(SignedRefusal::Expired);
+        }
+        if exp > now + SIGNED_TTL.as_secs() + 60 {
+            return Err(SignedRefusal::Invalid);
+        }
+        if device == LOOPBACK_DEVICE {
+            return Ok(Caller {
+                key: "loopback:signed".into(),
+                device: None,
+            });
+        }
+        // Revoking (or expiring) the device ends its links at once.
+        let device = self.devices.lookup(device).ok_or(SignedRefusal::Invalid)?;
+        Ok(Caller {
+            key: format!("device:{}", device.id),
+            device: Some(device),
+        })
+    }
+}
+
+enum SignedRefusal {
+    Expired,
+    Invalid,
+}
+
 #[derive(Clone)]
 struct StreamState {
     service: Arc<DaemonService>,
     auth: Authorizer,
+    signer: Arc<StreamSigner>,
 }
 
-pub fn router(service: Arc<DaemonService>, auth: Authorizer) -> Router {
+pub fn router(service: Arc<DaemonService>, auth: Authorizer, signer: Arc<StreamSigner>) -> Router {
     Router::new()
         .route("/v1/stream/{id}", get(stream_handler))
         .route("/v1/stream/{id}/download", get(download_handler))
-        .with_state(StreamState { service, auth })
+        .with_state(StreamState {
+            service,
+            auth,
+            signer,
+        })
 }
 
 #[derive(Deserialize, Default)]
@@ -149,6 +267,9 @@ struct StreamQuery {
     format: Option<String>,
     start: Option<String>,
     tags: Option<String>,
+    dev: Option<String>,
+    exp: Option<String>,
+    sig: Option<String>,
 }
 
 async fn stream_handler(
@@ -484,8 +605,26 @@ async fn serve(
     headers: HeaderMap,
     download: bool,
 ) -> Response<Body> {
-    let Some(caller) = (state.auth)(&headers) else {
-        return error(StatusCode::UNAUTHORIZED, "UNAUTHORIZED", "Unauthorized");
+    let caller = if query.sig.is_some() {
+        let now = chrono::Utc::now().timestamp().max(0) as u64;
+        match state.signer.verify(&id, &query, download, now) {
+            Ok(caller) => caller,
+            Err(SignedRefusal::Expired) => {
+                return error(
+                    StatusCode::FORBIDDEN,
+                    "LINK_EXPIRED",
+                    "this link has expired",
+                )
+            }
+            Err(SignedRefusal::Invalid) => {
+                return error(StatusCode::FORBIDDEN, "FORBIDDEN", "invalid link")
+            }
+        }
+    } else {
+        match (state.auth)(&headers) {
+            Some(caller) => caller,
+            None => return error(StatusCode::UNAUTHORIZED, "UNAUTHORIZED", "Unauthorized"),
+        }
     };
     let service = state.service;
     if let Err(wait) = service.stream.admit(&caller.key) {
@@ -1139,31 +1278,56 @@ fn content_disposition(artist: &str, title: &str, extension: &str) -> HeaderValu
 }
 
 /// Authorizer for the loopback listener: the discovery tokens, same rules as
-/// `/v1/call`.
-pub fn loopback_authorizer(tokens: Arc<crate::http::Tokens>) -> Authorizer {
+/// `/v1/call`, or a web cookie session from an allowed (loopback) origin.
+pub fn loopback_authorizer(
+    tokens: Arc<crate::http::Tokens>,
+    devices: Arc<crate::tokens::TokenStore>,
+) -> Authorizer {
     Arc::new(move |headers| {
-        burrata_service::auth::credential_principal(headers, &tokens.full, &tokens.read_only, false)
-            .map(|principal| Caller {
+        if let Some(principal) = burrata_service::auth::credential_principal(
+            headers,
+            &tokens.full,
+            &tokens.read_only,
+            false,
+        ) {
+            return Some(Caller {
                 key: format!("loopback:{principal:?}"),
                 device: None,
-            })
+            });
+        }
+        if headers.contains_key(header::AUTHORIZATION)
+            || !burrata_service::auth::origin_allowed(headers, false)
+        {
+            return None;
+        }
+        cookie_caller(&devices, headers)
     })
 }
 
 /// Authorizer for the network listener: any minted device token (every tier
-/// includes read).
+/// includes read), or a web cookie session from the same origin.
 pub fn device_authorizer(devices: Arc<crate::tokens::TokenStore>) -> Authorizer {
     Arc::new(move |headers| {
-        let token = headers
-            .get(header::AUTHORIZATION)?
-            .to_str()
-            .ok()?
-            .strip_prefix("Bearer ")?;
-        let device = devices.authenticate(token)?;
-        Some(Caller {
-            key: format!("device:{}", device.id),
-            device: Some(device),
-        })
+        if let Some(value) = headers.get(header::AUTHORIZATION) {
+            let token = value.to_str().ok()?.strip_prefix("Bearer ")?;
+            let device = devices.authenticate(token)?;
+            return Some(Caller {
+                key: format!("device:{}", device.id),
+                device: Some(device),
+            });
+        }
+        if !crate::web::same_origin(headers) {
+            return None;
+        }
+        cookie_caller(&devices, headers)
+    })
+}
+
+fn cookie_caller(devices: &crate::tokens::TokenStore, headers: &HeaderMap) -> Option<Caller> {
+    let device = devices.authenticate(&crate::web::session_cookie(headers)?)?;
+    Some(Caller {
+        key: format!("device:{}", device.id),
+        device: Some(device),
     })
 }
 

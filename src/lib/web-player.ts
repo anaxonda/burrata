@@ -1,0 +1,97 @@
+import { GuestStore } from "./guest-store";
+import type { HttpTransport } from "./http-transport";
+import type { ClientSession, SavedClientSession } from "./playback-backend";
+import type { Track } from "./types";
+import { WebPlaybackBackend, wantsAac } from "./web-playback";
+
+const DEVICE_KEY = "burrata.web.deviceId";
+const GUEST_SESSION_KEY = "burrata.guest.session.v1";
+const SAVE_DELAY_MS = 1500;
+
+/** A stable id for this browser profile (keys its session on the daemon). */
+export function browserDeviceId(storage: Pick<Storage, "getItem" | "setItem"> = localStorage): string {
+  let id = storage.getItem(DEVICE_KEY);
+  if (!id) {
+    id = crypto.randomUUID();
+    storage.setItem(DEVICE_KEY, id);
+  }
+  return id;
+}
+
+export function browserDeviceName(userAgent: string = navigator.userAgent): string {
+  const browser = /Edg\//.test(userAgent) ? "Edge" : /Firefox\//.test(userAgent) ? "Firefox" : /Chrome\/|CriOS\//.test(userAgent) ? "Chrome" : /Safari\//.test(userAgent) ? "Safari" : "Browser";
+  const os = /Android/.test(userAgent) ? "Android" : /iPhone|iPad/.test(userAgent) ? "iOS" : /Mac OS X/.test(userAgent) ? "Mac" : /Windows/.test(userAgent) ? "Windows" : /Linux/.test(userAgent) ? "Linux" : "";
+  return os ? `${browser} on ${os}` : browser;
+}
+
+export interface WebPlayer {
+  backend: WebPlaybackBackend;
+  deviceId: string;
+  /** The most recent session saved by another of the owner's devices. */
+  otherSession(): Promise<SavedClientSession | null>;
+  /** Take over that session and start playing. */
+  continueHere(saved: SavedClientSession): Promise<void>;
+}
+
+/** The browser player for the current session, with its queue synced to the right place. */
+export async function installWebPlayer(http: HttpTransport, options: { guest: boolean; storage?: Storage }): Promise<WebPlayer> {
+  const storage = options.storage ?? localStorage;
+  const deviceId = browserDeviceId(storage);
+  const deviceName = browserDeviceName();
+  const guestStore = new GuestStore(storage);
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let latest: ClientSession | null = null;
+  const flush = () => {
+    timer = null;
+    const session = latest;
+    latest = null;
+    if (!session) return;
+    if (options.guest) {
+      // Guests change nothing on the server: queue and position stay in this browser.
+      try { storage.setItem(GUEST_SESSION_KEY, JSON.stringify(session)); } catch { /* storage full */ }
+    } else {
+      void http.callTool("session_save", { deviceId, deviceName, session }).catch(() => {});
+    }
+  };
+  const backend = new WebPlaybackBackend({
+    signStream: (trackId) => http.signStream(trackId),
+    artworkUrl: (track: Track) => (track.artworkUrl ? http.signArtwork(track.artworkUrl) : null),
+    preferAac: wantsAac(),
+    onPlayed: (track) => { if (options.guest) guestStore.recordPlay(track.id); },
+    onSessionChange: (session) => {
+      latest = session;
+      timer ??= setTimeout(flush, SAVE_DELAY_MS);
+    },
+  });
+  http.setPlayback(backend);
+  // Diagnostic seam for browser qualification runs (read-only).
+  (globalThis as { __burrataWebPlayer?: unknown }).__burrataWebPlayer = { diagnostics: () => backend.diagnostics(), snapshot: () => backend.snapshot() };
+  window.addEventListener("pagehide", () => { if (timer) { clearTimeout(timer); flush(); } });
+
+  // Resume this browser's own last session, paused.
+  try {
+    let saved: ClientSession | null = null;
+    if (options.guest) {
+      saved = JSON.parse(storage.getItem(GUEST_SESSION_KEY) ?? "null");
+    } else {
+      saved = (await http.callTool<SavedClientSession | null>("session_get", { deviceId }))?.session ?? null;
+    }
+    if (saved && Array.isArray(saved.queue) && saved.queue.length) await backend.adopt(saved, false);
+  } catch {
+    /* no saved session */
+  }
+
+  return {
+    backend,
+    deviceId,
+    otherSession: async () => {
+      if (options.guest) return null;
+      try {
+        return await http.callTool<SavedClientSession | null>("session_get", { excludeDeviceId: deviceId });
+      } catch {
+        return null;
+      }
+    },
+    continueHere: (saved) => backend.adopt(saved.session, true),
+  };
+}

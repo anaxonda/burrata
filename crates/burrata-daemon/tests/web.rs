@@ -942,3 +942,248 @@ async fn the_https_listener_serves_the_ui_and_sets_secure_cookies() {
     assert_eq!(no_header.status(), 403);
     daemon.shutdown().await;
 }
+
+fn seed_flac(w: &Web, id: &str, bytes: &[u8]) {
+    use burrata_core::models::{LocalAsset, Track};
+    let path = w._dir.path().join(format!("{id}.flac"));
+    std::fs::write(&path, bytes).unwrap();
+    let path = path.to_string_lossy().into_owned();
+    let item = Track {
+        id: format!("local:{id}"),
+        provider: "local".into(),
+        provider_id: id.into(),
+        source_url: format!("local:{id}"),
+        title: "Song".into(),
+        artist: "Artist".into(),
+        duration_seconds: Some(4.0),
+        local_path: Some(path.clone()),
+        local_availability: "available".into(),
+        ..Default::default()
+    };
+    let store = &w.daemon.service.ctx.store;
+    store.save_track(&item).unwrap();
+    store
+        .save_asset(&LocalAsset {
+            id: format!("asset-{id}"),
+            recording_id: format!("local:{id}"),
+            path,
+            hash: format!("{:x}", Sha256::digest(bytes)),
+            source_codec: "flac".into(),
+            final_codec: "flac".into(),
+            source_bitrate: None,
+            final_bitrate: None,
+            sample_rate: None,
+            channels: None,
+            bit_depth: None,
+            duration_seconds: Some(4.0),
+            size_bytes: Some(bytes.len() as u64),
+            bitrate_origin: None,
+            processing: "none".into(),
+            track: item,
+        })
+        .unwrap();
+}
+
+fn fake_flac(len: usize) -> Vec<u8> {
+    let mut bytes = b"fLaC".to_vec();
+    bytes.extend((0..len).map(|i| (i % 251) as u8));
+    bytes
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cookie_sessions_stream_and_signed_stream_urls_need_no_headers() {
+    let w = web(true, false).await;
+    let bytes = fake_flac(2000);
+    seed_flac(&w, "c1", &bytes);
+    seed_flac(&w, "c2", &fake_flac(500));
+    let guest = w.pair("guest", json!({})).await;
+
+    // A cookie session streams with a plain GET (no custom header: an <audio>
+    // element cannot send one), but never from another origin.
+    let ok = w
+        .req(Method::GET, "/v1/stream/local:c1")
+        .header(header::COOKIE, &guest)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ok.status(), 200);
+    assert_eq!(ok.bytes().await.unwrap().to_vec(), bytes);
+    let foreign = w
+        .req(Method::GET, "/v1/stream/local:c1")
+        .header(header::COOKIE, &guest)
+        .header(header::ORIGIN, "https://evil.example")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(foreign.status(), 401);
+    let anonymous = w
+        .req(Method::GET, "/v1/stream/local:c1")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(anonymous.status(), 401);
+
+    // Minting: credential and CSRF header required, bad ids refused.
+    let sign = json!({"trackId": "local:c1"});
+    let no_credential = w
+        .req(Method::POST, "/v1/stream/sign")
+        .json(&sign)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(no_credential.status(), 401);
+    let no_csrf = w
+        .req(Method::POST, "/v1/stream/sign")
+        .header(header::COOKIE, &guest)
+        .json(&sign)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(no_csrf.status(), 403);
+    let bad = w
+        .browser_post("/v1/stream/sign", Some(&guest))
+        .json(&json!({"trackId": ""}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad.status(), 400);
+    let minted: Value = w
+        .browser_post("/v1/stream/sign", Some(&guest))
+        .json(&sign)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(minted["expiresInSeconds"], 3600);
+    let url = minted["url"].as_str().unwrap().to_owned();
+    let download = minted["downloadUrl"].as_str().unwrap().to_owned();
+    assert!(
+        url.starts_with("/v1/stream/local%3Ac1?dev=")
+            || url.starts_with("/v1/stream/local:c1?dev="),
+        "{url}"
+    );
+    assert!(!url.contains(w._dir.path().to_str().unwrap()));
+
+    // The signature is the credential: no cookie, no header, with Range.
+    let signed = w.req(Method::GET, &url).send().await.unwrap();
+    assert_eq!(signed.status(), 200);
+    assert_eq!(signed.bytes().await.unwrap().to_vec(), bytes);
+    let ranged = w
+        .req(Method::GET, &url)
+        .header(header::RANGE, "bytes=10-19")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ranged.status(), 206);
+    assert_eq!(ranged.bytes().await.unwrap().to_vec(), bytes[10..20]);
+    let attachment = w.req(Method::GET, &download).send().await.unwrap();
+    assert_eq!(attachment.status(), 200);
+    assert!(attachment.headers()[header::CONTENT_DISPOSITION]
+        .to_str()
+        .unwrap()
+        .starts_with("attachment"));
+
+    // Not re-targetable: another track, the other variant, a flipped
+    // signature, a changed expiry or device, half a link.
+    let other_track = url.replace("c1", "c2");
+    let as_download = url
+        .replace("/v1/stream/local:c1", "/v1/stream/local:c1/download")
+        .replace("/v1/stream/local%3Ac1", "/v1/stream/local%3Ac1/download");
+    let flipped = {
+        let sig = url.rsplit("sig=").next().unwrap();
+        let mut chars: Vec<char> = sig.chars().collect();
+        chars[0] = if chars[0] == '0' { '1' } else { '0' };
+        url.replace(sig, &chars.into_iter().collect::<String>())
+    };
+    let longer = {
+        let exp = url.split("exp=").nth(1).unwrap().split('&').next().unwrap();
+        url.replace(
+            &format!("exp={exp}"),
+            &format!("exp={}", exp.parse::<u64>().unwrap() + 7200),
+        )
+    };
+    let other_device = url.replace("dev=", "dev=x");
+    let no_sig = url.split("&sig=").next().unwrap().to_owned();
+    for bad in [other_track, as_download, flipped, longer, other_device] {
+        let response = w.req(Method::GET, &bad).send().await.unwrap();
+        assert_eq!(response.status(), 403, "{bad}");
+    }
+    // Without `sig` it is an ordinary credential-less request.
+    assert_eq!(
+        w.req(Method::GET, &no_sig).send().await.unwrap().status(),
+        401
+    );
+
+    // Revoking the device ends its links at once.
+    let device = url
+        .split("dev=")
+        .nth(1)
+        .unwrap()
+        .split('&')
+        .next()
+        .unwrap()
+        .to_owned();
+    w.daemon.devices.revoke(&device).unwrap();
+    assert_eq!(w.req(Method::GET, &url).send().await.unwrap().status(), 403);
+    w.daemon.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn owner_sessions_save_and_hand_over_between_devices() {
+    let w = web(true, false).await;
+    let owner = w.pair("owner", json!({})).await;
+    let guest = w.pair("guest", json!({})).await;
+    let session = json!({"queue":[{"id":"local:c1","title":"A","artist":"B"}],"index":0,"position":12.5,"repeat":"off","shuffle":false,"volume":1});
+    let (status, saved) = w
+        .call(
+            &owner,
+            "session_save",
+            json!({"deviceId":"dev-a","deviceName":"Chrome on Linux","session":session}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    let (_, other) = w
+        .call(&owner, "session_get", json!({"excludeDeviceId":"dev-b"}))
+        .await;
+    assert_eq!(
+        other["structuredContent"]["result"]["deviceName"],
+        "Chrome on Linux"
+    );
+    assert_eq!(
+        other["structuredContent"]["result"]["session"]["position"],
+        12.5
+    );
+    // The device itself is excluded from "continue on another device".
+    let (_, own_excluded) = w
+        .call(&owner, "session_get", json!({"excludeDeviceId":"dev-a"}))
+        .await;
+    assert!(
+        own_excluded["structuredContent"]["result"].is_null(),
+        "{own_excluded}"
+    );
+    let (_, by_id) = w
+        .call(&owner, "session_get", json!({"deviceId":"dev-a"}))
+        .await;
+    assert_eq!(by_id["structuredContent"]["result"]["session"]["index"], 0);
+    // Oversized or malformed sessions are refused.
+    let (_, bad) = w
+        .call(
+            &owner,
+            "session_save",
+            json!({"deviceId":"dev-a","session":{"queue":"no"}}),
+        )
+        .await;
+    assert_eq!(bad["isError"], json!(true), "{bad}");
+    // Guests are read tier: they cannot write the server (their queue stays in the browser).
+    let (_, refused) = w
+        .call(
+            &guest,
+            "session_save",
+            json!({"deviceId":"g","session":session}),
+        )
+        .await;
+    assert_eq!(refused["isError"], json!(true), "{refused}");
+    w.daemon.shutdown().await;
+}

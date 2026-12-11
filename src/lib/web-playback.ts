@@ -1,0 +1,846 @@
+import type { NativeCommand } from "./native-playback";
+import type { ClientSession, PlaybackBackend, PlaybackEventName } from "./playback-backend";
+import type { NativePlaybackSnapshot, Track } from "./types";
+
+/** A signed, short-lived pair of URLs for one track (see `POST /v1/stream/sign`). */
+export interface SignedStream {
+  url: string;
+  downloadUrl: string;
+  expiresInSeconds: number;
+}
+
+export interface WebPlaybackDeps {
+  signStream(trackId: string): Promise<SignedStream>;
+  /** A URL the OS media controls can load for this track's artwork, when any. */
+  artworkUrl?(track: Track): Promise<string | null> | string | null;
+  /** Safari cannot play Opus in WebM: ask the daemon for AAC instead. */
+  preferAac?: boolean;
+  createAudio?(): HTMLAudioElement;
+  fetch?: typeof fetch;
+  mediaSession?: MediaSession | null;
+  /** A track has played for a few seconds (guests record it in their own browser). */
+  onPlayed?(track: Track): void;
+  /** The queue, position or settings changed (debounced by the caller). */
+  onSessionChange?(session: ClientSession): void;
+  now?(): number;
+}
+
+interface StreamInfo {
+  /** The daemon cannot serve byte ranges: seek by restarting with `?start=`. */
+  transcoded: boolean;
+  duration: number | null;
+  mimeType: string | null;
+}
+
+interface Slot {
+  audio: HTMLAudioElement;
+  entryId: string | null;
+  baseUrl: string;
+  info: StreamInfo | null;
+  /** Seconds the stream starts at (transcodes restarted with `?start=`). */
+  offset: number;
+  loading: Promise<boolean> | null;
+}
+
+const SIGN_REFRESH_MARGIN_MS = 5 * 60_000;
+const PLAYED_AFTER_SECONDS = 5;
+const SESSION_POSITION_INTERVAL_MS = 5_000;
+
+const clampVolume = (value: number) => (Number.isFinite(value) ? Math.min(1, Math.max(0, value)) : 1);
+const newId = () => crypto.randomUUID();
+
+/** Safari (and every iOS browser) cannot play Opus in WebM. */
+export function wantsAac(userAgent: string = typeof navigator === "undefined" ? "" : navigator.userAgent): boolean {
+  return /Safari\//.test(userAgent) && !/Chrome\/|Chromium\/|CriOS\/|Android/.test(userAgent) || /iPhone|iPad|iPod/.test(userAgent);
+}
+
+/**
+ * Browser playback: the queue, shuffle and repeat live here; audio comes from
+ * the daemon's `/v1/stream/{id}` through two HTMLAudioElements (the second
+ * preloads the next track for a near-gapless handover). It speaks the same
+ * snapshot and event protocol as the native engine so the UI is unchanged.
+ */
+export class WebPlaybackBackend implements PlaybackBackend {
+  private queue: Track[] = [];
+  private entryIds: string[] = [];
+  private userQueued = new Set<string>();
+  private index = -1;
+  private contextName: string | null = null;
+  private status: NativePlaybackSnapshot["status"] = "idle";
+  private paused = true;
+  private message = "";
+  private volume = 1;
+  private shuffle = false;
+  private repeat: "off" | "all" | "one" = "off";
+  private revision = 1;
+  private queueRevision = 1;
+  private generation = 0;
+  private seekSerial = 0;
+  private naturalQueueEnd = false;
+  private lastPosition = 0;
+  private lastDuration = 0;
+  private played = new Set<string>();
+  private history: string[] = [];
+  private plannedNext: string | null = null;
+  private consecutiveFailures = 0;
+  private recordedGeneration = -1;
+  private lastSessionEmit = 0;
+  private readonly listeners = new Map<PlaybackEventName, Set<(payload: unknown) => void>>();
+  private readonly signed = new Map<string, SignedStream & { expiresAt: number }>();
+  private current: Slot;
+  private standby: Slot;
+  private disposed = false;
+  private readonly fetchImpl: typeof fetch;
+  private readonly now: () => number;
+
+  constructor(private readonly deps: WebPlaybackDeps) {
+    this.fetchImpl = deps.fetch ?? ((...args) => fetch(...args));
+    this.now = deps.now ?? (() => Date.now());
+    this.current = this.makeSlot();
+    this.standby = this.makeSlot();
+    this.installMediaSession();
+  }
+
+  // ------------------------------------------------------------ interface
+
+  on(event: PlaybackEventName, handler: (payload: unknown) => void): () => void {
+    let set = this.listeners.get(event);
+    if (!set) this.listeners.set(event, (set = new Set()));
+    set.add(handler);
+    return () => set!.delete(handler);
+  }
+
+  snapshot(): NativePlaybackSnapshot {
+    const track = this.queue[this.index] ?? null;
+    const entryId = this.entryIds[this.index] ?? null;
+    return {
+      handoffId: null,
+      failure: null,
+      engine: "native",
+      revision: this.revision,
+      naturalQueueEnd: this.naturalQueueEnd,
+      diagnostics: {},
+      generation: this.generation,
+      seekSerial: this.seekSerial,
+      status: this.status,
+      trackId: track?.id ?? null,
+      entryId,
+      transition: null,
+      track,
+      candidate: null,
+      queue: [...this.queue],
+      queueRevision: this.queueRevision,
+      queueEntryIds: [...this.entryIds],
+      queueUserQueuedEntryIds: this.entryIds.filter((id) => this.userQueued.has(id)),
+      queueContextName: this.contextName,
+      queueSource: null,
+      queueUndo: null,
+      currentIndex: Math.max(0, this.index),
+      paused: this.paused,
+      position: this.position(),
+      duration: this.duration(),
+      volume: this.volume,
+      canSeek: true,
+      canVolume: true,
+      shuffle: this.shuffle,
+      repeat: this.repeat,
+      playerMessage: this.message,
+      quality: { mimeType: this.current.info?.mimeType ?? undefined, sourceKind: "stream" },
+      chapter: null,
+    };
+  }
+
+  /** Read-only view of the active audio element, for browser qualification runs. */
+  diagnostics(): { src: string; paused: boolean; currentTime: number; readyState: number; duration: number; volume: number; standbySrc: string; mediaTitle: string | null } {
+    const audio = this.current.audio;
+    return {
+      src: audio.src,
+      paused: audio.paused,
+      currentTime: audio.currentTime,
+      readyState: audio.readyState,
+      duration: audio.duration,
+      volume: audio.volume,
+      standbySrc: this.standby.audio.src,
+      mediaTitle: (this.mediaSession()?.metadata as MediaMetadata | null)?.title ?? null,
+    };
+  }
+
+  exportSession(): ClientSession {
+    return {
+      queue: [...this.queue],
+      index: this.index,
+      position: this.position(),
+      repeat: this.repeat,
+      shuffle: this.shuffle,
+      volume: this.volume,
+      contextName: this.contextName,
+    };
+  }
+
+  /** Take over a session from another device (or a saved one), optionally playing it. */
+  async adopt(session: ClientSession, play: boolean): Promise<void> {
+    const queue = Array.isArray(session.queue) ? session.queue : [];
+    this.queue = queue;
+    this.entryIds = queue.map(newId);
+    this.userQueued.clear();
+    this.index = queue.length ? Math.min(Math.max(0, session.index), queue.length - 1) : -1;
+    this.repeat = session.repeat === "all" || session.repeat === "one" ? session.repeat : "off";
+    this.shuffle = Boolean(session.shuffle);
+    this.volume = clampVolume(session.volume ?? this.volume);
+    this.contextName = session.contextName ?? null;
+    this.resetOrder();
+    this.queueRevision++;
+    if (this.index < 0) {
+      this.stopAudio();
+      this.status = "idle";
+      this.paused = true;
+      this.publish();
+      return;
+    }
+    await this.load(this.index, { position: Math.max(0, session.position ?? 0), autoplay: play });
+  }
+
+  async command(command: NativeCommand): Promise<NativePlaybackSnapshot | void> {
+    switch (command.action) {
+      case "play": {
+        const tracks = command.tracks ?? [];
+        if (!tracks.length) return;
+        this.queue = [...tracks];
+        this.entryIds = tracks.map(newId);
+        this.userQueued.clear();
+        this.contextName = command.contextName ?? null;
+        this.queueRevision++;
+        this.resetOrder();
+        const index = Math.min(Math.max(0, command.index ?? 0), tracks.length - 1);
+        await this.load(index, { position: command.position ?? 0, autoplay: true });
+        return;
+      }
+      case "queue":
+        return this.queueTracks(command);
+      case "restore_queue":
+        return;
+      case "next":
+        await this.advance(true);
+        return;
+      case "previous":
+        await this.previous();
+        return;
+      case "select":
+        if (command.index >= 0 && command.index < this.queue.length) {
+          await this.load(command.index, { position: 0, autoplay: true, remember: true });
+        }
+        return;
+      case "remove":
+        return this.removeEntries([command.index]);
+      case "remove_many":
+        return this.removeEntries(command.indices);
+      case "reorder":
+        return this.reorder(command.from, command.to);
+      case "sort_upcoming":
+        return;
+      case "pause":
+        this.pause();
+        return;
+      case "resume":
+        await this.resume();
+        return;
+      case "stop":
+        this.stop();
+        return;
+      case "seek":
+        await this.seek(command.position);
+        return;
+      case "volume":
+        this.volume = clampVolume(command.volume);
+        this.applyVolume();
+        this.publish(false);
+        return;
+      case "shuffle":
+        this.shuffle = command.enabled;
+        this.resetOrder();
+        this.planNext();
+        this.publish(false);
+        return;
+      case "repeat":
+        this.repeat = command.mode === "all" || command.mode === "one" ? command.mode : "off";
+        this.planNext();
+        this.publish(false);
+        return;
+      case "restore": {
+        this.queue = [...command.tracks];
+        this.entryIds = command.tracks.map(newId);
+        this.userQueued.clear();
+        this.queueRevision++;
+        this.volume = clampVolume(command.volume);
+        this.shuffle = command.shuffle;
+        this.repeat = command.repeat === "all" || command.repeat === "one" ? command.repeat : "off";
+        this.resetOrder();
+        if (!this.queue.length) {
+          this.index = -1;
+          this.publish();
+          return;
+        }
+        await this.load(Math.min(Math.max(0, command.index), this.queue.length - 1), { position: command.position, autoplay: false });
+        return;
+      }
+    }
+  }
+
+  dispose(): void {
+    this.disposed = true;
+    for (const slot of [this.current, this.standby]) this.release(slot);
+    this.listeners.clear();
+    const session = this.mediaSession();
+    if (session) {
+      for (const action of ["play", "pause", "nexttrack", "previoustrack", "seekto", "seekbackward", "seekforward", "stop"] as const) {
+        try { session.setActionHandler(action, null); } catch { /* unsupported action */ }
+      }
+      session.metadata = null;
+    }
+  }
+
+  // ------------------------------------------------------------ state helpers
+
+  private position(): number {
+    const audio = this.current.audio;
+    const raw = this.current.entryId && Number.isFinite(audio.currentTime) ? this.current.offset + audio.currentTime : this.lastPosition;
+    return Math.max(0, raw);
+  }
+
+  private duration(): number {
+    const track = this.queue[this.index];
+    const known = this.current.info?.duration ?? track?.durationSeconds ?? 0;
+    const element = this.current.audio.duration;
+    if (this.current.info?.transcoded || !Number.isFinite(element)) return Number.isFinite(known) ? known || 0 : 0;
+    return element > 0 ? element : known || 0;
+  }
+
+  private emit(event: PlaybackEventName, payload: unknown): void {
+    for (const handler of [...(this.listeners.get(event) ?? [])]) handler(payload);
+  }
+
+  /** Publish a state change; `queueChanged` is implied by `queueRevision` bumps. */
+  private publish(sessionChange = true): void {
+    this.revision++;
+    this.emit("native-playback-state", this.snapshot());
+    this.updateMediaSession();
+    if (sessionChange) this.notifySession(true);
+  }
+
+  private emitPosition(): void {
+    this.lastPosition = this.position();
+    this.emit("native-playback-position", {
+      generation: this.generation,
+      revision: this.revision,
+      position: this.lastPosition,
+      duration: this.duration() || undefined,
+    });
+    this.notifySession(false);
+  }
+
+  private notifySession(force: boolean): void {
+    if (!this.deps.onSessionChange || !this.queue.length) return;
+    const now = this.now();
+    if (!force && (this.paused || now - this.lastSessionEmit < SESSION_POSITION_INTERVAL_MS)) return;
+    this.lastSessionEmit = now;
+    this.deps.onSessionChange(this.exportSession());
+  }
+
+  private resetOrder(): void {
+    this.played.clear();
+    this.history = [];
+    this.plannedNext = null;
+    const entry = this.entryIds[this.index];
+    if (entry) this.played.add(entry);
+  }
+
+  // ------------------------------------------------------------ ordering
+
+  private chooseNext(): number | null {
+    const length = this.queue.length;
+    if (!length) return null;
+    if (this.repeat === "one") return this.index;
+    if (this.shuffle) {
+      const candidates = this.entryIds.map((id, i) => ({ id, i })).filter(({ id }) => !this.played.has(id));
+      if (candidates.length) return candidates[Math.floor(Math.random() * candidates.length)].i;
+      if (this.repeat === "all") {
+        const others = this.entryIds.map((_, i) => i).filter((i) => i !== this.index);
+        return others.length ? others[Math.floor(Math.random() * others.length)] : this.index;
+      }
+      return null;
+    }
+    if (this.index + 1 < length) return this.index + 1;
+    return this.repeat === "all" ? 0 : null;
+  }
+
+  private planNext(): void {
+    const next = this.chooseNext();
+    this.plannedNext = next === null ? null : (this.entryIds[next] ?? null);
+    void this.preloadNext();
+  }
+
+  // ------------------------------------------------------------ queue edits
+
+  private queueTracks(command: Extract<NativeCommand, { action: "queue" }>): void {
+    const added = command.tracks ?? [];
+    if (!added.length) return;
+    const ids = added.map(newId);
+    const userQueued = command.origin === "userQueued" || command.mode === "next";
+    if (command.mode === "append") {
+      this.queue.push(...added);
+      this.entryIds.push(...ids);
+    } else if (command.mode === "next") {
+      const at = this.index + 1;
+      this.queue.splice(at, 0, ...added);
+      this.entryIds.splice(at, 0, ...ids);
+    } else {
+      const keep = command.preserveCurrent && this.index >= 0 ? this.index : -1;
+      const current = keep >= 0 ? { track: this.queue[keep], id: this.entryIds[keep] } : null;
+      this.queue = current ? [current.track, ...added] : [...added];
+      this.entryIds = current ? [current.id, ...ids] : [...ids];
+      this.userQueued = new Set([...this.userQueued].filter((id) => id === current?.id));
+      this.index = current ? 0 : this.index;
+      this.contextName = command.contextName ?? this.contextName;
+      if (!current) {
+        this.queueRevision++;
+        this.resetOrder();
+        void this.load(0, { position: 0, autoplay: true });
+        return;
+      }
+    }
+    if (userQueued) for (const id of ids) this.userQueued.add(id);
+    this.queueRevision++;
+    this.planNext();
+    if (this.index < 0) {
+      void this.load(0, { position: 0, autoplay: false });
+      return;
+    }
+    this.publish();
+  }
+
+  private async removeEntries(indices: number[]): Promise<void> {
+    const drop = new Set(indices.filter((i) => Number.isInteger(i) && i >= 0 && i < this.queue.length));
+    if (!drop.size) return;
+    const currentId = this.entryIds[this.index];
+    const removedCurrent = drop.has(this.index);
+    // The track that follows the removed run takes the current slot.
+    let successor: string | null = null;
+    if (removedCurrent) {
+      for (let i = this.index + 1; i < this.entryIds.length; i++) if (!drop.has(i)) { successor = this.entryIds[i]; break; }
+    }
+    this.queue = this.queue.filter((_, i) => !drop.has(i));
+    this.entryIds = this.entryIds.filter((_, i) => !drop.has(i));
+    this.queueRevision++;
+    if (removedCurrent) {
+      const at = successor ? this.entryIds.indexOf(successor) : -1;
+      if (at >= 0) {
+        this.index = at;
+        await this.load(at, { position: 0, autoplay: !this.paused });
+      } else {
+        this.index = this.queue.length ? this.queue.length - 1 : -1;
+        this.stopAudio();
+        this.status = this.queue.length ? "ended" : "idle";
+        this.paused = true;
+        this.naturalQueueEnd = this.queue.length > 0;
+        this.publish();
+      }
+      return;
+    }
+    this.index = this.entryIds.indexOf(currentId);
+    this.planNext();
+    this.publish();
+  }
+
+  private reorder(from: number, to: number): void {
+    const length = this.queue.length;
+    if (![from, to].every((i) => Number.isInteger(i) && i >= 0 && i < length) || from === to) return;
+    const currentId = this.entryIds[this.index];
+    const [track] = this.queue.splice(from, 1);
+    const [id] = this.entryIds.splice(from, 1);
+    this.queue.splice(to, 0, track);
+    this.entryIds.splice(to, 0, id);
+    this.index = this.entryIds.indexOf(currentId);
+    this.queueRevision++;
+    this.planNext();
+    this.publish();
+  }
+
+  // ------------------------------------------------------------ transport
+
+  private makeSlot(): Slot {
+    const audio = this.deps.createAudio?.() ?? new Audio();
+    audio.preload = "auto";
+    const slot: Slot = { audio, entryId: null, baseUrl: "", info: null, offset: 0, loading: null };
+    audio.addEventListener("timeupdate", () => { if (slot === this.current) this.onTimeUpdate(); });
+    audio.addEventListener("ended", () => { if (slot === this.current && slot.entryId) void this.onEnded(); });
+    audio.addEventListener("waiting", () => { if (slot === this.current && slot.entryId && !this.paused) this.setStatus("buffering"); });
+    audio.addEventListener("playing", () => {
+      if (slot !== this.current || !slot.entryId) return;
+      this.consecutiveFailures = 0;
+      this.paused = false;
+      this.setStatus("playing");
+    });
+    audio.addEventListener("error", () => {
+      if (slot === this.current && slot.entryId) void this.onFailure("The audio could not be played.");
+    });
+    return slot;
+  }
+
+  private setStatus(status: NativePlaybackSnapshot["status"]): void {
+    if (this.status === status) return;
+    this.status = status;
+    this.publish(false);
+  }
+
+  private release(slot: Slot): void {
+    slot.entryId = null;
+    slot.info = null;
+    slot.loading = null;
+    slot.baseUrl = "";
+    slot.offset = 0;
+    try {
+      slot.audio.pause();
+      slot.audio.removeAttribute("src");
+      slot.audio.load();
+    } catch { /* detached element */ }
+  }
+
+  private stopAudio(): void {
+    this.release(this.current);
+    this.release(this.standby);
+  }
+
+  private async urlsFor(track: Track): Promise<SignedStream> {
+    const cached = this.signed.get(track.id);
+    if (cached && cached.expiresAt - this.now() > SIGN_REFRESH_MARGIN_MS) return cached;
+    const fresh = await this.deps.signStream(track.id);
+    const entry = { ...fresh, expiresAt: this.now() + fresh.expiresInSeconds * 1000 };
+    this.signed.set(track.id, entry);
+    return entry;
+  }
+
+  private streamUrl(base: string, start = 0): string {
+    const extra: string[] = [];
+    if (this.deps.preferAac) extra.push("format=aac");
+    if (start > 0) extra.push(`start=${start.toFixed(3)}`);
+    if (!extra.length) return base;
+    return `${base}${base.includes("?") ? "&" : "?"}${extra.join("&")}`;
+  }
+
+  private async probe(base: string): Promise<StreamInfo> {
+    const response = await this.fetchImpl(this.streamUrl(base), { method: "HEAD" });
+    if (!response.ok) {
+      throw new Error(response.status === 404 ? "This track has no playable source." : `The server could not stream this track (HTTP ${response.status}).`);
+    }
+    const duration = Number(response.headers.get("x-burrata-duration"));
+    return {
+      transcoded: (response.headers.get("accept-ranges") ?? "").toLowerCase() === "none",
+      duration: Number.isFinite(duration) && duration > 0 ? duration : null,
+      mimeType: response.headers.get("content-type"),
+    };
+  }
+
+  /** Resolve a slot for `entryId`: signed URL, then a HEAD for range support and duration. */
+  private prepare(slot: Slot, index: number): Promise<boolean> {
+    const entryId = this.entryIds[index];
+    const track = this.queue[index];
+    slot.entryId = entryId;
+    slot.info = null;
+    slot.offset = 0;
+    const loading = (async () => {
+      try {
+        const urls = await this.urlsFor(track);
+        if (slot.entryId !== entryId) return false;
+        slot.baseUrl = urls.url;
+        slot.info = await this.probe(urls.url);
+        return slot.entryId === entryId;
+      } catch (failure) {
+        if (slot.entryId === entryId) slot.loading = null;
+        throw failure;
+      }
+    })();
+    slot.loading = loading;
+    return loading;
+  }
+
+  private async preloadNext(): Promise<void> {
+    if (this.disposed) return;
+    const planned = this.plannedNext;
+    if (!planned || planned === this.entryIds[this.index] || this.standby.entryId === planned) return;
+    const index = this.entryIds.indexOf(planned);
+    if (index < 0) return;
+    const slot = this.standby;
+    try {
+      if (!(await this.prepare(slot, index)) || slot.entryId !== planned) return;
+      slot.audio.src = this.streamUrl(slot.baseUrl);
+      slot.audio.load();
+    } catch {
+      // Preload is best effort: the handover loads it again and reports then.
+      if (slot.entryId === planned) this.release(slot);
+    }
+  }
+
+  private async load(index: number, options: { position: number; autoplay: boolean; remember?: boolean }): Promise<void> {
+    if (index < 0 || index >= this.queue.length) return;
+    if (options.remember && this.index >= 0 && this.index !== index) this.history.push(this.entryIds[this.index]);
+    this.index = index;
+    const entryId = this.entryIds[index];
+    this.played.add(entryId);
+    this.generation++;
+    this.seekSerial = 0;
+    this.naturalQueueEnd = false;
+    this.message = "";
+    this.lastPosition = options.position;
+    this.status = "resolving";
+    this.paused = !options.autoplay;
+    const generation = this.generation;
+    let slot: Slot;
+    if (this.standby.entryId === entryId && this.standby.info && options.position <= 0) {
+      // The preloaded element becomes current: no gap.
+      [this.current, this.standby] = [this.standby, this.current];
+      this.release(this.standby);
+      slot = this.current;
+    } else {
+      this.release(this.current);
+      if (this.standby.entryId === entryId) this.release(this.standby);
+      slot = this.current;
+      this.publish();
+      try {
+        await this.prepare(slot, index);
+      } catch (failure) {
+        if (generation === this.generation) await this.onFailure(failure instanceof Error ? failure.message : String(failure));
+        return;
+      }
+      if (generation !== this.generation || this.disposed) return;
+      const start = slot.info?.transcoded ? options.position : 0;
+      slot.offset = start;
+      slot.audio.src = this.streamUrl(slot.baseUrl, start);
+      if (!slot.info?.transcoded && options.position > 0) {
+        slot.audio.addEventListener("loadedmetadata", () => { slot.audio.currentTime = options.position; }, { once: true });
+      }
+    }
+    this.applyVolume();
+    this.status = options.autoplay ? "buffering" : "paused";
+    this.publish();
+    if (options.autoplay) await this.play(slot, generation);
+    this.planNext();
+  }
+
+  private async play(slot: Slot, generation: number): Promise<void> {
+    try {
+      await slot.audio.play();
+    } catch (failure) {
+      if (generation !== this.generation) return;
+      const blocked = failure instanceof DOMException && failure.name === "NotAllowedError";
+      if (blocked) {
+        this.paused = true;
+        this.message = "Press play to start (the browser blocked autoplay).";
+        this.setStatus("paused");
+        return;
+      }
+      if (!(failure instanceof DOMException && failure.name === "AbortError")) {
+        await this.onFailure("The audio could not be played.");
+      }
+    }
+  }
+
+  private async onFailure(message: string): Promise<void> {
+    this.message = message;
+    this.paused = true;
+    this.status = "failed";
+    this.consecutiveFailures++;
+    this.publish();
+    // Like the native engine, skip a bad track unless everything is failing.
+    if (this.consecutiveFailures < Math.max(1, this.queue.length) && !this.disposed) {
+      const next = this.chooseNext();
+      if (next !== null && next !== this.index) {
+        await this.load(next, { position: 0, autoplay: true });
+      }
+    }
+  }
+
+  private onTimeUpdate(): void {
+    if (this.status === "buffering" && !this.current.audio.paused) {
+      this.paused = false;
+      this.setStatus("playing");
+    }
+    this.emitPosition();
+    const track = this.queue[this.index];
+    if (track && this.recordedGeneration !== this.generation && this.position() >= PLAYED_AFTER_SECONDS) {
+      this.recordedGeneration = this.generation;
+      this.deps.onPlayed?.(track);
+    }
+    this.updatePositionState();
+  }
+
+  private async onEnded(): Promise<void> {
+    await this.advance(false);
+  }
+
+  private async advance(userInitiated: boolean): Promise<void> {
+    if (!this.queue.length) return;
+    let next = this.chooseNext();
+    // A user pressing Next on repeat-one still moves on.
+    if (userInitiated && this.repeat === "one") {
+      const saved = this.repeat;
+      this.repeat = "off";
+      next = this.chooseNext();
+      this.repeat = saved;
+      if (next === null) next = this.queue.length > 1 ? (this.index + 1) % this.queue.length : null;
+    }
+    if (next === null) {
+      if (userInitiated) return;
+      this.paused = true;
+      this.naturalQueueEnd = true;
+      this.status = "ended";
+      this.lastPosition = this.duration();
+      this.publish();
+      return;
+    }
+    if (next === this.index) {
+      await this.seek(0);
+      if (this.paused) await this.resume();
+      return;
+    }
+    this.history.push(this.entryIds[this.index]);
+    await this.load(next, { position: 0, autoplay: true });
+  }
+
+  private async previous(): Promise<void> {
+    if (this.index < 0) return;
+    if (this.position() > 3 || (!this.history.length && this.index === 0 && this.repeat !== "all")) {
+      await this.seek(0);
+      return;
+    }
+    const entryId = this.history.pop();
+    let target = entryId ? this.entryIds.indexOf(entryId) : -1;
+    if (target < 0 && !this.shuffle) target = this.index > 0 ? this.index - 1 : this.repeat === "all" ? this.queue.length - 1 : -1;
+    if (target < 0) {
+      await this.seek(0);
+      return;
+    }
+    await this.load(target, { position: 0, autoplay: true });
+  }
+
+  private pause(): void {
+    this.current.audio.pause();
+    this.paused = true;
+    if (this.status === "playing" || this.status === "buffering") this.status = "paused";
+    this.lastPosition = this.position();
+    this.publish();
+  }
+
+  private async resume(): Promise<void> {
+    if (this.index < 0) return;
+    const slot = this.current;
+    if (!slot.entryId || !slot.audio.src) {
+      // Restored or ended: load the current track at the saved position.
+      await this.load(this.index, { position: this.status === "ended" ? 0 : this.lastPosition, autoplay: true });
+      return;
+    }
+    this.paused = false;
+    this.message = "";
+    this.status = slot.audio.readyState >= 3 ? "playing" : "buffering";
+    this.publish();
+    await this.play(slot, this.generation);
+  }
+
+  private stop(): void {
+    this.stopAudio();
+    this.paused = true;
+    this.status = "idle";
+    this.lastPosition = 0;
+    this.publish();
+  }
+
+  private async seek(position: number): Promise<void> {
+    if (this.index < 0 || !Number.isFinite(position)) return;
+    const duration = this.duration();
+    const target = Math.max(0, duration > 0 ? Math.min(position, Math.max(0, duration - 0.05)) : position);
+    const slot = this.current;
+    this.seekSerial++;
+    if (!slot.entryId || !slot.audio.src) {
+      this.lastPosition = target;
+      this.publish();
+      return;
+    }
+    if (slot.info?.transcoded) {
+      // No byte ranges on a transcode: restart the stream at the new offset.
+      slot.offset = target;
+      slot.audio.src = this.streamUrl(slot.baseUrl, target);
+      this.lastPosition = target;
+      if (!this.paused) {
+        this.status = "buffering";
+        await this.play(slot, this.generation);
+      }
+    } else {
+      slot.audio.currentTime = target;
+      this.lastPosition = target;
+    }
+    this.publish();
+  }
+
+  private applyVolume(): void {
+    this.current.audio.volume = this.volume;
+    this.standby.audio.volume = this.volume;
+  }
+
+  // ------------------------------------------------------------ MediaSession
+
+  private mediaSession(): MediaSession | null {
+    if (this.deps.mediaSession !== undefined) return this.deps.mediaSession;
+    return typeof navigator !== "undefined" && "mediaSession" in navigator ? navigator.mediaSession : null;
+  }
+
+  private installMediaSession(): void {
+    const session = this.mediaSession();
+    if (!session) return;
+    const set = (action: MediaSessionAction, handler: MediaSessionActionHandler) => {
+      try { session.setActionHandler(action, handler); } catch { /* unsupported action */ }
+    };
+    set("play", () => { void this.resume(); });
+    set("pause", () => this.pause());
+    set("stop", () => this.stop());
+    set("nexttrack", () => { void this.advance(true); });
+    set("previoustrack", () => { void this.previous(); });
+    set("seekto", (details) => { if (typeof details.seekTime === "number") void this.seek(details.seekTime); });
+    set("seekbackward", (details) => { void this.seek(this.position() - (details.seekOffset ?? 10)); });
+    set("seekforward", (details) => { void this.seek(this.position() + (details.seekOffset ?? 10)); });
+  }
+
+  private lastMediaTrackKey = "";
+
+  private updateMediaSession(): void {
+    const session = this.mediaSession();
+    if (!session) return;
+    const track = this.queue[this.index];
+    session.playbackState = !track ? "none" : this.paused ? "paused" : "playing";
+    const key = track ? `${track.id}|${track.title}|${track.artist}` : "";
+    if (key === this.lastMediaTrackKey) return;
+    this.lastMediaTrackKey = key;
+    if (!track) {
+      session.metadata = null;
+      return;
+    }
+    const make = (artwork: string | null) => new MediaMetadata({
+      title: track.title,
+      artist: track.artist,
+      album: track.album ?? "",
+      artwork: artwork ? [{ src: artwork, sizes: "512x512" }] : [],
+    });
+    session.metadata = make(null);
+    const wanted = this.lastMediaTrackKey;
+    void Promise.resolve(this.deps.artworkUrl?.(track)).then((src) => {
+      if (src && this.lastMediaTrackKey === wanted) session.metadata = make(src);
+    }).catch(() => {});
+  }
+
+  private updatePositionState(): void {
+    const session = this.mediaSession();
+    const duration = this.duration();
+    if (!session?.setPositionState || !(duration > 0)) return;
+    try {
+      session.setPositionState({ duration, position: Math.min(duration, this.position()), playbackRate: 1 });
+    } catch { /* out-of-range values while loading */ }
+  }
+}
