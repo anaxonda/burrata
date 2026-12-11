@@ -69,6 +69,14 @@ describe("HttpTransport.call", () => {
     expect(http.supports("list_tracks_page")).toBe(true);
   });
 
+  it("answers the desktop-only startup panels with empty results instead of an error", async () => {
+    const fetchMock = vi.fn();
+    const http = new HttpTransport({ fetch: fetchMock });
+    expect(await http.call("list_directory_browser_roots")).toEqual([]);
+    expect(await http.call("check_dependencies")).toEqual([]);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it("turns error envelopes into WebCallError and reports 401", async () => {
     const onUnauthorized = vi.fn();
     const fail = vi.fn().mockResolvedValue(

@@ -372,6 +372,22 @@ async fn speakers_are_refused_when_disabled_or_when_there_is_no_engine() {
 }
 
 #[test]
+fn no_daemon_json_keeps_the_speakers_on_by_default() {
+    let dir = tempfile::tempdir().unwrap();
+    assert!(
+        burrata_daemon::FileConfig::load(dir.path())
+            .unwrap()
+            .speakers
+    );
+    std::fs::write(dir.path().join("daemon.json"), r#"{"speakers": false}"#).unwrap();
+    assert!(
+        !burrata_daemon::FileConfig::load(dir.path())
+            .unwrap()
+            .speakers
+    );
+}
+
+#[test]
 fn speaker_availability_explains_why_the_option_is_hidden() {
     use burrata_daemon::playback::speaker_availability;
     assert!(speaker_availability(true, true, "studio").available);

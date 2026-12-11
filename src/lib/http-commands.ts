@@ -36,6 +36,10 @@ export const WEB_LOCAL_COMMANDS: readonly string[] = ["open_external_url"];
  */
 export const WEB_EMPTY_RESULTS: Readonly<Record<string, unknown>> = Object.freeze({
   get_diagnostics: [],
+  // Desktop-only panels the shell loads on startup/Settings: a server has no local folder roots or tool checks
+  // to show, and an error banner for them only confuses (seen in the remote-mode real-UI run).
+  list_directory_browser_roots: [],
+  check_dependencies: [],
   get_analysis_status_for_assets: [],
   sync_playlists: { synchronized: 0, warnings: [] },
 });

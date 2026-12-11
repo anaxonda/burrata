@@ -179,7 +179,10 @@ export class NativeAudio extends EventTarget {
       const generation = await this.hub.bridge.invoke<number>("remote_audio_load", {
         path: this.hub.pathOf(url),
         position: seek,
-        paused: true,
+        // Not paused: the engine reports `started` only once playback pulls the first PCM, so a paused load would
+        // never get past loading. A start position set before `started` rides along as `position`; one set during
+        // `loadedmetadata` becomes a seek right after (a few milliseconds of audio at most).
+        paused: false,
       });
       if (this.source !== url || this.hub.active !== this) return;
       this.generation = generation;
@@ -229,7 +232,9 @@ export class NativeAudio extends EventTarget {
             this.position = target;
             void this.hub.control("seek", this.generation, target);
           }
-          if (this.wantPlay) void this.hub.control("resume").then(() => this.emit("playing"));
+          // The engine is already playing (see startLoad); only a pause that arrived while loading needs acting on.
+          if (this.wantPlay) this.emit("playing");
+          else void this.hub.control("pause");
         }
         break;
       }

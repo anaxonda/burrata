@@ -41,7 +41,7 @@ async function setup() {
 }
 
 describe("NativeAudio", () => {
-  it("loads paused through the proxy path, resumes after loadedmetadata, and reports time", async () => {
+  it("loads through the proxy path, plays from loadedmetadata, and reports time", async () => {
     const { engine, a } = await setup();
     const seen: string[] = [];
     for (const type of ["loadedmetadata", "playing", "timeupdate"]) a.addEventListener(type, () => seen.push(type));
@@ -49,11 +49,11 @@ describe("NativeAudio", () => {
     const playing = a.play();
     await flush();
     const load = engine.calls.find((c) => c.command === "remote_audio_load")!;
-    expect(load.args).toEqual({ path: "/v1/stream/t1?exp=1&sig=x", position: 0, paused: true });
+    expect(load.args).toEqual({ path: "/v1/stream/t1?exp=1&sig=x", position: 0, paused: false });
     engine.emit({ kind: "started", generation: 1, duration: 12.5 });
     await playing;
     await flush();
-    expect(engine.actions()).toEqual(["resume"]);
+    expect(engine.actions()).toEqual([]);
     engine.emit({ kind: "position", generation: 1, seconds: 3.25 });
     expect(a.currentTime).toBe(3.25);
     expect(a.duration).toBe(12.5);
@@ -61,7 +61,18 @@ describe("NativeAudio", () => {
     expect(seen).toEqual(["loadedmetadata", "playing", "timeupdate"]);
   });
 
-  it("applies a start position set during loadedmetadata before any audio is resumed", async () => {
+  it("pauses the engine when pause() arrived while the source was still loading", async () => {
+    const { engine, a } = await setup();
+    a.src = url("t1");
+    void a.play();
+    await flush();
+    a.pause();
+    engine.emit({ kind: "started", generation: 1, duration: 10 });
+    await flush();
+    expect(engine.actions()).toEqual(["pause"]);
+  });
+
+  it("applies a start position set during loadedmetadata as a seek", async () => {
     const { engine, a } = await setup();
     a.src = url("t1");
     a.addEventListener("loadedmetadata", () => { a.currentTime = 42; }, { once: true });
@@ -70,7 +81,7 @@ describe("NativeAudio", () => {
     engine.emit({ kind: "started", generation: 1, duration: 100 });
     await flush();
     const control = engine.calls.filter((c) => c.command === "remote_audio_control").map((c) => [c.args.action, c.args.value]);
-    expect(control).toEqual([["seek", 42], ["resume", null]]);
+    expect(control).toEqual([["seek", 42]]);
   });
 
   it("routes only the active element's events and survives an event that beats the load reply", async () => {
