@@ -144,7 +144,8 @@ async fn seek_recovery_aac_is_exact_video_bounded_and_validated_before_use() {
         direct_youtube_recovery_deadline,
         |id, budget, _| async move {
             assert_eq!(id, "uZGRATckoBM");
-            assert!((1..=6_000).contains(&budget));
+            let cap = 6_000.max(crate::youtube_extraction_estimate::p90().as_millis());
+            assert!((1..=cap).contains(&u128::from(budget)));
             let mut resolved = response();
             resolved.audio.mime_type = "audio/mp4".into();
             resolved.audio.codec = Some("mp4a.40.2".into());

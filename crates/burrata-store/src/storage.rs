@@ -2140,6 +2140,7 @@ impl Store {
             || value.get("downloadLayout").and_then(|v| v.as_str()) == Some("artistAlbum");
         let mut settings = Settings::from_persisted_value(value)?;
         normalize_streaming_fallback_policy(&mut settings)?;
+        let migration = settings.migrate_playback_startup_timeout() || migration;
         if migration {
             conn.execute(
                 "UPDATE settings SET value=?1 WHERE key='application'",
@@ -11572,6 +11573,32 @@ mod tests {
             .unwrap();
         let tracks = store.list_tracks("library", None).unwrap();
         assert!(tracks.iter().any(|track| track.id == "fixture:noop"));
+    }
+    #[test]
+    fn startup_timeout_default_migrates_from_twenty_once() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open_for_test(&directory.path().join("library.sqlite")).unwrap();
+        let mut value = serde_json::to_value(Settings::default()).unwrap();
+        let object = value.as_object_mut().unwrap();
+        object.remove("playbackStartupTimeoutVersion");
+        object.insert("playbackStartupTimeoutSeconds".into(), 20.into());
+        let raw = serde_json::to_string(&value).unwrap();
+        store.lock_connection().unwrap().execute(
+            "INSERT INTO settings(key,value) VALUES('application',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            [raw],
+        ).unwrap();
+        assert_eq!(
+            store.settings().unwrap().playback_startup_timeout_seconds,
+            30
+        );
+        // A later deliberate 20 sticks.
+        let mut settings = store.settings().unwrap();
+        settings.playback_startup_timeout_seconds = 20;
+        store.save_settings(&settings).unwrap();
+        assert_eq!(
+            store.settings().unwrap().playback_startup_timeout_seconds,
+            20
+        );
     }
     #[test]
     fn playback_settings_are_available_while_sqlite_is_busy_and_follow_committed_saves() {
