@@ -39,6 +39,7 @@
     onImport,
     onSettings,
     settingsBadge = false,
+    onDownloads,
     activeJobs = 0,
     width = 200,
     compact = false,
@@ -47,6 +48,10 @@
     onWidthChange,
     /** Phone "More" sheet: the compact drawer opened from the bottom tab bar. */
     drawerRequested = $bindable(false),
+    /** Which phone sheet the drawer shows: the More groups, or only the playlists. */
+    sheetMode = "more",
+    onLibraryTab,
+    onSettingsCategory,
   }: {
     inert?: boolean;
     favoritesPlaylistId?: string;
@@ -85,6 +90,10 @@
     onToggleCollapsed?: () => void;
     onWidthChange?: (width: number) => void;
     drawerRequested?: boolean;
+    sheetMode?: "more" | "playlists";
+    /** Open a Library tab (Notes, Bookmarks) from the phone More sheet. */
+    onLibraryTab?: (tab: "notes" | "bookmarks") => void;
+    onSettingsCategory?: (category: "connections") => void;
   } = $props();
   let playlistArtwork = $state<Record<string, string[]>>({});
   let recoveredStationArtwork = $state<Record<string, string>>({});
@@ -417,7 +426,10 @@
 
 <svelte:window onkeydown={sidebarKeyboard} />
 
-<aside bind:this={sidebar} {inert} class:drawer-open={drawerOpen} class:resizing class:compact class="library-sidebar" style={`--sidebar-width:${Math.max(minWidth, Math.min(maxWidth, width))}px`} aria-label="Library navigation">
+{#snippet moreRow(cls: string, glyph: string, label: string, action: () => void, active: boolean, badgeLabel = "", count = 0)}
+  <button type="button" class={`phone-more-row ${cls}`} class:active onclick={() => { action(); closeDrawer(); }}><span aria-hidden="true">{glyph}</span><span>{label}</span>{#if badgeLabel}<span class="settings-badge" aria-label={badgeLabel}></span>{/if}{#if count > 0}<span class="jobs-count" aria-label={`${count} active download jobs`}>{count}</span>{/if}</button>
+{/snippet}
+<aside bind:this={sidebar} {inert} class:drawer-open={drawerOpen} class:resizing class:compact class:sheet-playlists={sheetMode === "playlists"} class:sheet-more={sheetMode === "more"} class="library-sidebar" style={`--sidebar-width:${Math.max(minWidth, Math.min(maxWidth, width))}px`} aria-label="Library navigation">
   <div class="library-topbar">
     <div class="library-brand" aria-label="Burrata">
       <img class="brand-mark" src={burrataLogo} alt="" width="30" height="30" /><span>burrata</span>
@@ -454,8 +466,26 @@
   <!-- svelte-ignore a11y_no_noninteractive_element_interactions (Keyboard menu shortcuts delegate from the focused section heading.) -->
   <div id="library-sidebar-content" class="library-scroll" role="group" aria-label="Playlists and sources"
     inert={!expanded} bind:this={sidebarContent} oncontextmenu={openSidebarMenu} onkeydown={openSidebarMenu}>
-    <div class="drawer-heading"><strong>Library navigation</strong><button aria-label="Close library menu" onclick={closeDrawer}>×</button></div>
-    <button type="button" class="phone-more-settings" class:active={view === "settings"} onclick={() => { onSettings(); closeDrawer(); }}><span aria-hidden="true">⚙</span><span>Settings</span>{#if settingsBadge}<span class="settings-badge" aria-label="Update available"></span>{/if}</button>
+    <div class="drawer-heading"><strong>{sheetMode === "playlists" ? "Playlists" : "More"}</strong><button aria-label="Close library menu" onclick={closeDrawer}>×</button></div>
+    <div class="phone-more-groups">
+      <section class="phone-more-group" aria-label="Settings">
+        <h3>Settings</h3>
+        {@render moreRow("phone-more-settings", "⚙", "Settings", () => onSettings(), view === "settings", settingsBadge ? "Update available" : "")}
+      </section>
+      <section class="phone-more-group" aria-label="Downloads">
+        <h3>Downloads</h3>
+        {@render moreRow("phone-more-downloads", "↓", "Downloads", () => onDownloads?.(), false, "", activeJobs)}
+      </section>
+      <section class="phone-more-group" aria-label="Notes and bookmarks">
+        <h3>Notes and bookmarks</h3>
+        {@render moreRow("phone-more-notes", "✎", "Notes", () => onLibraryTab?.("notes"), false)}
+        {@render moreRow("phone-more-bookmarks", "★", "Bookmarks", () => onLibraryTab?.("bookmarks"), false)}
+      </section>
+      <section class="phone-more-group" aria-label="Connections and sharing">
+        <h3>Connections and sharing</h3>
+        {@render moreRow("phone-more-connections", "⇄", "Connections and sharing", () => onSettingsCategory?.("connections"), false)}
+      </section>
+    </div>
     <div class="sidebar-tools">
       <details class="sidebar-filter-dropdown">
         <summary class="dropdown-trigger" aria-label="Filter playlists and sources"><span aria-hidden="true">⌕</span><span>Filter sidebar</span>{#if playlistFilter.trim()}<small>Active</small>{/if}<span class="disclosure" aria-hidden="true">⌄</span></summary>
@@ -691,7 +721,7 @@
   .rail-toggle { display:grid;place-items:center;flex:none;width:26px;height:30px;padding:0;border:1px solid var(--line);border-radius:7px;background:var(--raised);color:var(--text); }
   .library-brand > span { overflow:hidden;text-overflow:ellipsis; }
   .drawer-heading { display:none; }
-  .phone-more-settings { display:none; }
+  .phone-more-groups { display:none; }
   .library-sidebar.compact { width:64px;grid-row:1;grid-column:1;min-width:0;min-height:0;padding:12px 6px;overflow:visible;position:relative;z-index:10; }
   .compact .sidebar-resize { display:none; }
   .compact .library-topbar { flex-wrap:wrap;justify-content:space-between;gap:0;margin:0 0 8px; }
