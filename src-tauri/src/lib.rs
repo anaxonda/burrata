@@ -2178,6 +2178,29 @@ async fn cache_asset_artwork(
     )
     .map(Some)
 }
+/// Fetches a media server's cover through the server client (the token stays
+/// inside it) and stores it as a local artwork file under a track-scoped key.
+pub(crate) async fn cache_server_track_artwork(
+    ctx: &dyn app_context::AppContext,
+    service: &subsonic::Service,
+    track_id: &str,
+) -> Result<Option<String>> {
+    let Some(data_url) = service.track_artwork(track_id).await? else {
+        return Ok(None);
+    };
+    let Some(bytes) = decode_image_data_url(&data_url) else {
+        return Ok(None);
+    };
+    cache_artwork_bytes(ctx, &format!("server-cover:{track_id}"), &bytes).map(Some)
+}
+
+fn decode_image_data_url(value: &str) -> Option<Vec<u8>> {
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+    let (header, body) = value.strip_prefix("data:")?.split_once(',')?;
+    header.ends_with(";base64").then_some(())?;
+    STANDARD.decode(body).ok()
+}
+
 fn slskd_connection(state: &AppState) -> Result<connections::SlskdConnection> {
     state
         .connections
@@ -2533,6 +2556,20 @@ async fn artist_catalog_credentials(
         return Ok(artists::ArtistCredentials::default());
     }
     artist_credentials(state.connections.clone()).await
+}
+
+/// Last-resort cover for a track whose album cover could not be found: an
+/// exact artist+title recording match only.
+#[tauri::command]
+async fn lookup_recording_artwork(
+    state: State<'_, AppState>,
+    artist: String,
+    title: String,
+) -> Result<Option<String>> {
+    Ok(
+        burrata_providers::song_artwork::lookup_recording_artwork(&state.store, &artist, &title)
+            .await,
+    )
 }
 
 #[tauri::command]
@@ -11284,7 +11321,7 @@ pub fn run() {
              register_browser_host, unregister_browser_host,
             get_subsonic_status, connect_subsonic, disconnect_subsonic, set_subsonic_preferences,
             browse_subsonic, get_subsonic_track_artwork, refresh_subsonic, seed_subsonic,
-            get_jellyfin_status, connect_jellyfin, disconnect_jellyfin, refresh_jellyfin, set_jellyfin_preferences, browse_jellyfin, get_jellyfin_track_artwork,
+            get_jellyfin_status, connect_jellyfin, disconnect_jellyfin, refresh_jellyfin, set_jellyfin_preferences, browse_jellyfin, get_jellyfin_track_artwork, lookup_recording_artwork,
             youtube_support_status,youtube_support_set_auto_update,youtube_support_check,youtube_support_update,youtube_support_rollback,youtube_support_diagnose,
             get_radio_stations, rename_radio_station,  resolve_radio_station_artwork, resolve_radio_station_artwork_large, take_launch_spotify_link, get_station_details, poll_radio_station, identify_radio_station, get_mpv_status, open_in_mpv,
             search_radio_stations, add_radio_station, add_custom_radio_station, edit_radio_station_url, get_radio_playlist_option, set_radio_playlist_option, list_radio_playlist_targets, remove_radio_station,

@@ -45,4 +45,13 @@ pub trait EngineHost: Send + Sync + 'static {
     /// Cache artwork for `url` under the app data directory, allow the webview
     /// to read it, and return the cached file path.
     fn cache_artwork(&self, url: String) -> BoxFuture<'static, Result<String, String>>;
+    /// Resolves the media server's own cover for a Jellyfin or Subsonic track
+    /// into a locally cached image file (never a token-bearing URL). `Ok(None)`
+    /// means the server has no image for the track.
+    fn server_track_artwork(
+        &self,
+        _track_id: String,
+    ) -> BoxFuture<'static, Result<Option<String>, String>> {
+        Box::pin(async { Ok(None) })
+    }
 }

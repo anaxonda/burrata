@@ -75,6 +75,7 @@ const COMMANDS: &[&str] = &[
     "set_jellyfin_preferences",
     "browse_jellyfin",
     "get_jellyfin_track_artwork",
+    "lookup_recording_artwork",
     "register_browser_host",
     "unregister_browser_host",
     "youtube_support_status",

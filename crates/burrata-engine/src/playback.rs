@@ -1048,6 +1048,8 @@ struct State {
     last_buffering: Option<Value>,
     last_recovery: Option<Value>,
     artwork_cache: Option<(String, String)>,
+    /// (track id, cached file path) of a media-server cover; `None` path is a known miss.
+    server_artwork: Option<(String, Option<String>)>,
     message: String,
     session: String,
     recorded: bool,
@@ -1167,6 +1169,7 @@ impl Default for State {
             last_buffering: None,
             last_recovery: None,
             artwork_cache: None,
+            server_artwork: None,
             message: String::new(),
             session: String::new(),
             recorded: false,
@@ -1255,6 +1258,12 @@ impl State {
     }
     fn track(&self) -> Option<&Track> {
         self.queue.get(self.index)
+    }
+    /// The cached media-server cover for the current Jellyfin/Subsonic track.
+    fn server_cover_for_current(&self) -> Option<&str> {
+        let track = self.track()?;
+        let (id, path) = self.server_artwork.as_ref()?;
+        (id == &track.id).then_some(path.as_deref()).flatten()
     }
     fn hydrate_selected_chapter_for_start(&mut self) -> Option<Track> {
         let mut track = self.track()?.clone();
@@ -1367,6 +1376,17 @@ impl State {
             }
             if let Some((url, path)) = &self.artwork_cache {
                 if value["track"]["artworkUrl"].as_str() == Some(url.as_str()) {
+                    value["track"]["artworkFilePath"] = json!(path);
+                }
+            }
+            if let Some(path) = self.server_cover_for_current() {
+                if value["track"]["artworkUrl"]
+                    .as_str()
+                    .is_none_or(str::is_empty)
+                {
+                    let url = url::Url::from_file_path(path)
+                        .map_or_else(|_| path.to_owned(), |url| url.to_string());
+                    value["track"]["artworkUrl"] = json!(url);
                     value["track"]["artworkFilePath"] = json!(path);
                 }
             }
@@ -7623,7 +7643,53 @@ impl PlaybackService {
         }
         true
     }
+    /// Resolves the media server's cover for the playing Jellyfin/Subsonic
+    /// track into a cached local file shown by the player, MPRIS and automation.
+    fn resolve_server_artwork(&self, generation: u64) {
+        let track_id = {
+            let state = self.inner.state.lock().unwrap();
+            if state.generation != generation {
+                return;
+            }
+            let Some(track) = state.track().filter(|track| {
+                matches!(track.provider.as_str(), "jellyfin" | "subsonic")
+                    && track.artwork_url.as_deref().is_none_or(str::is_empty)
+            }) else {
+                return;
+            };
+            if state
+                .server_artwork
+                .as_ref()
+                .is_some_and(|(id, _)| id == &track.id)
+            {
+                return;
+            }
+            track.id.clone()
+        };
+        let service = self.clone();
+        burrata_core::rt::spawn(async move {
+            let path = service
+                .inner
+                .host
+                .server_track_artwork(track_id.clone())
+                .await
+                .ok()
+                .flatten();
+            let mut state = service.inner.state.lock().unwrap();
+            if state.track().is_none_or(|track| track.id != track_id) {
+                return;
+            }
+            let changed = path.is_some();
+            state.server_artwork = Some((track_id, path));
+            if changed {
+                state.revision += 1;
+                drop(state);
+                service.publish();
+            }
+        });
+    }
     fn cache_current_artwork(&self, generation: u64) {
+        self.resolve_server_artwork(generation);
         let url = {
             let state = self.inner.state.lock().unwrap();
             if state.generation != generation {
@@ -17187,6 +17253,34 @@ mod tests {
             Some("o"),
         );
         assert!(radio_song_artwork_lookup_target(&mut state).is_none());
+    }
+
+    #[test]
+    fn server_cover_is_shown_for_the_matching_server_track_only() {
+        let mut state = State::default();
+        state.queue.push(Track {
+            id: "jellyfin:acct.abc".into(),
+            provider: "jellyfin".into(),
+            title: "Please Please Please".into(),
+            ..Default::default()
+        });
+        let none = state.snapshot(true, false);
+        assert!(none["track"]["artworkUrl"].is_null());
+        state.server_artwork = Some(("jellyfin:other".into(), Some("/cache/other.jpg".into())));
+        assert!(state.snapshot(true, false)["track"]["artworkFilePath"].is_null());
+        // A recorded miss shows nothing, leaving the cover finder to run.
+        state.server_artwork = Some(("jellyfin:acct.abc".into(), None));
+        assert!(state.snapshot(true, false)["track"]["artworkUrl"].is_null());
+        state.server_artwork = Some(("jellyfin:acct.abc".into(), Some("/cache/cover.jpg".into())));
+        let hit = state.snapshot(true, false);
+        assert_eq!(hit["track"]["artworkFilePath"], "/cache/cover.jpg");
+        #[cfg(unix)]
+        assert_eq!(hit["track"]["artworkUrl"], "file:///cache/cover.jpg");
+        assert!(!hit.to_string().contains("api_key"));
+        // An explicit artwork URL on the track is never replaced.
+        state.queue[0].artwork_url = Some("https://example.com/own.jpg".into());
+        let own = state.snapshot(true, false);
+        assert_eq!(own["track"]["artworkUrl"], "https://example.com/own.jpg");
     }
 
     #[test]

@@ -11,6 +11,7 @@ use sha2::{Digest, Sha256};
 use std::{future::Future, time::Duration};
 
 const CACHE: &str = "radio.song-artwork.v1";
+const RECORDING_CACHE: &str = "song-artwork.recording.v1";
 const HIT_TTL_SECONDS: u64 = 30 * 24 * 3600;
 const MISS_TTL_SECONDS: u64 = 24 * 3600;
 const MAX_BODY: usize = 512 * 1024;
@@ -149,7 +150,12 @@ fn https_cover_host_ok(url: &str) -> bool {
 }
 
 /// Picks the best exact-match cover; studio albums beat compilations.
-fn choose(candidates: Vec<Candidate>, artist: &str, title: &str) -> Option<String> {
+fn choose(
+    candidates: Vec<Candidate>,
+    artist: &str,
+    title: &str,
+    allow_various: bool,
+) -> Option<String> {
     let want_artist = fold_artist(artist);
     let want_title = fold_title(title);
     if want_artist.is_empty() || want_title.is_empty() {
@@ -164,10 +170,12 @@ fn choose(candidates: Vec<Candidate>, artist: &str, title: &str) -> Option<Strin
         {
             continue;
         }
-        if c.album_artist.as_deref().is_some_and(|a| {
-            let a = a.trim().to_lowercase();
-            a == "various artists" || a == "various"
-        }) {
+        if !allow_various
+            && c.album_artist.as_deref().is_some_and(|a| {
+                let a = a.trim().to_lowercase();
+                a == "various artists" || a == "various"
+            })
+        {
             continue;
         }
         if is_compilation_album(&c.album, c.album_artist.as_deref()) {
@@ -280,6 +288,45 @@ where
     F: Fn(String) -> Fut,
     Fut: Future<Output = Option<Value>>,
 {
+    lookup_with(store, artist, title, fetch, false).await
+}
+
+/// Last-resort recording search for library tracks whose album cover cannot be
+/// found: the same exact artist+title rule, but a compilation or soundtrack
+/// credited to "Various Artists" is accepted (after studio albums).
+pub async fn lookup_recording_artwork(store: &Store, artist: &str, title: &str) -> Option<String> {
+    lookup_recording_artwork_with(store, artist, title, fetch_json).await
+}
+
+pub async fn lookup_recording_artwork_with<F, Fut>(
+    store: &Store,
+    artist: &str,
+    title: &str,
+    fetch: F,
+) -> Option<String>
+where
+    F: Fn(String) -> Fut,
+    Fut: Future<Output = Option<Value>>,
+{
+    lookup_with(store, artist, title, fetch, true).await
+}
+
+async fn lookup_with<F, Fut>(
+    store: &Store,
+    artist: &str,
+    title: &str,
+    fetch: F,
+    allow_various: bool,
+) -> Option<String>
+where
+    F: Fn(String) -> Fut,
+    Fut: Future<Output = Option<Value>>,
+{
+    let cache = if allow_various {
+        RECORDING_CACHE
+    } else {
+        CACHE
+    };
     let (artist, title) = (artist.trim(), title.trim());
     let key = format!(
         "{:x}",
@@ -288,7 +335,7 @@ where
     if fold_artist(artist).is_empty() || fold_title(title).is_empty() {
         return None;
     }
-    if let Ok(Some(cached)) = store.get_provider_cache(CACHE, &key) {
+    if let Ok(Some(cached)) = store.get_provider_cache(cache, &key) {
         return cached["url"].as_str().map(str::to_owned);
     }
     let mut complete = true;
@@ -302,7 +349,7 @@ where
     ] {
         match fetch(url).await {
             Some(body) => {
-                if let Some(cover) = choose(parse(&body), artist, title) {
+                if let Some(cover) = choose(parse(&body), artist, title, allow_various) {
                     found = Some(cover);
                     break;
                 }
@@ -316,7 +363,7 @@ where
         } else {
             MISS_TTL_SECONDS
         };
-        let _ = store.set_provider_cache(CACHE, &key, &serde_json::json!({ "url": found }), ttl);
+        let _ = store.set_provider_cache(cache, &key, &serde_json::json!({ "url": found }), ttl);
     }
     found
 }
@@ -385,7 +432,8 @@ mod tests {
             choose(
                 deezer_candidates(&body),
                 "Nine Inch Nails",
-                "The Perfect Drug"
+                "The Perfect Drug",
+                false
             ),
             Some("https://cdn-images.dzcdn.net/d/xl.jpg".into())
         );
@@ -399,7 +447,8 @@ mod tests {
             choose(
                 deezer_candidates(&only_near),
                 "Nine Inch Nails",
-                "The Perfect Drug"
+                "The Perfect Drug",
+                false
             ),
             None
         );
@@ -411,14 +460,54 @@ mod tests {
             dz("A", "T", "Alb", "http://cdn-images.dzcdn.net/a.jpg"),
             dz("A", "T", "Alb", "https://evil.example/a.jpg"),
         ]));
-        assert_eq!(choose(deezer_candidates(&body), "A", "T"), None);
+        assert_eq!(choose(deezer_candidates(&body), "A", "T", false), None);
         let it = json!({"results":[{"artistName":"A","trackName":"T","collectionName":"Now","collectionArtistName":"Various Artists","artworkUrl100":"https://is1-ssl.mzstatic.com/x/100x100bb.jpg"}]});
-        assert_eq!(choose(itunes_candidates(&it), "A", "T"), None);
+        assert_eq!(choose(itunes_candidates(&it), "A", "T", false), None);
         let it = json!({"results":[{"artistName":"A","trackName":"T","collectionName":"Alb","collectionArtistName":"A","artworkUrl100":"https://is1-ssl.mzstatic.com/x/100x100bb.jpg"}]});
         assert_eq!(
-            choose(itunes_candidates(&it), "A", "T"),
+            choose(itunes_candidates(&it), "A", "T", false),
             Some("https://is1-ssl.mzstatic.com/x/600x600bb.jpg".into())
         );
+    }
+
+    #[tokio::test]
+    async fn recording_search_accepts_exact_soundtrack_compilation_only() {
+        let (_dir, store) = store();
+        let it = json!({"results":[
+            {"artistName":"The Smiths","trackName":"Please, Please, Please, Let Me Get What I Want","collectionName":"Pretty In Pink (Original Motion Picture Soundtrack)","collectionArtistName":"Various Artists","artworkUrl100":"https://is1-ssl.mzstatic.com/x/100x100bb.jpg"},
+            {"artistName":"Other Band","trackName":"Please, Please, Please, Let Me Get What I Want","collectionName":"Elsewhere","collectionArtistName":"Other Band","artworkUrl100":"https://is1-ssl.mzstatic.com/y/100x100bb.jpg"}
+        ]});
+        let fetch = |url: String| {
+            let body = url.contains("itunes").then(|| it.clone());
+            async move { body.or(Some(json!({"data":[]}))) }
+        };
+        let found = lookup_recording_artwork_with(
+            &store,
+            "The Smiths",
+            "Please, Please, Please, Let Me Get What I Want",
+            fetch,
+        )
+        .await;
+        assert_eq!(
+            found.as_deref(),
+            Some("https://is1-ssl.mzstatic.com/x/600x600bb.jpg")
+        );
+        // The radio lookup keeps rejecting Various Artists credits.
+        let radio = lookup_song_artwork_with(
+            &store,
+            "The Smiths",
+            "Please, Please, Please, Let Me Get What I Want",
+            fetch,
+        )
+        .await;
+        assert_eq!(radio, None);
+        // A mismatched title or artist never gets a cover.
+        for (artist, title) in [("The Smiths", "Please Please"), ("Other", "Unknown")] {
+            assert_eq!(
+                lookup_recording_artwork_with(&store, artist, title, fetch).await,
+                None
+            );
+        }
     }
 
     #[tokio::test]
