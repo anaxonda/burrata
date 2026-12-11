@@ -853,6 +853,7 @@ data commands (read-only):
           [--min-duration S] [--max-duration S]
   radio | radio search <q> [--country C] [--tag T] | radio info <id>
   downloads                   download jobs
+  settings get [key]          app settings (host paths hidden), or one setting
   note list [TEXT] [--kind artist|album|track|playlist|playlist_entry]
   note get <target>           one note, or note get --track <trackId> [--playlist ID --position N]
                               for every note that applies to a track, most specific first
@@ -864,6 +865,8 @@ mutating or library-caching commands (refused with --read-only; release, artist 
   playlist <id> remove <trackId>... [--dry-run]  remove tracks (ids as listed by playlist <id>)
   note set <target> --body TEXT [--at SECONDS]   create or replace the note of a target
   note delete <target> [--dry-run]               delete a note
+  settings set key=value... [--dry-run]          change settings (numbers, true/false, JSON or text values;
+                                                 validated like the Settings page; needs manage access)
   (target: track <trackId> | album <trackId> | album --album T --artist A | artist <name>
    | playlist <id> | entry <playlistId> <position>; notes are read below)
 other:
@@ -1109,6 +1112,41 @@ fn parse_note(rest: &[String], g: &Globals) -> Result<Action, String> {
     }
 }
 
+/// `settings get [key]` and `settings set key=value... [--dry-run]`. Values are
+/// numbers, booleans, JSON or plain strings (same rule as `call --arg`).
+fn parse_settings(rest: &[String]) -> Result<Action, String> {
+    let (verb, rest) = rest
+        .split_first()
+        .ok_or("settings needs get or set (settings get [key] | settings set key=value...)")?;
+    let o = parse_opts(rest, &[], &["--dry-run"])?;
+    match verb.as_str() {
+        "get" => {
+            if o.has("--dry-run") || o.pos.len() > 1 {
+                return Err("usage: settings get [key]".into());
+            }
+            Ok(query("get_settings", Map::new(), Shape::Record, true, None))
+        }
+        "set" => {
+            if o.pos.is_empty() {
+                return Err("usage: settings set key=value [key=value...] [--dry-run]".into());
+            }
+            let mut patch = Map::new();
+            for pair in &o.pos {
+                let (key, value) = parse_kv(pair)
+                    .map_err(|_| format!("settings set expects key=value, got '{pair}'"))?;
+                patch.insert(key, value);
+            }
+            let mut args = Map::new();
+            args.insert("settings".into(), Value::Object(patch));
+            if o.has("--dry-run") {
+                args.insert("dryRun".into(), json!(true));
+            }
+            Ok(mutating("update_settings", Value::Object(args)))
+        }
+        other => Err(format!("unknown settings action {other}; use get or set")),
+    }
+}
+
 fn mutating(tool: &str, args: Value) -> Action {
     Action::Query(Query {
         call: Call {
@@ -1248,6 +1286,14 @@ fn parse_args(args: &[String], env_data_dir: Option<String>) -> Result<Parsed, S
     };
     let rest: Vec<String> = r.collect();
     let action = parse_command(&cmd, &rest, &g)?;
+    // `settings get <key>` shows just that setting.
+    if cmd == "settings" && rest.first().map(String::as_str) == Some("get") {
+        if let Some(key) = rest.get(1) {
+            if g.fields.is_none() {
+                g.fields = Some(vec![key.clone()]);
+            }
+        }
+    }
     Ok(Parsed { action, g })
 }
 
@@ -1491,6 +1537,7 @@ fn parse_command(cmd: &str, rest: &[String], g: &Globals) -> Result<Action, Stri
         }
         "radio" => parse_radio(rest, g)?,
         "note" => parse_note(rest, g)?,
+        "settings" => parse_settings(rest)?,
         "search" => {
             let o = parse_opts(rest, &["--source", "--kind", "--cursor", "--page"], &[])?;
             let q = o.pos_text().ok_or("search needs a query")?;
@@ -1668,6 +1715,7 @@ const PURE_READ_TOOLS: &[&str] = &[
     "get_station_details",
     "get_playback_history_entry",
     "get_acquisition_preferences",
+    "get_settings",
     "list_playlists",
     "list_playback_history",
     "list_radio_stations",
@@ -2580,6 +2628,40 @@ mod tests {
     }
     fn action_of(v: &[&str]) -> Action {
         parse_args(&s(v), None).unwrap().action
+    }
+
+    #[test]
+    fn settings_get_and_set_parse() {
+        let get = call_of(&["settings", "get"]);
+        assert_eq!((get.tool.as_str(), get.args), ("get_settings", json!({})));
+        let one = parse_args(&s(&["settings", "get", "theme"]), None).unwrap();
+        assert_eq!(one.g.fields, Some(vec!["theme".to_string()]));
+        let set = call_of(&[
+            "settings",
+            "set",
+            "theme=light",
+            "crossfadeSeconds=8",
+            "autoPreview=false",
+            "downloadFallbackSources=[\"youtube\"]",
+            "--dry-run",
+        ]);
+        assert_eq!(set.tool, "update_settings");
+        assert_eq!(
+            set.args,
+            json!({"settings":{"theme":"light","crossfadeSeconds":8,"autoPreview":false,
+                "downloadFallbackSources":["youtube"]},"dryRun":true})
+        );
+        for bad in [
+            &["settings"][..],
+            &["settings", "frob"],
+            &["settings", "set"],
+            &["settings", "set", "theme"],
+            &["settings", "get", "a", "b"],
+        ] {
+            assert!(parse_args(&s(bad), None).is_err(), "{bad:?}");
+        }
+        assert!(is_mutating(&action_of(&["settings", "set", "theme=dark"])));
+        assert!(!is_mutating(&action_of(&["settings", "get"])));
     }
 
     #[test]

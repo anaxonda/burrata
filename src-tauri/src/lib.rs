@@ -9262,37 +9262,7 @@ fn save_settings(
     state: State<'_, AppState>,
     settings: Settings,
 ) -> Result<()> {
-    settings.validate_playback_startup_timeout()?;
-    settings.validate_playback_preferences()?;
-    if !matches!(settings.theme.as_str(), "dark" | "light" | "system") {
-        return Err("Invalid theme".into());
-    }
-    if !matches!(
-        settings.preferred_streaming_source.as_str(),
-        "youtube" | "soundcloud" | "monochrome"
-    ) {
-        return Err("Choose Monochrome, YouTube or SoundCloud as the streaming source".into());
-    }
-    if !source_fallback::DOWNLOAD_SOURCE_PROVIDERS
-        .contains(&settings.preferred_download_source.as_str())
-    {
-        return Err(
-            "Choose YouTube, SoundCloud, Soulseek, Monochrome or Bandcamp as the download source"
-                .into(),
-        );
-    }
-    source_fallback::validate(&settings)?;
-    if settings.playlist_directories.len() > 32
-        || settings
-            .playlist_directories
-            .iter()
-            .any(|root| !Path::new(root).is_absolute())
-    {
-        return Err("Playlist folders must be absolute paths (at most 32 folders)".into());
-    }
-    if settings.preview_delay_ms > 5000 {
-        return Err("Preview delay must be at most 5000 ms".into());
-    }
+    burrata_service::shared::validate_settings_for_save(&settings)?;
     let previous = state.store.settings()?;
     if previous.music_directory != settings.music_directory
         && state.store.list_jobs()?.iter().any(|j| {

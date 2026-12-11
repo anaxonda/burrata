@@ -3,7 +3,7 @@
 //! wrapper (name, arguments and return value unchanged) over the function the
 //! registry handler also calls, so the two surfaces cannot drift apart.
 
-use burrata_core::models::{Candidate, DownloadJob, Track};
+use burrata_core::models::{Candidate, DownloadJob, Settings, Track};
 use burrata_providers::{
     acquisition::{AcquisitionManager, YtDlpMixSource},
     artists::{ArtistCredentials, ArtistRef, ArtistReleaseRef, ArtistService},
@@ -205,6 +205,82 @@ pub fn remove_playlist_entries(
 mod tests {
     use super::*;
 
+    fn patch_of(value: Value) -> serde_json::Map<String, Value> {
+        value.as_object().unwrap().clone()
+    }
+
+    #[test]
+    fn settings_patch_validation_matches_the_ui_save_path() {
+        let current = Settings::default();
+        // Each case is accepted by the UI save validation iff the patch is accepted.
+        let cases = [
+            (json!({"playbackStartupTimeoutSeconds":20}), true),
+            (json!({"playbackStartupTimeoutSeconds":30}), true),
+            (json!({"playbackStartupTimeoutSeconds":45}), true),
+            (json!({"playbackStartupTimeoutSeconds":25}), false),
+            (json!({"playbackStartupTimeoutSeconds":0}), false),
+            (json!({"crossfadeSeconds":12}), true),
+            (json!({"crossfadeSeconds":13}), false),
+            (json!({"crossfadeSeconds":0}), false),
+            (json!({"theme":"light"}), true),
+            (json!({"theme":"neon"}), false),
+            (json!({"preferredStreamingSource":"soundcloud"}), true),
+            (json!({"preferredStreamingSource":"soulseek"}), false),
+            (json!({"preferredDownloadSource":"slskd"}), true),
+            (json!({"preferredDownloadSource":"napster"}), false),
+            (json!({"streamingFallbackDelayMs":10000}), true),
+            (json!({"streamingFallbackDelayMs":10001}), false),
+            (
+                json!({"downloadFallbackSources":["youtube","youtube"]}),
+                false,
+            ),
+            (
+                json!({"downloadFallbackSources":["youtube","bandcamp"]}),
+                true,
+            ),
+            (json!({"previewDelayMs":5000}), true),
+            (json!({"previewDelayMs":5001}), false),
+            (json!({"theme":7}), false),
+        ];
+        for (patch, accepted) in cases {
+            let planned = plan_settings_patch(&current, &patch_of(patch.clone()));
+            assert_eq!(planned.is_ok(), accepted, "{patch}: {planned:?}");
+            if let Ok((next, _)) = planned {
+                assert!(validate_settings_for_save(&next).is_ok(), "{patch}");
+            }
+        }
+    }
+
+    #[test]
+    fn settings_patch_reports_only_real_changes() {
+        let current = Settings::default();
+        let (next, changes) = plan_settings_patch(
+            &current,
+            &patch_of(json!({"theme":current.theme.clone(),"autoPreview":!current.auto_preview})),
+        )
+        .unwrap();
+        assert_eq!(next.auto_preview, !current.auto_preview);
+        assert_eq!(changes.len(), 1);
+        assert_eq!(changes[0].0, "autoPreview");
+        assert_eq!(changes[0].1, json!(current.auto_preview));
+        assert_eq!(changes[0].2, json!(!current.auto_preview));
+    }
+
+    #[test]
+    fn settings_patch_rejects_unknown_and_path_keys_listing_the_allowed_ones() {
+        let current = Settings::default();
+        let unknown =
+            plan_settings_patch(&current, &patch_of(json!({"themee":"dark"}))).unwrap_err();
+        assert!(unknown.contains("'themee'") && unknown.contains("Allowed keys:"));
+        assert!(unknown.contains("theme") && unknown.contains("crossfadeSeconds"));
+        for key in SETTINGS_PATCH_DENIED {
+            let error = plan_settings_patch(&current, &patch_of(json!({ *key: "x" }))).unwrap_err();
+            assert!(error.contains("cannot be changed"), "{key}: {error}");
+            assert!(!patchable_settings_keys().iter().any(|k| k == key));
+        }
+        assert!(plan_settings_patch(&current, &patch_of(json!({}))).is_err());
+    }
+
     #[test]
     fn playback_mode_is_recorded_as_a_manual_field() {
         let track = with_playback_mode(Track::default(), "lookup");
@@ -323,4 +399,118 @@ pub fn load_playlist_hierarchy(
         .map_err(|error| format!("Saved playlist hierarchy is invalid: {error}"))?;
     validate(&hierarchy)?;
     Ok(hierarchy)
+}
+
+/// Settings keys the registry never lets a patch touch: host paths and
+/// executable locations (the Tauri UI changes these through native pickers and
+/// its asset-scope handling) and an internal notice flag.
+pub const SETTINGS_PATCH_DENIED: &[&str] = &[
+    "musicDirectory",
+    "playlistDirectories",
+    "djXmlTargetMusicRoot",
+    "ytDlpPath",
+    "ffmpegPath",
+    "ffprobePath",
+    "jsRuntimePath",
+    "flexibleMatchingNoticePending",
+];
+
+/// The exact validation the Settings UI save path (`save_settings`) runs on a
+/// complete settings value, minus the music-directory handling that needs the
+/// desktop asset scope.
+pub fn validate_settings_for_save(settings: &Settings) -> Result<(), String> {
+    settings.validate_playback_startup_timeout()?;
+    settings.validate_playback_preferences()?;
+    if !matches!(settings.theme.as_str(), "dark" | "light" | "system") {
+        return Err("Invalid theme".into());
+    }
+    if !matches!(
+        settings.preferred_streaming_source.as_str(),
+        "youtube" | "soundcloud" | "monochrome"
+    ) {
+        return Err("Choose Monochrome, YouTube or SoundCloud as the streaming source".into());
+    }
+    if !burrata_providers::source_fallback::DOWNLOAD_SOURCE_PROVIDERS
+        .contains(&settings.preferred_download_source.as_str())
+    {
+        return Err(
+            "Choose YouTube, SoundCloud, Soulseek, Monochrome or Bandcamp as the download source"
+                .into(),
+        );
+    }
+    burrata_providers::source_fallback::validate(settings)?;
+    if settings.playlist_directories.len() > 32
+        || settings
+            .playlist_directories
+            .iter()
+            .any(|root| !std::path::Path::new(root).is_absolute())
+    {
+        return Err("Playlist folders must be absolute paths (at most 32 folders)".into());
+    }
+    if settings.preview_delay_ms > 5000 {
+        return Err("Preview delay must be at most 5000 ms".into());
+    }
+    Ok(())
+}
+
+/// Keys `update_settings` accepts, sorted.
+pub fn patchable_settings_keys() -> Vec<String> {
+    let mut keys: Vec<String> = serde_json::to_value(Settings::default())
+        .ok()
+        .and_then(|value| value.as_object().map(|o| o.keys().cloned().collect()))
+        .unwrap_or_default();
+    keys.retain(|key| !SETTINGS_PATCH_DENIED.contains(&key.as_str()));
+    keys.sort();
+    keys
+}
+
+/// Applies a partial patch to `current` and validates the result like the UI
+/// save. Returns the new settings and the changed keys as `(key, from, to)`.
+pub fn plan_settings_patch(
+    current: &Settings,
+    patch: &serde_json::Map<String, Value>,
+) -> Result<(Settings, Vec<(String, Value, Value)>), String> {
+    let allowed = patchable_settings_keys();
+    if patch.is_empty() {
+        return Err(format!(
+            "settings must contain at least one key. Allowed keys: {}",
+            allowed.join(", ")
+        ));
+    }
+    for key in patch.keys() {
+        if !allowed.contains(key) {
+            let why = if SETTINGS_PATCH_DENIED.contains(&key.as_str()) {
+                "cannot be changed through automation (host paths and tool locations are set in the app)"
+            } else {
+                "is not a setting"
+            };
+            return Err(format!(
+                "'{key}' {why}. Allowed keys: {}",
+                allowed.join(", ")
+            ));
+        }
+    }
+    let before = serde_json::to_value(current).map_err(|e| e.to_string())?;
+    let mut after = before.clone();
+    for (key, value) in patch {
+        after[key] = value.clone();
+    }
+    let next = Settings::from_persisted_value(after.clone())
+        .map_err(|error| format!("Invalid setting value: {error}"))?;
+    validate_settings_for_save(&next)?;
+    // Compare normalised values so migrations (artistAlbum -> lidarrJellyfin)
+    // and numeric forms do not report phantom changes.
+    let normalized = serde_json::to_value(&next).map_err(|e| e.to_string())?;
+    let changes = patch
+        .keys()
+        .filter(|key| before[key.as_str()] != normalized[key.as_str()])
+        .map(|key| {
+            (
+                key.clone(),
+                before[key.as_str()].clone(),
+                normalized[key.as_str()].clone(),
+            )
+        })
+        .collect();
+    Ok((next, changes))
 }

@@ -9249,6 +9249,16 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
         }
         settings = next;
       });
+      register<{ keys?: string[] }>("settings-changed", event => {
+        const keys = Array.isArray(event?.keys) ? event.keys.filter(key => typeof key === "string") : [];
+        if (keys.length === 0) return;
+        void call<Settings>("get_settings").then(fresh => {
+          // Only the changed keys, so unsaved edits elsewhere in Settings survive.
+          const next = { ...settings } as Record<string, unknown>;
+          for (const key of keys) if (key in fresh) next[key] = (fresh as Record<string, unknown>)[key];
+          settings = next as unknown as Settings;
+        }).catch(() => {});
+      });
       register<{trackId:string;title:string;provider:string}>("playback-source-ready", result => {
         if (result.provider === "bandcamp") setNotice(`A verified Bandcamp source is ready for ${result.title}. You can play it again.`);
         else if (result.provider === "approximateAlbumExcerpt") setNotice(`An approximate album excerpt is ready for ${result.title}. You can play it again.`);
