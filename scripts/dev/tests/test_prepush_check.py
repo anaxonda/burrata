@@ -1,0 +1,223 @@
+import importlib.machinery
+import importlib.util
+import textwrap
+import unittest
+from pathlib import Path
+
+PATH = Path(__file__).resolve().parents[1] / "prepush-check"
+loader = importlib.machinery.SourceFileLoader("prepush_check", str(PATH))
+spec = importlib.util.spec_from_loader("prepush_check", loader)
+pc = importlib.util.module_from_spec(spec)
+loader.exec_module(pc)
+
+
+class CrateMapping(unittest.TestCase):
+    def test_metadata_mapping_and_longest_prefix(self):
+        metadata = {
+            "workspace_members": ["a", "b", "c"],
+            "packages": [
+                {"id": "a", "name": "burrata-core", "manifest_path": "/r/crates/burrata-core/Cargo.toml"},
+                {"id": "b", "name": "burrata", "manifest_path": "/r/src-tauri/Cargo.toml"},
+                {"id": "c", "name": "nested", "manifest_path": "/r/crates/burrata-core/nested/Cargo.toml"},
+                {"id": "x", "name": "external", "manifest_path": "/elsewhere/Cargo.toml"},
+            ],
+        }
+        dirs = pc.packages_from_metadata(metadata, "/r")
+        self.assertEqual(dirs["crates/burrata-core"], "burrata-core")
+        self.assertNotIn("external", dirs.values())
+        files = ["crates/burrata-core/src/lib.rs", "crates/burrata-core/nested/src/x.rs", "src-tauri/src/lib.rs", "docs/a.md", "crates/burrata-core-other/x.rs"]
+        self.assertEqual(pc.changed_crates(files, dirs), ["burrata", "burrata-core", "nested"])
+
+    def test_module_filters(self):
+        self.assertEqual(pc.module_filter_for_path("src-tauri/src/foo.rs"), "foo::")
+        self.assertEqual(pc.module_filter_for_path("src-tauri/src/foo/bar.rs"), "foo::bar::")
+        self.assertEqual(pc.module_filter_for_path("src-tauri/src/foo/mod.rs"), "foo::")
+        self.assertIsNone(pc.module_filter_for_path("src-tauri/src/lib.rs"))
+        self.assertIsNone(pc.module_filter_for_path("crates/x/src/lib.rs"))
+
+    def test_lib_filters_pick_enclosing_test_module(self):
+        source = textwrap.dedent("""\
+            fn helper() {}
+
+            #[cfg(test)]
+            mod budget_tests {
+                #[test]
+                fn a() {
+                    assert_eq!(1, 1);
+                }
+            }
+            """)
+        self.assertEqual(pc.lib_filters_for_changed_lines(source, [7]), ["budget_tests::"])
+        self.assertEqual(pc.lib_filters_for_changed_lines(source, [1]), ["budget_tests::"])
+
+
+class StaleDefaults(unittest.TestCase):
+    DIFF = textwrap.dedent("""\
+        diff --git a/src-tauri/src/lib.rs b/src-tauri/src/lib.rs
+        --- a/src-tauri/src/lib.rs
+        +++ b/src-tauri/src/lib.rs
+        @@ -10 +10 @@
+        -const PLAYBACK_STARTUP_BUDGET_SECS: u64 = 20;
+        +const PLAYBACK_STARTUP_BUDGET_SECS: u64 = 30;
+        diff --git a/src-tauri/schemas/commands.json b/src-tauri/schemas/commands.json
+        --- a/src-tauri/schemas/commands.json
+        +++ b/src-tauri/schemas/commands.json
+        @@ -3 +3 @@
+        -  "required": ["release", "artist"]
+        +  "required": ["release"]
+        """)
+
+    def test_extracts_changes(self):
+        changes = pc.extract_default_changes(self.DIFF)
+        self.assertIn(pc.DefaultChange("src-tauri/src/lib.rs", "PLAYBACK_STARTUP_BUDGET_SECS", "20", "30"), changes)
+        self.assertIn(pc.DefaultChange("src-tauri/schemas/commands.json", "required", '["release","artist"]', '["release"]'), changes)
+
+    def test_unchanged_value_is_not_reported(self):
+        diff = self.DIFF.replace("= 30;", "= 20;")
+        self.assertEqual([c for c in pc.extract_default_changes(diff) if c.ident == "PLAYBACK_STARTUP_BUDGET_SECS"], [])
+
+    def test_finds_stale_numeric_and_array(self):
+        changes = pc.extract_default_changes(self.DIFF)
+        files = {
+            "src-tauri/src/budget_tests.rs": "#[test]\nfn a() {\n    let playback_startup_budget_secs = 20;\n    assert_eq!(budget(), 20);\n}\n",
+            "src-tauri/src/other_tests.rs": "#[test]\nfn b() {\n    assert_eq!(x, 20); // unrelated\n}\n",
+            "src/schema.test.ts": 'expect(required).toEqual(["release", "artist"]);\n',
+        }
+        report = pc.find_stale_candidates(changes, files)
+        self.assertTrue(any("budget_tests.rs:3" in r for r in report), report)
+        self.assertFalse(any("other_tests.rs" in r for r in report), report)
+        self.assertTrue(any("schema.test.ts:1" in r for r in report), report)
+
+    def test_non_test_code_in_changed_file_is_ignored(self):
+        changes = [pc.DefaultChange("a.rs", "LIMIT", "20", "30")]
+        files = {"a.rs": "const LIMIT: u64 = 30;\nfn f() { LIMIT_OLD = 20; let limit = 20; }\n#[cfg(test)]\nmod tests {\n}\n"}
+        self.assertEqual(pc.find_stale_candidates(changes, files), [])
+
+
+class PlatformScan(unittest.TestCase):
+    def findings(self, source, lines=None, path="src-tauri/src/x_tests.rs"):
+        numbers = lines or list(range(1, len(source.split("\n")) + 1))
+        return pc.platform_findings(path, textwrap.dedent(source), numbers)
+
+    def test_flags_unix_api(self):
+        found = self.findings("""\
+            #[test]
+            fn t() {
+                use std::os::unix::fs::PermissionsExt;
+                std::os::unix::fs::symlink(a, b).unwrap();
+                let p = "/tmp/x";
+            }
+            """)
+        joined = "\n".join(found)
+        self.assertIn("Unix-only API", joined)
+        self.assertIn("symlink", joined)
+        self.assertIn("/tmp", joined)
+
+    def test_cfg_unix_gate_suppresses(self):
+        self.assertEqual(self.findings("""\
+            #[cfg(unix)]
+            #[test]
+            fn t() {
+                std::os::unix::fs::symlink(a, b).unwrap();
+            }
+            """), [])
+        self.assertEqual(self.findings("""\
+            #[cfg(unix)]
+            mod unix_tests {
+                #[test]
+                fn t() {
+                    let _ = "/tmp/x";
+                }
+            }
+            """), [])
+        self.assertEqual(self.findings("""\
+            #[test]
+            fn t() {
+                #[cfg(unix)]
+                use std::os::unix::fs::PermissionsExt;
+            }
+            """), [])
+
+    def test_set_modified_on_file_open(self):
+        found = self.findings("""\
+            #[test]
+            fn t() {
+                let handle = File::open(&dir).unwrap();
+                handle.set_modified(time).unwrap();
+            }
+            """)
+        self.assertTrue(any("set_modified" in f for f in found), found)
+
+    def test_set_modified_with_open_options_ok(self):
+        self.assertEqual(self.findings("""\
+            #[test]
+            fn t() {
+                let handle = OpenOptions::new().write(true).open(&file).unwrap();
+                handle.set_modified(time).unwrap();
+            }
+            """), [])
+
+    def test_path_separator(self):
+        found = self.findings('#[test]\nfn t() { let parts: Vec<_> = path_var.split(\':\').collect(); }\n')
+        self.assertTrue(any("path-list separator" in f for f in found), found)
+
+    def test_only_changed_test_lines_in_non_test_file(self):
+        source = 'fn prod() { let _ = "/tmp/x"; }\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() {\n        let _ = "/tmp/y";\n    }\n}\n'
+        self.assertEqual(self.findings(source, path="src-tauri/src/foo.rs", lines=[1]), [])
+        self.assertEqual(len(self.findings(source, path="src-tauri/src/foo.rs", lines=[6])), 1)
+
+
+WORKFLOW = textwrap.dedent("""\
+    name: CI
+    jobs:
+      test:
+        runs-on: ${{ matrix.os }}
+        steps:
+          - run: sudo apt-get install -y build-essential libdbus-1-dev libgtk-3-dev
+          - run: cargo test --workspace --locked
+      daemon:
+        runs-on: ubuntu-22.04
+        steps:
+          - run: sudo apt-get install -y build-essential
+          - run: cargo build --locked -p burrata-daemon --bins
+      cli:
+        runs-on: ubuntu-22.04
+        steps:
+          - run: cargo test --locked -p burrata-cli
+      desktop:
+        runs-on: ubuntu-22.04
+        steps:
+          - run: sudo apt-get install -y build-essential libdbus-1-dev
+          - run: cargo check --locked --manifest-path src-tauri/Cargo.toml --lib
+      mac:
+        runs-on: macos-14
+        steps:
+          - run: cargo test -p burrata-daemon
+    """)
+
+
+class CiConsistency(unittest.TestCase):
+    def test_findings(self):
+        found = pc.ci_consistency({"ci.yml": WORKFLOW}, ["burrata", "burrata-daemon"], ["burrata", "burrata-daemon", "burrata-cli"])
+        text = "\n".join(found)
+        self.assertIn("job `daemon`", text)
+        self.assertIn("libdbus-1-dev", text)
+        self.assertNotIn("job `cli`", text)  # burrata-cli does not reach libdbus-sys
+        self.assertNotIn("job `mac`", text)  # not a Linux job
+        self.assertIn("job `desktop`", text)  # misses libgtk-3-dev from the main job
+        self.assertIn("libgtk-3-dev", text)
+        self.assertNotIn("ci.yml: job `test`", text)
+
+    def test_split_jobs_and_apt(self):
+        jobs = pc.split_jobs(WORKFLOW)
+        self.assertEqual(list(jobs), ["test", "daemon", "cli", "desktop", "mac"])
+        self.assertEqual(pc.apt_packages(jobs["desktop"]), {"build-essential", "libdbus-1-dev"})
+
+    def test_real_workflows_parse(self):
+        root = Path(__file__).resolve().parents[3]
+        text = (root / ".github/workflows/ci.yml").read_text()
+        self.assertIn("test", pc.split_jobs(text))
+
+
+if __name__ == "__main__":
+    unittest.main()
