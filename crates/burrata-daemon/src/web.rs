@@ -1215,6 +1215,19 @@ pub fn advertised_urls(
             };
             urls.push(format!("https://{host}:{}", network.port()));
         }
+        // Always offer the actual bound listener, even when no LAN name or
+        // address was detected.
+        if urls.is_empty() {
+            let ip = network.ip();
+            let host = if ip.is_unspecified() || ip.is_loopback() {
+                if ip.is_ipv6() { "[::1]" } else { "127.0.0.1" }.to_string()
+            } else if ip.is_ipv6() {
+                format!("[{ip}]")
+            } else {
+                ip.to_string()
+            };
+            urls.push(format!("https://{host}:{}", network.port()));
+        }
     }
     urls.push(format!("http://127.0.0.1:{}", loopback.port()));
     urls
