@@ -8,6 +8,7 @@ pub mod env;
 pub mod tools;
 pub mod trace_sink;
 pub mod traxsource_clock;
+pub mod youtube_extraction_estimate;
 
 pub use env::ProviderEnv;
 pub mod google_lyrics;

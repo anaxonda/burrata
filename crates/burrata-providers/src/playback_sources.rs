@@ -3316,7 +3316,9 @@ pub async fn resolve_inner(
                 && effective_track.local_path.is_none()
                 && settings.streaming_fallback_enabled;
             let exact_deadline = if youtube_alternate && deadline.remaining() > Duration::from_secs(12) {
-                PlaybackDeadline::at(deadline.cap(Duration::from_secs(9)))
+                PlaybackDeadline::at(deadline.cap(
+                    Duration::from_secs(9).max(crate::youtube_extraction_estimate::attempt_cap()),
+                ))
             } else {
                 deadline
             };
@@ -3713,16 +3715,23 @@ fn lastfm_catalog_lead_deadline(deadline: PlaybackDeadline) -> Option<tokio::tim
 }
 
 const DEEZER_RECOVERY_DECODE_RESERVE: Duration = Duration::from_millis(1500);
-const DEEZER_RECOVERY_EXTRACTION_BUDGET: Duration = Duration::from_secs(3);
+const DEEZER_RECOVERY_EXTRACTION_MIN_BUDGET: Duration = Duration::from_secs(3);
 const DEEZER_RECOVERY_MIN_REMAINING: Duration = Duration::from_millis(7500);
 
 fn deezer_recovery_extraction_deadline(deadline: PlaybackDeadline) -> Option<PlaybackDeadline> {
     (deadline.remaining() >= DEEZER_RECOVERY_MIN_REMAINING).then(|| {
-        PlaybackDeadline::at(deadline.cap(DEEZER_RECOVERY_EXTRACTION_BUDGET).min(
-            deadline.instant()
-                - DEEZER_RECOVERY_DECODE_RESERVE
-                - crate::acoustid_verification::TOTAL_BUDGET,
-        ))
+        PlaybackDeadline::at(
+            deadline
+                .cap(
+                    DEEZER_RECOVERY_EXTRACTION_MIN_BUDGET
+                        .max(crate::youtube_extraction_estimate::p90()),
+                )
+                .min(
+                    deadline.instant()
+                        - DEEZER_RECOVERY_DECODE_RESERVE
+                        - crate::acoustid_verification::TOTAL_BUDGET,
+                ),
+        )
     })
 }
 
@@ -5327,6 +5336,7 @@ async fn resolve_inner_prepared_ordinary_primary(
             PlaybackDeadline::at(deadline.cap(own_source_first_attempt_budget(
                 deadline.remaining(),
                 linked.provider == "youtube",
+                crate::youtube_extraction_estimate::attempt_cap(),
             )))
         } else {
             deadline
@@ -5365,8 +5375,11 @@ async fn resolve_inner_prepared_ordinary_primary(
                     .is_some_and(|error| own_source_fast_retry_eligible(error))
                 {
                     own_access_failed.store(true, std::sync::atomic::Ordering::Relaxed);
-                    let budget = own_source_retry_budget(deadline.remaining())
-                        .filter(|_| trace.can_spend_extraction_for("youtube"));
+                    let budget = own_source_retry_budget(
+                        deadline.remaining(),
+                        crate::youtube_extraction_estimate::attempt_cap(),
+                    )
+                    .filter(|_| trace.can_spend_extraction_for("youtube"));
                     if let Some(budget) = budget {
                         trace.event(
                             "own_source_retry_start",
@@ -5623,21 +5636,25 @@ async fn resolve_ordinary_streaming_sources(
 /// be accessed, instead of reporting that no audio results were found.
 pub const SOURCE_ACCESS_REFUSED: &str =
     "YouTube refused the audio stream; retry or choose another source";
-/// One slow default-client extraction must not take half the startup deadline:
-/// the alternate-client retry and the search fallback need their own time.
-const OWN_SOURCE_YOUTUBE_FIRST_ATTEMPT_MAX: Duration = Duration::from_secs(7);
-
-fn own_source_first_attempt_budget(remaining: Duration, youtube: bool) -> Duration {
-    let half = remaining / 2;
+/// A YouTube extraction measured at 4-7 s must fit in its first attempt, yet
+/// one slow attempt must not consume the whole startup deadline. The cap is
+/// `max(10 s, learned p90 * 1.5)`, further limited to 60% of what remains.
+fn own_source_first_attempt_budget(
+    remaining: Duration,
+    youtube: bool,
+    attempt_cap: Duration,
+) -> Duration {
     if youtube {
-        half.min(OWN_SOURCE_YOUTUBE_FIRST_ATTEMPT_MAX)
+        (remaining * 3 / 5).min(attempt_cap)
     } else {
-        half
+        remaining / 2
     }
 }
 const OWN_SOURCE_RETRY_DELAY: Duration = Duration::from_secs(1);
-const OWN_SOURCE_RETRY_MAX: Duration = Duration::from_secs(5);
-/// Startup time that must remain for the search fallback after the retry.
+/// A retry shorter than this cannot finish a typical extraction.
+const OWN_SOURCE_RETRY_MIN: Duration = Duration::from_secs(8);
+/// Startup time kept for the search fallback after the retry, when the
+/// deadline is long enough to afford both.
 const OWN_SOURCE_RETRY_FALLBACK_RESERVE: Duration = Duration::from_secs(6);
 
 /// A source-access refusal or timeout of an explicit own source is often a
@@ -5659,12 +5676,20 @@ fn own_source_fast_retry_eligible(error: &str) -> bool {
     )
 }
 
-/// Budget for the one fast retry, or `None` when it would starve the search
-/// fallback of the startup deadline.
-fn own_source_retry_budget(remaining: Duration) -> Option<Duration> {
-    let available =
-        remaining.checked_sub(OWN_SOURCE_RETRY_DELAY + OWN_SOURCE_RETRY_FALLBACK_RESERVE)?;
-    (available >= Duration::from_secs(2)).then(|| available.min(OWN_SOURCE_RETRY_MAX))
+/// Budget for the one fast retry, or `None` when too little time remains.
+/// The search-fallback reserve is only kept when the retry still gets at least
+/// its minimum afterwards; otherwise the explicit known source gets the time.
+fn own_source_retry_budget(remaining: Duration, attempt_cap: Duration) -> Option<Duration> {
+    let available = remaining.checked_sub(OWN_SOURCE_RETRY_DELAY)?;
+    if available < Duration::from_secs(2) {
+        return None;
+    }
+    let reserved = available.saturating_sub(OWN_SOURCE_RETRY_FALLBACK_RESERVE);
+    if reserved >= OWN_SOURCE_RETRY_MIN {
+        Some(reserved.min(attempt_cap))
+    } else {
+        Some(available.min(attempt_cap))
+    }
 }
 
 /// Replace a "no results" outcome with the access failure that actually
@@ -6449,8 +6474,10 @@ fn direct_youtube_opportunity_deadline(deadline: PlaybackDeadline) -> Option<Pla
         return None;
     }
     Some(PlaybackDeadline::at(
-        (deadline.instant() - Duration::from_secs(8))
-            .min(tokio::time::Instant::now() + Duration::from_secs(4)),
+        (deadline.instant() - Duration::from_secs(8)).min(
+            tokio::time::Instant::now()
+                + Duration::from_secs(4).max(crate::youtube_extraction_estimate::p90()),
+        ),
     ))
 }
 
@@ -6463,8 +6490,10 @@ fn direct_youtube_recovery_deadline(deadline: PlaybackDeadline) -> Option<Playba
         return None;
     }
     Some(PlaybackDeadline::at(
-        (deadline.instant() - Duration::from_secs(1))
-            .min(tokio::time::Instant::now() + Duration::from_secs(6)),
+        (deadline.instant() - Duration::from_secs(1)).min(
+            tokio::time::Instant::now()
+                + Duration::from_secs(6).max(crate::youtube_extraction_estimate::p90()),
+        ),
     ))
 }
 
@@ -14309,46 +14338,78 @@ mod tests {
     }
 
     #[test]
-    fn own_youtube_first_attempt_leaves_room_for_the_alternate_client_retry() {
-        // Real 20 s startup: the first client attempt is bounded at 7 s, so the
-        // alternate-client retry still gets its full 5 s after the delay and
-        // the 6 s fallback reserve (13 s - 1 s - 6 s = 6 s available).
-        let first = own_source_first_attempt_budget(Duration::from_secs(20), true);
-        assert_eq!(first, Duration::from_secs(7));
+    fn own_youtube_first_attempt_fits_a_slow_extraction_at_both_deadlines() {
+        use crate::youtube_extraction_estimate::{cap_for, DEFAULT_P90};
+        let cap = cap_for(DEFAULT_P90);
+        assert_eq!(cap, Duration::from_secs(12));
+        for deadline in [20, 30] {
+            let remaining = Duration::from_secs(deadline);
+            let first = own_source_first_attempt_budget(remaining, true, cap);
+            // A 7 s extraction (6.5 s measured on the one-file binary under
+            // load) succeeds on the first attempt.
+            assert!(first >= Duration::from_secs(7), "{deadline}: {first:?}");
+            assert_eq!(first, Duration::from_secs(12));
+            // One slow attempt still leaves time for the retry.
+            assert!(own_source_retry_budget(remaining - first, cap).is_some());
+        }
+        // A 20 s startup caps the first attempt at 60% of the deadline.
         assert_eq!(
-            own_source_retry_budget(Duration::from_secs(20) - first),
-            Some(Duration::from_secs(5))
+            own_source_first_attempt_budget(Duration::from_secs(15), true, cap),
+            Duration::from_secs(9)
         );
-        // Other providers and short deadlines keep the half-deadline rule.
+        // Other providers keep the half-deadline rule.
         assert_eq!(
-            own_source_first_attempt_budget(Duration::from_secs(20), false),
+            own_source_first_attempt_budget(Duration::from_secs(20), false, cap),
             Duration::from_secs(10)
         );
+        // A slower learned p90 widens the cap on a long deadline.
+        let slow = cap_for(Duration::from_secs(12));
+        assert_eq!(slow, Duration::from_secs(18));
         assert_eq!(
-            own_source_first_attempt_budget(Duration::from_secs(10), true),
-            Duration::from_secs(5)
+            own_source_first_attempt_budget(Duration::from_secs(45), true, slow),
+            Duration::from_secs(18)
         );
-        // Previously a 10 s first attempt left only 3 s for the retry.
+        // A fast machine keeps the 10 s floor.
         assert_eq!(
-            own_source_retry_budget(Duration::from_secs(10)),
-            Some(Duration::from_secs(3))
+            own_source_first_attempt_budget(
+                Duration::from_secs(30),
+                true,
+                cap_for(Duration::from_secs(3))
+            ),
+            Duration::from_secs(10)
         );
     }
 
     #[test]
-    fn own_source_retry_budget_keeps_the_search_fallback_reserve() {
-        // 20 s startup, failure at about 9 s: the retry gets the time that
-        // remains after its 1 s delay and the 6 s fallback reserve.
+    fn own_source_retry_budget_reserves_fallback_time_only_when_affordable() {
+        let cap = Duration::from_secs(12);
+        // 30 s startup, first attempt took 12 s: 18 s left, 1 s delay, 6 s
+        // reserve leaves 11 s (>= 8 s minimum), so the reserve is kept.
         assert_eq!(
-            own_source_retry_budget(Duration::from_secs(11)),
-            Some(Duration::from_secs(4))
+            own_source_retry_budget(Duration::from_secs(18), cap),
+            Some(Duration::from_secs(11))
         );
         assert_eq!(
-            own_source_retry_budget(Duration::from_secs(60)),
-            Some(OWN_SOURCE_RETRY_MAX)
+            own_source_retry_budget(Duration::from_secs(60), cap),
+            Some(cap)
         );
-        assert_eq!(own_source_retry_budget(Duration::from_secs(8)), None);
-        assert_eq!(own_source_retry_budget(Duration::ZERO), None);
+        // 20 s startup, first attempt took 12 s: 8 s left. Reserving fallback
+        // time would leave under the retry minimum, so the attempt gets it all.
+        assert_eq!(
+            own_source_retry_budget(Duration::from_secs(8), cap),
+            Some(Duration::from_secs(7))
+        );
+        assert_eq!(
+            own_source_retry_budget(Duration::from_secs(11), cap),
+            Some(Duration::from_secs(10))
+        );
+        // Exactly the minimum retry plus reserve and delay keeps the reserve.
+        assert_eq!(
+            own_source_retry_budget(Duration::from_secs(15), cap),
+            Some(Duration::from_secs(8))
+        );
+        assert_eq!(own_source_retry_budget(Duration::from_secs(2), cap), None);
+        assert_eq!(own_source_retry_budget(Duration::ZERO, cap), None);
     }
 
     #[test]
@@ -15226,8 +15287,9 @@ mod tests {
     fn direct_youtube_opportunity_preserves_absolute_fallback_reserve() {
         let original = PlaybackDeadline::after(Duration::from_secs(20));
         let first = direct_youtube_opportunity_deadline(original).unwrap();
-        assert!(first.remaining() <= Duration::from_secs(4));
-        assert!(first.remaining() > Duration::from_secs(3));
+        let cap = Duration::from_secs(4).max(crate::youtube_extraction_estimate::p90());
+        assert!(first.remaining() <= cap);
+        assert!(first.remaining() > cap - Duration::from_secs(1));
         let late_original = PlaybackDeadline::after(Duration::from_secs(10));
         let late = direct_youtube_opportunity_deadline(late_original).unwrap();
         assert_eq!(
@@ -15260,7 +15322,10 @@ mod tests {
         assert!(direct_youtube_recovery_deadline(short).is_none());
         let long = PlaybackDeadline::after(Duration::from_secs(30));
         let capped = direct_youtube_recovery_deadline(long).unwrap();
-        assert!(capped.remaining() <= Duration::from_secs(6));
+        assert!(
+            capped.remaining()
+                <= Duration::from_secs(6).max(crate::youtube_extraction_estimate::p90())
+        );
         assert!(capped.instant() < long.instant());
     }
 

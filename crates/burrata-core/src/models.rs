@@ -685,6 +685,10 @@ pub struct Settings {
     pub preview_delay_ms: u32,
     #[serde(default = "default_playback_startup_timeout_seconds")]
     pub playback_startup_timeout_seconds: u32,
+    /// Version of the startup-timeout default. Rows without it (0) still carry
+    /// the old 20 s default; the store migrates an untouched 20 to 30 once.
+    #[serde(default)]
+    pub playback_startup_timeout_version: u8,
     pub theme: String,
     #[serde(default = "default_true")]
     pub show_provider_counts: bool,
@@ -761,8 +765,10 @@ pub struct Settings {
     pub artist_linking: ArtistLinkingSettings,
 }
 fn default_playback_startup_timeout_seconds() -> u32 {
-    20
+    30
 }
+/// Current version of the startup-timeout default (30 s).
+pub const PLAYBACK_STARTUP_TIMEOUT_VERSION: u8 = 1;
 fn default_crossfade_seconds() -> u8 {
     5
 }
@@ -797,6 +803,18 @@ impl Settings {
             settings.download_layout = DownloadLayout::LidarrJellyfin;
         }
         Ok(settings)
+    }
+    /// One-time move of the old 20 s default to 30 s. An explicit 30 or 45
+    /// choice is kept; returns true when the row changed.
+    pub fn migrate_playback_startup_timeout(&mut self) -> bool {
+        if self.playback_startup_timeout_version >= PLAYBACK_STARTUP_TIMEOUT_VERSION {
+            return false;
+        }
+        if self.playback_startup_timeout_seconds == 20 {
+            self.playback_startup_timeout_seconds = 30;
+        }
+        self.playback_startup_timeout_version = PLAYBACK_STARTUP_TIMEOUT_VERSION;
+        true
     }
     pub fn validate_playback_preferences(&self) -> Result<(), String> {
         if !(1..=12).contains(&self.crossfade_seconds) {
@@ -995,6 +1013,7 @@ impl Default for Settings {
             source_open_at_position: false,
             preview_delay_ms: 250,
             playback_startup_timeout_seconds: default_playback_startup_timeout_seconds(),
+            playback_startup_timeout_version: PLAYBACK_STARTUP_TIMEOUT_VERSION,
             theme: "dark".into(),
             show_provider_counts: true,
             hide_library_duplicates: false,
@@ -1063,15 +1082,39 @@ mod playback_startup_settings_tests {
     use std::time::Duration;
 
     #[test]
-    fn legacy_settings_default_to_twenty_seconds() {
+    fn legacy_settings_default_to_thirty_seconds() {
         let mut legacy = serde_json::to_value(Settings::default()).unwrap();
         legacy
             .as_object_mut()
             .unwrap()
             .remove("playbackStartupTimeoutSeconds");
         let settings: Settings = serde_json::from_value(legacy).unwrap();
-        assert_eq!(settings.playback_startup_timeout_seconds, 20);
-        assert_eq!(settings.playback_startup_timeout(), Duration::from_secs(20));
+        assert_eq!(settings.playback_startup_timeout_seconds, 30);
+        assert_eq!(settings.playback_startup_timeout(), Duration::from_secs(30));
+    }
+
+    #[test]
+    fn old_default_migrates_once_and_explicit_choices_survive() {
+        let legacy = |seconds: u32| {
+            let mut value = serde_json::to_value(Settings::default()).unwrap();
+            let object = value.as_object_mut().unwrap();
+            object.remove("playbackStartupTimeoutVersion");
+            object.insert("playbackStartupTimeoutSeconds".into(), seconds.into());
+            Settings::from_persisted_value(value).unwrap()
+        };
+        let mut old_default = legacy(20);
+        assert!(old_default.migrate_playback_startup_timeout());
+        assert_eq!(old_default.playback_startup_timeout_seconds, 30);
+        // After migration a deliberate 20 is respected.
+        old_default.playback_startup_timeout_seconds = 20;
+        assert!(!old_default.migrate_playback_startup_timeout());
+        assert_eq!(old_default.playback_startup_timeout_seconds, 20);
+        let mut explicit = legacy(45);
+        assert!(explicit.migrate_playback_startup_timeout());
+        assert_eq!(explicit.playback_startup_timeout_seconds, 45);
+        assert!(!Settings::default()
+            .clone()
+            .migrate_playback_startup_timeout());
     }
 
     #[test]
@@ -1163,7 +1206,7 @@ mod playback_startup_settings_tests {
                 playback_startup_timeout_seconds: seconds,
                 ..Settings::default()
             };
-            assert_eq!(settings.playback_startup_timeout(), Duration::from_secs(20));
+            assert_eq!(settings.playback_startup_timeout(), Duration::from_secs(30));
             assert!(settings.validate_playback_startup_timeout().is_err());
         }
     }

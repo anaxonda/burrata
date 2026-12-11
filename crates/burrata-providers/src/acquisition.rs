@@ -5911,6 +5911,35 @@ pub async fn extract_preview_audio_with_prepared_alternate(
     prepared: Option<Arc<Mutex<Option<PreviewAudio>>>>,
     format_selector_override: Option<&'static str>,
 ) -> Result<PreviewAudio, String> {
+    let started = Instant::now();
+    let result = extract_preview_audio_with_prepared_alternate_untimed(
+        candidate,
+        settings,
+        cancel,
+        alternate_format,
+        trace,
+        deadline,
+        prepared,
+        format_selector_override,
+    )
+    .await;
+    if result.is_ok() && candidate.provider == "youtube" {
+        crate::youtube_extraction_estimate::record_success(started.elapsed());
+    }
+    result
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn extract_preview_audio_with_prepared_alternate_untimed(
+    candidate: &Candidate,
+    settings: &Settings,
+    cancel: watch::Receiver<bool>,
+    alternate_format: bool,
+    trace: Option<crate::trace_sink::TraceHandle>,
+    deadline: crate::playback_util::PlaybackDeadline,
+    prepared: Option<Arc<Mutex<Option<PreviewAudio>>>>,
+    format_selector_override: Option<&'static str>,
+) -> Result<PreviewAudio, String> {
     if *cancel.borrow() {
         return Err("Cancelled".into());
     }
@@ -16805,7 +16834,7 @@ mod tests {
 
     #[test]
     fn preview_operation_deadline_uses_the_configured_startup_timeout() {
-        for (configured, expected) in [(20, 20), (30, 30), (45, 45), (0, 20)] {
+        for (configured, expected) in [(20, 20), (30, 30), (45, 45), (0, 30)] {
             let settings = Settings {
                 playback_startup_timeout_seconds: configured,
                 ..Settings::default()
