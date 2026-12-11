@@ -40,13 +40,15 @@ fn silence(path: &Path, codec: &str) -> bool {
 }
 
 struct Played {
+    /// `started` seen before the (paused) load was resumed.
+    started_while_paused: bool,
     started: bool,
     furthest: f64,
     ended: bool,
     failure: Option<String>,
 }
 
-async fn play(codec: &str, file: &str, library_codec: &str) -> Option<Played> {
+async fn play(codec: &str, file: &str, library_codec: &str, paused: bool) -> Option<Played> {
     if !burrata_engine::native_output::output_device_available() {
         eprintln!("skipped: no audio output device");
         return None;
@@ -164,13 +166,26 @@ async fn play(codec: &str, file: &str, library_codec: &str) -> Option<Played> {
         }),
     )
     .unwrap();
-    let generation = player.load(&source, 0.0, false).unwrap();
+    let generation = player.load(&source, 0.0, paused).unwrap();
     let mut played = Played {
+        started_while_paused: false,
         started: false,
         furthest: 0.0,
         ended: false,
         failure: None,
     };
+    if paused {
+        // Nothing is pulled while paused, so the engine has no first PCM to report.
+        let quiet = std::time::Instant::now() + Duration::from_secs(4);
+        while std::time::Instant::now() < quiet {
+            if let Ok(RemoteAudioEvent::Started { generation: g, .. }) =
+                rx.recv_timeout(Duration::from_millis(200))
+            {
+                played.started_while_paused |= g == generation;
+            }
+        }
+        player.resume().unwrap();
+    }
     let deadline = std::time::Instant::now() + Duration::from_secs(25);
     while std::time::Instant::now() < deadline && !played.ended && played.failure.is_none() {
         match rx.recv_timeout(Duration::from_millis(200)) {
@@ -195,7 +210,7 @@ async fn play(codec: &str, file: &str, library_codec: &str) -> Option<Played> {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn native_engine_plays_a_remote_flac_through_the_proxy() {
-    let Some(played) = play("flac", "silence.flac", "flac").await else {
+    let Some(played) = play("flac", "silence.flac", "flac", false).await else {
         return;
     };
     assert_eq!(played.failure, None);
@@ -214,7 +229,7 @@ async fn native_engine_plays_a_remote_flac_through_the_proxy() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn native_engine_plays_the_daemons_opus_transcode_through_the_proxy() {
-    let Some(played) = play("libopus", "silence.wav", "wav").await else {
+    let Some(played) = play("libopus", "silence.wav", "wav", false).await else {
         return;
     };
     assert_eq!(played.failure, None);
@@ -229,4 +244,19 @@ async fn native_engine_plays_the_daemons_opus_transcode_through_the_proxy() {
         "the stream never ended (furthest {})",
         played.furthest
     );
+}
+
+/// Why the desktop's `NativeAudio` loads unpaused: `started` is only reported once playback pulls the
+/// first PCM, so a paused load stays silent and silent about it until it is resumed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_paused_load_reports_started_only_after_resume() {
+    let Some(played) = play("flac", "silence.flac", "flac", true).await else {
+        return;
+    };
+    assert_eq!(played.failure, None);
+    assert!(
+        !played.started_while_paused,
+        "a paused load reported started"
+    );
+    assert!(played.started, "resuming never started playback");
 }
