@@ -8,7 +8,25 @@ use std::path::PathBuf;
 fn main() {
     let root = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("manifest dir"));
     let source = root.join("keyfinder-native");
-    let installed = cmake::Config::new(&source)
+    let mut config = cmake::Config::new(&source);
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("android") {
+        // cmake-rs does not know the NDK toolchain file; hand it over explicitly.
+        let ndk = ["ANDROID_NDK_HOME", "NDK_HOME", "ANDROID_NDK_ROOT", "ANDROID_NDK"]
+            .iter()
+            .find_map(|name| std::env::var_os(name))
+            .map(PathBuf::from)
+            .expect("set NDK_HOME (or ANDROID_NDK_HOME) to build for Android");
+        let abi = match std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() {
+            Ok("aarch64") => "arm64-v8a",
+            Ok("x86_64") => "x86_64",
+            other => panic!("unsupported Android arch {other:?}"),
+        };
+        config
+            .define("CMAKE_TOOLCHAIN_FILE", ndk.join("build/cmake/android.toolchain.cmake"))
+            .define("ANDROID_ABI", abi)
+            .define("ANDROID_PLATFORM", "android-29");
+    }
+    let installed = config
         .profile("Release")
         .define("CMAKE_POLICY_VERSION_MINIMUM", "3.5")
         .define("BUILD_SHARED_LIBS", "OFF")
@@ -31,6 +49,7 @@ fn main() {
     match std::env::var("CARGO_CFG_TARGET_OS").as_deref() {
         Ok("linux") => println!("cargo:rustc-link-lib=dylib=stdc++"),
         Ok("macos") => println!("cargo:rustc-link-lib=dylib=c++"),
+        Ok("android") => println!("cargo:rustc-link-lib=static=c++_static"),
         _ => {}
     }
     if std::env::var("CARGO_CFG_TARGET_FAMILY").as_deref() == Ok("unix") {

@@ -11,7 +11,6 @@ use std::{
 };
 
 const VIDEOS: [&str; 3] = ["uTFmHE-ITHA", "h1hFfuTJDp4", "Q71-WZ5IG7Y"];
-const PLAYER: &str = "https://music.youtube.com/youtubei/v1/player?prettyPrint=false";
 const PROFILE_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_6) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Safari/605.1.15";
 const VISITOR_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:140.0) Gecko/20100101 Firefox/140.0";
 const YTDLP_BASE: &str = "https://github.com/yt-dlp/yt-dlp/releases/latest/download";
@@ -68,81 +67,31 @@ async fn net_check() -> Value {
     json!({"tls": "rustls + bundled webpki roots", "requests": out})
 }
 
-// ---- (a) direct InnerTube resolver ----
-fn visitor_from_sw(text: &str) -> Option<String> {
-    let payload = text.split_once('\n').map_or(text, |(_, r)| r).trim_start();
-    let v: Value = serde_json::from_str(payload).ok()?;
-    v.pointer("/0/2/0/0/13")?.as_str().map(str::to_owned)
-}
-
-async fn direct_one(c: &reqwest::Client, id: &str, itag: u64) -> Result<Value, String> {
+// ---- (a) direct InnerTube resolver: the real burrata-providers implementation ----
+async fn direct_one(c: &reqwest::Client, id: &str) -> Result<Value, String> {
     let t0 = Instant::now();
-    let t = c
-        .get("https://www.youtube.com/sw.js_data")
-        .header("User-Agent", VISITOR_UA)
-        .send()
+    let (_cancel_tx, cancel) = tokio::sync::watch::channel(false);
+    let r = burrata_providers::youtube_direct_experiment::resolve_explicit(id, 15_000, cancel)
         .await
-        .map_err(|e| format!("visitor net: {e}"))?
-        .text()
-        .await
-        .map_err(|e| e.to_string())?;
-    let visitor = visitor_from_sw(&t).ok_or("VISITOR_CONTEXT_UNAVAILABLE")?;
-    let t_visitor = ms(t0);
-    let body = json!({"context":{"client":{"clientName":"VISIONOS","clientVersion":"0.1",
-        "osName":"VISION_OS","osVersion":"1.3","deviceMake":"Apple","deviceModel":"RealityDevice14,1",
-        "platform":"MOBILE","gl":"US","hl":"en","visitorData":visitor},
-        "request":{"internalExperimentFlags":[],"useSsl":true},"user":{"lockedSafetyMode":false}},
-        "videoId":id,"contentCheckOk":true,"racyCheckOk":true});
-    let v: Value = c
-        .post(PLAYER)
-        .json(&body)
-        .header("X-Goog-Api-Format-Version", "1")
-        .header("X-YouTube-Client-Name", "101")
-        .header("X-YouTube-Client-Version", "0.1")
-        .header("Origin", "https://music.youtube.com")
-        .header("X-Origin", "https://music.youtube.com")
-        .header("Referer", "https://music.youtube.com/")
-        .header("User-Agent", PROFILE_UA)
-        .header("X-Goog-Visitor-Id", &visitor)
-        .send()
-        .await
-        .map_err(|e| format!("player net: {e}"))?
-        .json()
-        .await
-        .map_err(|e| format!("player json: {e:?}"))?;
-    if v["playabilityStatus"]["status"] != "OK" {
-        return Err(format!("PLAYABILITY_REJECTED {}", v["playabilityStatus"]["status"]));
-    }
-    let f = ["formats", "adaptiveFormats"]
-        .iter()
-        .flat_map(|k| v["streamingData"][*k].as_array().into_iter().flatten())
-        .find(|f| f["itag"].as_u64() == Some(itag))
-        .ok_or("FORMAT_UNAVAILABLE")?;
-    if f["signatureCipher"].is_string() || f["cipher"].is_string() {
-        return Err("CIPHER_REQUIRED".into());
-    }
-    let url = url::Url::parse(f["url"].as_str().ok_or("no url")?).map_err(|e| e.to_string())?;
-    if url.query_pairs().any(|(k, _)| k == "n") {
-        return Err("N_TRANSFORM_REQUIRED".into());
-    }
+        .map_err(|f| format!("{} at {} (http {:?})", f.code, f.stage, f.http_status))?;
     let t_url = ms(t0);
     let t1 = Instant::now();
-    let mut r = c
-        .get(url)
+    let mut resp = c
+        .get(&r.audio.url)
         .header("Range", "bytes=0-262143")
         .header("User-Agent", PROFILE_UA)
         .send()
         .await
         .map_err(|e| format!("media net: {e}"))?;
-    let status = r.status().as_u16();
+    let status = resp.status().as_u16();
     let (mut first, mut bytes) = (None, 0usize);
-    while let Some(ch) = r.chunk().await.map_err(|e| format!("media body: {e:?}"))? {
+    while let Some(ch) = resp.chunk().await.map_err(|e| format!("media body: {e:?}"))? {
         first.get_or_insert_with(|| ms(t1));
         bytes += ch.len();
     }
-    Ok(json!({"id": id, "itag": itag, "ok": status == 206 || status == 200, "mediaHttp": status,
-        "bytes": bytes, "msVisitor": t_visitor, "msToUrl": t_url, "msFirstByteFromStart": t_url + first.unwrap_or(0.0),
-        "msTotal": ms(t0)}))
+    Ok(json!({"id": id, "resolver": "burrata-providers", "mime": r.audio.mime_type, "format": r.audio.selected_format_id,
+        "ok": status == 206 || status == 200, "mediaHttp": status, "bytes": bytes,
+        "msToUrl": t_url, "msFirstByteFromStart": t_url + first.unwrap_or(0.0), "msTotal": ms(t0)}))
 }
 
 async fn direct_check() -> Value {
@@ -155,7 +104,7 @@ async fn direct_check() -> Value {
         let mut errors = vec![];
         let mut res = None;
         for attempt in 1..=2 {
-            match direct_one(&c, id, 251).await {
+            match direct_one(&c, id).await {
                 Ok(mut v) => {
                     v["attempts"] = json!(attempt);
                     v["earlierErrors"] = json!(errors);

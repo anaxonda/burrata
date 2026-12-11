@@ -2,18 +2,34 @@ package org.burrata.discovery
 
 import android.os.Bundle
 import android.system.Os
+import android.view.View
+import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import java.io.File
 import java.util.zip.ZipInputStream
 
 class MainActivity : TauriActivity() {
   override fun onCreate(savedInstanceState: Bundle?) {
-    enableEdgeToEdge()
+    val bg = 0xFF101412.toInt() // Burrata background, shown behind the system bars
+    enableEdgeToEdge(SystemBarStyle.dark(bg), SystemBarStyle.dark(bg))
     // The Rust side reads these (A1b diagnostics, later the engine data dirs).
     Os.setenv("BURRATA_FILES_DIR", filesDir.absolutePath, true)
     Os.setenv("BURRATA_NATIVE_LIB_DIR", applicationInfo.nativeLibraryDir, true)
     extractPythonBundle()
     super.onCreate(savedInstanceState)
+    window.decorView.setBackgroundColor(bg)
+    // targetSdk 36 forces edge-to-edge and the WebView does not reliably report
+    // env(safe-area-inset-*): inset the content view by the system bars, cutout and keyboard.
+    val root = findViewById<View>(android.R.id.content)
+    ViewCompat.setOnApplyWindowInsetsListener(root) { v, insets ->
+      val b = insets.getInsets(
+        WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout() or WindowInsetsCompat.Type.ime()
+      )
+      v.setPadding(b.left, b.top, b.right, b.bottom)
+      WindowInsetsCompat.CONSUMED
+    }
   }
 
   /** Unpack assets/pybundle.zip (trimmed CPython stdlib + extension modules) once per bundle version. */

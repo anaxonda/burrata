@@ -7,17 +7,20 @@
     "frontendDist": "../dist"
   },
   "app": {
-    "windows": [{ "label": "main", "title": "Burrata" }],
+    "windows": [],
     "security": {
-      "capabilities": ["main"],
-      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' asset: http://asset.localhost http://127.0.0.1:* https: data:; media-src 'self' asset: http: https: blob:; connect-src 'self' ipc: http://ipc.localhost http: https:; frame-src 'none'; object-src 'none'; base-uri 'self'; form-action 'none'"
+      "csp": null
     },
-    "withGlobalTauri": true
+    "withGlobalTauri": false
   },
   "bundle": {
     "active": true,
     "targets": "all",
-    "icon": ["icons/icon.png"],
-    "android": { "minSdkVersion": 29 }
+    "icon": [
+      "icons/icon.png"
+    ],
+    "android": {
+      "minSdkVersion": 29
+    }
   }
 }

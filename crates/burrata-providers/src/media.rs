@@ -5705,11 +5705,20 @@ pub async fn open_in_file_manager(path: &Path) -> Result<(), String> {
     let mut command = Command::new("open");
     #[cfg(target_os = "windows")]
     let mut command = Command::new("explorer.exe");
-    command
-        .arg(target)
-        .spawn()
-        .map_err(|e| format!("Cannot open file manager: {e}"))?;
-    Ok(())
+    // Android has no file-manager launcher reachable from here.
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+    {
+        let _ = target;
+        return Err("Opening a file manager is not supported on this platform".into());
+    }
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+    {
+        command
+            .arg(target)
+            .spawn()
+            .map_err(|e| format!("Cannot open file manager: {e}"))?;
+        Ok(())
+    }
 }
 
 #[cfg(test)]

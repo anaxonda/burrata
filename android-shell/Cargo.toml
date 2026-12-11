@@ -25,9 +25,29 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "rus
 url = "2"
 sha2 = "0.10"
 cpal = { path = "../src-tauri/vendor/cpal" }
+burrata-core = { path = "../crates/burrata-core" }
+burrata-providers = { path = "../crates/burrata-providers" }
+burrata-daemon = { path = "../crates/burrata-daemon" }
 
 [target.'cfg(target_os = "android")'.dependencies]
 log = "0.4"
 android_logger = "0.14"
 
 [workspace]
+
+# Same patches/profiles as the desktop workspace so the dependency graph (and
+# Cargo.lock, seeded from the workspace lock) stays identical.
+[patch.crates-io]
+stream-download = { path = "../src-tauri/vendor/stream-download" }
+cpal = { path = "../src-tauri/vendor/cpal" }
+
+[profile.dev]
+debug = 1
+
+[profile.dev.package."*"]
+opt-level = 1
+debug = 0
+
+[profile.release]
+strip = "debuginfo"
+lto = "thin"
