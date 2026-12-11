@@ -1,0 +1,1142 @@
+//! Server-side downloads: single enqueue with source choice, album and
+//! playlist operations, and the hook other services attach to finished
+//! downloads.
+//!
+//! An *operation* is one album or playlist download. It resolves a source for
+//! every track (the client's pick, or the best acceptable one per the user's
+//! acquisition preferences), enqueues the jobs, reports progress on the event
+//! stream (`download-operation`), and can be cancelled or retried. The jobs
+//! themselves are ordinary download jobs; an operation only groups them.
+//!
+//! Every download names its destination. `server` downloads run where the
+//! service runs (the daemon); `device` is the client-local download of the
+//! desktop app and phone. The choice is recorded in the job's track
+//! provenance (`downloadDestination`) so UIs can show it.
+use crate::{
+    download_pick::{self, SourceOps},
+    support::safe_job,
+    BoxFuture, CommandError, ErrorCode, ServiceCtx,
+};
+use burrata_core::{
+    event_sink::EventSink,
+    models::{
+        Candidate, DownloadJob, DownloadPlaylistContext, DownloadRequest, ReplacementDisposition,
+        Settings, Track,
+    },
+    recording_match::MatchAssessment,
+};
+use burrata_providers::{
+    acquisition::{AcquisitionProvider, DownloadWatchRequest},
+    playback_util::PlaybackDeadline,
+};
+use serde_json::{json, Value};
+use std::{
+    collections::{HashSet, VecDeque},
+    sync::{Arc, Mutex, RwLock},
+    time::Duration,
+};
+use tokio::sync::watch;
+
+pub const DESTINATION_SERVER: &str = "server";
+pub const DESTINATION_DEVICE: &str = "device";
+/// Event name of operation progress on the event stream.
+pub const OPERATION_EVENT: &str = "download-operation";
+/// Provenance keys recording where and why a job was queued.
+pub const PROVENANCE_DESTINATION: &str = "downloadDestination";
+pub const PROVENANCE_OPERATION: &str = "downloadOperationId";
+
+const MAX_TRACKS: usize = 500;
+const MAX_OPERATIONS: usize = 50;
+const MAX_RUNNING: usize = 8;
+const NOTIFIED_MEMORY: usize = 4096;
+const WEB_SEARCH_BUDGET: Duration = Duration::from_secs(22);
+const MONITOR_INTERVAL: Duration = Duration::from_millis(500);
+
+/// A download that reached `completed`. Paths are server-internal: hooks run
+/// in the service and may read the finished file, but this value is never
+/// serialised into a tool result.
+#[derive(Debug, Clone)]
+pub struct DownloadFinished {
+    pub job: DownloadJob,
+    /// `server` or `device`, as recorded when the download was queued.
+    pub destination: String,
+    pub operation_id: Option<String>,
+}
+
+impl DownloadFinished {
+    pub fn from_job(job: &DownloadJob) -> Self {
+        Self {
+            destination: job.track.provenance[PROVENANCE_DESTINATION]
+                .as_str()
+                .unwrap_or(DESTINATION_SERVER)
+                .to_owned(),
+            operation_id: job.track.provenance[PROVENANCE_OPERATION]
+                .as_str()
+                .map(str::to_owned),
+            job: job.clone(),
+        }
+    }
+}
+
+/// Attached to finished downloads, for example to ask a Lidarr server to
+/// import the new files and a Jellyfin server to refresh. A hook runs once per
+/// completed job, on its own task; a slow or failing hook never delays or
+/// fails the download.
+pub trait PostDownloadHook: Send + Sync {
+    fn download_finished<'a>(&'a self, finished: &'a DownloadFinished) -> BoxFuture<'a, ()>;
+}
+
+/// Why a track of an operation is where it is.
+mod track_state {
+    pub const PENDING: &str = "pending";
+    pub const MATCHING: &str = "matching";
+    pub const QUEUED: &str = "queued";
+    pub const WATCHING: &str = "watching";
+    pub const SKIPPED: &str = "skipped";
+    pub const FAILED: &str = "failed";
+    pub const CANCELLED: &str = "cancelled";
+}
+
+fn job_terminal(state: &str) -> bool {
+    matches!(state, "completed" | "failed" | "cancelled" | "interrupted")
+}
+
+fn job_retryable(state: &str) -> bool {
+    matches!(state, "failed" | "cancelled" | "interrupted")
+}
+
+struct OpTrack {
+    track: Track,
+    pick: Option<Candidate>,
+    state: &'static str,
+    job_id: Option<String>,
+    watch_id: Option<String>,
+    reason: Option<String>,
+    provider: Option<String>,
+}
+
+struct OpInner {
+    tracks: Vec<OpTrack>,
+    /// A worker is currently matching/queueing tracks.
+    matching: bool,
+    cancelled: bool,
+    cancel: Option<watch::Sender<bool>>,
+}
+
+/// Request parameters shared by every track of an operation.
+#[derive(Clone)]
+pub struct OperationParams {
+    pub output_profile: String,
+    pub playlist_context: Option<DownloadPlaylistContext>,
+    pub source_provider: Option<String>,
+    /// Pick sources for tracks without a client pick.
+    pub auto: bool,
+}
+
+struct Operation {
+    id: String,
+    kind: &'static str,
+    name: String,
+    destination: &'static str,
+    created_at: String,
+    signature: String,
+    params: OperationParams,
+    inner: Mutex<OpInner>,
+}
+
+/// The input of one track of an operation.
+pub struct OperationTrack {
+    pub track: Track,
+    pub pick: Option<Candidate>,
+}
+
+pub struct NewOperation {
+    pub id: Option<String>,
+    pub kind: &'static str,
+    pub name: String,
+    pub tracks: Vec<OperationTrack>,
+    pub params: OperationParams,
+    pub signature: String,
+}
+
+pub struct DownloadService {
+    destination: &'static str,
+    /// Organize-downloads batches (one at a time) and the previews they apply.
+    pub organize: Arc<burrata_providers::media::organize::OrganizeJobs>,
+    pub organize_previews: Mutex<
+        Vec<(
+            String,
+            Vec<burrata_core::download_organize::DownloadMoveRequest>,
+        )>,
+    >,
+    operations: Mutex<VecDeque<Arc<Operation>>>,
+    hooks: RwLock<Vec<Arc<dyn PostDownloadHook>>>,
+    notified: Mutex<(HashSet<String>, VecDeque<String>)>,
+}
+
+impl DownloadService {
+    /// `destination` is where this host's downloads end up: `server` for the
+    /// daemon, `device` for the desktop app.
+    pub fn new(destination: &'static str) -> Arc<Self> {
+        Arc::new(Self {
+            destination,
+            organize: Arc::default(),
+            organize_previews: Mutex::new(Vec::new()),
+            operations: Mutex::new(VecDeque::new()),
+            hooks: RwLock::new(Vec::new()),
+            notified: Mutex::new((HashSet::new(), VecDeque::new())),
+        })
+    }
+
+    pub fn destination(&self) -> &'static str {
+        self.destination
+    }
+
+    /// Resolve the `destination` argument. The host downloads to its own
+    /// destination only; the other one is the client's own download path.
+    pub fn check_destination(&self, requested: Option<&str>) -> Result<&'static str, CommandError> {
+        match requested {
+            None => Ok(self.destination),
+            Some(value) if value == self.destination => Ok(self.destination),
+            Some(DESTINATION_SERVER) | Some(DESTINATION_DEVICE) => {
+                Err(CommandError::invalid_argument(format!(
+                    "This host downloads to the {}. A download to the {} is made by the client itself.",
+                    self.destination,
+                    if self.destination == DESTINATION_SERVER {
+                        "device"
+                    } else {
+                        "server"
+                    }
+                )))
+            }
+            Some(_) => Err(CommandError::invalid_argument(
+                "destination must be server or device",
+            )),
+        }
+    }
+
+    pub fn add_hook(&self, hook: Arc<dyn PostDownloadHook>) {
+        if let Ok(mut hooks) = self.hooks.write() {
+            hooks.push(hook);
+        }
+    }
+
+    /// Run the hooks for a completed job, once per job.
+    pub fn job_finished(&self, job: &DownloadJob) {
+        if job.state != "completed" {
+            return;
+        }
+        {
+            let Ok(mut notified) = self.notified.lock() else {
+                return;
+            };
+            if !notified.0.insert(job.id.clone()) {
+                return;
+            }
+            notified.1.push_back(job.id.clone());
+            while notified.1.len() > NOTIFIED_MEMORY {
+                if let Some(old) = notified.1.pop_front() {
+                    notified.0.remove(&old);
+                }
+            }
+        }
+        let hooks: Vec<Arc<dyn PostDownloadHook>> =
+            self.hooks.read().map(|h| h.clone()).unwrap_or_default();
+        if hooks.is_empty() {
+            return;
+        }
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let finished = DownloadFinished::from_job(job);
+        for hook in hooks {
+            let finished = finished.clone();
+            handle.spawn(async move { hook.download_finished(&finished).await });
+        }
+    }
+
+    /// An event sink that forwards to `inner` and runs the post-download
+    /// hooks when a `download-progress` event reports a completed job. Hand
+    /// it to the acquisition manager so every download is covered, whoever
+    /// queued it.
+    pub fn event_tap(self: &Arc<Self>, inner: Arc<dyn EventSink>) -> Arc<dyn EventSink> {
+        Arc::new(DownloadEventTap {
+            inner,
+            service: self.clone(),
+        })
+    }
+
+    fn find(&self, id: &str) -> Option<Arc<Operation>> {
+        self.operations
+            .lock()
+            .ok()?
+            .iter()
+            .find(|op| op.id == id)
+            .cloned()
+    }
+
+    /// Start an operation. Returns it and whether an identical earlier
+    /// request with the same id was reused.
+    pub fn start(
+        self: &Arc<Self>,
+        ctx: &ServiceCtx,
+        new: NewOperation,
+    ) -> Result<(String, bool), CommandError> {
+        if new.tracks.is_empty() {
+            return Err(CommandError::invalid_argument(
+                "There are no tracks to download",
+            ));
+        }
+        if new.tracks.len() > MAX_TRACKS {
+            return Err(CommandError::invalid_argument(format!(
+                "At most {MAX_TRACKS} tracks can be downloaded in one operation"
+            )));
+        }
+        let id = new.id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        let mut operations = self
+            .operations
+            .lock()
+            .map_err(|_| CommandError::failed("Download operations are unavailable"))?;
+        if let Some(existing) = operations.iter().find(|op| op.id == id) {
+            if existing.signature == new.signature {
+                return Ok((id, true));
+            }
+            return Err(CommandError::new(
+                ErrorCode::IdempotencyConflict,
+                "operationId was already used for a different download request",
+            ));
+        }
+        let running = operations
+            .iter()
+            .filter(|op| op.inner.lock().map(|i| i.matching).unwrap_or(false))
+            .count();
+        if running >= MAX_RUNNING {
+            return Err(CommandError::new(
+                ErrorCode::Busy,
+                "Too many downloads are being matched; wait for one to finish",
+            ));
+        }
+        let indices: Vec<usize> = (0..new.tracks.len()).collect();
+        let op = Arc::new(Operation {
+            id: id.clone(),
+            kind: new.kind,
+            name: new.name,
+            destination: self.destination,
+            created_at: chrono::Utc::now().to_rfc3339(),
+            signature: new.signature,
+            params: new.params,
+            inner: Mutex::new(OpInner {
+                tracks: new
+                    .tracks
+                    .into_iter()
+                    .map(|t| OpTrack {
+                        track: t.track,
+                        pick: t.pick,
+                        state: track_state::PENDING,
+                        job_id: None,
+                        watch_id: None,
+                        reason: None,
+                        provider: None,
+                    })
+                    .collect(),
+                matching: true,
+                cancelled: false,
+                cancel: None,
+            }),
+        });
+        operations.push_back(op.clone());
+        // Forget the oldest finished operations beyond the cap.
+        while operations.len() > MAX_OPERATIONS {
+            let drop_at = operations
+                .iter()
+                .position(|o| o.inner.lock().map(|i| !i.matching).unwrap_or(true));
+            match drop_at {
+                Some(index) => {
+                    operations.remove(index);
+                }
+                None => break,
+            }
+        }
+        drop(operations);
+        self.spawn_worker(ctx.clone(), op, indices);
+        Ok((id, false))
+    }
+
+    fn spawn_worker(self: &Arc<Self>, ctx: ServiceCtx, op: Arc<Operation>, indices: Vec<usize>) {
+        let (tx, rx) = watch::channel(false);
+        if let Ok(mut inner) = op.inner.lock() {
+            inner.matching = true;
+            inner.cancelled = false;
+            inner.cancel = Some(tx);
+        }
+        let service = self.clone();
+        tokio::spawn(async move {
+            service.run(ctx, op, indices, rx).await;
+        });
+    }
+
+    async fn run(
+        self: Arc<Self>,
+        ctx: ServiceCtx,
+        op: Arc<Operation>,
+        indices: Vec<usize>,
+        cancel: watch::Receiver<bool>,
+    ) {
+        self.emit(&ctx, &op, None);
+        let settings = match ctx.store.settings() {
+            Ok(settings) => settings,
+            Err(error) => {
+                self.fail_all(&ctx, &op, &indices, &error);
+                return;
+            }
+        };
+        let providers = download_pick::provider_order(
+            &settings,
+            op.params.source_provider.as_deref(),
+            ctx.acquisition.bandcamp_playback_enabled(),
+        );
+        let ops = CtxSourceOps::new(&ctx, settings.clone(), cancel.clone());
+
+        // One Soulseek folder can serve a whole album: ask once for an
+        // assignment per track (an optimisation; ordinary per-track search
+        // remains the fallback).
+        let mut album_assignments = std::collections::HashMap::new();
+        if op.params.auto && providers.iter().any(|p| p == "slskd") {
+            let wanted: Vec<Track> = op
+                .inner
+                .lock()
+                .map(|inner| {
+                    indices
+                        .iter()
+                        .filter(|&&i| inner.tracks[i].pick.is_none())
+                        .map(|&i| inner.tracks[i].track.clone())
+                        .collect()
+                })
+                .unwrap_or_default();
+            if download_pick::same_album(&wanted) {
+                if let Ok(assignments) = ctx
+                    .acquisition
+                    .find_soulseek_album_candidates(&wanted, cancel.clone())
+                    .await
+                {
+                    for assignment in assignments {
+                        album_assignments.insert(assignment.track_id, assignment.candidate);
+                    }
+                }
+            }
+        }
+
+        for &index in &indices {
+            if *cancel.borrow() {
+                break;
+            }
+            let (track, pick) = {
+                let Ok(mut inner) = op.inner.lock() else {
+                    return;
+                };
+                let entry = &mut inner.tracks[index];
+                if entry.state != track_state::PENDING {
+                    continue;
+                }
+                entry.state = track_state::MATCHING;
+                (entry.track.clone(), entry.pick.clone())
+            };
+            self.emit(&ctx, &op, Some(index));
+
+            let outcome = match pick {
+                Some(candidate) => Ok((candidate, true)),
+                None if !op.params.auto => Err(Outcome::Skipped(
+                    "A source choice is required for this track".into(),
+                )),
+                None => {
+                    let resolution = download_pick::resolve_source(
+                        &ops,
+                        &track,
+                        &providers,
+                        linked_source(&track),
+                        album_assignments.get(&track.id).cloned(),
+                        settings.soulseek_wait_for_source,
+                    )
+                    .await;
+                    match resolution.candidate {
+                        Some(candidate) => Ok((candidate, false)),
+                        None if resolution.waiting_for_soulseek => Err(Outcome::Waiting),
+                        None => Err(Outcome::Skipped(skip_reason(&resolution.failures))),
+                    }
+                }
+            };
+            if *cancel.borrow() {
+                break;
+            }
+            let result = match outcome {
+                Ok((candidate, explicit)) => {
+                    let provider = candidate.provider.clone();
+                    match enqueue_job(
+                        &ctx,
+                        &settings,
+                        track.clone(),
+                        candidate,
+                        explicit,
+                        EnqueueOptions {
+                            destination: op.destination,
+                            operation_id: Some(&op.id),
+                            output_profile: &op.params.output_profile,
+                            playlist_context: op.params.playlist_context.clone(),
+                            ..EnqueueOptions::default()
+                        },
+                    )
+                    .await
+                    {
+                        Ok(job) => (
+                            track_state::QUEUED,
+                            Some(job.id),
+                            None,
+                            Some(provider),
+                            None,
+                        ),
+                        Err(error) => (track_state::FAILED, None, Some(error), None, None),
+                    }
+                }
+                Err(Outcome::Waiting) => {
+                    let watch = ctx
+                        .acquisition
+                        .queue_download_watch(
+                            DownloadWatchRequest {
+                                track: track.clone(),
+                                output_profile: op.params.output_profile.clone(),
+                                playlist_context: op.params.playlist_context.clone(),
+                                requires_lossless: false,
+                            },
+                            &settings,
+                        )
+                        .await;
+                    match watch {
+                        Ok(watch) => (
+                            track_state::WATCHING,
+                            None,
+                            Some("Waiting for a Soulseek source".to_owned()),
+                            None,
+                            Some(watch.id),
+                        ),
+                        Err(error) => (track_state::FAILED, None, Some(error), None, None),
+                    }
+                }
+                Err(Outcome::Skipped(reason)) => {
+                    (track_state::SKIPPED, None, Some(reason), None, None)
+                }
+            };
+            if let Ok(mut inner) = op.inner.lock() {
+                let entry = &mut inner.tracks[index];
+                entry.state = result.0;
+                entry.job_id = result.1;
+                entry.reason = result.2;
+                entry.provider = result.3;
+                entry.watch_id = result.4;
+            }
+            self.emit(&ctx, &op, Some(index));
+        }
+
+        let cancelled = *cancel.borrow();
+        if let Ok(mut inner) = op.inner.lock() {
+            inner.matching = false;
+            if cancelled {
+                for entry in &mut inner.tracks {
+                    if matches!(entry.state, track_state::PENDING | track_state::MATCHING) {
+                        entry.state = track_state::CANCELLED;
+                    }
+                }
+            }
+        }
+        self.emit(&ctx, &op, None);
+        self.monitor(&ctx, &op, cancel).await;
+    }
+
+    /// Watch the queued jobs until they all finish (or the operation is
+    /// cancelled), running hooks for completed ones and announcing the end.
+    async fn monitor(&self, ctx: &ServiceCtx, op: &Arc<Operation>, cancel: watch::Receiver<bool>) {
+        let mut last = String::new();
+        loop {
+            let jobs: Vec<String> = op
+                .inner
+                .lock()
+                .map(|i| i.tracks.iter().filter_map(|t| t.job_id.clone()).collect())
+                .unwrap_or_default();
+            let mut active = false;
+            for id in &jobs {
+                if let Ok(Some(job)) = ctx.store.get_job_if_exists(id) {
+                    if job.state == "completed" {
+                        self.job_finished(&job);
+                    } else if !job_terminal(&job.state) {
+                        active = true;
+                    }
+                }
+            }
+            let snapshot = op_state(ctx, op);
+            if snapshot != last {
+                last = snapshot;
+                self.emit(ctx, op, None);
+            }
+            if !active || *cancel.borrow() {
+                break;
+            }
+            tokio::time::sleep(MONITOR_INTERVAL).await;
+        }
+        self.emit(ctx, op, None);
+    }
+
+    fn fail_all(&self, ctx: &ServiceCtx, op: &Arc<Operation>, indices: &[usize], error: &str) {
+        if let Ok(mut inner) = op.inner.lock() {
+            inner.matching = false;
+            for &i in indices {
+                inner.tracks[i].state = track_state::FAILED;
+                inner.tracks[i].reason = Some(error.to_owned());
+            }
+        }
+        self.emit(ctx, op, None);
+    }
+
+    fn emit(&self, ctx: &ServiceCtx, op: &Arc<Operation>, track_index: Option<usize>) {
+        let mut payload = status_summary(ctx, op);
+        if let Some(index) = track_index {
+            if let Ok(inner) = op.inner.lock() {
+                if let Some(entry) = inner.tracks.get(index) {
+                    payload["track"] = json!({
+                        "index": index,
+                        "trackId": entry.track.id,
+                        "state": entry.state,
+                        "jobId": entry.job_id,
+                        "reason": entry.reason,
+                    });
+                }
+            }
+        }
+        let _ = ctx.emit_event(OPERATION_EVENT, payload);
+    }
+
+    /// Full status of one operation.
+    pub fn status(&self, ctx: &ServiceCtx, id: &str) -> Result<Value, CommandError> {
+        let op = self.find(id).ok_or_else(|| {
+            CommandError::new(ErrorCode::NotFound, "Download operation was not found")
+        })?;
+        Ok(status_full(ctx, &op))
+    }
+
+    /// Summaries of every known operation, newest first.
+    pub fn list(&self, ctx: &ServiceCtx) -> Vec<Value> {
+        let ops: Vec<Arc<Operation>> = self
+            .operations
+            .lock()
+            .map(|o| o.iter().rev().cloned().collect())
+            .unwrap_or_default();
+        ops.iter().map(|op| status_summary(ctx, op)).collect()
+    }
+
+    /// Stop matching, cancel unfinished jobs and watches, and mark the rest
+    /// cancelled. Finished downloads stay.
+    pub async fn cancel(&self, ctx: &ServiceCtx, id: &str) -> Result<Value, CommandError> {
+        let op = self.find(id).ok_or_else(|| {
+            CommandError::new(ErrorCode::NotFound, "Download operation was not found")
+        })?;
+        let (jobs, watches) = {
+            let mut inner = op
+                .inner
+                .lock()
+                .map_err(|_| CommandError::failed("Operation state is unavailable"))?;
+            inner.cancelled = true;
+            if let Some(tx) = &inner.cancel {
+                tx.send_replace(true);
+            }
+            let jobs: Vec<String> = inner
+                .tracks
+                .iter()
+                .filter_map(|t| t.job_id.clone())
+                .collect();
+            let watches: Vec<String> = inner
+                .tracks
+                .iter()
+                .filter(|t| t.state == track_state::WATCHING)
+                .filter_map(|t| t.watch_id.clone())
+                .collect();
+            for entry in &mut inner.tracks {
+                if matches!(entry.state, track_state::PENDING | track_state::MATCHING) {
+                    entry.state = track_state::CANCELLED;
+                    entry.reason = Some("Cancelled".into());
+                }
+            }
+            (jobs, watches)
+        };
+        for job_id in jobs {
+            if let Ok(Some(job)) = ctx.store.get_job_if_exists(&job_id) {
+                if !job_terminal(&job.state) {
+                    let _ = ctx.acquisition.cancel(&job_id).await;
+                }
+            }
+        }
+        for watch_id in watches {
+            let _ = ctx
+                .acquisition
+                .control_download_watch(&watch_id, "cancel")
+                .await;
+        }
+        if let Ok(mut inner) = op.inner.lock() {
+            for entry in &mut inner.tracks {
+                if entry.state == track_state::WATCHING {
+                    entry.state = track_state::CANCELLED;
+                }
+            }
+        }
+        self.emit(ctx, &op, None);
+        Ok(status_full(ctx, &op))
+    }
+
+    /// What a retry would redo, as `(track index, action)`.
+    fn retry_plan(&self, ctx: &ServiceCtx, op: &Arc<Operation>) -> Vec<(usize, &'static str)> {
+        let Ok(inner) = op.inner.lock() else {
+            return Vec::new();
+        };
+        inner
+            .tracks
+            .iter()
+            .enumerate()
+            .filter_map(|(index, entry)| match entry.state {
+                track_state::SKIPPED | track_state::FAILED | track_state::CANCELLED
+                    if entry.job_id.is_none() =>
+                {
+                    Some((index, "match"))
+                }
+                track_state::QUEUED | track_state::FAILED | track_state::CANCELLED => entry
+                    .job_id
+                    .as_deref()
+                    .and_then(|id| ctx.store.get_job_if_exists(id).ok().flatten())
+                    .filter(|job| job_retryable(&job.state))
+                    .map(|_| (index, "retry")),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Preview of [`DownloadService::retry`].
+    pub fn retry_preview(&self, ctx: &ServiceCtx, id: &str) -> Result<Value, CommandError> {
+        let op = self.find(id).ok_or_else(|| {
+            CommandError::new(ErrorCode::NotFound, "Download operation was not found")
+        })?;
+        let plan = self.retry_plan(ctx, &op);
+        Ok(json!({
+            "operationId": op.id,
+            "tracks": plan.iter().map(|(index, action)| json!({"index": index, "action": action})).collect::<Vec<_>>(),
+        }))
+    }
+
+    /// Redo what did not finish: re-match tracks without a job (skipped,
+    /// failed, cancelled) and retry failed/cancelled jobs.
+    pub async fn retry(
+        self: &Arc<Self>,
+        ctx: &ServiceCtx,
+        id: &str,
+    ) -> Result<Value, CommandError> {
+        let op = self.find(id).ok_or_else(|| {
+            CommandError::new(ErrorCode::NotFound, "Download operation was not found")
+        })?;
+        if op.inner.lock().map(|i| i.matching).unwrap_or(false) {
+            return Err(CommandError::new(
+                ErrorCode::Busy,
+                "The operation is still matching tracks",
+            ));
+        }
+        let plan = self.retry_plan(ctx, &op);
+        if plan.is_empty() {
+            return Err(CommandError::failed(
+                "Nothing in this operation can be retried",
+            ));
+        }
+        let mut rematch = Vec::new();
+        for (index, action) in plan {
+            if action == "match" {
+                if let Ok(mut inner) = op.inner.lock() {
+                    let entry = &mut inner.tracks[index];
+                    entry.state = track_state::PENDING;
+                    entry.reason = None;
+                }
+                rematch.push(index);
+                continue;
+            }
+            let job_id = op
+                .inner
+                .lock()
+                .ok()
+                .and_then(|i| i.tracks[index].job_id.clone());
+            let Some(job_id) = job_id else { continue };
+            let retried =
+                crate::shared::retry_download(&ctx.acquisition, &ctx.store, &job_id).await;
+            if let Ok(mut inner) = op.inner.lock() {
+                let entry = &mut inner.tracks[index];
+                match retried {
+                    Ok(job) => {
+                        entry.state = track_state::QUEUED;
+                        entry.job_id = Some(job.id);
+                        entry.reason = None;
+                    }
+                    Err(error) => {
+                        entry.state = track_state::FAILED;
+                        entry.reason = Some(error);
+                    }
+                }
+            }
+        }
+        self.spawn_worker(ctx.clone(), op.clone(), rematch);
+        Ok(status_full(ctx, &op))
+    }
+
+    /// Plan of a request, with no network. Used by `dryRun`.
+    pub fn plan(
+        &self,
+        ctx: &ServiceCtx,
+        kind: &str,
+        name: &str,
+        tracks: &[OperationTrack],
+        params: &OperationParams,
+    ) -> Value {
+        let settings = ctx.store.settings().unwrap_or_default();
+        let providers = download_pick::provider_order(
+            &settings,
+            params.source_provider.as_deref(),
+            ctx.acquisition.bandcamp_playback_enabled(),
+        );
+        json!({
+            "kind": kind,
+            "name": name,
+            "destination": self.destination,
+            "outputProfile": params.output_profile,
+            "providers": providers,
+            "autoPick": params.auto,
+            "tracks": tracks.iter().enumerate().map(|(index, t)| json!({
+                "index": index,
+                "trackId": t.track.id,
+                "artist": t.track.artist,
+                "title": t.track.title,
+                "source": if t.pick.is_some() { "pick" } else if params.auto { "auto" } else { "needsChoice" },
+            })).collect::<Vec<_>>(),
+        })
+    }
+}
+
+enum Outcome {
+    Waiting,
+    Skipped(String),
+}
+
+fn skip_reason(failures: &[String]) -> String {
+    let tail: Vec<&str> = failures
+        .iter()
+        .rev()
+        .take(3)
+        .rev()
+        .map(String::as_str)
+        .collect();
+    if tail.is_empty() {
+        "no suitable source found".into()
+    } else {
+        tail.join("; ")
+    }
+}
+
+/// The audio source a track already points at (an imported or saved audio
+/// search row), tried before searching.
+fn linked_source(track: &Track) -> Option<Candidate> {
+    serde_json::from_value(track.provenance.get("audioCandidate")?.clone()).ok()
+}
+
+fn counts(inner: &OpInner, store: &burrata_store::storage::Store) -> Value {
+    let mut by_state = std::collections::BTreeMap::<&str, usize>::new();
+    let mut downloading = 0usize;
+    let mut completed = 0usize;
+    let mut job_failed = 0usize;
+    for entry in &inner.tracks {
+        *by_state.entry(entry.state).or_default() += 1;
+        if let Some(job) = entry
+            .job_id
+            .as_deref()
+            .and_then(|id| store.get_job_if_exists(id).ok().flatten())
+        {
+            match job.state.as_str() {
+                "completed" => completed += 1,
+                s if job_terminal(s) => job_failed += 1,
+                _ => downloading += 1,
+            }
+        }
+    }
+    json!({
+        "requested": inner.tracks.len(),
+        "pending": by_state.get(track_state::PENDING).copied().unwrap_or(0)
+            + by_state.get(track_state::MATCHING).copied().unwrap_or(0),
+        "queued": by_state.get(track_state::QUEUED).copied().unwrap_or(0),
+        "watching": by_state.get(track_state::WATCHING).copied().unwrap_or(0),
+        "skipped": by_state.get(track_state::SKIPPED).copied().unwrap_or(0),
+        "failed": by_state.get(track_state::FAILED).copied().unwrap_or(0),
+        "cancelled": by_state.get(track_state::CANCELLED).copied().unwrap_or(0),
+        "downloading": downloading,
+        "completed": completed,
+        "jobFailed": job_failed,
+    })
+}
+
+/// matching | downloading | completed | partial | failed | cancelled
+fn op_state_in(inner: &OpInner, store: &burrata_store::storage::Store) -> &'static str {
+    if inner.matching {
+        return "matching";
+    }
+    let mut active = false;
+    let mut completed = 0usize;
+    for entry in &inner.tracks {
+        if let Some(job) = entry
+            .job_id
+            .as_deref()
+            .and_then(|id| store.get_job_if_exists(id).ok().flatten())
+        {
+            if job.state == "completed" {
+                completed += 1;
+            } else if !job_terminal(&job.state) {
+                active = true;
+            }
+        }
+    }
+    if inner.cancelled && !active {
+        return "cancelled";
+    }
+    if active {
+        return "downloading";
+    }
+    if completed == inner.tracks.len() {
+        "completed"
+    } else if completed > 0
+        || inner
+            .tracks
+            .iter()
+            .any(|t| t.state == track_state::WATCHING)
+    {
+        "partial"
+    } else {
+        "failed"
+    }
+}
+
+fn op_state(ctx: &ServiceCtx, op: &Arc<Operation>) -> String {
+    op.inner
+        .lock()
+        .map(|inner| {
+            format!(
+                "{}|{}",
+                op_state_in(&inner, &ctx.store),
+                counts(&inner, &ctx.store)
+            )
+        })
+        .unwrap_or_default()
+}
+
+fn status_summary(ctx: &ServiceCtx, op: &Arc<Operation>) -> Value {
+    let Ok(inner) = op.inner.lock() else {
+        return json!({"operationId": op.id, "state": "unknown"});
+    };
+    json!({
+        "operationId": op.id,
+        "kind": op.kind,
+        "name": op.name,
+        "destination": op.destination,
+        "createdAt": op.created_at,
+        "state": op_state_in(&inner, &ctx.store),
+        "counts": counts(&inner, &ctx.store),
+    })
+}
+
+fn status_full(ctx: &ServiceCtx, op: &Arc<Operation>) -> Value {
+    let mut value = status_summary(ctx, op);
+    let Ok(inner) = op.inner.lock() else {
+        return value;
+    };
+    value["tracks"] = Value::Array(
+        inner
+            .tracks
+            .iter()
+            .enumerate()
+            .map(|(index, entry)| {
+                let job = entry
+                    .job_id
+                    .as_deref()
+                    .and_then(|id| ctx.store.get_job_if_exists(id).ok().flatten())
+                    .map(|job| {
+                        json!({
+                            "state": job.state,
+                            "progress": job.progress,
+                            "error": job.error,
+                        })
+                    });
+                json!({
+                    "index": index,
+                    "trackId": entry.track.id,
+                    "artist": entry.track.artist,
+                    "title": entry.track.title,
+                    "state": entry.state,
+                    "provider": entry.provider,
+                    "jobId": entry.job_id,
+                    "watchId": entry.watch_id,
+                    "reason": entry.reason,
+                    "job": job,
+                })
+            })
+            .collect(),
+    );
+    value
+}
+
+struct DownloadEventTap {
+    inner: Arc<dyn EventSink>,
+    service: Arc<DownloadService>,
+}
+
+impl EventSink for DownloadEventTap {
+    fn emit_json(&self, event: &str, payload: Value) {
+        if event == "download-progress" && payload["state"] == "completed" {
+            if let Ok(job) = serde_json::from_value::<DownloadJob>(payload.clone()) {
+                self.service.job_finished(&job);
+            }
+        }
+        self.inner.emit_json(event, payload);
+    }
+
+    fn try_emit_json(&self, event: &str, payload: Value) -> Result<(), String> {
+        if event == "download-progress" && payload["state"] == "completed" {
+            if let Ok(job) = serde_json::from_value::<DownloadJob>(payload.clone()) {
+                self.service.job_finished(&job);
+            }
+        }
+        self.inner.try_emit_json(event, payload)
+    }
+}
+
+/// [`SourceOps`] over the real providers.
+pub struct CtxSourceOps {
+    ctx: ServiceCtx,
+    settings: Settings,
+    cancel: watch::Receiver<bool>,
+}
+
+impl CtxSourceOps {
+    pub fn new(ctx: &ServiceCtx, settings: Settings, cancel: watch::Receiver<bool>) -> Self {
+        Self {
+            ctx: ctx.clone(),
+            settings,
+            cancel,
+        }
+    }
+}
+
+impl SourceOps for CtxSourceOps {
+    fn find<'a>(
+        &'a self,
+        track: &'a Track,
+        provider: &'a str,
+    ) -> BoxFuture<'a, Result<Vec<Candidate>, String>> {
+        Box::pin(async move {
+            if provider == "slskd" {
+                self.ctx
+                    .acquisition
+                    .find_candidates(track, &[provider.to_owned()], &self.settings)
+                    .await
+            } else {
+                self.ctx
+                    .acquisition
+                    .find_download_candidates_with_cached_aliases(
+                        track,
+                        provider,
+                        &self.settings,
+                        self.cancel.clone(),
+                        PlaybackDeadline::after(WEB_SEARCH_BUDGET),
+                    )
+                    .await
+            }
+        })
+    }
+
+    fn inspect<'a>(
+        &'a self,
+        track: &'a Track,
+        candidate: &'a Candidate,
+    ) -> BoxFuture<'a, Result<Candidate, String>> {
+        Box::pin(async move {
+            self.ctx
+                .acquisition
+                .inspect_formats(track, candidate, &self.settings)
+                .await
+        })
+    }
+
+    fn assess(&self, track: &Track, candidate: &Candidate) -> Result<MatchAssessment, String> {
+        burrata_providers::download_verification::assess_with_saved_matching_settings(
+            &self.ctx.store,
+            track,
+            candidate,
+        )
+    }
+
+    fn cancelled(&self) -> bool {
+        *self.cancel.borrow()
+    }
+}
+
+/// How one job is queued.
+#[derive(Default)]
+pub struct EnqueueOptions<'a> {
+    pub destination: &'a str,
+    pub operation_id: Option<&'a str>,
+    pub output_profile: &'a str,
+    pub playlist_context: Option<DownloadPlaylistContext>,
+    pub format_id: Option<String>,
+    pub chapter_ids: Option<Vec<String>>,
+    pub disposition: Option<ReplacementDisposition>,
+}
+
+/// Queue one download job. `explicit` marks a source the user chose, which
+/// the downloader treats as the user's own choice.
+pub async fn enqueue_job(
+    ctx: &ServiceCtx,
+    settings: &Settings,
+    mut track: Track,
+    candidate: Candidate,
+    explicit: bool,
+    options: EnqueueOptions<'_>,
+) -> Result<DownloadJob, String> {
+    if !track.provenance.is_object() {
+        track.provenance = json!({});
+    }
+    track.provenance[PROVENANCE_DESTINATION] = json!(options.destination);
+    if let Some(id) = options.operation_id {
+        track.provenance[PROVENANCE_OPERATION] = json!(id);
+    }
+    if explicit {
+        track.provenance["userSelectedSource"] = json!(true);
+    }
+    let request = DownloadRequest {
+        track,
+        candidate,
+        format_id: options.format_id,
+        output_profile: if options.output_profile.is_empty() {
+            "source".into()
+        } else {
+            options.output_profile.to_owned()
+        },
+        disposition: options.disposition.unwrap_or_default(),
+        chapter_ids: options.chapter_ids,
+        playlist_context: options.playlist_context,
+    };
+    ctx.acquisition.enqueue(request, settings.clone()).await
+}
+
+/// A job as a tool returns it, with where it was queued.
+pub fn job_json(job: DownloadJob) -> Value {
+    let mut value = safe_job(job);
+    let destination = value["track"]["provenance"][PROVENANCE_DESTINATION].clone();
+    if !destination.is_null() {
+        value["destination"] = destination;
+    }
+    value
+}

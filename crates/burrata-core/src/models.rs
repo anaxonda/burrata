@@ -747,6 +747,10 @@ pub struct Settings {
     pub download_fallback_allow_lossy: bool,
     #[serde(default)]
     pub soulseek_wait_for_source: bool,
+    /// Pick the best-scoring download source without asking (clients show a
+    /// chooser when this is off). Used by UIs and by `auto` downloads.
+    #[serde(default)]
+    pub auto_pick_download_source: bool,
     #[serde(default)]
     pub soulseek_lossless_upgrades: bool,
     #[serde(default)]
@@ -1040,6 +1044,7 @@ impl Default for Settings {
             download_fallback_sources: default_download_fallbacks(),
             download_fallback_allow_lossy: false,
             soulseek_wait_for_source: false,
+            auto_pick_download_source: false,
             soulseek_lossless_upgrades: false,
             playlist_directories: Vec::new(),
             playlist_mirroring_enabled: true,

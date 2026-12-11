@@ -1,0 +1,1089 @@
+//! Item 69 slice 2 / 69b: downloads run on the headless daemon. A fake slskd
+//! serves searches and "downloads" generated audio into a temp folder; the
+//! credential store is in memory. Nothing touches real services, the real
+//! keyring or any user data.
+use burrata_core::models::Track;
+use burrata_daemon::{service::PERMISSIONS_KEY, start, DaemonConfig, RunningDaemon};
+use burrata_providers::connections::{ConnectionSettings, ConnectionUpdate, CredentialStore};
+use futures_util::StreamExt;
+use serde_json::{json, Value};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicU8, AtomicUsize, Ordering},
+        Arc, Mutex,
+    },
+    time::Duration,
+};
+
+// ---------------------------------------------------------------- fakes
+
+#[derive(Default)]
+struct MemoryKeyring(Mutex<HashMap<String, String>>);
+impl CredentialStore for MemoryKeyring {
+    fn get(&self, provider: &str) -> Result<Option<String>, String> {
+        Ok(self.0.lock().unwrap().get(provider).cloned())
+    }
+    fn set(&self, provider: &str, secret: &str) -> Result<(), String> {
+        self.0
+            .lock()
+            .unwrap()
+            .insert(provider.into(), secret.into());
+        Ok(())
+    }
+    fn delete(&self, provider: &str) -> Result<(), String> {
+        self.0.lock().unwrap().remove(provider);
+        Ok(())
+    }
+}
+
+const OK: u8 = 0;
+const HOLD: u8 = 1;
+const FAIL: u8 = 2;
+
+struct SlskdState {
+    downloads: PathBuf,
+    /// remote filename -> bytes
+    files: Vec<(String, Vec<u8>)>,
+    mode: AtomicU8,
+    enqueued: AtomicUsize,
+    batches: Mutex<HashMap<String, String>>,
+}
+
+/// A small valid 8 kHz mono WAV of `seconds` of a sine tone.
+fn wav(seconds: u32, hz: f64) -> Vec<u8> {
+    let rate = 8000u32;
+    let samples = rate * seconds;
+    let mut data = Vec::new();
+    for n in 0..samples {
+        let v =
+            (f64::sin(2.0 * std::f64::consts::PI * hz * n as f64 / rate as f64) * 8000.0) as i16;
+        data.extend_from_slice(&v.to_le_bytes());
+    }
+    let mut out = Vec::new();
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&(36 + data.len() as u32).to_le_bytes());
+    out.extend_from_slice(b"WAVEfmt ");
+    out.extend_from_slice(&16u32.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&rate.to_le_bytes());
+    out.extend_from_slice(&(rate * 2).to_le_bytes());
+    out.extend_from_slice(&2u16.to_le_bytes());
+    out.extend_from_slice(&16u16.to_le_bytes());
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    out.extend_from_slice(&data);
+    out
+}
+
+fn remote_name(number: u32, title: &str) -> String {
+    format!("Music\\Fixture Artist\\Fixture Album\\{number:02} - Fixture Artist - {title}.wav")
+}
+
+async fn fake_slskd(
+    downloads: &Path,
+    files: Vec<(String, Vec<u8>)>,
+) -> (String, Arc<SlskdState>, tokio::task::JoinHandle<()>) {
+    use axum::{
+        extract::{Path as AxPath, State},
+        routing::{delete, get, post, put},
+        Json, Router,
+    };
+    let state = Arc::new(SlskdState {
+        downloads: downloads.to_path_buf(),
+        files,
+        mode: AtomicU8::new(OK),
+        enqueued: AtomicUsize::new(0),
+        batches: Mutex::new(HashMap::new()),
+    });
+    fn responses(state: &SlskdState) -> Value {
+        json!([{
+            "username": "peer",
+            "hasFreeUploadSlot": true,
+            "queueLength": 0,
+            "uploadSpeed": 1_000_000,
+            "files": state.files.iter().map(|(name, bytes)| json!({
+                "filename": name, "size": bytes.len(), "length": 2.0, "bitRate": 128
+            })).collect::<Vec<_>>()
+        }])
+    }
+    let app = Router::new()
+        .route(
+            "/api/v0/application/version",
+            get(|| async { Json(json!("0.0.0")) }),
+        )
+        .route("/api/v0/searches", post(|| async { Json(json!({})) }))
+        .route(
+            "/api/v0/searches/{id}",
+            get(|State(s): State<Arc<SlskdState>>, AxPath(id): AxPath<String>| async move {
+                Json(json!({"id": id, "state": "Completed, Succeeded", "isComplete": true,
+                    "responseCount": 1, "fileCount": s.files.len(), "responses": responses(&s)}))
+            })
+            .put(|| async { axum::http::StatusCode::NO_CONTENT })
+            .delete(|| async { axum::http::StatusCode::NO_CONTENT }),
+        )
+        .route(
+            "/api/v0/searches/{id}/responses",
+            get(|State(s): State<Arc<SlskdState>>| async move { Json(responses(&s)) }),
+        )
+        .route(
+            "/api/v0/transfers/downloads/batches",
+            post(
+                |State(s): State<Arc<SlskdState>>, Json(body): Json<Value>| async move {
+                    let id = body["id"].as_str().unwrap().to_owned();
+                    let filename = body["files"][0]["filename"].as_str().unwrap().to_owned();
+                    s.enqueued.fetch_add(1, Ordering::SeqCst);
+                    s.batches.lock().unwrap().insert(id, filename);
+                    Json(json!({"batch": {"transfers": [{"id": uuid::Uuid::new_v4().to_string()}]}}))
+                },
+            ),
+        )
+        .route(
+            "/api/v0/transfers/downloads/batches/{id}",
+            get(
+                |State(s): State<Arc<SlskdState>>, AxPath(id): AxPath<String>| async move {
+                    let filename = s.batches.lock().unwrap().get(&id).cloned();
+                    let Some(filename) = filename else {
+                        return Err(axum::http::StatusCode::NOT_FOUND);
+                    };
+                    let tid = "00000000-0000-0000-0000-000000000001";
+                    match s.mode.load(Ordering::SeqCst) {
+                        HOLD => Ok(Json(json!({"batch": {"transfers": [
+                            {"id": tid, "state": "Queued, Remotely", "percentComplete": 0.0}]}}))),
+                        FAIL => Ok(Json(json!({"batch": {"transfers": [
+                            {"id": tid, "state": "Completed, Errored", "exception": "peer went away"}]}}))),
+                        _ => {
+                            let bytes = s
+                                .files
+                                .iter()
+                                .find(|(name, _)| *name == filename)
+                                .map(|(_, bytes)| bytes.clone())
+                                .unwrap();
+                            let base = filename.rsplit('\\').next().unwrap();
+                            let dir = s.downloads.join(&id);
+                            std::fs::create_dir_all(&dir).unwrap();
+                            std::fs::write(dir.join(base), &bytes).unwrap();
+                            Ok(Json(json!({"batch": {"transfers": [
+                                {"id": tid, "state": "Completed, Succeeded",
+                                 "percentComplete": 100.0, "bytesTransferred": bytes.len()}]}})))
+                        }
+                    }
+                },
+            ),
+        )
+        .route(
+            "/api/v0/transfers/downloads/{user}/{id}",
+            delete(|| async { axum::http::StatusCode::NO_CONTENT }),
+        )
+        .route(
+            "/api/v0/transfers/downloads/{user}/{id}/position",
+            get(|| async { Json(json!(1)) }),
+        )
+        .route(
+            "/api/v0/shares",
+            get(|| async {
+                Json(json!({"local": [{"id": "1", "alias": "Music", "localPath": "/srv/secret/music",
+                    "remotePath": "Music", "files": 3, "directories": 1, "isExcluded": false}]}))
+            })
+            .put(|| async { axum::http::StatusCode::NO_CONTENT }),
+        )
+        .with_state(state.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let task = tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    (base, state, task)
+}
+
+// -------------------------------------------------------------- harness
+
+struct Harness {
+    dir: tempfile::TempDir,
+    daemon: RunningDaemon,
+    client: reqwest::Client,
+    base: String,
+    slskd: Arc<SlskdState>,
+    server: tokio::task::JoinHandle<()>,
+}
+
+const TITLES: [&str; 3] = ["Track One", "Track Two", "Track Three"];
+
+impl Harness {
+    async fn start() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let slskd_downloads = dir.path().join("slskd-downloads");
+        let music = dir.path().join("music");
+        std::fs::create_dir_all(&slskd_downloads).unwrap();
+        std::fs::create_dir_all(&music).unwrap();
+        let files: Vec<(String, Vec<u8>)> = TITLES
+            .iter()
+            .enumerate()
+            .map(|(i, title)| {
+                (
+                    remote_name(i as u32 + 1, title),
+                    wav(2, 220.0 * (i as f64 + 1.0)),
+                )
+            })
+            .collect();
+        let (url, slskd, server) = fake_slskd(&slskd_downloads, files).await;
+
+        let mut config = DaemonConfig::new(dir.path().join("data"));
+        config.start_playback = false;
+        config.credentials = Some(Arc::new(MemoryKeyring::default()));
+        let daemon = start(config).await.unwrap();
+        daemon
+            .service
+            .ctx
+            .store
+            .set_json_preference(
+                PERMISSIONS_KEY,
+                &json!({"read":true,"control":true,"manage":true}),
+            )
+            .unwrap();
+        let ctx = &daemon.service.ctx;
+        let mut connections = ConnectionSettings {
+            discogs_enabled: false,
+            lastfm_enabled: false,
+            acoustid_enabled: false,
+            ..ConnectionSettings::default()
+        };
+        connections.slskd.enabled = true;
+        connections.slskd.base_url = url;
+        connections.slskd.downloads_path = slskd_downloads.to_string_lossy().into_owned();
+        ctx.connections
+            .update(ConnectionUpdate {
+                settings: connections,
+                slskd_api_key: Some("test-key".into()),
+                discogs_token: None,
+                lastfm_api_key: None,
+                acoustid_api_key: None,
+                lyrics_translation_api_key: None,
+                session_only: false,
+            })
+            .unwrap();
+        let mut settings = ctx.store.settings().unwrap();
+        settings.music_directory = music.to_string_lossy().into_owned();
+        settings.preferred_download_source = "slskd".into();
+        settings.download_fallback_enabled = false;
+        ctx.store.save_settings(&settings).unwrap();
+        let base = format!("http://{}", daemon.addr);
+        Self {
+            dir,
+            daemon,
+            client: reqwest::Client::new(),
+            base,
+            slskd,
+            server,
+        }
+    }
+
+    fn store(&self) -> &burrata_store::storage::Store {
+        &self.daemon.service.ctx.store
+    }
+
+    fn private_paths(&self) -> Vec<String> {
+        vec![
+            self.dir.path().to_string_lossy().into_owned(),
+            "slskd-downloads".into(),
+            "localPath".into(),
+            "outputPath".into(),
+        ]
+    }
+
+    /// Fails when a result carries a host path.
+    fn assert_no_paths(&self, value: &Value) {
+        let text = value.to_string();
+        for private in self.private_paths() {
+            assert!(!text.contains(&private), "{private} leaked: {text}");
+        }
+    }
+
+    async fn call_with(&self, token: &str, body: Value) -> Result<Value, String> {
+        let response = self
+            .client
+            .post(format!("{}/v1/call", self.base))
+            .bearer_auth(token)
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        let body: Value = response.json().await.unwrap();
+        if body["isError"] == json!(true) {
+            Err(body["structuredContent"]["error"]["code"]
+                .as_str()
+                .unwrap()
+                .to_owned())
+        } else {
+            let result = body["structuredContent"]["result"].clone();
+            self.assert_no_paths(&result);
+            Ok(result)
+        }
+    }
+
+    async fn full(&self, name: &str, arguments: Value) -> Result<Value, String> {
+        let token = self.daemon.tokens.full.clone();
+        self.call_with(&token, json!({"name":name,"arguments":arguments}))
+            .await
+    }
+
+    async fn read_only(&self, name: &str, arguments: Value) -> Result<Value, String> {
+        let token = self.daemon.tokens.read_only.clone();
+        self.call_with(&token, json!({"name":name,"arguments":arguments}))
+            .await
+    }
+
+    async fn envelope(&self, body: Value) -> Result<Value, String> {
+        let token = self.daemon.tokens.full.clone();
+        self.call_with(&token, body).await
+    }
+
+    fn save_track(&self, number: u32, title: &str) -> Track {
+        let track = Track {
+            id: format!("local:fixture-{number}"),
+            provider: "local".into(),
+            provider_id: format!("fixture-{number}"),
+            source_url: format!("https://example.test/fixture-{number}"),
+            title: title.into(),
+            artist: "Fixture Artist".into(),
+            album: Some("Fixture Album".into()),
+            track_number: Some(number),
+            duration_seconds: Some(2.0),
+            ..Default::default()
+        };
+        self.store().save_track(&track).unwrap();
+        track
+    }
+
+    fn album(&self) -> Vec<Track> {
+        TITLES
+            .iter()
+            .enumerate()
+            .map(|(i, title)| self.save_track(i as u32 + 1, title))
+            .collect()
+    }
+
+    async fn wait_operation(&self, id: &str, states: &[&str]) -> Value {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+        loop {
+            let status = self
+                .read_only("get_download_operation", json!({"operationId": id}))
+                .await
+                .unwrap();
+            if states.contains(&status["state"].as_str().unwrap()) {
+                return status;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "operation never reached {states:?}: {status}"
+            );
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+    }
+
+    async fn wait_job(&self, id: &str, state: &str) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+        loop {
+            let job = self.store().get_job(id).unwrap();
+            if job.state == state {
+                return;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "job stuck in {}: {:?}",
+                job.state,
+                job.error
+            );
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+    }
+
+    fn music_files(&self) -> usize {
+        fn count(dir: &Path) -> usize {
+            std::fs::read_dir(dir)
+                .map(|entries| {
+                    entries
+                        .flatten()
+                        // Staging and retag scratch files are dot-names.
+                        .filter(|e| !e.file_name().to_string_lossy().starts_with('.'))
+                        .map(|e| {
+                            if e.path().is_dir() {
+                                count(&e.path())
+                            } else {
+                                // Sidecars (artwork, journals) are not tracks.
+                                usize::from(e.path().extension().is_some_and(|x| x == "wav"))
+                            }
+                        })
+                        .sum()
+                })
+                .unwrap_or(0)
+        }
+        count(&self.dir.path().join("music"))
+    }
+
+    async fn finish(self) {
+        self.daemon.shutdown().await;
+        self.server.abort();
+    }
+}
+
+fn op_id(value: &Value) -> String {
+    value["operationId"].as_str().unwrap().to_owned()
+}
+
+// ---------------------------------------------------------------- tests
+
+#[tokio::test(flavor = "multi_thread")]
+async fn single_track_search_pick_and_download() {
+    let h = Harness::start().await;
+    let track = h.save_track(1, "Track One");
+
+    // Read tokens can search; the result is ranked and path free.
+    let found = h
+        .read_only("find_download_candidates", json!({"trackId": track.id}))
+        .await
+        .unwrap();
+    assert_eq!(found["providers"], json!(["slskd"]));
+    assert_eq!(found["autoPick"], false);
+    let items = found["items"].as_array().unwrap();
+    assert!(!items.is_empty(), "{found}");
+    let recommended = found["recommended"].as_str().expect("a recommended source");
+    let chosen = items
+        .iter()
+        .find(|row| row["candidate"]["id"] == recommended)
+        .unwrap()["candidate"]
+        .clone();
+    assert!(chosen["title"].as_str().unwrap().contains("Track One"));
+
+    // Neither a candidate nor auto, with auto-pick off: refused.
+    assert_eq!(
+        h.full("enqueue_download", json!({"trackId": track.id}))
+            .await
+            .unwrap_err(),
+        "INVALID_ARGUMENT"
+    );
+    // The client's pick is queued and recorded as a server download.
+    let queued = h
+        .full(
+            "enqueue_download",
+            json!({"trackId": track.id, "candidate": chosen}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(queued["destination"], "server");
+    assert_eq!(queued["pickedBy"], "client");
+    assert_eq!(queued["job"]["destination"], "server");
+    let job_id = queued["job"]["id"].as_str().unwrap().to_owned();
+    h.wait_job(&job_id, "completed").await;
+    assert_eq!(
+        h.music_files(),
+        1,
+        "the file was organised into the library"
+    );
+    let job = h.store().get_job(&job_id).unwrap();
+    assert_eq!(job.track.provenance["downloadDestination"], "server");
+    h.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn auto_pick_dry_run_and_idempotent_replay() {
+    let h = Harness::start().await;
+    let track = h.save_track(2, "Track Two");
+
+    // Dry run picks a source but queues nothing.
+    let dry = h
+        .envelope(json!({"name":"enqueue_download","arguments":{"trackId":track.id,"auto":true},"dryRun":true}))
+        .await
+        .unwrap();
+    assert_eq!(dry["dryRun"], true);
+    assert_eq!(dry["planned"]["pickedBy"], "auto");
+    assert!(dry["planned"]["candidate"]["title"]
+        .as_str()
+        .unwrap()
+        .contains("Track Two"));
+    assert!(h.store().list_jobs().unwrap().is_empty());
+    assert_eq!(h.slskd.enqueued.load(Ordering::SeqCst), 0);
+
+    // The same keyed call twice queues one job.
+    let call = json!({"name":"enqueue_download","arguments":{"trackId":track.id,"auto":true},"idempotencyKey":"auto-once"});
+    let first = h.envelope(call.clone()).await.unwrap();
+    let second = h.envelope(call).await.unwrap();
+    assert_eq!(first["job"]["id"], second["job"]["id"]);
+    assert_eq!(first["pickedBy"], "auto");
+    assert_eq!(h.store().list_jobs().unwrap().len(), 1);
+    h.wait_job(first["job"]["id"].as_str().unwrap(), "completed")
+        .await;
+
+    // The user's auto-pick setting makes "no candidate" mean auto.
+    let other = h.save_track(3, "Track Three");
+    let mut settings = h.store().settings().unwrap();
+    settings.auto_pick_download_source = true;
+    h.store().save_settings(&settings).unwrap();
+    let found = h
+        .read_only("find_download_candidates", json!({"trackId": other.id}))
+        .await
+        .unwrap();
+    assert_eq!(found["autoPick"], true);
+    let queued = h
+        .full("enqueue_download", json!({"trackId": other.id}))
+        .await
+        .unwrap();
+    assert_eq!(queued["pickedBy"], "auto");
+    h.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn album_of_three_tracks_downloads_with_progress_events() {
+    let h = Harness::start().await;
+    let tracks = h.album();
+    let ids: Vec<&str> = tracks.iter().map(|t| t.id.as_str()).collect();
+
+    let dry = h
+        .envelope(json!({"name":"download_album","arguments":{"trackIds":ids},"dryRun":true}))
+        .await
+        .unwrap();
+    assert_eq!(dry["planned"]["tracks"].as_array().unwrap().len(), 3);
+    assert_eq!(dry["planned"]["destination"], "server");
+    assert_eq!(h.slskd.enqueued.load(Ordering::SeqCst), 0);
+
+    let started = h
+        .full(
+            "download_album",
+            json!({"trackIds": ids, "name": "Fixture Album"}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(started["kind"], "album");
+    assert_eq!(started["destination"], "server");
+    assert_eq!(started["reused"], false);
+    let id = op_id(&started);
+    let done = h
+        .wait_operation(&id, &["completed", "partial", "failed"])
+        .await;
+    assert_eq!(done["state"], "completed", "{done}");
+    assert_eq!(done["counts"]["completed"], 3);
+    assert_eq!(done["tracks"].as_array().unwrap().len(), 3);
+    for track in done["tracks"].as_array().unwrap() {
+        assert_eq!(track["state"], "queued");
+        assert_eq!(track["job"]["state"], "completed");
+    }
+    assert_eq!(h.music_files(), 3);
+    let listed = h
+        .read_only("list_download_operations", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(listed["items"][0]["operationId"], id);
+
+    // Progress was published on the event stream, without host paths.
+    let response = h
+        .client
+        .get(format!(
+            "{}/v1/events?since=0&names=download-operation",
+            h.base
+        ))
+        .bearer_auth(&h.daemon.tokens.read_only)
+        .send()
+        .await
+        .unwrap();
+    let mut stream = response.bytes_stream();
+    let mut text = String::new();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while !(text.contains("\"completed\"") && text.contains(&id)) {
+        let chunk = tokio::time::timeout_at(deadline, stream.next())
+            .await
+            .expect("operation events within 10 s")
+            .expect("stream open")
+            .unwrap();
+        text.push_str(&String::from_utf8_lossy(&chunk));
+    }
+    assert!(text.contains("download-operation"));
+    for private in h.private_paths() {
+        assert!(!text.contains(&private), "{private} leaked in events");
+    }
+    drop(stream);
+
+    // The same request under the operation's id is the same operation.
+    let again = h
+        .full(
+            "download_album",
+            json!({"trackIds": ids, "name": "Fixture Album", "operationId": id}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(again["reused"], true);
+    assert_eq!(again["operationId"], id);
+    // A different request under it conflicts.
+    assert_eq!(
+        h.full(
+            "download_album",
+            json!({"trackIds": [ids[0]], "operationId": id})
+        )
+        .await
+        .unwrap_err(),
+        "IDEMPOTENCY_CONFLICT"
+    );
+    let fixed = uuid::Uuid::new_v4().to_string();
+    let args = json!({"trackIds": [ids[0]], "operationId": fixed});
+    let a = h.full("download_album", args.clone()).await.unwrap();
+    let b = h.full("download_album", args).await.unwrap();
+    assert_eq!(a["operationId"], b["operationId"]);
+    assert_eq!(b["reused"], true);
+    assert_eq!(
+        h.full(
+            "download_album",
+            json!({"trackIds": [ids[1]], "operationId": fixed})
+        )
+        .await
+        .unwrap_err(),
+        "IDEMPOTENCY_CONFLICT"
+    );
+    h.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn album_uses_client_picks_and_skips_unpicked_tracks_when_not_auto() {
+    let h = Harness::start().await;
+    let tracks = h.album();
+    let found = h
+        .full("find_download_candidates", json!({"trackId": tracks[0].id}))
+        .await
+        .unwrap();
+    let pick = found["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| {
+            row["candidate"]["title"]
+                .as_str()
+                .unwrap()
+                .contains("Track One")
+        })
+        .unwrap()["candidate"]
+        .clone();
+    let started = h
+        .full(
+            "download_album",
+            json!({
+                "trackIds": [tracks[0].id, tracks[1].id],
+                "auto": false,
+                "picks": [{"trackId": tracks[0].id, "candidate": pick}]
+            }),
+        )
+        .await
+        .unwrap();
+    let done = h
+        .wait_operation(&op_id(&started), &["completed", "partial", "failed"])
+        .await;
+    assert_eq!(done["state"], "partial", "{done}");
+    assert_eq!(done["tracks"][0]["state"], "queued");
+    assert_eq!(done["tracks"][1]["state"], "skipped");
+    assert!(done["tracks"][1]["reason"]
+        .as_str()
+        .unwrap()
+        .contains("choice"));
+    h.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn playlist_downloads_with_its_playlist_context() {
+    let h = Harness::start().await;
+    let tracks = h.album();
+    let playlist = h
+        .full("create_playlist", json!({"name": "Road Trip"}))
+        .await
+        .unwrap();
+    let playlist_id = playlist["playlistId"].as_str().unwrap().to_owned();
+    h.full(
+        "add_tracks_to_playlist",
+        json!({"playlistId": playlist_id, "trackIds": [tracks[0].id, tracks[2].id]}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        h.full("download_playlist", json!({"playlistId": "missing"}))
+            .await
+            .unwrap_err(),
+        "NOT_FOUND"
+    );
+    let started = h
+        .full("download_playlist", json!({"playlistId": playlist_id}))
+        .await
+        .unwrap();
+    assert_eq!(started["kind"], "playlist");
+    assert_eq!(started["name"], "Road Trip");
+    let done = h
+        .wait_operation(&op_id(&started), &["completed", "partial", "failed"])
+        .await;
+    assert_eq!(done["state"], "completed", "{done}");
+    assert_eq!(done["tracks"].as_array().unwrap().len(), 2);
+    let job = h
+        .store()
+        .get_job(done["tracks"][0]["jobId"].as_str().unwrap())
+        .unwrap();
+    assert_eq!(job.playlist_context.unwrap().name, "Road Trip");
+    h.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cancel_stops_an_operation_and_its_downloads() {
+    let h = Harness::start().await;
+    let tracks = h.album();
+    h.slskd.mode.store(HOLD, Ordering::SeqCst);
+    let ids: Vec<&str> = tracks.iter().map(|t| t.id.as_str()).collect();
+    let started = h
+        .full("download_album", json!({"trackIds": ids}))
+        .await
+        .unwrap();
+    let id = op_id(&started);
+    let running = h.wait_operation(&id, &["downloading"]).await;
+    assert!(running["counts"]["queued"].as_u64().unwrap() >= 1);
+
+    let cancelled = h
+        .full("cancel_download_operation", json!({"operationId": id}))
+        .await
+        .unwrap();
+    assert!(
+        ["cancelled", "downloading"].contains(&cancelled["state"].as_str().unwrap()),
+        "{cancelled}"
+    );
+    let done = h.wait_operation(&id, &["cancelled"]).await;
+    for track in done["tracks"].as_array().unwrap() {
+        assert_eq!(track["state"].as_str().unwrap().len() > 0, true);
+        if let Some(job) = track["job"].as_object() {
+            assert_eq!(job["state"], "cancelled", "{done}");
+        }
+    }
+    assert_eq!(h.music_files(), 0);
+    assert_eq!(
+        h.full(
+            "cancel_download_operation",
+            json!({"operationId": uuid::Uuid::new_v4().to_string()})
+        )
+        .await
+        .unwrap_err(),
+        "NOT_FOUND"
+    );
+    h.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn retry_redoes_failed_downloads() {
+    let h = Harness::start().await;
+    let track = h.save_track(1, "Track One");
+    h.slskd.mode.store(FAIL, Ordering::SeqCst);
+    let started = h
+        .full("download_album", json!({"trackIds": [track.id]}))
+        .await
+        .unwrap();
+    let id = op_id(&started);
+    let failed = h.wait_operation(&id, &["failed", "partial"]).await;
+    assert_eq!(failed["state"], "failed", "{failed}");
+    assert_eq!(h.music_files(), 0);
+
+    h.slskd.mode.store(OK, Ordering::SeqCst);
+    let preview = h
+        .envelope(
+            json!({"name":"retry_download_operation","arguments":{"operationId":id},"dryRun":true}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(preview["planned"]["tracks"].as_array().unwrap().len(), 1);
+    assert_eq!(h.music_files(), 0, "a dry run changes nothing");
+    h.full("retry_download_operation", json!({"operationId": id}))
+        .await
+        .unwrap();
+    let done = h.wait_operation(&id, &["completed"]).await;
+    assert_eq!(done["counts"]["completed"], 1);
+    assert_eq!(h.music_files(), 1);
+    assert_eq!(
+        h.full("retry_download_operation", json!({"operationId": id}))
+            .await
+            .unwrap_err(),
+        "OPERATION_FAILED",
+        "nothing is left to retry"
+    );
+    h.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn read_tokens_search_but_cannot_download_and_destinations_are_checked() {
+    let h = Harness::start().await;
+    let track = h.save_track(1, "Track One");
+    for (tool, args) in [
+        (
+            "enqueue_download",
+            json!({"trackId": track.id, "auto": true}),
+        ),
+        ("download_album", json!({"trackIds": [track.id]})),
+        ("download_playlist", json!({"playlistId": "x"})),
+        (
+            "cancel_download_operation",
+            json!({"operationId": uuid::Uuid::new_v4().to_string()}),
+        ),
+        (
+            "retry_download_operation",
+            json!({"operationId": uuid::Uuid::new_v4().to_string()}),
+        ),
+    ] {
+        assert_eq!(
+            h.read_only(tool, args).await.unwrap_err(),
+            "TOKEN_SCOPE_DENIED",
+            "{tool}"
+        );
+    }
+    for (tool, args) in [
+        ("find_download_candidates", json!({"trackId": track.id})),
+        ("list_download_operations", json!({})),
+    ] {
+        assert!(h.read_only(tool, args).await.is_ok(), "{tool}");
+    }
+    assert_eq!(h.slskd.enqueued.load(Ordering::SeqCst), 0);
+
+    // The daemon downloads to the server; a device download is the client's own.
+    for tool in ["enqueue_download", "download_album"] {
+        let args = if tool == "enqueue_download" {
+            json!({"trackId": track.id, "auto": true, "destination": "device"})
+        } else {
+            json!({"trackIds": [track.id], "destination": "device"})
+        };
+        assert_eq!(
+            h.full(tool, args).await.unwrap_err(),
+            "INVALID_ARGUMENT",
+            "{tool}"
+        );
+    }
+    assert_eq!(
+        h.full(
+            "enqueue_download",
+            json!({"trackId": track.id, "auto": true, "destination": "cloud"})
+        )
+        .await
+        .unwrap_err(),
+        "INVALID_ARGUMENT"
+    );
+    assert_eq!(
+        h.full(
+            "enqueue_download",
+            json!({"trackId": "local:missing", "auto": true})
+        )
+        .await
+        .unwrap_err(),
+        "NOT_FOUND"
+    );
+    assert!(h.store().list_jobs().unwrap().is_empty());
+    h.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn post_download_hooks_run_once_per_completed_job() {
+    use burrata_service::download_ops::{DownloadFinished, PostDownloadHook};
+    struct Seen(Mutex<Vec<DownloadFinished>>);
+    impl PostDownloadHook for Seen {
+        fn download_finished<'a>(
+            &'a self,
+            finished: &'a DownloadFinished,
+        ) -> burrata_service::BoxFuture<'a, ()> {
+            self.0.lock().unwrap().push(finished.clone());
+            Box::pin(async {})
+        }
+    }
+    let h = Harness::start().await;
+    let seen = Arc::new(Seen(Mutex::new(Vec::new())));
+    h.daemon.service.ctx.downloads.add_hook(seen.clone());
+    let tracks = h.album();
+    let started = h
+        .full(
+            "download_album",
+            json!({"trackIds": [tracks[0].id, tracks[1].id]}),
+        )
+        .await
+        .unwrap();
+    h.wait_operation(&op_id(&started), &["completed"]).await;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while seen.0.lock().unwrap().len() < 2 {
+        assert!(tokio::time::Instant::now() < deadline, "hooks never ran");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let finished = seen.0.lock().unwrap().clone();
+    assert_eq!(finished.len(), 2, "once per job");
+    for f in &finished {
+        assert_eq!(f.destination, "server");
+        assert_eq!(f.operation_id.as_deref(), Some(op_id(&started).as_str()));
+        assert!(f.job.output_path.is_some(), "hooks may read the file");
+    }
+    h.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn organize_moves_a_download_and_undo_restores_it() {
+    let h = Harness::start().await;
+    let track = h.save_track(1, "Track One");
+    let started = h
+        .full("download_album", json!({"trackIds": [track.id]}))
+        .await
+        .unwrap();
+    h.wait_operation(&op_id(&started), &["completed"]).await;
+    let nested = h
+        .dir
+        .path()
+        .join("music/Fixture Artist/Fixture Album/01 - Track One.wav");
+    assert!(nested.is_file());
+
+    // Nothing to move while the layout still matches.
+    let aligned = h
+        .read_only("preview_organize_downloads", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(aligned["movable"], 0, "{aligned}");
+
+    // A flat layout wants the file at the library root.
+    let mut settings = h.store().settings().unwrap();
+    settings.download_layout = burrata_core::models::DownloadLayout::Flat;
+    h.store().save_settings(&settings).unwrap();
+    let preview = h
+        .read_only("preview_organize_downloads", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(preview["movable"], 1, "{preview}");
+    let row = &preview["rows"][0];
+    assert_eq!(row["status"], "ready");
+    assert!(row["from"].as_str().unwrap().starts_with("Fixture Artist"));
+    assert!(!row["to"].as_str().unwrap().contains('/'));
+    let moved_to = h.dir.path().join("music").join(row["to"].as_str().unwrap());
+    let preview_id = preview["previewId"].as_str().unwrap().to_owned();
+
+    // Read tokens cannot apply; an unknown preview is refused; a dry run counts.
+    assert_eq!(
+        h.read_only("start_organize_downloads", json!({"previewId": preview_id}))
+            .await
+            .unwrap_err(),
+        "TOKEN_SCOPE_DENIED"
+    );
+    assert_eq!(
+        h.full("start_organize_downloads", json!({"previewId": "nope"}))
+            .await
+            .unwrap_err(),
+        "NOT_FOUND"
+    );
+    let dry = h
+        .envelope(json!({"name":"start_organize_downloads","arguments":{"previewId":preview_id},"dryRun":true}))
+        .await
+        .unwrap();
+    assert_eq!(dry["planned"]["moves"], 1);
+    assert!(nested.is_file(), "a dry run moves nothing");
+
+    let wait_idle = || async {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+        loop {
+            let status = h
+                .read_only("get_organize_downloads", json!({}))
+                .await
+                .unwrap();
+            if status["progress"]["running"] == false {
+                return status["progress"].clone();
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "organize never finished"
+            );
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    };
+    // The finished download may still be retagging or being analysed for a
+    // moment; the batch skips busy files, so apply again until it moves.
+    let mut done = Value::Null;
+    for _ in 0..20 {
+        h.full("start_organize_downloads", json!({"previewId": preview_id}))
+            .await
+            .unwrap();
+        done = wait_idle().await;
+        if done["moved"] == 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    assert_eq!(done["moved"], 1, "{done}");
+    assert!(!nested.exists());
+    assert!(moved_to.is_file());
+
+    h.full("start_organize_downloads", json!({"undo": true}))
+        .await
+        .unwrap();
+    let undone = wait_idle().await;
+    assert_eq!(undone["moved"], 1, "{undone}");
+    assert!(nested.is_file(), "undo restores the original place");
+    h.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn slskd_admin_tools_are_tiered_hide_paths_and_refuse_unmanaged_services() {
+    let h = Harness::start().await;
+    let shares = h.read_only("get_slskd_shares", json!({})).await.unwrap();
+    assert_eq!(shares["managed"], false);
+    assert_eq!(shares["canEdit"], false);
+    assert_eq!(shares["shares"][0]["alias"], "Music");
+    assert!(!shares.to_string().contains("/srv/secret"), "{shares}");
+    let settings = h
+        .read_only("get_managed_slskd_download_settings", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(settings["managed"], false);
+    assert_eq!(settings["canEdit"], false);
+
+    for (tool, args) in [
+        ("rescan_slskd_shares", json!({})),
+        ("add_managed_slskd_share", json!({"directoryPath": "/tmp"})),
+        (
+            "remove_managed_slskd_share",
+            json!({"shareId": "0123456789abcdef"}),
+        ),
+        (
+            "save_managed_slskd_download_settings",
+            json!({"settings": {"slots": 4, "retryAttempts": 3, "retryDelayMs": 100,
+                "retryMaxDelayMs": 200, "partialPolicy": "resume"}}),
+        ),
+    ] {
+        assert_eq!(
+            h.read_only(tool, args.clone()).await.unwrap_err(),
+            "TOKEN_SCOPE_DENIED",
+            "{tool}"
+        );
+    }
+    // Rescan is a control action and works against the fake service.
+    assert!(h.full("rescan_slskd_shares", json!({})).await.is_ok());
+    // A service Burrata does not manage is never edited, dry run or not.
+    for (tool, args) in [
+        ("add_managed_slskd_share", json!({"directoryPath": "/tmp"})),
+        (
+            "remove_managed_slskd_share",
+            json!({"shareId": "0123456789abcdef"}),
+        ),
+        (
+            "save_managed_slskd_download_settings",
+            json!({"settings": {"slots": 4, "retryAttempts": 3, "retryDelayMs": 100,
+                "retryMaxDelayMs": 200, "partialPolicy": "resume"}}),
+        ),
+    ] {
+        let real = h.full(tool, args.clone()).await.unwrap_err();
+        assert_eq!(real, "OPERATION_FAILED", "{tool}");
+        let dry = h
+            .envelope(json!({"name": tool, "arguments": args, "dryRun": true}))
+            .await
+            .unwrap_err();
+        assert_eq!(dry, "OPERATION_FAILED", "{tool} dry run");
+    }
+    assert_eq!(
+        h.full(
+            "save_managed_slskd_download_settings",
+            json!({"settings": {"slots": 0, "retryAttempts": 3, "retryDelayMs": 100,
+                "retryMaxDelayMs": 200, "partialPolicy": "resume"}})
+        )
+        .await
+        .unwrap_err(),
+        "OPERATION_FAILED"
+    );
+    h.finish().await;
+}

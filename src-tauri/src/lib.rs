@@ -87,7 +87,7 @@ pub use burrata_providers::lyrics_discovery;
 pub use burrata_providers::lyrics_translation;
 mod main_ui_capture;
 pub mod managed_provider_session;
-mod managed_slskd_settings;
+use burrata_providers::managed_slskd_settings;
 #[cfg(test)]
 mod match_observer_parity_tests;
 pub mod matching;
