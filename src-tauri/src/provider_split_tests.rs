@@ -399,6 +399,14 @@ async fn completed_batch_file_is_confined_and_copied_into_staging() {
     let store = crate::storage_open::open_store(&recovery_db).unwrap();
     let recovered = store.get_job(batch_id).unwrap();
     assert_eq!(recovered.state, "interrupted");
+    // Completed files are now moved (not copied) out of slskd's folder, so
+    // the first publication consumed the original. Model the peer transfer
+    // having left a finished file again for the recovered job.
+    assert!(!batch_directory.join("Night Drive.wav").exists());
+    tokio::fs::create_dir_all(&batch_directory).await.unwrap();
+    tokio::fs::write(batch_directory.join("Night Drive.wav"), &audio_fixture)
+        .await
+        .unwrap();
     let recovered_path = wait_for_batch_file(
         &client,
         batch_id,
