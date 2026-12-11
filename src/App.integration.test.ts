@@ -30,6 +30,16 @@ vi.mock("svelte", async () => {
   return await import("../node_modules/svelte/src/index-client.js");
 });
 
+// Flake guard: vi.waitFor defaults to a 1 s deadline, and lazy route imports plus
+// jsdom rendering of long lists routinely exceed that on a loaded machine (CI,
+// or local builds sharing the CPU). Waiting is event-driven (it returns as soon as the
+// assertion holds), so a generous deadline only affects genuine failures.
+const waitFor: typeof vi.waitFor = (callback, options) =>
+  vi.waitFor(callback, typeof options === "number" ? { timeout: options } : { timeout: 15_000, ...options });
+// Several tests render 200+ rows through the real App; under load they exceed the
+// 5 s default (measured 4-6.4 s) although they take far less on an idle machine.
+vi.setConfig({ testTimeout: 20_000 });
+
 import App from "./App.svelte";
 import { SIDEBAR_COLLAPSED_KEY } from "./lib/backup-frontend-preferences";
 
@@ -1397,7 +1407,7 @@ it("waits for the fullscreen panel import and keeps a pending close closed", asy
 
   try {
     requestPanel("open-during-import", "now-playing");
-    await vi.waitFor(() => {
+    await waitFor(() => {
       expect(nowPlayingImport.started).toBe(true);
       expect(document.querySelector(".now-playing-load-state")).not.toBeNull();
     });
@@ -1411,7 +1421,7 @@ it("waits for the fullscreen panel import and keeps a pending close closed", asy
       requestId: "close-during-import", panel: "closed", status: "complete",
     });
     finishImport();
-    await vi.waitFor(() => {
+    await waitFor(() => {
       expect(mocks.call).toHaveBeenCalledWith("automation_player_panel_complete", {
         requestId: "open-during-import", panel: "now-playing", status: "failed",
       });
@@ -1853,7 +1863,7 @@ describe("saved library navigation", () => {
     expect(link.getAttribute("aria-busy")).toBe("true");
     expect(link.textContent).toContain("Finding album");
     finish({status:"resolved", destination:{release, artist}});
-    await vi.waitFor(() => expect(document.querySelector(".release-view h1")?.textContent).toBe("Astro"));
+    await waitFor(() => expect(document.querySelector(".release-view h1")?.textContent).toBe("Astro"));
     expect(document.querySelector('dialog[aria-label="Choose album"]')).toBeNull();
     expect(mocks.call.mock.calls.some(([command]) => command === "resolve_track_album")).toBe(false);
   });
@@ -1877,7 +1887,7 @@ describe("saved library navigation", () => {
     expect(document.querySelector(".result-row .shared-track-list li.buffering")).not.toBeNull();
     expect(document.querySelector(".play-button")?.getAttribute("aria-busy")).toBe("true");
     finish();
-    await vi.waitFor(() => expect(document.querySelector(".play-button")?.getAttribute("aria-busy")).toBe("false"));
+    await waitFor(() => expect(document.querySelector(".play-button")?.getAttribute("aria-busy")).toBe("false"));
   });
 
   it("ignores a failed public album lookup after the user navigates away", async () => {
@@ -2356,10 +2366,10 @@ describe("directory browser navigation and playback", () => {
     const instance = mount(App, { target: document.body });
     unmountApp = () => { void unmount(instance); };
     await settle();
-    await vi.waitFor(() => expect(document.querySelector(".player-track-artist")?.textContent).toBe(playing.artist));
+    await waitFor(() => expect(document.querySelector(".player-track-artist")?.textContent).toBe(playing.artist));
     document.querySelector<HTMLButtonElement>('[role="treeitem"][aria-label="Music"]')!.click();
     const row = () => document.querySelector(".directory-browser .track-list-viewport li");
-    await vi.waitFor(() => expect(row()?.textContent).toContain(inspected.title));
+    await waitFor(() => expect(row()?.textContent).toContain(inspected.title));
     row()!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 350, clientY: 200 }));
     await settle();
     [...document.querySelectorAll<HTMLButtonElement>("dialog.track-menu button")].find(button => button.textContent?.trim() === "Track information")!.click();
@@ -2371,20 +2381,20 @@ describe("directory browser navigation and playback", () => {
     action.focus();
     action.click();
     if (rawArtist) {
-      await vi.waitFor(() => expect(document.querySelector(".banner.notice")?.textContent).toContain("Finding artist"));
+      await waitFor(() => expect(document.querySelector(".banner.notice")?.textContent).toContain("Finding artist"));
       finishArtistSearch({ query: inspected.artist, page: 1, pageSize: 20, hasMore: false, results: [artistResult], warnings: [] });
     }
     if (link !== "album") {
-      await vi.waitFor(
+      await waitFor(
         () => expect(document.querySelector(".artist-page .artist-heading h2")?.textContent).toBe(inspected.artist),
-        { timeout: 3_000 },
+        { timeout: 15_000 },
       );
       expect(mocks.call).not.toHaveBeenCalledWith("search_artists", expect.objectContaining({ query: playing.artist }));
     } else {
-      await vi.waitFor(() => expect(document.querySelector(".banner.notice")?.textContent).toContain("Finding album"));
+      await waitFor(() => expect(document.querySelector(".banner.notice")?.textContent).toContain("Finding album"));
       expect(document.querySelector(".player-panel-host .album-link")).toBeNull();
       finishAlbumLookup(null);
-      await vi.waitFor(() => expect(mocks.call).toHaveBeenCalledWith("resolve_track_album", expect.objectContaining({ track: expect.objectContaining({ id: inspected.id }) })));
+      await waitFor(() => expect(mocks.call).toHaveBeenCalledWith("resolve_track_album", expect.objectContaining({ track: expect.objectContaining({ id: inspected.id }) })));
       expect(mocks.call).not.toHaveBeenCalledWith("resolve_track_album", expect.objectContaining({ track: expect.objectContaining({ id: playing.id }) }));
     }
     expect(document.querySelector(".player-track-artist")?.textContent).toBe(playing.artist);
@@ -3562,7 +3572,7 @@ describe("saved recording navigation", () => {
     mocks.call.mockClear();
     const station = document.querySelector<HTMLButtonElement>(".radio-section .playlist-card")!;
     station.click();
-    await vi.waitFor(() => expect(document.querySelector(".radio-page h1")?.textContent).toBe("Night Drive"));
+    await waitFor(() => expect(document.querySelector(".radio-page h1")?.textContent).toBe("Night Drive"));
     expect(mocks.call).toHaveBeenCalledWith("get_station_details", { stationId: "night" });
     expect(mocks.call.mock.calls.some(([command]) => command === "playback_command")).toBe(false);
 
@@ -3677,7 +3687,7 @@ describe("saved recording navigation", () => {
     await settle();
     const menu = document.querySelector<HTMLDialogElement>('dialog.playlist-menu[aria-label="Actions for radio station Night Drive"]')!;
     [...menu.querySelectorAll<HTMLButtonElement>("button")].find(button => menuActionText(button) === "Open radio station")!.click();
-    await vi.waitFor(() => expect(document.querySelector(".radio-page h1")?.textContent).toBe("Night Drive"));
+    await waitFor(() => expect(document.querySelector(".radio-page h1")?.textContent).toBe("Night Drive"));
     expect(mocks.call.mock.calls.some(([command]) => command === "playback_command")).toBe(false);
 
     station.click();
@@ -4358,31 +4368,31 @@ describe("saved recording navigation", () => {
     const selectTab = (index: number) => document.querySelectorAll<HTMLButtonElement>('[role="tablist"][aria-label="Workspace tabs"] [role="tab"]')[index]!.click();
 
     button("Search").click();
-    await vi.waitFor(() => expect(search()).not.toBeNull(), { timeout: 3000 });
+    await waitFor(() => expect(search()).not.toBeNull(), { timeout: 15_000 });
     enterQuery("First query");
     const sidebarOptions = document.querySelector<HTMLDetailsElement>(".sidebar-filter-dropdown")!;
     sidebarOptions.open = true;
     button("New tab").click();
-    await vi.waitFor(() => expect(search()?.value).toBe(""));
+    await waitFor(() => expect(search()?.value).toBe(""));
     expect(button("Go back").disabled).toBe(true);
     expect(document.querySelector(".sidebar-filter-dropdown")).toBe(sidebarOptions);
     expect(sidebarOptions.open).toBe(true);
     enterQuery("Second query");
 
     selectTab(0);
-    await vi.waitFor(() => expect(search()?.value).toBe("First query"));
+    await waitFor(() => expect(search()?.value).toBe("First query"));
     expect(button("Go back").disabled).toBe(false);
     button("Go back").click();
-    await vi.waitFor(() => expect(document.querySelector("h1")?.textContent).toBe("Library"));
+    await waitFor(() => expect(document.querySelector("h1")?.textContent).toBe("Library"));
     expect(button("Library").classList.contains("active")).toBe(true);
 
     selectTab(1);
-    await vi.waitFor(() => expect(search()?.value).toBe("Second query"));
+    await waitFor(() => expect(search()?.value).toBe("Second query"));
     expect(button("Search").classList.contains("active")).toBe(true);
     expect(sidebarOptions.open).toBe(true);
     expect(button("Go back").disabled).toBe(true);
     document.querySelectorAll<HTMLButtonElement>('[role="tablist"][aria-label="Workspace tabs"] .close-tab')[1]!.click();
-    await vi.waitFor(() => expect(document.querySelector("h1")?.textContent).toBe("Library"));
+    await waitFor(() => expect(document.querySelector("h1")?.textContent).toBe("Library"));
     expect(document.querySelector('[aria-label="Workspace tabs"]')).toBeNull();
   });
 
@@ -4398,21 +4408,21 @@ describe("saved recording navigation", () => {
     };
 
     pressFind(document.body);
-    await vi.waitFor(() => expect(search()).toBe(document.activeElement), { timeout: 3000 });
+    await waitFor(() => expect(search()).toBe(document.activeElement), { timeout: 15_000 });
     const input = search()!;
     input.value = "Current query";
     input.dispatchEvent(new Event("input", { bubbles: true }));
     const back = document.querySelector<HTMLButtonElement>('[aria-label="Go back"]')!;
     back.focus();
     pressFind(back);
-    await vi.waitFor(() => {
+    await waitFor(() => {
       expect(document.activeElement).toBe(input);
       expect(input.selectionStart).toBe(0);
       expect(input.selectionEnd).toBe(input.value.length);
     });
     expect(document.querySelector('[aria-label="Workspace tabs"]')).toBeNull();
     back.click();
-    await vi.waitFor(() => expect(document.querySelector("main > header h1")?.textContent).toBe("Library"));
+    await waitFor(() => expect(document.querySelector("main > header h1")?.textContent).toBe("Library"));
   });
 
   it("cycles workspace tabs forward with Ctrl+Tab and wraps at the end", async () => {
@@ -4429,7 +4439,7 @@ describe("saved recording navigation", () => {
     expect(pressTab(document.body)).toBe(false);
     for (const index of [1, 2]) {
       document.querySelector<HTMLButtonElement>('button[aria-label="New tab"]')!.click();
-      await vi.waitFor(() => {
+      await waitFor(() => {
         expect(selectedIndex()).toBe(index);
         expect(tabButtons()[index]?.getAttribute("aria-disabled")).toBe("false");
       });
@@ -4438,12 +4448,12 @@ describe("saved recording navigation", () => {
     input.focus();
     expect(pressTab(input, false)).toBe(false);
     expect(pressTab(input)).toBe(true);
-    await vi.waitFor(() => expect(document.activeElement).toBe(tabButtons()[0]));
+    await waitFor(() => expect(document.activeElement).toBe(tabButtons()[0]));
     expect(selectedIndex()).toBe(0);
     expect(pressTab(tabButtons()[0]!, true, true)).toBe(false);
     expect(selectedIndex()).toBe(0);
     expect(pressTab(tabButtons()[0]!)).toBe(true);
-    await vi.waitFor(() => expect(document.activeElement).toBe(tabButtons()[1]));
+    await waitFor(() => expect(document.activeElement).toBe(tabButtons()[1]));
     expect(selectedIndex()).toBe(1);
   });
 
@@ -4844,7 +4854,7 @@ describe("saved recording navigation", () => {
     unmountApp = () => { void unmount(instance); };
     await settle();
     document.querySelector<HTMLButtonElement>('[aria-label="New tab"]')!.click();
-    await vi.waitFor(() => expect(document.querySelector('[aria-label="Search music"]')).not.toBeNull(), { timeout: 3000 });
+    await waitFor(() => expect(document.querySelector('[aria-label="Search music"]')).not.toBeNull(), { timeout: 15_000 });
     await selectSearchSources(["spotify"]);
     const query = document.querySelector<HTMLInputElement>('[aria-label="Search music"]')!;
     query.value = "Route Artist"; query.dispatchEvent(new Event("input", { bubbles: true }));
@@ -5168,7 +5178,7 @@ describe("saved recording navigation", () => {
     unmountApp = () => { void unmount(instance); };
     await settle();
     await openTestTrackAlbum(track, "YouTube");
-    await vi.waitFor(() => expect(document.querySelector(".spotify-artist h1")?.textContent).toBe("Rumbason"));
+    await waitFor(() => expect(document.querySelector(".spotify-artist h1")?.textContent).toBe("Rumbason"));
     expect(mocks.call).toHaveBeenCalledWith("verify_spotify_album_membership", expect.objectContaining({ albumId, track: expect.objectContaining({ id: track.id }) }));
     expect(mocks.call.mock.calls.some(([command]) => command === "resolve_track_album")).toBe(false);
   });
@@ -5284,7 +5294,7 @@ describe("saved recording navigation", () => {
     const row=[...document.querySelectorAll<HTMLElement>(".result-row")].find(item=>item.textContent?.includes(track.title))!;
     row.querySelector<HTMLElement>(".track-list-viewport li")!.dispatchEvent(new MouseEvent("contextmenu",{bubbles:true,cancelable:true,clientX:360,clientY:220}));await settle();
     [...document.querySelectorAll<HTMLButtonElement>("dialog.track-menu button")].find(button=>/^(?:Find|Go to) album$/.test(button.textContent?.trim()||""))!.click();await settle();await settle();await settle();
-    await vi.waitFor(()=>expect(mocks.call.mock.calls.some(([command,args])=>command==="browse_remote_album_tracks" && args?.albumId===albumId)).toBe(true));
+    await waitFor(()=>expect(mocks.call.mock.calls.some(([command,args])=>command==="browse_remote_album_tracks" && args?.albumId===albumId)).toBe(true));
     expect(document.querySelector("main > header h1")?.textContent).toBe("Album");
     expect(document.querySelector(".spotify-artist h1")?.textContent).toBe(albumTitle);
     expect(mocks.call.mock.calls.some(([command,args])=>command==="resolve_track_album" && args?.spotifyOnly===true)).toBe(legacy);
@@ -5509,10 +5519,10 @@ describe("saved recording navigation", () => {
     const instance = mount(App, { target: document.body }); unmountApp = () => { void unmount(instance); }; await settle();
     const originalHeading = document.querySelector("main > header h1")?.textContent;
     document.querySelector<HTMLButtonElement>('[aria-label="Find recordings by Visible Artist"]')!.click();
-    await vi.waitFor(() => expect(document.querySelector(".artist-heading h2")?.textContent).toBe("Visible Artist"), { timeout: 3000 });
+    await waitFor(() => expect(document.querySelector(".artist-heading h2")?.textContent).toBe("Visible Artist"), { timeout: 15_000 });
     expect(mocks.call).toHaveBeenCalledWith("get_artist_profile", { artist });
     document.querySelector<HTMLButtonElement>('[aria-label="Go back"]')!.click();
-    await vi.waitFor(() => expect(document.querySelector("main > header h1")?.textContent).toBe(originalHeading));
+    await waitFor(() => expect(document.querySelector("main > header h1")?.textContent).toBe(originalHeading));
   });
 
   it("looks up artist choices instead of opening a Monochrome credit from a track row", async () => {
@@ -5603,7 +5613,7 @@ describe("saved recording navigation", () => {
     unmountApp = () => { void unmount(instance); };
     await settle();
     document.querySelector<HTMLButtonElement>('[aria-label="Find recordings by Fulu Miziki"]')!.click();
-    await vi.waitFor(() => expect(document.querySelector(`.artist-page a[href="${origin.id}"]`)?.textContent)
+    await waitFor(() => expect(document.querySelector(`.artist-page a[href="${origin.id}"]`)?.textContent)
       .toContain("Label: Fixture Label"));
     expect(mocks.call.mock.calls.some(([command, args]) => command === "search_artists"
       && String(args?.query).includes("Fulu Miziki"))).toBe(true);
@@ -7822,12 +7832,12 @@ describe("saved recording navigation", () => {
     try {
       const instance = mount(App, { target: document.body });
       unmountApp = () => { void unmount(instance); };
-      await vi.waitFor(() => expect(eventHandlers.has("automation-ui-navigation")).toBe(true));
+      await waitFor(() => expect(eventHandlers.has("automation-ui-navigation")).toBe(true));
       eventHandlers.get("automation-ui-navigation")!({ event: "automation-ui-navigation", id: 1, payload: {
         requestId: "artist-header", target: { kind: "catalog_artist", catalogArtist: artist, catalogArtistSection: "releases" },
       } });
-      await vi.waitFor(() => expect(mocks.call).toHaveBeenCalledWith("get_artist_profile", { artist }), { timeout: 6000 });
-      await vi.waitFor(() => expect(document.querySelector(".artist-heading h2")?.textContent).toBe(heading), { timeout: 2000 });
+      await waitFor(() => expect(mocks.call).toHaveBeenCalledWith("get_artist_profile", { artist }), { timeout: 15_000 });
+      await waitFor(() => expect(document.querySelector(".artist-heading h2")?.textContent).toBe(heading), { timeout: 15_000 });
       expect(document.querySelector(".artist-page .tabs button.active")?.textContent).toBe("Discography");
       expect(mocks.call).toHaveBeenCalledWith("get_artist_profile", { artist });
       expect(document.querySelectorAll(".release-card").length).toBeGreaterThan(0);
@@ -7877,7 +7887,7 @@ describe("saved recording navigation", () => {
     await send("section-history", { catalogArtistSection: "history" });
     expect(document.querySelector(".artist-page .tabs button.active")?.textContent).toBe("History");
     await send("filters", { catalogArtistSection: "releases", discography: { type: "all", sort: "title", shared: true } });
-    await vi.waitFor(() => expect(mocks.call).toHaveBeenCalledWith("automation_ui_navigation_complete", expect.objectContaining({ requestId: "filters", status: "complete" })), { timeout: 4000 });
+    await waitFor(() => expect(mocks.call).toHaveBeenCalledWith("automation_ui_navigation_complete", expect.objectContaining({ requestId: "filters", status: "complete" })), { timeout: 15_000 });
     expect(document.querySelector(".artist-page .tabs button.active")?.textContent).toBe("Discography");
     expect(document.querySelector<HTMLSelectElement>('select[aria-label="Release type"]')!.value).toBe("All");
     expect(document.querySelector<HTMLSelectElement>('select[aria-label="Sort releases"]')!.value).toBe("title");
@@ -7886,7 +7896,7 @@ describe("saved recording navigation", () => {
     expect(mocks.call).toHaveBeenCalledWith("automation_ui_navigation_complete", expect.objectContaining({ requestId: "again", destination: artist.id, status: "complete" }));
     // An option the page does not offer fails instead of reporting success.
     await send("bad-source", { catalogArtistSection: "releases", discography: { source: "no-such-provider" } });
-    await vi.waitFor(() => expect(mocks.call).toHaveBeenCalledWith("automation_ui_navigation_complete", expect.objectContaining({ requestId: "bad-source", status: "failed" })), { timeout: 4000 });
+    await waitFor(() => expect(mocks.call).toHaveBeenCalledWith("automation_ui_navigation_complete", expect.objectContaining({ requestId: "bad-source", status: "failed" })), { timeout: 15_000 });
   }, 15000);
 
   it("opens an exact catalog release and routes its revision-guarded download through the loaded album action", async () => {
@@ -8357,7 +8367,7 @@ describe("saved recording navigation", () => {
     const counts = document.querySelector<HTMLInputElement>('[aria-label="Show play and view counts"]')!;
     expect(counts.checked).toBe(true);
     counts.click();
-    await vi.waitFor(() => expect(mocks.call).toHaveBeenCalledWith("save_settings", {
+    await waitFor(() => expect(mocks.call).toHaveBeenCalledWith("save_settings", {
       settings: expect.objectContaining({ showProviderCounts: false }),
     }));
     expect(counts.checked).toBe(false);
@@ -8384,7 +8394,7 @@ describe("saved recording navigation", () => {
       expect(document.activeElement).toBe(toggle);
       expect(toggle.checked).toBe(true);
       toggle.click();
-      await vi.waitFor(() => expect(mocks.call).toHaveBeenCalledWith("save_settings", {
+      await waitFor(() => expect(mocks.call).toHaveBeenCalledWith("save_settings", {
         settings: expect.objectContaining({ searchSuggestionsEnabled: false }),
       }));
       expect(toggle.checked).toBe(false);
@@ -9973,7 +9983,7 @@ describe("native playback frontend", () => {
       finally { pendingDigests--; }
     });
     const waitForAnalysisDigests = async (previousCalls: number) => {
-      await vi.waitFor(() => {
+      await waitFor(() => {
         expect(digestCalls).toBeGreaterThan(previousCalls);
         expect(pendingDigests).toBe(0);
       });
@@ -12176,7 +12186,7 @@ describe("native playback frontend", () => {
     expect(footerInfo.querySelector('a[href="https://radio.example/"]')).not.toBeNull();
     expect(footerInfo.querySelector('a[href="https://radio.example/main"]')).not.toBeNull();
     document.querySelector<HTMLButtonElement>('[aria-label="Show playing track information"]')!.click();await settle();
-    await vi.waitFor(() => expect(document.querySelector('[aria-label="Playing track information"]')).not.toBeNull());
+    await waitFor(() => expect(document.querySelector('[aria-label="Playing track information"]')).not.toBeNull());
     const panelInfo=document.querySelector('[aria-label="Playing track information"]')!;
     const sourceRow=Array.from(panelInfo.querySelectorAll("dl > div")).find(row=>row.querySelector("dt")?.textContent==="Source")!;
     const stationLink=sourceRow.querySelector<HTMLAnchorElement>("a")!;
@@ -12645,7 +12655,7 @@ describe("native playback frontend", () => {
     expect(artistLink.textContent).toBe("Arctic Monkeys");
     artistLink.click();
     await settle();
-    await vi.waitFor(() => expect(document.querySelector(".artist-heading h2")?.textContent).toBe("Arctic Monkeys"));
+    await waitFor(() => expect(document.querySelector(".artist-heading h2")?.textContent).toBe("Arctic Monkeys"));
     expect(document.querySelector(".now-playing-view")).toBeNull();
     expect(document.querySelector(".artist-result")).toBeNull();
 
@@ -12655,7 +12665,7 @@ describe("native playback frontend", () => {
     expect(albumLink.textContent).toBe("Favourite Worst Nightmare");
     albumLink.click();
     await settle();
-    await vi.waitFor(() => expect(document.querySelector(".release-view h1")?.textContent).toBe("Favourite Worst Nightmare"));
+    await waitFor(() => expect(document.querySelector(".release-view h1")?.textContent).toBe("Favourite Worst Nightmare"));
     expect(mocks.call).toHaveBeenCalledWith("resolve_track_album", expect.objectContaining({
       track: expect.objectContaining({ provider: "radio_song", title: "505", artist: artistResult.name, album: release.title }),
     }));
@@ -12678,7 +12688,7 @@ describe("native playback frontend", () => {
     document.querySelector<HTMLButtonElement>('[aria-label="Full-screen Now Playing"]')!.click();
     await settle();
     document.querySelector<HTMLButtonElement>(".now-playing-view .recording .album-link")!.click();
-    await vi.waitFor(() => expect(document.body.textContent).toContain("Catalogs unavailable"));
+    await waitFor(() => expect(document.body.textContent).toContain("Catalogs unavailable"));
     expect(mocks.call.mock.calls.some(([command]) => command === "open_external_url")).toBe(false);
     expectNoPlaybackStart();
   });
@@ -12838,23 +12848,23 @@ it("opens Subsonic artist and album views, fetches their artwork, and saves the 
   await settle();
   [...document.querySelectorAll<HTMLLabelElement>('.source-menu label')]
     .find(label => label.textContent?.trim() === "Local library")!.querySelector('input')!.click();
-  await vi.waitFor(() => {
+  await waitFor(() => {
     expect(mocks.call).toHaveBeenCalledWith("list_tracks_page", expect.objectContaining({ provider: "subsonic" }));
     expect(document.querySelector('.track-list-viewport img[src^="data:image/"]')?.getAttribute("src")).toBe(artwork);
   });
 
   document.querySelector<HTMLButtonElement>('[aria-label="Open album Server album"]')!.click();
-  await vi.waitFor(() => expect(mocks.call).toHaveBeenCalledWith("browse_subsonic", {
+  await waitFor(() => expect(mocks.call).toHaveBeenCalledWith("browse_subsonic", {
     query: "", offset: 0, limit: 100, scope: { kind: "album", trackId: track.id },
   }));
-  await vi.waitFor(() => expect(document.querySelector('.subsonic-library .album-detail h1')?.textContent).toBe("Server album"));
-  await vi.waitFor(() => expect(document.querySelector('[aria-label="Find recordings by Server artist"]')).not.toBeNull());
+  await waitFor(() => expect(document.querySelector('.subsonic-library .album-detail h1')?.textContent).toBe("Server album"));
+  await waitFor(() => expect(document.querySelector('[aria-label="Find recordings by Server artist"]')).not.toBeNull());
   document.querySelector<HTMLButtonElement>('[aria-label="Find recordings by Server artist"]')!.click();
-  await vi.waitFor(() => expect(mocks.call).toHaveBeenCalledWith("browse_subsonic", {
+  await waitFor(() => expect(mocks.call).toHaveBeenCalledWith("browse_subsonic", {
     query: "", offset: 0, limit: 100, scope: { kind: "artist", trackId: track.id },
   }));
 
-  await vi.waitFor(() => expect(document.querySelector('[aria-label="Actions for Server track"]')).not.toBeNull());
+  await waitFor(() => expect(document.querySelector('[aria-label="Actions for Server track"]')).not.toBeNull());
   await chooseTrackAction("Add to playlist…", track.title);
   const target = document.querySelector<HTMLSelectElement>('[aria-label="Choose playlist for track"]')!;
   target.value = "collection-empty";
@@ -12872,17 +12882,17 @@ it("defaults unspecified release grouping on and saves when turned off", async (
   unmountApp = () => { void unmount(instance); };
   const artists = () => [...document.querySelectorAll<HTMLButtonElement>('nav[aria-label="Library views"] button')]
     .find(button => button.textContent === "Artists");
-  await vi.waitFor(() => expect(artists()).toBeDefined());
+  await waitFor(() => expect(artists()).toBeDefined());
   artists()!.click();
-  await vi.waitFor(() => expect(document.querySelector('select[aria-label="Sort saved albums and artists"]')).not.toBeNull());
+  await waitFor(() => expect(document.querySelector('select[aria-label="Sort saved albums and artists"]')).not.toBeNull());
   document.querySelector<HTMLButtonElement>('.library-sidebar [aria-label="Settings"]')!.click();
   await settle();
   [...document.querySelectorAll<HTMLButtonElement>(".settings-nav button")]
     .find(button => button.textContent?.trim() === "Library")!.click();
   const setting = () => document.querySelector<HTMLInputElement>("#group-unspecified-release-types-setting");
-  await vi.waitFor(() => expect(setting()?.checked).toBe(true));
+  await waitFor(() => expect(setting()?.checked).toBe(true));
   setting()!.click();
-  await vi.waitFor(() => expect(mocks.call).toHaveBeenCalledWith("save_settings", {
+  await waitFor(() => expect(mocks.call).toHaveBeenCalledWith("save_settings", {
     settings: expect.objectContaining({ groupUnspecifiedReleaseTypes: false }),
   }));
 });
@@ -12893,9 +12903,9 @@ it("hides the optional catalog filter until enabled in Library settings", async 
   const artists = () => [...document.querySelectorAll<HTMLButtonElement>('nav[aria-label="Library views"] button')]
     .find(button => button.textContent === "Artists");
   const catalogFilter = () => document.querySelector('select[aria-label="Filter artists by source"]');
-  await vi.waitFor(() => expect(artists()).toBeDefined());
+  await waitFor(() => expect(artists()).toBeDefined());
   artists()!.click();
-  await vi.waitFor(() => expect(document.querySelector('select[aria-label="Sort saved albums and artists"]')).not.toBeNull());
+  await waitFor(() => expect(document.querySelector('select[aria-label="Sort saved albums and artists"]')).not.toBeNull());
   expect(catalogFilter()).toBeNull();
 
   document.querySelector<HTMLButtonElement>('.library-sidebar [aria-label="Settings"]')!.click();
@@ -12903,16 +12913,16 @@ it("hides the optional catalog filter until enabled in Library settings", async 
   [...document.querySelectorAll<HTMLButtonElement>(".settings-nav button")]
     .find(button => button.textContent?.trim() === "Library")!.click();
   const setting = () => document.querySelector<HTMLInputElement>('#library-catalog-filter-setting');
-  await vi.waitFor(() => expect(setting()?.checked).toBe(false));
+  await waitFor(() => expect(setting()?.checked).toBe(false));
   setting()!.click();
-  await vi.waitFor(() => expect(mocks.call).toHaveBeenCalledWith("save_settings", {
+  await waitFor(() => expect(mocks.call).toHaveBeenCalledWith("save_settings", {
     settings: expect.objectContaining({ showLibraryCatalogFilter: true }),
   }));
 
   document.querySelector<HTMLButtonElement>('.library-sidebar [aria-label="Library"]')!.click();
-  await vi.waitFor(() => expect(artists()).toBeDefined());
+  await waitFor(() => expect(artists()).toBeDefined());
   artists()!.click();
-  await vi.waitFor(() => expect(catalogFilter()).not.toBeNull());
+  await waitFor(() => expect(catalogFilter()).not.toBeNull());
 });
 
 it("filters combined Library sources immediately and carries the selection between views", async () => {
@@ -12937,7 +12947,7 @@ it("filters combined Library sources immediately and carries the selection betwe
   const instance = mount(App, { target: document.body });
   unmountApp = () => { void unmount(instance); };
   const trigger = () => document.querySelector<HTMLButtonElement>('.library-source-filter .source-trigger');
-  await vi.waitFor(() => expect(trigger()).not.toBeNull());
+  await waitFor(() => expect(trigger()).not.toBeNull());
   trigger()!.click();
   await settle();
   const choice = (name: string) => [...document.querySelectorAll<HTMLLabelElement>('.source-menu label')]
@@ -12946,7 +12956,7 @@ it("filters combined Library sources immediately and carries the selection betwe
   expect(choice("Jellyfin")?.checked).toBe(true);
   expect(choice("Subsonic")?.checked).toBe(true);
   choice("Subsonic")!.click();
-  await vi.waitFor(() => {
+  await waitFor(() => {
     expect(trigger()?.textContent).toContain("Local library + Jellyfin");
     expect(mocks.call).toHaveBeenCalledWith("list_tracks_page", expect.objectContaining({ view: "library", provider: "saved,jellyfin" }));
     expect(document.querySelector('.track-list-viewport')?.textContent).toContain(jellyfinTrack.title);
@@ -12956,7 +12966,7 @@ it("filters combined Library sources immediately and carries the selection betwe
   const tabs = [...document.querySelectorAll<HTMLButtonElement>('nav[aria-label="Library views"] button')];
   expect(tabs.map(button => button.textContent)).toEqual(["Tracks", "Artists", "Albums", "Composers", "Bookmarks", "Notes"]);
   tabs.find(button => button.textContent === "Artists")!.click();
-  await vi.waitFor(() => expect(trigger()?.textContent).toContain("Local library + Jellyfin"));
+  await waitFor(() => expect(trigger()?.textContent).toContain("Local library + Jellyfin"));
   expect(mocks.call.mock.calls.some(([command]) => command === "set_jellyfin_preferences")).toBe(false);
 });
 
@@ -12964,7 +12974,7 @@ describe("authoritative startup folder status",()=>{
  it("defers optional tagging and external-player queries until a view needs them", async () => {
   const instance = mount(App, { target: document.body });
   unmountApp = () => { void unmount(instance); };
-  await vi.waitFor(() => expect(mocks.call).toHaveBeenCalledWith("get_settings"));
+  await waitFor(() => expect(mocks.call).toHaveBeenCalledWith("get_settings"));
   expect(mocks.call.mock.calls.some(([command]) =>
     ["get_autotag_settings", "get_autotag_jobs", "get_mpv_status"].includes(command))).toBe(false);
   document.querySelector<HTMLButtonElement>('.library-sidebar [aria-label="Settings"]')!.click();
@@ -12972,7 +12982,7 @@ describe("authoritative startup folder status",()=>{
   const downloads = [...document.querySelectorAll<HTMLButtonElement>('[aria-label="Settings categories"] button')]
     .find(button => button.textContent?.trim() === "Downloads")!;
   downloads.click();
-  await vi.waitFor(() => expect(mocks.call).toHaveBeenCalledWith("get_autotag_settings"));
+  await waitFor(() => expect(mocks.call).toHaveBeenCalledWith("get_autotag_settings"));
   expect(mocks.call.mock.calls.some(([command]) => command === "get_autotag_jobs")).toBe(false);
  });
 
@@ -13235,16 +13245,16 @@ it("hides Soulseek actions when it is enabled but the API key is missing", async
   });
   const instance = mount(App, { target: document.body });
   unmountApp = () => { void unmount(instance); };
-  await vi.waitFor(() => expect(mocks.call).toHaveBeenCalledWith("get_connections"));
+  await waitFor(() => expect(mocks.call).toHaveBeenCalledWith("get_connections"));
   document.querySelector<HTMLButtonElement>('.library-sidebar [aria-label="Search"]')!.click();
-  await vi.waitFor(() => expect(document.querySelector('button.sources-toggle')).not.toBeNull());
+  await waitFor(() => expect(document.querySelector('button.sources-toggle')).not.toBeNull());
   expect((await openSearchSources()).querySelector('[data-source-id="soulseek"]')).toBeNull();
 
   document.querySelector<HTMLButtonElement>('.library-sidebar [aria-label="Settings"]')!.click();
   await settle();
   [...document.querySelectorAll<HTMLButtonElement>(".settings-nav button")]
     .find(button => button.textContent?.trim() === "Downloads")!.click();
-  await vi.waitFor(() => expect(document.querySelector('#preferred-download-source')).not.toBeNull());
+  await waitFor(() => expect(document.querySelector('#preferred-download-source')).not.toBeNull());
   expect(document.querySelector('#preferred-download-source [data-source="youtube"]')).not.toBeNull();
   expect(document.querySelector('#preferred-download-source [data-source="slskd"]')).toBeNull();
   expect(document.querySelector('#soulseek-policy-settings')).toBeNull();
