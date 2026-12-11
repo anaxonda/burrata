@@ -44,6 +44,11 @@ const HELPER_HOST: &str = "127.0.0.1";
 const HELPER_PORT: u16 = 4416;
 const HELPER_PROBE_ATTEMPTS: usize = 20;
 const MAX_UPSTREAM_ASSET_BYTES: usize = 120 * 1024 * 1024;
+/// Upper bound for the unpacked one-dir tree (the official Linux build is ~95 MB).
+const MAX_ONEDIR_UNPACKED_BYTES: u64 = 600 * 1024 * 1024;
+/// Only Burrata's own scratch directories are ever touched, and only when old.
+const STALE_HELPER_TEMP_PREFIX: &str = "burrata-yt-dlp-";
+const STALE_HELPER_TEMP_AGE: Duration = Duration::from_secs(60 * 60);
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -160,6 +165,48 @@ struct RecommendedTarget {
 struct ReleaseAsset {
     name: String,
     url: String,
+}
+
+/// What a verified download contains. The one-dir form keeps the PyInstaller
+/// runtime unpacked beside the launcher, so each run no longer re-extracts a
+/// ~95 MB tree into helper-tmp (about 0.6 s instead of 1.2+ s warm, and no
+/// 95 MB of disk writes per invocation).
+enum Payload<'a> {
+    SingleFile(&'a [u8]),
+    OnedirZip {
+        bytes: &'a [u8],
+        /// Launcher name inside the archive, e.g. `yt-dlp_linux`.
+        launcher: &'a str,
+    },
+}
+
+impl Payload<'_> {
+    fn is_onedir(&self) -> bool {
+        matches!(self, Payload::OnedirZip { .. })
+    }
+
+    fn launcher_bytes(&self) -> Result<Vec<u8>, String> {
+        match self {
+            Payload::SingleFile(bytes) => Ok(bytes.to_vec()),
+            Payload::OnedirZip { bytes, launcher } => read_zip_launcher(bytes, launcher),
+        }
+    }
+
+    fn write_to(&self, dir: &Path) -> Result<(), String> {
+        match self {
+            Payload::SingleFile(bytes) => {
+                let staged_exe = dir.join(executable_filename());
+                let mut f = File::create(&staged_exe)
+                    .map_err(|e| format!("Could not create staged executable: {e}"))?;
+                f.write_all(bytes)
+                    .map_err(|e| format!("Could not write staged executable: {e}"))?;
+                f.sync_all()
+                    .map_err(|e| format!("Could not flush staged executable: {e}"))?;
+                set_executable(&staged_exe)
+            }
+            Payload::OnedirZip { bytes, launcher } => extract_onedir_zip(bytes, launcher, dir),
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -431,6 +478,12 @@ impl YouTubeSupportManager {
         let listener_wake = wake.clone();
         ytdlp_health::set_suspect_listener(Arc::new(move || listener_wake.notify_one()));
         tauri::async_runtime::spawn(async move {
+            // Before the startup delay and before any yt-dlp child exists.
+            let root = manager.helper_temp_root();
+            let _ = tokio::task::spawn_blocking(move || {
+                clean_stale_helper_temp(&root, STALE_HELPER_TEMP_AGE)
+            })
+            .await;
             tokio::time::sleep(Duration::from_secs(STARTUP_DELAY_SECS)).await;
             let _ = manager.status().await;
             manager.update_cycle(&env, CheckTrigger::Startup).await;
@@ -459,6 +512,33 @@ impl YouTubeSupportManager {
             (env.changed)(&self.status().await);
         }
         self.auto_install_if_allowed(env).await;
+        if trigger == CheckTrigger::Startup {
+            self.upgrade_layout_if_idle(env).await;
+        }
+    }
+
+    /// One-time, best-effort move of an existing one-file managed copy to the
+    /// official one-dir build of the same version (same checksums, probe and
+    /// rollback as any update). Skipped while playback or downloads are busy.
+    async fn upgrade_layout_if_idle(&self, env: &UpdateEnvironment) {
+        let Some(version) = self
+            .read_pointer("current.json")
+            .map(|pointer| pointer.version)
+            .filter(|version| self.active_is_legacy_one_file(version))
+        else {
+            return;
+        };
+        if (env.active_downloads)() || (env.playback_starting)() {
+            return;
+        }
+        // Nightly versions carry a time component (2026.10.10.233141).
+        let nightly = version.split('.').count() > 3;
+        let _ = if nightly {
+            self.update_advanced(|_| {}).await
+        } else {
+            self.update_stable(|_| {}).await
+        };
+        (env.changed)(&self.status().await);
     }
 
     async fn auto_install_if_allowed(&self, env: &UpdateEnvironment) {
@@ -516,7 +596,8 @@ impl YouTubeSupportManager {
         let release = fetch_official_release(&github_client()?, repo).await?;
         let release_version = official_release_version(&release)?;
         let assets = parse_assets(&release)?;
-        for name in [platform_asset_name()?, "SHA2-256SUMS", "SHA2-512SUMS"] {
+        select_official_payload(&assets, repo, release_version)?;
+        for name in ["SHA2-256SUMS", "SHA2-512SUMS"] {
             official_release_asset(&assets, repo, release_version, name)?;
         }
         let current = self.version(&self.active_executable()).await.ok();
@@ -556,30 +637,72 @@ impl YouTubeSupportManager {
         let release = fetch_official_release(&client, repo).await?;
         let release_version = official_release_version(&release)?;
         let current = self.version(&self.active_executable()).await.ok();
-        if !official_update_available(repo, current.as_deref(), release_version)? {
+        let layout_upgrade = self.active_is_legacy_one_file(release_version);
+        if !layout_upgrade && !official_update_available(repo, current.as_deref(), release_version)?
+        {
             return Ok(self.status().await);
         }
         let assets = parse_assets(&release)?;
-        let binary_name = platform_asset_name()?;
+        let (binary_name, binary_url, onedir) =
+            select_official_payload(&assets, repo, release_version)?;
+        self.install_official_payload(
+            &client,
+            repo,
+            release_version,
+            &assets,
+            binary_name,
+            binary_url,
+            onedir,
+            &progress,
+        )
+        .await
+    }
+
+    /// True when the active managed copy is exactly `version` but still the
+    /// slow one-file build and this platform has an official one-dir build.
+    fn active_is_legacy_one_file(&self, version: &str) -> bool {
+        onedir_asset_name().is_some()
+            && self.read_pointer("current.json").is_some_and(|pointer| {
+                pointer.version == version
+                    && self
+                        .managed_executable(&pointer)
+                        .and_then(|exe| exe.parent().map(|dir| !dir.join("_internal").is_dir()))
+                        .unwrap_or(false)
+            })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn install_official_payload(
+        &self,
+        client: &Client,
+        repo: &str,
+        release_version: &str,
+        assets: &[ReleaseAsset],
+        binary_name: &str,
+        binary_url: &str,
+        onedir: bool,
+        progress: &(impl Fn(UpdateProgress) + Sync),
+    ) -> Result<SupportStatus, String> {
         let [binary, sums256, sums512] = [
-            official_release_asset(&assets, repo, release_version, binary_name)?,
-            official_release_asset(&assets, repo, release_version, "SHA2-256SUMS")?,
-            official_release_asset(&assets, repo, release_version, "SHA2-512SUMS")?,
+            binary_url,
+            official_release_asset(assets, repo, release_version, "SHA2-256SUMS")?,
+            official_release_asset(assets, repo, release_version, "SHA2-512SUMS")?,
         ];
         let (bytes, manifest256, manifest512) = tokio::try_join!(
-            fetch_bytes_with_progress(&client, binary, |received_bytes, total_bytes| {
+            fetch_bytes_with_progress(client, binary, |received_bytes, total_bytes| {
                 progress(UpdateProgress::Downloading {
                     received_bytes,
                     total_bytes,
                 });
             }),
-            fetch_bytes(&client, sums256),
-            fetch_bytes(&client, sums512),
+            fetch_bytes(client, sums256),
+            fetch_bytes(client, sums512),
         )?;
         progress(UpdateProgress::Verifying);
         verify_manifest_sha256(binary_name, &bytes, &manifest256)?;
         verify_manifest_sha512(binary_name, &bytes, &manifest512)?;
-        self.stage_activate(release_version, &bytes).await
+        let payload = payload_for(binary_name, onedir, &bytes);
+        self.stage_activate(release_version, &payload).await
     }
 
     pub async fn update_recommended(&self) -> Result<SupportStatus, String> {
@@ -593,13 +716,18 @@ impl YouTubeSupportManager {
         let bytes = fetch_bytes(&github_client()?, &asset.url).await?;
         verify_digest_hex("SHA256", &target.sha256, &bytes)?;
         verify_digest_hex("SHA512", &target.sha512, &bytes)?;
-        self.stage_activate(&version, &bytes).await
+        let payload = payload_for(&target.asset, target.asset.ends_with(".zip"), &bytes);
+        self.stage_activate(&version, &payload).await
     }
 
-    async fn stage_activate(&self, version: &str, bytes: &[u8]) -> Result<SupportStatus, String> {
+    async fn stage_activate(
+        &self,
+        version: &str,
+        payload: &Payload<'_>,
+    ) -> Result<SupportStatus, String> {
         let manager = self;
         let status = self
-            .stage_activate_with_probe(version, bytes, move |path| async move {
+            .stage_payload_with_probe(version, payload, move |path| async move {
                 manager.probe_candidate(&path).await
             })
             .await?;
@@ -619,16 +747,34 @@ impl YouTubeSupportManager {
         F: FnOnce(PathBuf) -> Fut,
         Fut: std::future::Future<Output = Result<(), String>>,
     {
+        self.stage_payload_with_probe(expected_version, &Payload::SingleFile(bytes), probe)
+            .await
+    }
+
+    async fn stage_payload_with_probe<F, Fut>(
+        &self,
+        expected_version: &str,
+        payload: &Payload<'_>,
+        probe: F,
+    ) -> Result<SupportStatus, String>
+    where
+        F: FnOnce(PathBuf) -> Fut,
+        Fut: std::future::Future<Output = Result<(), String>>,
+    {
         validate_version(expected_version)?;
         let root = self.managed_root();
         fs::create_dir_all(root.join("versions"))
             .map_err(|e| format!("Could not create managed YouTube support directory: {e}"))?;
         let version_dir = root.join("versions").join(expected_version);
-        if version_dir.exists() {
+        // A one-file copy of this version is upgraded in place to the one-dir
+        // layout; every other existing copy must match the verified download.
+        let layout_upgrade =
+            payload.is_onedir() && version_dir.is_dir() && !version_dir.join("_internal").is_dir();
+        if version_dir.exists() && !layout_upgrade {
             let existing = version_dir.join(executable_filename());
             let existing_bytes = fs::read(&existing)
                 .map_err(|e| format!("Could not read existing managed version: {e}"))?;
-            if existing_bytes != bytes {
+            if existing_bytes != payload.launcher_bytes()? {
                 return Err("Existing managed version differs from the verified download; active version was kept.".into());
             }
             let actual = self.version(&existing).await.map_err(|e| {
@@ -661,16 +807,7 @@ impl YouTubeSupportManager {
             .join(format!(".staging-{}", uuid::Uuid::new_v4()));
         fs::create_dir(&staging).map_err(|e| format!("Could not create staging directory: {e}"))?;
         let staged_exe = staging.join(executable_filename());
-        let write_result = (|| -> Result<(), String> {
-            let mut f = File::create(&staged_exe)
-                .map_err(|e| format!("Could not create staged executable: {e}"))?;
-            f.write_all(bytes)
-                .map_err(|e| format!("Could not write staged executable: {e}"))?;
-            f.sync_all()
-                .map_err(|e| format!("Could not flush staged executable: {e}"))?;
-            set_executable(&staged_exe)
-        })();
-        if let Err(e) = write_result {
+        if let Err(e) = payload.write_to(&staging) {
             let _ = fs::remove_dir_all(&staging);
             return Err(e);
         }
@@ -695,14 +832,37 @@ impl YouTubeSupportManager {
                 "Compatibility probe failed; active version was kept: {e}"
             ));
         }
-        fs::rename(&staging, &version_dir).map_err(|e| {
+        let replaced = if layout_upgrade {
+            let aside = root
+                .join("versions")
+                .join(format!(".old-{}", uuid::Uuid::new_v4()));
+            fs::rename(&version_dir, &aside).map_err(|e| {
+                let _ = fs::remove_dir_all(&staging);
+                format!("Could not replace the one-file copy; active version was kept: {e}")
+            })?;
+            Some(aside)
+        } else {
+            None
+        };
+        if let Err(e) = fs::rename(&staging, &version_dir) {
             let _ = fs::remove_dir_all(&staging);
-            format!("Could not commit staged version: {e}")
-        })?;
+            if let Some(aside) = &replaced {
+                let _ = fs::rename(aside, &version_dir);
+            }
+            return Err(format!("Could not commit staged version: {e}"));
+        }
+        if let Some(aside) = replaced {
+            let _ = fs::remove_dir_all(aside);
+        }
         let previous = self
             .read_pointer("current.json")
             .map(|p| p.version)
             .unwrap_or_else(|| "@bundled".into());
+        if layout_upgrade && previous == expected_version {
+            // Same version, same executable path: the pointer (and its
+            // rollback target) stays exactly as it was.
+            return Ok(self.status().await);
+        }
         let pointer = VersionPointer {
             version: expected_version.to_owned(),
             executable: executable_filename().to_owned(),
@@ -1939,7 +2099,8 @@ fn select_recommended_release(releases: &Value) -> Option<&Value> {
 fn validate_nightly_assets(release: &Value) -> Result<(), String> {
     let assets = parse_assets(release)?;
     let binary = platform_asset_name()?;
-    for name in [binary, "SHA2-256SUMS", "SHA2-512SUMS"] {
+    let preferred = onedir_asset_name().filter(|name| assets.iter().any(|a| a.name == *name));
+    for name in [preferred.unwrap_or(binary), "SHA2-256SUMS", "SHA2-512SUMS"] {
         if !assets.iter().any(|asset| asset.name == name) {
             return Err(format!(
                 "Official nightly has no required {name} asset for this platform"
@@ -1947,6 +2108,176 @@ fn validate_nightly_assets(release: &Value) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// The official one-dir archive for this platform, if one is published.
+/// Only Linux is switched over: the macOS and Windows archives would also
+/// need signing/quarantine and loader-path validation that cannot be proven
+/// from here, so they keep the verified one-file build.
+fn onedir_asset_name() -> Option<&'static str> {
+    if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        Some("yt-dlp_linux.zip")
+    } else if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
+        Some("yt-dlp_linux_aarch64.zip")
+    } else {
+        None
+    }
+}
+
+/// Prefer the one-dir archive; fall back to the one-file build when a release
+/// lacks it. Returns (asset name, url, is_onedir).
+fn select_official_payload<'a>(
+    assets: &'a [ReleaseAsset],
+    repo: &str,
+    version: &str,
+) -> Result<(&'static str, &'a str, bool), String> {
+    if let Some(name) = onedir_asset_name() {
+        if let Ok(url) = official_release_asset(assets, repo, version, name) {
+            return Ok((name, url, true));
+        }
+    }
+    let name = platform_asset_name()?;
+    official_release_asset(assets, repo, version, name).map(|url| (name, url, false))
+}
+
+fn payload_for<'a>(asset_name: &'a str, onedir: bool, bytes: &'a [u8]) -> Payload<'a> {
+    if onedir {
+        Payload::OnedirZip {
+            bytes,
+            launcher: asset_name.strip_suffix(".zip").unwrap_or(asset_name),
+        }
+    } else {
+        Payload::SingleFile(bytes)
+    }
+}
+
+fn read_zip_launcher(bytes: &[u8], launcher: &str) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes))
+        .map_err(|e| format!("yt-dlp archive is not a valid zip: {e}"))?;
+    let entry = archive
+        .by_name(launcher)
+        .map_err(|_| format!("yt-dlp archive has no {launcher} launcher"))?;
+    let mut out = Vec::new();
+    entry
+        .take(MAX_UPSTREAM_ASSET_BYTES as u64)
+        .read_to_end(&mut out)
+        .map_err(|e| format!("Could not read the yt-dlp launcher from the archive: {e}"))?;
+    Ok(out)
+}
+
+/// Unpacks `<launcher>` (renamed to the managed executable name) and the
+/// `_internal/` runtime tree into `dest`. Entries are confined to `dest`,
+/// symlinks and unknown top-level names are refused, and the unpacked size is
+/// capped; the archive itself was checksum-verified before this runs.
+fn extract_onedir_zip(bytes: &[u8], launcher: &str, dest: &Path) -> Result<(), String> {
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes))
+        .map_err(|e| format!("yt-dlp archive is not a valid zip: {e}"))?;
+    let mut total: u64 = 0;
+    let mut saw_launcher = false;
+    for index in 0..archive.len() {
+        let mut entry = archive
+            .by_index(index)
+            .map_err(|e| format!("Could not read yt-dlp archive entry: {e}"))?;
+        let relative = entry
+            .enclosed_name()
+            .ok_or_else(|| "yt-dlp archive contains an unsafe path".to_owned())?;
+        let mut parts = relative.components();
+        let target = match parts.next() {
+            Some(Component::Normal(first)) if first == "_internal" => dest.join(&relative),
+            Some(Component::Normal(first))
+                if first == launcher && parts.next().is_none() && !entry.is_dir() =>
+            {
+                saw_launcher = true;
+                dest.join(executable_filename())
+            }
+            _ => continue,
+        };
+        if entry.is_symlink() {
+            return Err("yt-dlp archive contains a symlink; refusing to unpack".into());
+        }
+        if entry.is_dir() {
+            fs::create_dir_all(&target)
+                .map_err(|e| format!("Could not create yt-dlp runtime directory: {e}"))?;
+            continue;
+        }
+        total = total.saturating_add(entry.size());
+        if total > MAX_ONEDIR_UNPACKED_BYTES {
+            return Err("yt-dlp archive unpacks larger than the allowed size".into());
+        }
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("Could not create yt-dlp runtime directory: {e}"))?;
+        }
+        let mode = entry.unix_mode();
+        let mut file = File::create(&target)
+            .map_err(|e| format!("Could not create yt-dlp runtime file: {e}"))?;
+        let expected = entry.size();
+        let written = std::io::copy(
+            &mut std::io::Read::take(&mut entry, expected + 1),
+            &mut file,
+        )
+        .map_err(|e| format!("Could not unpack yt-dlp runtime file: {e}"))?;
+        if written != expected {
+            return Err("yt-dlp archive entry size mismatch".into());
+        }
+        file.sync_all()
+            .map_err(|e| format!("Could not flush yt-dlp runtime file: {e}"))?;
+        drop(file);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let executable = mode.is_some_and(|m| m & 0o111 != 0);
+            fs::set_permissions(
+                &target,
+                fs::Permissions::from_mode(if executable { 0o755 } else { 0o644 }),
+            )
+            .map_err(|e| format!("Could not set yt-dlp runtime permissions: {e}"))?;
+        }
+        #[cfg(not(unix))]
+        let _ = mode;
+    }
+    if !saw_launcher {
+        return Err(format!("yt-dlp archive has no {launcher} launcher"));
+    }
+    set_executable(&dest.join(executable_filename()))
+}
+
+/// Remove Burrata's own `burrata-yt-dlp-*` scratch directories that are older
+/// than `max_age`. Run once at startup, before any yt-dlp child exists, so a
+/// live extraction can never be removed. Returns how many were removed.
+pub(crate) fn clean_stale_helper_temp(root: &Path, max_age: Duration) -> usize {
+    let Ok(meta) = fs::symlink_metadata(root) else {
+        return 0;
+    };
+    if !meta.file_type().is_dir() {
+        return 0;
+    }
+    let Ok(entries) = fs::read_dir(root) else {
+        return 0;
+    };
+    let mut removed = 0;
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        if !name.to_string_lossy().starts_with(STALE_HELPER_TEMP_PREFIX) {
+            continue;
+        }
+        let Ok(meta) = fs::symlink_metadata(entry.path()) else {
+            continue;
+        };
+        if !meta.file_type().is_dir() {
+            continue;
+        }
+        let old_enough = meta
+            .modified()
+            .ok()
+            .and_then(|modified| SystemTime::now().duration_since(modified).ok())
+            .is_some_and(|age| age >= max_age);
+        if old_enough && fs::remove_dir_all(entry.path()).is_ok() {
+            removed += 1;
+        }
+    }
+    removed
 }
 
 fn platform_asset_name() -> Result<&'static str, String> {
@@ -2418,6 +2749,172 @@ mod tests {
                 "{missing}"
             );
         }
+    }
+
+    fn fake_onedir_zip(launcher: &str, launcher_bytes: &[u8], extra: &[(&str, &[u8])]) -> Vec<u8> {
+        use std::io::Write as _;
+        let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let exec = zip::write::SimpleFileOptions::default().unix_permissions(0o755);
+        let plain = zip::write::SimpleFileOptions::default().unix_permissions(0o644);
+        writer.add_directory("_internal/", exec).unwrap();
+        writer.start_file(launcher, exec).unwrap();
+        writer.write_all(launcher_bytes).unwrap();
+        writer.start_file("_internal/libpython.so", plain).unwrap();
+        writer.write_all(b"runtime").unwrap();
+        for (name, data) in extra {
+            writer.start_file(*name, plain).unwrap();
+            writer.write_all(data).unwrap();
+        }
+        writer.finish().unwrap().into_inner()
+    }
+
+    #[test]
+    fn onedir_zip_unpacks_launcher_and_runtime_and_refuses_unsafe_entries() {
+        let tmp = tempfile::tempdir().unwrap();
+        let zip_bytes = fake_onedir_zip("yt-dlp_linux", b"launcher", &[("ignored.txt", b"x")]);
+        extract_onedir_zip(&zip_bytes, "yt-dlp_linux", tmp.path()).unwrap();
+        assert_eq!(
+            fs::read(tmp.path().join(executable_filename())).unwrap(),
+            b"launcher"
+        );
+        assert_eq!(
+            fs::read(tmp.path().join("_internal/libpython.so")).unwrap(),
+            b"runtime"
+        );
+        assert!(!tmp.path().join("ignored.txt").exists());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = |p: &str| {
+                fs::metadata(tmp.path().join(p))
+                    .unwrap()
+                    .permissions()
+                    .mode()
+            };
+            assert_eq!(mode(executable_filename()) & 0o111, 0o111);
+            assert_eq!(mode("_internal/libpython.so") & 0o111, 0);
+        }
+        let missing = tempfile::tempdir().unwrap();
+        assert!(extract_onedir_zip(&zip_bytes, "other", missing.path())
+            .unwrap_err()
+            .contains("no other launcher"));
+        let traversal = fake_onedir_zip("yt-dlp_linux", b"l", &[("_internal/../../evil", b"x")]);
+        let victim = tempfile::tempdir().unwrap();
+        assert!(extract_onedir_zip(&traversal, "yt-dlp_linux", &victim.path().join("a")).is_err());
+        assert!(!victim.path().join("evil").exists());
+        assert!(extract_onedir_zip(b"not a zip", "yt-dlp_linux", missing.path()).is_err());
+    }
+
+    #[test]
+    fn payload_selection_prefers_onedir_only_where_published() {
+        let asset = |name: &str| ReleaseAsset {
+            name: name.into(),
+            url: format!("https://github.com/{STABLE_REPO}/releases/download/2026.12.06/{name}"),
+        };
+        let one_file = platform_asset_name().unwrap();
+        let mut assets = vec![asset(one_file)];
+        let (name, _, onedir) =
+            select_official_payload(&assets, STABLE_REPO, "2026.12.06").unwrap();
+        assert_eq!((name, onedir), (one_file, false));
+        if let Some(zip_name) = onedir_asset_name() {
+            assets.push(asset(zip_name));
+            let (name, _, onedir) =
+                select_official_payload(&assets, STABLE_REPO, "2026.12.06").unwrap();
+            assert_eq!((name, onedir), (zip_name, true));
+            assert!(matches!(
+                payload_for(zip_name, true, b""),
+                Payload::OnedirZip { launcher, .. } if launcher == zip_name.trim_end_matches(".zip")
+            ));
+        }
+        assert!(select_official_payload(&[], STABLE_REPO, "2026.12.06").is_err());
+    }
+
+    #[test]
+    fn stale_helper_temp_cleanup_only_removes_old_burrata_dirs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("helper-tmp");
+        fs::create_dir(&root).unwrap();
+        let old = SystemTime::now() - Duration::from_secs(3 * 60 * 60);
+        let make = |name: &str, old_dir: bool| {
+            let dir = root.join(name);
+            fs::create_dir_all(dir.join("_MEI1")).unwrap();
+            if old_dir {
+                File::open(&dir).unwrap().set_modified(old).unwrap();
+            }
+            dir
+        };
+        let stale = make("burrata-yt-dlp-stale", true);
+        let fresh = make("burrata-yt-dlp-fresh", false);
+        let foreign = make("someone-else-old", true);
+        let file = root.join("burrata-yt-dlp-file");
+        fs::write(&file, b"x").unwrap();
+        assert_eq!(clean_stale_helper_temp(&root, STALE_HELPER_TEMP_AGE), 1);
+        assert!(!stale.exists());
+        assert!(fresh.exists() && foreign.exists() && file.exists());
+        assert_eq!(
+            clean_stale_helper_temp(&tmp.path().join("missing"), STALE_HELPER_TEMP_AGE),
+            0
+        );
+    }
+
+    #[tokio::test]
+    async fn onedir_install_activates_and_upgrades_a_one_file_copy_in_place() {
+        let tmp = tempfile::tempdir().unwrap();
+        let bundled = tmp.path().join(executable_filename());
+        fs::write(&bundled, native_updater_fixture()).unwrap();
+        set_executable(&bundled).unwrap();
+        let manager =
+            YouTubeSupportManager::new(tmp.path().join("data"), &bundled, None, None, None);
+        manager
+            .stage_activate_with_probe("fixture.1", native_updater_fixture(), |_| async { Ok(()) })
+            .await
+            .unwrap();
+        let version_dir = tmp.path().join("data/youtube-support/versions/fixture.1");
+        assert!(!version_dir.join("_internal").exists());
+        assert!(manager.active_is_legacy_one_file("fixture.1") == onedir_asset_name().is_some());
+        let zip_bytes = fake_onedir_zip("yt-dlp_linux", native_updater_fixture(), &[]);
+        let payload = Payload::OnedirZip {
+            bytes: &zip_bytes,
+            launcher: "yt-dlp_linux",
+        };
+        manager
+            .stage_payload_with_probe("fixture.1", &payload, |path| async move {
+                assert!(path.parent().unwrap().join("_internal").is_dir());
+                Ok(())
+            })
+            .await
+            .unwrap();
+        assert!(version_dir.join("_internal/libpython.so").is_file());
+        assert_eq!(
+            manager.active_executable(),
+            version_dir.join(executable_filename())
+        );
+        assert!(!manager.active_is_legacy_one_file("fixture.1"));
+        // Same-version upgrade keeps the original rollback target.
+        assert_eq!(
+            manager
+                .read_pointer("current.json")
+                .unwrap()
+                .previous
+                .as_deref(),
+            Some("@bundled")
+        );
+        let leftovers: Vec<_> = fs::read_dir(version_dir.parent().unwrap())
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with('.'))
+            .collect();
+        assert!(leftovers.is_empty());
+        // A failing probe leaves the existing copy untouched.
+        let wrong = Payload::OnedirZip {
+            bytes: &fake_onedir_zip("yt-dlp_linux", b"other", &[]),
+            launcher: "yt-dlp_linux",
+        };
+        assert!(manager
+            .stage_payload_with_probe("fixture.1", &wrong, |_| async { Ok(()) })
+            .await
+            .is_err());
+        assert!(version_dir.join("_internal").is_dir());
     }
 
     #[test]
