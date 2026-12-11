@@ -264,6 +264,7 @@ def check_invocation(worktree, shared_repo, memory_mib):
         environment["RUSTC_WRAPPER"] = sccache
         environment.setdefault("SCCACHE_DIR", str(cache_home / "sccache"))
         environment.setdefault("SCCACHE_CACHE_SIZE", "20G")
+        environment.setdefault("SCCACHE_BASEDIRS", str(Path.home() / "projects"))
     if shutil.which("mold"):
         flags = environment.get("CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS", "")
         if "fuse-ld=mold" not in flags:
