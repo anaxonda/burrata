@@ -1,13 +1,11 @@
 <script lang="ts">
   import { capabilities } from "./lib/api";
   import { errorText, partyTool, type PartyHostState } from "./lib/party";
-  import PartyPanel from "./PartyPanel.svelte";
-  import ShareQrView from "./ShareQrView.svelte";
+    import ShareQrView from "./ShareQrView.svelte";
 
-  /** The Party subsection of Settings → Share on network: start, QR, kiosk view, settings, end. Same on every platform. */
-  let { running, intervalMs = 4000, busy = false }: { running: boolean; intervalMs?: number; busy?: boolean } = $props();
+  /** The Party subsection of Settings → Share on network: start, guest QR and link, show on a screen, end. Guest limits live under Advanced. Same on every platform. */
+  let { running, intervalMs = 4000, busy = false, party = $bindable(null) }: { running: boolean; intervalMs?: number; busy?: boolean; party?: PartyHostState | null } = $props();
 
-  let party = $state<PartyHostState | null>(null);
   let error = $state("");
   let qr = $state(false);
   const canHost = $derived(capabilities().guest !== true);
@@ -40,16 +38,14 @@
       <span>Party</span>
       {#if party?.active}
         <span class="party-actions">
-          <button type="button" data-testid="party-qr" onclick={() => (qr = true)}>QR</button>
+          <button type="button" data-testid="party-qr" onclick={() => (qr = true)}>Guest QR &amp; link</button>
           <button type="button" data-testid="party-kiosk" onclick={() => window.dispatchEvent(new CustomEvent("burrata:open-kiosk"))}>Show on a screen</button>
           <button type="button" class="party-end" data-testid="party-end" disabled={busy} onclick={() => void end()}>End party</button>
         </span>
       {:else}
-        <button type="button" data-testid="party-start" disabled={busy} onclick={() => void start()}>Start a party</button>
+        <button type="button" data-testid="party-start" disabled={busy} onclick={() => void start()}>Start party</button>
       {/if}
     </div>
-    <p class="settings-group-hint">Guests scan a QR code to search and add songs to the queue, within the limits below.</p>
-    {#if party?.active}<PartyPanel {party} onchange={(next) => (party = next)} />{/if}
     {#if error}<p class="settings-error" role="alert">{error}</p>{/if}
   </div>
 {/if}

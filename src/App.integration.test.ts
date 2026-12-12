@@ -13838,7 +13838,7 @@ describe("narrow phone navigation", () => {
   it("lists the Library sections as a home list, opens one, and Back, Library re-tap and the remembered section behave", async () => {
     await mountPhone();
     expect(document.querySelector('[aria-label="Library section"]')).toBeNull();
-    expect([...document.querySelectorAll(".phone-library-home .phone-home-name")].map(n => n.textContent)).toEqual(["Playlists", "Artists", "Albums", "Tracks", "Radio stations", "Downloaded", "Notes", "Bookmarks", "History", "Folders"]);
+    expect([...document.querySelectorAll(".phone-library-home .phone-home-name")].map(n => n.textContent)).toEqual(["Playlists", "Artists", "Albums", "Composers", "Tracks", "Radio stations", "Downloaded", "Notes", "Bookmarks", "History", "Folders"]);
     expect(document.querySelector("main > header h1")?.textContent).toBe("Library");
     expect(document.querySelector('[aria-label="Library settings"]')).not.toBeNull();
     expect(document.querySelector('[aria-label="Page options"]')).toBeNull();
@@ -13922,6 +13922,14 @@ describe("narrow phone navigation", () => {
     const filters = document.querySelector<HTMLButtonElement>(".phone-filters-open")!;
     expect(filters.getAttribute("aria-label")).toBe("Filters");
     expect(filters.querySelector(".phone-filters-badge")).toBeNull();
+  });
+  it("opens Composers from the Library list (the works view) and remembers it", async () => {
+    await mountPhone();
+    await openHome("Composers");
+    expect(document.querySelector(".phone-library-home")).toBeNull();
+    expect(document.querySelector("main > header h1")?.textContent).toBe("Composers");
+    expect(document.querySelector("main")?.dataset.view).toBe("library");
+    expect(localStorage.getItem("burrata.phone.library")).toBe("works");
   });
   it("keeps History reachable from the Library list without a recent strip", async () => {
     await mountPhone();

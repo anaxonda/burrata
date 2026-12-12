@@ -1,5 +1,5 @@
 export const sections = {
-  playlists: "Playlists", artists: "Artists", albums: "Albums", tracks: "Tracks",
+  playlists: "Playlists", artists: "Artists", albums: "Albums", works: "Composers", tracks: "Tracks",
   radio: "Radio stations", downloaded: "Downloaded", notes: "Notes", bookmarks: "Bookmarks",
   history: "History", folders: "Folders",
 };
@@ -15,7 +15,7 @@ export const TAB_LIMIT_NOTE = "Five tabs is the limit. Turn one off to add anoth
 /** Optional list-type tabs, in the order Settings offers them. */
 export const optionalTabs: PhoneTab[] = [
   { id: "queue", label: "Queue" },
-  ...(["playlists", "radio", "history", "downloaded", "bookmarks", "notes", "folders", "artists", "albums"] as Section[]).map(id => ({ id, label: sections[id] })),
+  ...(["playlists", "radio", "history", "downloaded", "bookmarks", "notes", "folders", "artists", "albums", "works"] as Section[]).map(id => ({ id, label: sections[id] })),
 ];
 /** The fixed settings tab is "more" in this layout; "settings" is accepted too. */
 export const fixed = (id: string) => id === "library" || id === "search" || id === "more" || id === "settings";

@@ -10365,7 +10365,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
   });
   const phoneHomeShown = $derived(phone && phoneHome && phoneRoot !== null);
   $effect(() => { if (phone && phoneHome && phoneRoot === null && !restoringRoute) untrack(() => { phoneHome = false; }); });
-  const phoneSectionIcons: Record<Section, string> = { playlists: "☰", artists: "♪", albums: "◫", tracks: "♫", radio: "◉", downloaded: "⤓", notes: "✎", bookmarks: "⚑", history: "◷", folders: "▤" };
+  const phoneSectionIcons: Record<Section, string> = { playlists: "☰", artists: "♪", albums: "◫", works: "♬", tracks: "♫", radio: "◉", downloaded: "⤓", notes: "✎", bookmarks: "⚑", history: "◷", folders: "▤" };
   /** Open a section from the Library list; Back returns to the list. */
   async function openHomeSection(id: Section) {
     if (id === "downloaded" && webDownloads) { openPlayerPanel("downloads"); return; }

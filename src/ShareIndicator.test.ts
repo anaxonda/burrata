@@ -425,7 +425,8 @@ describe("Share on network settings", () => {
       handlers = { get_network_share: () => ({ ...ready, tls }) };
       const target = render(NetworkShareSettings, { intervalMs: 1000 });
       await settle();
-      expect(target.querySelector("[data-testid=share-status-line]")!.textContent).toContain("Preparing the HTTPS certificate");
+      // Preparing is not an action for the user: no status line, Pair waits.
+      expect(target.querySelector("[data-testid=share-status-line]")).toBeNull();
       expect(target.querySelector<HTMLButtonElement>("[data-testid=pair-button]")!.disabled).toBe(true);
       tls = { state: "ready", message: "Ready: open https://192.168.1.5:8787" };
       await vi.advanceTimersByTimeAsync(1100);
@@ -436,10 +437,38 @@ describe("Share on network settings", () => {
       tls = { state: "needsTrust", message: "One step needed: trust this server's certificate once on each device, then open https://x" };
       await vi.advanceTimersByTimeAsync(1100);
       await settle();
-      expect(target.querySelector("[data-testid=share-status-line]")!.textContent).toContain("trust");
+      expect(target.querySelector("[data-testid=share-status-line]")!.textContent).toContain("approve the connection");
     } finally { destroy?.(); destroy = undefined; vi.useRealTimers(); }
   });
 
+  it("shows only the switch, Pair and Party by default; everything technical is under one collapsed Advanced", async () => {
+    handlers = {
+      get_network_share: () => ({ ...ready, plainHttp: { enabled: false, reason: "no local network address was found" }, plainHttpEnabled: true }),
+      get_party: () => ({ active: true, settings: { allowPlayNext: true, skipMode: "off", voteThreshold: null, queueLimit: 5, rateLimitSeconds: 30, explicitFilter: false, autoStart: false, shareLibrary: false }, guests: [] }),
+    };
+    const target = render(NetworkShareSettings);
+    await settle();
+    const advanced = target.querySelector<HTMLDetailsElement>("[data-testid=share-advanced]")!;
+    expect(target.querySelectorAll("details")).toHaveLength(1);
+    expect(advanced.open).toBe(false);
+    const outside = (selector: string) => [...target.querySelectorAll(selector)].filter((node) => !advanced.contains(node));
+    expect(outside("button").map((b) => b.textContent?.trim())).toEqual(["Pair", "Guest QR & link", "Show on a screen", "End party"]);
+    expect(outside("input")).toHaveLength(1);
+    expect(outside("dl, select, [data-testid=party-panel], .paired-devices, [data-testid=plain-http-problem]")).toHaveLength(0);
+    expect(advanced.querySelector("[data-testid=party-panel]")).not.toBeNull();
+    expect(advanced.querySelector(".paired-devices")).not.toBeNull();
+    expect(advanced.querySelector("[data-testid=plain-http-problem]")).not.toBeNull();
+    const visible = target.cloneNode(true) as HTMLElement;
+    visible.querySelector("[data-testid=share-advanced]")!.remove();
+    expect(visible.textContent).not.toMatch(/fingerprint|certificate|tailnet|HTTPS|port\b/i);
+  });
+  it("offers Start party before a party exists", async () => {
+    handlers = { get_network_share: () => ready, get_party: () => ({ active: false, settings: {} }) };
+    const target = render(NetworkShareSettings);
+    await settle();
+    expect(target.querySelector("[data-testid=party-start]")!.textContent).toBe("Start party");
+    expect(target.querySelector("[data-testid=party-end]")).toBeNull();
+  });
   it("Pair opens one QR and one numeric code", async () => {
     handlers = {
       get_network_share: () => ready,
