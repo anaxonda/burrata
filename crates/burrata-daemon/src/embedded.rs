@@ -1019,13 +1019,18 @@ impl ShareManager {
             plain: Default::default(),
             plain_status: Default::default(),
         });
-        *self.current.write().unwrap() = Some(inner);
+        *self.current.write().unwrap() = Some(inner.clone());
         *active = Some(ActiveShare {
             stop: stop_tx,
             server,
             chain_task,
         });
         drop(active);
+        // Party guests join over plain HTTP on the LAN (no certificate warning); it is on whenever sharing is.
+        // A port that cannot be bound is reported in the sharing status and does not stop sharing.
+        let _ = inner
+            .set_plain_http(true, plain_http::DEFAULT_PLAIN_PORT)
+            .await;
         Ok(self.status())
     }
 
