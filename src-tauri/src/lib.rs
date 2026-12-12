@@ -4823,8 +4823,7 @@ async fn preview_collection_import(
     collection_imports::preview(&state.store, snapshot)
 }
 #[tauri::command]
-fn apply_collection_import(
-    app: tauri::AppHandle,
+async fn apply_collection_import(
     state: State<'_, AppState>,
     preview_id: String,
     destination_collection_id: Option<String>,
@@ -4832,16 +4831,20 @@ fn apply_collection_import(
     folder_path: Option<String>,
     section_name: Option<String>,
 ) -> Result<browser_bridge::BrowserImportResult> {
-    let result = collection_imports::apply_with_destination(
-        &state.store,
-        &preview_id,
-        destination_collection_id.as_deref(),
-        duplicate_policy.as_deref(),
-        folder_path.as_deref(),
-        section_name.as_deref(),
-    )?;
-    let _ = app.emit("browser-imported", &result);
-    Ok(result)
+    // The tool also emits `browser-imported`, as this command did.
+    let result = service_tool(
+        &state,
+        "apply_collection_import",
+        serde_json::json!({
+            "previewId": preview_id,
+            "destinationCollectionId": destination_collection_id,
+            "duplicatePolicy": duplicate_policy,
+            "folderPath": folder_path,
+            "sectionName": section_name,
+        }),
+    )
+    .await?;
+    serde_json::from_value(result).map_err(|error| error.to_string())
 }
 #[tauri::command]
 async fn retry_import_failures(

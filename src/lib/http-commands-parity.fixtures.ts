@@ -65,6 +65,7 @@ export const PARITY_UI_REQUESTS: Record<string, Record<string, unknown>> = {
   control_download_watch: { id: "w1", action: "pause" },
   update_track: { track, libraryArtistCredits: null },
   enqueue_download: { request: { track, candidate: { id: "youtube:abc", provider: "youtube" }, formatId: null, outputProfile: "source" } },
+  apply_collection_import: { previewId: "00000000-0000-0000-0000-000000000000", destinationCollectionId: "c1", duplicatePolicy: "skip", folderPath: "", sectionName: "" },
   create_backup: { options: { includeMedia: false } },
   get_backup_schedule: {},
   set_backup_schedule: { schedule: { enabled: false, destination: null, interval: "daily", intervalDays: 1, includeMedia: false, retentionDaily: 7, retentionWeekly: 4 } },

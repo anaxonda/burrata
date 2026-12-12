@@ -279,6 +279,7 @@ export const PARITY_COMMAND_TOOLS: Readonly<Record<string, ToolMapping>> = Objec
   // The app's own `{options}` form; the server saves to its default backup folder (the picker is desktop-only).
   // The server downloads to the server; a host that auto-waits for Soulseek answers a watch, not a job.
   enqueue_download: resultOnly("enqueue_download", field("job")),
+  apply_collection_import: exact("apply_collection_import"),
   update_track: resultOnly("update_track", field("track")),
   create_backup: exact("create_backup"),
   get_backup_schedule: exact("get_backup_schedule"),
@@ -372,7 +373,7 @@ export const DESKTOP_ONLY_BY_REASON: Readonly<Record<string, readonly string[]>>
     "start_directory_browser_sort_availability", "start_organize_downloads",
     "write_analysis_cache_record",
   ],
-  "not done: a registry tool exists but its request or result shape differs from the app command": [ "apply_collection_import",
+  "not done: a registry tool exists but its request or result shape differs from the app command": [
     "apply_selected_asset_analysis", "apply_selected_stream_analysis",
   ],
   "not done: no registry tool yet": [ "connect_remote_playlist_provider",

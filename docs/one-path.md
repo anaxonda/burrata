@@ -30,7 +30,7 @@ Two separate gaps remain and are tracked apart: (1) the open commands above, and
 | `append_playlist_entries` | shared tool | append_playlist_entries (exact) | pass-through |
 | `apply_autotag_review` | shared tool | apply_autotag_review (exact) | pass-through |
 | `apply_backup_settings` | desktop-only by nature | destructive or local-only (the server refuses them from the network) | n/a |
-| `apply_collection_import` | open | not done: a registry tool exists but its request or result shape differs from the app command | no shared tool yet |
+| `apply_collection_import` | shared tool | apply_collection_import (exact) | pass-through |
 | `apply_local_audio_import` | desktop-only by nature | native file or folder dialogs | n/a |
 | `apply_portable_playlist_import` | shared tool | apply_portable_playlist_import (exact) | pass-through |
 | `apply_recognition_review` | shared tool | review_recognition (exact) | pass-through |
