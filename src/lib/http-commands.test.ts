@@ -373,7 +373,7 @@ describe("one path: every UI command reaches a shared tool or is desktop-only by
   const ui = uiCommands();
   const nature = ["native file or folder dialogs", "operating system integration", "test and automation hooks of the desktop app", "desktop remote mode plumbing (a browser is already a remote client)", "destructive or local-only (the server refuses them from the network)"];
   /** Adapters that still reduce a track to its id and so lose a name-only row. The list may only shrink. */
-  const LOSSY_ADAPTERS = ["enrich_search_result", "set_disposition", "get_saved_track_detections", "get_song_radio", "resolve_portable_playback_candidate"];
+  const LOSSY_ADAPTERS: string[] = [];
 
   it("counts the commands by path", () => {
     const shared = ui.filter((command) => supportsOnWeb(command));

@@ -39,7 +39,7 @@ const SEARCHABLE_TRACK_SOURCES = ["library", "musicbrainz", "youtube", "soundclo
  * A listing the server may not have stored (a radio song): its id plus the visible names, so the server resolves a
  * stored listing by id and otherwise looks the album up by artist, title and album.
  */
-const LISTING_NAME_KEYS = ["provider", "title", "artist", "album", "version", "durationSeconds"] as const;
+const LISTING_NAME_KEYS = ["provider", "title", "artist", "album", "version", "durationSeconds", "isrc", "sourceUrl"] as const;
 const listingRef = (track: unknown): Args => ({ trackId: idOf(track), track: pickKeys(track, LISTING_NAME_KEYS) });
 
 /** The tool's page size limit (`MAX_PAGE`). */
@@ -61,6 +61,7 @@ export const PARITY_EXACT_TOOLS = [
   "remove_library_entity_save",
   "get_autotag_settings",
   "save_autotag_settings",
+  "migrate_radio_songs",
   "remote_playlist_connection_status",
   "retry_autotag",
   "enrich_import_track",
@@ -190,14 +191,17 @@ export const PARITY_COMMAND_TOOLS: Readonly<Record<string, ToolMapping>> = Objec
   // The server saves the tracks its search cached; the app sends the rows it shows.
   save_library_tracks: adapted("save_library_tracks", (a) => ({ trackIds: trackIds(a.tracks) })),
 
+  // A radio song resolves to its catalog recording; the server uses a stored id or the visible names.
+  resolve_radio_song: adapted("resolve_radio_song", (a) => listingRef(a.track)),
+
   // --- search results and library saves: the server holds the rows its searches cached, so the app sends ids ---
-  enrich_search_result: adapted("enrich_search_result", (a) => ({ trackId: idOf(a.track) })),
+  enrich_search_result: adapted("enrich_search_result", (a) => listingRef(a.track)),
   prepare_search_result_sources: adapted("prepare_search_result_sources", (a) => ({ trackIds: trackIds(a.tracks) }), field("scheduled")),
-  set_disposition: adapted("set_disposition", (a) => ({ trackId: idOf(a.track), value: a.value })),
+  set_disposition: adapted("set_disposition", (a) => ({ ...listingRef(a.track), value: a.value })),
   save_library_album: adapted("save_library_album", (a) => ({ entry: a.entry, trackIds: trackIds(a.tracks), expectedCount: a.expectedCount })),
 
   // Detections saved for a recording the app shows (the tool takes the saved track id).
-  get_saved_track_detections: adapted("get_track_detections", (a) => ({ trackId: idOf(a.track) })),
+  get_saved_track_detections: adapted("get_track_detections", (a) => listingRef(a.track)),
 
   // --- autotag and analysis reads: the tools page their lists at 100 and wrap them in `{items}` ---
   get_autotag_jobs: adapted("get_autotag_status", () => ({ limit: MAX_PAGE }), field("items")),
@@ -228,9 +232,9 @@ export const PARITY_COMMAND_TOOLS: Readonly<Record<string, ToolMapping>> = Objec
   rename_radio_station: resultOnly("rename_radio_station", field("stations")),
 
   // --- radio recommendations (the tools take a saved track's id, not the whole track) ---
-  get_song_radio: adapted("get_song_radio", (a) => ({ trackId: idOf(a.track), candidate: a.candidate, limit: a.limit })),
+  get_song_radio: adapted("get_song_radio", (a) => ({ ...listingRef(a.track), candidate: a.candidate, limit: a.limit })),
   get_chart_memberships: resultOnly("get_chart_memberships", field("memberships")),
-  resolve_portable_playback_candidate: adapted("resolve_portable_playback_candidate", (a) => ({ trackId: idOf(a.track) }), field("candidate")),
+  resolve_portable_playback_candidate: adapted("resolve_portable_playback_candidate", (a) => listingRef(a.track), field("candidate")),
   prepare_download_match_identity: exact("prepare_download_match_identity"),
 
   // --- Soulseek, downloads and watches ---

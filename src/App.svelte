@@ -2367,7 +2367,9 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     if (activeLiveMeasurementResourceToken === resourceToken) persistedLiveMeasurements = record;
   }
   const waveformTrackId = $derived(playingTrack?.id ?? null);
-  const waveformGeneration = $derived(nativeSnapshot?.generation ?? null);
+  // A browser or Android web player has no native playback generation; its waveform comes from the server's file analysis.
+  const webWaveform = $derived(!nativeSnapshot && capabilities().webPlayback === true);
+  const waveformGeneration = $derived(nativeSnapshot?.generation ?? (webWaveform ? 0 : null));
   const cachedStreamAnalysisTrackId = $derived(playingTrack?.id ?? null);
   const cachedStreamAnalysisGeneration = $derived(nativeSnapshot?.engine === "native" ? nativeSnapshot.generation : null);
   const cachedStreamAnalysisResource = $derived(currentStreamMediaResource());
@@ -2432,7 +2434,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     }
     await readCachedStreamAnalysis(event.trackId, event.generation, resource, revision);
   }
-  const waveformLocalAssetId = $derived(nativeSnapshot?.quality?.sourceKind === "localAsset" ? nativeSnapshot.quality.assetId ?? null : null);
+  const waveformLocalAssetId = $derived(nativeSnapshot?.quality?.sourceKind === "localAsset" ? nativeSnapshot.quality.assetId ?? null : webWaveform ? playingTrack?.assetId ?? null : null);
   const playbackWaveformForDisplay = $derived.by(() => {
     if (playbackWaveform?.source === "local-analysis") {
       const binding = verifiedLocalWaveformBinding;
@@ -2893,7 +2895,25 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       if (undo?.token === token && !notice) announceQueueUndo(undo);
     }
   }
+  // A radio-identified song has no catalog credits; the shared service step resolves it to its catalog recording
+  // before it is queued or played (cached per song, so repeated taps are instant).
+  const radioSongResolutions = new Map<string, Track>();
+  async function withCatalogRadioSongs(tracks: Track[]): Promise<Track[]> {
+    if (!tracks.some(track => track.provider === "radio_song")) return tracks;
+    return Promise.all(tracks.map(async track => {
+      if (track.provider !== "radio_song" || (track.provenance as { catalog?: { verified?: boolean } } | null)?.catalog?.verified === true) return track;
+      const cached = radioSongResolutions.get(track.id);
+      if (cached) return cached;
+      const result = await call<{ status: string; track?: Track }>("resolve_radio_song", { track }).catch(() => null);
+      if (result?.status !== "resolved" || !result.track) return track;
+      radioSongResolutions.set(track.id, result.track);
+      return result.track;
+    }));
+  }
   async function nativeCommand(command: Parameters<NativePlaybackBridge["command"]>[0]) {
+    if ((command.action === "play" || command.action === "queue") && Array.isArray((command as { tracks?: Track[] }).tracks)) {
+      command = { ...command, tracks: await withCatalogRadioSongs((command as { tracks: Track[] }).tracks) } as typeof command;
+    }
     const restoresReplacement = command.action === "restore_queue" && nativeSnapshot?.queueUndo?.token === command.token
       && Boolean(nativeSnapshot?.queueUndo?.droppedCount);
     if (["play", "select", "pause", "resume", "stop", "next", "previous", "seek", "restore"].includes(command.action)
@@ -4618,6 +4638,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
         playbackWaveform.trackId === trackId && playbackWaveform.generation === generation || currentStreamWaveformMatchesPlayback() &&
         playbackWaveform?.trackId === trackId && playbackWaveform.generation === generation;
       if (!active || inFlight || localWaveformAnalysisJobId || localWaveformCacheRebindOwnerKey === owner || completeAnalysisWaveformIsCurrent) return;
+      if (!supports("get_playback_waveform")) return;
       inFlight = true;
       try {
         const result = await call<{
@@ -9440,6 +9461,8 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
         // A link passed on the command line (OS URL handler) waits in the
         // backend until this listener exists.
         if (!ready || disposed) return;
+        // Saved radio songs are moved to their catalog recordings in the background (same step on every device).
+        if (supports("migrate_radio_songs")) window.setTimeout(() => { if (!disposed) void call("migrate_radio_songs").catch(() => {}); }, 30_000);
         if (supports("take_launch_spotify_link")) void call<string | null>("take_launch_spotify_link").then(url => {
           const link = typeof url === "string" ? parseSpotifyLink(url) : null;
           if (link && !disposed) void openSpotifyLink(link);

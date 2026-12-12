@@ -29,6 +29,8 @@ pub(super) const NAMES: &[&str] = &[
     "get_autotag_settings",
     "save_autotag_settings",
     "remote_playlist_connection_status",
+    "resolve_radio_song",
+    "migrate_radio_songs",
 ];
 
 const MAX_ROWS: usize = 200;
@@ -162,7 +164,7 @@ async fn run(ctx: &ServiceCtx, name: &str, a: Value) -> Result<Value, CommandErr
             Ok(json!(description))
         }
         "enrich_search_result" => {
-            let track = required_track(&ctx.store, &str_arg(&a, "trackId", 512)?)?;
+            let track = super::navigation::listing(&ctx.store, &a)?;
             Ok(json!(ui_gaps::enrich_search_result(&ctx.store, track)
                 .await
                 .map_err(failed)?))
@@ -177,7 +179,7 @@ async fn run(ctx: &ServiceCtx, name: &str, a: Value) -> Result<Value, CommandErr
             Ok(json!({"scheduled": queued}))
         }
         "set_disposition" => {
-            let track = required_track(&ctx.store, &str_arg(&a, "trackId", 512)?)?;
+            let track = super::navigation::listing(&ctx.store, &a)?;
             let value = optional_str_arg(&a, "value", 16)?;
             if value
                 .as_deref()
@@ -245,6 +247,32 @@ async fn run(ctx: &ServiceCtx, name: &str, a: Value) -> Result<Value, CommandErr
             autotag(ctx)?
                 .save_settings(enabled, fallback)
                 .map_err(failed)
+        }
+        "migrate_radio_songs" => {
+            let _guard = ctx.mutations.lock().await;
+            let (migrated, unresolved) = crate::radio_song::migrate_saved(
+                &ctx.store,
+                &ctx.artists,
+                &ctx.acquisition,
+                &ctx.connections,
+            )
+            .await;
+            if migrated > 0 {
+                ctx.notify_library();
+            }
+            Ok(json!({"migrated": migrated, "needsSource": unresolved}))
+        }
+        "resolve_radio_song" => {
+            let track = super::navigation::listing(&ctx.store, &a)?;
+            let resolution = crate::radio_song::resolve(
+                &ctx.store,
+                &ctx.artists,
+                &ctx.acquisition,
+                &ctx.connections,
+                &track,
+            )
+            .await;
+            Ok(crate::radio_song::to_json(&resolution))
         }
         "remote_playlist_connection_status" => {
             let provider = str_arg(&a, "provider", 32)?;

@@ -26,8 +26,8 @@ Two separate gaps remain and are tracked apart: (1) the open commands above, and
 | `add_directory_browser_root` | shared tool | add_directory_root (adapted) | adapter reshapes arguments or result |
 | `add_managed_slskd_share` | shared tool | add_managed_slskd_share (exact) | pass-through |
 | `add_radio_station` | shared tool | add_radio_station (result unwrapped) | pass-through arguments, result unwrapped |
-| `add_to_collection` | shared tool, desktop calls the same service fn | add_to_collection (exact) | pass-through |
-| `append_playlist_entries` | shared tool, desktop calls the same service fn | append_playlist_entries (exact) | pass-through |
+| `add_to_collection` | shared tool | add_to_collection (exact) | pass-through |
+| `append_playlist_entries` | shared tool | append_playlist_entries (exact) | pass-through |
 | `apply_autotag_review` | shared tool | apply_autotag_review (adapted) | adapter reshapes arguments or result |
 | `apply_backup_settings` | desktop-only by nature | destructive or local-only (the server refuses them from the network) | n/a |
 | `apply_collection_import` | open | not done: a registry tool exists but its request or result shape differs from the app command | no shared tool yet |
@@ -37,7 +37,7 @@ Two separate gaps remain and are tracked apart: (1) the open commands above, and
 | `apply_remote_playlist_sync_preview` | shared tool | apply_playlist_sync_preview (exact) | pass-through |
 | `apply_selected_asset_analysis` | open | not done: a registry tool exists but its request or result shape differs from the app command | no shared tool yet |
 | `apply_selected_stream_analysis` | open | not done: a registry tool exists but its request or result shape differs from the app command | no shared tool yet |
-| `assess_download_candidate` | shared tool, desktop calls the same service fn | assess_download_source (exact) | pass-through |
+| `assess_download_candidate` | shared tool | assess_download_source (exact) | pass-through |
 | `automation_identify_complete` | desktop-only by nature | test and automation hooks of the desktop app | n/a |
 | `automation_layout_complete` | desktop-only by nature | test and automation hooks of the desktop app | n/a |
 | `automation_playback_complete` | desktop-only by nature | test and automation hooks of the desktop app | n/a |
@@ -98,7 +98,7 @@ Two separate gaps remain and are tracked apart: (1) the open commands above, and
 | `create_backup` | shared tool | create_backup (adapted) | adapter reshapes arguments or result |
 | `create_collection` | shared tool | create_collection (exact) | pass-through |
 | `create_share_invite` | shared tool | create_share_invite (exact) | pass-through |
-| `create_track_bookmark` | shared tool, desktop calls the same service fn | create_track_bookmark (exact) | pass-through |
+| `create_track_bookmark` | shared tool | create_track_bookmark (exact) | pass-through |
 | `create_youtube_handoff_pairing_code` | desktop-only by nature | operating system integration | n/a |
 | `delete_collection` | shared tool | delete_collection (exact) | pass-through |
 | `delete_track_bookmark` | shared tool | delete_track_bookmark (result unwrapped) | pass-through arguments, result unwrapped |
@@ -211,7 +211,7 @@ Two separate gaps remain and are tracked apart: (1) the open commands above, and
 | `inspect_backup_settings` | desktop-only by nature | native file or folder dialogs | n/a |
 | `inspect_candidate` | shared tool | inspect_audio_source (adapted) | adapter reshapes arguments or result |
 | `inspect_youtube_source` | shared tool | inspect_youtube_source (exact) | pass-through |
-| `list_all_track_bookmarks` | shared tool, desktop calls the same service fn | list_track_bookmarks (exact) | pass-through |
+| `list_all_track_bookmarks` | shared tool | list_track_bookmarks (exact) | pass-through |
 | `list_artist_local_assets_page` | shared tool | list_artist_local_assets_page (exact) | pass-through |
 | `list_asset_presence_for_paths` | open | local library and folder management (host paths) | no shared tool yet |
 | `list_assets` | shared tool | list_assets (exact) | pass-through |
@@ -223,7 +223,7 @@ Two separate gaps remain and are tracked apart: (1) the open commands above, and
 | `list_directory_browser_children` | shared tool | list_directory_children (exact) | pass-through |
 | `list_directory_browser_roots` | shared tool | list_directory_roots (adapted) | adapter reshapes arguments or result |
 | `list_download_watches` | shared tool | list_download_watches (result unwrapped) | pass-through arguments, result unwrapped |
-| `list_enrichment_suggestions` | shared tool | list_enrichment_suggestions (adapted) | adapter reshapes arguments or result |
+| `list_enrichment_suggestions` | shared tool | list_enrichment_suggestions (exact) | pass-through |
 | `list_favorite_track_ids` | shared tool | list_favorite_track_ids (exact) | pass-through |
 | `list_genres` | shared tool | list_genres (exact) | pass-through |
 | `list_jobs` | empty result | no server equivalent | n/a |
@@ -237,7 +237,7 @@ Two separate gaps remain and are tracked apart: (1) the open commands above, and
 | `list_remote_playlists` | shared tool | list_remote_playlists (adapted) | adapter reshapes arguments or result |
 | `list_search_sources` | shared tool | list_search_sources (exact) | pass-through |
 | `list_snapshots` | open | local library and folder management (host paths) | no shared tool yet |
-| `list_track_bookmarks` | shared tool, desktop calls the same service fn | list_track_bookmarks (result unwrapped) | pass-through arguments, result unwrapped |
+| `list_track_bookmarks` | shared tool | list_track_bookmarks (result unwrapped) | pass-through arguments, result unwrapped |
 | `list_track_files` | shared tool | list_track_files (exact) | pass-through |
 | `list_track_files_for_recordings` | shared tool | list_track_files_for_recordings (exact) | pass-through |
 | `list_track_info_files` | shared tool | list_track_info_files (exact) | pass-through |
@@ -254,13 +254,13 @@ Two separate gaps remain and are tracked apart: (1) the open commands above, and
 | `match_artist_playback_sources` | shared tool | match_artist_playback_sources (exact) | pass-through |
 | `merge_recordings` | open | not done: no registry tool yet | no shared tool yet |
 | `migrate_native_playback` | desktop-only by nature | operating system integration | n/a |
-| `move_playlist_entry` | shared tool, desktop calls the same service fn | move_playlist_entry (result unwrapped) | pass-through arguments, result unwrapped |
+| `move_playlist_entry` | shared tool | move_playlist_entry (result unwrapped) | pass-through arguments, result unwrapped |
 | `notes_album_summaries` | shared tool | notes_album_summaries (exact) | pass-through |
-| `notes_delete` | shared tool, desktop calls the same service fn | delete_note (exact) | pass-through |
-| `notes_get` | shared tool, desktop calls the same service fn | get_notes (exact) | pass-through |
-| `notes_list` | shared tool, desktop calls the same service fn | list_notes (exact) | pass-through |
+| `notes_delete` | shared tool | delete_note (exact) | pass-through |
+| `notes_get` | shared tool | get_notes (exact) | pass-through |
+| `notes_list` | shared tool | list_notes (exact) | pass-through |
 | `notes_markers` | shared tool | notes_markers (exact) | pass-through |
-| `notes_set` | shared tool, desktop calls the same service fn | set_note (exact) | pass-through |
+| `notes_set` | shared tool | set_note (exact) | pass-through |
 | `open_external_url` | browser-local | answered in the page | n/a |
 | `open_in_file_manager` | desktop-only by nature | operating system integration | n/a |
 | `open_in_mpv` | desktop-only by nature | operating system integration | n/a |
@@ -274,7 +274,7 @@ Two separate gaps remain and are tracked apart: (1) the open commands above, and
 | `playlist_watcher_running` | open | local library and folder management (host paths) | no shared tool yet |
 | `poll_radio_station` | open | desktop playback, capture and live recognition | no shared tool yet |
 | `poll_search_source` | shared tool | poll_search_source (exact) | pass-through |
-| `prepare_download_match_identity` | shared tool, desktop calls the same service fn | prepare_download_match_identity (exact) | pass-through |
+| `prepare_download_match_identity` | shared tool | prepare_download_match_identity (exact) | pass-through |
 | `prepare_search_result_sources` | shared tool | prepare_search_result_sources (adapted) | adapter reshapes arguments or result |
 | `preview_backup_restore` | open | not done: a registry tool exists but its request or result shape differs from the app command | no shared tool yet |
 | `preview_collection_import` | shared tool | preview_collection_import (exact) | pass-through |
@@ -347,7 +347,7 @@ Two separate gaps remain and are tracked apart: (1) the open commands above, and
 | `review_autotag_candidate` | shared tool | review_autotag_candidate (adapted) | adapter reshapes arguments or result |
 | `review_restored_automatic_work` | desktop-only by nature | destructive or local-only (the server refuses them from the network) | n/a |
 | `save_autotag_settings` | shared tool | save_autotag_settings (exact) | pass-through |
-| `save_connections` | shared tool | save_connections (adapted) | adapter reshapes arguments or result |
+| `save_connections` | shared tool | save_connections (exact) | pass-through |
 | `save_current_track_lyrics_to_file` | desktop-only by nature | native file or folder dialogs | n/a |
 | `save_library_album` | shared tool | save_library_album (adapted) | adapter reshapes arguments or result |
 | `save_library_artist` | shared tool | save_library_artist (exact) | pass-through |
@@ -424,6 +424,21 @@ Two separate gaps remain and are tracked apart: (1) the open commands above, and
 | `youtube_support_status` | shared tool | get_youtube_support_status (exact) | pass-through |
 | `youtube_support_update` | shared tool | update_youtube_support (adapted) | adapter reshapes arguments or result |
 
-## Dual-path harness (second implementer, library and downloads scope)
+## Design note: host-path commands (local_ownership, filter_owned_for_download, list_assets_for_paths, list_asset_presence_for_paths)
 
-`crates/burrata-service/data/ui-requests.json` holds the UI arguments for each migrated command for four track kinds (library, catalog-only, radio song, local file). `src/lib/one-path.test.ts` checks the web mapping sends them unchanged to the right tool; `crates/burrata-daemon/tests/one_path.rs` sends the same requests through HTTP (nulls dropped) and through the in-process call the desktop makes (typed arguments serialised again) on two identical stores and requires the same answer. Add a command by adding one entry to the JSON. Mapping shape `result` means arguments pass through and only the result is unwrapped.
+These take absolute paths of the machine running the UI and ask which files the library already owns.
+In web and Android mode the UI's paths are meaningless to the server, and the server must never return host paths.
+
+Decision:
+- Core logic stays in one shared function that takes a set of identifiers and returns ownership, not paths. The desktop commands keep accepting paths and translate them to library asset ids before calling that function.
+- The server tools take `assetIds` or `trackIds` (never paths) and return `{id, owned, assetId}` rows. The HTTP adapter sends ids from the rows the UI already holds; when the UI holds only a path (a desktop folder pick), the feature is desktop-only by nature and is hidden in web and Android.
+- Scope is read; the tools are not guest-allowed; no CacheWrite, so they go in the CLI `PURE_READ_TOOLS` list.
+- Implementation waits on this being agreed with the second agent, who owns downloads and imports; until then these four remain open and are listed under "open" in the ledger.
+
+## Radio songs (shared step)
+
+`crates/burrata-service/src/radio_song.rs` resolves an unverified radio song to one confident catalog recording (MusicBrainz first, Deezer as the no-account fallback), links it back to the radio observation, and `migrate_saved` merges existing saved radio songs into their recordings (favorites and playlists kept). The identity policy is unchanged. Songs that match nothing stay as they are; playing one shows the existing failure notice with "Choose a source". Used on like, save, queue and play in every device; the UI also runs `migrate_radio_songs` once, 30 s after start.
+
+## Dual-path harness (one source for both sides)
+
+`crates/burrata-service/data/ui-requests.json` holds the four track kinds (library, catalog-only, radio song, local file) and the UI arguments for each migrated command. `src/lib/dual-path.ts` and `dual-path.test.ts` read it: the web mapping must send each request unchanged to the right tool with no descriptor lost (`compareFlow`, `descriptorLoss`). `crates/burrata-daemon/tests/one_path.rs` reads the same file and sends each request through HTTP (nulls dropped) and through the in-process call the desktop makes (typed arguments serialised again) on two identical stores, and requires the same answer. Add a command by adding one entry to the JSON. Mapping shape `result` means arguments pass through and only the result is unwrapped.

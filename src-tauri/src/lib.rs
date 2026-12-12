@@ -1867,9 +1867,24 @@ fn set_favorites_playlist(
 }
 async fn set_favorite_membership(
     state: State<'_, AppState>,
-    track: Track,
+    mut track: Track,
     liked: bool,
 ) -> Result<()> {
+    // A liked radio song is stored as its catalog recording (the same shared step the server runs).
+    if liked {
+        if let burrata_service::radio_song::Resolution::Resolved(catalog) =
+            burrata_service::radio_song::resolve(
+                &state.store,
+                &state.artists,
+                &state.acquisition,
+                &state.connections,
+                &track,
+            )
+            .await
+        {
+            track = *catalog;
+        }
+    }
     let store = state.store.clone();
     let acquisition = state.acquisition.clone();
     tokio::task::spawn_blocking(move || {
@@ -2989,8 +3004,22 @@ async fn save_library_album(
 #[tauri::command]
 async fn save_library_tracks(
     state: State<'_, AppState>,
-    tracks: Vec<Track>,
+    mut tracks: Vec<Track>,
 ) -> Result<SaveLibraryTracksResult> {
+    for track in tracks.iter_mut() {
+        if let burrata_service::radio_song::Resolution::Resolved(catalog) =
+            burrata_service::radio_song::resolve(
+                &state.store,
+                &state.artists,
+                &state.acquisition,
+                &state.connections,
+                track,
+            )
+            .await
+        {
+            *track = *catalog;
+        }
+    }
     let store = state.store.clone();
     let to_prepare = tracks.clone();
     let saved_track_ids = tokio::task::spawn_blocking(move || store.save_library_tracks(&tracks))
@@ -4086,6 +4115,31 @@ async fn poll_search_source(
     source_id: String,
 ) -> Result<discovery::DiscoveryPage> {
     discovery::poll_search_source(&state.discovery, &search_id, &source_id).await
+}
+/// Migrate saved radio songs to their catalog recordings (the shared service step).
+#[tauri::command]
+async fn migrate_radio_songs(state: State<'_, AppState>) -> Result<serde_json::Value> {
+    let (migrated, unresolved) = burrata_service::radio_song::migrate_saved(
+        &state.store,
+        &state.artists,
+        &state.acquisition,
+        &state.connections,
+    )
+    .await;
+    Ok(serde_json::json!({"migrated": migrated, "needsSource": unresolved}))
+}
+/// Resolve a radio-identified song to its catalog recording (the shared service step the server tool uses).
+#[tauri::command]
+async fn resolve_radio_song(state: State<'_, AppState>, track: Track) -> Result<serde_json::Value> {
+    let resolution = burrata_service::radio_song::resolve(
+        &state.store,
+        &state.artists,
+        &state.acquisition,
+        &state.connections,
+        &track,
+    )
+    .await;
+    Ok(burrata_service::radio_song::to_json(&resolution))
 }
 #[tauri::command]
 async fn inspect_youtube_source(state: State<'_, AppState>, url: String) -> Result<Candidate> {
@@ -10788,6 +10842,8 @@ pub fn run() {
             list_assets_by_ids,
             list_artist_local_assets_page,
             match_artist_playback_sources,
+            resolve_radio_song,
+            migrate_radio_songs,
             list_asset_artist_matches_page,
             list_track_files_for_recordings,
             count_assets,

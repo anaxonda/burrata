@@ -9,7 +9,8 @@
       "artist": "Fixture Artist",
       "title": "Library Song",
       "durationSeconds": 200.0,
-      "provenance": {}
+      "provenance": {},
+      "album": "Record"
     },
     "catalog": {
       "id": "bandcamp:cat1",
@@ -19,17 +20,24 @@
       "artist": "Catalog Artist",
       "title": "Catalog Song",
       "durationSeconds": 180.0,
-      "provenance": {}
+      "provenance": {},
+      "album": "Catalog Record",
+      "isrc": "USRC17607839"
     },
     "radio": {
-      "id": "radio:r1",
-      "provider": "radio",
-      "providerId": "r1",
+      "id": "radio_song:abc",
+      "provider": "radio_song",
+      "providerId": "abc",
       "sourceUrl": "https://radio.example.test/stream",
-      "artist": "Internet Radio",
-      "title": "On Air Song",
+      "artist": "Natalie Merchant",
+      "title": "Thick As Thieves",
       "durationSeconds": null,
-      "provenance": {}
+      "provenance": {
+        "radioMetadata": {
+          "stationId": "main"
+        }
+      },
+      "album": "Ophelia"
     },
     "local": {
       "id": "local:a1",
@@ -40,7 +48,10 @@
       "title": "Local Song",
       "durationSeconds": 150.0,
       "assetId": "a1",
-      "provenance": {}
+      "provenance": {},
+      "album": "Local Record",
+      "localPath": "/music/Local.flac",
+      "localAvailability": "available"
     }
   },
   "candidate": {
@@ -160,6 +171,24 @@
         "limit": 50,
         "offset": 0
       }
+    }
+  },
+  "kinds": {
+    "library": {
+      "name": "library track",
+      "stored": true
+    },
+    "catalog": {
+      "name": "catalog-only track",
+      "stored": false
+    },
+    "radio": {
+      "name": "radio song",
+      "stored": false
+    },
+    "local": {
+      "name": "local file",
+      "stored": false
     }
   }
 }

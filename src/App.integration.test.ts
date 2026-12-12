@@ -9257,6 +9257,35 @@ describe("saved recording navigation", () => {
     }
   });
 
+  it("queues a radio song as its resolved catalog recording and keeps the song when nothing matches", async () => {
+    radioStationState = [{ id: "main", name: "Main Mix", streamUrl: "https://radio.example/live", sourceUrl: "https://radio.example", provider: "radio_paradise", isCustom: false }];
+    const metadata = { stationId: "main", artist: "Natalie Merchant", title: "Thick As Thieves", album: "Ophelia", sourceUrl: "https://radio.example/live", metadataConfidence: "station-reported metadata" };
+    const catalog = { ...savedTrack, id: "musicbrainz:r1", provider: "musicbrainz", providerId: "r1", title: "Thick As Thieves", artist: "Natalie Merchant", provenance: { catalog: { verified: true } } };
+    let resolution: unknown = { status: "resolved", track: catalog };
+    const originalCall = mocks.call.getMockImplementation()!;
+    mocks.call.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+      if (command === "get_station_details") return { stationId: "main", history: [metadata], historyAvailable: true, note: "" };
+      if (command === "resolve_radio_song") return resolution;
+      return originalCall(command, args);
+    });
+    const instance = mount(App, { target: document.body });
+    unmountApp = () => { void unmount(instance); };
+    await settle();
+    [...document.querySelectorAll<HTMLButtonElement>(".radio-section .playlist-card")].find(button => button.textContent?.includes("Main Mix"))!.click();
+    await settle(); await settle();
+    const queueSong = async () => {
+      const row = [...document.querySelectorAll<HTMLElement>(".radio-page .track-list-viewport li")].find(item => item.textContent?.includes("Thick As Thieves"))!;
+      row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 300, clientY: 200 }));
+      await settle(); await settle();
+      [...document.querySelectorAll<HTMLButtonElement>("dialog.track-menu button")].find(button => menuActionText(button) === "Add to queue")!.click();
+      await settle(); await settle();
+    };
+    await queueSong();
+    const queued = mocks.call.mock.calls.filter(([command, args]) => command === "playback_command" && (args as { command?: { action?: string } })?.command?.action === "queue");
+    expect(mocks.call.mock.calls.some(([command]) => command === "resolve_radio_song")).toBe(true);
+    expect((queued[queued.length - 1]![1] as { command: { tracks: Track[] } }).command.tracks[0]).toMatchObject({ provider: "musicbrainz", id: "musicbrainz:r1" });
+  });
+
   it("offers mpv only when available and uses local files before remote candidates", async () => {
     mpvStatusAvailable = true;
     const localTrack: Track = { ...savedTrack, localPath: "/music/saved.flac", localAvailability: "available" };
