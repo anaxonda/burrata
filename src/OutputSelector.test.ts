@@ -36,6 +36,12 @@ describe("OutputSelector", () => {
     expect(options).toEqual(["This device", "studio speakers"]);
   });
 
+  it("labels the embedded server as this phone, with no server wording", () => {
+    render(fakeOutput({ available: true, reason: null, serverName: "Burrata server", ownDevice: "This phone", owner: null }, "daemon"));
+    expect([...document.querySelectorAll("option")].map((o) => o.textContent)).toEqual(["This phone"]);
+    expect(document.body.textContent).not.toMatch(/server/i);
+  });
+
   it("hides the option and says why when the server has no usable speakers", () => {
     render(fakeOutput({ available: false, reason: "The server has no audio output device", serverName: "studio", owner: null }));
     expect(document.querySelector("select")).toBeNull();

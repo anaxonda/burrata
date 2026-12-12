@@ -95,6 +95,7 @@ async fn start_embedded(app: tauri::AppHandle) -> Result<(), String> {
 
     let mut config = burrata_daemon::DaemonConfig::new(files.join("data"));
     config.direct_youtube_streams = true;
+    config.own_device_label = Some("This phone".into());
     if cfg!(debug_assertions) {
         // Fixed port so `scripts/dev/android-run forward` / `dev` can reach it over adb.
         config.listen = "127.0.0.1:7438".parse().expect("listen address");

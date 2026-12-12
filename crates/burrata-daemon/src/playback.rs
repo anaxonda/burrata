@@ -166,6 +166,7 @@ pub fn speaker_availability(enabled: bool, device: bool, server_name: &str) -> S
         available: reason.is_none(),
         reason: reason.map(str::to_owned),
         server_name: server_name.to_owned(),
+        own_device: None,
     }
 }
 

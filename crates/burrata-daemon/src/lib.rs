@@ -76,6 +76,8 @@ pub struct DaemonConfig {
     pub start_playback: bool,
     /// Resolve browser streams through the direct YouTube route first (see `stream`).
     pub direct_youtube_streams: bool,
+    /// The label for this host when the UI runs on the same device (Android: "This phone").
+    pub own_device_label: Option<String>,
     /// Offer this machine's speakers to clients as an output target
     /// (`--no-speakers`, config `speakers: false` turn it off). Needs
     /// `start_playback` and an audio output device. Turning it off also
@@ -116,6 +118,7 @@ impl DaemonConfig {
             tls_sans: Vec::new(),
             start_playback: true,
             direct_youtube_streams: false,
+            own_device_label: None,
             speakers: true,
             web_ui: None,
             chain: chain::ChainConfig::default(),
@@ -455,6 +458,8 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
     } else {
         playback::speaker_availability(false, false, &playback::server_name())
     };
+    let mut speaker_info = speaker_info;
+    speaker_info.own_device = config.own_device_label.clone();
     let playback_frontend = match playback.as_ref() {
         Some(service) => {
             playback::DaemonPlayback::new(service.clone(), store.clone(), speaker_info)
