@@ -1,6 +1,6 @@
 // Minimal fpcalc for Android: decodes with the shared (LGPL) libav* build and fingerprints with
 // Chromaprint. CLI: fpcalc -version | fpcalc -json [-length N] FILE
-// Output matches the desktop helper's JSON: {"duration": <whole seconds>, "fingerprint": "<compressed>"}.
+// Output matches the desktop helper's JSON: {"duration": <seconds, 2 decimals like fpcalc 1.5>, "fingerprint": "<compressed>"}.
 #include <chromaprint.h>
 extern "C" {
 #include <libavcodec/avcodec.h>
@@ -89,7 +89,7 @@ int main(int argc, char **argv) {
   char *fingerprint = nullptr;
   if (!chromaprint_get_fingerprint(cp, &fingerprint) || !fingerprint) return fail("no fingerprint");
   if (duration <= 0.0) duration = (double)fed / rate;
-  std::printf("{\"duration\": %d, \"fingerprint\": \"%s\"}\n", (int)duration, fingerprint);
+  std::printf("{\"duration\": %.2f, \"fingerprint\": \"%s\"}\n", duration, fingerprint);
   chromaprint_dealloc(fingerprint);
   return 0;
 }
