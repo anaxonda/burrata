@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { supports } from "./lib/api";
+  import { pickAndroidFolder } from "./lib/android-folder";
   import MenuIcon from "./MenuIcon.svelte";
   import { onDestroy, tick } from "svelte";
   import type { DirectoryBrowserRoot, DirectoryChild } from "./lib/directory-browser";
@@ -152,7 +154,9 @@
     if (!call || rootBusy) return;
     rootBusy = true;
     try {
-      const choice = await call<{ path: string } | null>("choose_directory_browser_root");
+      const choice = supports("choose_directory_browser_root")
+        ? await call<{ path: string } | null>("choose_directory_browser_root")
+        : { path: (await pickAndroidFolder()) ?? "" };
       if (!choice?.path) return;
       const root = await call<DirectoryBrowserRoot>("add_directory_browser_root", { path: choice.path });
       await refreshRoots();

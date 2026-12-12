@@ -10,6 +10,13 @@ const mirrorOptions = { included: true, includeDjXml: false, includeMediaLinks: 
 
 export const PARITY_UI_REQUESTS: Record<string, Record<string, unknown>> = {
   accept_enrichment_suggestion: { trackId: "t1" },
+  add_directory_browser_root: { path: "/storage/emulated/0/Music" },
+  remove_directory_browser_root: { rootId: "r1" },
+  start_directory_browser_scan: { rootId: "r1" },
+  get_directory_browser_scan: { jobId: "j1" },
+  cancel_directory_browser_scan: { jobId: "j1" },
+  preview_local_folder_import: { rootId: "r1", relativePath: "Albums" },
+  apply_local_folder_import: { rootId: "r1", seals: [{ relativePath: "a.flac", sizeBytes: "1", modifiedNs: null, fileIdentity: "1:2:3:4" }] },
   add_custom_radio_station: { name: "Jazz", url: "https://example.test/stream" },
   add_managed_slskd_share: { directoryPath: "/music" },
   add_radio_station: { station: { id: "s1", name: "Jazz", streamUrl: "https://example.test/s" } },

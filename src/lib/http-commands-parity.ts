@@ -39,6 +39,8 @@ const visibleTrack = (a: Args): Args => ({ visibleTrack: a.visibleTrack ? pickKe
 
 /** UI commands that are also registry tools taking and returning the UI's shapes. */
 export const PARITY_EXACT_TOOLS = [
+  "preview_local_folder_import",
+  "apply_local_folder_import",
   "accept_enrichment_suggestion",
   "add_managed_slskd_share",
   "browse_soulseek_directory",
@@ -214,6 +216,13 @@ export const PARITY_COMMAND_TOOLS: Readonly<Record<string, ToolMapping>> = Objec
   youtube_support_set_auto_update: adapted("set_youtube_support_auto_update", (a) => pickKeys(a, ["enabled"])),
   youtube_support_diagnose: adapted("diagnose_youtube_support", (a) => pickKeys(a, ["url"])),
 
+  // --- music folders: the owner registers, scans and imports by root id (host paths never come back) ---
+  add_directory_browser_root: adapted("add_directory_root", (a) => pickKeys(a, ["path"]), (r) => ({ ...((r as { root?: object })?.root ?? {}), path: "" })),
+  remove_directory_browser_root: adapted("remove_directory_root", (a) => pickKeys(a, ["rootId"])),
+  start_directory_browser_scan: adapted("start_directory_scan", (a) => pickKeys(a, ["rootId"])),
+  get_directory_browser_scan: adapted("get_directory_scan", (a) => pickKeys(a, ["jobId"])),
+  cancel_directory_browser_scan: adapted("cancel_directory_scan", (a) => pickKeys(a, ["jobId"])),
+
   // --- lyrics: the web client names the track it plays; the server has none playing ---
   get_current_track_lyrics: adapted("get_lyrics", visibleTrack),
   search_current_track_lyric_candidates: adapted("search_lyric_candidates", visibleTrack),
@@ -274,15 +283,15 @@ export const DESKTOP_ONLY_BY_REASON: Readonly<Record<string, readonly string[]>>
     "start_stream_media_analysis", "stop_managed_provider_session",
   ],
   "local library and folder management (host paths)": [
-    "add_directory_browser_root", "cancel_directory_browser_scan", "cancel_directory_browser_sort_availability",
+    "cancel_directory_browser_sort_availability",
     "cancel_organize_downloads", "check_downloads_page", "complete_release_setup", "get_chart",
-    "get_directory_browser_scan", "get_directory_browser_sort_availability", "get_organize_downloads",
+    "get_directory_browser_sort_availability", "get_organize_downloads",
     "get_release_setup", "list_artist_local_assets_page", "list_asset_presence_for_paths", "list_assets_for_paths",
     "list_local_album_matches", "list_release_owned_tracks", "list_snapshots", "list_track_prefix",
     "load_browser_import", "load_snapshot", "local_ownership", "playlist_watcher_running",
     "preview_organize_downloads", "preview_unsorted_library_entries", "read_analysis_cache_record",
-    "remove_directory_browser_root", "remove_unsorted_library_entries", "set_local_album_match",
-    "start_directory_browser_scan", "start_directory_browser_sort_availability", "start_organize_downloads",
+    "remove_unsorted_library_entries", "set_local_album_match",
+    "start_directory_browser_sort_availability", "start_organize_downloads",
     "write_analysis_cache_record",
   ],
   "not done: a registry tool exists but its request or result shape differs from the app command": [

@@ -46,6 +46,53 @@ function renderWithSnapshots(call: (command: string, args?: Record<string, unkno
 }
 
 describe("DirectoryBrowser", () => {
+
+  it("previews and imports the audio of the selected folder with its seals", async () => {
+    const seal = { relativePath: "Track.flac", sizeBytes: "10", modifiedNs: "1", fileIdentity: "1:2:3:4" };
+    const call = vi.fn(async (command: string, args?: Record<string, unknown>) => {
+      if (command === "list_directory_browser_roots") return [root];
+      if (command === "browse_directory_browser") return browse();
+      if (command === "preview_local_folder_import") return { rootId: root.id, seals: [seal], tracks: [track] };
+      if (command === "apply_local_folder_import") return { tracks: [track] };
+      throw Error(command + JSON.stringify(args));
+    });
+    const { target } = render(call);
+    await settle();
+    const open = [...target.querySelectorAll("button")].find(b => b.textContent?.includes("Import to library"))!;
+    open.click();
+    await settle();
+    expect(call).toHaveBeenCalledWith("preview_local_folder_import", { rootId: root.id, relativePath: "" });
+    expect(target.textContent).toContain("1 audio file ready to import");
+    [...target.querySelectorAll("button")].find(b => b.textContent === "Import")!.click();
+    await settle();
+    expect(call).toHaveBeenCalledWith("apply_local_folder_import", { rootId: root.id, seals: [seal] });
+    expect(target.textContent).toContain("Imported 1 track into the library.");
+  });
+
+  it("adds a folder by typed path where the host has no native picker", async () => {
+    const previous = transport();
+    const http = new HttpTransport();
+    setTransport(http);
+    try {
+      const added = { id: "new", name: "Tunes" };
+      let roots: unknown[] = [];
+      const call = vi.fn(async (command: string, args?: Record<string, unknown>) => {
+        if (command === "list_directory_browser_roots") return roots;
+        if (command === "add_directory_browser_root") { roots = [{ ...added, path: "" }]; return { ...added, path: "" }; }
+        if (command === "browse_directory_browser") return browse({ rootId: String(args?.rootId) });
+        throw Error(command);
+      });
+      const { target } = render(call);
+      await settle();
+      const input = target.querySelector<HTMLInputElement>('[aria-label="Folder path on this device"]')!;
+      input.value = "/storage/emulated/0/Music";
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      await settle();
+      target.querySelector<HTMLFormElement>("form.directory-add-path")!.requestSubmit();
+      await settle();
+      expect(call).toHaveBeenCalledWith("add_directory_browser_root", { path: "/storage/emulated/0/Music" });
+    } finally { setTransport(previous); }
+  });
   it.each([false, true])("browses phone web roots without host commands (registered=%s)", async registered => {
     const previous = transport();
     const phone = vi.spyOn(layout, "isPhone").mockReturnValue(true);
@@ -60,7 +107,6 @@ describe("DirectoryBrowser", () => {
       });
       const { target } = render(call);
       await settle();
-      expect(target.textContent).not.toContain("Scan folder");
       expect(target.textContent).not.toContain("Add a folder to browse");
       if (registered) {
         const select = target.querySelector<HTMLSelectElement>('[aria-label="Folder root"]')!;
@@ -71,7 +117,7 @@ describe("DirectoryBrowser", () => {
         await settle();
         expect(call).toHaveBeenLastCalledWith("browse_directory_browser", expect.objectContaining({ rootId: second.id, relativePath: "" }));
         expect(select.value).toBe(second.id);
-      } else expect(target.textContent).toContain("desktop app on the host");
+      } else expect(target.querySelector('[aria-label="Folder path on this device"]')).not.toBeNull();
       expect(call.mock.calls.every(([command]) => http.supports(command))).toBe(true);
     } finally {
       setTransport(previous);

@@ -7,6 +7,7 @@
 
 <script lang="ts">
   import { supports } from "./lib/api";
+  import { androidFolderPickerAvailable, pickAndroidFolder } from "./lib/android-folder";
   import { isPhone } from "./lib/phone.svelte";
   import TrackDownloadFilter from "./TrackDownloadFilter.svelte";
   let downloadAvailability = $state<"all"|"downloaded"|"not-downloaded">("all");
@@ -193,23 +194,64 @@
     }
   }
 
+  async function registerRoot(path: string) {
+    const root = await call<DirectoryBrowserRoot>("add_directory_browser_root", { path });
+    if (destroyed) return;
+    roots = [...roots.filter(item => item.id !== root.id), root];
+    onRootsChanged();
+    await selectLocation({rootId:root.id,relativePath:""}, true, "user");
+  }
   async function chooseRoot() {
     if (rootBusy) return;
     rootBusy = true;
     error = "";
     try {
-      const choice = await call<{ path: string } | null>("choose_directory_browser_root");
+      const choice = supports("choose_directory_browser_root")
+        ? await call<{ path: string } | null>("choose_directory_browser_root")
+        : { path: (await pickAndroidFolder()) ?? "" };
       if (destroyed || !choice?.path) return;
-      const root = await call<DirectoryBrowserRoot>("add_directory_browser_root", { path: choice.path });
-      if (destroyed) return;
-      roots = [...roots.filter(item => item.id !== root.id), root];
-      onRootsChanged();
-      await selectLocation({rootId:root.id,relativePath:""}, true, "user");
+      await registerRoot(choice.path);
     } catch (cause) {
       error = String(cause);
     } finally {
       rootBusy = false;
     }
+  }
+  let typedPath = $state("");
+  async function addTypedRoot() {
+    const path = typedPath.trim();
+    if (rootBusy || !path) return;
+    rootBusy = true; error = "";
+    try { await registerRoot(path); typedPath = ""; } catch (cause) { error = String(cause); } finally { rootBusy = false; }
+  }
+  const canPickFolder = $derived(supports("choose_directory_browser_root") || androidFolderPickerAvailable());
+  const canAddByPath = $derived(!supports("choose_directory_browser_root") && supports("add_directory_browser_root"));
+
+  type ImportSeal = { relativePath: string; sizeBytes: string; modifiedNs: string | null; fileIdentity: string };
+  let importPreview = $state<{ rootId: string; seals: ImportSeal[]; tracks: Track[] } | null>(null);
+  let importBusy = $state(false);
+  let importMessage = $state("");
+  async function previewImport() {
+    if (importBusy || !selectedRootId) return;
+    importBusy = true; importMessage = ""; importPreview = null;
+    try {
+      const preview = await call<{ rootId: string; seals: ImportSeal[]; tracks: Track[] }>("preview_local_folder_import", { rootId: selectedRootId, relativePath: selectedRelativePath });
+      if (destroyed) return;
+      if (!preview.seals.length) importMessage = "No supported audio files were found in this folder.";
+      else importPreview = preview;
+    } catch (cause) { importMessage = String(cause); } finally { importBusy = false; }
+  }
+  async function applyImport() {
+    if (importBusy || !importPreview) return;
+    importBusy = true; importMessage = "";
+    const { rootId, seals } = importPreview;
+    try {
+      const result = await call<{ tracks: Track[] }>("apply_local_folder_import", { rootId, seals });
+      if (destroyed) return;
+      importMessage = `Imported ${result.tracks.length} ${result.tracks.length === 1 ? "track" : "tracks"} into the library.`;
+      importPreview = null;
+      void browseDirectory(selectedRelativePath, false);
+    } catch (cause) { importMessage = String(cause); } finally { importBusy = false; }
   }
 
   function clearAvailabilityTimer() { if (availabilityTimer !== null) clearTimeout(availabilityTimer); availabilityTimer = null; }
@@ -440,10 +482,24 @@
         {:else}<button type="button" onclick={() => void selectLocation({rootId:selectedRootId,relativePath:crumb.relativePath},true)}>{crumb.name}</button><span aria-hidden="true">/</span>{/if}
       {/each}
     </nav>
+    {#if supports("preview_local_folder_import")}
+      <button type="button" disabled={importBusy || loadingPage} onclick={() => void previewImport()}>{importBusy && !importPreview ? "Checking…" : "Import to library…"}</button>
+    {/if}
+    {#if canPickFolder}<button type="button" disabled={rootBusy} onclick={() => void chooseRoot()}>Add folder…</button>{/if}
+    {#if canAddByPath}<form class="directory-add-path" onsubmit={(event) => { event.preventDefault(); void addTypedRoot(); }}>
+      <input aria-label="Folder path on this device" placeholder="Add folder: /path/to/music" bind:value={typedPath} />
+      <button type="submit" disabled={rootBusy || !typedPath.trim()}>Add</button>
+    </form>{/if}
     {#if supports("start_directory_browser_scan")}
       <button type="button" disabled={scan?.state === "running" || loadingPage} onclick={() => void startScan()}>{scan?.state === "running" ? "Scanning…" : "Scan folder"}</button>
     {/if}
   </div>{/if}
+  {#if importPreview}<div class="directory-import-review" role="group" aria-label="Review import">
+    <span>{importPreview.seals.length} audio {importPreview.seals.length === 1 ? "file" : "files"} ready to import from this folder.</span>
+    <button type="button" disabled={importBusy} onclick={() => void applyImport()}>{importBusy ? "Importing…" : "Import"}</button>
+    <button type="button" disabled={importBusy} onclick={() => (importPreview = null)}>Cancel</button>
+  </div>{/if}
+  {#if importMessage}<p class="directory-scan-note" role="status">{importMessage}</p>{/if}
 
   {#if error}<p class="directory-error" role="alert">{error}</p>{/if}
   {#if scan?.state === "running"}<div class="directory-scan-status" role="status"><span>{formatScanProgress(scan)}</span><button type="button" onclick={() => void cancelScan()}>Cancel scan</button></div>{/if}
@@ -477,9 +533,16 @@
       {#if page.files.length < page.total}<div class="directory-load-more"><button type="button" disabled={loadingMore} onclick={() => void browseDirectory(page!.relativePath, true)}>{loadingMore ? "Loading…" : `Load more files (${page.total - page.files.length} remaining)`}</button></div>{/if}
     {:else if !error}<p class="directory-empty">Choose a folder to browse.</p>{/if}
   {:else if !loadingRoots}<div class="directory-empty-state"><p>No folders registered yet.</p>
-    {#if supports("choose_directory_browser_root")}
+    {#if canPickFolder}
       <button type="button" disabled={rootBusy} onclick={() => void chooseRoot()}>Add a folder to browse</button>
-    {:else}
+    {/if}
+    {#if canAddByPath}
+      <form class="directory-add-path" onsubmit={(event) => { event.preventDefault(); void addTypedRoot(); }}>
+        <input aria-label="Folder path on this device" placeholder="/path/to/music" bind:value={typedPath} />
+        <button type="submit" disabled={rootBusy || !typedPath.trim()}>Add folder</button>
+      </form>
+    {/if}
+    {#if !canPickFolder && !canAddByPath}
       <p>Register a folder in the Burrata desktop app on the host to browse it here.</p>
     {/if}
   </div>{/if}
