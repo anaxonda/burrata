@@ -74,6 +74,12 @@ Format: `- [area] problem → proposed fix (found by, date)`
 - [library connectors] No import-only recovery command for an ambiguous scan POST or retained handoff → expose per-file manifest status, command association and a verified retry or cleanup action (found by codex dataloss-fixes, 2026-12-11)
 - [library connectors] Folder visibility cannot prove reverse mappings or Jellyfin mount equivalence → add a read-only root, round-trip and file identity preflight for each server (found by codex dataloss-fixes, 2026-12-11)
 - [slskd] Retained batches and staged receipts cannot be inspected or explicitly discarded via automation → expose digest verification, conflicts and space usage with a separate confirmed discard operation (found by codex dataloss-fixes, 2026-12-11)
+- [library] Local music import was desktop-only (Tauri commands) → done here: `preview_local_folder_import` / `apply_local_folder_import` address files by registered root id and relative path with per-file seals; the desktop commands now share `burrata_service::local_import` (found by claude android-a2, 2026-12-11)
+- [library] Registering a folder needs a host path typed by an owner (web) or a native picker → add a `request_folder_access` flow whose result is a root id, so Android can use SAF content URIs without the all-files permission (found by claude android-a2, 2026-12-11)
+- [sharing] `set_network_share` is Unsupported in the standalone daemon and only the Android daemon (`share_toggle`) can switch its LAN listener at runtime → offer the same runtime toggle in burrata-daemon with an owner-only tool (found by claude android-a2, 2026-12-11)
+- [sharing] Devices paired to a phone's share are never allowed to manage it (separate remote policy) → a per-device "may manage" grant that the on-device owner can give (found by claude android-a2, 2026-12-11)
+- [android] Remote client mode loads the other server's own UI in the WebView with a pinned certificate → a first-class `remote_servers` registry (name, address, fingerprint) readable by the UI instead of a native bridge (found by claude android-a2, 2026-12-11)
+- [tools] There was no list of which tools a host supports → `crates/burrata-daemon/tests/android_tool_parity.json` is the ledger for the Android daemon; expose it as `get_capabilities.tools` (found by claude android-a2, 2026-12-11)
 
 ## Done
 
