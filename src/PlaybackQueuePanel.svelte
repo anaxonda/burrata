@@ -1,4 +1,5 @@
 <script lang="ts">
+  let queueToolsOpen = $state(false);
   import { dragToDismiss, touchGestures } from "./lib/touch-gestures";
   import HeartIcon from "./HeartIcon.svelte";
   import TrackDownloadFilter from "./TrackDownloadFilter.svelte";
@@ -393,10 +394,11 @@
 
 <svelte:window onkeydown={selectionKey} />
 
-<aside bind:this={panel} aria-busy={movingRows} data-queue-move-failures={moveFailureSerial} class="playback-queue-panel" aria-label="Playback queue">
+<aside class:tools-open={queueToolsOpen} class:has-selection={selectedRows.length > 0} bind:this={panel} aria-busy={movingRows} data-queue-move-failures={moveFailureSerial} class="playback-queue-panel" aria-label="Playback queue">
   <div class="phone-sheet-handle" use:dragToDismiss={{ onDismiss: onClose, sheetSelector: ".playback-queue-panel" }}><span aria-hidden="true"></span></div>
   <header class="queue-header" use:touchGestures={{ accepts: () => Boolean(onPin), onLongPress: onPin }}>
     <div><p class="eyebrow">PLAYER</p><h2>Queue <span>{tracks.length}</span></h2></div>
+    <button class="queue-tools-toggle" aria-label="Queue actions and filters" aria-expanded={queueToolsOpen} onclick={() => queueToolsOpen = !queueToolsOpen}>Filters</button>
     {#if onIdentifyCurrent}<button class="identify" aria-label={identifyingCurrentAudio ? "Cancel current audio capture" : "Identify currently playing audio"} disabled={identifyingCurrentAudio && !onCancelIdentifyCurrent} onclick={identifyingCurrentAudio ? onCancelIdentifyCurrent ?? onIdentifyCurrent : onIdentifyCurrent}>{identifyingCurrentAudio ? onCancelIdentifyCurrent ? `Cancel capture · ${Math.floor(radioIdentifyProgress)} / 8 s` : "Identifying…" : "Identify audio"}</button>{/if}
     {#if selectedRows.length}
       <button type="button" class="clear-queue" disabled={movingRows} onclick={clearSelection}>Clear selection</button>
@@ -568,6 +570,7 @@
 </aside>
 
 <style>
+  .queue-tools-toggle { display: none; }
   .playback-queue-panel {
     position: fixed;
     z-index: 40;

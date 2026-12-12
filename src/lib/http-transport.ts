@@ -114,8 +114,8 @@ export class HttpTransport implements Transport {
   }
 
   /** Call a registry tool directly (no UI command mapping). */
-  async callTool<T>(tool: string, args: Record<string, unknown> = {}): Promise<T> {
-    return this.invoke<T>(tool, args);
+  async callTool<T>(tool: string, args: Record<string, unknown> = {}, keepalive = false): Promise<T> {
+    return this.invoke<T>(tool, args, keepalive);
   }
 
   capabilities(): TransportCapabilities {
@@ -220,11 +220,12 @@ export class HttpTransport implements Transport {
     this.options.onVersion?.(check);
   }
 
-  private async invoke<T>(tool: string, args: Record<string, unknown>): Promise<T> {
+  private async invoke<T>(tool: string, args: Record<string, unknown>, keepalive = false): Promise<T> {
     const response = await this.fetchImpl(`${this.base}/v1/call`, {
       method: "POST",
       credentials: "same-origin",
       headers: { "Content-Type": "application/json", [CSRF_HEADER]: "1", [CLIENT_HEADER]: clientHeaderValue() },
+      keepalive,
       body: JSON.stringify({ name: tool, arguments: args }),
     });
     if (response.status === 401) this.options.onUnauthorized?.();

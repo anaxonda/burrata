@@ -21,7 +21,7 @@ export interface WebPlaybackDeps {
   /** A track has played for a few seconds (guests record it in their own browser). */
   onPlayed?(track: Track): void;
   /** The queue, position or settings changed (debounced by the caller). */
-  onSessionChange?(session: ClientSession): void;
+  onSessionChange?(session: ClientSession, entryId: string): void;
   now?(): number;
 }
 
@@ -343,7 +343,7 @@ export class WebPlaybackBackend implements PlaybackBackend {
     const now = this.now();
     if (!force && (this.paused || now - this.lastSessionEmit < SESSION_POSITION_INTERVAL_MS)) return;
     this.lastSessionEmit = now;
-    this.deps.onSessionChange(this.exportSession());
+    this.deps.onSessionChange(this.exportSession(), this.entryIds[this.index]);
   }
 
   private resetOrder(): void {

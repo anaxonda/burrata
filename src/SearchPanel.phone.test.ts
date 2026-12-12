@@ -7,7 +7,7 @@ vi.mock("svelte", async () => await import("../node_modules/svelte/src/index-cli
 const apiCall = vi.hoisted(() => vi.fn());
 vi.mock("./lib/api", () => ({ call: apiCall, desktop: () => true }));
 const layout = vi.hoisted(() => ({ phone: true }));
-vi.mock("./lib/phone.svelte", () => ({ isPhone: () => layout.phone, PHONE_MAX_WIDTH: 700, PHONE_QUERY: "(max-width: 700px)" }));
+vi.mock("./lib/phone.svelte", () => ({ isPhone: () => layout.phone, PHONE_MAX_WIDTH: 699, PHONE_QUERY: "(max-width: 699px)" }));
 import SearchPanel from "./SearchPanel.svelte";
 
 let destroy: (() => void) | undefined;
@@ -116,6 +116,19 @@ it("groups providers before previewing and sorts whole sections with undated row
   target.querySelector<HTMLButtonElement>('[aria-label="Toggle loaded track sort direction"]')!.click();
   await settle();
   expect(titles()).toEqual(["soundcloud1", "bandcamp0", "soundcloud2", "soundcloud0", "bandcamp2", "bandcamp1"]);
+});
+
+it("fills a track-only results page without a five-row preview or a status bar", async () => {
+  const results = Array.from({ length: 12 }, (_, index) => {
+    const id = String(index);
+    return { id, kind: "track", sourceId: "bandcamp", title: id,
+      track: { id, provider: "bandcamp", providerId: id, title: id, artist: "Artist", provenance: {} } };
+  });
+  const { target } = render({ query: "night", searchSource: async () => ({ complete: true, results }) });
+  await settle();
+  expect(target.querySelectorAll(".track-title")).toHaveLength(12);
+  expect(target.querySelector(".phone-see-all")).toBeNull();
+  expect(target.querySelector(".search-toolbar .catalog-coverage")).not.toBeNull();
 });
 
 async function searchCards(kind: string, count: number, onAlbum = vi.fn()) {

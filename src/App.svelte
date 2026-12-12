@@ -436,7 +436,6 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import { downloadStateLabel, downloadSourceLabel, downloadPeer, downloadTitle, downloadTransferDetail } from "./lib/download-display";
   import LibrarySidebar from "./LibrarySidebar.svelte";
   import PhoneTabs from "./PhoneTabs.svelte";
-  import PhoneRecentlyPlayed from "./PhoneRecentlyPlayed.svelte";
   import { dragToDismiss, pullToRefresh, swipeUp, touchGestures } from "./lib/touch-gestures";
   import { isPhone } from "./lib/phone.svelte";
   import { armPageBack, installBackStack, pushLayer } from "./lib/back-stack";
@@ -2893,7 +2892,8 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     viewportHeight = $state(600),
     playlistIntroHeight = $state(0),
     playlistFiltersHeight = $state(0);
-  const rowHeight = 60,
+  const phone = $derived(isPhone());
+  const rowHeight = $derived(phone ? 56 : 60),
     overscan = 8;
 
   const previewRequests = new LatestRequest();
@@ -3613,8 +3613,8 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
   const windowRows = $derived(
     rowWindow(
       sorted.length,
-      Math.max(0, scrollTop - (playlistHeroVisible ? playlistIntroHeight : 0)),
-      Math.max(rowHeight, viewportHeight - (playlistHeroVisible ? playlistFiltersHeight : 0)),
+      Math.max(0, scrollTop - (playlistHeroVisible && !phone ? playlistIntroHeight : 0)),
+      Math.max(rowHeight, viewportHeight - (playlistHeroVisible && !phone ? playlistFiltersHeight : 0)),
       rowHeight,
       overscan,
     ),
@@ -5670,7 +5670,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
   }
   function scrollToTrack(id: string) {
     if (!table) return;
-    const pinnedHeight = playlistHeroVisible ? playlistFiltersHeight : 0;
+    const pinnedHeight = playlistHeroVisible && !phone ? playlistFiltersHeight : 0;
     if (!virtualized) {
       const row = table.querySelector<HTMLElement>(".shared-track-list li.selected");
       if (!row) return;
@@ -5684,7 +5684,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     }
     const index = sorted.findIndex((track) => track.id === id);
     if (index < 0) return;
-    const top = index * rowHeight + (playlistHeroVisible ? playlistIntroHeight : 0) + pinnedHeight;
+    const top = index * rowHeight + (playlistHeroVisible && !phone ? playlistIntroHeight : 0) + pinnedHeight;
     if (top < table.scrollTop + pinnedHeight) table.scrollTop = top - pinnedHeight;
     else if (top + rowHeight > table.scrollTop + table.clientHeight)
       table.scrollTop = top + rowHeight - table.clientHeight;
@@ -10262,9 +10262,9 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     onContext: (track: Track, event: MouseEvent) => { actionTrack = track; actionAnchor = { x: event.clientX, y: event.clientY }; },
   });
   // ---- Phone layout (single breakpoint, see phone-layout.css) -----------------
-  const phone = $derived(isPhone());
   $effect(() => { const failure = webDevice.error; if (failure) { error = failure; untrack(() => { webDevice.error = ""; }); } });
   const phoneNowPlaying = $derived(phone && showFullNowPlaying);
+  let trackTools = $state<HTMLDivElement>();
   let phoneMoreOpen = $state(false), phoneToolsOpen = $state(false);
   import PhoneOutput from "./PhoneOutput.svelte";
   import { WEB_CLIENT } from "./lib/server-version";
@@ -10430,23 +10430,9 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     // A tab's first page has nothing behind it: back never leaves for another tab.
     if (!restoringRoute) { backRoutes = []; forwardRoutes = []; }
   }
-  // "Recently played" row at the top of the phone Library: the latest distinct tracks from the history.
-  let phoneRecent = $state<Track[]>([]);
-  let phoneRecentRequest = 0;
-  async function loadPhoneRecent() {
-    const request = ++phoneRecentRequest;
-    try {
-      const page = await call<{ items: { track: Track }[] }>("search_playback_history", { options: { availability: "all", query: "", provider: null, stationId: null, from: null, to: null, sort: "newest", sortField: "sourceOrder", direction: "desc", minDurationSeconds: null, maxDurationSeconds: null, limit: 40, offset: 0 } });
-      if (request !== phoneRecentRequest) return;
-      const seen = new Set<string>();
-      phoneRecent = page.items.map(item => item.track).filter(track => !seen.has(track.id) && seen.add(track.id)).slice(0, 12);
-    } catch { if (request === phoneRecentRequest) phoneRecent = []; }
-  }
   const SWIPE_HINT_KEY = "burrata.phone.swipeHintSeen";
   let swipeHintSeen = $state((() => { try { return localStorage.getItem(SWIPE_HINT_KEY) === "1"; } catch { return true; } })());
   function dismissSwipeHint() { swipeHintSeen = true; try { localStorage.setItem(SWIPE_HINT_KEY, "1"); } catch { /* storage can be unavailable */ } }
-  const phoneRecentVisible = $derived(phone && Boolean(phoneRoot));
-  $effect(() => { if (!phoneRecentVisible || startupPending) return; void playingTrack?.id; untrack(() => { void loadPhoneRecent(); }); });
   let inlineLyrics = $state(false);
   const phonePanel = $derived(showQueue ? "queue" : showPlayingInfo ? "info" : inlineLyrics ? "lyrics" : null);
   function selectPhonePanel(tab: "queue" | "info" | "lyrics" | null) {
@@ -10651,7 +10637,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
           </select>
         </div>
       {:else if playlistHeroVisible && !phone}<h1 class="playlist-heading-label">{pageHeading}</h1>
-      {:else}<div><div class="eyebrow">DISCOVER · AUDITION · COLLECT</div><h1>{phone && phonePage ? phonePage.label : pageHeading}</h1></div>
+      {:else}<div><div class="eyebrow">DISCOVER · AUDITION · COLLECT</div><h1>{phone && phonePage && !showQueue ? phonePage.label : pageHeading}</h1></div>
       <div class="header-actions">
         {#if capabilities().tauri || (capabilities().web && !capabilities().guest)}<ShareIndicator bind:this={shareIndicator} onMode={mode => sharing = mode} />
         {/if}
@@ -10683,15 +10669,13 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
         {/if}
       </div>
       {/if}
+      {#if phone && trackTools && !showQueue}
+        <button type="button" class="phone-tools-open" aria-label="Sort and filter" aria-expanded={phoneToolsOpen} onclick={() => phoneToolsOpen = !phoneToolsOpen}>Filters</button>
+      {/if}
       {#if phone && phonePage && !showQueue}
         <button type="button" aria-label="Page options" aria-haspopup="dialog" onclick={requestPin}>…</button>
       {/if}
     </header>
-    {#if phoneRecentVisible}
-      <PhoneRecentlyPlayed tracks={phoneRecent}
-        resume={playingTrack && paused && !liveRadioPlayback ? { track: playingTrack, at: time(playerPosition), play: () => void toggleCurrentPlayback() } : undefined} onSeeAll={() => void openSection("history")}
-        onPlay={(track, index) => void startPreview(track, false, false, phoneRecent, index)} />
-    {/if}
     {#if !showFullNowPlaying}{@render notifications(false)}{/if}
     {#if backupHydrationReady && soulseekConfigured}<SoulseekWishlist startupStorage={backupStartupPersistence} visible={showSavedSoulseekSearches} onClose={()=>showSavedSoulseekSearches=false} onReview={async(value)=>{showSavedSoulseekSearches=false;await navigate("search");query=value;catalogSearchSource="soulseek";catalogSearchKind="tracks";catalogSearchRequest++;}} />{/if}
     {#if !desktop()}<div class="banner">
@@ -11324,15 +11308,26 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
         </section>{/if}
         {#if librarySource === "local" || localFilter === "local"}<div class="local-playlist-region"><LocalPlaylistFiles {settings} onSettings={() => void navigate("settings")} onImported={(created) => { void run(async () => { collections = await call<Collection[]>("list_collections"); await openPlaylist(created.id); }); }} /></div>{/if}
       {/if}
-      {#if phone && !swipeHintSeen && view === "library" && sorted.length}<div class="phone-swipe-hint" role="note"><span>Swipe a row right to play it next, left to add it to the queue. Press and hold for more.</span><button type="button" onclick={dismissSwipeHint}>Got it</button></div>{/if}
+
       <div class="workspace" class:track-info-open={showTrackDetails} class:other-panel={showPlayingInfo || showQueue || showDownloads}>
         <section class="track-area">
+          {#snippet playlistCreator()}
+            {#if currentPlaylistCreator?.ownerName || currentPlaylistCreator?.ownerId}
+              <p class="playlist-creator">By {#if currentPlaylistCreator.ownerUrl}<button class="creator-profile-link" title="Browse Spotify creator playlists" onclick={() => void openCurrentPlaylistCreator()}>{currentPlaylistCreator.ownerName || currentPlaylistCreator.ownerId} ↗</button>{:else}{currentPlaylistCreator.ownerName || currentPlaylistCreator.ownerId}{/if}</p>
+            {/if}
+          {/snippet}
           {#snippet mainTrackFilters()}
-          <div class="phone-tools-bar"><button type="button" class="phone-tools-open" aria-haspopup="dialog" aria-expanded={phoneToolsOpen} onclick={() => phoneToolsOpen = true}>Sort and filter</button><span class="phone-tools-count" aria-hidden="true">{sorted.length}{localPageTotal>tracks.length?`/${localPageTotal}`:""} tracks</span></div>
           {#if phoneToolsOpen}<button type="button" class="phone-sheet-scrim" aria-label="Close sort and filter" onclick={() => phoneToolsOpen = false}></button>{/if}
-          <div class="table-tools" class:phone-sheet-open={phoneToolsOpen} class:compact-tools={playlistHeroVisible || view === "library"}
+          <div bind:this={trackTools} class="table-tools" class:phone-sheet-open={phoneToolsOpen} class:compact-tools={playlistHeroVisible || view === "library"}
             class:playlist-pinned-tools={playlistHeroVisible} bind:offsetHeight={playlistFiltersHeight}>
             <div class="phone-sheet-head"><strong>Sort and filter</strong><button type="button" onclick={() => phoneToolsOpen = false}>Done</button></div>
+            {#if phone && playlistHeroVisible}
+              {@render mainTrackActions()}
+              {@render mainChartActions()}
+              {@render playlistCreator()}
+              {#if view === "collections" && collectionId}<NoteCard kind="playlist" label={pageHeading} args={{ playlistId: collectionId }} heading="About this playlist" addLabel="Add playlist note" />{/if}
+            {/if}
+            {#if phone && !swipeHintSeen && view === "library" && sorted.length}<div class="phone-swipe-hint" role="note"><span>Swipe a row right to play it next, left to add it to the queue. Press and hold for more.</span><button type="button" onclick={dismissSwipeHint}>Got it</button></div>{/if}
             {#if view === "collections"}
               {#if localPlaylistSelectionMode}
                 <button disabled={!selectedLocalOccurrenceTracks.length} onclick={() => void addTracksToPlaylist(selectedLocalOccurrenceTracks)}>Add {selectedLocalOccurrenceTracks.length || "selected"} to playlist</button>
@@ -11437,14 +11432,14 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
             >
           </div>
           {/snippet}
-          {#if !playlistHeroVisible}{@render mainTrackFilters()}{/if}
+          {#if phone || !playlistHeroVisible}{@render mainTrackFilters()}{/if}
           <div
             class="track-scroll desktop-track-list"
             bind:this={table}
             bind:clientHeight={viewportHeight}
             onscroll={(e) => (scrollTop = e.currentTarget.scrollTop)}
           >
-            {#if playlistHeroVisible}
+            {#if playlistHeroVisible && !phone}
               <div class="playlist-scroll-intro" bind:offsetHeight={playlistIntroHeight}>
                 <header class="playlist-header playlist-scroll-header">
       <div class="playlist-identity">
@@ -11454,9 +11449,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
         <div class="playlist-title-copy">
         {#if playlistHeroVisible}<span class="playlist-kind">Playlist</span>{/if}
         <p class="playlist-hero-name" aria-hidden="true">{pageHeading}</p>
-        {#if currentPlaylistCreator?.ownerName || currentPlaylistCreator?.ownerId}
-          <p class="playlist-creator">By {#if currentPlaylistCreator.ownerUrl}<button class="creator-profile-link" title="Browse Spotify creator playlists" onclick={() => void openCurrentPlaylistCreator()}>{currentPlaylistCreator.ownerName || currentPlaylistCreator.ownerId} ↗</button>{:else}{currentPlaylistCreator.ownerName || currentPlaylistCreator.ownerId}{/if}</p>
-        {/if}
+        {@render playlistCreator()}
         {#if playlistHeroVisible}<p class="playlist-summary">{playlistHeroCount.toLocaleString()} tracks</p>{/if}
         {#if view === "collections" && collectionId}<NoteCard kind="playlist" label={pageHeading} args={{ playlistId: collectionId }} heading="About this playlist" addLabel="Add playlist note" />{/if}
         </div>
