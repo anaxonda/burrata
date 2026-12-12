@@ -668,7 +668,11 @@ jobs:
           mkdir release-artifacts
           find "$bundle_dir" -type f \( -name '*.deb' -o -name '*.rpm' -o -name '*.AppImage' \) -exec cp {} release-artifacts/ \;
           cp .cache/release-smoke-evidence.json release-artifacts/smoke-evidence.json
-          (cd release-artifacts && sha256sum *.deb *.rpm *.AppImage smoke-evidence.json > SHA256SUMS.txt)
+          (
+            cd release-artifacts
+            stat -c '%s  %n' *.deb *.rpm *.AppImage smoke-evidence.json > SIZES.txt
+            sha256sum *.deb *.rpm *.AppImage smoke-evidence.json SIZES.txt > SHA256SUMS.txt
+          )
       - uses: actions/upload-artifact@v7
         with:
           name: burrata-linux-${{ github.sha }}

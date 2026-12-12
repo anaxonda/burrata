@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Local pre-push check: catch what CI would catch, before pushing.
 
-    scripts/dev/prepush-check [--base REF] [--quick]
+    scripts/dev/prepush-check [--base REF] [--quick | --full | --integration]
 
 Runs, through scripts/dev/heavy where heavy: cargo fmt, burrata-dev check,
 tests of changed workspace crates, src-tauri lib tests filtered by changed
@@ -13,7 +13,8 @@ Static scans fail the check with actionable findings:
   audit-secrets  scripts/audit_secrets.py (test credentials must contain fake/example/dummy...)
   ci-deps        CI jobs missing apt packages (libdbus-1-dev) for the crates they build
 
---quick runs only the static scans, fmt and the changed-crate tests.
+--quick runs scans, fmt and changed-crate tests plus desktop check for src-tauri changes.
+--integration runs full Vitest, tests for every touched crate and desktop check after merges.
 --summary-json [PATH] writes per-step timings, failure kinds and disk free before/after to
 ~/projects/burrata/.cache/devloop/prepush-<sha>-<UTC start>-<pid>.json, one file per run (see scripts/dev/bottleneck-report).
 
@@ -23,7 +24,7 @@ release/launcher/performance/profile guards, extension version guard, native-aud
 changed-crate tests, affected src-tauri lib tests (including those that exercise a changed
 shared crate), vitest related, svelte-check, extension/MCP/player tests and MCP build when
 those trees changed.  CI-only (not reproduced here; needs the matrix, a clean tree or hours):
-Windows/macOS legs, FFmpeg Opus trim diagnosis, npm ci + full vitest + vite build,
+Windows/macOS legs, FFmpeg Opus trim diagnosis, npm ci + vite build,
 cargo test --workspace with the decode fixture, check_playback_matching (nested cargo
 fmt/test/run of matching-audit and heldout-matching), the vendored CPAL macOS test, the
 playback-direct-youtube-experiment feature check, the web-smoke job (daemon build + headless
@@ -126,7 +127,7 @@ def untracked_files(root):
 
 
 def changed_files(root, base):
-    tracked = run_text(["git", "diff", "--name-only", "--diff-filter=ACMRT", base], cwd=root).split("\n")
+    tracked = run_text(["git", "diff", "--name-only", "--no-renames", base], cwd=root).split("\n")
     return sorted({f for f in tracked if f} | untracked_files(root))
 
 
@@ -324,20 +325,24 @@ def lib_filters_for_changed_lines(lib_text, changed_lines):
     return sorted(filters)
 
 
-def added_line_numbers(diff, path):
-    """1-based new-file line numbers added/changed in `path` according to a -U0 diff."""
-    numbers = []
+def added_lines_by_path(diff):
+    """Index 1-based new-file line numbers once for a -U0 diff."""
+    numbers = {}
     current = None
     for line in diff.split("\n"):
         if line.startswith("+++ "):
             current = line[6:] if line.startswith("+++ b/") else None
-        elif line.startswith("@@") and current == path:
+        elif line.startswith("@@") and current:
             match = re.match(r"@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@", line)
             if match:
                 start = int(match.group(1))
                 count = int(match.group(2)) if match.group(2) is not None else 1
-                numbers.extend(range(start, start + count))
+                numbers.setdefault(current, []).extend(range(start, start + count))
     return numbers
+
+
+def added_line_numbers(diff, path):
+    return added_lines_by_path(diff).get(path, [])
 
 
 # --------------------------------------------------------- stale-default scan
@@ -435,7 +440,7 @@ def rust_test_text_ranges(text):
     return [(s[2], s[3]) for s in inline_scopes(text) if s[4]]
 
 
-def find_stale_candidates(changes, files):
+def find_stale_candidates(changes, files, changed=None):
     """files: {path: text} of candidate test sources. Returns report lines."""
     prepared = {}
     for path, text in files.items():
@@ -453,13 +458,15 @@ def find_stale_candidates(changes, files):
         for path, (lines, flat, raw, squashed) in prepared.items():
             if (broad and old_key not in flat) or (not broad and (ident_key not in flat or old.strip('"') not in raw)):
                 continue
-            if path == change.path and not is_test_path(path):
+            if not is_test_path(path):
                 if path not in ranges_cache:
                     ranges_cache[path] = rust_test_text_ranges(raw) if path.endswith(".rs") else []
                 ranges = ranges_cache[path]
             else:
                 ranges = None  # whole file is test code
             for number, line in enumerate(lines, 1):
+                if changed is not None and number not in changed[path]:
+                    continue
                 if ranges is not None and not any(a <= number <= b for a, b in ranges):
                     continue
                 # The identifier/key must sit on the same line as the old value.
@@ -481,27 +488,23 @@ def find_stale_candidates(changes, files):
     return findings
 
 
-def candidate_test_files(root):
-    paths = []
-    for pattern, base in (("*.rs", "src-tauri/src"), ("*.rs", "src-tauri/tests"), ("*.test.ts", "src"), ("*.rs", "crates")):
-        directory = root / base
-        if directory.exists():
-            paths += [p for p in directory.rglob(pattern) if "target" not in p.parts and "node_modules" not in p.parts]
-    result = {}
-    for path in paths:
-        relative = str(path.relative_to(root))
-        text = path.read_text(errors="replace")
-        if relative.endswith(".rs") and not (is_test_path(relative) or "#[test]" in text or "#[cfg(test)]" in text or "tokio::test" in text):
-            continue
-        result[relative] = text
-    return result
-
-
-def stale_default_scan(root, diff):
+def stale_default_scan(root, diff, untracked=()):
     changes = extract_default_changes(diff)
     if not changes:
         return []
-    return find_stale_candidates(changes, candidate_test_files(root))
+    files = {}
+    changed = {}
+    added = added_lines_by_path(diff)
+    for path in sorted(added.keys() | set(untracked)):
+        if not (path.endswith(".rs") or (path.endswith((".ts", ".js", ".mjs")) and is_test_path(path))):
+            continue
+        if (root / path).is_symlink() or not (root / path).is_file():
+            continue
+        text = (root / path).read_text(errors="replace")
+        files[path] = text
+        changed[path] = (range(1, text.count("\n") + 2) if path in untracked
+                         else set(added[path]))
+    return find_stale_candidates(changes, files, changed)
 
 
 # -------------------------------------------------------------- platform scan
@@ -932,8 +935,10 @@ def write_summary(root, base, report, path, disk_before, started, quick):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--base", help="base ref (default: upstream merge-base, claude-step-s, then origin/main)")
-    parser.add_argument("--quick", action="store_true", help="static scans, fmt and changed-crate tests only")
-    parser.add_argument("--full", action="store_true", help="run the whole src-tauri lib test suite, not just affected modules")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--quick", action="store_true", help="scans, fmt, changed-crate tests and desktop check for src-tauri changes")
+    mode.add_argument("--integration", action="store_true", help="full Vitest, desktop check and full tests of touched crates")
+    mode.add_argument("--full", action="store_true", help="run the whole src-tauri lib test suite, not just affected modules")
     parser.add_argument("--summary-json", nargs="?", const="", default=None, metavar="PATH",
                         help="write step timings to PATH (default ~/projects/burrata/.cache/devloop/prepush-<sha>-<run id>.json)")
     parser.add_argument("--step-timeout", type=int, default=int(os.environ.get("BURRATA_STEP_TIMEOUT", DEFAULT_STEP_TIMEOUT)),
@@ -947,10 +952,11 @@ def main(argv=None):
 
     root = repo_root()
     base = args.base or default_base(root)
-    files = changed_files(root, base)
+    touched = changed_files(root, base)
+    files = [path for path in touched if (root / path).is_file()]
     diff = diff_text(root, base)
-    print(f"prepush-check: base {base[:12]}, {len(files)} changed file(s){' (quick)' if args.quick else ''}")
-    if not files:
+    print(f"prepush-check: base {base[:12]}, {len(touched)} changed file(s){' (quick)' if args.quick else ' (integration)' if args.integration else ''}")
+    if not touched and not args.integration:
         print("nothing changed")
         return 0
 
@@ -959,8 +965,8 @@ def main(argv=None):
     heavy = find_heavy(root)
     report = Report()
 
-    run_scan(report, "stale-default", lambda: stale_default_scan(root, diff))
     untracked = untracked_files(root)
+    run_scan(report, "stale-default", lambda: stale_default_scan(root, diff, untracked))
     run_scan(report, "platform", lambda: platform_scan(root, diff, files, untracked))
     run_scan(report, "ci-deps", lambda: ci_scan(root, metadata))
 
@@ -969,22 +975,38 @@ def main(argv=None):
     # CI builds every nested tool (scripts/*/Cargo.toml) with --locked; a
     # workspace dependency change can stale their lock files without any
     # local build noticing. Verifying resolution is seconds and offline-safe.
-    if any(f.endswith((".rs", "Cargo.toml", "Cargo.lock")) for f in files):
+    rust_changed = any(f.endswith((".rs", "Cargo.toml", "Cargo.lock")) for f in touched)
+    if rust_changed:
         for lock in run_text(["git", "ls-files", "*Cargo.lock"], cwd=root).split():
             manifest = str(Path(lock).parent / "Cargo.toml")
             run_command(report, f"locked {Path(lock).parent}", heavy + ["cargo", "tree", "--locked", "--depth", "0",
                         "--manifest-path", manifest], root, **timeouts)
 
-    rust_changed = any(f.endswith((".rs", "Cargo.toml", "Cargo.lock")) for f in files)
-    if rust_changed:
         run_command(report, "fmt", heavy + ["cargo", "fmt", "--all", "--", "--check"], root, **timeouts)
-    crates = [c for c in changed_crates(files, crate_dirs) if c != "burrata"]
+    desktop_changed = any(f.startswith("src-tauri/") for f in touched)
+    if args.integration or (desktop_changed if args.quick else rust_changed):
+        run_command(report, "burrata-dev check", heavy + ["python3", "scripts/burrata-dev", "check"], root, **timeouts)
+
+    crates = changed_crates(touched, crate_dirs)
+    if args.integration:
+        # Standalone tools and vendored crates are excluded from workspace metadata.
+        manifests = run_text(["git", "ls-files", "*Cargo.toml"], cwd=root).splitlines()
+        for manifest in sorted(set(manifests) | untracked):
+            directory = Path(manifest).parent
+            if (Path(manifest).name != "Cargo.toml" or directory == Path(".")
+                    or str(directory) in crate_dirs or not (root / manifest).is_file()):
+                continue
+            if any(f.startswith(f"{directory}/") for f in touched):
+                cmd = ["cargo", "test", "--manifest-path", manifest]
+                if (root / directory / "Cargo.lock").exists():
+                    cmd.append("--locked")
+                run_command(report, f"test {directory}", heavy + cmd, root, test_timeout=args.test_timeout, **timeouts)
+    else:
+        crates = [c for c in crates if c != "burrata"]
     for crate in crates:
         run_command(report, f"test {crate}", heavy + ["cargo", "test", "--locked", "-p", crate], root, test_timeout=args.test_timeout, **timeouts)
 
-    if not args.quick:
-        if rust_changed:
-            run_command(report, "burrata-dev check", heavy + ["python3", "scripts/burrata-dev", "check"], root, **timeouts)
+    if not args.quick and "burrata" not in crates:
         filters = set()
         for path in files:
             if path == "src-tauri/src/lib.rs":
@@ -1004,8 +1026,12 @@ def main(argv=None):
         elif filters:
             run_command(report, "src-tauri lib tests", lib_cmd + ["--", *sorted(filters)], root,
                         note=f"{len(filters)} filter(s)", test_timeout=args.test_timeout, **timeouts)
+
+    if not args.quick:
         frontend = [f for f in files if f.startswith("src/") and f.endswith((".ts", ".svelte", ".js"))]
-        if frontend:
+        if args.integration:
+            run_command(report, "vitest", heavy + ["npx", "vitest", "run"], root, **timeouts)
+        elif frontend:
             run_command(report, "vitest related", heavy + ["npx", "vitest", "related", "--run", "--configLoader", "runner", *frontend], root, **timeouts)
         if frontend or any(f in ("package.json", "tsconfig.json", "svelte.config.js", "vite.config.ts") for f in files):
             run_command(report, "npm run check", heavy + ["npm", "run", "check"], root, **timeouts)

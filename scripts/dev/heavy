@@ -60,7 +60,25 @@ fi
 export RUST_MIN_STACK="${RUST_MIN_STACK:-16777216}"
 export CARGO_INCREMENTAL="${CARGO_INCREMENTAL:-0}"
 # With the slot limit in place each build may use more than one core.
-export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-3}"
+export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-2}"
+
+# Memory gate: a burrata-providers compile alone peaks near 4 GiB, and parallel
+# builds have OOM-killed the user's programs. Wait (up to 30 min) until enough
+# memory is available before starting. BURRATA_HEAVY_MIN_MEM_MB=0 disables.
+min_mem_mb="${BURRATA_HEAVY_MIN_MEM_MB:-4500}"
+if [ "$min_mem_mb" -gt 0 ] && [ -r /proc/meminfo ]; then
+  waited=0
+  while :; do
+    avail_mb=$(awk '/^MemAvailable:/ {print int($2/1024)}' /proc/meminfo)
+    [ "${avail_mb:-0}" -ge "$min_mem_mb" ] && break
+    if [ "$waited" -ge 1800 ]; then
+      echo "heavy: only ${avail_mb} MB available after 30 min; starting anyway" >&2
+      break
+    fi
+    [ "$waited" -eq 0 ] && echo "heavy: waiting for ${min_mem_mb} MB free memory (now ${avail_mb} MB)" >&2
+    sleep 15; waited=$((waited + 15))
+  done
+fi
 
 run() {
   # Not exec: after a cargo command, prune stale build-script outputs from this
