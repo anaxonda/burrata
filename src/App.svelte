@@ -474,7 +474,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
     setItem: (key: string, value: string) => localStorage.setItem(key, value),
     removeItem: (key: string) => localStorage.removeItem(key),
   };
-  import { call, desktop, playable, listen, capabilities } from "./lib/api";
+  import { call, desktop, playable, listen, capabilities, supports } from "./lib/api";
   /** True only inside the Tauri app (the startup handshake, backup hydration and native playback adoption are desktop-only). */
   const tauriApp = () => capabilities().tauri;
 import { NativePlaybackBridge, nativeSnapshotFailure, type NativePositionEvent } from "./lib/native-playback";
@@ -10451,7 +10451,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
               {#if missingDownloadPlaybackFailure && playingTrack}
                 {@const chooseSourceQuery = currentFailureYouTubeQuery || youtubeSearchText(playingTrack.title, playingTrack.artist, playingTrack.version)}
                 <button type="button" onclick={() => { if (playingTrack) void openDownloadChooser(playingTrack); }}>Re-download</button>
-                <button type="button" onclick={() => { if (playingTrack?.assetId) void locateTrackInfoFile(playingTrack, playingTrack.assetId); else if (playingTrack) openPlayerPanel("info", playingTrack); }}>Locate file</button>
+                {#if supports("pick_import_audio_sources")}<button type="button" onclick={() => { if (playingTrack?.assetId) void locateTrackInfoFile(playingTrack, playingTrack.assetId); else if (playingTrack) openPlayerPanel("info", playingTrack); }}>Locate file</button>{/if}
                 {#if chooseSourceQuery}<button type="button" onclick={() => void openRegularYouTubeSearch(chooseSourceQuery)}>Choose a source</button>{/if}
               {:else if currentFailureYouTubeQuery}<button type="button" onclick={() => void openRegularYouTubeSearch(currentFailureYouTubeQuery)}>Search YouTube</button>{/if}
               {#if !awaitingPremiere}<button class="player-error-retry" type="button" aria-label="Retry playback" onclick={() => { if (playingTrack) void nativeCommand({action:"resume"}); }}>Retry</button>{/if}
@@ -10848,10 +10848,10 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
           <h2 id="download-save-settings-title">Save to</h2>
           <SettingRow id="music-folder-setting" label="Music folder" hint="Finished downloads are saved here." wrap={false} wide>
             <input id="music-directory-setting" aria-label="Music folder" bind:value={settings.musicDirectory} placeholder="/home/you/Music/DJ" onchange={saveMusicDirectory} onkeydown={(event) => { if (event.key === "Enter") saveMusicDirectory(); }} />
-            <button disabled={busy>0} onclick={()=>void chooseMusicDirectory()}>Choose…</button>
+            {#if supports("choose_music_directory")}<button disabled={busy>0} onclick={()=>void chooseMusicDirectory()}>Choose…</button>{/if}
           </SettingRow>
           <SettingRow label="Moved library folder" hint="Relink database paths when downloaded files already moved to another folder.">
-            <button type="button" disabled={busy>0} onclick={() => void startRelocateMovedFolder(settings.musicDirectory)}>Relink moved folder…</button>
+            {#if supports("pick_directory")}<button type="button" disabled={busy>0} onclick={() => void startRelocateMovedFolder(settings.musicDirectory)}>Relink moved folder…</button>{/if}
             {#if relocateUndoSummary}
               <button type="button" disabled={busy>0} onclick={() => void undoRelocateMovedFolder()}>Undo last relink ({relocateUndoSummary.movedCount})</button>
             {/if}
@@ -11005,7 +11005,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
                       await call("cancel_download", { jobId: job.id });
                       await refreshJobs();
                     })}>Cancel</button
-                >{/if}{#if job.outputPath}<button
+                >{/if}{#if job.outputPath && supports("open_in_file_manager")}<button
                   onclick={() =>
                     void run(() =>
                       call("open_in_file_manager", { path: job.outputPath }),
@@ -11351,12 +11351,12 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
           </div>
           {#if view === "library" && selected && showTrackDetails}{@const asset = filesForTrack(selected)[0]}{#if asset}<div class="toolbar">
                 <span>{asset.finalCodec} · {asset.processing}</span>
-                <button
+                {#if supports("open_in_file_manager")}<button
                   onclick={() =>
                     void run(() =>
                       call("open_in_file_manager", { path: asset.path }),
                     )}>Show file</button
-                >
+                >{/if}
                 <button
                   onclick={() =>
                     void run(async () => {

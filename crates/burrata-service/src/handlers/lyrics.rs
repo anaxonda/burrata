@@ -38,6 +38,32 @@ fn playing_snapshot(ctx: &ServiceCtx) -> Result<Value, CommandError> {
     ))
 }
 
+/// The track the lyrics tools work on: the one named by `visibleTrack` (a web
+/// client plays in the browser, so the server has nothing playing), else what
+/// native playback is playing. A client-supplied file path or detection claim
+/// is never trusted: the path comes from the saved track of that id.
+fn lyric_scope(
+    ctx: &ServiceCtx,
+    a: &Value,
+) -> Result<(Value, Option<lyrics::LyricsRequestInput>), CommandError> {
+    let Some(visible) = a.get("visibleTrack").filter(|v| !v.is_null()) else {
+        return Ok((playing_snapshot(ctx)?, None));
+    };
+    let mut input: lyrics::LyricsRequestInput = serde_json::from_value(visible.clone())
+        .map_err(|e| CommandError::invalid_argument(format!("Invalid visibleTrack: {e}")))?;
+    input.local_path = None;
+    input.detection = None;
+    if let Some(track) = input
+        .track_id
+        .as_deref()
+        .filter(|id| id.len() <= 300)
+        .and_then(|id| ctx.store.get_track(id).ok().flatten())
+    {
+        input.local_path = track.local_path;
+    }
+    Ok((json!({}), Some(input)))
+}
+
 fn encode<T: serde::Serialize>(value: &T) -> Result<Value, CommandError> {
     let mut value = serde_json::to_value(value)
         .map_err(|_| CommandError::failed("Result could not be encoded"))?;
@@ -62,14 +88,18 @@ fn plain_text(document: &lyrics::LyricsResponse) -> Option<String> {
     document.plain_lyrics.clone()
 }
 
-async fn current_document(ctx: &ServiceCtx, snapshot: &Value) -> lyrics::LyricsResponse {
+async fn current_document(
+    ctx: &ServiceCtx,
+    snapshot: &Value,
+    visible: Option<lyrics::LyricsRequestInput>,
+) -> lyrics::LyricsResponse {
     // The chosen candidate (this session or remembered) wins over the automatic match.
-    if let Some(selected) = lyrics_discovery::selected(snapshot, None)
-        .or_else(|| lyrics_discovery::remembered(&ctx.store, snapshot, None))
+    if let Some(selected) = lyrics_discovery::selected(snapshot, visible.clone())
+        .or_else(|| lyrics_discovery::remembered(&ctx.store, snapshot, visible.clone()))
     {
         return selected.document;
     }
-    lyrics::get_current_track_lyrics_with_catalog(snapshot, None, &ctx.store, &ctx.artists).await
+    lyrics::get_current_track_lyrics_with_catalog(snapshot, visible, &ctx.store, &ctx.artists).await
 }
 
 pub(super) fn call<'a>(
@@ -80,18 +110,22 @@ pub(super) fn call<'a>(
     Box::pin(async move {
         match name {
             "get_lyrics" => {
-                let snapshot = playing_snapshot(ctx)?;
-                encode(&lyrics_discovery::current(&snapshot, None, &ctx.store, &ctx.artists).await)
+                let (snapshot, visible) = lyric_scope(ctx, &a)?;
+                encode(
+                    &lyrics_discovery::current(&snapshot, visible, &ctx.store, &ctx.artists).await,
+                )
             }
             "search_lyric_candidates" => {
-                let snapshot = playing_snapshot(ctx)?;
-                encode(&lyrics_discovery::search(&snapshot, None, &ctx.store, &ctx.artists).await)
+                let (snapshot, visible) = lyric_scope(ctx, &a)?;
+                encode(
+                    &lyrics_discovery::search(&snapshot, visible, &ctx.store, &ctx.artists).await,
+                )
             }
             "select_lyric_candidate" => {
                 let scope_id = str_arg(&a, "scopeId", 128)?;
                 let candidate_id = str_arg(&a, "candidateId", 64)?;
-                let snapshot = playing_snapshot(ctx)?;
-                let result = lyrics_discovery::choose(&snapshot, None, &scope_id, &candidate_id)
+                let (snapshot, visible) = lyric_scope(ctx, &a)?;
+                let result = lyrics_discovery::choose(&snapshot, visible, &scope_id, &candidate_id)
                     .map_err(failed)?;
                 lyrics_discovery::remember(&ctx.store, &scope_id, &candidate_id).map_err(failed)?;
                 encode(&result)
@@ -104,8 +138,8 @@ pub(super) fn call<'a>(
                     .get("useFallback")
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
-                let snapshot = playing_snapshot(ctx)?;
-                let current = current_document(ctx, &snapshot).await;
+                let (snapshot, visible) = lyric_scope(ctx, &a)?;
+                let current = current_document(ctx, &snapshot, visible).await;
                 if !matches!(current.status.as_str(), "synced" | "unsynced") {
                     return Err(CommandError::failed(
                         "Current playback does not have available lyrics to translate",
@@ -223,8 +257,13 @@ async fn export(ctx: &ServiceCtx, a: &Value) -> Result<Value, CommandError> {
             "sourceHash is required to embed lyrics",
         ));
     }
-    let snapshot = playing_snapshot(ctx)?;
-    let current = lyrics_discovery::current(&snapshot, None, &ctx.store, &ctx.artists).await;
+    let (snapshot, visible) = lyric_scope(ctx, a)?;
+    if mode == "embed" && visible.is_some() {
+        return Err(CommandError::invalid_argument(
+            "Embedding lyrics works on the track the server is playing; omit visibleTrack",
+        ));
+    }
+    let current = lyrics_discovery::current(&snapshot, visible, &ctx.store, &ctx.artists).await;
     if let Some(expected) = source_hash.as_deref() {
         if current.document.source_hash.as_deref() != Some(expected) {
             return Err(CommandError::failed(
