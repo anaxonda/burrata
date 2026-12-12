@@ -41,7 +41,7 @@
     chapters = [],
     position,
     chapterPosition,
-    onClose,
+    onClose, onPin,
     onPlay,
     onMove,
     interactionSignal,
@@ -108,6 +108,7 @@
     repeatMode: "off" | "all" | "one";
     shuffleEnabled: boolean;
     onClose: () => void;
+    onPin?: () => void;
     onPlay: (index: number) => void;
     interactionSignal?: AbortSignal;
     queueRevision?: number;
@@ -394,7 +395,7 @@
 
 <aside bind:this={panel} aria-busy={movingRows} data-queue-move-failures={moveFailureSerial} class="playback-queue-panel" aria-label="Playback queue">
   <div class="phone-sheet-handle" use:dragToDismiss={{ onDismiss: onClose, sheetSelector: ".playback-queue-panel" }}><span aria-hidden="true"></span></div>
-  <header class="queue-header">
+  <header class="queue-header" use:touchGestures={{ accepts: () => Boolean(onPin), onLongPress: onPin }}>
     <div><p class="eyebrow">PLAYER</p><h2>Queue <span>{tracks.length}</span></h2></div>
     {#if onIdentifyCurrent}<button class="identify" aria-label={identifyingCurrentAudio ? "Cancel current audio capture" : "Identify currently playing audio"} disabled={identifyingCurrentAudio && !onCancelIdentifyCurrent} onclick={identifyingCurrentAudio ? onCancelIdentifyCurrent ?? onIdentifyCurrent : onIdentifyCurrent}>{identifyingCurrentAudio ? onCancelIdentifyCurrent ? `Cancel capture · ${Math.floor(radioIdentifyProgress)} / 8 s` : "Identifying…" : "Identify audio"}</button>{/if}
     {#if selectedRows.length}

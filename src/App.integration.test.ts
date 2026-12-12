@@ -42,6 +42,7 @@ const waitFor: typeof vi.waitFor = (callback, options) =>
 vi.setConfig({ testTimeout: 20_000 });
 
 import App from "./App.svelte";
+import * as phoneLayout from "./lib/phone.svelte";
 import { SIDEBAR_COLLAPSED_KEY } from "./lib/backup-frontend-preferences";
 
 const nativeRadioSongHash = "a".repeat(64);
@@ -13768,3 +13769,105 @@ it("remembers displayed missing roots across restart and partial probes but anno
   roots = [folder("/primary", 7)];
   expect(await startup()).toContain("/primary");
 }, 30000);
+
+describe("narrow phone navigation", () => {
+  async function mountPhone() {
+    vi.spyOn(phoneLayout, "isPhone").mockReturnValue(true);
+    vi.stubGlobal("innerWidth", 390);
+    const instance = mount(App, { target: document.body });
+    unmountApp = () => { void unmount(instance); };
+    await settle();
+  }
+  function touch(target: Element, type: string, x: number) {
+    const event = new MouseEvent(type, { bubbles: true, clientX: x, clientY: 100 });
+    target.dispatchEvent(Object.assign(event, { pointerId: 1, pointerType: "touch" }));
+  }
+  it("remembers Library choices, pins a header and opens it from the tab bar", async () => {
+    await mountPhone();
+    const selector = () => document.querySelector<HTMLSelectElement>('[aria-label="Library section"]')!;
+    expect(selector().value).toBe("playlists");
+    expect([...selector().options].map(o => o.text)).toEqual(["Playlists", "Artists", "Albums", "Tracks", "Radio stations", "Downloaded", "Notes", "Bookmarks", "History", "Folders"]);
+    selector().value = "radio";
+    selector().dispatchEvent(new Event("change", { bubbles: true }));
+    await settle();
+    expect(localStorage.getItem("burrata.phone.library")).toBe("radio");
+    const heading = document.querySelector("main > header h1")!;
+    touch(heading, "pointerdown", 100);
+    await new Promise(resolve => setTimeout(resolve, 550));
+    touch(heading, "pointercancel", 100);
+    document.querySelector<HTMLButtonElement>(".phone-actions button")!.click();
+    await tick();
+    selector().value = "tracks";
+    selector().dispatchEvent(new Event("change", { bubbles: true }));
+    await settle();
+    document.querySelector<HTMLButtonElement>('.phone-tabs [aria-label="Radio stations"]')!.click();
+    await settle();
+    expect(selector().value).toBe("radio");
+    document.querySelector<HTMLButtonElement>('.phone-tabs [aria-label="Library"]')!.click();
+    await settle();
+    expect(selector().value).toBe("tracks");
+    document.querySelector<HTMLButtonElement>('.phone-tabs [aria-label="More"]')!.click();
+    await settle();
+    const more = document.querySelector(".drawer-open .phone-more-groups")!;
+    expect(more.querySelector("h3")).toBeNull();
+    expect([...more.querySelectorAll("button")].map(b => b.children[1].textContent)).toEqual(["Settings", "Connections", "Share on network · Off", "Party", "About / updates"]);
+    more.querySelector<HTMLButtonElement>(".phone-more-settings")!.click();
+    await settle();
+    document.querySelector<HTMLButtonElement>('[aria-label="Remove Radio stations"]')!.click();
+    await tick();
+    expect(document.querySelectorAll(".phone-tab")).toHaveLength(3);
+  });
+  it("restores a device playlist pin, Queue and the update action", async () => {
+    localStorage.setItem("burrata.phone.tabs", JSON.stringify([
+      { id: "library" }, { id: "search" }, { id: "more" },
+      { id: "playlist:collection-empty", label: "Empty Collection" }, { id: "queue", label: "Queue" },
+    ]));
+    await mountPhone();
+    document.querySelector<HTMLButtonElement>('.phone-tabs [aria-label="Empty Collection"]')!.click();
+    await settle();
+    expect(document.querySelector("main > header h1")?.textContent).toBe("Empty Collection");
+    document.querySelector<HTMLButtonElement>('.phone-tabs [aria-label="Queue"]')!.click();
+    await settle();
+    expect(document.querySelector(".queue-header")).not.toBeNull();
+    document.querySelector<HTMLButtonElement>(".queue-header .close")!.click();
+    eventHandlers.get("youtube-support-state")!({ event: "youtube-support-state", id: 1, payload: { updateAvailable: true } });
+    await tick();
+    expect(document.querySelector(".phone-notice")?.textContent).toContain("Update ready");
+    expect(document.querySelector(".phone-more-about .settings-badge")).not.toBeNull();
+  });
+  it("swipes between recordings and opens the player with a heart beside the title", async () => {
+    nativePlaybackSnapshot = makeNativeSnapshot({
+      status: "paused", track: savedTrack, trackId: savedTrack.id, queue: [savedTrack], currentIndex: 0,
+    });
+    await mountPhone();
+    const footer = document.querySelector("footer.player")!;
+    expect(document.querySelector(".phone-notice")).toBeNull();
+    for (const [x, action] of [[20, "next"], [180, "previous"]] as const) {
+      touch(footer, "pointerdown", 100);
+      touch(footer, "pointermove", x);
+      touch(footer, "pointerup", x);
+      footer.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      await settle();
+      expect(mocks.call).toHaveBeenCalledWith("playback_command", { command: expect.objectContaining({ action }) });
+    }
+    footer.querySelector<HTMLButtonElement>(".now-playing-open")!.click();
+    await settle();
+    expect(footer.querySelector(".now-playing .player-heart")).not.toBeNull();
+    expect(footer.querySelector(".device-chip")).not.toBeNull();
+    expect(document.querySelector(".phone-player-tabs")).not.toBeNull();
+  });
+  it("retries only failed downloads and badges running downloads", async () => {
+    downloadJobs = (["failed", "downloading"] as const).map(state => ({
+      id: state, track: savedTrack, candidate: youtubeCandidate(savedTrack), state, progress: 0,
+      createdAt: "2026-10-01T12:00:00Z", outputProfile: "source", formatId: null,
+    }));
+    await mountPhone();
+    expect(document.querySelector('.phone-library-heading option[value="downloaded"]')?.textContent).toContain("1 running");
+    const retry = document.querySelector<HTMLButtonElement>(".phone-notice")!;
+    expect(retry.textContent).toContain("1 track failed");
+    retry.click();
+    await settle();
+    expect(mocks.call).toHaveBeenCalledWith("retry_download", { jobId: "failed" });
+    expect(mocks.call).not.toHaveBeenCalledWith("retry_download", { jobId: "downloading" });
+  });
+});
