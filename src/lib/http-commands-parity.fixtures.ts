@@ -106,6 +106,7 @@ export const PARITY_UI_REQUESTS: Record<string, Record<string, unknown>> = {
   list_radio_playlist_targets: {},
   list_remote_playlist_bindings: { provider: "spotify" },
   list_remote_playlists: { provider: "spotify", ownerId: "me", cursor: null, requestId: "r1" },
+  search_remote_playlists: { provider: "spotify", query: "chill", kind: "playlist", cursor: null, requestId: "r1" },
   list_track_bookmarks: { track },
   list_track_files: { trackId: "t1" },
   locate_missing_track_file: { trackId: "t1", assetId: "a1", path: "/music/a.flac" },

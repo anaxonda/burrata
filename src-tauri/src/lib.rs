@@ -9130,15 +9130,8 @@ async fn list_remote_playlists(
     cursor: Option<String>,
     request_id: Option<String>,
 ) -> Result<remote_playlists::RemotePlaylistPage> {
-    state
-        .provider_reads
-        .run(request_id, || async {
-            state
-                .remote_playlists
-                .list_playlists(&provider, owner_id.as_deref(), cursor.as_deref())
-                .await
-        })
-        .await
+    let page = service_tool(&state, "list_remote_playlists", serde_json::json!({"provider": provider, "ownerId": owner_id, "cursor": cursor, "requestId": request_id})).await?;
+    serde_json::from_value(page).map_err(|error| error.to_string())
 }
 #[tauri::command]
 async fn browse_remote_playlist(
@@ -9148,15 +9141,8 @@ async fn browse_remote_playlist(
     cursor: Option<String>,
     request_id: Option<String>,
 ) -> Result<remote_playlists::RemotePlaylistBrowsePage> {
-    state
-        .provider_reads
-        .run(request_id, || async {
-            state
-                .remote_playlists
-                .browse_playlist(&provider, &playlist_id, cursor.as_deref())
-                .await
-        })
-        .await
+    let page = service_tool(&state, "get_remote_playlist", serde_json::json!({"provider": provider, "playlistId": playlist_id, "cursor": cursor, "requestId": request_id})).await?;
+    serde_json::from_value(page).map_err(|error| error.to_string())
 }
 #[tauri::command]
 async fn browse_youtube_channel_videos(
@@ -9187,15 +9173,13 @@ async fn browse_remote_artist(
     cursor: Option<String>,
     request_id: Option<String>,
 ) -> Result<remote_playlists::RemoteArtistBrowsePage> {
-    state
-        .provider_reads
-        .run(request_id, || async {
-            state
-                .remote_playlists
-                .browse_artist(&artist_id, cursor.as_deref())
-                .await
-        })
-        .await
+    let page = service_tool(
+        &state,
+        "get_remote_artist",
+        serde_json::json!({"artistId": artist_id, "cursor": cursor, "requestId": request_id}),
+    )
+    .await?;
+    serde_json::from_value(page).map_err(|error| error.to_string())
 }
 #[tauri::command]
 async fn browse_remote_artist_tracks(
@@ -9204,15 +9188,13 @@ async fn browse_remote_artist_tracks(
     cursor: Option<String>,
     request_id: Option<String>,
 ) -> Result<remote_playlists::RemoteArtistTracksPage> {
-    state
-        .provider_reads
-        .run(request_id, || async {
-            state
-                .remote_playlists
-                .browse_artist_tracks(&artist_id, cursor.as_deref())
-                .await
-        })
-        .await
+    let page = service_tool(
+        &state,
+        "browse_remote_artist_tracks",
+        serde_json::json!({"artistId": artist_id, "cursor": cursor, "requestId": request_id}),
+    )
+    .await?;
+    serde_json::from_value(page).map_err(|error| error.to_string())
 }
 #[tauri::command]
 async fn browse_spotify_track(
@@ -9332,15 +9314,13 @@ async fn search_remote_playlists(
     cursor: Option<String>,
     request_id: Option<String>,
 ) -> Result<remote_playlists::RemotePlaylistPage> {
-    state
-        .provider_reads
-        .run(request_id, || async {
-            state
-                .remote_playlists
-                .search(&provider, &query, kind.as_deref(), cursor.as_deref())
-                .await
-        })
-        .await
+    let page = service_tool(
+        &state,
+        "search_remote_playlists",
+        serde_json::json!({"provider": provider, "query": query, "kind": kind, "cursor": cursor, "requestId": request_id}),
+    )
+    .await?;
+    serde_json::from_value(page).map_err(|error| error.to_string())
 }
 #[tauri::command]
 fn cancel_remote_read(state: State<'_, AppState>, request_id: String) -> Result<bool> {

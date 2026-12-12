@@ -6,7 +6,7 @@ import { PARITY_UI_REQUESTS, PARITY_UNSENT } from "./http-commands-parity.fixtur
 /** Commands whose HTTP adapter still sends only a track id; owned by the one-path batches that remove them. */
 const KNOWN_LOSSY = new Set([
   // Id-only adapters found by this harness: batch lists of tracks the server must already hold.
-  "save_library_album", "prepare_search_result_sources"]);
+  "prepare_search_result_sources"]);
 
 function withTrack(value: unknown, track: Record<string, unknown>): unknown {
   if (Array.isArray(value)) return value.map((item) => withTrack(item, track));
@@ -40,9 +40,9 @@ describe.each(DUAL_PATH_FIXTURES)("dual path: $name", (fixture) => {
 describe("compareFlow", () => {
   it("reports an unsent command and a track whose names are dropped", () => {
     const radio = DUAL_PATH_FIXTURES[2].track;
-    const result = compareFlow([["resolve_track_album", { track: radio }], ["open_in_file_manager", {}], ["save_library_album", { entry: {}, tracks: [radio], expectedCount: 1 }]], new Set());
+    const result = compareFlow([["resolve_track_album", { track: radio }], ["open_in_file_manager", {}], ["prepare_search_result_sources", { tracks: [radio] }]], new Set());
     expect(result.unsupported).toEqual(["open_in_file_manager"]);
-    expect(result.lossy.some((entry) => entry.startsWith("save_library_album"))).toBe(true);
+    expect(result.lossy.some((entry) => entry.startsWith("prepare_search_result_sources"))).toBe(true);
     expect(result.lossy.some((entry) => entry.startsWith("resolve_track_album"))).toBe(false);
   });
 });
