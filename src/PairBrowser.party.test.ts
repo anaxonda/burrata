@@ -7,9 +7,9 @@ vi.mock("svelte", async () => await import("../node_modules/svelte/src/index-cli
 
 const pair = vi.fn(async () => ({ role: "guest", party: true, displayName: "Ann", name: "guest-party-1", tier: "read", remoteManage: false }));
 let party = true;
-vi.mock("./lib/http-transport", () => ({
+vi.mock("./lib/http-transport", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./lib/http-transport")>()),
   HttpTransport: class {},
-  fetchSession: async () => ({ role: "guest", name: "Browser", tier: "read", remoteManage: false }),
   fetchStatus: async () => ({ ui: true, guestOpen: false, secure: true, party }),
   pairBrowser: (...args: unknown[]) => (pair as (...a: unknown[]) => unknown)(...args),
   logoutBrowser: async () => {},
@@ -28,7 +28,7 @@ Object.defineProperty(globalThis, "localStorage", {
 });
 
 let destroy: (() => void) | undefined;
-afterEach(() => { destroy?.(); destroy = undefined; document.body.innerHTML = ""; localStorage.clear(); pair.mockClear(); location.hash = ""; party = true; });
+afterEach(() => { vi.unstubAllGlobals(); destroy?.(); destroy = undefined; document.body.innerHTML = ""; localStorage.clear(); pair.mockClear(); location.hash = ""; party = true; });
 async function settle() { for (let i = 0; i < 8; i++) await Promise.resolve(); await new Promise((r) => setTimeout(r, 0)); await tick(); }
 function render(onPaired = vi.fn(), existingSession: import("./lib/http-transport").WebSession | null = null) {
   const target = document.createElement("div");
@@ -59,7 +59,16 @@ describe("joining a party link", () => {
     expect(onPaired).toHaveBeenCalled();
   });
 
-  it("opens the party prompt at browser startup before installing a paired player", async () => {
+  it.each(["paired", "network", "503", "invalid JSON", "null"])("protects saved sessions at party startup (%s)", async (scenario) => {
+    vi.resetModules();
+    vi.doMock("svelte", () => ({ mount }));
+    vi.doMock("./PairBrowser.svelte", () => ({ default: PairBrowser }));
+    vi.stubGlobal("fetch", vi.fn(async () => {
+      if (scenario === "network") throw new Error("offline");
+      if (scenario === "503") return new Response("", { status: 503 });
+      if (scenario === "invalid JSON") return new Response("{");
+      return Response.json(scenario === "null" ? null : { role: "owner", name: "Browser", tier: "control", remoteManage: false });
+    }));
     location.hash = "#party=ABCD1234";
     localStorage.setItem("burrata.party.name", "Dana");
     document.body.innerHTML = '<div id="app"></div>';
@@ -70,9 +79,11 @@ describe("joining a party link", () => {
     vi.doMock("./lib/api", () => ({ capabilities: () => ({ tauri: false }) }));
     vi.doMock("./lib/transport", () => ({ setTransport: vi.fn() }));
     await import("./main");
-    await vi.waitFor(() => expect(document.querySelector("[data-testid=party-join]")).not.toBeNull());
+    await vi.waitFor(() => expect(document.querySelector("[data-testid=party-join], [role=alert]")).not.toBeNull());
+    await settle();
     expect(installWebPlayer).not.toHaveBeenCalled();
     expect(pair).not.toHaveBeenCalled();
+    expect(document.body.textContent).toContain(scenario === "paired" ? "Keep current session" : "Retry");
   });
 
   it.each(["owner", "guest"] as const)("lets a paired %s decline even with a saved name", async (role) => {

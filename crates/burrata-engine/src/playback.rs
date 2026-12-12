@@ -1627,6 +1627,19 @@ fn reorder_queue_state(
     Ok(())
 }
 
+/// Remove validated, sorted positions including the idle selection, keeping
+/// its successor selected when possible.
+fn remove_idle_occurrences(state: &mut State, indices: &[usize]) {
+    // An idle queue has no active audio to preserve.
+    let removed_before = indices.partition_point(|&index| index < state.index);
+    for index in indices.iter().copied().rev() {
+        state.queue.remove(index);
+        state.entries.remove(index);
+    }
+    state.index = (state.index - removed_before).min(state.queue.len().saturating_sub(1));
+    mark_queue_changed(state);
+}
+
 /// Remove a selected set of occurrences in one revision, retaining the playing occurrence.
 fn remove_queue_occurrences(
     s: &mut State,
@@ -5062,7 +5075,17 @@ impl PlaybackService {
                 let expected = command.get("expectedQueueRevision").and_then(Value::as_u64);
                 {
                     let mut s = self.inner.state.lock().unwrap();
-                    remove_queue_occurrences(&mut s, &indices, expected)?;
+                    let entry = command.get("expectedEntryId").and_then(Value::as_str);
+                    if s.status == "idle" && indices.as_slice() == [s.index] && entry.is_some() {
+                        if s.entries.get(s.index).map(String::as_str) != entry
+                            || expected.is_some_and(|revision| revision != s.queue_revision)
+                        {
+                            return Err("Queue item changed before moderation".into());
+                        }
+                        remove_idle_occurrences(&mut s, &indices);
+                    } else {
+                        remove_queue_occurrences(&mut s, &indices, expected)?;
+                    }
                     s.revision += 1;
                 }
                 self.publish();
@@ -11070,7 +11093,7 @@ fn undo_queue_addition(state: &mut State, token: &str) -> Result<bool, String> {
         );
     }
     let keep_current = !matches!(state.status.as_str(), "idle" | "stopped");
-    let mut indices: Vec<usize> = state
+    let indices: Vec<usize> = state
         .entries
         .iter()
         .enumerate()
@@ -11087,14 +11110,7 @@ fn undo_queue_addition(state: &mut State, token: &str) -> Result<bool, String> {
         .collect();
     cancel_pending_manual_fade(state);
     if indices.contains(&state.index) {
-        // An idle queue has no active audio to preserve.
-        let removed_before = indices.partition_point(|&index| index < state.index);
-        for index in indices.drain(..).rev() {
-            state.queue.remove(index);
-            state.entries.remove(index);
-        }
-        state.index = (state.index - removed_before).min(state.queue.len().saturating_sub(1));
-        mark_queue_changed(state);
+        remove_idle_occurrences(state, &indices);
     } else {
         remove_queue_occurrences(state, &indices, None)?;
     }

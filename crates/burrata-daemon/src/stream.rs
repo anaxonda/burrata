@@ -633,6 +633,16 @@ async fn serve(
             None => return error(StatusCode::UNAUTHORIZED, "UNAUTHORIZED", "Unauthorized"),
         }
     };
+    // Signed links and ordinary sessions must both belong to a live guest.
+    if let Some(device) = &caller.device {
+        if device.is_party_guest() && !state.service.party.touch(&device.id) {
+            return if query.sig.is_some() {
+                error(StatusCode::FORBIDDEN, "FORBIDDEN", "invalid link")
+            } else {
+                error(StatusCode::UNAUTHORIZED, "UNAUTHORIZED", "Unauthorized")
+            };
+        }
+    }
     let device = caller.device.clone();
     let devices = state.signer.devices.clone();
     let response = serve_authorized(state, caller, id, query, method, headers, download).await;
