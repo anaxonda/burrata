@@ -706,3 +706,6 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 .app-shell.phone .phone-actions.phone-sheet .controls { display: grid; gap: 10px; }
 .app-shell.phone .phone-actions.phone-sheet .controls > * { width: 100%; max-width: none; margin: 0; }
 .app-shell.phone .phone-recent-empty { margin: 0; padding: 16px 12px; color: var(--muted); font-size: 14px; }
+.app-shell.phone > .phone-notice.failed-notice { display: flex; align-items: center; left: 10px; right: 10px; padding: 0; overflow: hidden; }
+.app-shell.phone > .phone-notice.failed-notice .failed-notice-open { flex: 1; min-height: 44px; background: none; border: 0; color: inherit; text-align: left; padding: 0 14px; }
+.app-shell.phone > .phone-notice.failed-notice .failed-notice-close { min-width: 44px; min-height: 44px; background: none; border: 0; color: inherit; }

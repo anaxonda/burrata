@@ -221,6 +221,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import AndroidRemoteConnect from "./AndroidRemoteConnect.svelte";
   import { inAndroidApp, remoteConnectAvailable } from "./lib/android-app";
   import SettingsIcon from "./SettingsIcon.svelte";
+  import { FAILED_NOTICE_MS, loadSeenFailures, saveSeenFailures, unseenFailures } from "./lib/failed-download-notice";
   import { requestBatteryExemptionIfNeeded } from "./lib/android-folder";
   import ShareIndicator from "./ShareIndicator.svelte";
   import PartyKiosk from "./PartyKiosk.svelte";
@@ -10329,6 +10330,24 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
   const failedDownloads = $derived(webDownloads
     ? serverDownloads.items.filter(item => item.phase === "failed" || item.phase === "partial")
     : jobs.filter(job => job.state === "failed"));
+  let seenFailures = $state(loadSeenFailures());
+  const failedIds = $derived(failedDownloads.map((job) => String(job.id)));
+  const failedNoticeIds = $derived(unseenFailures(failedIds, seenFailures));
+  function markFailuresSeen(ids: readonly string[]) {
+    if (!ids.length) return;
+    seenFailures = new Set([...seenFailures, ...ids]);
+    saveSeenFailures(seenFailures);
+  }
+  async function openFailedDownloads() {
+    markFailuresSeen(failedNoticeIds);
+    await phoneOpen("library", () => openHomeSection("downloaded"));
+  }
+  $effect(() => {
+    const ids = failedNoticeIds;
+    if (!ids.length) return;
+    const timer = setTimeout(() => markFailuresSeen(ids), FAILED_NOTICE_MS);
+    return () => clearTimeout(timer);
+  });
   const phoneViewTab = $derived<PhoneTabId | null>(view === "search" ? "search" : view === "settings" ? "settings"
     : ["library","directory-browser","radio","history","favorites","collections","downloads"].includes(view) ? "library" : null);
   const phoneRoot = $derived.by((): Section | null => {
@@ -12150,17 +12169,11 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
   {#if phone}
     <div class="phone-offer"><WebOfferBanner {phone} /></div>
     {#if !phoneNowPlaying && !phoneMoreOpen && !showPlaybackError}
-      {#if failedDownloads.length}
-        <button class="phone-notice" disabled={Boolean(busy)} onclick={() => void run(async () => {
-          for (const job of failedDownloads) {
-            try {
-              if ("phase" in job) await serverDownloads.retry(job);
-              else await call("retry_download", { jobId: job.id });
-            }
-            catch { setNotice("Some downloads could not be retried."); }
-          }
-          if (!webDownloads) await refreshJobs(true);
-        })}>{failedDownloads.length} {webDownloads ? (failedDownloads.length === 1 ? "download" : "downloads") : (failedDownloads.length === 1 ? "track" : "tracks")} failed · Retry</button>
+      {#if failedNoticeIds.length}
+        <div class="phone-notice failed-notice" role="status" data-testid="failed-download-notice">
+          <button type="button" class="failed-notice-open" onclick={() => void openFailedDownloads()}>{failedNoticeIds.length} {failedNoticeIds.length === 1 ? "download" : "downloads"} failed · View</button>
+          <button type="button" class="failed-notice-close" aria-label="Dismiss" onclick={() => markFailuresSeen(failedNoticeIds)}>✕</button>
+        </div>
       {:else if ytSupport?.updateAvailable && view !== "settings"}
         <button class="phone-notice" onclick={() => void phoneSettings("advanced", "release-setup-title")}>Update ready</button>
       {/if}

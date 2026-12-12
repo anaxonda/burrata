@@ -14076,9 +14076,11 @@ describe("narrow phone navigation", () => {
       document.querySelector<HTMLButtonElement>('[aria-label="Close download activity"]')!.click();
       await settle();
       expect(document.querySelector(".phone-library-home")).not.toBeNull();
-      document.querySelector<HTMLButtonElement>(".phone-notice")!.click();
+      document.querySelector<HTMLButtonElement>(".failed-notice-open")!.click();
       await settle();
-      expect(calls.filter(call => call.name === "retry_download")).toEqual([{ name: "retry_download", arguments: { jobId: "failed" } }]);
+      expect(document.querySelectorAll(".download-activity .server-download")).toHaveLength(2);
+      expect(document.querySelector(".failed-notice")).toBeNull();
+      expect(calls.filter(call => call.name === "retry_download")).toEqual([]);
       window.dispatchEvent(new Event("focus"));
       await settle();
       expect(mocks.call.mock.calls.map(([name]) => name)).not.toContain("check_downloads_page");
@@ -14171,11 +14173,14 @@ describe("narrow phone navigation", () => {
     }));
     await mountPhone();
     expect(homeRow("Downloaded").textContent).toContain("1 running");
-    const retry = document.querySelector<HTMLButtonElement>(".phone-notice")!;
-    expect(retry.textContent).toContain("1 track failed");
-    retry.click();
+    const notice = document.querySelector<HTMLElement>(".failed-notice")!;
+    expect(notice.textContent).toContain("1 download failed");
+    // Dismissing marks the failure as seen: the notice never returns, the Downloaded badge stays.
+    notice.querySelector<HTMLButtonElement>(".failed-notice-close")!.click();
     await settle();
-    expect(mocks.call).toHaveBeenCalledWith("retry_download", { jobId: "failed" });
-    expect(mocks.call).not.toHaveBeenCalledWith("retry_download", { jobId: "downloading" });
+    expect(document.querySelector(".failed-notice")).toBeNull();
+    expect(homeRow("Downloaded").textContent).toContain("1 failed");
+    expect(localStorage.getItem("burrata.failedDownloadsSeen.v1")).toContain("failed");
+    expect(mocks.call).not.toHaveBeenCalledWith("retry_download", expect.anything());
   });
 });
