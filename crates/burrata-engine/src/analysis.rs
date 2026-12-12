@@ -26,7 +26,8 @@ pub struct AnalysisManager {
     host: Arc<dyn AnalysisHost>,
     store: Arc<Store>,
     pending: Arc<Mutex<HashSet<String>>>,
-    sender: mpsc::UnboundedSender<AnalysisWorkItem>,
+    sender: Mutex<Option<mpsc::UnboundedSender<AnalysisWorkItem>>>,
+    worker: Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
 
 impl AnalysisManager {
@@ -36,13 +37,14 @@ impl AnalysisManager {
         let worker_store = store.clone();
         let worker_pending = pending.clone();
         let worker_host = host.clone();
-        burrata_core::rt::spawn(async move {
+        let worker = burrata_core::rt::spawn(async move {
             let perf_trace = std::env::var_os("BURRATA_PERF_TRACE").is_some();
             let mut item_index = 0usize;
             while let Some(item) = receiver.recv().await {
                 let id = item.asset_id;
                 item_index += 1;
                 let lookup_started = std::time::Instant::now();
+                let _guard = media::lock_asset_retag(&id).await;
                 let asset = worker_store.get_asset_by_id(&id).ok().flatten();
                 if perf_trace {
                     eprintln!(
@@ -86,7 +88,8 @@ impl AnalysisManager {
                     let result = async {
                         let settings = worker_store.settings()?;
                         let analysis_started = std::time::Instant::now();
-                        let updated_result = media::analyze_and_retag_asset_with_force(
+                        let updated_result = media::analyze_locked_asset(
+                            &_guard,
                             &asset,
                             &settings,
                             item.force,
@@ -143,7 +146,16 @@ impl AnalysisManager {
             host,
             store,
             pending,
-            sender,
+            sender: Mutex::new(Some(sender)),
+            worker: Mutex::new(Some(worker)),
+        }
+    }
+
+    pub async fn shutdown(&self) {
+        self.sender.lock().unwrap_or_else(|p| p.into_inner()).take();
+        let worker = self.worker.lock().unwrap_or_else(|p| p.into_inner()).take();
+        if let Some(worker) = worker {
+            let _ = worker.await;
         }
     }
 
@@ -211,6 +223,10 @@ impl AnalysisManager {
             pending.insert(hydrated.id.clone());
             if self
                 .sender
+                .lock()
+                .map_err(|_| "Analysis queue unavailable")?
+                .as_ref()
+                .ok_or("Analysis stopped")?
                 .send(AnalysisWorkItem {
                     asset_id: hydrated.id.clone(),
                     force,
@@ -319,6 +335,46 @@ mod event_tests {
         }
     }
 
+    #[tokio::test]
+    async fn shutdown_waits_for_analysis_and_closes_admission() {
+        struct Host;
+        impl AnalysisHost for Host {
+            fn automatic_analysis_allowed(&self, _: &Store) -> bool {
+                true
+            }
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Arc::new(
+            Store::open(
+                &tmp.path().join("analysis.sqlite"),
+                Arc::new(burrata_store::hooks::NoopStoreHooks),
+            )
+            .unwrap(),
+        );
+        let manager = AnalysisManager::new(RecordingEventSink::new(), store, Arc::new(Host));
+        let lock = media::lock_asset_retag("gate").await;
+        manager
+            .sender
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .send(AnalysisWorkItem {
+                asset_id: "gate".into(),
+                force: true,
+            })
+            .unwrap();
+        let shutdown = manager.shutdown();
+        tokio::pin!(shutdown);
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(20), &mut shutdown)
+                .await
+                .is_err()
+        );
+        drop(lock);
+        shutdown.await;
+        assert!(manager.sender.lock().unwrap().is_none());
+    }
     #[test]
     fn progress_events_keep_names_and_payloads() {
         let sink = RecordingEventSink::new();

@@ -31,6 +31,9 @@ pub trait ProviderSessionHost: Send + Sync {
 
 /// Auto-tagger. Jobs and assets are returned serialised.
 pub trait AutoTagHost: Send + Sync {
+    fn shutdown(&self) -> BoxFuture<'_, ()> {
+        Box::pin(async {})
+    }
     fn records(&self) -> Result<Vec<Value>, String>;
     /// Queue a just-downloaded managed asset; false when it is not eligible
     /// or tagging is paused.

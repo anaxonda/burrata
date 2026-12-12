@@ -3,6 +3,9 @@
 use serde_json::{json, Value};
 
 impl crate::AutoTagHost for burrata_engine::autotag::AutoTagger {
+    fn shutdown(&self) -> crate::BoxFuture<'_, ()> {
+        Box::pin(Self::shutdown(self))
+    }
     fn records(&self) -> Result<Vec<Value>, String> {
         Ok(Self::records(self)?
             .into_iter()

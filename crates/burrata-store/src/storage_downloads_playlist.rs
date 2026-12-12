@@ -398,13 +398,27 @@ mod tests {
         assert_eq!(states[0].local_availability, "missing");
         assert_eq!(states[1].asset_id, alternate.id);
 
-        let mut relinked = third.clone();
         let new_path = directory.path().join("relinked.flac");
-        std::fs::write(&new_path, b"relinked copy").unwrap();
-        relinked.path = new_path.to_string_lossy().into_owned();
+        std::fs::write(&new_path, b"third").unwrap();
         let removed = store
-            .remove_missing_downloads_observed(None, || store.save_asset(&relinked).unwrap())
+            .remove_missing_downloads_observed(None, || {
+                // The explicit relink validates ownership and the missing old
+                // path. A snapshot save cannot authorize a path change.
+                store
+                    .locate_missing_track_file(
+                        &third.track.id,
+                        &third.id,
+                        &new_path.to_string_lossy(),
+                        &third.hash,
+                    )
+                    .unwrap();
+                assert!(store.save_asset(&third).is_err());
+            })
             .unwrap();
+        assert_eq!(
+            store.get_asset_by_id(&third.id).unwrap().unwrap().path,
+            new_path.to_string_lossy()
+        );
         assert_eq!(removed, 1);
         assert_eq!(
             store
@@ -422,5 +436,31 @@ mod tests {
         );
         assert!(store.get_track(&first.track.id).unwrap().is_some());
         assert!(store.get_asset_by_id(&first.id).unwrap().is_some());
+    }
+
+    #[test]
+    fn relink_round_trip_invalidates_the_original_download_snapshot() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open_for_test(&directory.path().join("test.sqlite")).unwrap();
+        let stale = downloaded(&store, directory.path(), "round-trip");
+        let other = directory.path().join("other.flac");
+        let original = Path::new(&stale.path);
+        for (from, to) in [(original, other.as_path()), (other.as_path(), original)] {
+            std::fs::rename(from, to).unwrap();
+            store
+                .locate_missing_track_file(
+                    &stale.track.id,
+                    &stale.id,
+                    &to.to_string_lossy(),
+                    &stale.hash,
+                )
+                .unwrap();
+        }
+        assert!(store.save_asset(&stale).is_err());
+        let current = store.get_asset_by_id(&stale.id).unwrap().unwrap();
+        assert_eq!(current.path, stale.path);
+        assert_eq!(current.hash, stale.hash);
+        assert!(current.track.provenance["fileRevision"].is_string());
+        store.save_asset(&current).unwrap();
     }
 }
