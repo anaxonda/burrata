@@ -3525,6 +3525,12 @@ pub fn decode_with_session_and_diagnostics(
                     if is_buffered_audio_relay(&input) {
                         builder = builder.no_proxy();
                     }
+                    #[cfg(target_os = "android")]
+                    {
+                        // reqwest's platform verifier needs JNI initialisation that this
+                        // engine never has; verify against the system CA bundle instead.
+                        builder = android_tls_roots(builder);
+                    }
                     #[cfg(any(test, feature = "test-support"))]
                     {
                         if let Some((address, ca)) =
@@ -4051,6 +4057,25 @@ fn is_remote_transcode(source: &AudioSource) -> bool {
             Some("audio/webm") | Some("audio/mp4")
         )
     })
+}
+
+/// Android: trust exactly the system CAs (`SSL_CERT_FILE`, written from the conscrypt store at
+/// start-up). With no readable bundle the client trusts no roots (fails closed). reqwest's
+/// platform verifier needs JNI initialisation this engine never has.
+#[cfg(any(target_os = "android", test))]
+fn pem_roots(pem: &[u8]) -> Vec<stream_download::http::reqwest::Certificate> {
+    stream_download::http::reqwest::Certificate::from_pem_bundle(pem).unwrap_or_default()
+}
+
+#[cfg(target_os = "android")]
+fn android_tls_roots(
+    builder: stream_download::http::reqwest::ClientBuilder,
+) -> stream_download::http::reqwest::ClientBuilder {
+    let certs = std::env::var_os("SSL_CERT_FILE")
+        .and_then(|path| std::fs::read(path).ok())
+        .map(|pem| pem_roots(&pem))
+        .unwrap_or_default();
+    builder.tls_certs_only(certs)
 }
 
 fn is_buffered_audio_relay(input: &str) -> bool {
@@ -10017,5 +10042,19 @@ mod validation_handoff_diagnostic {
         }
         let report = snapshot(&trials, &safeguards, &unguarded, true);
         eprintln!("{}", serde_json::to_string(&report).unwrap());
+    }
+}
+
+#[cfg(test)]
+mod android_tls_roots_tests {
+    use super::pem_roots;
+
+    #[test]
+    fn an_unreadable_or_empty_ca_bundle_trusts_nothing() {
+        assert!(pem_roots(b"").is_empty());
+        assert!(pem_roots(b"not a pem file").is_empty());
+        assert!(
+            pem_roots(b"-----BEGIN CERTIFICATE-----\n!!!\n-----END CERTIFICATE-----\n").is_empty()
+        );
     }
 }
