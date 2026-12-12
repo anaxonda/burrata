@@ -133,7 +133,8 @@ impl FileCredentialStore {
             Err(error) if self.external_key.is_some() => {
                 // Migration: the file may still be under the legacy key file.
                 let legacy = std::fs::read(&self.key_path).map_err(|_| error.clone())?;
-                let unbound = UnboundKey::new(&CHACHA20_POLY1305, &legacy).map_err(|_| error.clone())?;
+                let unbound =
+                    UnboundKey::new(&CHACHA20_POLY1305, &legacy).map_err(|_| error.clone())?;
                 let map = Self::decrypt(&data, &LessSafeKey::new(unbound)).map_err(|_| error)?;
                 self.save(&map)?;
                 let _ = std::fs::remove_file(&self.key_path);
@@ -150,7 +151,9 @@ impl FileCredentialStore {
         let mut buffer = data[header..].to_vec();
         let plain = key
             .open_in_place(nonce, Aad::from(MAGIC), &mut buffer)
-            .map_err(|_| "the credentials file cannot be decrypted (wrong key or damaged file)".to_owned())?;
+            .map_err(|_| {
+                "the credentials file cannot be decrypted (wrong key or damaged file)".to_owned()
+            })?;
         serde_json::from_slice(plain).map_err(|_| "the credentials file is damaged".to_owned())
     }
 
@@ -291,11 +294,20 @@ mod tests {
         legacy.set("lidarr", "legacy-secret").unwrap();
         assert!(legacy.key_path.exists());
         let external = FileCredentialStore::new(path.clone()).with_external_key(vec![7u8; 32]);
-        assert_eq!(external.get("lidarr").unwrap().as_deref(), Some("legacy-secret"));
-        assert!(!legacy.key_path.exists(), "the key file is removed after migration");
+        assert_eq!(
+            external.get("lidarr").unwrap().as_deref(),
+            Some("legacy-secret")
+        );
+        assert!(
+            !legacy.key_path.exists(),
+            "the key file is removed after migration"
+        );
         // Now readable only with the external key.
         let again = FileCredentialStore::new(path.clone()).with_external_key(vec![7u8; 32]);
-        assert_eq!(again.get("lidarr").unwrap().as_deref(), Some("legacy-secret"));
+        assert_eq!(
+            again.get("lidarr").unwrap().as_deref(),
+            Some("legacy-secret")
+        );
         let wrong = FileCredentialStore::new(path).with_external_key(vec![8u8; 32]);
         assert!(wrong.get("lidarr").is_err());
         external.set("jellyfin", "x").unwrap();
