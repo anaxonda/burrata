@@ -18,7 +18,7 @@ const resolved = new Map<string, Promise<string | null>>();
 let running = 0;
 const waiting: Array<() => void> = [];
 
-/** The host-resolved logo of one station, cached; at most three lookups run at once so a long station list
+/** The host-resolved logo of one station, cached; one lookup runs at a time (the host allows each eight seconds including its own queue, so parallel ones starve) so a long station list
  *  does not flood the host. */
 export function resolveStationLogo(stationId: string): Promise<string | null> {
   const known = resolved.get(stationId);
@@ -31,7 +31,7 @@ export function resolveStationLogo(stationId: string): Promise<string | null> {
         .catch(() => done(null))
         .finally(() => { running -= 1; waiting.shift()?.(); });
     };
-    if (running < 3) start(); else waiting.push(start);
+    if (running < 1) start(); else waiting.push(start);
   });
   resolved.set(stationId, task);
   task.then(image => { if (!image) resolved.delete(stationId); });

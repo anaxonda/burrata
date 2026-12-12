@@ -38,10 +38,10 @@ describe("resolved station logos", () => {
     await Promise.resolve();
     expect(await resolveStationLogo("s2")).toBe("data:image/png;base64,BB");
   });
-  it("runs at most three lookups at once", async () => {
+  it("runs one lookup at a time", async () => {
     let active = 0, peak = 0;
     call.mockImplementation(() => { active++; peak = Math.max(peak, active); return new Promise(r => setTimeout(() => { active--; r("data:image/png;base64,AA"); }, 5)); });
     await Promise.all(["a", "b", "c", "d", "e", "f"].map(resolveStationLogo));
-    expect(peak).toBeLessThanOrEqual(3);
+    expect(peak).toBeLessThanOrEqual(1);
   });
 });
