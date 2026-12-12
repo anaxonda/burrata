@@ -64,8 +64,8 @@ cfg=(--prefix="$work/ffinst" --enable-cross-compile --target-os=android --arch=a
 cpv="$(lock "d['fpcalc']['version']")"
 cp_tar="$(fetch chromaprint "$(lock "d['fpcalc']['upstream']")" "$(lock "d['fpcalc']['sha256']")")"; unpack chromaprint "$cp_tar"
 cmake -S "$work/chromaprint" -B "$work/chromaprint-build" -G "Unix Makefiles" \
-  -DCMAKE_TOOLCHAIN_FILE="$NDK_HOME/build/cmake/android.toolchain.cmake" -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-$API \
-  -DCMAKE_BUILD_TYPE=Release -DBUILD_TOOLS=OFF -DBUILD_TESTS=OFF -DBUILD_SHARED_LIBS=OFF -DFFT_LIB=kissfft \
+  -DCMAKE_TOOLCHAIN_FILE="$NDK_HOME/build/cmake/android.toolchain.cmake" -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-$API \
+  -DCMAKE_BUILD_TYPE=Release -DBUILD_TOOLS=OFF -DBUILD_TESTS=OFF -DBUILD_SHARED_LIBS=OFF -DFFT_LIB=kissfft -DKISSFFT_SOURCE_DIR="$work/chromaprint/src/3rdparty/kissfft" \
   -DCMAKE_INSTALL_PREFIX="$work/cpinst" >"$work/chromaprint-configure.log" 2>&1 || { tail -20 "$work/chromaprint-configure.log"; exit 1; }
 cmake --build "$work/chromaprint-build" -j"$jobs" --target install >/dev/null
 export PKG_CONFIG_PATH="$work/ffinst/lib/pkgconfig:$prefix/lib/pkgconfig"
