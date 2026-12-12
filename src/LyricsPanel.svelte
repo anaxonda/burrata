@@ -299,9 +299,17 @@
   $effect(() => {
     const active = activeLine, content = lyrics, container = lyricScroll;
     if (active < 0 || !container || content?.status !== "synced" || lyricsSearchQuery.trim()) return;
+    const inTab = inlineRequested && !fullscreen;
     void tick().then(() => {
       const line = lineNodes[active];
-      if (line && lyricScroll === container && typeof container.scrollTo === "function") container.scrollTo({ top: Math.max(0, line.offsetTop - container.offsetTop - container.clientHeight * 0.4), behavior: "smooth" });
+      if (!line || lyricScroll !== container) return;
+      const tab = inTab && container.closest<HTMLElement>('[role="tabpanel"]');
+      if (tab) {
+        const top = tab.scrollTop + line.getBoundingClientRect().top - tab.getBoundingClientRect().top;
+        tab.scrollTo?.({ top: Math.max(0, top - tab.clientHeight * 0.4), behavior: "smooth" });
+        return;
+      }
+      if (typeof container.scrollTo === "function") container.scrollTo({ top: Math.max(0, line.offsetTop - container.offsetTop - container.clientHeight * 0.4), behavior: "smooth" });
     });
   });
 

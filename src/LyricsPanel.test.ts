@@ -22,6 +22,16 @@ function render(result: CurrentTrackLyrics, absolutePosition = 0, extra: Record<
 }
 
 describe("LyricsPanel", () => {
+  it("follows synchronized lines in the phone tab itself", async () => {
+    const { target } = render({ status: "synced", provider: "lrclib",
+      lines: [{ id: "a", timeSeconds: 10, text: "Current cue" }] }, 15, { inlineRequested: true });
+    target.setAttribute("role", "tabpanel");
+    target.scrollTo = vi.fn();
+    await settle();
+    expect(target.querySelector("p.active")?.textContent).toBe("Current cue");
+    expect(target.scrollTo).toHaveBeenCalledWith({ top: 0, behavior: "smooth" });
+  });
+
   it("selects a synced YouTube transcript for the exact playing video and switches back to song lyrics", async () => {
     const invoke = vi.fn(async () => ({ language: "en", automatic: true, lines: [
       { id: "caption-1", timeSeconds: 39, text: "First caption" },

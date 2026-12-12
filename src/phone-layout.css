@@ -205,7 +205,7 @@
 .app-shell.phone .table-tools.phone-sheet-open details,
 .app-shell.phone .search-toolbar.phone-sheet-open details { position: static; }
 .app-shell.phone .table-tools.phone-sheet-open details > .dropdown-menu,
-.app-shell.phone .search-toolbar.phone-sheet-open details > .dropdown-menu { position: static; width: 100%; box-shadow: none; }
+.app-shell.phone .search-toolbar.phone-sheet-open details > .dropdown-menu { position: static; width: 100%; box-shadow: none; max-height: none; overflow: visible; }
 .app-shell.phone .table-tools.phone-sheet-open > small,
 .app-shell.phone .search-toolbar.phone-sheet-open > small { display: none; }
 .app-shell.phone .phone-sheet-scrim { display: block; position: fixed; z-index: 58; inset: 0; width: auto; height: auto; padding: 0; border: 0; border-radius: 0; background: #0009; }
@@ -441,12 +441,31 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 .app-shell.phone.phone-np .phone-player-tabs .phone-sheet-handle,
 .app-shell.phone.phone-np .phone-player-tabs .panel-resize { display: none; }
 .app-shell.phone.phone-np .phone-player-tabs .playing-info { width: 100%; box-sizing: border-box; }
-.app-shell.phone.phone-np .phone-player-tabs .playback-queue-panel { overflow-y: auto; }
-.app-shell.phone.phone-np .phone-player-tabs .queue-content { min-height: 96px; }
+.app-shell.phone.phone-np .phone-player-tabs .playback-queue-panel { overflow-y: auto; overscroll-behavior-y: contain; }
+.app-shell.phone.phone-np .phone-player-tabs .queue-content { flex: none; overflow: visible; }
 .app-shell.phone.phone-np .phone-player-tabs .lyrics-panel { padding: 12px; }
 
+/* The page or tab owns the swipe, including over long text and lists. */
+.app-shell.phone .release-tracklist,
+.app-shell.phone .soulseek-folder-track-list,
+.app-shell.phone .share-panel .share-clients,
+.app-shell.phone .recording-information ul,
+.app-shell.phone .playing-info .played-dates,
+.phone-player-tabs .lyrics-panel:not(.fullscreen) :is(.lyrics-scroll, .lyrics-unsynced, .lyric-candidates) {
+  max-height: none;
+  overflow: visible;
+}
+
+/* Virtual rows need a viewport. Let swipes at its ends continue up the page. */
+.app-shell.phone .track-list-viewport.virtualized { overscroll-behavior-y: auto; }
+
+.app-shell.phone :is(.note-dialog, .note-popover, .info-search, .share-panel, .download-sheet,
+  .release-menu-content, .player-overflow-menu, .source-picker-options, .search-history-menu, .artist-search-suggestions) {
+  overscroll-behavior-y: contain;
+}
+
 @media (max-height: 580px) {
-  .app-shell.phone.phone-np > footer.player { overflow-y: auto; justify-content: flex-start; }
+  .app-shell.phone.phone-np > footer.player { overscroll-behavior-y: contain; overflow-y: auto; justify-content: flex-start; }
   .app-shell.phone.phone-np.np-expanded { --np-tabs: 42dvh; --np-art: 48px; }
 }
 
