@@ -49,8 +49,9 @@
   export type SearchTrackActions = { catalogAlternatives?: { label: string; title: string; subtitle?: string | null; play: () => void }[]; trackForQueue: () => Track; checkChapters?: () => void; showRecordingCredits?: () => void };
   type RecordingCredits = { classicalWork: unknown; recordingRelations: unknown };
 
+  const phone = $derived(isPhone());
   // The compact track plus its one-pixel divider is the estimated row.
-  const searchTrackHeight = 63;
+  const searchTrackHeight = $derived(phone ? 56 : 63);
 
   const DEFAULT_SOURCES: Source[] = [
     { id: "library", name: "My library" }, { id: "musicbrainz", name: "MusicBrainz" }, { id: "discogs", name: "Discogs" }, { id: "monochrome", name: "Monochrome", kinds: ["track", "artist", "album"] },
@@ -139,7 +140,6 @@
   let searchHistory = $state<SearchHistoryEntry[]>([]);
   let searchHistoryOpen = $state(false);
   // Phone layout: one Filters sheet holds scope, sources, result type, sort and the loaded-track options.
-  const phone = $derived(isPhone());
   let filtersOpen = $state(false);
   const PHONE_PREVIEW_ROWS = 5;
   let expandedGroups = $state<Record<string, boolean>>({});
@@ -2078,6 +2078,8 @@
       if (row.track && chapters.length) publishInspectedChapters(row, row.track, candidate);
     } catch { if (request === generation) chaptersByRow = { ...chaptersByRow, [id]: "unavailable" }; }
   }
+  const coverageNeedsAttention = $derived(displayedSources.some(({ id }) =>
+    errors[id] || warnings[id]?.length || cursors[id] || overflowRows[id]?.length || statuses[id]?.endsWith("…")));
 </script>
 
 {#snippet peerFolderFiles(folder: SoulseekFolder)}
@@ -2153,8 +2155,26 @@
   {/if}
   {#if filtersOpen}<button type="button" class="phone-sheet-scrim" aria-label="Close filters" onclick={() => filtersOpen = false}></button>{/if}
   {#if navigationNotice}<p role="status" class="navigation-notice">{navigationNotice}</p>{/if}
+  {#snippet sourceCoverage()}
+          {#if submitted && displayedSources.length}
+            <details class="catalog-coverage">
+              <summary>Source status{Object.values(statuses).some(status => status.includes("Searching") || status === "Loading more…") ? " · searching" : ""}{displayedSources.some(provider => Boolean(errors[provider.id])) ? " · some sources unavailable" : ""}</summary>
+              <ul>
+                {#each displayedSources as provider (provider.id)}
+                  <li>
+                    <span>{provider.name} · {statuses[provider.id] ?? "Ready"}</span>
+                    {#if errors[provider.id]}<span class="notice error">{errors[provider.id]}</span><button onclick={() => void runSearch(provider.id)}>Retry {provider.name}</button>{/if}
+                    {#each warnings[provider.id] ?? [] as warning}<span class="notice">{warning}</span>{/each}
+                    {#if cursors[provider.id] || overflowRows[provider.id]?.length}<button disabled={statuses[provider.id] === "Loading more…" || statuses[provider.id]?.includes("Searching")} onclick={() => void runSearch(provider.id)}>More from {provider.name}</button>{/if}
+                  </li>
+                {/each}
+              </ul>
+            </details>
+          {/if}
+  {/snippet}
   <div class="search-toolbar" class:phone-sheet-open={filtersOpen}>
   <div class="phone-sheet-head"><strong>Filters</strong><button type="button" onclick={() => filtersOpen = false}>Done</button></div>
+  {#if phone && !coverageNeedsAttention}{@render sourceCoverage()}{/if}
   <div class="primary-controls-toolbar">
   <div class="scope-controls">
     <div class="search-mode section-switcher" role="group" aria-label="Search scope">
@@ -2257,31 +2277,16 @@
         {playingTrack} {bufferingTrack} {playingTrackId} {bufferingTrackId} {paused} />
     </section>
   {/if}
-  {#snippet sourceCoverage()}
-          {#if submitted && displayedSources.length}
-            <details class="catalog-coverage">
-              <summary>Source status{Object.values(statuses).some(status => status.includes("Searching") || status === "Loading more…") ? " · searching" : ""}{displayedSources.some(provider => Boolean(errors[provider.id])) ? " · some sources unavailable" : ""}</summary>
-              <ul>
-                {#each displayedSources as provider (provider.id)}
-                  <li>
-                    <span>{provider.name} · {statuses[provider.id] ?? "Ready"}</span>
-                    {#if errors[provider.id]}<span class="notice error">{errors[provider.id]}</span><button onclick={() => void runSearch(provider.id)}>Retry {provider.name}</button>{/if}
-                    {#each warnings[provider.id] ?? [] as warning}<span class="notice">{warning}</span>{/each}
-                    {#if cursors[provider.id] || overflowRows[provider.id]?.length}<button disabled={statuses[provider.id] === "Loading more…" || statuses[provider.id]?.includes("Searching")} onclick={() => void runSearch(provider.id)}>More from {provider.name}</button>{/if}
-                  </li>
-                {/each}
-              </ul>
-            </details>
-          {/if}
-  {/snippet}
   {#if phone}
-    {@render sourceCoverage()}
+    {#if coverageNeedsAttention}{@render sourceCoverage()}{/if}
     {#if submitted && !phoneGroups.length && displayedSources.every(provider => statuses[provider.id] === "Complete")}
       <p class="search-empty">No results from the selected sources.</p>
     {/if}
   {/if}
   {#each resultSections as source (source.id)}
       {@const rows = source.rows}
+      {@const preview = phone && kind === "all" && rows.length > PHONE_PREVIEW_ROWS
+        && (phoneGroups.length > 1 || rows[0]?.kind !== "track")}
       {@const groupId = `search-results-${source.id.replace(/[^a-zA-Z0-9_-]/g, "-")}`}
       {@const sourceStatus = statuses[source.id] ?? "Ready"}
       {@const searchingSoulseek = source.id === "soulseek" && (sourceStatus === "Searching…" || sourceStatus === "Searching Soulseek…")}
@@ -2302,7 +2307,7 @@
         {#if errors[source.id]}<p class="notice error">{errors[source.id]} <button onclick={() => void runSearch(source.id)}>Retry</button></p>{/if}
         {#each warnings[source.id] ?? [] as warning}<p class="notice">{warning}</p>{/each}
         {#if rows.length}
-          <VirtualResults items={phone && kind === "all" && !expandedGroups[source.id] ? rows.slice(0, PHONE_PREVIEW_ROWS) : rows} itemKey={resultKey} estimateHeight={(row) => row.track ? searchTrackHeight + 1 : 76} scrollKey={`${searchMode}:${sourceChoice}:${kind}:${submitted}:${effectiveSort}:${effectiveDirection}:${minimumDuration}:${maximumDuration}:${downloadAvailability}`} regionKey={source.id} scrollRootSelector=".search-content">
+          <VirtualResults items={preview && !expandedGroups[source.id] ? rows.slice(0, PHONE_PREVIEW_ROWS) : rows} itemKey={resultKey} estimateHeight={(row) => row.track ? searchTrackHeight + 1 : 76} scrollKey={`${searchMode}:${sourceChoice}:${kind}:${submitted}:${effectiveSort}:${effectiveDirection}:${minimumDuration}:${maximumDuration}:${downloadAvailability}`} regionKey={source.id} scrollRootSelector=".search-content">
           {#snippet children(row, _index)}
             {@const track = row.track}
             {@const dateLabel = searchMode === "online" ? searchDates(row).label : ""}
@@ -2392,7 +2397,7 @@
             </article>
           {/snippet}
           </VirtualResults>
-          {#if phone && kind === "all" && rows.length > PHONE_PREVIEW_ROWS}
+          {#if preview}
             <button type="button" class="phone-see-all" aria-expanded={Boolean(expandedGroups[source.id])} onclick={() => expandedGroups = { ...expandedGroups, [source.id]: !expandedGroups[source.id] }}>{expandedGroups[source.id] ? "Show fewer" : `See all ${rows.length}`}</button>
           {/if}
         {:else if mergedMode && submitted && displayedSources.length && displayedSources.every(provider => statuses[provider.id] === "Complete")}<p class="search-empty">No results from the selected sources.</p>
