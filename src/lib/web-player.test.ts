@@ -53,7 +53,7 @@ describe("installWebPlayer", () => {
   it("resumes an owner's own saved session paused and offers another device's session", async () => {
     vi.stubGlobal("Audio", FakeAudio);
     const session = { queue: [track], index: 0, position: 7, repeat: "off", shuffle: false, volume: 1 };
-    const other = { deviceId: "phone", deviceName: "Chrome on Android", updatedAt: "now", session: { ...session, position: 20 } };
+    const other = { deviceId: "phone", deviceName: "Chrome on Android", updatedAt: new Date().toISOString(), session: { ...session, position: 20 } };
     const http = fakeHttp({ session }, other);
     const player = await installWebPlayer(http as never, { guest: false, storage: new MemoryStorage() as never });
     expect(http.setPlayback).toHaveBeenCalledWith(player.output);
@@ -94,4 +94,47 @@ describe("installWebPlayer", () => {
     const again = await installWebPlayer(fakeHttp() as never, { guest: true, storage: storage as never });
     expect(again.backend.snapshot().trackId).toBe("t1");
   });
+});
+
+it("rejects stale, malformed, withdrawn and own offers even from an older server", async () => {
+  vi.stubGlobal("Audio", FakeAudio);
+  const storage = new MemoryStorage();
+  const deviceId = browserDeviceId(storage as never);
+  const other = { deviceId: "remote", updatedAt: new Date().toISOString(), session: { queue: [track], index: 0, offerClosed: false } };
+  const player = await installWebPlayer(fakeHttp(null, other) as never, { guest: false, storage: storage as never });
+  expect(await player.otherSession()).toEqual(other);
+  other.deviceId = deviceId;
+  expect(await player.otherSession()).toBeNull();
+  other.deviceId = "remote";
+  other.session.offerClosed = true;
+  expect(await player.otherSession()).toBeNull();
+  other.session.offerClosed = false;
+  other.updatedAt = new Date(Date.now() - 300_000).toISOString();
+  expect(await player.otherSession()).toBeNull();
+  other.updatedAt = "invalid";
+  expect(await player.otherSession()).toBeNull();
+  player.disconnect();
+});
+
+it("does not republish paused restore and withdraws the active offer on pagehide", async () => {
+  vi.stubGlobal("Audio", FakeAudio);
+  vi.useFakeTimers();
+  const session = { queue: [track] as never, index: 0, position: 7, repeat: "off" as const, shuffle: false, volume: 1 };
+  const echo = { session: { ...session, offerId: "" }, deviceId: "alias", updatedAt: new Date().toISOString() };
+  const http = fakeHttp({ session }, echo);
+  const player = await installWebPlayer(http as never, { guest: false, storage: new MemoryStorage() as never });
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(http.calls.filter(c => c.tool === "session_save")).toHaveLength(0);
+  await player.backend.adopt(session, true);
+  await vi.advanceTimersByTimeAsync(2000);
+  const offerId = (http.calls.find(c => c.tool === "session_save")!.args.session as { offerId: string }).offerId;
+  expect(offerId).toBeTruthy();
+  echo.session.offerId = offerId;
+  expect(await player.otherSession()).toBeNull();
+  await player.backend.command({ action: "pause" });
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(http.calls[http.calls.length - 1].args.session).toMatchObject({ offerId });
+  window.dispatchEvent(new Event("pagehide"));
+  expect(http.callTool).toHaveBeenCalledWith("session_save", { deviceId: player.deviceId, session: { withdrawOfferId: offerId } }, true);
+  player.disconnect();
 });

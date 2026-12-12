@@ -121,6 +121,7 @@ fn caption_channel_artist(track: &Track, fields: &Value) -> Option<String> {
         &fields["channelName"],
         &provenance["uploader"],
         &provenance["channel"],
+        &provenance["channelName"],
     ]
     .into_iter()
     .filter_map(|value| value.as_str())
@@ -176,7 +177,8 @@ pub fn extractor_music_fields(info: &Value) -> Option<Value> {
     if let Some(url) = best_https_thumbnail(&info["thumbnail"], &info["thumbnails"]) {
         fields.insert("artworkUrl".into(), json!(url));
     }
-    (fields.len() > 1).then(|| Value::Object(fields))
+    // Even an ID alone can corroborate the saved video's channel.
+    Some(Value::Object(fields))
 }
 
 fn blank(value: &Option<String>) -> bool {
@@ -250,8 +252,36 @@ pub fn fill_track(track: &mut Track, candidate: &Candidate, captured_at: &str) -
             sources.push((name, "extractor"));
         }
     }
+    // Keep exact-video evidence even for composer captions that cannot
+    // supply a display artist. Never replace an existing channel or runtime.
+    let mut evidence_changed = false;
+    if crate::youtube_enrichment::needs_enrichment(track) {
+        if let Some(channel) = clean(&fields["channelName"], 256) {
+            if crate::youtube_enrichment::Subject::from_track(track)
+                .channel
+                .is_empty()
+            {
+                if !track.provenance.is_object() {
+                    track.provenance = json!({});
+                }
+                track.provenance["channelName"] = json!(channel);
+                evidence_changed = true;
+            }
+        }
+        if track.duration_seconds.is_none()
+            && track.provenance["manualFields"]["durationSeconds"] != true
+        {
+            if let Some(duration) = candidate
+                .duration_seconds
+                .filter(|d| d.is_finite() && *d > 0.0)
+            {
+                track.duration_seconds = Some(duration);
+                evidence_changed = true;
+            }
+        }
+    }
     if sources.is_empty() {
-        return false;
+        return evidence_changed;
     }
     if !track.provenance.is_object() {
         track.provenance = json!({});
@@ -278,7 +308,12 @@ pub fn update_saved_row(store: &crate::storage::Store, candidate: &Candidate) {
         return;
     };
     if fill_track(&mut row, candidate, &chrono::Utc::now().to_rfc3339()) {
-        let _ = store.cache_track(&row);
+        if store.cache_track(&row).is_err() {
+            return;
+        }
+    }
+    if crate::youtube_enrichment::needs_enrichment(&row) {
+        crate::youtube_enrichment_runner::request(&row.id);
     }
 }
 
@@ -604,6 +639,49 @@ mod tests {
     }
 
     #[test]
+    fn metadata_regression_composer_caption_retains_evidence_on_reload() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = crate::test_support::open_store(&dir.path().join("test.sqlite")).unwrap();
+        let mut row = autoplay_track();
+        row.provenance = json!({});
+        store.save_library_tracks(&[row.clone()]).unwrap();
+        let mut candidate =
+            candidate_for(&json!({"id":row.provider_id,"channel":"Daniil Trifonov"}));
+        candidate.duration_seconds = Some(215.0);
+        update_saved_row(&store, &candidate);
+        let saved = store.get_track(&row.id).unwrap().unwrap();
+        let subject = crate::youtube_enrichment::Subject::from_track(&saved);
+        assert!(saved.artist.is_empty());
+        assert_eq!(subject.channel, "Daniil Trifonov");
+        assert_eq!(subject.duration_seconds, Some(215.0));
+    }
+
+    #[test]
+    fn metadata_regression_id_only_extraction_uses_stored_channel() {
+        let mut row = caption_row("Goran Bregović - Ederlezi");
+        row.provider_id = "h1hFfuTJDp4".into();
+        row.id = format!("youtube:{}", row.provider_id);
+        row.provenance = json!({"remotePlaylist":true,"channelName":"Goran Bregovic"});
+        let candidate = Candidate {
+            id: row.id.clone(),
+            provider: "youtube".into(),
+            source_metadata: Some(
+                json!({"resolvedProviderId":row.provider_id,FIELDS_KEY:extractor_music_fields(&json!({"id":row.provider_id}))}),
+            ),
+            ..Default::default()
+        };
+        let mut unrelated = row.clone();
+        unrelated.provenance["channelName"] = json!("Record Label");
+        assert!(!fill_track(&mut unrelated, &candidate, "now"));
+        assert!(fill_track(&mut row, &candidate, "now"));
+        assert_eq!(row.artist, "Goran Bregović");
+        assert_eq!(
+            row.provenance["fieldSources"]["artist"]["basis"],
+            "captionChannelMatch"
+        );
+    }
+
+    #[test]
     fn extractor_channel_feeds_the_caption_fallback() {
         let only_channel = extractor_music_fields(
             &json!({"id":"mhxysxREVlc","channel":"Goran Bregovic","uploader":"Other"}),
@@ -614,7 +692,10 @@ mod tests {
             extractor_music_fields(&json!({"id":"mhxysxREVlc","uploader":"Goran Bregovic"}))
                 .unwrap();
         assert_eq!(uploader["channelName"], "Goran Bregovic");
-        assert!(extractor_music_fields(&json!({"id":"mhxysxREVlc"})).is_none());
+        assert_eq!(
+            extractor_music_fields(&json!({"id":"mhxysxREVlc"})),
+            Some(json!({"videoId":"mhxysxREVlc"}))
+        );
         let mut row = caption_row("Goran Bregovi\u{107} - Ederlezi - (audio) - 1988");
         row.provenance = json!({"sourceKind": "audioSearch"});
         let candidate = Candidate {

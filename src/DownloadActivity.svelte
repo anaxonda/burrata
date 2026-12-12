@@ -6,6 +6,7 @@
 
   let {
     jobs,
+    serverOnly = false,
     onClose,
     onRefresh,
     onCancel,
@@ -18,6 +19,7 @@
     onVisiblePaths,
   }: {
     jobs: DownloadJob[];
+    serverOnly?: boolean;
     onClose: () => void;
     onRefresh: () => void;
     onCancel: (jobId: string) => void;
@@ -101,7 +103,7 @@
 
 <aside class="download-activity" aria-label="Download activity">
   <header class="activity-header">
-    <div><p class="eyebrow">QUEUE</p><h2>Download activity <span>{jobs.length}</span></h2></div>
+    <div><p class="eyebrow">QUEUE</p><h2>Download activity {#if !serverOnly}<span>{jobs.length}</span>{/if}</h2></div>
     <div class="header-controls">
       {#if onViewAll}<button class="view-all" aria-label="View all downloads" onclick={onViewAll}>View all</button>{/if}
       <button class="refresh" aria-label="Refresh downloads" title="Refresh" onclick={onRefresh}>↻</button>
@@ -109,8 +111,9 @@
     </div>
   </header>
 
-  <ServerDownloads />
   <div class="activity-list" bind:this={activityList}>
+    <ServerDownloads />
+    {#if !serverOnly}
     {#each jobs as job (job.id)}
       <article use:observeJob={job.id} class="activity-job" class:failed={job.state === "failed"}>
         <strong class="job-title">{title(job)}</strong>
@@ -151,6 +154,7 @@
     {:else}
       <div class="activity-empty"><span aria-hidden="true">↓</span><strong>No downloads yet</strong><p>Downloads you start will appear here.</p></div>
     {/each}
+    {/if}
   </div>
 </aside>
 

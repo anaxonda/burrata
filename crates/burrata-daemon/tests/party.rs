@@ -1,7 +1,6 @@
 //! Party mode (item 73c) end to end on the embedded server: start, join
 //! without an account, limits and attribution enforced server-side, vote to
-//! skip, block, end, and that ordinary guests cannot add. No audio is played
-//! (volume 0, and only when an output device exists).
+//! skip, block, end, and that ordinary guests cannot add. The test process uses a null output.
 #![cfg(not(windows))]
 use burrata_core::models::{LocalAsset, Track};
 use burrata_daemon::{
@@ -20,6 +19,7 @@ use std::{path::Path, sync::Arc, time::Duration};
 /// own listener is never used), standing in for the desktop's ServiceCtx.
 async fn host_services(dir: &Path) -> RunningDaemon {
     let mut config = DaemonConfig::new(dir.to_path_buf());
+    burrata_engine::native_output::use_null_output_for_tests();
     config.start_playback = true;
     start(config).await.unwrap()
 }
@@ -505,48 +505,52 @@ async fn a_party_runs_from_link_to_end_with_server_side_limits() {
         .unwrap();
     assert_eq!(saved["explicitFilter"], true);
 
-    // Vote to skip: threshold 2 triggers the skip. Needs something playing, so
-    // start the current track silently (volume 0); without an output device the
-    // engine cannot start and this part is skipped.
+    let (_, idle) = net.cookie_call(&ann, "party_vote_skip", json!({})).await;
+    assert_eq!(error_code(&idle), "NOT_FOUND", "{idle}");
+    // Exercise volume and selection against the null output without opening a device.
     let engine = source.service.ctx.playback.as_ref().expect("engine");
-    let _ = engine
+    engine
         .execute(json!({"action": "volume", "volume": 0.0}))
-        .await;
-    let _ = engine
+        .await
+        .unwrap();
+    engine
         .execute(json!({"action": "select", "index": 0}))
+        .await
+        .unwrap();
+    // A logged-out guest's vote cannot combine with Ann's to trigger a skip.
+    let (_, _, leaving) = net.join(&code, "Lee", "client-lee-00001").await;
+    let (_, vote) = net
+        .cookie_call(&leaving, "party_vote_skip", json!({}))
         .await;
-    let mut playing = false;
-    for _ in 0..30 {
-        let (_, _, status) = engine.queue_position();
-        if status != "idle" {
-            playing = true;
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    if playing {
-        let before = engine.queue_position().0[engine.queue_position().1].clone();
-        let (_, first) = net.cookie_call(&ann, "party_vote_skip", json!({})).await;
-        assert_eq!(result(&first)["skipped"], false, "{first}");
-        assert_eq!(result(&first)["votes"], 1);
-        assert_eq!(result(&first)["needed"], 2);
-        let (_, again) = net.cookie_call(&ann, "party_vote_skip", json!({})).await;
-        assert_eq!(result(&again)["votes"], 1, "a guest's vote counts once");
-        let (_, second) = net.cookie_call(&bob, "party_vote_skip", json!({})).await;
-        assert_eq!(result(&second)["skipped"], true, "{second}");
-        let (entries, index, _) = engine.queue_position();
-        assert_ne!(entries[index], before, "the vote moved playback on");
-        // Skipping off refuses votes.
-        net.owner(&owner, "set_party_settings", json!({"skipMode": "off"}))
-            .await;
-        let (_, off) = net.cookie_call(&ann, "party_vote_skip", json!({})).await;
-        assert_eq!(error_code(&off), "PERMISSION_DENIED", "{off}");
-        let _ = engine.execute(json!({"action": "pause"})).await;
-    } else {
-        eprintln!("vote-skip step skipped: the engine could not start without an output device");
-        let (_, idle) = net.cookie_call(&ann, "party_vote_skip", json!({})).await;
-        assert_eq!(error_code(&idle), "NOT_FOUND", "{idle}");
-    }
+    assert_eq!(result(&vote)["votes"], 1);
+    let logout = net
+        .http
+        .post(net.url("/v1/web/logout"))
+        .header("x-burrata-request", "1")
+        .header("origin", base(&host))
+        .header("cookie", leaving)
+        .send()
+        .await
+        .unwrap();
+    assert!(logout.status().is_success());
+    let before = engine.queue_position().0[engine.queue_position().1].clone();
+    let (_, first) = net.cookie_call(&ann, "party_vote_skip", json!({})).await;
+    assert_eq!(result(&first)["skipped"], false, "{first}");
+    assert_eq!(result(&first)["votes"], 1);
+    assert_eq!(host.status()["partyGuests"], 2);
+    assert_eq!(result(&first)["needed"], 2);
+    let (_, again) = net.cookie_call(&ann, "party_vote_skip", json!({})).await;
+    assert_eq!(result(&again)["votes"], 1, "a guest's vote counts once");
+    let (_, second) = net.cookie_call(&bob, "party_vote_skip", json!({})).await;
+    assert_eq!(result(&second)["skipped"], true, "{second}");
+    let (entries, index, _) = engine.queue_position();
+    assert_ne!(entries[index], before, "the vote moved playback on");
+    // Skipping off refuses votes.
+    net.owner(&owner, "set_party_settings", json!({"skipMode": "off"}))
+        .await;
+    let (_, off) = net.cookie_call(&ann, "party_vote_skip", json!({})).await;
+    assert_eq!(error_code(&off), "PERMISSION_DENIED", "{off}");
+    let _ = engine.execute(json!({"action": "pause"})).await;
 
     // Block Ann: her token dies at once, open event streams end, she cannot come back.
     let events = net
@@ -670,5 +674,79 @@ async fn party_guests_do_not_survive_a_restart_of_the_host() {
     let (status, _, _) = net.join(&code, "Ann", "client-ann-00002").await;
     assert_ne!(status, 200);
     again.stop().await;
+    source.shutdown().await;
+}
+
+#[tokio::test]
+async fn speakerless_start_leaves_no_party_or_settings() {
+    let dir = tempfile::tempdir().unwrap();
+    let shared = tempfile::tempdir().unwrap();
+    let mut config = DaemonConfig::new(dir.path().to_owned());
+    config.start_playback = true;
+    config.speakers = false;
+    let source = start(config).await.unwrap();
+    let host = share(&source, shared.path()).await.unwrap();
+    let net = Net {
+        host: &host,
+        http: client(shared.path()),
+    };
+    let owner = owner_token(&host, &net.http).await;
+    let reply = net
+        .owner(&owner, "party_start", json!({"queueLimit": 4}))
+        .await;
+    assert_eq!(error_code(&reply), "UNSUPPORTED");
+    assert!(error_message(&reply).contains("playback"));
+    assert_eq!(host.status()["party"], false);
+    assert!(source
+        .service
+        .ctx
+        .store
+        .get_json_preference("party.settings.v1")
+        .unwrap()
+        .is_none());
+    host.stop().await;
+    source.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn concurrent_host_next_and_guest_append_attribute_only_the_guest_occurrence() {
+    let dir = tempfile::tempdir().unwrap();
+    let shared = tempfile::tempdir().unwrap();
+    let source = host_services(dir.path()).await;
+    let host = share(&source, shared.path()).await.unwrap();
+    let net = Net {
+        host: &host,
+        http: client(shared.path()),
+    };
+    let owner = owner_token(&host, &net.http).await;
+    let started = net
+        .owner(&owner, "party_start", json!({"autoStart": false}))
+        .await;
+    let code = result(&started)["link"]["code"].as_str().unwrap();
+    let (_, _, guest) = net.join(code, "Pat", "client-pat-00001").await;
+    let id = seed(&source, dir.path(), "same", false);
+    let track = source.service.ctx.store.get_track(&id).unwrap().unwrap();
+    let engine = source.service.ctx.playback.as_ref().unwrap();
+    engine
+        .queue_tracks(vec![track.clone()], "append", "userQueued")
+        .await
+        .unwrap();
+    let (host_add, (_, guest_add)) = tokio::join!(
+        engine.queue_tracks(vec![track], "next", "userQueued"),
+        net.cookie_call(&guest, "party_add_to_queue", json!({"trackId": id})),
+    );
+    let entries = engine.queue_position().0;
+    assert_eq!(entries.len(), 3);
+    assert_eq!(host_add.unwrap()["queuedEntryIds"][0], entries[1]);
+    assert_eq!(result(&guest_add)["entryId"], entries[2]);
+    let view = net.owner(&owner, "get_party", json!({})).await;
+    assert!(result(&view)["queue"][1]["addedBy"].is_null());
+    assert_eq!(result(&view)["queue"][2]["addedBy"], "Pat");
+    assert!(engine
+        .execute(json!({"action":"remove_many","indices":[1],"expectedEntryId":entries[2]}))
+        .await
+        .is_err());
+    assert_eq!(engine.queue_position().0, entries);
+    host.stop().await;
     source.shutdown().await;
 }

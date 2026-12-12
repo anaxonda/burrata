@@ -106,7 +106,7 @@ export class ServerDownloadTracker {
 
   /** Start following (idempotent). Returns a function that stops it. */
   start(): () => void {
-    if (this.running || !serverClient()) return () => this.stop();
+    if (this.running || !serverClient()) return () => {};
     this.running = true;
     for (const event of EVENTS) {
       void transport()

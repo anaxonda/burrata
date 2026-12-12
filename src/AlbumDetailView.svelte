@@ -1,4 +1,14 @@
 <script lang="ts">
+  import { isPhone } from "./lib/phone.svelte";
+  const phone = $derived(isPhone());
+  let toolsOpen = $state(false);
+  function toggleTools(event: MouseEvent) {
+    toolsOpen = !toolsOpen;
+    if (!toolsOpen) return;
+    const album = (event.currentTarget as HTMLElement).closest(".album-detail");
+    if (album?.classList.contains("owns-scroll")) album.scrollTop = 0;
+    else album?.scrollIntoView({ block: "start" });
+  }
   import type { ArtistReleaseRef } from "./lib/artist-types";
   import { albumOwnershipCounts } from "./lib/album-ownership.svelte";
   import ArtistBanner from "./ArtistBanner.svelte";
@@ -123,6 +133,7 @@
   function resetAnalysis(identity: string) {
     if (identity === activeAnalysisIdentity) return;
     activeAnalysisIdentity = identity;
+    toolsOpen = false;
     actionOwnerGeneration++;
     localActionStatus = "";
     if (loudnessAnalysisJobId) void call("cancel_loudness_analysis", { jobId: loudnessAnalysisJobId }).catch(() => {});
@@ -162,7 +173,13 @@
     requestAnimationFrame(() => fitMenuToDetail(active));
   }
   function openAlbumContextMenu(event: MouseEvent) {
-    if (event.defaultPrevented || !moreMenu) return;
+    if (event.defaultPrevented) return;
+    if (phone && !toolsOpen) {
+      event.preventDefault();
+      toggleTools(event);
+      return;
+    }
+    if (!moreMenu) return;
     event.preventDefault();
     moreMenu.open = true;
     openMenu("more");
@@ -313,15 +330,7 @@
 
 <svelte:window onkeydown={closeMenus} onresize={refitOpenMenus} />
 
-<section class="album-detail" class:owns-scroll={ownsScroll} aria-label={`${metadata.title} album`}>
-  <ArtistBanner class="album-hero" heading="h1" name={metadata.title} label={metadata.sourceLabel || "Album"}
-    artworkUrl={metadata.artworkUrl} artworkFallback={musicBrainzCover(metadata.sourceUrl)} {artworkLookup} ariaLabel="Album overview" oncontextmenu={openAlbumContextMenu}>
-    {#snippet details()}
-      {#if metadata.artistNames?.length}<p class="artists">{#each metadata.artistNames as artist, index}<span>{#if index > 0}<span aria-hidden="true"> · </span>{/if}{#if onArtistClick}<button class="artist-credit" onclick={() => onArtistClick?.(artist)}>{artist}</button>{:else}{artist}{/if}</span>{/each}</p>{:else if metadata.artist}<p class="artists">{#if onArtistClick}<button class="artist-credit" onclick={() => onArtistClick?.(metadata.artist!)}>{metadata.artist}</button>{:else}{metadata.artist}{/if}</p>{/if}
-      {#if metadata.year || metadata.scopeLabel}<p class="album-meta release-meta">{metadata.year ?? ""}{#if metadata.scopeLabel}<span>{metadata.year ? " · " : ""}{metadata.scopeLabel}</span>{/if}</p>{/if}
-      {#if ownership.label(analysisIdentity)}<p class="album-meta">{ownership.label(analysisIdentity)}</p>{/if}
-      {#if lidarrStanding !== "absent"}<p class="album-meta"><span class="lidarr-badge" data-standing={lidarrStanding}>{lidarrBadgeLabel(lidarrStanding)}</span></p>{/if}
-      {@render headerActions?.()}
+{#snippet albumActions()}
       <div class="hero-actions">
         <button class="primary" disabled={actionTrackCount < 1 || loading} onclick={() => void playAlbum()}>{playAlbumLabel}</button>
         <button disabled={actionTrackCount < 1 || loading} onclick={() => void queueAlbum()}>{queueAlbumLabel}</button>
@@ -355,6 +364,17 @@
           </div>
         </details>{/if}
       </div>
+{/snippet}
+<section class="album-detail" class:tools-open={toolsOpen} class:owns-scroll={ownsScroll} aria-label={`${metadata.title} album`}>
+  <ArtistBanner class="album-hero" heading="h1" name={metadata.title} label={metadata.sourceLabel || "Album"}
+    artworkUrl={metadata.artworkUrl} artworkFallback={musicBrainzCover(metadata.sourceUrl)} {artworkLookup} ariaLabel="Album overview" oncontextmenu={openAlbumContextMenu}>
+    {#snippet details()}
+      {#if metadata.artistNames?.length}<p class="artists">{#each metadata.artistNames as artist, index}<span>{#if index > 0}<span aria-hidden="true"> · </span>{/if}{#if onArtistClick}<button class="artist-credit" onclick={() => onArtistClick?.(artist)}>{artist}</button>{:else}{artist}{/if}</span>{/each}</p>{:else if metadata.artist}<p class="artists">{#if onArtistClick}<button class="artist-credit" onclick={() => onArtistClick?.(metadata.artist!)}>{metadata.artist}</button>{:else}{metadata.artist}{/if}</p>{/if}
+      {#if metadata.year || metadata.scopeLabel}<p class="album-meta release-meta">{metadata.year ?? ""}{#if metadata.scopeLabel}<span>{metadata.year ? " · " : ""}{metadata.scopeLabel}</span>{/if}</p>{/if}
+      {#if ownership.label(analysisIdentity)}<p class="album-meta">{ownership.label(analysisIdentity)}</p>{/if}
+      {#if lidarrStanding !== "absent"}<p class="album-meta"><span class="lidarr-badge" data-standing={lidarrStanding}>{lidarrBadgeLabel(lidarrStanding)}</span></p>{/if}
+      {@render headerActions?.()}
+      {#if !phone}{@render albumActions()}{/if}
       {#if actionStatus || localActionStatus}<p class="album-action-status" role="status">{localActionStatus || actionStatus}</p>{/if}
       {#if metadata.trackCountLabel}
         <div class="album-track-scope"><span>{metadata.trackCountLabel}</span>{@render scopeHelp?.()}</div>
@@ -364,7 +384,9 @@
   <div class="phone-sticky-actions" role="group" aria-label="Play album">
     <button type="button" class="primary" disabled={actionTrackCount < 1 || loading} onclick={() => void playAlbum()}>Play</button>
     <button type="button" disabled={actionTrackCount < 1 || loading} onclick={() => void shuffleAlbum()}>Shuffle</button>
+    {#if phone}<button type="button" aria-label="Album actions and filters" aria-expanded={toolsOpen} onclick={toggleTools}>⋯</button>{/if}
   </div>
+  {#if phone && toolsOpen}{@render albumActions()}{/if}
   {#if albumTracks[0]?.album}<NoteCard kind="album" label={metadata.title} args={{ trackId: albumTracks[0].id }} heading="Album note" addLabel="Add album note" />{/if}
   <h2 class="album-tracks-title">Tracks <span>{visibleCount}</span></h2>
   <div class="track-controls sticky-toolbar compact-track-filter-bar">

@@ -2,6 +2,7 @@
 //!
 //! Credentials are supplied by the caller and are only held in memory for the
 //! lifetime of this client. This module never starts or configures a daemon.
+use burrata_core::safe_copy;
 use reqwest::{header, Client, Response, StatusCode};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -1316,25 +1317,43 @@ pub async fn wait_for_batch_file_stoppable(
         } => (filename, *size_bytes),
     };
     validate_remote_path(filename)?;
-    // A previous attempt of this job already moved the finished file into its
-    // staging (and then failed): reuse it instead of fetching it again.
-    if let Ok(extension) = audio_extension(filename) {
-        let staged = staging.join(format!("source.{}", extension.to_ascii_lowercase()));
-        if expected_size > 0
-            && staged_file_matches_receipt(&staged, batch_id, filename, expected_size).await
+    validate_guid(batch_id)?;
+    let Soulseek {
+        username: peer,
+        batch_id: recorded,
+        ..
+    } = source;
+    if username != peer || recorded.as_deref().is_some_and(|id| id != batch_id) {
+        return Err("Soulseek batch identity changed".into());
+    }
+    let root = downloads_root;
+    if !*cancel.borrow() {
+        if let Some(path) = recover_transfer(
+            root,
+            staging,
+            batch_id,
+            username,
+            filename,
+            expected_size,
+            false,
+        )
+        .await?
         {
-            return Ok(staged);
+            if *cancel.borrow() {
+                return Err("Cancelled".into());
+            }
+            return Ok(path);
         }
     }
-    let root = tokio::fs::canonicalize(downloads_root)
-        .await
-        .map_err(|e| format!("Cannot access configured slskd downloads directory: {e}"))?;
     let mut deadline = Instant::now() + Duration::from_secs(60 * 60);
     let mut last_percent = -1.0;
     let mut transfer_id = match source {
         Soulseek { transfer_id, .. } => transfer_id.clone(),
     };
-    let mut enqueued = transfer_id.is_some();
+    let mut enqueued = transfer_id.is_some()
+        || locate_completed_source(root, batch_id, filename, expected_size)
+            .await?
+            .is_some();
     let mut request_deadline = Instant::now() + Duration::from_secs(120);
     let mut next_queue_check = Instant::now();
     let mut details = crate::models::SoulseekProgress::default();
@@ -1392,6 +1411,12 @@ pub async fn wait_for_batch_file_stoppable(
         let batch = match client.download_batch(batch_id).await {
             Ok(batch) => batch,
             Err(error) if error.contains("HTTP 404") => {
+                if locate_completed_source(root, batch_id, filename, expected_size)
+                    .await?
+                    .is_some()
+                {
+                    return Err("Unconfirmed local batch retained after remote removal".into());
+                }
                 enqueued = false;
                 transfer_id = None;
                 tokio::time::sleep(Duration::from_millis(700)).await;
@@ -1406,6 +1431,14 @@ pub async fn wait_for_batch_file_stoppable(
             .cloned()
             .unwrap_or_default();
         let (complete, failed, percent, mut state) = summarize_transfers(&transfers);
+        if *cancel.borrow() {
+            // A completed response is no longer outstanding work. Do not
+            // request removal or touch the batch even on explicit cancel.
+            if complete {
+                return Err("Cancelled".into());
+            }
+            continue;
+        }
         if transfers.is_empty() {
             if let Some(error) = enqueue_failure(&batch) {
                 return Err(error);
@@ -1461,30 +1494,24 @@ pub async fn wait_for_batch_file_stoppable(
             return Err(transfer_failure(&transfers));
         }
         if complete {
-            let extension = audio_extension(filename)?.to_ascii_lowercase();
-            let destination = staging.join(format!("source.{extension}"));
-            match locate_completed_source(&root, batch_id, filename, expected_size).await? {
-                Some((source_path, batch_root)) => {
-                    take_completed_file(&source_path, &destination, &batch_root).await?;
-                    write_staged_receipt(&destination, batch_id, filename, expected_size).await;
-                }
-                // Only a missing source can mean "already staged": this
-                // transfer's own receipt must match, not just a same-size file.
-                None if staged_file_matches_receipt(
-                    &destination,
-                    batch_id,
-                    filename,
-                    expected_size,
-                )
-                .await => {}
-                None => {
-                    return Err(
-                        "slskd completed the transfer, but the expected file is not present in the shared batch folder"
-                            .into(),
-                    )
-                }
+            if *cancel.borrow() {
+                return Err("Cancelled".into());
             }
-            return Ok(destination);
+            let result = recover_transfer(
+                root,
+                staging,
+                batch_id,
+                username,
+                filename,
+                expected_size,
+                true,
+            )
+            .await?;
+            if *cancel.borrow() {
+                return Err("Cancelled".into());
+            }
+            return result
+                .ok_or_else(|| "slskd completed the transfer but its file is missing".into());
         }
         if Instant::now() >= deadline {
             return Err(format!(
@@ -1503,8 +1530,8 @@ pub async fn wait_for_batch_file_stoppable(
                 if changed.is_ok() && *cancel.borrow() {
                     if let Some(id) = transfer_id.as_deref() {
                         if !host_stopping.load(std::sync::atomic::Ordering::SeqCst) {
-                    let _ = client.cancel_download(username, id).await;
-                }
+                            let _ = client.cancel_download(username, id).await;
+                        }
                     }
                     return Err("Cancelled".into());
                 }
@@ -1522,114 +1549,167 @@ async fn locate_completed_source(
     filename: &str,
     expected_size: u64,
 ) -> Result<Option<(PathBuf, PathBuf)>, String> {
-    let batch_root = match tokio::fs::canonicalize(root.join(batch_id)).await {
-        Ok(path) => path,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => {
-            return Err(format!(
-                "Cannot inspect the shared slskd batch directory: {error}"
-            ))
+    safe_copy::directory(root, false)?;
+    if batch_id.is_empty()
+        || !batch_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    {
+        return Err("Invalid batch name".into());
+    }
+    let batch_root = root.join(batch_id);
+    match tokio::fs::symlink_metadata(&batch_root).await {
+        Ok(m) if m.is_dir() => {}
+        Ok(_) => {
+            return Err("slskd batch directory is linked or outside the downloads folder".into())
         }
-    };
-    if !batch_root.starts_with(root) {
-        return Err("slskd batch directory is outside the configured downloads folder".into());
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("Cannot inspect slskd batch: {}", e.kind())),
     }
     Ok(find_completed_file(&batch_root, filename, expected_size)
         .await?
         .map(|source| (source, batch_root)))
 }
 
-fn staged_receipt_path(staged: &Path) -> PathBuf {
-    let mut name = staged.as_os_str().to_owned();
-    name.push(".receipt");
-    PathBuf::from(name)
+#[derive(Serialize, Deserialize, PartialEq, Debug)]
+struct TransferReceipt {
+    batch: String,
+    peer: String,
+    filename: String,
+    size: u64,
+    hash: String,
 }
 
-fn staged_receipt_text(batch_id: &str, filename: &str, size: u64) -> String {
-    format!("{batch_id}\n{filename}\n{size}")
-}
-
-/// Record which transfer a staged file came from, so a later pass reuses it
-/// only for that same transfer.
-async fn write_staged_receipt(staged: &Path, batch_id: &str, filename: &str, size: u64) {
-    let _ = tokio::fs::write(
-        staged_receipt_path(staged),
-        staged_receipt_text(batch_id, filename, size),
-    )
-    .await;
-}
-
-/// A staged file counts as this transfer's only when it is a regular file
-/// (not a link) of the expected size and its receipt names this batch and file.
-async fn staged_file_matches_receipt(
-    staged: &Path,
-    batch_id: &str,
-    filename: &str,
-    expected_size: u64,
-) -> bool {
-    let Ok(meta) = tokio::fs::symlink_metadata(staged).await else {
-        return false;
-    };
-    if !meta.file_type().is_file() || meta.len() != expected_size {
-        return false;
+fn read_record(path: &Path) -> Result<Option<TransferReceipt>, String> {
+    if safe_copy::regular(path)?.is_none() {
+        return Ok(None);
     }
-    let receipt = staged_receipt_path(staged);
-    match tokio::fs::symlink_metadata(&receipt).await {
-        Ok(m) if m.file_type().is_file() => {}
-        _ => return false,
-    }
-    tokio::fs::read_to_string(&receipt).await.ok().as_deref()
-        == Some(staged_receipt_text(batch_id, filename, expected_size).as_str())
+    let bytes = fs::read(path).map_err(|_| "Cannot read transfer receipt")?;
+    serde_json::from_slice(&bytes)
+        .map(Some)
+        .map_err(|_| "Invalid transfer receipt".into())
 }
 
-/// Move a completed slskd file into Burrata's staging so slskd's downloads
-/// folder does not keep a second copy: rename on one filesystem, otherwise
-/// copy, verify the size, then remove the source. A source that cannot be
-/// removed (another uid in a container) is kept with a one-time warning.
-/// Empty folders left in the batch directory are removed.
-async fn take_completed_file(
-    source: &Path,
-    destination: &Path,
-    batch_root: &Path,
-) -> Result<(), String> {
-    static WARNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    let _ = tokio::fs::remove_file(destination).await;
-    if tokio::fs::rename(source, destination).await.is_err() {
-        let expected = tokio::fs::metadata(source)
-            .await
-            .map_err(|e| format!("Cannot stage completed slskd transfer: {e}"))?
-            .len();
-        tokio::fs::copy(source, destination)
-            .await
-            .map_err(|e| format!("Cannot stage completed slskd transfer: {e}"))?;
-        let copied = tokio::fs::metadata(destination)
-            .await
-            .map(|m| m.len())
-            .unwrap_or(0);
-        if copied != expected {
-            let _ = tokio::fs::remove_file(destination).await;
-            return Err("Staged slskd transfer is incomplete (size mismatch)".into());
-        }
-        if let Err(error) = tokio::fs::remove_file(source).await {
-            if !WARNED.swap(true, std::sync::atomic::Ordering::Relaxed) {
-                eprintln!(
-                    "warning: could not remove completed slskd downloads from {} ({error}); \
-                     slskd's downloads folder will keep a second copy of every file",
-                    batch_root.display()
-                );
-            }
-            return Ok(());
-        }
-    }
-    // Remove folders the move emptied, innermost first, never above the batch.
-    let mut dir = source.parent();
-    while let Some(d) = dir {
-        if !d.starts_with(batch_root) || tokio::fs::remove_dir(d).await.is_err() {
-            break;
-        }
-        dir = d.parent();
+fn publish_record(path: &Path, record: &TransferReceipt) -> Result<(), String> {
+    let bytes = serde_json::to_vec(record).map_err(|e| e.to_string())?;
+    let digest = format!("{:x}", Sha256::digest(&bytes));
+    if !safe_copy::publish(&bytes[..], path, &digest)?
+        && read_record(path)?.as_ref() != Some(record)
+    {
+        return Err("Conflicting transfer receipt".into());
     }
     Ok(())
+}
+
+/// This directory is never used for processing, verification, or fallback.
+/// It survives a missing remote batch, failed recognition and user cancel.
+pub(crate) fn transfer_root(music: &str) -> PathBuf {
+    Path::new(music).join(".burrata-staging/transfers")
+}
+
+pub(crate) async fn recover_before_retry(
+    root: &Path,
+    music: &str,
+    source: &crate::models::CandidateSource,
+) -> Result<bool, String> {
+    let crate::models::CandidateSource::Soulseek {
+        batch_id,
+        username,
+        filename,
+        size_bytes,
+        ..
+    } = source;
+    let Some(id) = batch_id else { return Ok(false) };
+    validate_guid(id)?;
+    validate_remote_path(filename)?;
+    let recovered = recover_transfer(
+        root,
+        &transfer_root(music),
+        id,
+        username,
+        filename,
+        *size_bytes,
+        false,
+    )
+    .await?
+    .is_some();
+    Ok(recovered
+        || locate_completed_source(root, id, filename, *size_bytes)
+            .await?
+            .is_some())
+}
+
+/// No destructive take. A durable intent can finish either side of the
+/// publication boundary even when the remote command has been forgotten.
+async fn recover_transfer(
+    root: &Path,
+    staging: &Path,
+    batch: &str,
+    peer: &str,
+    filename: &str,
+    size: u64,
+    completed: bool,
+) -> Result<Option<PathBuf>, String> {
+    let source = locate_completed_source(root, batch, filename, size)
+        .await?
+        .map(|p| p.0);
+    let dir = staging.join(batch);
+    let extension = audio_extension(filename)?.to_ascii_lowercase();
+    let expected = TransferReceipt {
+        batch: batch.into(),
+        peer: peer.into(),
+        filename: filename.into(),
+        size,
+        hash: String::new(),
+    };
+    tokio::task::spawn_blocking(move || {
+        safe_copy::directory(&dir, true)?;
+        let staged = dir.join(format!("source.{extension}"));
+        let intent = dir.join("intent.json");
+        let committed = dir.join("receipt.json");
+        let prior = read_record(&intent)?;
+        let receipt = read_record(&committed)?;
+        let present = safe_copy::regular(&staged)?;
+        let mut record = expected;
+        if let Some(old) = prior {
+            record.hash = old.hash.clone();
+            if record != old || receipt.as_ref().is_some_and(|r| r != &record) {
+                return Err("Conflicting transfer identity".into());
+            }
+        } else {
+            if receipt.is_some() || present.is_some() {
+                return Err("Unclaimed staged transfer retained".into());
+            }
+            if !completed {
+                return Ok(None);
+            }
+            let Some(path) = &source else { return Ok(None) };
+            record.hash = safe_copy::digest(path)?;
+            publish_record(&intent, &record)?;
+        }
+        if let Some(path) = &source {
+            if safe_copy::digest(path)? != record.hash {
+                return Err("Batch and staged transfer disagree".into());
+            }
+        }
+        if present.is_none() {
+            let src = source
+                .as_ref()
+                .ok_or("Transfer intent has no remaining audio")?;
+            safe_copy::copy(src, &staged, &record.hash)?;
+        }
+        if safe_copy::regular(&staged)?.is_none_or(|m| m.len() != size)
+            || safe_copy::digest(&staged)? != record.hash
+        {
+            return Err("Staged transfer changed".into());
+        }
+        if receipt.is_none() {
+            publish_record(&committed, &record)?
+        }
+        Ok(Some(staged))
+    })
+    .await
+    .map_err(|_| "Transfer staging worker stopped")?
 }
 
 fn transfer_phase(state: &str, without_bytes: Duration) -> &str {
@@ -1834,6 +1914,7 @@ async fn find_completed_file(
 ) -> Result<Option<std::path::PathBuf>, String> {
     use tokio::fs;
     let expected = remote_basename(remote_filename).ok_or("Invalid Soulseek filename")?;
+    let mut found = None;
     let mut pending = vec![directory.to_path_buf()];
     while let Some(current) = pending.pop() {
         let mut entries = fs::read_dir(&current)
@@ -1843,22 +1924,22 @@ async fn find_completed_file(
             let path = entry.path();
             let kind = entry.file_type().await.map_err(|e| e.to_string())?;
             if kind.is_symlink() {
-                continue;
+                return Err("Unexpected link in transfer batch".into());
             }
             if kind.is_dir() {
                 pending.push(path);
-            } else if kind.is_file()
-                && entry.file_name().to_string_lossy() == expected
-                && entry.metadata().await.map_err(|e| e.to_string())?.len() == expected_size
-            {
-                let real = fs::canonicalize(&path).await.map_err(|e| e.to_string())?;
-                if real.starts_with(directory) {
-                    return Ok(Some(real));
+            } else if entry.file_name().to_str() == Some(expected) {
+                if !kind.is_file()
+                    || entry.metadata().await.map_err(|e| e.to_string())?.len() != expected_size
+                    || found.is_some()
+                {
+                    return Err("Conflicting file in transfer batch".into());
                 }
+                found = Some(path);
             }
         }
     }
-    Ok(None)
+    Ok(found)
 }
 
 /// Soulseek shares can report Windows-style paths even when slskd stores the
@@ -2085,26 +2166,126 @@ impl<T> Pipe for T {}
 #[cfg(test)]
 mod tests {
     #[tokio::test]
-    async fn only_this_transfers_own_regular_staged_file_counts_as_staged() {
-        let dir = tempfile::tempdir().unwrap();
-        let staged = dir.path().join("source.flac");
-        std::fs::write(&staged, b"audio").unwrap();
-        // Same size but no receipt: not ours.
-        assert!(!super::staged_file_matches_receipt(&staged, "b1", "x\\01.flac", 5).await);
-        super::write_staged_receipt(&staged, "b1", "x\\01.flac", 5).await;
-        assert!(super::staged_file_matches_receipt(&staged, "b1", "x\\01.flac", 5).await);
-        // Another batch, another file, another size: not ours.
-        assert!(!super::staged_file_matches_receipt(&staged, "b2", "x\\01.flac", 5).await);
-        assert!(!super::staged_file_matches_receipt(&staged, "b1", "x\\02.flac", 5).await);
-        assert!(!super::staged_file_matches_receipt(&staged, "b1", "x\\01.flac", 6).await);
-        // A link in place of the file is never accepted.
-        let outside = dir.path().join("outside.flac");
-        std::fs::write(&outside, b"other").unwrap();
-        std::fs::remove_file(&staged).unwrap();
+    async fn cancel_while_completed_batch_get_is_in_flight_leaves_audio_untouched() {
+        use axum::{routing::get, Json, Router};
+        let temp = tempfile::tempdir().unwrap();
+        let batch = Uuid::new_v4().to_string();
+        let stage = temp.path().join("stage");
+        let dir = temp.path().join(&batch);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("x.flac");
+        let original = path.clone();
+        let (tx, mut rx) = tokio::sync::watch::channel(false);
+        let app=Router::new().route("/api/v0/transfers/downloads/batches/{id}",get(move||{
+            fs::write(&path,b"audio").unwrap();
+            tx.send_replace(true);
+            async{Json(serde_json::json!({"batch":{"transfers":[{"state":"Completed, Succeeded","percentComplete":100.0}]}}))}
+        }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let client = SlskdClient::new(
+            &format!("http://{}", listener.local_addr().unwrap()),
+            "fake-example",
+        )
+        .unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let source = crate::models::CandidateSource::Soulseek {
+            username: "peer".into(),
+            filename: "x.flac".into(),
+            size_bytes: 5,
+            bitrate_kbps: None,
+            search_id: None,
+            batch_id: Some(batch.clone()),
+            transfer_id: Some(Uuid::new_v4().to_string()),
+        };
+        let result = wait_for_batch_file(
+            &client,
+            &batch,
+            "peer",
+            &source,
+            temp.path(),
+            &stage,
+            &mut rx,
+            |_, _, _, _| {},
+        )
+        .await;
+        assert_eq!(result.unwrap_err(), "Cancelled");
+        assert_eq!(fs::read(original).unwrap(), b"audio");
+        assert!(!stage.join(batch).join("source.flac").exists());
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn receipt_recovery_checks_content_identity_and_both_locations() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("downloads");
+        let stage = temp.path().join("stage");
+        let id = Uuid::new_v4().to_string();
+        let batch = root.join(&id);
+        fs::create_dir_all(&batch).unwrap();
+        let original = batch.join("x.flac");
+        fs::write(&original, b"audio").unwrap();
+        let staged = recover_transfer(&root, &stage, &id, "peer", "x.flac", 5, true)
+            .await
+            .unwrap()
+            .unwrap();
+        let source = crate::models::CandidateSource::Soulseek {
+            username: "peer".into(),
+            filename: "x.flac".into(),
+            size_bytes: 5,
+            bitrate_kbps: None,
+            search_id: None,
+            batch_id: Some(id.clone()),
+            transfer_id: None,
+        };
+        let client = SlskdClient::new("http://127.0.0.1:1", "fake-example").unwrap();
+        let (tx, rx) = tokio::sync::watch::channel(false);
+        let wait = || {
+            let mut cancel = rx.clone();
+            let args = (&client, &id, &source, &root, &stage);
+            async move {
+                wait_for_batch_file(
+                    args.0,
+                    args.1,
+                    "peer",
+                    args.2,
+                    args.3,
+                    args.4,
+                    &mut cancel,
+                    |_, _, _, _| {},
+                )
+                .await
+            }
+        };
+        assert_eq!(wait().await.unwrap(), staged);
+        assert!(
+            recover_transfer(&root, &stage, &id, "another", "x.flac", 5, false)
+                .await
+                .is_err()
+        );
+        fs::write(&staged, b"other").unwrap();
+        assert!(wait().await.is_err());
+        fs::write(&staged, b"audio").unwrap();
+        for bytes in [b"other".as_slice(), b"x"] {
+            fs::write(&original, bytes).unwrap();
+            assert!(wait().await.is_err());
+            assert_eq!(fs::read(&original).unwrap(), bytes);
+        }
+        fs::remove_file(&original).unwrap();
+        assert_eq!(wait().await.unwrap(), staged);
+        tx.send_replace(true);
+        assert_eq!(wait().await.unwrap_err(), "Cancelled");
+        tx.send_replace(false);
         #[cfg(unix)]
         {
-            std::os::unix::fs::symlink(&outside, &staged).unwrap();
-            assert!(!super::staged_file_matches_receipt(&staged, "b1", "x\\01.flac", 5).await);
+            use std::os::unix::fs::symlink;
+            fs::remove_dir(&batch).unwrap();
+            symlink(temp.path(), &batch).unwrap();
+            assert!(wait().await.is_err());
+            fs::remove_file(&batch).unwrap();
+            let real = temp.path().join("saved");
+            fs::rename(&stage, &real).unwrap();
+            symlink(real, &stage).unwrap();
+            assert!(wait().await.is_err());
         }
     }
 
@@ -2130,36 +2311,47 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn completed_file_is_moved_not_copied_and_empty_batch_dirs_go() {
-        let dir = tempfile::tempdir().unwrap();
-        let batch = dir.path().join("dl/batch");
-        std::fs::create_dir_all(batch.join("Artist/Album")).unwrap();
-        let source = batch.join("Artist/Album/01.flac");
-        std::fs::write(&source, b"audio").unwrap();
-        let stage = dir.path().join("stage");
-        std::fs::create_dir_all(&stage).unwrap();
-        let dest = stage.join("source.flac");
-        super::take_completed_file(&source, &dest, &batch)
-            .await
-            .unwrap();
-        assert_eq!(std::fs::read(&dest).unwrap(), b"audio");
-        assert!(!source.exists());
-        assert!(!batch.exists(), "emptied batch directory is removed");
-        assert!(dir.path().join("dl").exists());
-    }
-
-    #[tokio::test]
-    async fn a_sibling_file_keeps_the_batch_directory() {
-        let dir = tempfile::tempdir().unwrap();
-        let batch = dir.path().join("dl/batch");
-        std::fs::create_dir_all(&batch).unwrap();
-        std::fs::write(batch.join("a.flac"), b"a").unwrap();
-        std::fs::write(batch.join("b.flac"), b"b").unwrap();
-        let dest = dir.path().join("source.flac");
-        super::take_completed_file(&batch.join("a.flac"), &dest, &batch)
-            .await
-            .unwrap();
-        assert!(batch.join("b.flac").exists());
+    async fn durable_intent_recovers_before_and_after_copy_without_remote_batch() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("downloads");
+        let stage = transfer_root(temp.path().to_str().unwrap());
+        let id = Uuid::new_v4().to_string();
+        let dir = stage.join(&id);
+        fs::create_dir_all(root.join(&id)).unwrap();
+        fs::create_dir_all(&dir).unwrap();
+        let src = root.join(&id).join("x.flac");
+        fs::write(&src, b"audio").unwrap();
+        let record = TransferReceipt {
+            batch: id.clone(),
+            peer: "peer".into(),
+            filename: "x.flac".into(),
+            size: 5,
+            hash: safe_copy::digest(&src).unwrap(),
+        };
+        publish_record(&dir.join("intent.json"), &record).unwrap();
+        let source = crate::models::CandidateSource::Soulseek {
+            username: "peer".into(),
+            filename: "x.flac".into(),
+            size_bytes: 5,
+            bitrate_kbps: None,
+            search_id: None,
+            batch_id: Some(id.clone()),
+            transfer_id: None,
+        };
+        let recover = || recover_before_retry(&root, temp.path().to_str().unwrap(), &source);
+        assert!(recover().await.unwrap());
+        let receipt = dir.join("receipt.json");
+        fs::remove_file(&receipt).unwrap();
+        assert_eq!(fs::read(&src).unwrap(), b"audio");
+        assert!(recover().await.unwrap());
+        assert_eq!(read_record(&receipt).unwrap(), Some(record));
+        #[cfg(unix)]
+        {
+            fs::remove_file(&receipt).unwrap();
+            std::os::unix::fs::symlink(&src, &receipt).unwrap();
+            assert!(recover().await.is_err());
+            assert_eq!(fs::read(src).unwrap(), b"audio");
+        }
     }
     use super::*;
 

@@ -7,7 +7,9 @@ vi.mock("svelte", async () => await import("../node_modules/svelte/src/index-cli
 
 const pair = vi.fn(async () => ({ role: "guest", party: true, displayName: "Ann", name: "guest-party-1", tier: "read", remoteManage: false }));
 let party = true;
-vi.mock("./lib/http-transport", () => ({
+vi.mock("./lib/http-transport", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./lib/http-transport")>()),
+  HttpTransport: class {},
   fetchStatus: async () => ({ ui: true, guestOpen: false, secure: true, party }),
   pairBrowser: (...args: unknown[]) => (pair as (...a: unknown[]) => unknown)(...args),
   logoutBrowser: async () => {},
@@ -26,12 +28,12 @@ Object.defineProperty(globalThis, "localStorage", {
 });
 
 let destroy: (() => void) | undefined;
-afterEach(() => { destroy?.(); destroy = undefined; document.body.innerHTML = ""; localStorage.clear(); pair.mockClear(); location.hash = ""; party = true; });
+afterEach(() => { vi.unstubAllGlobals(); destroy?.(); destroy = undefined; document.body.innerHTML = ""; localStorage.clear(); pair.mockClear(); location.hash = ""; party = true; });
 async function settle() { for (let i = 0; i < 8; i++) await Promise.resolve(); await new Promise((r) => setTimeout(r, 0)); await tick(); }
-function render(onPaired = vi.fn()) {
+function render(onPaired = vi.fn(), existingSession: import("./lib/http-transport").WebSession | null = null) {
   const target = document.createElement("div");
   document.body.append(target);
-  const instance = mount(PairBrowser, { target, props: { onPaired } });
+  const instance = mount(PairBrowser, { target, props: { onPaired, existingSession } });
   destroy = () => unmount(instance);
   return { target, onPaired };
 }
@@ -55,6 +57,46 @@ describe("joining a party link", () => {
     expect(body.client).toMatch(/^[0-9a-f]{24}$/);
     expect(localStorage.getItem("burrata.party.name")).toBe("Ann");
     expect(onPaired).toHaveBeenCalled();
+  });
+
+  it.each(["paired", "network", "503", "invalid JSON", "null"])("protects saved sessions at party startup (%s)", async (scenario) => {
+    vi.resetModules();
+    vi.doMock("svelte", () => ({ mount }));
+    vi.doMock("./PairBrowser.svelte", () => ({ default: PairBrowser }));
+    vi.stubGlobal("fetch", vi.fn(async () => {
+      if (scenario === "network") throw new Error("offline");
+      if (scenario === "503") return new Response("", { status: 503 });
+      if (scenario === "invalid JSON") return new Response("{");
+      return Response.json(scenario === "null" ? null : { role: "owner", name: "Browser", tier: "control", remoteManage: false });
+    }));
+    location.hash = "#party=ABCD1234";
+    localStorage.setItem("burrata.party.name", "Dana");
+    document.body.innerHTML = '<div id="app"></div>';
+    const installWebPlayer = vi.fn();
+    vi.doMock("./lib/web-player", () => ({ installWebPlayer }));
+    vi.doMock("./lib/web-device.svelte", () => ({ webDevice: {} }));
+    vi.doMock("./lib/remote-server", () => ({ startRemoteDesktop: vi.fn() }));
+    vi.doMock("./lib/api", () => ({ capabilities: () => ({ tauri: false }) }));
+    vi.doMock("./lib/transport", () => ({ setTransport: vi.fn() }));
+    await import("./main");
+    await vi.waitFor(() => expect(document.querySelector("[data-testid=party-join], [role=alert]")).not.toBeNull());
+    await settle();
+    expect(installWebPlayer).not.toHaveBeenCalled();
+    expect(pair).not.toHaveBeenCalled();
+    expect(document.body.textContent).toContain(scenario === "paired" ? "Keep current session" : "Retry");
+  });
+
+  it.each(["owner", "guest"] as const)("lets a paired %s decline even with a saved name", async (role) => {
+    localStorage.setItem("burrata.party.name", "Dana");
+    location.hash = "#party=ABCD1234";
+    const session = { role, name: "Browser", tier: "read", remoteManage: false };
+    const { target, onPaired } = render(vi.fn(), session);
+    await settle();
+    expect(target.textContent).toContain("Join the party");
+    target.querySelector<HTMLButtonElement>('button[type="button"]')!.click();
+    expect(pair).not.toHaveBeenCalled();
+    expect(location.hash).toBe("");
+    expect(onPaired).toHaveBeenCalledWith(session);
   });
 
   it("joins at once when this browser already has a name", async () => {

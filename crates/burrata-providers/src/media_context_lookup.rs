@@ -102,7 +102,7 @@ pub fn acquire_lookup_permit() -> Result<OwnedSemaphorePermit, String> {
     in_flight()
         .clone()
         .try_acquire_owned()
-        .map_err(|_| "An AI context lookup is already in progress".into())
+        .map_err(|_| "[busy] An AI context lookup is already in progress".into())
 }
 
 fn bounded_text(value: &str, maximum: usize, required: bool, label: &str) -> Result<(), String> {
@@ -477,13 +477,34 @@ pub async fn lookup_media_context_with_permit(
 
 /// Stable failure categories the UI maps to distinct messages.
 pub fn error_category(message: &str) -> Option<&'static str> {
-    if message.contains("No source-backed") {
+    if message.ends_with("returned HTTP 401") || message.ends_with("returned HTTP 403") {
+        Some("access_denied")
+    } else if message.ends_with("returned HTTP 429") {
+        Some("throttled")
+    } else if message
+        .strip_prefix("AI context service returned HTTP ")
+        .and_then(|status| status.parse::<u16>().ok())
+        .is_some_and(|status| (400..500).contains(&status) && !matches!(status, 408 | 425))
+    {
+        Some("request_rejected")
+    } else if message.starts_with("Invalid context")
+        || message.starts_with("Invalid or oversized")
+        || message.starts_with("Private context")
+        || message.contains("request exceeds the size limit")
+    {
+        Some("invalid_request")
+    } else if message.contains("No source-backed") {
         Some("no_sources")
-    } else if message.contains("needs an enabled") || message.contains("not fully configured") {
+    } else if message.contains("needs an enabled")
+        || message.contains("not fully configured")
+        || message == "Invalid AI context service URL"
+        || message.contains("must use HTTPS or loopback HTTP")
+    {
         Some("not_configured")
     } else if message.contains("incomplete or unsupported")
         || message.contains("untrusted answer")
         || message.contains("returned no answer")
+        || message.contains("returned no text answer")
         || message.contains("invalid JSON")
         || message.contains("response was incomplete")
         || message.contains("response exceeded")
@@ -659,7 +680,7 @@ mod tests {
     #[tokio::test]
     async fn single_lookup_permit_is_released_when_its_owner_is_cancelled() {
         let permit = acquire_lookup_permit().unwrap();
-        assert!(acquire_lookup_permit().is_err());
+        assert!(acquire_lookup_permit().unwrap_err().starts_with("[busy]"));
         let task = tokio::spawn(async move {
             let _permit = permit;
             std::future::pending::<()>().await;
@@ -782,16 +803,61 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(error, "AI context service request timed out");
+        for (status, category) in [
+            (400, "request_rejected"),
+            (404, "request_rejected"),
+            (401, "access_denied"),
+            (403, "access_denied"),
+            (429, "throttled"),
+            (408, "network"),
+            (503, "network"),
+        ] {
+            let (transport, _) = fake(Ok(ChatCompletionHttpResponse {
+                status,
+                content_length: None,
+                body: b"secret api key rejected".to_vec(),
+            }));
+            let error = lookup_media_context_with_transport(connection(), request(), &transport)
+                .await
+                .unwrap_err();
+            assert_eq!(error, format!("AI context service returned HTTP {status}"));
+            assert_eq!(error_category(&error), Some(category));
+            assert!(!error.contains("secret"));
+        }
+    }
+
+    #[tokio::test]
+    async fn metadata_regression_null_text_is_unusable_even_without_an_artist() {
+        let mut input = request();
+        input.artist = None;
         let (transport, _) = fake(Ok(ChatCompletionHttpResponse {
-            status: 401,
+            status: 200,
             content_length: None,
-            body: b"secret api key rejected".to_vec(),
+            body: serde_json::to_vec(
+                &json!({"choices":[{"finish_reason":"stop","message":{"content":null}}]}),
+            )
+            .unwrap(),
         }));
-        let error = lookup_media_context_with_transport(connection(), request(), &transport)
+        let error = lookup_media_context_with_transport(connection(), input, &transport)
             .await
             .unwrap_err();
-        assert_eq!(error, "AI context service returned HTTP 401");
-        assert!(!error.contains("secret"));
+        assert_eq!(error_category(&error), Some("unusable_answer"));
+    }
+
+    #[test]
+    fn metadata_regression_context_guidance() {
+        for (message, category) in [
+            (
+                "AI context service returned no text answer",
+                "unusable_answer",
+            ),
+            ("AI context service returned HTTP 401", "access_denied"),
+            ("AI context service returned HTTP 403", "access_denied"),
+            ("AI context service returned HTTP 429", "throttled"),
+            ("Invalid or oversized title", "invalid_request"),
+        ] {
+            assert_eq!(error_category(message), Some(category));
+        }
     }
 
     #[test]
@@ -810,7 +876,7 @@ mod tests {
                 "AI context service request failed; check endpoint and network",
                 "network",
             ),
-            ("AI context service returned HTTP 401", "network"),
+            ("AI context service returned HTTP 401", "access_denied"),
             (
                 "AI context service returned an incomplete or unsupported response",
                 "unusable_answer",
@@ -834,10 +900,13 @@ mod tests {
                 format!("[{category}] {message}")
             );
         }
-        assert_eq!(error_category("Invalid or oversized title"), None);
+        assert_eq!(
+            error_category("Invalid or oversized title"),
+            Some("invalid_request")
+        );
         assert_eq!(
             tag_error_category("Invalid or oversized title"),
-            "Invalid or oversized title"
+            "[invalid_request] Invalid or oversized title"
         );
     }
 

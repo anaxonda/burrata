@@ -10,7 +10,7 @@ repository (BURRATA_REPO, default derived from `git remote get-url origin`), its
 (never pull_request), its head commit equals the requested sha (when one was given) and
 exists in the local git object store.  The `burrata-linux-<sha>` artifact is downloaded into
 a fresh private directory under ~/projects/burrata/.cache/installers/ (never /tmp), checked
-against SHA256SUMS.txt, and only then published atomically as
+against SHA256SUMS.txt and CI byte counts (legacy artifacts must be nonempty), and only then published atomically as
 installers/<sha12>-<run id>/ (an existing directory is moved aside, never deleted).  The
 `<AppImage>.verified` marker records source "ci" plus run id, repo and workflow; it is what
 scripts/dev/install-local requires.  Prints the verified AppImage path on stdout; any
@@ -125,6 +125,8 @@ def verify_sums(directory):
         name = name.strip().lstrip("*").removeprefix("./")
         if not re.fullmatch(r"[0-9a-f]{64}", digest) or not name or "/" in name:
             fail(f"malformed SHA256SUMS.txt line: {line!r}")
+        if name in entries:
+            fail(f"duplicate checksum for {name}")
         entries[name] = digest
     if not entries:
         fail("SHA256SUMS.txt is empty")
@@ -132,9 +134,27 @@ def verify_sums(directory):
         path = directory / name
         if not path.is_file() or path.is_symlink():
             fail(f"{name} is listed in SHA256SUMS.txt but missing (truncated or incomplete download)")
+        if not path.stat().st_size:
+            fail(f"empty file in artifact: {name}")
         actual = sha256_file(path)
         if actual != digest:
             fail(f"SHA256 MISMATCH for {name}: expected {digest}, got {actual} ({path.stat().st_size} bytes on disk)")
+    # Older successful runs published checksums alone.
+    sizes = directory / "SIZES.txt"
+    if sizes.exists() or "SIZES.txt" in entries:
+        if "SIZES.txt" not in entries:
+            fail("SIZES.txt is missing its checksum")
+        pending = entries.keys() - {"SIZES.txt"}
+        for line in sizes.read_text().splitlines():
+            size, _, name = line.partition("  ")
+            if name not in pending or not size.isdecimal():
+                fail(f"malformed SIZES.txt entry: {line!r}")
+            pending.remove(name)
+            actual = (directory / name).stat().st_size
+            if actual != int(size):
+                fail(f"size MISMATCH for {name}: expected {size}, got {actual} bytes")
+        if pending:
+            fail(f"SIZES.txt missing sizes for {sorted(pending)}")
     return entries
 
 
@@ -156,8 +176,10 @@ def main(argv=None):
     parser.add_argument("--dir", default=os.environ.get("BURRATA_INSTALLERS_DIR", str(Path.home() / "projects/burrata/.cache/installers")))
     parser.add_argument("--verify-only", metavar="DIR", help="checksum-verify a local directory (marker source local-checksum)")
     args = parser.parse_args(argv)
+    target = Path(args.verify_only or args.dir).expanduser().resolve()
+    if str(target).startswith("/tmp/claude-"):
+        fail("refusing /tmp/claude-* scratch storage, use the default installer cache")
     if args.verify_only:
-        target = Path(args.verify_only)
         entries = verify_sums(target)
         name = write_marker(target, entries, args.ref.ljust(40, "0")[:40], "local-checksum")
         print(target / name)
@@ -165,7 +187,7 @@ def main(argv=None):
 
     repo = repo_name()
     run_id, sha = resolve_run(args.ref, repo)
-    base = Path(args.dir)
+    base = target
     base.mkdir(parents=True, exist_ok=True)
     if shutil.disk_usage(base).free < MIN_FREE_BYTES:
         fail(f"less than {MIN_FREE_BYTES // 2**30} GiB free under {base}")

@@ -32,5 +32,5 @@ export interface SavedClientSession {
   deviceId: string;
   deviceName: string;
   updatedAt: string;
-  session: ClientSession;
+  session: ClientSession & { offerId?: string; offerClosed?: boolean };
 }

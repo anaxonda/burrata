@@ -518,6 +518,16 @@ pub struct NativeOutput {
     tap: Arc<crate::pcm_tap::PcmTap>,
 }
 
+/// Opt a dedicated integration-test process into a command sink. Never
+/// probe the system device or forward playback to the native worker.
+#[cfg(feature = "test-isolation")]
+static NULL_OUTPUT: AtomicBool = AtomicBool::new(false);
+
+#[cfg(feature = "test-isolation")]
+pub fn use_null_output_for_tests() {
+    NULL_OUTPUT.store(true, Ordering::SeqCst);
+}
+
 /// Whether the host has a default audio output device (hosts without one,
 /// such as CI runners, cannot play; the engine then fails to open its sink).
 /// Whether a default output stream can actually be opened. The probe opens (and
@@ -525,6 +535,10 @@ pub struct NativeOutput {
 /// (WASAPI/COM on Windows runners without a device) never lives on, or is torn
 /// down with, a caller's runtime thread. The answer is cached per process.
 pub fn output_device_available() -> bool {
+    #[cfg(feature = "test-isolation")]
+    if NULL_OUTPUT.load(Ordering::SeqCst) {
+        return true;
+    }
     static AVAILABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *AVAILABLE.get_or_init(|| {
         thread::Builder::new()
@@ -565,6 +579,10 @@ impl NativeOutput {
     }
 
     pub fn send(&self, command: OutputCommand) -> Result<(), String> {
+        #[cfg(feature = "test-isolation")]
+        if NULL_OUTPUT.load(Ordering::SeqCst) {
+            return Ok(());
+        }
         self.tx
             .send(command)
             .map_err(|_| "native audio output has stopped".to_owned())

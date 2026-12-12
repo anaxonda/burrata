@@ -41,6 +41,7 @@ pub mod recording_match;
 pub mod recording_match_aliases;
 pub mod relocate_log;
 pub mod rt;
+pub mod safe_copy;
 pub mod search_plan;
 pub mod source_url;
 pub mod spotify_catalog_identity;

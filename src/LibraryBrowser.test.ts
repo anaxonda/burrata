@@ -66,20 +66,21 @@ describe('saved library views', () => {
   });
 
   it('keeps a non-own-scrolling album in the outer scroll flow so Load more remains below it', async () => {
-    const pageTracks = Array.from({ length: 200 }, (_, index) => ({
-      ...saved, id: `fixture:page:${index + 1}`, providerId: `page:${index + 1}`, title: `Fixture track ${index + 1}`,
-    }));
+    // One rendered row and a pending page exercise the scroll contract without
+    // mounting 200 full track rows in jsdom.
     const album = { ...albumVersion('album:fixture:long', 'Long fixture album', 'Fixture artist', 'musicbrainz', '2000'),
       trackCount: 400, totalTracks: 400 };
     const call = vi.fn(async (command: string) => command === 'list_library_entity_tracks'
-      ? { tracks: pageTracks, total: 400 } : { items: [], total: 0 });
+      ? { tracks: [saved], total: album.trackCount } : { items: [], total: 0 });
     const { target } = render({
       browserState: { ...initialLibraryBrowserState(), tab: 'albums', entity: album }, call,
     });
     await settle();
 
+    expect(call.mock.calls.filter(([command]) => command === 'list_library_entity_tracks')).toHaveLength(1);
     const browser = target.querySelector<HTMLElement>('.library-browser')!;
     const detail = browser.querySelector<HTMLElement>('.album-detail')!;
+    expect(detail.textContent).toContain(saved.title);
     const loadMore = [...browser.querySelectorAll<HTMLButtonElement>('button')]
       .find(button => button.textContent?.trim() === 'Load more')!;
     // jsdom doesn't perform layout. Pin the production CSS contract and use the

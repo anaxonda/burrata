@@ -6,6 +6,8 @@
 </script>
 
 <script lang="ts">
+  import { supports } from "./lib/api";
+  import { isPhone } from "./lib/phone.svelte";
   import TrackDownloadFilter from "./TrackDownloadFilter.svelte";
   let downloadAvailability = $state<"all"|"downloaded"|"not-downloaded">("all");
   import { onDestroy, tick, untrack } from "svelte";
@@ -298,7 +300,7 @@
         : next;
       if (!append) {
         if (next.sortAvailability) { sortAvailability=next.sortAvailability; availabilityState="ready"; }
-        else void requestSortAvailability(rootId, relativePath);
+        else if (supports("start_directory_browser_sort_availability")) void requestSortAvailability(rootId, relativePath);
       }
     } catch (cause) {
       if (!destroyed && revision === browseRevision) error = String(cause);
@@ -423,6 +425,14 @@
 
 <section class="directory-browser" aria-label="Music folders">
   {#if selectedRoot}<div class="directory-toolbar">
+    {#if isPhone() && roots.length > 1}
+      <select aria-label="Folder root" value={selectedRootId} onchange={event => void selectLocation({ rootId: event.currentTarget.value, relativePath: "" }, true)}>
+        {#each roots as root, index (root.id)}
+          {@const duplicate = roots.some(other => other.id !== root.id && other.name === root.name)}
+          <option value={root.id}>{duplicate ? root.path || `${root.name} (${index + 1})` : root.name}</option>
+        {/each}
+      </select>
+    {/if}
     <nav class="directory-breadcrumbs" aria-label="Folder path">
       <span class="directory-path-label">Folder</span>
       {#each page?.breadcrumbs ?? [{ name: selectedRoot.name, relativePath: "" }] as crumb, index (crumb.relativePath)}
@@ -430,7 +440,9 @@
         {:else}<button type="button" onclick={() => void selectLocation({rootId:selectedRootId,relativePath:crumb.relativePath},true)}>{crumb.name}</button><span aria-hidden="true">/</span>{/if}
       {/each}
     </nav>
-    <button type="button" disabled={scan?.state === "running" || loadingPage} onclick={() => void startScan()}>{scan?.state === "running" ? "Scanning…" : "Scan folder"}</button>
+    {#if supports("start_directory_browser_scan")}
+      <button type="button" disabled={scan?.state === "running" || loadingPage} onclick={() => void startScan()}>{scan?.state === "running" ? "Scanning…" : "Scan folder"}</button>
+    {/if}
   </div>{/if}
 
   {#if error}<p class="directory-error" role="alert">{error}</p>{/if}
@@ -464,7 +476,13 @@
       {#if !displayedFiles.length}<p class="directory-empty">No audio files match these filters.</p>{/if}
       {#if page.files.length < page.total}<div class="directory-load-more"><button type="button" disabled={loadingMore} onclick={() => void browseDirectory(page!.relativePath, true)}>{loadingMore ? "Loading…" : `Load more files (${page.total - page.files.length} remaining)`}</button></div>{/if}
     {:else if !error}<p class="directory-empty">Choose a folder to browse.</p>{/if}
-  {:else if !loadingRoots}<div class="directory-empty-state"><p>No folders registered yet.</p><button type="button" disabled={rootBusy} onclick={() => void chooseRoot()}>Add a folder to browse</button></div>{/if}
+  {:else if !loadingRoots}<div class="directory-empty-state"><p>No folders registered yet.</p>
+    {#if supports("choose_directory_browser_root")}
+      <button type="button" disabled={rootBusy} onclick={() => void chooseRoot()}>Add a folder to browse</button>
+    {:else}
+      <p>Register a folder in the Burrata desktop app on the host to browse it here.</p>
+    {/if}
+  </div>{/if}
 </section>
 
 <style>
@@ -474,6 +492,7 @@
   .directory-list-scroll :global(.track-list-viewport) { flex:1 1 0; min-height:0; max-height:none; overflow:visible; }
   .directory-list-scroll.virtualized :global(.track-list-viewport.virtualized) { overflow:auto; }
   .directory-toolbar { display:flex; align-items:center; gap:6px; flex-wrap:wrap; }
+  .directory-toolbar select { max-width:100%; min-height:44px; }
   .directory-toolbar button,.directory-load-more button,.directory-empty-state button { min-height:34px; }
   .directory-breadcrumbs { flex:1;min-width:0;display:flex; align-items:center; gap:7px; flex-wrap:wrap; min-height:34px; font-size:.9rem; }
   .directory-path-label { color:var(--muted);font-size:12px; }

@@ -59,12 +59,11 @@ pub struct ServiceCtx {
 
 impl ServiceCtx {
     /// Stop every background worker the service layer owns (download
-    /// operations, then acquisition jobs) and wait for them, leaving unfinished
+    /// operations and acquisition jobs together) and wait for them, leaving unfinished
     /// jobs `interrupted`. Hosts call this once on exit or when handing the
     /// store to another host, before releasing the data directory.
     pub async fn shutdown_workers(&self) {
-        self.downloads.shutdown().await;
-        self.acquisition.shutdown().await;
+        tokio::join!(self.downloads.shutdown(), self.acquisition.shutdown());
     }
 
     /// Deliver a UI event through the sink.

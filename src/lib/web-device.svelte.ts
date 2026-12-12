@@ -1,7 +1,21 @@
 import { downloadToThisDevice } from "./guest-store";
+import { offerRemaining } from "./handoff";
 import type { HttpTransport } from "./http-transport";
 import type { SavedClientSession } from "./playback-backend";
 import type { WebPlayer } from "./web-player";
+
+const dismissalKey = "burrata.web.dismissedOffers.v1";
+function offerKey(saved: SavedClientSession): string {
+  return JSON.stringify([saved.deviceId, saved.session.offerId ?? saved.updatedAt]);
+}
+
+function readDismissals(): string[] {
+  try {
+    const keys = JSON.parse(localStorage.getItem(dismissalKey) ?? "[]");
+    if (Array.isArray(keys)) return keys.filter(key => typeof key === "string").slice(-50);
+  } catch { /* storage unavailable */ }
+  return [];
+}
 
 /**
  * What the browser (or desktop remote mode) offers about "this device": downloading a track to it, picking
@@ -14,10 +28,13 @@ class WebDevice {
   other = $state<SavedClientSession | null>(null);
   /** The last failed action, for the shell to show once. */
   error = $state("");
+  private dismissed = readDismissals();
+  private expiry: ReturnType<typeof setTimeout> | undefined;
+  private request = 0;
   private stop: (() => void) | null = null;
 
   attach(player: WebPlayer, http: HttpTransport, guest: boolean): void {
-    this.stop?.();
+    this.detach();
     this.active = { player, http, guest };
     const refresh = () => { if (!document.hidden) void this.refreshOther(); };
     void this.refreshOther();
@@ -29,17 +46,37 @@ class WebDevice {
   detach(): void {
     this.stop?.();
     this.stop = null;
+    this.active?.player.disconnect?.();
     this.active = null;
-    this.other = null;
+    this.request++;
+    this.show(null);
+  }
+
+  private show(other: SavedClientSession | null): void {
+    clearTimeout(this.expiry);
+    const remaining = other && this.active && offerRemaining(other, this.active.player.deviceId);
+    if (!other || !remaining || this.dismissed.includes(offerKey(other))) {
+      this.other = null;
+      return;
+    }
+    this.other = other;
+    this.expiry = setTimeout(() => this.show(null), remaining);
+  }
+
+  dismiss(other = this.other): void {
+    if (!other) return;
+    this.dismissed = [...this.dismissed, offerKey(other)].slice(-50);
+    try { localStorage.setItem(dismissalKey, JSON.stringify(this.dismissed)); } catch { /* keep in memory */ }
+    if (this.other && offerKey(this.other) === offerKey(other)) this.show(null);
   }
 
   private async refreshOther(): Promise<void> {
     const active = this.active;
     if (!active) return;
-    try {
-      const other = await active.player.otherSession();
-      if (this.active === active) this.other = other;
-    } catch { /* an offer that cannot be read is no offer */ }
+    const request = ++this.request;
+    let other = null;
+    try { other = await active.player.otherSession(); } catch { /* offline */ }
+    if (this.request === request) this.show(other);
   }
 
   async continueHere(): Promise<void> {
@@ -48,7 +85,7 @@ class WebDevice {
     this.error = "";
     try {
       await active.player.continueHere(other);
-      this.other = null;
+      if (active === this.active) this.dismiss(other);
     } catch (failure) {
       this.error = failure instanceof Error ? failure.message : String(failure);
     }

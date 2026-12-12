@@ -5,9 +5,18 @@ registry served by the API, MCP and `burrata-cli`), found while building and
 testing. Every agent and the orchestrator add to it as they go. Items move to
 "Done" with the commit that fixed them.
 
+Add one bullet per line under Open. Git keeps both sides of concurrent additions.
+After moving an item to Done, check for duplicate or outdated copies.
+
 Format: `- [area] problem → proposed fix (found by, date)`
 
 ## Open
+
+- [party] A delayed party_vote_skip request cannot identify the queue occurrence the guest saw → accept an optional expectedEntryId and reject a vote if playback changed before the request reached the host (found by codex party-fixes, 2026-12-11)
+- [radio] Station history can mask a failed now-playing read in the API → expose a typed station read status alongside history so clients can distinguish failure from an empty tag (found by codex metadata-fixes, 2026-12-11)
+- [enrichment] A recorded miss does not say which catalogs were disconnected or failed → return per-source availability and the next eligible retry time (found by codex metadata-fixes, 2026-12-11)
+
+- [party] Inactive party status gives no indication that playback is disabled → expose availability and a reason so clients can explain why Start is unavailable (found by codex party-fixes, 2026-12-11)
 
 - [web] 68 UI commands still unmapped with a reason (docs/web-player-parity.md "Not done"): update_track (tool takes a field patch, app sends a whole track), save_connections (settings and write-only credentials split differently), set_import_playback_mode / retry_autotag / review_autotag_candidate (tool results are wrappers the UI does not read), get/set_backup_schedule (host folder), apply/preview portable playlist import (needs text input), apply_selected_*_analysis → give the tools the app's argument and result shapes, or add adapters with tests (found by web-parity agent, 2026-12-11)
 - [web] search_tracks only offers library, MusicBrainz, YouTube, SoundCloud, Bandcamp, Soulseek and Monochrome; the app also searches Beatport and Traxsource → add those providers (web-parity agent, 2026-12-11)
@@ -58,5 +67,16 @@ Format: `- [area] problem → proposed fix (found by, date)`
 - [cli] `allowPlainHttp` now listens on loopback only → add a CLI flag/tool to show the plain URL and warn in `tls status` when the option is on (found by claude security-fixes, 2026-12-11)
 - [guests] `get_track_library_summary` is denied to guests (play counts, timestamps, sessions) → add a guest projection (title/artist/album only) so the web UI track panel can still show a summary (found by claude security-fixes, 2026-12-11)
 
+- [catalog enrichment] undo_enrichment restores a whole change set by track ID → accept selected fields and an expected revision and return restored and skipped fields (found by codex metadata-fixes, 2026-12-11)
+- [catalog enrichment] set_enrichment_backfill controls only the sweep → expose independent review-only policy and worker availability (found by codex metadata-fixes, 2026-12-11)
+- [artist identity] catalog_artist_crosswalk conflates temporary failure, ambiguity and absence → return a detailed outcome with evidence and retry guidance (found by codex metadata-fixes, 2026-12-11)
+- [library connectors] No import-only recovery command for an ambiguous scan POST or retained handoff → expose per-file manifest status, command association and a verified retry or cleanup action (found by codex dataloss-fixes, 2026-12-11)
+- [library connectors] Folder visibility cannot prove reverse mappings or Jellyfin mount equivalence → add a read-only root, round-trip and file identity preflight for each server (found by codex dataloss-fixes, 2026-12-11)
+- [slskd] Retained batches and staged receipts cannot be inspected or explicitly discarded via automation → expose digest verification, conflicts and space usage with a separate confirmed discard operation (found by codex dataloss-fixes, 2026-12-11)
+
 ## Done
+
+- [queue] A page snapshot cannot identify the occurrences inserted during concurrent edits → return queuedEntryIds in request order from the engine mutation (found by codex party-fixes, 2026-12-11)
 - [web] add_to_collection / append_playlist_entries / bookmarks / radio / slskd / track files / loudness / waveform / lyrics / YouTube support / membership / album note summaries mapped on the web; new tools notes_album_summaries, get_library_track_membership, append_playlist_entries (web-parity agent, 2026-12-11, commit pending)
+- [playback diagnostics] Catalog attempt events do not distinguish output reserve, fallback time and unused candidate slots → expose the planned child budget and skip reason alongside separate extraction and transport counters (found by codex playback-fix2, 2026-12-11)
+- [YouTube support] The support API cannot show when timeouts bias learned startup costs → report bounded counts of successful and censored extractions and the current p90 without media IDs or local paths (found by codex playback-fix2, 2026-12-11)

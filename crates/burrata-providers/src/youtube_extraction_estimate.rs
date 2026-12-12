@@ -1,5 +1,5 @@
 //! Per-machine estimate of how long a clean YouTube extraction takes, learned
-//! from recent successes, so attempt budgets scale with the actual extractor
+//! from recent successes and timeout lower bounds, so attempt budgets scale with the actual extractor
 //! (one-file binaries under load take several seconds) instead of fixed caps.
 
 use std::collections::VecDeque;
@@ -8,7 +8,7 @@ use std::time::Duration;
 
 /// P90 assumed before any extraction has been measured.
 pub const DEFAULT_P90: Duration = Duration::from_secs(8);
-/// Number of recent successful extraction durations kept.
+/// Number of recent extraction observations kept.
 pub const WINDOW_LEN: usize = 20;
 /// Smallest budget for one YouTube extraction attempt.
 pub const MIN_ATTEMPT_CAP: Duration = Duration::from_secs(10);
@@ -24,6 +24,14 @@ impl DurationWindow {
         self.0.push_back(duration);
     }
 
+    // A deadline is a lower bound, not a fast completion. Short child
+    // budgets must never train the estimator downward or evict slow runs.
+    fn censored(&mut self, elapsed: Duration) {
+        if elapsed >= self.p90() {
+            self.record(elapsed.min(Duration::from_secs(30)));
+        }
+    }
+
     pub fn p90(&self) -> Duration {
         if self.0.is_empty() {
             return DEFAULT_P90;
@@ -37,15 +45,51 @@ impl DurationWindow {
 
 static WINDOW: Mutex<DurationWindow> = Mutex::new(DurationWindow(VecDeque::new()));
 
-/// Record the duration of a successful YouTube extraction. Unit tests never
-/// write the process-wide window, so parallel tests cannot change each
-/// other's budgets.
-pub fn record_success(duration: Duration) {
-    if cfg!(test) {
-        return;
+/// Lives inside the uncached extraction future. The parent timeout can
+/// drop that future before the subprocess reports its own timeout.
+pub(crate) struct Observation {
+    started: tokio::time::Instant,
+    deadline: tokio::time::Instant,
+    cancel: tokio::sync::watch::Receiver<bool>,
+    success: bool,
+}
+
+impl Observation {
+    pub fn start(
+        deadline: tokio::time::Instant,
+        cancel: tokio::sync::watch::Receiver<bool>,
+    ) -> Self {
+        Self {
+            started: tokio::time::Instant::now(),
+            deadline,
+            cancel,
+            success: false,
+        }
     }
-    if let Ok(mut window) = WINDOW.lock() {
-        window.record(duration);
+
+    pub fn complete(&mut self) {
+        self.success = true;
+    }
+
+    fn apply(&self, window: &mut DurationWindow) {
+        if *self.cancel.borrow() {
+            return;
+        }
+        if self.success {
+            window.record(self.started.elapsed());
+        } else if tokio::time::Instant::now() >= self.deadline {
+            window.censored(self.deadline.saturating_duration_since(self.started));
+        }
+    }
+}
+
+impl Drop for Observation {
+    fn drop(&mut self) {
+        if !cfg!(test) {
+            if let Ok(mut window) = WINDOW.lock() {
+                self.apply(&mut window);
+            }
+        }
     }
 }
 
@@ -101,6 +145,42 @@ mod tests {
             window.record(Duration::from_secs(6));
         }
         assert_eq!(window.p90(), Duration::from_secs(6));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn timeout_lower_bounds_age_out_and_cancellation_never_trains() {
+        let (tx, rx) = tokio::sync::watch::channel(false);
+        let mut window = DurationWindow::default();
+        for _ in 0..WINDOW_LEN {
+            window.record(Duration::from_secs(4));
+        }
+        for _ in 0..3 {
+            let observation = Observation::start(
+                tokio::time::Instant::now() + Duration::from_secs(12),
+                rx.clone(),
+            );
+            tokio::time::advance(Duration::from_secs(12)).await;
+            observation.apply(&mut window);
+        }
+        assert_eq!(window.p90(), Duration::from_secs(12));
+        for _ in 0..WINDOW_LEN {
+            window.censored(Duration::from_secs(2));
+        }
+        assert_eq!(window.p90(), Duration::from_secs(12));
+        tx.send_replace(true);
+        for _ in 0..WINDOW_LEN {
+            let observation = Observation::start(
+                tokio::time::Instant::now() + Duration::from_secs(20),
+                rx.clone(),
+            );
+            tokio::time::advance(Duration::from_secs(20)).await;
+            observation.apply(&mut window);
+        }
+        assert_eq!(window.p90(), Duration::from_secs(12));
+        for _ in 0..WINDOW_LEN {
+            window.record(Duration::from_secs(5));
+        }
+        assert_eq!(window.p90(), Duration::from_secs(5));
     }
 
     #[test]

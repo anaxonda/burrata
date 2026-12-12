@@ -33,7 +33,7 @@ const DISCOGRAPHY_CACHE: &str = "youtube-music.discography-seed.v1";
 const DISCOGRAPHY_PAGE_CACHE: &str = "youtube-music.discography-page.v1";
 const TOP_TRACK_SEED_CACHE: &str = "youtube-music.top-track-seed.v2";
 const TOP_TRACK_PAGE_CACHE: &str = "youtube-music.top-track-page.v2";
-const RELEASE_CACHE: &str = "youtube-music.release-tracks.v1";
+const RELEASE_CACHE: &str = "youtube-music.release-tracks.v2";
 const SEARCH_TTL: u64 = 3600;
 const BROWSE_TTL: u64 = 6 * 3600;
 const MAX_RESPONSE_BYTES: usize = 5 * 1024 * 1024;
@@ -984,6 +984,11 @@ fn track(
             Some(artist_credit(id, credit.name.clone()))
         })
         .collect();
+    let inherited_artist = credits.is_empty()
+        && item
+            .artist
+            .as_deref()
+            .is_none_or(|name| name.trim().is_empty());
     if credits.is_empty() {
         if let Some(release) = release {
             credits.clone_from(&release.credits);
@@ -1022,6 +1027,7 @@ fn track(
         .or_else(|| release.and_then(|release| release.artwork_urls.first().cloned()));
     let mut provenance = json!({
         "catalogProvider": PROVIDER, "releaseId": release_id, "albumBrowseId": release_id,
+        "inheritedArtist": inherited_artist,
         "artistCredits": credits, "albumArtistCredits": release.map(|release| &release.credits),
     });
     if let Some(views) = item.views {
@@ -1228,6 +1234,20 @@ mod tests {
                 {"musicResponsiveListItemFixedColumnRenderer": {"text": {"runs": [{"text": "3:17"}]}}}
             ]
         }})
+    }
+
+    #[test]
+    fn album_artist_fallback_is_not_a_row_credit() {
+        let album = crate::youtube_music_album_crosswalk::tests::release("Hits", "Fixture Artist");
+        let mut row = track_row("abcdefghijk", "Song")["musicResponsiveListItemRenderer"].clone();
+        assert_eq!(
+            track(&row, None, Some(&album), Some(1)).unwrap().provenance["inheritedArtist"],
+            false
+        );
+        row["flexColumns"].as_array_mut().unwrap().truncate(1);
+        let parsed = track(&row, None, Some(&album), Some(1)).unwrap();
+        assert_eq!(parsed.artist, "Fixture Artist");
+        assert_eq!(parsed.provenance["inheritedArtist"], true);
     }
 
     #[test]

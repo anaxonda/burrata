@@ -755,6 +755,16 @@ fn musicbrainz_recording_result(recording: Value) -> DiscoveryResult {
     let release = recording["releases"]
         .as_array()
         .and_then(|values| values.first());
+    // Discovery displays one cover, but a recording ID does not select an
+    // edition. Carry uncertainty through to automatic library enrichment.
+    let release_id = release
+        .and_then(|r| r["id"].as_str())
+        .filter(|id| crate::spotify_mb_crosswalk::valid_mbid(id));
+    let ambiguous_release = release_id.is_none()
+        || recording["releases"]
+            .as_array()
+            .is_none_or(|rows| rows.len() != 1)
+        || (!recording["release-count"].is_null() && recording["release-count"] != 1);
     let artwork = release
         .and_then(|release| Some((release, release["id"].as_str()?)))
         .map(|(release, id)| crate::artists::musicbrainz_artwork_urls(release, "release", id))
@@ -776,18 +786,19 @@ fn musicbrainz_recording_result(recording: Value) -> DiscoveryResult {
             .and_then(Value::as_str)
             .map(str::to_owned),
         duration_seconds: recording["length"].as_u64().map(|ms| ms as f64 / 1000.0),
-        release_date: recording["first-release-date"].as_str().map(str::to_owned),
+        release_date: release.and_then(|r| r["date"].as_str()).map(str::to_owned),
         album: release
             .and_then(|release| release["title"].as_str())
             .map(str::to_owned),
         artwork_url: artwork.first().cloned(),
         genre: genre.clone(),
         normalized_genre: genre,
-        provenance: json!({"releaseId":release.and_then(|release| release["id"].as_str()).filter(|id| crate::spotify_mb_crosswalk::valid_mbid(id)),
+        provenance: json!({"releaseId":release_id,
             "releaseGroupId":release.and_then(|release| release["release-group"]["id"].as_str()),
             "musicbrainzReleaseGroupId":release.and_then(|release| release["release-group"]["id"].as_str()),
             "artworkAlternates":artwork,"catalog":{
             "provider":"musicbrainz","recordingId":rid,"artistCredit":credit_names,
+            "ambiguousRelease":ambiguous_release,
             "video":recording["video"].as_bool(),
             "artists":artist_refs,"isrcs":recording["isrcs"],"verified":true,
         }}),
@@ -839,6 +850,15 @@ impl DiscoveryService {
     }
     fn remote_service(&self) -> Option<Arc<crate::remote_playlists::RemotePlaylistService>> {
         self.remote.read().ok().and_then(|slot| slot.clone())
+    }
+    pub(crate) async fn spotify_connected(&self) -> Result<bool, String> {
+        match self.remote_service() {
+            Some(remote) => remote
+                .connection_status("spotify")
+                .await
+                .map(|status| status.connected),
+            None => Ok(false),
+        }
     }
     async fn search_monochrome(
         &self,
@@ -3182,6 +3202,65 @@ mod tests {
             "https://coverartarchive.org/release/10000000-0000-4000-8000-000000000002/front-250",
             "https://coverartarchive.org/release-group/10000000-0000-4000-8000-000000000003/front-250"
         ]));
+    }
+
+    #[test]
+    fn metadata_regression_recording_is_not_an_edition() {
+        use crate::youtube_enrichment::{evaluate, Candidate, Subject};
+        let mut recording = json!({
+            "id":"10000000-0000-4000-8000-000000000001",
+            "title":"Track", "length":180000, "first-release-date":"1998",
+            "artist-credit":[{"name":"Performer","artist":{"name":"Performer","id":"10000000-0000-4000-8000-000000000005"}}],
+            "releases":[
+                {"id":"10000000-0000-4000-8000-000000000002","title":"Compilation","date":"2020"},
+                {"id":"10000000-0000-4000-8000-000000000004","title":"Original","date":"1998"}
+            ]
+        });
+        for count in [2, 2, 1] {
+            let releases = recording["releases"].as_array_mut().unwrap();
+            releases.reverse();
+            if count == 1 {
+                releases.remove(0);
+            }
+            let track = musicbrainz_recording_result(recording.clone())
+                .track
+                .unwrap();
+            let dir = tempfile::tempdir().unwrap();
+            let store = crate::test_support::open_store(&dir.path().join("test.sqlite")).unwrap();
+            let row = Track {
+                id: "youtube:abc".into(),
+                provider: "youtube".into(),
+                provider_id: "abc".into(),
+                title: "Track".into(),
+                artist: "Performer".into(),
+                duration_seconds: Some(180.0),
+                provenance: json!({"catalog":{"verified":true,"provider":"musicbrainz","recordingId":track.provider_id}}),
+                ..Default::default()
+            };
+            store.save_library_tracks(&[row.clone()]).unwrap();
+            let parsed = burrata_core::youtube_title_parse::parse("Track", "");
+            let hit = evaluate(
+                &Subject::from_track(&row),
+                &parsed,
+                &[Candidate {
+                    source: "musicbrainz".into(),
+                    track,
+                }],
+            )
+            .unwrap();
+            crate::youtube_enrichment_apply::record_outcome(&store, &row.id, Some(hit)).unwrap();
+            let saved = store.get_track(&row.id).unwrap().unwrap();
+            if count == 2 {
+                assert!(
+                    saved.album.is_none()
+                        && saved.release_date.is_none()
+                        && saved.artwork_url.is_none()
+                );
+            } else {
+                assert_eq!(saved.album.as_deref(), Some("Compilation"));
+                assert_eq!(saved.release_date.as_deref(), Some("2020"));
+            }
+        }
     }
 
     #[test]

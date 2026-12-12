@@ -10,6 +10,7 @@
  */
 export type TouchGestureOptions = {
   onLongPress?: (point: { x: number; y: number }) => void;
+  onSwipeDown?: () => void;
   onSwipeRight?: () => void;
   onSwipeLeft?: () => void;
   /** Return false to ignore a gesture that starts here (for example on a slider or a handle). */
@@ -84,7 +85,11 @@ export function touchGestures(node: HTMLElement, initial: TouchGestureOptions) {
     if (event.pointerId !== pointerId) return;
     const dx = event.clientX - startX;
     const fire = mode === "swipe" && Math.abs(dx) >= (options.threshold ?? SWIPE_THRESHOLD);
-    if (fire) {
+    const dy = event.clientY - startY;
+    if (options.onSwipeDown && mode === "scroll" && !consumed && dy >= (options.threshold ?? SWIPE_THRESHOLD) && dy > Math.abs(dx) * 1.4) {
+      consumed = true;
+      options.onSwipeDown();
+    } else if (fire) {
       consumed = true;
       (dx > 0 ? options.onSwipeRight : options.onSwipeLeft)?.();
     } else if (mode === "swipe") consumed = true;

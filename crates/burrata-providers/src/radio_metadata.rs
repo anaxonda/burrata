@@ -371,6 +371,7 @@ pub async fn identify_radio_station(
     });
     let history = read_history(store, &station_id)?;
     Ok(RadioMetadata {
+        station_read_failed: false,
         station_id,
         now_playing,
         seconds_remaining: None,
@@ -394,11 +395,20 @@ async fn read_current_metadata(station: &RadioStation) -> RadioMetadata {
     if matches!(station.id.as_str(), "main" | "mellow" | "rock" | "global") {
         return get_radio_metadata(station.id.clone())
             .await
-            .unwrap_or_else(|error| empty_metadata(&station.id, error));
+            .unwrap_or_else(|error| empty_metadata(&station.id, error, true));
     }
-    match fetch_icy_track(station).await {
+    RadioMetadata::from_icy_read(&station.id, fetch_icy_track(station).await)
+}
+
+impl RadioMetadata {
+    pub fn from_icy_read(
+        station_id: &str,
+        read: Result<Option<RadioTrackMetadata>, String>,
+    ) -> Self {
+        match read {
         Ok(Some(track)) => RadioMetadata {
-            station_id: station.id.clone(),
+            station_read_failed:false,
+            station_id: station_id.to_owned(),
             now_playing: Some(track),
             seconds_remaining: None,
             history: Vec::new(),
@@ -406,15 +416,17 @@ async fn read_current_metadata(station: &RadioStation) -> RadioMetadata {
             note: "Current track was read from the stream's ICY metadata; catalog identity is unverified.".into(),
         },
         Ok(None) => empty_metadata(
-            &station.id,
-            "This stream did not provide a readable current-track ICY tag.".into(),
+            station_id,
+            "This stream did not provide a readable current-track ICY tag.".into(),false,
         ),
-        Err(error) => empty_metadata(&station.id, error),
+        Err(error) => empty_metadata(station_id, error,true),
+    }
     }
 }
 
-fn empty_metadata(station_id: &str, note: String) -> RadioMetadata {
+fn empty_metadata(station_id: &str, note: String, station_read_failed: bool) -> RadioMetadata {
     RadioMetadata {
+        station_read_failed,
         station_id: station_id.to_owned(),
         now_playing: None,
         seconds_remaining: None,
@@ -567,10 +579,13 @@ async fn fetch_icy_track(station: &RadioStation) -> Result<Option<RadioTrackMeta
         }
     }
     if body.len() <= interval {
-        return Ok(None);
+        return Err("Stream ended before ICY metadata".into());
     }
     let block_length = usize::from(body[interval]) * 16;
-    if block_length == 0 || interval + 1 + block_length > body.len() {
+    if interval + 1 + block_length > body.len() {
+        return Err("Truncated ICY metadata".into());
+    }
+    if block_length == 0 {
         return Ok(None);
     }
     let block = String::from_utf8_lossy(&body[interval + 1..interval + 1 + block_length]);
