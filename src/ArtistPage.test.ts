@@ -2374,3 +2374,22 @@ describe("artist discography ordering", () => {
     target.querySelector<HTMLButtonElement>(".rel-name")!.click();
     expect(onArtistNavigate).toHaveBeenCalled();
   });
+
+it("plays and shuffles the loaded artist tracks without changing the displayed order", async () => {
+  const ref = artist("artist-play");
+  const items = ["First", "Second"].map(title => ({ title, id: title, provider: "musicbrainz", providerId: title,
+    artist: ref.name, favorite: false, sourceUrl: "", provenance: {} }));
+  const onPlayTrack = vi.fn();
+  const target = render({ initialArtistRef: ref.artist, initialSection: "tracks", onPlayTrack,
+    getArtistTracks: async () => ({ artist: ref.artist, items, source: "MusicBrainz", warnings: [] }) });
+  await settle();
+  const buttons = target.querySelectorAll<HTMLButtonElement>('[aria-label="Play artist"] button');
+  expect(buttons).toHaveLength(2);
+  buttons[0]!.click();
+  expect(onPlayTrack).toHaveBeenLastCalledWith(items[0], items, 0);
+  vi.spyOn(Math, "random").mockReturnValue(0);
+  buttons[1]!.click();
+  expect(onPlayTrack).toHaveBeenLastCalledWith(items[1], [...items].reverse(), 0);
+  buttons[0]!.click();
+  expect(onPlayTrack).toHaveBeenLastCalledWith(items[0], items, 0);
+});

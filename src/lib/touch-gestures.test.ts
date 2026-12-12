@@ -121,3 +121,20 @@ describe("swipeUp and pullToRefresh", () => {
     expect(refresh).toHaveBeenCalledTimes(1);
   });
 });
+
+it("disables swipe-up after expanding the mini-player and suppresses the opening tap", () => {
+  const footer = document.createElement("footer");
+  const onSwipeUp = vi.fn(), tap = vi.fn();
+  footer.addEventListener("click", tap);
+  const action = swipeUp(footer, { onSwipeUp });
+  for (const enabled of [true, false]) {
+    action.update({ onSwipeUp, enabled });
+    pointer("pointerdown", footer, 50, 140);
+    pointer("pointermove", footer, 50, 60);
+    pointer("pointerup", footer, 50, 60);
+    footer.click();
+  }
+  expect(onSwipeUp).toHaveBeenCalledOnce();
+  expect(tap).toHaveBeenCalledOnce();
+  action.destroy();
+});

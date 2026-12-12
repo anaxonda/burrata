@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { playbarInline, playbarInOverflow, playbarTier, type PlaybarControl } from "./playbar-layout";
+import { miniProgress, playbarInline, playbarInOverflow, playbarTier, type PlaybarControl } from "./playbar-layout";
 
 const all: PlaybarControl[] = ["shuffle","autoplayRadio","previous","playPause","next","repeat","waveform","display","fullscreen","heart","queue","volume","lyrics","info"];
 
@@ -20,4 +20,12 @@ it("keeps only play/pause and next inline at narrow widths", () => {
 });
 it("never loses a control: inline and overflow partition the set in every tier", () => {
   for (const tier of ["wide","medium","narrow"] as const) for (const c of all) expect(playbarInline(tier, c)).not.toBe(playbarInOverflow(tier, c));
+});
+
+it("bounds the phone mini-player line and clears it for an unknown duration", () => {
+  expect(miniProgress(30, 120)).toBe(25);
+  expect(miniProgress(121, 120)).toBe(100);
+  expect(miniProgress(-1, 120)).toBe(0);
+  expect(miniProgress(30, 0)).toBe(0);
+  expect(miniProgress(NaN, 120)).toBe(0);
 });

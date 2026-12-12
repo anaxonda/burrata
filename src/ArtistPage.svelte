@@ -1672,6 +1672,35 @@
   });
   const currentSourceIndex = $derived(currentAlbumIndex(playingTrack, tracks?.items ?? []));
   const visibleSourceTracks = $derived(visibleSourceOccurrences.map(row => row.track));
+  const artistPlayback = $derived(section === "local" ? visibleLocalArtistTracks : section === "tracks" ? visibleSourceTracks
+    : visibleTopTracks.length ? visibleTopTracks : visibleSourceTracks);
+  let loadingArtistPlayback = $state(false);
+  async function playArtist(shuffle: boolean) {
+    if (!selectedArtist || loadingArtistPlayback) return;
+    const generation = requestGeneration;
+    const queue = [...artistPlayback];
+    // An artist opened directly on Discography may not have any top tracks.
+    if (!queue.length && !tracks && section !== "local") {
+      loadingArtistPlayback = true;
+      try {
+        const page = await getArtistTracks(selectedArtist.artist);
+        if (generation !== requestGeneration) return;
+        if (!tracks) tracks = page;
+        queue.push(...visibleSourceTracks);
+        if (!queue.length) error = "No artist tracks available to play.";
+      } catch (cause) {
+        if (generation === requestGeneration) error = message(cause);
+        return;
+      } finally { loadingArtistPlayback = false; }
+    }
+    if (shuffle) {
+      for (let i = queue.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [queue[i], queue[j]] = [queue[j]!, queue[i]!];
+      }
+    }
+    if (queue[0]) void onPlayTrack?.(queue[0], queue, 0);
+  }
 
   async function runSearch(openExactArtist = false) {
     const term = query.trim();
@@ -2152,6 +2181,13 @@
         {/if}
       {/snippet}
     </ArtistBanner>
+    {#if !bandcampLabel && onPlayTrack}
+      {@const disabled = busy || loadingArtistPlayback || (!artistPlayback.length && (section === "local" || Boolean(tracks)))}
+      <div class="phone-sticky-actions" role="group" aria-label="Play artist">
+        <button type="button" class="primary" {disabled} onclick={() => void playArtist(false)}>Play</button>
+        <button type="button" {disabled} onclick={() => void playArtist(true)}>Shuffle</button>
+      </div>
+    {/if}
     <nav class="tabs section-switcher sticky-toolbar" aria-label="Artist sections">
       {#each [["overview", "Overview"], ["releases", "Discography"], ["tracks", "Tracks"], ["collaborations", "Collaborations"], ["local", "Local"], ["history", "History"]] as item}
         {#if !bandcampLabel || item[0] === "releases"}
@@ -2518,6 +2554,7 @@
   /* .artist-page is the scroller and has 1.25rem padding; a sticky bar at top:0 would
      leave that strip open, so scrolled rows showed above it. Stick to the edge instead
      and fill the strip with the bar's own background. */
+  .phone-sticky-actions { display: none; }
   .tabs.sticky-toolbar { z-index:5; flex-wrap:nowrap; overflow:auto hidden; top:-1.25rem; margin-top:-1rem; padding-top:calc(1.25rem + .4rem); }
   .tabs.sticky-toolbar button { flex:none; white-space:nowrap; }
   /* The banner isolates its children, so lift the banner while its menu is open. */

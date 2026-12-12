@@ -18,7 +18,7 @@
   import { approximateDetectionTime } from "./lib/playing-track-detection";
   import { detectedObservationTrack } from "./lib/detected-track";
   import { isTrackDownloaded, playableDuration, type SortDirection, type TrackSortField } from "./lib/track-sort";
-  import { displayAlbum, trackDisplayVersion } from "./lib/track-display";
+  import QueueRow from "./QueueRow.svelte";
 
   let {
     tracks,
@@ -449,18 +449,19 @@
           {@const trackChapters = chaptersByTrack[track.id] ?? []}
           {@const trackDetections = detectionsByTrack[track.id] ?? []}
           {@const duration=playableDuration(track)}
-          {@const displayVersion = trackDisplayVersion(track)}
           {@const partyAdd = entryIds && entryIds.length === tracks.length ? partyItems[entryIds[index]!] : undefined}
           {#if heading}<h3 class="queue-section-heading" class:next-up={heading.kind === "next-up"} data-queue-section={heading.kind}>{heading.label}</h3>{/if}
           <!-- svelte-ignore a11y_no_noninteractive_element_interactions (Keyboard menu shortcuts delegate from the focused row controls.) -->
           <article data-queue-index={index} use:touchGestures={rowGestures(index)} oncontextmenu={event => openRowMenu(event, `queue:${index}`)} onkeydown={event => openRowMenu(event, `queue:${index}`)} use:observeQueueTrack={track} class:user-queued={userQueuedRows.has(index) && index > currentIndex} class:party-added={Boolean(partyAdd?.addedBy)} data-queue-origin={userQueuedRows.has(index) ? "userQueued" : "context"} class:queue-selected={selectedRows.includes(index)} ondragover={event=>{if(draggedRows.length&&!movingRows)event.preventDefault();}} ondrop={event=>{event.preventDefault();if(draggedRows.length){const rows=draggedRows;draggedRows=[];void moveSelection(rows,index-rows.filter(at=>at<index).length,undefined,!event.isTrusted,draggedRevision);}}} class:current={index === currentIndex} class:paused={index === currentIndex && paused} class:buffering={index === currentIndex && buffering} aria-current={index === currentIndex ? "true" : undefined} aria-busy={index === currentIndex && buffering ? "true" : undefined}>
             <button onkeydown={event=>moveSelectionKey(event,index)} use:touchReorder={index} class="queue-drag-select" draggable={!movingRows} aria-label={`Select queue occurrence ${index+1}: ${track.title}`} aria-pressed={selectedRows.includes(index)} title="Drag to reorder; Ctrl or Shift click to select; arrow keys move selection" onclick={event=>selectQueueRow(index,event)} ondragstart={event=>{if(movingRows){event.preventDefault();return;}draggedRevision=queueRevision;draggedRows=selectedRows.includes(index)?[...selectedRows]:[index];selectedRows=draggedRows;event.dataTransfer?.setData("text/plain","burrata-queue-row");if(event.dataTransfer)event.dataTransfer.effectAllowed="move";}} ondragend={()=>draggedRows=[]}>⠿</button>
-            <button onkeydown={event=>moveSelectionKey(event,index)} class="track-select" title={`${track.title}${track.artist ? ` · ${track.artist}` : ""}`} aria-label={index === currentIndex ? `${buffering ? "Buffering" : paused ? "Paused" : "Playing"} ${track.title}` : "Play " + track.title} onclick={event => { if(event.ctrlKey||event.metaKey||event.shiftKey)selectQueueRow(index,event);else onPlay(index); }}>
-              <span class="track-index">{index === currentIndex ? buffering ? "…" : paused ? "Ⅱ" : "♫" : String(index + 1).padStart(2, "0")}</span>
-              <span class="track-copy"><strong>{track.title}{displayVersion ? " (" + displayVersion + ")" : ""}</strong><small>{track.artist || "Unknown artist"}{displayAlbum(track.album) ? " · " + displayAlbum(track.album) : ""}</small>{#if partyAdd?.addedBy}<small class="party-added-by">added by {partyAdd.addedBy}</small>{/if}</span>
-              {#if favoriteIds ? favoriteIds.has(track.id) : track.favorite}<span class="queue-favorite" role="img" aria-label="Favorited" title="In Liked Songs"><HeartIcon filled /></span>{/if}
-              {#if duration!==null}<span class="track-duration">{time(duration)}</span>{/if}
-            </button>
+            <QueueRow {track} current={index === currentIndex} addedBy={partyAdd?.addedBy}
+              playback={{ index, paused, buffering, onKey: event => moveSelectionKey(event, index),
+                onClick: event => event.ctrlKey || event.metaKey || event.shiftKey ? selectQueueRow(index, event) : onPlay(index) }}>
+              {#snippet actions()}
+                {#if favoriteIds ? favoriteIds.has(track.id) : track.favorite}<span class="queue-favorite" role="img" aria-label="Favorited" title="In Liked Songs"><HeartIcon filled /></span>{/if}
+                {#if duration!==null}<span class="track-duration">{time(duration)}</span>{/if}
+              {/snippet}
+            </QueueRow>
             <details class="queue-more"><summary onclick={event => toggleMoreMenu(event, `queue:${index}`)} aria-label={"More actions for " + track.title} aria-haspopup="menu" aria-expanded={activeMenuKey === `queue:${index}`} title="More actions">⋯</summary>{#if activeMenuKey === `queue:${index}`}<ActionMenu anchorRect={menuAnchor} playerHeight={menuPlayerHeight} label={"Actions for " + track.title} title={track.title} role="menu" class="queue-more-menu" onClose={closeOpenMenu}>
               {#if onAddToPlaylist}<button class="primary-action" onclick={(event) => runMenuAction(event, () => onAddToPlaylist?.(track, index))}><MenuIcon name="plus"/><span>Add to playlist</span></button>{/if}
               <button class="menu-section" disabled={index === 0} onclick={(event) => runMenuAction(event, () => moveSelection([index], index - 1))}><MenuIcon name="arrow-up"/><span>Move up</span></button>
@@ -638,19 +639,10 @@
   .queue-selection button:disabled { opacity: .5; }
   .queue-list article { display: flex; align-items: center; gap: 3px; min-width: 0; padding: 4px 3px; border-bottom: 1px solid color-mix(in srgb, var(--line) 66%, transparent); border-radius: 7px; }
   .queue-list article.current { background: color-mix(in srgb, var(--accent) 10%, transparent); }
-  .queue-list article.paused .track-index,.queue-list article.buffering .track-index { color: var(--accent); }
   .chapter-child.current { border-radius: 6px; background: color-mix(in srgb, var(--accent) 10%, transparent); }
   .chapter-child.current .chapter-child-play strong { color: var(--accent); }
   .chapter-child.paused .chapter-child-play::after { content: "Ⅱ"; color: var(--accent); }
   .chapter-child.buffering .chapter-child-play::after { content: "…"; color: var(--accent); }
-  .track-select { display: flex; align-items: center; gap: 10px; flex: 1; min-width: 0; padding: 6px; background: transparent; text-align: left; }
-  .track-index { flex: 0 0 27px; color: var(--muted); font-size: 10px; font-variant-numeric: tabular-nums; text-align: center; }
-  .current .track-index { color: var(--accent); }
-  .track-copy { display: grid; flex: 1; min-width: 0; gap: 3px; }
-  .track-copy strong,.track-copy small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .track-copy strong { display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-clamp:2;white-space:normal;overflow-wrap:anywhere;line-height:1.35;color:var(--text);font-size:12px;font-weight:590; }
-  .current .track-copy strong { color: var(--accent); }
-  .track-copy small { color: var(--muted); font-size: 10px; }
   .track-duration { flex: 0 0 auto; padding-left: 4px; color: var(--muted); font-size: 9px; font-variant-numeric: tabular-nums; }
   .queue-favorite { flex:0 0 auto; color:var(--accent); font-size:14px; line-height:1; }
   .queue-more { position:relative; flex:0 0 auto; }
@@ -726,6 +718,5 @@
   .queue-drag-select { flex:0 0 24px; width:24px; min-width:24px; box-sizing:border-box; cursor:grab; padding:4px 2px; touch-action:none; }
 
 
-  .party-added-by { display:block; color:#e879f9; font-size:.75em; }
   article.party-added { border-inline-start:3px solid #e879f9; }
 </style>

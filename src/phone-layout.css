@@ -5,7 +5,7 @@
  * layout by design.
  *
  *   bottom tabs (Search Library Playlists Radio More) > mini-player > page
- *   mini-player opens the Now Playing sheet; queue and info are sheets over it
+ *   mini-player opens the Now Playing sheet; queue, lyrics and info are inline tabs
  *   sort/filter is a bottom sheet; rows are two lines; touch targets are 48px
  */
 
@@ -251,13 +251,14 @@
  * screen and spreads title+artist, seek bar with times, transport row and secondary row evenly.
  */
 .app-shell.phone {
-  --np-art: min(calc(100vw - 40px), 46dvh);
+  --np-tabs: 48px;
+  --np-art: max(48px, min(calc(100vw - 40px), 46dvh, 100dvh - 382px));
   --np-stage: calc(env(safe-area-inset-top, 0px) + 60px + var(--np-art));
 }
 .app-shell.phone .now-playing-view { --stage-height: calc(var(--np-stage) - env(safe-area-inset-top, 0px)); --cover-height: var(--np-art); }
 .app-shell.phone .now-playing-view .artwork-stage { padding: 48px 12px 12px; }
 .app-shell.phone.phone-np > footer.player {
-  position: fixed; left: 0; right: 0; bottom: 0; top: var(--np-stage); box-sizing: border-box; min-height: 0;
+  position: fixed; left: 0; right: 0; bottom: 0; top: calc(var(--np-stage) + var(--np-tabs)); box-sizing: border-box; min-height: 0;
   display: flex; flex-direction: column; justify-content: space-evenly; align-items: stretch; gap: 0;
   padding: 4px 20px calc(8px + env(safe-area-inset-bottom, 0px)); z-index: 59; background: var(--surface); border-top: 0;
 }
@@ -281,7 +282,7 @@
 .app-shell.phone.phone-np > footer.player .player-transport > button { display: inline-grid; }
 .app-shell.phone.phone-np > footer.player .player-transport .play-button { width: 64px; height: 64px; min-width: 64px; }
 .app-shell.phone.phone-np > footer.player .player-transport .play-button-icon svg { width: 30px; height: 30px; }
-/* Secondary row: favorite, queue, lyrics, details, output, more. */
+/* Secondary row: favorite, output, more. */
 .app-shell.phone.phone-np > footer.player > .player-right { display: flex; flex: 0 0 auto; width: 100%; justify-content: space-between; align-items: center; gap: 0; }
 .app-shell.phone.phone-np > footer.player > .player-right > * { min-width: 48px; min-height: 48px; }
 .app-shell.phone.phone-np > footer.player .player-overflow-trigger { width: 48px; height: 48px; min-width: 48px; }
@@ -396,7 +397,7 @@
 .app-shell.phone:not(.phone-np) > footer.player > .mini-progress { display: block; position: absolute; top: 0; left: 0; right: 0; height: 2px; background: color-mix(in srgb, var(--line) 80%, transparent); pointer-events: none; }
 .app-shell.phone > footer.player > .mini-progress > span { display: block; height: 100%; background: var(--accent); transition: width 250ms linear; }
 .app-shell.phone:not(.phone-np) > footer.player .player-transport .play-button { width: 52px; height: 52px; min-width: 52px; }
-.app-shell.phone .now-playing-view .artwork-stage { transform: translateX(var(--swipe-x, 0px)); touch-action: pan-y; }
+.app-shell.phone .now-playing-view .artwork-stage { transform: translateX(var(--swipe-x, 0px)); touch-action: none; }
 .app-shell.phone .now-playing-view .artwork-stage[data-swipe] { transition: none; }
 
 /* ---- Comfort: follow the system text size and colour scheme ---------------------------- */
@@ -416,11 +417,13 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 .app-shell.phone .artist-banner.artist-heading { flex-direction: column; align-items: stretch; text-align: center; }
 .app-shell.phone .artist-banner .portrait { width: min(44vw, 176px); height: auto; aspect-ratio: 1; align-self: center; }
 .app-shell.phone .artist-banner .portrait img { width: 100%; height: 100%; object-fit: cover; }
-.app-shell.phone .album-detail .phone-sticky-actions {
+.app-shell.phone :is(.album-detail, .artist-page) .phone-sticky-actions {
   display: flex; gap: 8px; position: sticky; top: 0; z-index: 6; padding: 8px 0; margin: 0;
   background: var(--panel, var(--surface)); border-bottom: 1px solid var(--line);
 }
-.app-shell.phone .album-detail .phone-sticky-actions > button { flex: 1 1 0; min-height: 48px; border-radius: 24px; }
+.app-shell.phone :is(.album-detail, .artist-page) .phone-sticky-actions > button { flex: 1 1 0; min-height: 48px; border-radius: 24px; }
+.app-shell.phone .artist-page .phone-sticky-actions { top: -1.25rem; }
+.app-shell.phone .artist-page .phone-sticky-actions + nav.tabs.sticky-toolbar { top: calc(65px - 1.25rem); padding-top: 4px; margin-top: 0; }
 .app-shell.phone .album-hero .hero-actions > button.primary { display: none; }
 
 /* ---- Now Playing: bigger seek target, labelled secondary row -------------------------- */
@@ -430,3 +433,25 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 .app-shell.phone.phone-np > footer.player .player-scrubber input[type="range"] { min-height: 44px; touch-action: none; }
 .app-shell.phone.phone-np > footer.player .player-scrubber input[type="range"]::-webkit-slider-thumb { width: 22px; height: 22px; }
 .app-shell.phone.phone-np > footer.player .player-scrubber input[type="range"]::-moz-range-thumb { width: 22px; height: 22px; }
+
+.app-shell.phone.phone-np.np-expanded {
+  --np-art: clamp(48px, 14dvh, 140px);
+  --np-tabs: max(180px, calc(100dvh - var(--np-stage) - 270px - env(safe-area-inset-bottom, 0px)));
+}
+.app-shell.phone.phone-np .now-playing-view { overflow: hidden; }
+.app-shell.phone.phone-np .now-playing-view .content { display: none; }
+.app-shell.phone.phone-np .phone-player-tabs .player-panel-host {
+  position: relative; inset: auto; height: 100%; width: 100%; padding: 0;
+  animation: none; box-shadow: none; border: none; border-radius: 0;
+}
+.app-shell.phone.phone-np .phone-player-tabs .phone-sheet-handle,
+.app-shell.phone.phone-np .phone-player-tabs .panel-resize { display: none; }
+.app-shell.phone.phone-np .phone-player-tabs .playing-info { width: 100%; box-sizing: border-box; }
+.app-shell.phone.phone-np .phone-player-tabs .playback-queue-panel { overflow-y: auto; }
+.app-shell.phone.phone-np .phone-player-tabs .queue-content { min-height: 96px; }
+.app-shell.phone.phone-np .phone-player-tabs .lyrics-panel { padding: 12px; }
+
+@media (max-height: 580px) {
+  .app-shell.phone.phone-np > footer.player { overflow-y: auto; justify-content: flex-start; }
+  .app-shell.phone.phone-np.np-expanded { --np-tabs: 42dvh; --np-art: 48px; }
+}

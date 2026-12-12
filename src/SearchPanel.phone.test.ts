@@ -74,3 +74,44 @@ describe("SearchPanel on a phone", () => {
     expect(target.querySelector("#search-history-menu")).toBeNull();
   });
 });
+
+it("groups providers before previewing and sorts whole sections with undated rows last", async () => {
+  const ids = ["bandcamp", "soundcloud"];
+  const { target } = render({
+    initialSources: ids,
+    availableSources: ids.map(id => ({ id, name: id, enabled: true, kinds: ["track", "album", "artist", "set"] })),
+    searchSource: async ({ sourceIds: [sourceId] }: { sourceIds: string[] }) => {
+      const dates = sourceId === ids[0] ? ["2022", null, "2019"] : ["20200503", "2024", "2021"];
+      const results = dates.map((date, index) => {
+        const id = sourceId + String(index);
+        return { id, sourceId, kind: "track", title: id,
+          track: { id, provider: sourceId, providerId: id, sourceUrl: "", title: id, artist: "Artist", favorite: false,
+            releaseDate: sourceId === ids[0] ? date : null, provenance: { sourceMetadata: { uploadDate: date } } } };
+      });
+      return { complete: true, results: [...results, ...["album", "artist", "set"].map(kind =>
+        ({ sourceId, kind, title: sourceId + kind, id: sourceId + kind, data: { releaseDate: dates[0], credits: [] } }))] };
+    },
+  });
+  await settle();
+  const input = target.querySelector<HTMLInputElement>('[aria-label="Search music"]')!;
+  input.value = "night";
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  target.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+  await settle();
+  expect([...target.querySelectorAll(".source-group h3")].map(h => h.textContent)).toEqual(["Tracks", "Albums", "Artists", "Online"]);
+  const titles = () => [...target.querySelectorAll(".track-title")].map(node => node.textContent?.trim());
+  expect(titles()).toHaveLength(5);
+  target.querySelector<HTMLButtonElement>(".phone-see-all")!.click();
+  await settle();
+  expect(titles()).toHaveLength(6);
+  expect(target.textContent).toContain("Uploaded 2020-05-03");
+  expect(target.textContent).toContain("Released 2022");
+  const sort = target.querySelector<HTMLSelectElement>('[aria-label="Sort loaded tracks"]')!;
+  sort.value = "releaseDate";
+  sort.dispatchEvent(new Event("change", { bubbles: true }));
+  await settle();
+  expect(titles()).toEqual(["bandcamp2", "soundcloud0", "soundcloud2", "bandcamp0", "soundcloud1", "bandcamp1"]);
+  target.querySelector<HTMLButtonElement>('[aria-label="Toggle loaded track sort direction"]')!.click();
+  await settle();
+  expect(titles()).toEqual(["soundcloud1", "bandcamp0", "soundcloud2", "soundcloud0", "bandcamp2", "bandcamp1"]);
+});

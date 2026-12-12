@@ -603,3 +603,11 @@ describe("LyricsPanel", () => {
   });
 
 });
+
+it("opens inline lyrics without starting a fullscreen dialog", async () => {
+  const { target, call } = render({ status: "unsynced", provider: "lrclib", plainLyrics: "Inline verse" }, 0, { inlineRequested: true });
+  await settle();
+  expect(call).toHaveBeenCalledOnce();
+  expect(target.textContent).toContain("Inline verse");
+  expect(target.querySelector('[role="dialog"]')).toBeNull();
+});
