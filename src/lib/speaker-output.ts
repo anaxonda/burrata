@@ -8,6 +8,8 @@ export interface SpeakerStatus {
   /** Why the option is not offered. */
   reason: string | null;
   serverName: string;
+  /** "This phone" when the server is the device this UI runs on (embedded daemon). */
+  ownDevice?: string | null;
   owner: { deviceId: string; deviceName: string } | null;
 }
 

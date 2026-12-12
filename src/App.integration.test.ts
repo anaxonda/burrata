@@ -13896,14 +13896,19 @@ describe("narrow phone navigation", () => {
       if (button.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }))) button.click();
       await tick();
     }
-    for (const [label, tab] of [["Page options", "Playlists"], ["Queue options", "Queue"]]) {
+    for (const [label, tab] of [["Page options", "Playlists"], ["Queue actions and filters", "Queue"]]) {
       if (tab === "Queue") {
         document.querySelector<HTMLButtonElement>(".queue-toggle")!.click();
         await settle();
       }
       const opener = document.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!;
       await activate(opener);
-      await activate(document.querySelector<HTMLButtonElement>(".phone-actions button")!);
+      if (tab === "Queue") {
+        const options = [...document.querySelectorAll<HTMLButtonElement>(".phone-actions button")].find(button => button.textContent === "Queue options");
+        await activate(options!);
+        await settle();
+      }
+      await activate(document.querySelector<HTMLButtonElement>('dialog[aria-label="Page options"] button')!);
       expect(document.activeElement).toBe(opener);
       expect(document.querySelector(`.phone-tabs [aria-label="${tab}"]`)).not.toBeNull();
     }
