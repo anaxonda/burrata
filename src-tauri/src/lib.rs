@@ -9035,7 +9035,7 @@ async fn lookup_media_context(
     let manager = state.connections.clone();
     let connection = tokio::task::spawn_blocking(move || manager.media_context_connection())
         .await
-        .map_err(|_| "Could not read AI context settings")??;
+        .map_err(|_| "[settings_unavailable] Could not read AI context settings")??;
     media_context_lookup::lookup_media_context_with_permit(connection, request, permit).await
 }
 

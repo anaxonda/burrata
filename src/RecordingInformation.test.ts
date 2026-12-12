@@ -235,3 +235,15 @@ it("discards a pending answer after the configured AI connection changes",async(
  expect(document.body.textContent).not.toContain("answer from old connection");
  expect(document.querySelector(".context-action")?.textContent).toContain("Ask AI");
 });
+
+it("shows safe guidance when AI access changes after rendering", async () => {
+ apiCall.mockReset();
+ apiCall.mockRejectedValueOnce(new Error("[access_denied] private provider message"));
+ instance=mount(RecordingInformation,{target:document.body,props:{track:{...track,artist:""},contextLookupConfigured:true,loadRecording:async()=>({resolution:"unresolved",recording:null,candidates:[]})}});
+ await tick();await tick();
+ document.querySelector<HTMLButtonElement>(".context-action")!.click();
+ await tick();await tick();
+ const alert=document.querySelector('[role="alert"]')?.textContent;
+ expect(alert).toContain("Settings → Connections");
+ expect(alert).not.toContain("private");
+});
