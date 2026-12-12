@@ -476,7 +476,7 @@ async fn chart_snapshots_analysis_cache_and_track_prefix_answer_over_the_service
         h.read_only("write_analysis_cache_record", record.clone())
             .await
             .unwrap_err(),
-        "FORBIDDEN"
+        "TOKEN_SCOPE_DENIED"
     );
     h.full("write_analysis_cache_record", record).await.unwrap();
     let read = h
@@ -518,7 +518,7 @@ async fn radio_recognition_settings_round_trip_for_every_client() {
         h.read_only("set_radio_recognition", json!({"enabled": true}))
             .await
             .unwrap_err(),
-        "FORBIDDEN"
+        "TOKEN_SCOPE_DENIED"
     );
     h.full("set_radio_history_setting", json!({"enabled": false}))
         .await
