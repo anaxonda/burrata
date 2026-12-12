@@ -3230,6 +3230,7 @@ const PURE_READ_TOOLS: &[&str] = &[
     "search_playback_history",
     "search_radio_stations",
     "search_remote_playlist_writeback_candidates",
+    "search_remote_playlists",
     "start_slskd_search",
     "test_connections",
     "ui_list_library_entities",
