@@ -7,6 +7,8 @@
 mod output_progress;
 #[path = "../../../crates/burrata-engine/src/pcm_tap.rs"]
 mod pcm_tap;
+#[path = "../../../crates/burrata-engine/src/live_bpm.rs"]
+mod live_bpm;
 #[path = "../../../crates/burrata-providers/src/playback_diagnostics_context.rs"]
 mod playback_diagnostics_context;
 use burrata_core::playback_failure;
