@@ -9315,9 +9315,19 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
             // An exhausted budget can omit a folder or report only a prefix.
             const dismissals = report.budgetExhausted ? previous : reconcileMissingRootDismissals(observed, previous);
             if (!report.budgetExhausted) saveMissingRootDismissals(localStorage, dismissals);
+            // A folder without a usable name (web sessions hide host paths) cannot be located or remembered.
             missingLibraryRoots = [...observed.values()]
-              .filter(root => root.triggered && shouldShowMissingRootNotice(root.root, root, dismissals))
+              .filter(root => root.triggered && root.root.trim() !== "" && shouldShowMissingRootNotice(root.root, root, dismissals))
               .sort((a, b) => Number(b.isConfiguredRoot) - Number(a.isConfiguredRoot) || b.missingCount - a.missingCount);
+            // "Notice only the first time": remember each folder as soon as its notice is shown, so a
+            // later launch repeats it only when more files have gone missing.
+            if (!report.budgetExhausted) {
+              let remembered = dismissals;
+              for (const shown of missingLibraryRoots) {
+                if (!remembered[shown.root]) remembered = recordMissingRootDismissal(shown.root, shown, remembered, false);
+              }
+              if (remembered !== dismissals) saveMissingRootDismissals(localStorage, remembered);
+            }
           })
           .catch(() => {});
         void call<RelocateUndoSummary | null>("get_relocate_assets_undo")
