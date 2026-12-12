@@ -1285,7 +1285,10 @@ mod tests {
         assert_eq!(s.rate_limit_seconds, 20);
         assert_eq!(s.skip_mode, SkipMode::Vote);
         assert!(!s.explicit_filter);
-        assert!(!s.share_library, "guests search online only until the host shares the library");
+        assert!(
+            !s.share_library,
+            "guests search online only until the host shares the library"
+        );
     }
 
     #[test]
@@ -1293,8 +1296,14 @@ mod tests {
         let mut s = settings();
         assert!(check_library_access(&s, true, "search_library").is_err());
         assert!(check_library_access(&s, true, "list_tracks_page").is_err());
-        assert!(check_library_access(&s, true, "search_source").is_ok(), "online search stays open");
-        assert!(check_library_access(&s, false, "search_library").is_ok(), "only party guests are restricted");
+        assert!(
+            check_library_access(&s, true, "search_source").is_ok(),
+            "online search stays open"
+        );
+        assert!(
+            check_library_access(&s, false, "search_library").is_ok(),
+            "only party guests are restricted"
+        );
         s.share_library = true;
         assert!(check_library_access(&s, true, "search_library").is_ok());
     }
