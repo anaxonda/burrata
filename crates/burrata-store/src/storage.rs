@@ -8907,6 +8907,19 @@ impl Store {
         reject_asset_path_owner(owner.as_deref(), recording_id)
     }
 
+    // Manual relinking changes the record, without authorizing retirement
+    // against a new survivor. Invalidate readers even on a round trip back
+    // to the original path and digest.
+    fn relink_file_record(asset: &mut LocalAsset, path: &str) {
+        if asset.track.provenance["publicationJobId"].is_string() {
+            asset.track.provenance["fileRevision"] = serde_json::json!(uuid::Uuid::new_v4());
+            asset.track.provenance["publicationSeal"] =
+                serde_json::json!(burrata_core::safe_copy::seal(Path::new(path)).ok());
+        }
+        asset.path = path.into();
+        asset.track.local_path = Some(path.into());
+    }
+
     pub fn locate_missing_track_file(
         &self,
         track_id: &str,
@@ -8928,8 +8941,7 @@ impl Store {
         )?;
         #[cfg(not(windows))]
         Self::assert_exact_asset_path_unregistered(&conn, &asset.recording_id, asset_id, path)?;
-        asset.path = path.into();
-        asset.track.local_path = Some(path.into());
+        Self::relink_file_record(&mut asset, path);
         conn.execute(
             "UPDATE local_assets SET path=?1,payload=?2 WHERE id=?3",
             params![path, encode(&asset)?, asset_id],
@@ -8987,8 +8999,7 @@ impl Store {
             }
             registered_paths.assert_unclaimed(&entry.new_path, &asset.id, &asset.recording_id)?;
             registered_paths.replace(&asset.path, &entry.new_path, &asset.id, &asset.recording_id);
-            asset.path = entry.new_path.clone();
-            asset.track.local_path = Some(entry.new_path.clone());
+            Self::relink_file_record(&mut asset, &entry.new_path);
             tx.execute(
                 "UPDATE local_assets SET path=?1,payload=?2 WHERE id=?3",
                 params![&entry.new_path, encode(&asset)?, &entry.asset_id],
@@ -9063,8 +9074,7 @@ impl Store {
             }
             registered_paths.assert_unclaimed(&entry.old_path, &asset.id, &asset.recording_id)?;
             registered_paths.replace(&asset.path, &entry.old_path, &asset.id, &asset.recording_id);
-            asset.path = entry.old_path.clone();
-            asset.track.local_path = Some(entry.old_path.clone());
+            Self::relink_file_record(&mut asset, &entry.old_path);
             tx.execute(
                 "UPDATE local_assets SET path=?1,payload=?2 WHERE id=?3",
                 params![&entry.old_path, encode(&asset)?, &entry.asset_id],
