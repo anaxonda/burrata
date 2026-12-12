@@ -1154,6 +1154,26 @@ fn parse_duration(s: &str) -> Option<f64> {
     (total > 0).then_some(total as f64)
 }
 
+// Read the pipe before reaping the group leader, so cancellation can
+// still terminate nested runtimes holding the write end.
+async fn yt_dlp_stdout(command: &mut Command) -> std::io::Result<std::process::Output> {
+    use tokio::io::AsyncReadExt;
+    let mut guard = crate::tools::ToolChild::spawn(command)?;
+    let mut stdout = Vec::new();
+    guard
+        .child()
+        .stdout
+        .take()
+        .expect("piped stdout")
+        .read_to_end(&mut stdout)
+        .await?;
+    Ok(std::process::Output {
+        status: guard.child().wait().await?,
+        stdout,
+        stderr: Vec::new(),
+    })
+}
+
 /// Fetch exactly one YouTube Music search page. Continuation tokens are opaque;
 /// callers must bind them to the original query and filters in their cursor.
 pub async fn search_page(
@@ -1216,31 +1236,29 @@ pub async fn search_page(
     let mut warnings =
         vec!["YouTube Music community search was unavailable; used yt-dlp search fallback".into()];
     let mut command = Command::new(yt_dlp);
-    crate::tools::configure_no_console_tokio(&mut command);
     let js_options = crate::acquisition::configured_ytdlp_supports_js_runtime_options(yt_dlp);
-    let output = command
-        .args(["--ignore-config", "--no-plugin-dirs"])
-        .args(
-            js_options
-                .then_some(["--no-remote-components", "--no-js-runtimes"])
-                .into_iter()
-                .flatten(),
-        )
-        .args([
-            "--no-warnings",
-            "--flat-playlist",
-            "--dump-single-json",
-            "--playlist-end",
-            "30",
-            &format!("ytsearch30:{q}"),
-        ])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .output()
-        .await
-        .map_err(|e| {
-            format!("YouTube Music search failed and yt-dlp fallback could not start: {e}")
-        })?;
+    let output = yt_dlp_stdout(
+        command
+            .args(["--ignore-config", "--no-plugin-dirs"])
+            .args(
+                js_options
+                    .then_some(["--no-remote-components", "--no-js-runtimes"])
+                    .into_iter()
+                    .flatten(),
+            )
+            .args([
+                "--no-warnings",
+                "--flat-playlist",
+                "--dump-single-json",
+                "--playlist-end",
+                "30",
+                &format!("ytsearch30:{q}"),
+            ])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null()),
+    )
+    .await
+    .map_err(|e| format!("YouTube Music search failed and yt-dlp fallback could not start: {e}"))?;
     if !output.status.success() {
         return Err("YouTube Music search failed through both native protocol and yt-dlp".into());
     }
@@ -1341,7 +1359,6 @@ pub async fn inspect_url_with_runtime(
     let ytdlp_path = crate::tools::executable(yt_dlp, "yt-dlp");
     let js_options = crate::acquisition::configured_ytdlp_supports_js_runtime_options(yt_dlp);
     let mut command = Command::new(&ytdlp_path);
-    crate::tools::configure_no_console_tokio(&mut command);
     command.args(["--ignore-config", "--no-plugin-dirs"]);
     if js_options {
         command
@@ -1351,14 +1368,15 @@ pub async fn inspect_url_with_runtime(
     }
     let output = tokio::time::timeout(
         Duration::from_secs(20),
-        command
-            .args(["--no-warnings", "--skip-download", "--dump-single-json"])
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .kill_on_drop(true)
-            .arg("--")
-            .arg(url)
-            .output(),
+        yt_dlp_stdout(
+            command
+                .args(["--no-warnings", "--skip-download", "--dump-single-json"])
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .kill_on_drop(true)
+                .arg("--")
+                .arg(url),
+        ),
     )
     .await
     .map_err(|_| "yt-dlp metadata inspection timed out")?

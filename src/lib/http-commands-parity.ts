@@ -159,6 +159,7 @@ export const PARITY_COMMAND_TOOLS: Readonly<Record<string, ToolMapping>> = Objec
   prepare_download_match_identity: adapted("prepare_download_match_identity", (a) => ({ trackId: idOf(a.track) })),
 
   // --- Soulseek, downloads and watches ---
+  save_connections: adapted("save_connections", (a) => (a.update ?? {}) as Args),
   start_slskd_search: adapted("start_slskd_search", undefined, (r) => ({ id: (r as { searchId?: string }).searchId })),
   list_download_watches: adapted("list_download_watches", undefined, field("items")),
   queue_download_watch: adapted("queue_download_watch", (a) => {
@@ -290,7 +291,7 @@ export const DESKTOP_ONLY_BY_REASON: Readonly<Record<string, readonly string[]>>
     "apply_selected_asset_analysis", "apply_selected_stream_analysis", "enqueue_download", "enrich_import_track",
     "get_analysis_status", "get_autotag_jobs", "get_backup_schedule", "preview_backup_restore",
     "preview_portable_playlist_import", "request_browser_import", "retry_autotag", "review_autotag_candidate",
-    "save_connections", "save_library_tracks", "search_tracks", "set_backup_schedule", "set_import_playback_mode",
+    "save_library_tracks", "search_tracks", "set_backup_schedule", "set_import_playback_mode",
     "update_track",
   ],
   "not done: no registry tool yet": [

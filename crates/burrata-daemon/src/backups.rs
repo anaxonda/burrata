@@ -58,7 +58,7 @@ impl RestoreHost for DaemonRestoreHost {
 /// No webview, no media-server connection to carry over, no enrichment worker.
 pub fn hooks() -> BackupHooks {
     BackupHooks {
-        app_version: env!("CARGO_PKG_VERSION"),
+        app_version: env!("BURRATA_APP_VERSION"),
         headless: true,
         ..BackupHooks::default()
     }

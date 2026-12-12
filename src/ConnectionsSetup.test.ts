@@ -29,6 +29,21 @@ function render() {
 }
 
 describe("ConnectionsSetup Soulseek shares", () => {
+  it("saves the advanced Soulseek download subfolder with connection settings", async () => {
+    callMock.mockImplementation(async (command: string) => {
+      if (command === "get_connections" || command === "save_connections") return status;
+      return { managed: false, canEdit: false, guidance: "Separate service", shares: [] };
+    });
+    const target = render(); await settle(); await openSoulseek(target);
+    const input = target.querySelector<HTMLInputElement>('[aria-label="slskd download subfolder"]')!;
+    expect(input.value).toBe("");
+    input.value = "test/albums";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    target.querySelector<HTMLButtonElement>(".detail-actions button.primary")!.click(); await settle();
+    const save = callMock.mock.calls.find(([command]) => command === "save_connections");
+    expect(save?.[1].update.settings.slskd.downloadSubfolder).toBe("test/albums");
+  });
+
   it("stores translation configuration separately from the key and supports session-only credentials", async () => {
     const configured = {
       ...status,

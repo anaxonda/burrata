@@ -31,15 +31,14 @@ pub async fn run_private_auth_refresh(
 ) -> Result<(SecretToken, Instant, u64, bool), String> {
     let request = SensitiveRequest(request);
     let mut command = TokioCommand::new(node);
-    crate::tools::configure_no_console_tokio(&mut command);
-    let mut child = command
+    command
         .arg(worker)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .kill_on_drop(true)
-        .spawn()
+        .stderr(Stdio::null());
+    let mut guard = crate::tools::ToolChild::spawn(&mut command)
         .map_err(|_| "Could not start the isolated Spotify auth worker".to_owned())?;
+    let child = guard.child();
     let mut stdin = child
         .stdin
         .take()

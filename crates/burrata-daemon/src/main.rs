@@ -90,7 +90,8 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Parsed, String> {
                 return Ok(Parsed::Exit(ExitCode::SUCCESS));
             }
             "-V" | "--version" => {
-                println!("burrata-daemon {}", env!("CARGO_PKG_VERSION"));
+                let info = burrata_daemon::version::server_info();
+                println!("burrata-daemon {} ({})", info.app_version, info.build_id);
                 return Ok(Parsed::Exit(ExitCode::SUCCESS));
             }
             "--data-dir" => {
@@ -271,6 +272,7 @@ async fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    burrata_providers::tools::bind_tools_to_daemon();
     burrata_core::rt::set_handle(tokio::runtime::Handle::current());
     let daemon = match start(config).await {
         Ok(daemon) => daemon,

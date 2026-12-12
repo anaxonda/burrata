@@ -319,6 +319,7 @@ describe("web parity adapters", () => {
   it("unwraps results the UI reads as plain values", () => {
     expect(toolFor("add_radio_station")!.result!({ stations: [{ id: "s" }] })).toEqual([{ id: "s" }]);
     expect(toolFor("delete_track_bookmark")!.result!({ id: "b", deleted: true })).toBe(true);
+    expect(toolFor("save_connections")!.args!(PARITY_UI_REQUESTS.save_connections)).toEqual({ settings: { slskd: { downloadSubfolder: "test/albums" } } });
     expect(toolFor("start_slskd_search")!.result!({ searchId: "s1" })).toEqual({ id: "s1" });
     expect(toolFor("get_chart_memberships")!.result!({ memberships: [{ chart: "x" }] })).toEqual([{ chart: "x" }]);
     expect(toolFor("get_local_waveform_analysis")!.result!({ cached: false })).toBeNull();

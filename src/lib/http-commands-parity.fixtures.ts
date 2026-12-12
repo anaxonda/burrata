@@ -127,6 +127,7 @@ export const PARITY_UI_REQUESTS: Record<string, Record<string, unknown>> = {
   start_local_waveform_analysis: { assetId: "a1", expectedHash: "h", binCount: 400 },
   start_selected_asset_analysis: { assetIds: ["a1", "a2"], fields: new Set(["bpm", "key"]) },
   start_slskd_search: { query: "band album" },
+  save_connections: { update: { settings: { slskd: { downloadSubfolder: "test/albums" } } } },
   test_connections: {},
   translate_current_track_lyrics: { sourceHash: "h", visibleTrack: { trackName: "Song", artistName: "Band", durationSeconds: 200 }, lines: [{ text: "la" }], lineStart: 0, lineEnd: 10, useFallback: false },
   undo_enrichment: { trackId: "t1" },

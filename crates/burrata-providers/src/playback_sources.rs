@@ -1434,6 +1434,41 @@ fn preview_audio_quality(audio: &acquisition::PreviewAudio) -> Value {
 }
 
 /// Resolve audio without exposing any short-lived stream URL through the returned candidate.
+/// Same budget and selection policy as ordinary resolution. The caller keeps
+/// the bounded, classified attempts even if an outer timeout drops the future.
+pub async fn resolve_for_stream(
+    store: &Store,
+    acquisition: &AcquisitionManager,
+    track: &Track,
+    cancel: watch::Receiver<bool>,
+    attempts: Arc<std::sync::Mutex<Vec<crate::playback_failure::ProviderAttemptSummary>>>,
+) -> Result<ResolvedSource, String> {
+    let deadline =
+        PlaybackDeadline::after(store_settings_blocking(store)?.playback_startup_timeout());
+    within_shared_deadline(
+        deadline,
+        Box::pin(
+            resolve_with_trace_context_excluding_until_attempt_limit_with_handoff(
+                store,
+                acquisition,
+                track,
+                None,
+                cancel,
+                None,
+                None,
+                None,
+                &[],
+                deadline,
+                2,
+                None,
+                false,
+                Some(attempts),
+            ),
+        ),
+    )
+    .await
+}
+
 pub async fn resolve(
     store: &Store,
     acquisition: &AcquisitionManager,

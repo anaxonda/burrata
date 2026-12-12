@@ -50,7 +50,11 @@ use axum::{
     routing::get,
     Router,
 };
-use burrata_core::models::Track;
+use burrata_core::{
+    models::Track,
+    playback_failure::{self, FailureCategory, ProviderAttemptSummary},
+};
+use burrata_providers::tools::ToolChild;
 use bytes::Bytes;
 use futures_util::{Stream, StreamExt};
 use hmac::{Hmac, Mac};
@@ -67,7 +71,7 @@ use std::{
 };
 use tokio::{
     io::{AsyncReadExt, AsyncSeekExt},
-    process::{Child, ChildStdout, Command},
+    process::{ChildStdout, Command},
     sync::{OwnedSemaphorePermit, Semaphore},
 };
 use tokio_util::io::ReaderStream;
@@ -87,6 +91,7 @@ const TMP_DIR: &str = "stream-tmp";
 pub struct Caller {
     pub key: String,
     pub device: Option<Device>,
+    owner_diagnostics: bool,
 }
 
 /// Checks the same credentials as `/v1/call` for this listener.
@@ -234,12 +239,14 @@ impl StreamSigner {
         if device == LOOPBACK_DEVICE {
             return Ok(Caller {
                 key: "loopback:signed".into(),
+                owner_diagnostics: false,
                 device: None,
             });
         }
         // Revoking (or expiring) the device ends its links at once.
         let device = self.devices.lookup(device).ok_or(SignedRefusal::Invalid)?;
         Ok(Caller {
+            owner_diagnostics: false,
             key: format!("device:{}", device.id),
             device: Some(device),
         })
@@ -302,7 +309,19 @@ async fn download_handler(
 // ---------------------------------------------------------------- responses
 
 fn error(status: StatusCode, code: &str, message: &str) -> Response<Body> {
-    let body = serde_json::json!({"ok":false,"error":{"code":code,"message":message}});
+    error_details(status, code, message, None)
+}
+
+fn error_details(
+    status: StatusCode,
+    code: &str,
+    message: &str,
+    diagnostics: Option<serde_json::Value>,
+) -> Response<Body> {
+    let mut body = serde_json::json!({"ok":false,"error":{"code":code,"message":message}});
+    if let Some(details) = diagnostics {
+        body["error"]["diagnostics"] = details;
+    }
     Response::builder()
         .status(status)
         .header(header::CONTENT_TYPE, "application/json")
@@ -455,14 +474,41 @@ struct Plan {
 struct PlanError(Response<Body>);
 
 fn unavailable() -> PlanError {
-    PlanError(error(
+    resolution_error(false, FailureCategory::Unknown, &[])
+}
+
+fn resolution_error(
+    owner: bool,
+    reason: FailureCategory,
+    attempts: &[ProviderAttemptSummary],
+) -> PlanError {
+    // Parallel fallback can finish out of order. Prefer the last attempt
+    // explaining the final failure, and never echo a track ID or raw error.
+    let attempt = attempts
+        .iter()
+        .rev()
+        .find(|a| a.category == reason)
+        .or_else(|| attempts.last());
+    let details = owner.then(|| {
+        serde_json::json!({
+            "reason": reason,
+            "provider": attempt.map(|a| a.provider),
+            "attempts": attempts,
+        })
+    });
+    PlanError(error_details(
         StatusCode::NOT_FOUND,
         "SOURCE_UNAVAILABLE",
         "No playable source is available for this track",
+        details,
     ))
 }
 
-async fn plan_for(service: &Arc<DaemonService>, id: &str) -> Result<(Track, Plan), PlanError> {
+async fn plan_for(
+    service: &Arc<DaemonService>,
+    id: &str,
+    owner: bool,
+) -> Result<(Track, Plan), PlanError> {
     let ctx = &service.ctx;
     let store = ctx.store.clone();
     let owned_id = id.to_owned();
@@ -473,28 +519,32 @@ async fn plan_for(service: &Arc<DaemonService>, id: &str) -> Result<(Track, Plan
         .ok_or_else(|| PlanError(error(StatusCode::NOT_FOUND, "NOT_FOUND", "No such track")))?;
     let mut track = track;
     if let Err(reason) = burrata_providers::chapter_hydration::hydrate_chapter_range(&mut track) {
-        eprintln!("burrata-daemon: stream {id}: {reason}");
-        return Err(unavailable());
+        return Err(resolution_error(
+            owner,
+            playback_failure::classify(&reason).category,
+            &[],
+        ));
     }
     // Kept alive for the resolver; cancelled never (the request future is
     // dropped instead when the client disconnects).
     let (_cancel_tx, cancel) = tokio::sync::watch::channel(false);
+    let attempts = Arc::new(Mutex::new(Vec::new()));
     let resolved = tokio::time::timeout(
         RESOLVE_TIMEOUT,
-        burrata_providers::playback_sources::resolve(
+        burrata_providers::playback_sources::resolve_for_stream(
             &ctx.store,
             &ctx.acquisition,
             &track,
-            None,
             cancel,
+            attempts.clone(),
         ),
     )
     .await
-    .map_err(|_| unavailable())?
+    .map_err(|_| FailureCategory::Timeout)
+    .and_then(|result| result.map_err(|reason| playback_failure::classify(&reason).category))
     .map_err(|reason| {
-        // Server log only: the reason may name local paths.
-        eprintln!("burrata-daemon: stream {id}: cannot resolve a source: {reason}");
-        unavailable()
+        let attempts = attempts.lock().unwrap_or_else(|e| e.into_inner());
+        resolution_error(owner, reason, &attempts)
     })?;
     if resolved.source.cenc.is_some() {
         return Err(PlanError(error(
@@ -730,7 +780,7 @@ async fn serve_authorized(
             }
         },
     };
-    let (track, plan) = match plan_for(&service, &id).await {
+    let (track, plan) = match plan_for(&service, &id, caller.owner_diagnostics).await {
         Ok(planned) => planned,
         Err(PlanError(response)) => return response,
     };
@@ -1029,7 +1079,7 @@ async fn serve_file(
 struct ChildStream {
     first: Option<Bytes>,
     stdout: ReaderStream<ChildStdout>,
-    _child: Child,
+    _child: ToolChild,
     _permit: OwnedSemaphorePermit,
 }
 
@@ -1138,7 +1188,7 @@ fn ffmpeg_args(
     args
 }
 
-fn spawn(ffmpeg: &FsPath, args: &[String], pipe: bool) -> std::io::Result<Child> {
+fn spawn(ffmpeg: &FsPath, args: &[String], pipe: bool) -> std::io::Result<ToolChild> {
     let mut command = Command::new(ffmpeg);
     command
         .args(args)
@@ -1146,7 +1196,7 @@ fn spawn(ffmpeg: &FsPath, args: &[String], pipe: bool) -> std::io::Result<Child>
         .stderr(Stdio::null())
         .stdout(if pipe { Stdio::piped() } else { Stdio::null() })
         .kill_on_drop(true);
-    command.spawn()
+    ToolChild::spawn(&mut command)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1204,7 +1254,7 @@ async fn transcode(
             Ok(child) => child,
             Err(_) => return bad_gateway(),
         };
-        let Some(stdout) = child.stdout.take() else {
+        let Some(stdout) = child.child().stdout.take() else {
             return bad_gateway();
         };
         let mut stdout = ReaderStream::with_capacity(stdout, CHUNK);
@@ -1281,7 +1331,7 @@ async fn transcode(
         Ok(child) => child,
         Err(_) => return bad_gateway(),
     };
-    let finished = tokio::time::timeout(DOWNLOAD_TIMEOUT, child.wait()).await;
+    let finished = tokio::time::timeout(DOWNLOAD_TIMEOUT, child.child().wait()).await;
     drop(permit);
     match finished {
         Ok(Ok(status)) if status.success() => {}
@@ -1373,6 +1423,7 @@ pub fn loopback_authorizer(
         ) {
             return Some(Caller {
                 key: format!("loopback:{principal:?}"),
+                owner_diagnostics: principal == burrata_service::Principal::Full,
                 device: None,
             });
         }
@@ -1393,6 +1444,7 @@ pub fn device_authorizer(devices: Arc<crate::tokens::TokenStore>) -> Authorizer 
             let token = value.to_str().ok()?.strip_prefix("Bearer ")?;
             let device = devices.authenticate(token)?;
             return Some(Caller {
+                owner_diagnostics: owner_diagnostics(&device),
                 key: format!("device:{}", device.id),
                 device: Some(device),
             });
@@ -1404,9 +1456,15 @@ pub fn device_authorizer(devices: Arc<crate::tokens::TokenStore>) -> Authorizer 
     })
 }
 
+fn owner_diagnostics(device: &Device) -> bool {
+    crate::web::role_of(device) == crate::web::Role::Owner
+        && device.tier >= crate::tokens::Tier::Control
+}
+
 fn cookie_caller(devices: &crate::tokens::TokenStore, headers: &HeaderMap) -> Option<Caller> {
     let device = devices.authenticate(&crate::web::session_cookie(headers)?)?;
     Some(Caller {
+        owner_diagnostics: owner_diagnostics(&device),
         key: format!("device:{}", device.id),
         device: Some(device),
     })
@@ -1415,6 +1473,40 @@ fn cookie_caller(devices: &crate::tokens::TokenStore, headers: &HeaderMap) -> Op
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn resolution_diagnostics_are_owner_only_and_classified() {
+        use playback_failure::{FailureStage, PlaybackProvider, ProviderAttemptPhase};
+        let reason =
+            playback_failure::classify("timed out fetching https://example.invalid/private")
+                .category;
+        let attempt = ProviderAttemptSummary {
+            provider: PlaybackProvider::Youtube,
+            category: reason,
+            phase: ProviderAttemptPhase::Extraction,
+            stage: FailureStage::Extraction,
+            retryable: true,
+            observed_elapsed_ms: 1,
+            phase_elapsed_ms: None,
+            http_status: None,
+        };
+        for owner in [false, true] {
+            let response = resolution_error(owner, reason, std::slice::from_ref(&attempt)).0;
+            let bytes = axum::body::to_bytes(response.into_body(), 4096)
+                .await
+                .unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert!(!body.to_string().contains("private"));
+            assert_eq!(body["error"]["code"], "SOURCE_UNAVAILABLE");
+            let diagnostics = &body["error"]["diagnostics"];
+            if owner {
+                assert_eq!(diagnostics["provider"], "youtube");
+                assert_eq!(diagnostics["reason"], "timeout");
+            } else {
+                assert!(diagnostics.is_null());
+            }
+        }
+    }
 
     #[test]
     fn format_aac_passes_an_aac_source_through_and_transcodes_others() {

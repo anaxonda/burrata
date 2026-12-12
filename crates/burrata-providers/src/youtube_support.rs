@@ -1282,6 +1282,7 @@ impl YouTubeSupportManager {
             return Ok(false);
         }
         if let Some(child) = lock.as_mut() {
+            crate::tools::kill_group(child);
             child
                 .start_kill()
                 .map_err(|e| format!("Could not stop idle BgUtils helper: {e}"))?;
@@ -1527,6 +1528,7 @@ impl YouTubeSupportManager {
     pub async fn shutdown(&self) -> Result<(), String> {
         let mut guard = self.helper.lock().await;
         if let Some(mut child) = guard.take() {
+            crate::tools::kill_group(&child);
             child
                 .start_kill()
                 .map_err(|e| format!("Could not stop BgUtils helper during shutdown: {e}"))?;
@@ -1644,6 +1646,7 @@ impl YouTubeSupportManager {
                     continue;
                 }
                 if let Some(child) = guard.as_mut() {
+                    crate::tools::kill_group(child);
                     let _ = child.start_kill();
                     *guard = None;
                 }
@@ -1901,8 +1904,8 @@ async fn run_capped(
         // a freshly staged file. Retry only the transient Unix ETXTBSY spawn
         // failure; the original overall process deadline still applies.
         let mut retries = 0;
-        let mut child = loop {
-            match command.spawn() {
+        let mut guard = loop {
+            match crate::tools::ToolChild::spawn(&mut command) {
                 Ok(child) => break child,
                 Err(error) => {
                     #[cfg(unix)]
@@ -1917,11 +1920,14 @@ async fn run_capped(
                 }
             }
         };
+        let child = guard.child();
         let stdout = child.stdout.take().ok_or("stdout pipe was not created")?;
         let stderr = child.stderr.take().ok_or("stderr pipe was not created")?;
         let out_task = tokio::spawn(read_bounded(stdout, byte_limit));
         let err_task = tokio::spawn(read_bounded(stderr, byte_limit));
-        let (status, stdout, stderr) = tokio::join!(child.wait(), out_task, err_task);
+        // Keep the leader unreaped while descendants can hold the pipes.
+        let (stdout, stderr) = tokio::join!(out_task, err_task);
+        let status = child.wait().await;
         let status = status.map_err(|e| format!("process wait failed: {e}"))?;
         let (stdout, out_exceeded) = stdout
             .map_err(|e| format!("stdout reader failed: {e}"))?

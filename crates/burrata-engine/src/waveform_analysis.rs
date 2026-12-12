@@ -510,7 +510,9 @@ async fn decode_mono_peaks(
     cancelled: Arc<AtomicBool>,
     progress: &mut impl FnMut(f64, Option<f64>),
 ) -> Result<DecodedPeaks, String> {
-    let mut child = Command::new(ffmpeg)
+    let mut command = Command::new(ffmpeg);
+    burrata_providers::tools::configure_no_console_tokio(&mut command);
+    let mut child = command
         .args([
             "-nostdin",
             "-hide_banner",
