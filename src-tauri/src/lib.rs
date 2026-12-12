@@ -7891,76 +7891,15 @@ async fn pick_import_audio_sources(
         .collect())
 }
 pub(crate) use burrata_core::file_identity::is_supported_import_audio;
-fn collect_import_audio_files(
-    directory: &std::path::Path,
-    depth: usize,
-    files: &mut Vec<std::path::PathBuf>,
-) -> Result<()> {
-    if depth > 8 {
-        return Ok(());
-    }
-    let entries = std::fs::read_dir(directory).map_err(|error| error.to_string())?;
-    for entry in entries {
-        let entry = entry.map_err(|error| error.to_string())?;
-        let kind = entry.file_type().map_err(|error| error.to_string())?;
-        if kind.is_symlink() {
-            continue;
-        }
-        if kind.is_dir() {
-            collect_import_audio_files(&entry.path(), depth + 1, files)?;
-        } else if kind.is_file() && is_supported_import_audio(&entry.path()) {
-            files.push(std::fs::canonicalize(entry.path()).map_err(|error| error.to_string())?);
-            if files.len() > 1000 {
-                return Err("A single import is limited to 1,000 audio files".into());
-            }
-        }
-    }
-    Ok(())
-}
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-struct LocalAudioFileSeal {
-    path: String,
-    size_bytes: String,
-    modified_ns: Option<String>,
-    file_identity: String,
-}
+use burrata_service::local_import::{
+    collect_audio_files as collect_import_audio_files, file_seal as local_audio_file_seal,
+    LocalAudioFileSeal,
+};
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 struct LocalAudioImportPreview {
     tracks: Vec<Track>,
     seals: Vec<LocalAudioFileSeal>,
-}
-fn local_audio_file_seal(path: &std::path::Path) -> Result<LocalAudioFileSeal> {
-    let canonical = std::fs::canonicalize(path).map_err(|error| error.to_string())?;
-    let metadata = std::fs::metadata(&canonical).map_err(|error| error.to_string())?;
-    if !metadata.is_file() {
-        return Err("Choose an audio file".into());
-    }
-    let modified_ns = metadata
-        .modified()
-        .ok()
-        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|duration| duration.as_nanos().to_string());
-    #[cfg(unix)]
-    let file_identity = {
-        use std::os::unix::fs::MetadataExt;
-        format!(
-            "{}:{}:{}:{}",
-            metadata.dev(),
-            metadata.ino(),
-            metadata.ctime(),
-            metadata.ctime_nsec()
-        )
-    };
-    #[cfg(not(unix))]
-    let file_identity = canonical.to_string_lossy().into_owned();
-    Ok(LocalAudioFileSeal {
-        path: canonical.to_string_lossy().into_owned(),
-        size_bytes: metadata.len().to_string(),
-        modified_ns,
-        file_identity,
-    })
 }
 #[tauri::command]
 async fn preview_local_audio_import(
@@ -10058,57 +9997,14 @@ async fn import_local_file_inner(
     selected_path: &str,
     expected_seal: Option<&LocalAudioFileSeal>,
 ) -> Result<Track> {
+    let track =
+        burrata_service::local_import::import_file(&state.store, selected_path, expected_seal)
+            .await?;
     let path = std::fs::canonicalize(selected_path).map_err(|e| e.to_string())?;
-    if !path.is_file() || !is_supported_import_audio(&path) {
-        return Err("Choose a supported audio file".into());
-    }
-    if let Some(expected) = expected_seal {
-        if local_audio_file_seal(&path)? != *expected {
-            return Err("A selected audio file changed after preview. Choose it again and review a fresh preview.".into());
-        }
-    }
-    let settings = state.store.settings()?;
-    let mut t = media::inspect_local_file(&path, &settings).await?;
-    let hash = hash_path(&path)?;
-    if let Some(expected) = expected_seal {
-        if local_audio_file_seal(&path)? != *expected {
-            return Err("A selected audio file changed while it was being imported. Review a fresh preview.".into());
-        }
-    }
-    t.provider = "local".into();
-    t.provider_id = hash.clone();
-    t.id = format!("local:{hash}");
-    t.local_path = Some(path.to_string_lossy().into_owned());
-    t.source_url = format!("local:{hash}");
-    let a = LocalAsset {
-        sample_rate: None,
-        channels: None,
-        bit_depth: None,
-        duration_seconds: None,
-        size_bytes: None,
-        bitrate_origin: None,
-        id: uuid::Uuid::new_v4().to_string(),
-        recording_id: t.id.clone(),
-        path: path.to_string_lossy().into_owned(),
-        hash,
-        source_codec: t.provenance["codec"].as_str().unwrap_or("unknown").into(),
-        final_codec: t.provenance["codec"].as_str().unwrap_or("unknown").into(),
-        source_bitrate: t.provenance["bitrateKbps"].as_f64(),
-        final_bitrate: t.provenance["bitrateKbps"].as_f64(),
-        processing: "existing-local-file".into(),
-        track: t.clone(),
-    };
-    if let Some(existing) = state.store.find_asset_by_hash(&a.hash)? {
-        return Ok(existing.track);
-    }
-    state.store.save_asset(&a)?;
     app.asset_protocol_scope()
         .allow_file(path)
         .map_err(|e| e.to_string())?;
-    state
-        .store
-        .get_track(&t.id)?
-        .ok_or_else(|| "Imported track disappeared".into())
+    Ok(track)
 }
 #[tauri::command]
 async fn export_mp3(state: State<'_, AppState>, asset_id: String) -> Result<LocalAsset> {

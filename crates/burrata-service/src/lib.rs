@@ -29,6 +29,7 @@ pub mod events_http;
 mod frontend;
 pub mod handlers;
 mod hosts;
+pub mod local_import;
 pub mod notes;
 pub mod policy;
 mod registry;

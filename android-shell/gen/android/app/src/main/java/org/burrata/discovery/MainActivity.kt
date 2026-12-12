@@ -15,9 +15,55 @@ class MainActivity : TauriActivity() {
   private var pendingShare: String? = null
   private val ui = android.os.Handler(android.os.Looper.getMainLooper())
 
+  // Folder picker: system tree chooser, then the all-files grant the daemon needs to read it.
+  private var pickedTreeId: String? = null
+  private val treeLauncher = registerForActivityResult(
+    androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()
+  ) { result ->
+    val uri = result.data?.data
+    if (result.resultCode != RESULT_OK || uri == null) { deliverFolder(""); return@registerForActivityResult }
+    val id = try { android.provider.DocumentsContract.getTreeDocumentId(uri) } catch (e: Exception) { null }
+    if (id == null) { deliverFolder(""); return@registerForActivityResult }
+    pickedTreeId = id
+    if (android.os.Environment.isExternalStorageManager()) deliverFolder(id) else requestAllFilesAccess()
+  }
+  private val allFilesLauncher = registerForActivityResult(
+    androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()
+  ) {
+    val id = pickedTreeId
+    pickedTreeId = null
+    deliverFolder(if (id != null && android.os.Environment.isExternalStorageManager()) id else "!all-files")
+  }
+
+  private fun requestAllFilesAccess() {
+    val intent = android.content.Intent(
+      android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+      android.net.Uri.parse("package:$packageName")
+    )
+    try { allFilesLauncher.launch(intent) } catch (e: Exception) { deliverFolder("!all-files") }
+  }
+
+  private fun deliverFolder(id: String) {
+    val quoted = org.json.JSONObject.quote(id)
+    webView?.evaluateJavascript("(function(){if(typeof window.__burrataFolderPicked==='function')window.__burrataFolderPicked($quoted);})()", null)
+  }
+
+  /** Exposed to the page as `BurrataAndroid`; the WebView only ever loads the daemon's own origin. */
+  inner class FolderBridge {
+    @android.webkit.JavascriptInterface
+    fun pickFolder() {
+      ui.post {
+        try {
+          treeLauncher.launch(android.content.Intent(android.content.Intent.ACTION_OPEN_DOCUMENT_TREE))
+        } catch (e: Exception) { deliverFolder("") }
+      }
+    }
+  }
+
   override fun onWebViewCreate(webView: android.webkit.WebView) {
     super.onWebViewCreate(webView)
     this.webView = webView
+    webView.addJavascriptInterface(FolderBridge(), "BurrataAndroid")
   }
 
   override fun onNewIntent(intent: android.content.Intent) {

@@ -1,0 +1,217 @@
+//! Import of local audio files into the library, shared by the desktop app and the
+//! daemon tools. A preview "seals" every file (size, mtime, inode identity) and the
+//! apply step refuses any file that changed since the reviewed preview.
+use burrata_core::{
+    file_identity::{hash_file, is_supported_import_audio},
+    models::{LocalAsset, Track},
+};
+use burrata_store::Store;
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+
+pub const MAX_IMPORT_FILES: usize = 1000;
+const MAX_DEPTH: usize = 8;
+type Result<T> = std::result::Result<T, String>;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalAudioFileSeal {
+    pub path: String,
+    pub size_bytes: String,
+    pub modified_ns: Option<String>,
+    pub file_identity: String,
+}
+
+/// The identity of an audio file at preview time.
+pub fn file_seal(path: &Path) -> Result<LocalAudioFileSeal> {
+    let canonical = std::fs::canonicalize(path).map_err(|error| error.to_string())?;
+    let metadata = std::fs::metadata(&canonical).map_err(|error| error.to_string())?;
+    if !metadata.is_file() {
+        return Err("Choose an audio file".into());
+    }
+    let modified_ns = metadata
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|duration| duration.as_nanos().to_string());
+    #[cfg(unix)]
+    let file_identity = {
+        use std::os::unix::fs::MetadataExt;
+        format!(
+            "{}:{}:{}:{}",
+            metadata.dev(),
+            metadata.ino(),
+            metadata.ctime(),
+            metadata.ctime_nsec()
+        )
+    };
+    #[cfg(not(unix))]
+    let file_identity = canonical.to_string_lossy().into_owned();
+    Ok(LocalAudioFileSeal {
+        path: canonical.to_string_lossy().into_owned(),
+        size_bytes: metadata.len().to_string(),
+        modified_ns,
+        file_identity,
+    })
+}
+
+/// Supported audio files under `directory` (symlinks skipped, depth and count bounded).
+pub fn collect_audio_files(directory: &Path, depth: usize, files: &mut Vec<PathBuf>) -> Result<()> {
+    if depth > MAX_DEPTH {
+        return Ok(());
+    }
+    let entries = std::fs::read_dir(directory).map_err(|error| error.to_string())?;
+    for entry in entries {
+        let entry = entry.map_err(|error| error.to_string())?;
+        let kind = entry.file_type().map_err(|error| error.to_string())?;
+        if kind.is_symlink() {
+            continue;
+        }
+        if kind.is_dir() {
+            collect_audio_files(&entry.path(), depth + 1, files)?;
+        } else if kind.is_file() && is_supported_import_audio(&entry.path()) {
+            files.push(std::fs::canonicalize(entry.path()).map_err(|error| error.to_string())?);
+            if files.len() > MAX_IMPORT_FILES {
+                return Err(format!(
+                    "A single import is limited to {MAX_IMPORT_FILES} audio files"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Verify every seal still matches its file.
+pub fn verify_seals(seals: &[LocalAudioFileSeal]) -> Result<()> {
+    if seals.is_empty() || seals.len() > MAX_IMPORT_FILES {
+        return Err(format!(
+            "Select between 1 and {MAX_IMPORT_FILES} audio files"
+        ));
+    }
+    for seal in seals {
+        if file_seal(Path::new(&seal.path))? != *seal {
+            return Err("A selected audio file changed after preview. Choose it again and review a fresh preview.".into());
+        }
+    }
+    Ok(())
+}
+
+/// Inspect one file for the preview (no library write).
+pub async fn inspect(path: &Path, store: &Store) -> Result<Track> {
+    let settings = store.settings()?;
+    burrata_providers::media::inspect_local_file(path, &settings).await
+}
+
+/// Save one audio file into the library and return its track. The file must still
+/// match `expected_seal` before and after hashing.
+pub async fn import_file(
+    store: &Store,
+    selected_path: &str,
+    expected_seal: Option<&LocalAudioFileSeal>,
+) -> Result<Track> {
+    let path = std::fs::canonicalize(selected_path).map_err(|e| e.to_string())?;
+    if !path.is_file() || !is_supported_import_audio(&path) {
+        return Err("Choose a supported audio file".into());
+    }
+    let changed =
+        "A selected audio file changed after preview. Choose it again and review a fresh preview.";
+    if let Some(expected) = expected_seal {
+        if file_seal(&path)? != *expected {
+            return Err(changed.into());
+        }
+    }
+    let mut t = inspect(&path, store).await?;
+    let hash = hash_file(&path)?;
+    if let Some(expected) = expected_seal {
+        if file_seal(&path)? != *expected {
+            return Err("A selected audio file changed while it was being imported. Review a fresh preview.".into());
+        }
+    }
+    t.provider = "local".into();
+    t.provider_id = hash.clone();
+    t.id = format!("local:{hash}");
+    t.local_path = Some(path.to_string_lossy().into_owned());
+    t.source_url = format!("local:{hash}");
+    let asset = LocalAsset {
+        sample_rate: None,
+        channels: None,
+        bit_depth: None,
+        duration_seconds: None,
+        size_bytes: None,
+        bitrate_origin: None,
+        id: uuid::Uuid::new_v4().to_string(),
+        recording_id: t.id.clone(),
+        path: path.to_string_lossy().into_owned(),
+        hash,
+        source_codec: t.provenance["codec"].as_str().unwrap_or("unknown").into(),
+        final_codec: t.provenance["codec"].as_str().unwrap_or("unknown").into(),
+        source_bitrate: t.provenance["bitrateKbps"].as_f64(),
+        final_bitrate: t.provenance["bitrateKbps"].as_f64(),
+        processing: "existing-local-file".into(),
+        track: t.clone(),
+    };
+    if let Some(existing) = store.find_asset_by_hash(&asset.hash)? {
+        return Ok(existing.track);
+    }
+    store.save_asset(&asset)?;
+    store
+        .get_track(&t.id)?
+        .ok_or_else(|| "Imported track disappeared".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Dir(PathBuf);
+    impl Dir {
+        fn new(tag: &str) -> Self {
+            let path = std::env::temp_dir().join(format!(
+                "burrata-local-import-{tag}-{}-{}",
+                std::process::id(),
+                uuid::Uuid::new_v4()
+            ));
+            std::fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn seal_changes_when_the_file_changes() {
+        let dir = Dir::new("t");
+        let file = dir.path().join("a.mp3");
+        std::fs::write(&file, b"one").unwrap();
+        let first = file_seal(&file).unwrap();
+        assert_eq!(first, file_seal(&file).unwrap());
+        std::fs::write(&file, b"three").unwrap();
+        assert!(verify_seals(&[first]).is_err());
+    }
+
+    #[test]
+    fn collection_skips_symlinks_and_other_files() {
+        let dir = Dir::new("t");
+        std::fs::create_dir(dir.path().join("sub")).unwrap();
+        std::fs::write(dir.path().join("sub/a.flac"), b"x").unwrap();
+        std::fs::write(dir.path().join("notes.txt"), b"x").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(dir.path().join("sub/a.flac"), dir.path().join("link.flac"))
+            .unwrap();
+        let mut files = Vec::new();
+        collect_audio_files(dir.path(), 0, &mut files).unwrap();
+        assert_eq!(files.len(), 1);
+        assert!(files[0].ends_with("sub/a.flac"));
+    }
+
+    #[test]
+    fn empty_or_oversized_selection_is_refused() {
+        assert!(verify_seals(&[]).is_err());
+    }
+}

@@ -963,7 +963,11 @@ mod handoff_tests {
         let mut entry = json!({"deviceId":"a","updatedAt":now});
         assert!(live_offer(&entry, Some("b"), now));
         assert!(!live_offer(&entry, Some("a"), now));
-        assert!(!live_offer(&entry, None, now + chrono::Duration::minutes(5)));
+        assert!(!live_offer(
+            &entry,
+            None,
+            now + chrono::Duration::minutes(5)
+        ));
         entry["updatedAt"] = json!("invalid");
         assert!(!live_offer(&entry, None, now));
     }

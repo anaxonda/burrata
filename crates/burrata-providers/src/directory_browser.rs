@@ -354,6 +354,19 @@ impl DirectoryBrowser {
             .find(|root| root.id == id)
             .ok_or_else(|| "Directory root is not registered".into())
     }
+    /// Resolve `relative_path` under a registered root, refusing escapes and symlinks.
+    pub fn resolve(&self, root_id: &str, relative_path: &str) -> Result<PathBuf> {
+        if relative_path.len() > 4096 {
+            return Err("Path exceeds 4096 bytes".into());
+        }
+        let root = self.root(root_id)?;
+        contained_path(&root, relative_path)
+    }
+    /// Root-relative text of a path that [`Self::resolve`] returned.
+    pub fn relative_to_root(&self, root_id: &str, path: &Path) -> Result<String> {
+        let root = self.root(root_id)?;
+        relative_text(Path::new(&root.path), path)
+    }
     /// Directory-only tree expansion. No asset lookup or media inspection is performed.
     pub fn children(&self, root_id: &str, relative_path: &str) -> Result<DirectoryChildren> {
         if relative_path.len() > 4096 {

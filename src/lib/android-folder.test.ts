@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { androidFolderPickerAvailable, pickAndroidFolder } from "./android-folder";
+import { androidFolderPickerAvailable, pickAndroidFolder, treeIdToPath } from "./android-folder";
 
 describe("android folder picker bridge", () => {
   it("is unavailable without the native bridge", async () => {
@@ -9,8 +9,8 @@ describe("android folder picker bridge", () => {
   });
   it("resolves with the path the native side reports", async () => {
     const host: Parameters<typeof pickAndroidFolder>[0] = {};
-    host.BurrataAndroid = { pickFolder: vi.fn(() => queueMicrotask(() => host.__burrataFolderPicked?.("/storage/emulated/0/Music"))) };
-    await expect(pickAndroidFolder(host)).resolves.toBe("/storage/emulated/0/Music");
+    host.BurrataAndroid = { pickFolder: vi.fn(() => queueMicrotask(() => host.__burrataFolderPicked?.("primary:Music/Albums"))) };
+    await expect(pickAndroidFolder(host)).resolves.toBe("/storage/emulated/0/Music/Albums");
   });
   it("treats a cancelled or non-absolute answer as null", async () => {
     const host: Parameters<typeof pickAndroidFolder>[0] = {};
@@ -18,5 +18,18 @@ describe("android folder picker bridge", () => {
     await expect(pickAndroidFolder(host)).resolves.toBeNull();
     host.BurrataAndroid = { pickFolder: vi.fn(() => queueMicrotask(() => host.__burrataFolderPicked?.("content://x"))) };
     await expect(pickAndroidFolder(host)).resolves.toBeNull();
+  });
+
+  it("maps document ids to paths and refuses traversal", () => {
+    expect(treeIdToPath("primary:")).toBe("/storage/emulated/0");
+    expect(treeIdToPath("1A2B-3C4D:Songs/Rock")).toBe("/storage/1A2B-3C4D/Songs/Rock");
+    expect(treeIdToPath("primary:../data")).toBeNull();
+    expect(treeIdToPath("content://x")).toBeNull();
+    expect(treeIdToPath("")).toBeNull();
+  });
+  it("reports a missing all-files grant as an error", async () => {
+    const host: Parameters<typeof pickAndroidFolder>[0] = {};
+    host.BurrataAndroid = { pickFolder: vi.fn(() => queueMicrotask(() => host.__burrataFolderPicked?.("!all-files"))) };
+    await expect(pickAndroidFolder(host)).rejects.toThrow(/all-files/);
   });
 });
