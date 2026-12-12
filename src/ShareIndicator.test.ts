@@ -61,7 +61,7 @@ describe("ShareIndicator", () => {
     expect(target.querySelector(".share-indicator")).toBeNull();
   });
 
-  it("shows a quiet indicator with a tooltip, and a panel with the details", async () => {
+  it("shows a quiet indicator with a tooltip, and a panel with status and devices but no pairing or addresses", async () => {
     handlers = { get_network_share: () => running };
     const target = render(ShareIndicator);
     await settle();
@@ -70,10 +70,16 @@ describe("ShareIndicator", () => {
     expect(target.querySelector(".share-indicator")!.getAttribute("data-state")).toBe("sharing");
     button.click();
     await settle();
-    expect(target.querySelector("[data-testid=share-address]")!.textContent).toBe("https://192.168.1.5:8787");
-    expect(target.querySelector("[data-testid=share-fingerprint]")!.textContent).toBe("SHA256:AB:CD");
+    // Address and fingerprint live under Share on network, Advanced.
+    expect(target.querySelector("[data-testid=share-address]")).toBeNull();
+    expect(target.querySelector("[data-testid=share-fingerprint]")).toBeNull();
     expect(target.querySelectorAll(".share-clients li").length).toBe(2);
     expect(target.textContent).toContain("guest");
+    // Pairing is only in Settings, Share on network, Pair.
+    const labels = [...target.querySelectorAll("button")].map((b) => b.textContent ?? "");
+    expect(labels.some((label) => /pair|QR/i.test(label) && !/Party/.test(label))).toBe(false);
+    expect(labels).toContain("Start a party");
+    expect(labels).toContain("Stop sharing");
   });
 
   it("uses the party colour state and stops sharing from the panel on the desktop", async () => {
@@ -101,7 +107,8 @@ describe("ShareIndicator", () => {
     target.querySelector<HTMLButtonElement>(".share-indicator-button")!.click();
     await settle();
     expect(target.textContent).not.toContain("Stop sharing");
-    expect(target.textContent).toContain("Show QR");
+    expect(target.textContent).not.toContain("Show QR");
+    expect(target.textContent).not.toContain("Pair a device");
     destroy?.();
     calls.length = 0;
     caps = { tauri: false, web: true, guest: true };
@@ -110,22 +117,6 @@ describe("ShareIndicator", () => {
     expect(calls).toEqual([]);
   });
 
-  it("Show QR opens the full-screen view", async () => {
-    handlers = {
-      get_network_share: () => running,
-      create_share_invite: () => ({ role: "guest", code: "ABCDEFGH", display: "ABCD-EFGH", expiresInSeconds: 3600, expiresAt: Math.floor(Date.now() / 1000) + 3600, singleUse: false, url: "https://192.168.1.5:8787", link: "https://192.168.1.5:8787/#pair=ABCDEFGH", appLink: null, fingerprint: "SHA256:AB", qrSvg: "<svg id=\"qr\"></svg>", appQrSvg: null }),
-    };
-    const target = render(ShareIndicator);
-    await settle();
-    target.querySelector<HTMLButtonElement>(".share-indicator-button")!.click();
-    await settle();
-    [...target.querySelectorAll("button")].find((b) => /Show QR/.test(b.textContent ?? ""))!.click();
-    await settle();
-    expect(document.querySelector(".share-qr svg#qr")).not.toBeNull();
-    expect(document.querySelector("[data-testid=share-code]")!.textContent).toBe("ABCD-EFGH");
-    expect(document.querySelector("[data-testid=share-link]")!.textContent).toContain("#pair=ABCDEFGH");
-    expect(calls.find((c) => c.command === "create_share_invite")!.args).toEqual({ role: "guest" });
-  });
 });
 
 describe("ShareQrView expiry", () => {
@@ -134,8 +125,10 @@ describe("ShareQrView expiry", () => {
     const target = render(ShareQrView, { role: "owner", onclose: () => {} });
     await settle();
     expect(target.textContent).toContain("expired");
-    expect(target.textContent).toContain("Make a new link");
-    expect(target.querySelector(".share-qr-kind")).not.toBeNull();
+    expect(target.textContent).toContain("Make a new code");
+    // One QR and one number: nothing to choose.
+    expect(target.querySelector(".share-qr-kind")).toBeNull();
+    expect(target.querySelectorAll("svg").length).toBe(1);
   });
 });
 
@@ -207,35 +200,23 @@ describe("ShareIndicator party mode", () => {
   });
 });
 
-describe("ShareQrView guest access", () => {
-  const invitation = { display: "ABCD-EFGH", link: "https://share.example/#pair=ABCDEFGH", expiresAt: Math.floor(Date.now() / 1000) + 3600 };
-  const props = { role: "guest", onclose: () => {} };
-  it("preserves a near-expiry window and serializes confirmed toggles in both directions", async () => {
-    let confirm!: () => void;
-    handlers = {
-      get_network_share: () => ({ guestOpen: true, guestOpenUntil: Math.floor(Date.now()/1000) + 60 }),
-      create_share_invite: (args) => args?.networkWide === false
-        ? new Promise(resolve => { confirm = () => resolve({ ...invitation, networkWide: false }); })
-        : { ...invitation, networkWide: true },
-    };
+describe("ShareQrView pair and party", () => {
+  const invitation = { role: "owner", code: "12345678", display: "1234 5678", expiresInSeconds: 300, expiresAt: Math.floor(Date.now() / 1000) + 300, singleUse: true, url: "https://share.example", link: "https://share.example/#pair=12345678&fp=SHA256:AB", appLink: "burrata://pair?code=12345678", fingerprint: "SHA256:AB", qrSvg: "<svg id=\"pairqr\"></svg>", appQrSvg: "<svg id=\"appqr\"></svg>" };
+  const props = { role: "owner", onclose: () => {} };
+  it("shows one QR and one numeric code, with nothing to choose", async () => {
+    handlers = { get_network_share: () => running, create_share_invite: () => invitation };
     const target = render(ShareQrView, props);
     await settle();
-    const box = target.querySelector<HTMLInputElement>("input")!;
-    expect(box.checked).toBe(true);
-    box.click();
-    await settle();
-    expect(box.checked).toBe(true);
-    expect(box.disabled).toBe(true);
-    box.click();
-    confirm();
-    await settle();
-    expect(box.checked).toBe(false);
-    box.click();
-    await settle();
-    expect(box.checked).toBe(true);
-    expect(calls.filter(c => c.command === "create_share_invite").map(c => c.args)).toEqual([
-      { role: "guest" }, { role: "guest", networkWide: false }, { role: "guest", networkWide: true },
-    ]);
+    expect(target.querySelectorAll("svg").length).toBe(1);
+    expect(target.querySelector("svg#pairqr")).not.toBeNull();
+    expect(target.querySelector("[data-testid=share-code]")!.textContent).toBe("1234 5678");
+    expect(target.querySelector("#share-qr-title")!.textContent).toBe("Pair");
+    // No browser/app choice, no guest toggle, no link text.
+    expect(target.querySelector("input[type=checkbox]")).toBeNull();
+    expect(target.querySelector("[aria-pressed]")).toBeNull();
+    expect(target.textContent).not.toContain("Burrata app");
+    expect(target.textContent).not.toContain("#pair=");
+    expect(calls.find((c) => c.command === "create_share_invite")!.args).toEqual({ role: "owner" });
   });
   it("does not issue on failed initialization or after a delayed read outlives the dialog", async () => {
     handlers = { get_network_share: () => { throw new Error("Unavailable"); } };
@@ -243,7 +224,7 @@ describe("ShareQrView guest access", () => {
     await settle();
     expect(target.querySelector("[role=alert]")?.textContent).toContain("Unavailable");
     let finish!: () => void;
-    handlers.get_network_share = () => new Promise(resolve => { finish = () => resolve({ guestOpen: true }); });
+    handlers.get_network_share = () => new Promise(resolve => { finish = () => resolve({ tls: { state: "ready" } }); });
     target.querySelector<HTMLButtonElement>(".share-qr-error + button")!.click();
     await settle();
     destroy?.();
@@ -252,7 +233,7 @@ describe("ShareQrView guest access", () => {
     await settle();
     expect(calls.map(c => c.command)).toEqual(["get_network_share","get_network_share"]);
   });
-  it("issues only one link after the guest certificate is ready", async () => {
+  it("issues only one code after the certificate is ready", async () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     try {
       let state = "pending";
@@ -263,9 +244,38 @@ describe("ShareQrView guest access", () => {
       state = "needsTrust";
       await vi.advanceTimersByTimeAsync(2000);
       await settle();
-      expect(target.textContent).toContain(invitation.link);
+      expect(target.querySelector("[data-testid=share-code]")!.textContent).toBe("1234 5678");
       expect(calls.map(c => c.command)).toEqual(["get_network_share","get_network_share","create_share_invite"]);
     } finally { destroy?.(); destroy = undefined; vi.useRealTimers(); }
+  });
+  const link = { code: "ABCDEFGH", display: "ABCD-EFGH", url: "http://192.168.1.5:8788", link: "http://192.168.1.5:8788/#party=ABCDEFGH", qrSvg: "<svg id=\"pq\"></svg>", expiresAt: Math.floor(Date.now() / 1000) + 3600 };
+  it("tells the host guest links use plain HTTP, and lets them switch it off", async () => {
+    caps = { tauri: true };
+    let plain = true;
+    handlers = {
+      get_party: () => ({ active: true, link: plain ? { ...link, plainHttp: true, plainHttpEnabled: true } : { ...link, url: "https://192.168.1.5:8787", link: "https://192.168.1.5:8787/#party=ABCDEFGH", plainHttpEnabled: false } }),
+      set_network_share: (args) => { plain = args?.plainHttp === true; return { ...running, plainHttpEnabled: plain }; },
+    };
+    const target = render(ShareQrView, { role: "party", onclose: () => {} });
+    await settle();
+    expect(target.querySelector("[data-testid=plain-http-note]")!.textContent).toBe("Guest links use plain HTTP on your local network.");
+    expect(target.querySelector("[data-testid=share-link]")!.textContent).toMatch(/^http:\/\/192\.168\.1\.5:8788\//);
+    const box = target.querySelector<HTMLInputElement>("input[type=checkbox]")!;
+    expect(box.checked).toBe(true);
+    box.click();
+    await settle();
+    expect(calls.find((c) => c.command === "set_network_share")!.args).toEqual({ enabled: true, plainHttp: false });
+    expect(target.querySelector("[data-testid=share-link]")!.textContent).toMatch(/^https:/);
+    expect(target.querySelector("[data-testid=plain-http-note]")!.textContent).toContain("HTTPS");
+  });
+  it("shows no plain-HTTP note when a trusted certificate gives HTTPS links", async () => {
+    caps = { tauri: true };
+    handlers = {
+      get_party: () => ({ active: true, link: { ...link, url: "https://host.ts.net:8787", link: "https://host.ts.net:8787/#party=ABCDEFGH", plainHttp: false, plainHttpEnabled: true, browserTrusted: true } }),
+    };
+    const target = render(ShareQrView, { role: "party", onclose: () => {} });
+    await settle();
+    expect(target.querySelector("[data-testid=plain-http-note]")).toBeNull();
   });
   it("waits for the active party's browser certificate without starting another party", async () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
@@ -333,5 +343,81 @@ describe("sharing persistence and roles", () => {
     target.querySelector<HTMLButtonElement>(".share-indicator-button")!.click();
     await settle();
     expect(Array.from(target.querySelectorAll("li small"), el => el.textContent)).toEqual(["control","guest","manage"]);
+  });
+});
+
+describe("Share on network settings", () => {
+  const ready = { ...running, enabled: true, acknowledged: true, configuredPort: 8787, tls: { state: "ready", message: "Ready: open https://192.168.1.5:8787" } };
+  it("shows only the switch and Pair by default, with Advanced collapsed", async () => {
+    handlers = { get_network_share: () => ready };
+    const target = render(NetworkShareSettings);
+    await settle();
+    expect(target.querySelector<HTMLInputElement>("#network-share-toggle")!.checked).toBe(true);
+    expect(target.querySelector("[data-testid=pair-button]")).not.toBeNull();
+    const advanced = target.querySelector<HTMLDetailsElement>("[data-testid=share-advanced]")!;
+    expect(advanced.open).toBe(false);
+    // Port, address, fingerprint and status are inside the collapsed section only.
+    for (const text of ["Address", "Fingerprint", "SHA256:AB:CD", "https://192.168.1.5:8787"]) {
+      expect(target.textContent!.replace(advanced.textContent!, "")).not.toContain(text);
+    }
+    expect(target.querySelector("[data-testid=share-status-line]")).toBeNull();
+    expect(target.querySelector("input[type=number]")).toBeNull();
+    const options = [...advanced.querySelectorAll("#network-share-port option")].map((o) => o.textContent);
+    expect(options).toEqual(["Automatic (8787)", "8787", "8443", "9443", "8080", "Custom…"]);
+  });
+
+  it("offers a custom port only after choosing Custom and restarts on the chosen port", async () => {
+    let state: Record<string, unknown> = ready;
+    handlers = {
+      get_network_share: () => state,
+      set_network_share: (args) => (state = { ...ready, port: args?.port, configuredPort: args?.port, portChosen: true, url: `https://192.168.1.5:${args?.port}` }),
+    };
+    const target = render(NetworkShareSettings);
+    await settle();
+    const select = target.querySelector<HTMLSelectElement>("#network-share-port")!;
+    select.value = "8443";
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+    await settle();
+    expect(calls.find((c) => c.command === "set_network_share")!.args).toEqual({ enabled: true, acknowledged: false, port: 8443 });
+    expect(select.value).toBe("8443");
+    select.value = "custom";
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+    await settle();
+    expect(target.querySelector("input[type=number]")).not.toBeNull();
+  });
+
+  it("follows the server's real certificate state instead of a stale one", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      let tls: Record<string, unknown> = { state: "pending", message: "Preparing the HTTPS certificate..." };
+      handlers = { get_network_share: () => ({ ...ready, tls }) };
+      const target = render(NetworkShareSettings, { intervalMs: 1000 });
+      await settle();
+      expect(target.querySelector("[data-testid=share-status-line]")!.textContent).toContain("Preparing the HTTPS certificate");
+      expect(target.querySelector<HTMLButtonElement>("[data-testid=pair-button]")!.disabled).toBe(true);
+      tls = { state: "ready", message: "Ready: open https://192.168.1.5:8787" };
+      await vi.advanceTimersByTimeAsync(1100);
+      await settle();
+      expect(target.querySelector("[data-testid=share-status-line]")).toBeNull();
+      expect(target.textContent).not.toContain("Preparing");
+      expect(target.querySelector<HTMLButtonElement>("[data-testid=pair-button]")!.disabled).toBe(false);
+      tls = { state: "needsTrust", message: "One step needed: trust this server's certificate once on each device, then open https://x" };
+      await vi.advanceTimersByTimeAsync(1100);
+      await settle();
+      expect(target.querySelector("[data-testid=share-status-line]")!.textContent).toContain("trust");
+    } finally { destroy?.(); destroy = undefined; vi.useRealTimers(); }
+  });
+
+  it("Pair opens one QR and one numeric code", async () => {
+    handlers = {
+      get_network_share: () => ready,
+      create_share_invite: () => ({ role: "owner", code: "12345678", display: "1234 5678", expiresInSeconds: 300, expiresAt: Math.floor(Date.now() / 1000) + 300, singleUse: true, url: "https://192.168.1.5:8787", link: "https://192.168.1.5:8787/#pair=12345678&fp=SHA256:AB", appLink: null, fingerprint: "SHA256:AB", qrSvg: "<svg id=\"pq\"></svg>", appQrSvg: null }),
+    };
+    const target = render(NetworkShareSettings);
+    await settle();
+    target.querySelector<HTMLButtonElement>("[data-testid=pair-button]")!.click();
+    await settle();
+    expect(document.querySelectorAll(".share-qr svg").length).toBe(1);
+    expect(document.querySelector("[data-testid=share-code]")!.textContent).toBe("1234 5678");
   });
 });

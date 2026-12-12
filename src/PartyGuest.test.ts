@@ -65,7 +65,8 @@ describe("PartyGuest", () => {
     };
     const target = render();
     await settle();
-    expect(target.querySelector("[data-testid=party-wait]")!.textContent).toContain("You can add again in 12 s");
+    // The cooldown is said once, next to the add buttons, not also in the limits line.
+    expect(target.querySelector("[data-testid=party-wait]")).toBeNull();
     const input = target.querySelector<HTMLInputElement>("[data-testid=party-search]")!;
     input.value = "found";
     input.dispatchEvent(new Event("input", { bubbles: true }));
@@ -75,6 +76,41 @@ describe("PartyGuest", () => {
     const add = target.querySelector<HTMLButtonElement>("[data-testid=party-results] button")!;
     expect(add.disabled).toBe(true);
     expect(target.querySelector("[data-testid=party-blocked]")!.textContent).toBe("You can add again in 12 s");
+    expect(target.textContent!.match(/You can add again in/g)!.length).toBe(1);
+  });
+
+  it("counts only the upcoming tracks in Up next", async () => {
+    handlers = { get_party_state: () => ({ ...base, queue: base.queue, queueTotal: 1 }) };
+    const target = render();
+    await settle();
+    expect(target.querySelector("[data-testid=party-up-next-count]")!.textContent).toBe("(1)");
+    expect(target.querySelectorAll("[data-testid=party-queue] li").length).toBe(1);
+  });
+
+  it("the Added confirmation disappears after a few seconds", async () => {
+    vi.useFakeTimers();
+    try {
+      handlers = {
+        get_party_state: () => base,
+        search_library: () => ({ items: [track("a", "Found")] }),
+        search_tracks: () => ({ items: [] }),
+        party_add_to_queue: () => ({ added: true }),
+      };
+      const target = render();
+      await vi.advanceTimersByTimeAsync(10);
+      const input = target.querySelector<HTMLInputElement>("[data-testid=party-search]")!;
+      input.value = "found";
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      target.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+      await vi.advanceTimersByTimeAsync(10);
+      target.querySelector<HTMLButtonElement>("[data-testid=party-results] button")!.click();
+      await vi.advanceTimersByTimeAsync(10);
+      expect(target.querySelector("[data-testid=party-notice]")!.textContent).toBe("Added Found");
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(target.querySelector("[data-testid=party-notice]")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("searches the host library and online, adds, and sends play next only when the host allows it", async () => {

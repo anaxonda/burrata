@@ -668,7 +668,7 @@ impl Party {
             active.code = code;
             active.code_expires_at = now + ttl.as_secs();
         }
-        let (base, pending) = web.browser_endpoint();
+        let (base, pending, plain) = web.party_endpoint();
         let link = base
             .as_ref()
             .map(|base| format!("{base}/#party={}", active.code));
@@ -683,6 +683,11 @@ impl Party {
             "url": base,
             "link": link,
             "pending": pending,
+            "plainHttp": plain,
+            // The guest listener is running (a trusted certificate may still
+            // be preferred for the link) / the certificate needs no trust step.
+            "plainHttpEnabled": web.plain_url().is_some(),
+            "browserTrusted": web.setup()["state"] == "ready",
             "links": base.iter().map(|url| format!("{url}/#party={}", active.code)).collect::<Vec<_>>(),
             "qrSvg": qr,
             "expiresAt": active.code_expires_at,
@@ -755,6 +760,8 @@ impl Party {
             })
             .collect();
         let playing = !entries.is_empty() && !matches!(status.as_str(), "idle");
+        let total = snapshot["queueTotal"].as_u64().unwrap_or(0) as usize;
+        let upcoming = upcoming_total(total, offset, playing);
         let mut items = items.into_iter();
         let now_playing = if playing { items.next() } else { None };
         Ok(json!({
@@ -766,7 +773,9 @@ impl Party {
                 item
             }),
             "queue": items.collect::<Vec<_>>(),
-            "queueTotal": snapshot["queueTotal"],
+            // Only what is still to come: not tracks already played, nor the
+            // one playing now.
+            "queueTotal": upcoming,
             "currentEntryId": playing.then(|| entries.get(index).cloned()).flatten(),
         }))
     }
@@ -1304,6 +1313,12 @@ impl Party {
 }
 
 /// The few track fields a guest needs (never paths or provenance).
+/// Tracks still to come: the queue's `total` entries less the `offset`
+/// already behind the current one and the one playing now.
+fn upcoming_total(total: usize, offset: usize, playing: bool) -> usize {
+    total.saturating_sub(offset + usize::from(playing))
+}
+
 fn compact_track(track: &Value) -> Value {
     let mut out = Map::new();
     for key in [
@@ -1549,6 +1564,17 @@ mod tests {
 
     fn settings() -> PartySettings {
         PartySettings::default()
+    }
+
+    #[test]
+    fn up_next_counts_only_upcoming_tracks() {
+        // Five queued, the third playing: two are still to come.
+        assert_eq!(upcoming_total(5, 2, true), 2);
+        // Idle at the third entry: it and the rest are all still to come.
+        assert_eq!(upcoming_total(5, 2, false), 3);
+        // The last one playing: nothing is next; never underflows.
+        assert_eq!(upcoming_total(5, 4, true), 0);
+        assert_eq!(upcoming_total(0, 0, false), 0);
     }
 
     #[test]

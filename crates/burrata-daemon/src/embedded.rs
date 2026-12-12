@@ -10,7 +10,7 @@
 //! and the daemon data-dir lock is held while sharing, so a `burrata-daemon`
 //! can never serve the same directory at the same time.
 use crate::{
-    chain, dns, remote,
+    chain, dns, plain_http, remote,
     remote_http::{self, RemoteState},
     secrets,
     service::DaemonService,
@@ -47,6 +47,14 @@ pub struct EmbeddedConfig {
     pub ui_dir: Option<PathBuf>,
     /// Accept only LAN/tailnet peers (default true; tests turn it off).
     pub lan_only: bool,
+    /// When `port` is busy, try up to this many following ports (0: only
+    /// `port`, and a conflict is an error). The bound port is reported by
+    /// [`EmbeddedHost::addr`].
+    pub port_search: u16,
+    /// Run the plain-HTTP party guest listener (see [`crate::plain_http`]).
+    pub plain_http: bool,
+    /// Port tried first for it (then the following ones; 0: any free port).
+    pub plain_port: u16,
 }
 
 impl EmbeddedConfig {
@@ -61,6 +69,9 @@ impl EmbeddedConfig {
             ui_assets: None,
             ui_dir: None,
             lan_only: true,
+            port_search: 0,
+            plain_http: false,
+            plain_port: plain_http::DEFAULT_PLAIN_PORT,
         }
     }
 }
@@ -224,6 +235,75 @@ struct Inner {
     remote_manage: bool,
     lan_only: bool,
     party: Arc<crate::party::Party>,
+    bus: Arc<EventBus>,
+    remote: RemoteState,
+    bind_ip: IpAddr,
+    plain: tokio::sync::Mutex<Plain>,
+}
+
+/// The running plain-HTTP party listener, when there is one.
+#[derive(Default)]
+struct Plain {
+    addr: Option<SocketAddr>,
+    stop: Option<watch::Sender<bool>>,
+    task: Option<JoinHandle<()>>,
+}
+
+impl Inner {
+    /// The address guests use for the plain listener: this machine's LAN
+    /// address (a bare host name does not resolve on phones).
+    fn plain_url(&self, addr: SocketAddr) -> String {
+        let ip = if self.bind_ip.is_unspecified() {
+            chain::primary_lan_ip().unwrap_or(IpAddr::from([127, 0, 0, 1]))
+        } else {
+            self.bind_ip
+        };
+        match ip {
+            IpAddr::V6(v6) => format!("http://[{v6}]:{}", addr.port()),
+            IpAddr::V4(v4) => format!("http://{v4}:{}", addr.port()),
+        }
+    }
+
+    async fn stop_plain(&self) {
+        let mut plain = self.plain.lock().await;
+        self.web.set_plain_url(None);
+        plain.addr = None;
+        if let Some(stop) = plain.stop.take() {
+            let _ = stop.send(true);
+        }
+        if let Some(task) = plain.task.take() {
+            let _ = task.await;
+        }
+    }
+
+    /// Start (or restart) the plain listener, or stop it. Returns its port.
+    async fn set_plain_http(&self, enabled: bool, preferred: u16) -> Result<Option<u16>, String> {
+        self.stop_plain().await;
+        if !enabled {
+            return Ok(None);
+        }
+        let listener = plain_http::bind_searching(self.bind_ip, preferred, 50, Some(self.port))
+            .await
+            .map_err(|error| format!("cannot open the guest link listener: {error}"))?;
+        let addr = listener.local_addr().map_err(|error| error.to_string())?;
+        let (stop_tx, stop_rx) = watch::channel(false);
+        let app = remote_http::router_with_shutdown(
+            self.bus.clone(),
+            self.remote.clone(),
+            Some(stop_rx.clone()),
+        )
+        .merge(web::party_router(self.web.clone(), self.remote.clone()))
+        .layer(axum::middleware::from_fn(crate::version::negotiate));
+        let app = plain_http::scope(app, self.remote.clone());
+        let app = web::guard_host(app, addr, None);
+        let task = tokio::spawn(plain_http::serve(listener, app, stop_rx, self.lan_only));
+        let mut plain = self.plain.lock().await;
+        plain.addr = Some(addr);
+        plain.stop = Some(stop_tx);
+        plain.task = Some(task);
+        self.web.set_plain_url(Some(self.plain_url(addr)));
+        Ok(Some(addr.port()))
+    }
 }
 
 impl ShareControl for Inner {
@@ -262,6 +342,11 @@ impl ShareControl for Inner {
                 "warnings": setup["warnings"],
             },
             "lanOnly": self.lan_only,
+            "plainHttp": {
+                "enabled": self.web.plain_url().is_some(),
+                "url": self.web.plain_url(),
+                "port": self.web.plain_url().and_then(|url| url::Url::parse(&url).ok()).and_then(|url| url.port()),
+            },
             "guestOpenUntil": self.web.invites.guest_expiry(),
             "guestOpen": self.web.invites.guest_open(std::time::Instant::now()),
             "remoteManage": self.remote_manage,
@@ -304,7 +389,14 @@ impl ShareControl for Inner {
             now,
         );
         let base = self.web.primary_url();
-        let link = base.as_ref().map(|base| format!("{base}/#pair={code}"));
+        // One link for browsers and the Burrata apps: a browser opens the web
+        // UI and pairs; an app reads the code and the certificate fingerprint
+        // it must pin (`fp`) from the same link.
+        let fragment = match request.role {
+            Role::Owner => format!("pair={code}&fp=SHA256:{}", self.fingerprint),
+            Role::Guest | Role::Party => format!("pair={code}"),
+        };
+        let link = base.as_ref().map(|base| format!("{base}/#{fragment}"));
         let app_link = (request.role == Role::Owner).then(|| self.web.app_link(&code));
         // What the QR encodes: guests and browsers open the link; the Burrata
         // apps use the app link (owner only), offered as a second code.
@@ -326,7 +418,7 @@ impl ShareControl for Inner {
             "guestOpenUntil": self.web.invites.guest_expiry(),
             "url": base,
             "link": link,
-            "links": base.iter().map(|url| format!("{url}/#pair={code}")).collect::<Vec<_>>(),
+            "links": base.iter().map(|url| format!("{url}/#{fragment}")).collect::<Vec<_>>(),
             "appLink": app_link,
             "fingerprint": format!("SHA256:{}", self.fingerprint),
             "qrSvg": qr,
@@ -362,6 +454,21 @@ impl EmbeddedHost {
         self.inner.bound
     }
 
+    /// Turn the plain-HTTP party listener on (trying `preferred`, then the
+    /// next free ports) or off. Returns the port it listens on.
+    pub async fn set_plain_http(
+        &self,
+        enabled: bool,
+        preferred: u16,
+    ) -> Result<Option<u16>, String> {
+        self.inner.set_plain_http(enabled, preferred).await
+    }
+
+    /// The plain-HTTP listener's address, while it runs.
+    pub async fn plain_addr(&self) -> Option<SocketAddr> {
+        self.inner.plain.lock().await.addr
+    }
+
     pub fn web(&self) -> &Arc<Web> {
         &self.inner.web
     }
@@ -378,6 +485,7 @@ impl EmbeddedHost {
     /// data-dir lock.
     pub async fn stop(self) {
         let _ = self.stop.send(true);
+        self.inner.stop_plain().await;
         let _ = self.server.await;
         self.chain_task.abort();
         self.inner.devices.flush();
@@ -444,17 +552,20 @@ pub async fn start_embedded(
         .map_err(|error| format!("cannot create {}: {error}", data_dir.display()))?;
     let lock = crate::lock_data_dir(&data_dir)?;
     let listen = SocketAddr::new(config.bind_ip, config.port);
-    let network = TcpListener::bind(listen).await.map_err(|error| {
-        if error.kind() == std::io::ErrorKind::AddrInUse {
-            format!(
-                "port {} is already in use; choose another port",
-                config.port
-            )
-        } else {
-            format!("cannot listen on {listen}: {error}")
-        }
-    })?;
+    let network = plain_http::bind_searching(config.bind_ip, config.port, config.port_search, None)
+        .await
+        .map_err(|error| {
+            if error.kind() == std::io::ErrorKind::AddrInUse {
+                format!(
+                    "port {} is already in use; choose another port",
+                    config.port
+                )
+            } else {
+                format!("cannot listen on {listen}: {error}")
+            }
+        })?;
     let bound = network.local_addr().map_err(|error| error.to_string())?;
+    let listen = SocketAddr::new(config.bind_ip, bound.port());
 
     let service = DaemonService::new(ctx, bus.clone(), &data_dir);
     let devices = Arc::new(tokens::TokenStore::open(&data_dir)?);
@@ -507,6 +618,8 @@ pub async fn start_embedded(
     }
     web.set_urls(urls);
     let (stop_tx, stop_rx) = watch::channel(false);
+    let bus_for_plain = bus.clone();
+    let remote_for_plain = remote_state.clone();
     let app = remote_http::router_with_shutdown(bus, remote_state.clone(), Some(stop_rx.clone()))
         .merge(web::router(web.clone(), remote_state, None, true))
         .layer(axum::middleware::from_fn(crate::version::negotiate));
@@ -556,8 +669,17 @@ pub async fn start_embedded(
         remote_manage: config.remote_manage,
         lan_only: config.lan_only,
         party: service.party.clone(),
+        bus: bus_for_plain,
+        remote: remote_for_plain,
+        bind_ip: config.bind_ip,
+        plain: Default::default(),
     });
     let _ = service.share.set(inner.clone());
+    if config.plain_http {
+        // A guest-link listener that cannot start must not stop sharing:
+        // party links fall back to HTTPS.
+        let _ = inner.set_plain_http(true, config.plain_port).await;
+    }
     Ok(EmbeddedHost {
         inner,
         service,

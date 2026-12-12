@@ -86,6 +86,13 @@ burrata-daemon fingerprint        # SHA256:AB:CD:...
 
 Compare it on the client before trusting the daemon, and pin it. A client that does not match must refuse to connect. The certificate is never regenerated unless you delete `DATA_DIR/tls/`; then every client must be paired again.
 
+### Pairing codes and party guest links (Share on network)
+
+- **One QR, one number.** Settings, Share on network, Pair shows a single QR and an 8-digit numeric code. The QR is a browser link `https://host:port/#pair=12345678&fp=SHA256:...`: a browser opens the web UI and pairs at once; the Burrata Android/desktop app recognises the same link and pins `fp`. Typing the number on another device pairs as soon as the eighth digit is entered.
+- **Why 8 digits is enough.** About 26.6 bits, but a code is single use, lives 5 minutes, and wrong guesses are limited per peer (8 a minute, then a minute of lockout) and across the whole server (64 a minute, then a minute of lockout). An attacker gets a few hundred guesses per code at most, roughly a 1 in 300 000 chance, and every failure is visible as a lockout. Guest and party codes keep the lettered alphabet (about 39.6 bits) and are not typed.
+- **Ports.** HTTPS starts on 8787; when busy the next free port is used and remembered. Settings, Share on network, Advanced lists 8787, 8443, 9443, 8080 and Custom; a chosen port is never moved.
+- **Plain-HTTP party listener.** A separate listener (first tried 8788, auto-chosen and remembered) serves only the web UI files and the party guest API: join with a party code, search (library search only when the host shares the library), queue view/add with the host's limits, vote, now playing, and streaming/artwork for guests. It accepts only private, link-local, unique-local and loopback peers (never public addresses or the Tailscale range), requires the `Host` header to be the interface address the connection arrived on (a name or a different port is `421`), refuses bearer tokens and any non-party session, and refuses every owner, paired-device, pairing, invitation, certificate and management endpoint with `403 PLAIN_HTTP_SCOPE`. Owner pairing codes are not redeemable there and are not consumed by the attempt. The host sees "Guest links use plain HTTP on your local network" with a switch to turn it off; party links then use HTTPS. When a browser-trusted certificate exists (for example a Tailscale name), party links use HTTPS automatically.
+
 Raw HTTPS example:
 
 ```sh

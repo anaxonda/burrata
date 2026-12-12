@@ -241,15 +241,40 @@ fn peer_key(ip: IpAddr) -> IpAddr {
 #[derive(Default)]
 pub struct Invitations(Mutex<InviteState>);
 
-fn random_code() -> String {
+fn random_byte() -> u8 {
     use ring::rand::SecureRandom;
-    let rng = ring::rand::SystemRandom::new();
-    code_from_bytes(|| {
-        let mut byte = [0u8; 1];
-        // A failing system RNG must never yield a predictable code.
-        rng.fill(&mut byte).expect("system random source");
-        byte[0]
-    })
+    let mut byte = [0u8; 1];
+    // A failing system RNG must never yield a predictable code.
+    ring::rand::SystemRandom::new()
+        .fill(&mut byte)
+        .expect("system random source");
+    byte[0]
+}
+
+/// Owner pairing codes are numbers only (typed on a phone, `CODE_LEN` digits:
+/// about 26.6 bits). That is enough because a code is single use, lives
+/// [`DEFAULT_PAIR_TTL`] (5 minutes) and every wrong guess counts against the
+/// peer (8 a minute) and the whole server (64 a minute, then a minute of
+/// lockout), so an attacker gets a few hundred guesses at most: about a
+/// 1 in 300 000 chance per code. Other codes keep the lettered alphabet.
+fn random_code(role: Role) -> String {
+    match role {
+        Role::Owner => numeric_code_from_bytes(random_byte),
+        Role::Guest | Role::Party => code_from_bytes(random_byte),
+    }
+}
+
+/// `CODE_LEN` decimal digits, uniformly: bytes of 250 and above are skipped so
+/// no digit is more likely than another.
+fn numeric_code_from_bytes(mut next_byte: impl FnMut() -> u8) -> String {
+    let mut code = String::with_capacity(CODE_LEN);
+    while code.len() < CODE_LEN {
+        let byte = next_byte();
+        if byte < 250 {
+            code.push((b'0' + byte % 10) as char);
+        }
+    }
+    code
 }
 
 /// Sample a code from `next_byte` with rejection sampling: only bytes below
@@ -275,9 +300,18 @@ pub fn normalize_code(text: &str) -> String {
         .collect()
 }
 
-/// `ABCD-EFGH`, for display.
+/// `ABCD-EFGH` (or `1234 5678` for a numeric code), for display.
 pub fn display_code(code: &str) -> String {
-    format!("{}-{}", &code[..CODE_LEN / 2], &code[CODE_LEN / 2..])
+    let separator = if code.bytes().all(|b| b.is_ascii_digit()) {
+        ' '
+    } else {
+        '-'
+    };
+    format!(
+        "{}{separator}{}",
+        &code[..CODE_LEN / 2],
+        &code[CODE_LEN / 2..]
+    )
 }
 
 impl Invitations {
@@ -301,7 +335,7 @@ impl Invitations {
         let ttl = ttl.min(MAX_INVITE_TTL);
         let mut state = self.lock();
         state.invites.retain(|invite| invite.expires > now);
-        let code = random_code();
+        let code = random_code(role);
         state.invites.push(Invite {
             code: code.clone(),
             role,
@@ -364,6 +398,19 @@ impl Invitations {
         text: &str,
         now: Instant,
     ) -> Result<Role, RedeemError> {
+        self.redeem_scoped(peer, text, now, None)
+    }
+
+    /// [`Self::redeem_from`] for a listener that may only mint some roles (the
+    /// plain-HTTP party listener): a code of another role is refused as
+    /// invalid, counts as a wrong guess and is not consumed.
+    pub fn redeem_scoped(
+        &self,
+        peer: Option<IpAddr>,
+        text: &str,
+        now: Instant,
+        allowed: Option<&[Role]>,
+    ) -> Result<Role, RedeemError> {
         let code = normalize_code(text);
         let mut state = self.lock();
         if state.global_locked_until.is_some_and(|until| until > now)
@@ -378,6 +425,7 @@ impl Invitations {
         state.invites.retain(|invite| invite.expires > now);
         let found = state.invites.iter().position(|invite| {
             code.len() == CODE_LEN
+                && allowed.is_none_or(|roles| roles.contains(&invite.role))
                 && auth::constant_time_eq(invite.code.as_bytes(), code.as_bytes())
         });
         match found {
@@ -449,6 +497,8 @@ pub struct Web {
     fingerprint: OnceLock<String>,
     /// The browser TLS chain result shown by the setup screen.
     setup: std::sync::RwLock<Value>,
+    /// The LAN plain-HTTP address of the party guest listener, while it runs.
+    plain_url: std::sync::RwLock<Option<String>>,
     /// HMAC key for signed artwork URLs.
     url_key: Vec<u8>,
     /// Signed stream links (same key, its own context).
@@ -487,6 +537,7 @@ impl Web {
             urls: OnceLock::new(),
             fingerprint: OnceLock::new(),
             setup: std::sync::RwLock::new(json!({"state":"pending"})),
+            plain_url: std::sync::RwLock::new(None),
             url_key,
         })
     }
@@ -565,6 +616,32 @@ impl Web {
             _ => None,
         };
         (url, setup["state"] == "pending")
+    }
+
+    /// Where a party guest opens the party: a browser-trusted HTTPS name when
+    /// there is one, else the LAN plain-HTTP listener (when it is on), else
+    /// the usual HTTPS address. Returns the address, whether the certificate
+    /// is still being prepared (never for plain HTTP) and whether it is plain.
+    pub(crate) fn party_endpoint(&self) -> (Option<String>, bool, bool) {
+        let (url, pending) = self.browser_endpoint();
+        if self.setup()["state"] == "ready" && url.is_some() {
+            return (url, pending, false);
+        }
+        match self.plain_url() {
+            Some(plain) => (Some(plain), false, true),
+            None => (url, pending, false),
+        }
+    }
+
+    pub fn set_plain_url(&self, url: Option<String>) {
+        *self.plain_url.write().unwrap_or_else(|p| p.into_inner()) = url;
+    }
+
+    pub fn plain_url(&self) -> Option<String> {
+        self.plain_url
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
     }
 
     pub fn set_urls(&self, urls: Vec<String>) {
@@ -776,6 +853,8 @@ fn clear_cookie(secure: bool) -> HeaderValue {
 
 #[derive(Clone)]
 struct WebState {
+    /// The plain-HTTP party listener: only party codes redeem, nothing else.
+    party_only: bool,
     web: Arc<Web>,
     remote: RemoteState,
     /// The two loopback discovery tokens, on the loopback listener only.
@@ -799,6 +878,22 @@ pub fn router(
     loopback: Option<Arc<Tokens>>,
     secure: bool,
 ) -> Router {
+    build_router(web, remote, loopback, secure, false)
+}
+
+/// The routes for the plain-HTTP party listener: [`crate::plain_http`] limits
+/// what is reachable; here only party codes may be redeemed.
+pub(crate) fn party_router(web: Arc<Web>, remote: RemoteState) -> Router {
+    build_router(web, remote, None, false, true)
+}
+
+fn build_router(
+    web: Arc<Web>,
+    remote: RemoteState,
+    loopback: Option<Arc<Tokens>>,
+    secure: bool,
+    party_only: bool,
+) -> Router {
     let serves_ui = web.serves_ui();
     let mut router = Router::new()
         .route("/v1/web/status", get(status))
@@ -818,6 +913,7 @@ pub fn router(
         router = router.fallback(static_files);
     }
     router.with_state(WebState {
+        party_only,
         web,
         remote,
         loopback,
@@ -975,7 +1071,12 @@ async fn pair(
     let generation = party.generation();
     let now = Instant::now();
     let role = match body.code.as_deref().filter(|code| !code.trim().is_empty()) {
-        Some(code) => match state.web.invites.redeem_from(peer, code, now) {
+        Some(code) => match state.web.invites.redeem_scoped(
+            peer,
+            code,
+            now,
+            state.party_only.then_some(&[Role::Party][..]),
+        ) {
             Ok(role) => role,
             Err(RedeemError::Locked) => {
                 return error_response(
@@ -992,7 +1093,7 @@ async fn pair(
                 )
             }
         },
-        None if body.guest && state.web.invites.guest_open(now) => Role::Guest,
+        None if body.guest && !state.party_only && state.web.invites.guest_open(now) => Role::Guest,
         None => {
             return error_response(
                 StatusCode::UNAUTHORIZED,
@@ -1220,6 +1321,11 @@ async fn create_invitation(
             .update_guest_access(body.network_wide, ttl, now);
     }
     let urls: Vec<_> = state.web.primary_url().into_iter().collect();
+    // One link for browsers and apps: owners' links also carry the pinned fingerprint.
+    let fragment = match (role, state.web.fingerprint()) {
+        (Role::Owner, Some(fingerprint)) => format!("pair={code}&fp=SHA256:{fingerprint}"),
+        _ => format!("pair={code}"),
+    };
     json_response(
         StatusCode::OK,
         json!({
@@ -1230,7 +1336,7 @@ async fn create_invitation(
             "singleUse": role == Role::Owner,
             "networkWide": state.web.invites.guest_open(now),
             // Opening a URL with the fragment pairs without typing.
-            "links": urls.iter().map(|url| format!("{url}/#pair={code}")).collect::<Vec<_>>(),
+            "links": urls.iter().map(|url| format!("{url}/#{fragment}")).collect::<Vec<_>>(),
             "appLink": (role == Role::Owner).then(|| state.web.app_link(&code)),
             "fingerprint": state.web.fingerprint.get().map(|fp| format!("SHA256:{fp}")),
             "urls": urls,
@@ -1819,9 +1925,10 @@ mod tests {
         let now = Instant::now();
         let (code, _) = invites.issue_at(Role::Owner, DEFAULT_PAIR_TTL, false, now);
         assert_eq!(code.len(), CODE_LEN);
-        assert!(code.bytes().all(|b| CODE_ALPHABET.contains(&b)));
-        // Typed lower-case with a dash still works, once.
-        let typed = format!("{}-{}", &code[..4], &code[4..]).to_ascii_lowercase();
+        // Owner pairing codes are numbers only.
+        assert!(code.bytes().all(|b| b.is_ascii_digit()));
+        // Typed with a space or dash still works, once.
+        let typed = format!("{} {}", &code[..4], &code[4..]);
         assert_eq!(invites.redeem_at(&typed, now), Ok(Role::Owner));
         assert_eq!(invites.redeem_at(&code, now), Err(RedeemError::Invalid));
         // TTL.
@@ -1839,6 +1946,58 @@ mod tests {
         assert_eq!(invites.redeem_at(&guest, now), Err(RedeemError::Locked));
         let after = now + LOCKOUT + Duration::from_secs(1);
         assert_eq!(invites.redeem_at(&guest, after), Ok(Role::Guest));
+    }
+
+    #[test]
+    fn numeric_codes_are_uniform_digits_and_lock_out_guessing() {
+        // Bytes 250..=255 are rejected so every digit is equally likely.
+        let mut bytes = vec![255u8, 250, 249, 0, 1, 2, 3, 4, 5, 6, 7].into_iter();
+        assert_eq!(
+            numeric_code_from_bytes(|| bytes.next().unwrap()),
+            "90123456"
+        );
+        let invites = Invitations::default();
+        let now = Instant::now();
+        let (code, _) = invites.issue_at(Role::Owner, DEFAULT_PAIR_TTL, false, now);
+        assert_eq!(code.len(), 8);
+        assert_eq!(display_code(&code).len(), 9);
+        assert!(display_code(&code).contains(' '));
+        // Guessing from several peers: one peer locks itself after 8 wrong
+        // codes; the whole server locks (even for the right code) after 64.
+        let peer = |n: u8| Some(IpAddr::from([192, 168, 1, n]));
+        let wrong = if code == "00000000" {
+            "11111111"
+        } else {
+            "00000000"
+        };
+        for _ in 0..MAX_FAILURES {
+            let _ = invites.redeem_from(peer(1), wrong, now);
+        }
+        assert_eq!(
+            invites.redeem_from(peer(1), &code, now),
+            Err(RedeemError::Locked)
+        );
+        for n in 2..=9u8 {
+            for _ in 0..MAX_FAILURES - 1 {
+                let _ = invites.redeem_from(peer(n), wrong, now);
+            }
+        }
+        assert_eq!(
+            invites.redeem_from(peer(50), &code, now),
+            Err(RedeemError::Locked)
+        );
+        let after = now + LOCKOUT + Duration::from_secs(1);
+        assert_eq!(invites.redeem_from(peer(50), &code, after), Ok(Role::Owner));
+        // A listener that mints only party sessions never consumes an owner code.
+        let (owner, _) = invites.issue_at(Role::Owner, DEFAULT_PAIR_TTL, false, after);
+        assert_eq!(
+            invites.redeem_scoped(peer(60), &owner, after, Some(&[Role::Party])),
+            Err(RedeemError::Invalid)
+        );
+        assert_eq!(
+            invites.redeem_from(peer(60), &owner, after),
+            Ok(Role::Owner)
+        );
     }
 
     #[test]
