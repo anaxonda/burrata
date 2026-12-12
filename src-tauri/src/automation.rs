@@ -4486,6 +4486,7 @@ impl AutomationService {
                 .this
                 .upgrade()
                 .map(|service| service as Arc<dyn burrata_service::PlaybackFrontend>),
+            device_sync: None,
         }
     }
 

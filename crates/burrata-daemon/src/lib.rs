@@ -27,9 +27,9 @@ pub mod playback;
 pub mod remote;
 pub mod remote_http;
 pub mod secrets;
-pub mod sync_peers;
 pub mod service;
 pub mod stream;
+pub mod sync_peers;
 pub mod tailscale;
 pub mod tls;
 pub mod tokens;
@@ -583,11 +583,13 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         store.clone(),
         Arc::new(sync_peers::FilePeerDirectory::open(&data_dir)),
         Arc::new(sync_peers::FileSecrets(data_dir.clone())),
-        Arc::new(burrata_service::device_sync::connections::BuiltinConnections {
-            store: store.clone(),
-            manager: connections.clone(),
-            sign_ins: None,
-        }),
+        Arc::new(
+            burrata_service::device_sync::connections::BuiltinConnections {
+                store: store.clone(),
+                manager: connections.clone(),
+                sign_ins: None,
+            },
+        ),
         config.sync_name.clone().unwrap_or_else(|| {
             std::env::var("HOSTNAME").unwrap_or_else(|_| "Burrata server".into())
         }),

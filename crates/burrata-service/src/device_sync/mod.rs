@@ -163,7 +163,9 @@ fn clean_categories(value: &Value) -> Result<Vec<String>, CommandError> {
         }
     }
     if out.is_empty() {
-        return Err(CommandError::invalid_argument("choose at least one category"));
+        return Err(CommandError::invalid_argument(
+            "choose at least one category",
+        ));
     }
     Ok(out)
 }
@@ -198,11 +200,17 @@ impl DeviceSyncService {
     }
 
     fn keys(&self) -> Result<SyncKeys, CommandError> {
-        if let Some(keys) = self.secrets.get("device-sync-key").and_then(|s| SyncKeys::from_hex(&s)) {
+        if let Some(keys) = self
+            .secrets
+            .get("device-sync-key")
+            .and_then(|s| SyncKeys::from_hex(&s))
+        {
             return Ok(keys);
         }
         let keys = SyncKeys::generate().map_err(fail)?;
-        self.secrets.set("device-sync-key", &keys.secret_hex()).map_err(fail)?;
+        self.secrets
+            .set("device-sync-key", &keys.secret_hex())
+            .map_err(fail)?;
         Ok(keys)
     }
 
@@ -237,7 +245,10 @@ impl DeviceSyncService {
     /// Let this device itself use these connections (hubs only relay by default).
     pub fn use_connections(&self, providers: Vec<String>) -> Result<Value, CommandError> {
         self.store
-            .sync_set_meta("connection_providers", &serde_json::to_string(&providers).map_err(|e| fail(e.to_string()))?)
+            .sync_set_meta(
+                "connection_providers",
+                &serde_json::to_string(&providers).map_err(|e| fail(e.to_string()))?,
+            )
             .map_err(fail)?;
         self.publish_device()?;
         Ok(json!({"providers": providers}))
@@ -249,16 +260,29 @@ impl DeviceSyncService {
         let devices = self.store.sync_records_of_kind(KIND_DEVICE).map_err(fail)?;
         let id = devices
             .iter()
-            .find(|(k, _, p)| k == who || p["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(who)))
+            .find(|(k, _, p)| {
+                k == who
+                    || p["name"]
+                        .as_str()
+                        .is_some_and(|n| n.eq_ignore_ascii_case(who))
+            })
             .map(|(k, _, _)| k.clone())
-            .ok_or_else(|| CommandError::new(ErrorCode::NotFound, "no device by that name in the group"))?;
+            .ok_or_else(|| {
+                CommandError::new(ErrorCode::NotFound, "no device by that name in the group")
+            })?;
         if id == self.device_id()? {
-            return Err(CommandError::invalid_argument("use stop on the other devices to leave the group"));
+            return Err(CommandError::invalid_argument(
+                "use stop on the other devices to leave the group",
+            ));
         }
-        self.store.sync_delete_local(KIND_DEVICE, &id).map_err(fail)?;
+        self.store
+            .sync_delete_local(KIND_DEVICE, &id)
+            .map_err(fail)?;
         for (key, _, _) in self.store.sync_records_of_kind(KIND_SEALED).map_err(fail)? {
             if key.ends_with(&format!("/{id}")) {
-                self.store.sync_delete_local(KIND_SEALED, &key).map_err(fail)?;
+                self.store
+                    .sync_delete_local(KIND_SEALED, &key)
+                    .map_err(fail)?;
             }
         }
         self.store.sync_peer_stop(&id).map_err(fail)?;
@@ -308,12 +332,17 @@ impl DeviceSyncService {
                 self.store.sync_peer_stop(id).map_err(fail)?;
                 Ok(json!({"ok": true}))
             }
-            _ => Err(CommandError::invalid_argument("unknown device sync operation")),
+            _ => Err(CommandError::invalid_argument(
+                "unknown device sync operation",
+            )),
         }
     }
 
     fn require_link_owner(&self, caller: &Caller, peer_id: &str) -> Result<(), CommandError> {
-        let bound = self.store.sync_meta(&format!("link:{peer_id}")).map_err(fail)?;
+        let bound = self
+            .store
+            .sync_meta(&format!("link:{peer_id}"))
+            .map_err(fail)?;
         if bound.as_deref() != Some(caller.device_id.as_str()) {
             return Err(denied("this device is not linked to that sync peer"));
         }
@@ -321,8 +350,12 @@ impl DeviceSyncService {
     }
 
     fn peer_request(&self, caller: &Caller, a: &Value) -> Result<Value, CommandError> {
-        let peer_id = a["deviceId"].as_str().filter(|s| !s.is_empty() && s.len() <= 64);
-        let nonce = a["nonce"].as_str().filter(|s| s.len() >= 16 && s.len() <= 128);
+        let peer_id = a["deviceId"]
+            .as_str()
+            .filter(|s| !s.is_empty() && s.len() <= 64);
+        let nonce = a["nonce"]
+            .as_str()
+            .filter(|s| s.len() >= 16 && s.len() <= 128);
         let (Some(peer_id), Some(nonce)) = (peer_id, nonce) else {
             return Err(CommandError::invalid_argument("invalid request"));
         };
@@ -335,10 +368,17 @@ impl DeviceSyncService {
             self.store.sync_group_id_if_any().map_err(fail)?,
         ) {
             if theirs != ours {
-                return Err(fail("that device already belongs to another sync group; remove it there first"));
+                return Err(fail(
+                    "that device already belongs to another sync group; remove it there first",
+                ));
             }
         }
-        let name: String = a["name"].as_str().unwrap_or("Another device").chars().take(80).collect();
+        let name: String = a["name"]
+            .as_str()
+            .unwrap_or("Another device")
+            .chars()
+            .take(80)
+            .collect();
         let code = {
             let bytes = seal::unhex(&hex(&ring_random::<4>()?)).unwrap_or_default();
             let n = u32::from_be_bytes(bytes.try_into().unwrap_or([0; 4])) % 1_000_000;
@@ -406,7 +446,9 @@ impl DeviceSyncService {
         self.store
             .sync_set_meta(&format!("link:{}", req.peer_id), &req.token_device)
             .map_err(fail)?;
-        Ok(json!({"ok": true, "name": self.name, "deviceId": self.device_id()?, "categories": categories, "groupId": group}))
+        Ok(
+            json!({"ok": true, "name": self.name, "deviceId": self.device_id()?, "categories": categories, "groupId": group}),
+        )
     }
 
     async fn peer_exchange(&self, caller: &Caller, a: &Value) -> Result<Value, CommandError> {
@@ -414,22 +456,33 @@ impl DeviceSyncService {
         self.require_link_owner(caller, &id)?;
         if self.store.sync_device_removed(&id).map_err(fail)? {
             self.store.sync_peer_stop(&id).map_err(fail)?;
-            return Err(fail("device sync link is not active: this device was removed from the group"));
+            return Err(fail(
+                "device sync link is not active: this device was removed from the group",
+            ));
         }
         let link = self.link(&id)?;
         let ops: Vec<burrata_store::storage::device_sync::SyncOp> =
-            serde_json::from_value(a["ops"].clone()).map_err(|_| CommandError::invalid_argument("bad ops"))?;
+            serde_json::from_value(a["ops"].clone())
+                .map_err(|_| CommandError::invalid_argument("bad ops"))?;
         if ops.len() > BATCH * 2 {
             return Err(CommandError::invalid_argument("too many ops"));
         }
-        let peer_vv: BTreeMap<String, String> = serde_json::from_value(a["vv"].clone()).unwrap_or_default();
+        let peer_vv: BTreeMap<String, String> =
+            serde_json::from_value(a["vv"].clone()).unwrap_or_default();
         let _gate = self.gate.lock().await;
-        let outcome = self.store.sync_apply(&ops, &link.categories).map_err(fail)?;
+        let outcome = self
+            .store
+            .sync_apply(&ops, &link.categories)
+            .map_err(fail)?;
         self.store
             .sync_peer_progress(&id, Some(&peer_vv), outcome.conflicts as i64, None)
             .map_err(fail)?;
+        let _ = self.publish_device();
         self.store.sync_collect().map_err(fail)?;
-        let (out, more) = self.store.sync_ops_for(&peer_vv, &link.categories, BATCH).map_err(fail)?;
+        let (out, more) = self
+            .store
+            .sync_ops_for(&peer_vv, &link.categories, BATCH)
+            .map_err(fail)?;
         Ok(json!({"vv": self.store.sync_vv().map_err(fail)?, "ops": out, "more": more}))
     }
 
@@ -471,7 +524,12 @@ impl DeviceSyncService {
         out
     }
 
-    pub async fn start(&self, peer: &str, categories: Vec<String>, dry_run: bool) -> Result<Value, CommandError> {
+    pub async fn start(
+        &self,
+        peer: &str,
+        categories: Vec<String>,
+        dry_run: bool,
+    ) -> Result<Value, CommandError> {
         let dir = self.resolve_directory(peer)?;
         let client = self.dial(&dir.id)?;
         let hello = client
@@ -479,13 +537,23 @@ impl DeviceSyncService {
             .await
             .map_err(remote_error)?;
         if hello["protocol"].as_u64() != Some(PROTOCOL as u64) {
-            return Err(fail("the other device runs an incompatible sync version; update it"));
+            return Err(fail(
+                "the other device runs an incompatible sync version; update it",
+            ));
         }
-        let peer_id = hello["deviceId"].as_str().ok_or_else(|| fail("bad reply"))?.to_owned();
+        let peer_id = hello["deviceId"]
+            .as_str()
+            .ok_or_else(|| fail("bad reply"))?
+            .to_owned();
         let hub = hello["hub"].as_bool() == Some(true);
-        if let (Some(theirs), Some(ours)) = (hello["groupId"].as_str(), self.store.sync_group_id_if_any().map_err(fail)?) {
+        if let (Some(theirs), Some(ours)) = (
+            hello["groupId"].as_str(),
+            self.store.sync_group_id_if_any().map_err(fail)?,
+        ) {
             if theirs != ours {
-                return Err(fail("that device already belongs to another sync group; remove it there first"));
+                return Err(fail(
+                    "that device already belongs to another sync group; remove it there first",
+                ));
             }
         }
         if peer_id == self.device_id()? {
@@ -493,9 +561,14 @@ impl DeviceSyncService {
         }
         if dry_run {
             self.store.sync_collect().map_err(fail)?;
-            let (ops, _) = self.store.sync_ops_for(&BTreeMap::new(), &categories, usize::MAX / 2).map_err(fail)?;
-            return Ok(json!({"dryRun": true, "peer": hello["name"], "peerId": peer_id, "hub": hub,
-                "categories": categories, "records": ops.len()}));
+            let (ops, _) = self
+                .store
+                .sync_ops_for(&BTreeMap::new(), &categories, usize::MAX / 2)
+                .map_err(fail)?;
+            return Ok(
+                json!({"dryRun": true, "peer": hello["name"], "peerId": peer_id, "hub": hub,
+                "categories": categories, "records": ops.len()}),
+            );
         }
         let nonce = hex(&ring_random::<16>()?);
         client
@@ -507,12 +580,25 @@ impl DeviceSyncService {
             .await
             .map_err(remote_error)?;
         let name = hello["name"].as_str().unwrap_or(&dir.name).to_owned();
-        self.inner.lock().map_err(|_| fail("busy"))?.outgoing.insert(
-            peer_id.clone(),
-            Outgoing { directory_id: dir.id, peer_id: peer_id.clone(), name, categories, nonce, hub },
-        );
-        Ok(json!({"state": "awaiting-code", "peerId": peer_id, "hub": hub,
-            "next": "Accept the request on the other device, then enter the code it shows here."}))
+        self.inner
+            .lock()
+            .map_err(|_| fail("busy"))?
+            .outgoing
+            .insert(
+                peer_id.clone(),
+                Outgoing {
+                    directory_id: dir.id,
+                    peer_id: peer_id.clone(),
+                    name,
+                    categories,
+                    nonce,
+                    hub,
+                },
+            );
+        Ok(
+            json!({"state": "awaiting-code", "peerId": peer_id, "hub": hub,
+            "next": "Accept the request on the other device, then enter the code it shows here."}),
+        )
     }
 
     pub async fn confirm(&self, peer: &str, code: &str) -> Result<Value, CommandError> {
@@ -522,7 +608,15 @@ impl DeviceSyncService {
                 .outgoing
                 .values()
                 .find(|o| o.peer_id == peer || o.name.eq_ignore_ascii_case(peer))
-                .map(|o| (o.directory_id.clone(), o.peer_id.clone(), o.name.clone(), o.categories.clone(), o.nonce.clone()))
+                .map(|o| {
+                    (
+                        o.directory_id.clone(),
+                        o.peer_id.clone(),
+                        o.name.clone(),
+                        o.categories.clone(),
+                        o.nonce.clone(),
+                    )
+                })
         };
         let Some((dir_id, peer_id, name, categories, nonce)) = out else {
             return Err(fail("no sync request is waiting for a code"));
@@ -535,12 +629,17 @@ impl DeviceSyncService {
             )
             .await
             .map_err(remote_error)?;
-        let agreed: Vec<String> = serde_json::from_value(reply["categories"].clone()).unwrap_or(categories);
+        let agreed: Vec<String> =
+            serde_json::from_value(reply["categories"].clone()).unwrap_or(categories);
         if let Some(group) = reply["groupId"].as_str() {
             self.store.sync_adopt_group(group).map_err(fail)?;
         }
-        self.store.sync_peer_activate(&peer_id, &name, &agreed, "initiator").map_err(fail)?;
-        self.store.sync_set_meta(&format!("peer_ref:{peer_id}"), &dir_id).map_err(fail)?;
+        self.store
+            .sync_peer_activate(&peer_id, &name, &agreed, "initiator")
+            .map_err(fail)?;
+        self.store
+            .sync_set_meta(&format!("peer_ref:{peer_id}"), &dir_id)
+            .map_err(fail)?;
         if let Ok(mut inner) = self.inner.lock() {
             inner.outgoing.remove(&peer_id);
         }
@@ -548,10 +647,19 @@ impl DeviceSyncService {
         Ok(json!({"state": "active", "peerId": peer_id, "categories": agreed}))
     }
 
-    pub fn accept(&self, peer: Option<&str>, accept: bool, narrowed: Option<Vec<String>>) -> Result<Value, CommandError> {
+    pub fn accept(
+        &self,
+        peer: Option<&str>,
+        accept: bool,
+        narrowed: Option<Vec<String>>,
+    ) -> Result<Value, CommandError> {
         let mut inner = self.inner.lock().map_err(|_| fail("busy"))?;
         let key = match peer {
-            Some(p) => inner.incoming.iter().find(|(k, v)| *k == p || v.name.eq_ignore_ascii_case(p)).map(|(k, _)| k.clone()),
+            Some(p) => inner
+                .incoming
+                .iter()
+                .find(|(k, v)| *k == p || v.name.eq_ignore_ascii_case(p))
+                .map(|(k, _)| k.clone()),
             None if inner.incoming.len() == 1 => inner.incoming.keys().next().cloned(),
             None => None,
         };
@@ -572,7 +680,10 @@ impl DeviceSyncService {
     pub async fn sync_now(&self, peer: Option<&str>) -> Result<Value, CommandError> {
         let peers = self.store.sync_peers().map_err(fail)?;
         let mut reports = Vec::new();
-        for p in peers.into_iter().filter(|p| p.state == "active" && p.role == "initiator") {
+        for p in peers
+            .into_iter()
+            .filter(|p| p.state == "active" && p.role == "initiator")
+        {
             if peer.is_some_and(|w| w != p.peer_id && !w.eq_ignore_ascii_case(&p.name)) {
                 continue;
             }
@@ -582,7 +693,9 @@ impl DeviceSyncService {
                 if message.contains("link is not active") {
                     self.store.sync_peer_stop(&p.peer_id).map_err(fail)?;
                 }
-                self.store.sync_peer_progress(&p.peer_id, None, 0, Some(message)).map_err(fail)?;
+                self.store
+                    .sync_peer_progress(&p.peer_id, None, 0, Some(message))
+                    .map_err(fail)?;
             }
             reports.push(json!({"peerId": p.peer_id, "ok": error.is_none(), "error": error}));
         }
@@ -605,7 +718,10 @@ impl DeviceSyncService {
             let (ops, more_out, our_vv) = {
                 let _gate = self.gate.lock().await;
                 self.store.sync_collect().map_err(fail)?;
-                let (ops, more) = self.store.sync_ops_for(&peer_vv, &link.categories, BATCH).map_err(fail)?;
+                let (ops, more) = self
+                    .store
+                    .sync_ops_for(&peer_vv, &link.categories, BATCH)
+                    .map_err(fail)?;
                 (ops, more, self.store.sync_vv().map_err(fail)?)
             };
             let reply = client
@@ -619,11 +735,18 @@ impl DeviceSyncService {
                 serde_json::from_value(reply["ops"].clone()).map_err(|_| fail("bad reply"))?;
             let outcome = {
                 let _gate = self.gate.lock().await;
-                self.store.sync_apply(&incoming, &link.categories).map_err(fail)?
+                self.store
+                    .sync_apply(&incoming, &link.categories)
+                    .map_err(fail)?
             };
             peer_vv = serde_json::from_value(reply["vv"].clone()).unwrap_or_default();
             self.store
-                .sync_peer_progress(&link.peer_id, Some(&peer_vv), outcome.conflicts as i64, None)
+                .sync_peer_progress(
+                    &link.peer_id,
+                    Some(&peer_vv),
+                    outcome.conflicts as i64,
+                    None,
+                )
                 .map_err(fail)?;
             if !more_out && reply["more"].as_bool() != Some(true) {
                 break;
@@ -660,7 +783,11 @@ impl DeviceSyncService {
     fn connection_links_exist(&self) -> bool {
         self.store
             .sync_peers()
-            .map(|p| p.iter().any(|p| p.state == "active" && p.categories.iter().any(|c| c == CATEGORY_CONNECTIONS)))
+            .map(|p| {
+                p.iter().any(|p| {
+                    p.state == "active" && p.categories.iter().any(|c| c == CATEGORY_CONNECTIONS)
+                })
+            })
             .unwrap_or(false)
     }
 
@@ -680,13 +807,19 @@ impl DeviceSyncService {
             if device == me || payload["receivesConnections"].as_bool() != Some(true) {
                 continue;
             }
-            let allowed: Option<Vec<String>> = serde_json::from_value(payload["connectionProviders"].clone()).ok();
-            let Some(pubkey) = payload["pubkey"].as_str() else { continue };
+            let allowed: Option<Vec<String>> =
+                serde_json::from_value(payload["connectionProviders"].clone()).ok();
+            let Some(pubkey) = payload["pubkey"].as_str() else {
+                continue;
+            };
             for item in &items {
                 if item.provider == "youtube" {
                     continue; // never copied
                 }
-                if allowed.as_ref().is_some_and(|l| !l.contains(&item.provider)) {
+                if allowed
+                    .as_ref()
+                    .is_some_and(|l| !l.contains(&item.provider))
+                {
                     continue; // a hub only holds what its owner opted in
                 }
                 let key = format!("{}/{device}", item.provider);
@@ -731,7 +864,11 @@ impl DeviceSyncService {
                 .open(&payload["sealed"], &format!("{from}>{me}|{provider}"))
                 .and_then(|plain| ConnItem::from_plain_json(&plain))
             {
-                Ok(item) => self.connections.import(item, &self.name, payload["forced"].as_bool() == Some(true)).await,
+                Ok(item) => {
+                    self.connections
+                        .import(item, &self.name, payload["forced"].as_bool() == Some(true))
+                        .await
+                }
                 Err(_) => "unreadable".to_owned(),
             };
             self.store.sync_set_meta(&marker, &hlc).map_err(fail)?;
@@ -748,10 +885,13 @@ impl DeviceSyncService {
         let Ok(Some((_, payload))) = self.store.sync_record(KIND_SEALED, key) else {
             return false;
         };
-        let (Ok(keys), Ok(me)) = (self.keys(), self.device_id()) else { return false };
+        let (Ok(keys), Ok(me)) = (self.keys(), self.device_id()) else {
+            return false;
+        };
         let provider = payload["provider"].as_str().unwrap_or_default();
         let from = payload["from"].as_str().unwrap_or_default();
-        keys.open(&payload["sealed"], &format!("{from}>{me}|{provider}")).is_ok()
+        keys.open(&payload["sealed"], &format!("{from}>{me}|{provider}"))
+            .is_ok()
     }
 
     pub async fn stop(&self, peer: &str) -> Result<Value, CommandError> {
@@ -761,12 +901,17 @@ impl DeviceSyncService {
             .map_err(fail)?
             .into_iter()
             .find(|p| p.peer_id == peer || p.name.eq_ignore_ascii_case(peer))
-            .ok_or_else(|| CommandError::new(ErrorCode::NotFound, "no sync link with that device"))?;
+            .ok_or_else(|| {
+                CommandError::new(ErrorCode::NotFound, "no sync link with that device")
+            })?;
         self.store.sync_peer_stop(&link.peer_id).map_err(fail)?;
         if let Ok(Some(dir)) = self.store.sync_meta(&format!("peer_ref:{}", link.peer_id)) {
             if let Ok(client) = self.dial(&dir) {
                 let _ = client
-                    .call_tool("device_sync_peer", json!({"op":"unlink","deviceId": self.device_id()?}))
+                    .call_tool(
+                        "device_sync_peer",
+                        json!({"op":"unlink","deviceId": self.device_id()?}),
+                    )
                     .await;
             }
         }
@@ -788,7 +933,9 @@ impl DeviceSyncService {
             .sync_peers()
             .map_err(fail)?
             .iter()
-            .filter(|p| p.state == "active" && devices.get(&p.peer_id).is_some_and(|d| d["hub"] == true))
+            .filter(|p| {
+                p.state == "active" && devices.get(&p.peer_id).is_some_and(|d| d["hub"] == true)
+            })
             .map(|p| p.name.clone())
             .collect();
         let mut peers = Vec::new();

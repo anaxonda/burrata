@@ -17,23 +17,37 @@ struct Entry {
 
 pub struct FilePeerDirectory {
     data_dir: PathBuf,
-    entries: Mutex<Vec<Entry>>,
+    write: Mutex<()>,
 }
 
 impl FilePeerDirectory {
     pub fn open(data_dir: &std::path::Path) -> Self {
-        let entries = std::fs::read(data_dir.join("sync-peers.json"))
+        Self {
+            data_dir: data_dir.to_path_buf(),
+            write: Mutex::new(()),
+        }
+    }
+
+    /// Read from disk each time, so a pairing made by another process shows up.
+    fn entries(&self) -> Vec<Entry> {
+        std::fs::read(self.data_dir.join("sync-peers.json"))
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default();
-        Self { data_dir: data_dir.to_path_buf(), entries: Mutex::new(entries) }
+            .unwrap_or_default()
     }
 
     /// Remember a device paired as a client of it (an owner-tier token).
-    pub fn add(&self, name: &str, address: &str, fingerprint: Option<&str>, token: &str) -> Result<String, String> {
+    pub fn add(
+        &self,
+        name: &str,
+        address: &str,
+        fingerprint: Option<&str>,
+        token: &str,
+    ) -> Result<String, String> {
         let id = uuid::Uuid::new_v4().simple().to_string();
         crate::secrets::write_secret(&self.data_dir, &format!("sync-peer-{id}"), token.as_bytes())?;
-        let mut entries = self.entries.lock().map_err(|_| "busy".to_string())?;
+        let _guard = self.write.lock().map_err(|_| "busy".to_string())?;
+        let mut entries = self.entries();
         entries.push(Entry {
             id: id.clone(),
             name: name.into(),
@@ -42,7 +56,7 @@ impl FilePeerDirectory {
         });
         std::fs::write(
             self.data_dir.join("sync-peers.json"),
-            serde_json::to_vec(&*entries).map_err(|e| e.to_string())?,
+            serde_json::to_vec(&entries).map_err(|e| e.to_string())?,
         )
         .map_err(|e| e.to_string())?;
         Ok(id)
@@ -51,15 +65,22 @@ impl FilePeerDirectory {
 
 impl PeerDirectory for FilePeerDirectory {
     fn list(&self) -> Vec<DirPeer> {
-        self.entries
-            .lock()
-            .map(|e| e.iter().map(|e| DirPeer { id: e.id.clone(), name: e.name.clone() }).collect())
-            .unwrap_or_default()
+        self.entries()
+            .iter()
+            .map(|e| DirPeer {
+                id: e.id.clone(),
+                name: e.name.clone(),
+            })
+            .collect()
     }
 
     fn connection(&self, id: &str) -> Option<Connection> {
-        let entry = self.entries.lock().ok()?.iter().find(|e| e.id == id)?.clone();
-        let token = String::from_utf8(crate::secrets::read_secret(&self.data_dir, &format!("sync-peer-{id}"))?).ok()?;
+        let entry = self.entries().into_iter().find(|e| e.id == id)?;
+        let token = String::from_utf8(crate::secrets::read_secret(
+            &self.data_dir,
+            &format!("sync-peer-{id}"),
+        )?)
+        .ok()?;
         Some(Connection {
             address: entry.address,
             fingerprint: entry.fingerprint.and_then(|f| Fingerprint::parse(&f).ok()),

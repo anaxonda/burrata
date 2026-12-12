@@ -27,7 +27,12 @@ pub const CATEGORY_CONNECTIONS: &str = "connections";
 pub const CATEGORY_HISTORY: &str = "history";
 pub const CATEGORY_SETTINGS: &str = "settings";
 /// Every category is on by default; each device may switch any of them off.
-pub const ALL_CATEGORIES: [&str; 4] = [CATEGORY_LIBRARY, CATEGORY_HISTORY, CATEGORY_SETTINGS, CATEGORY_CONNECTIONS];
+pub const ALL_CATEGORIES: [&str; 4] = [
+    CATEGORY_LIBRARY,
+    CATEGORY_HISTORY,
+    CATEGORY_SETTINGS,
+    CATEGORY_CONNECTIONS,
+];
 /// Deleted records stay recoverable (and are not purged) for this long.
 pub const TRASH_DAYS: i64 = 30;
 pub const LIBRARY_KINDS: [&str; 7] = [
@@ -467,18 +472,17 @@ impl Store {
             )
             .optional()
             .map_err(err)?;
-        Ok(row.filter(|r| r.0 == 0).map(|(_, hlc, payload)| {
-            (
-                hlc,
-                serde_json::from_str(&payload).unwrap_or(Value::Null),
-            )
-        }))
+        Ok(row
+            .filter(|r| r.0 == 0)
+            .map(|(_, hlc, payload)| (hlc, serde_json::from_str(&payload).unwrap_or(Value::Null))))
     }
 
     pub fn sync_records_of_kind(&self, kind: &str) -> Result<Vec<(String, String, Value)>> {
         let conn = self.lock_connection()?;
         let mut stmt = conn
-            .prepare("SELECT key,hlc,payload FROM sync_records WHERE kind=?1 AND deleted=0 ORDER BY key")
+            .prepare(
+                "SELECT key,hlc,payload FROM sync_records WHERE kind=?1 AND deleted=0 ORDER BY key",
+            )
             .map_err(err)?;
         let rows = stmt
             .query_map([kind], |r| {
@@ -489,7 +493,8 @@ impl Store {
                 ))
             })
             .map_err(err)?;
-        rows.collect::<std::result::Result<Vec<_>, _>>().map_err(err)
+        rows.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(err)
     }
 
     /// The one sync group ("Your devices"). Created on first use; devices that
@@ -512,7 +517,9 @@ impl Store {
     pub fn sync_adopt_group(&self, id: &str) -> Result<()> {
         let conn = self.lock_connection()?;
         match meta_get(&conn, "group_id")? {
-            Some(existing) if existing != id => Err("this device already belongs to another sync group".into()),
+            Some(existing) if existing != id => {
+                Err("this device already belongs to another sync group".into())
+            }
             _ => meta_set(&conn, "group_id", id),
         }
     }
@@ -538,7 +545,16 @@ impl Store {
             return Ok(false);
         };
         let hlc = Self::next_hlc(&tx, &device)?;
-        write_record(&tx, kind, key, &hlc, &device, true, "", &serde_json::from_str(&payload).unwrap_or(Value::Null))?;
+        write_record(
+            &tx,
+            kind,
+            key,
+            &hlc,
+            &device,
+            true,
+            "",
+            &serde_json::from_str(&payload).unwrap_or(Value::Null),
+        )?;
         tx.commit().map_err(err)?;
         Ok(true)
     }
@@ -562,11 +578,18 @@ impl Store {
         let cutoff = chrono::Utc::now().timestamp_millis() - TRASH_DAYS * 24 * 3600 * 1000;
         let conn = self.lock_connection()?;
         let mut stmt = conn
-            .prepare("SELECT kind,key,hlc,payload FROM sync_records WHERE deleted=1 ORDER BY hlc DESC")
+            .prepare(
+                "SELECT kind,key,hlc,payload FROM sync_records WHERE deleted=1 ORDER BY hlc DESC",
+            )
             .map_err(err)?;
         let rows = stmt
             .query_map([], |r| {
-                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?))
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                ))
             })
             .map_err(err)?;
         let mut out = Vec::new();
@@ -575,7 +598,9 @@ impl Store {
             if !LIBRARY_KINDS.contains(&kind.as_str()) || kind == KIND_SETTING {
                 continue;
             }
-            let Some((wall, _, _)) = parse_hlc(&hlc) else { continue };
+            let Some((wall, _, _)) = parse_hlc(&hlc) else {
+                continue;
+            };
             let payload: Value = serde_json::from_str(&payload).unwrap_or(Value::Null);
             if wall < cutoff || payload.is_null() {
                 continue;
@@ -585,7 +610,12 @@ impl Store {
                 .find_map(|k| payload[k].as_str().or_else(|| payload["track"][k].as_str()))
                 .unwrap_or(&key)
                 .to_owned();
-            out.push(TrashItem { kind, key, label, deleted_at_ms: wall });
+            out.push(TrashItem {
+                kind,
+                key,
+                label,
+                deleted_at_ms: wall,
+            });
         }
         Ok(out)
     }
@@ -612,7 +642,16 @@ impl Store {
                 return Err("That item cannot be restored".into());
             }
             let hlc = Self::next_hlc(&tx, &device)?;
-            write_record(&tx, kind, key, &hlc, &device, false, &fingerprint(kind, &payload), &payload)?;
+            write_record(
+                &tx,
+                kind,
+                key,
+                &hlc,
+                &device,
+                false,
+                &fingerprint(kind, &payload),
+                &payload,
+            )?;
             tx.commit().map_err(err)?;
             payload
         };
@@ -671,8 +710,8 @@ impl Store {
             let expired = parse_hlc(&hlc).is_some_and(|(wall, _, _)| wall < cutoff);
             let acked = expired
                 && peers
-                .iter()
-                .all(|p| p.vv.get(&origin).is_some_and(|seen| *seen >= hlc));
+                    .iter()
+                    .all(|p| p.vv.get(&origin).is_some_and(|seen| *seen >= hlc));
             if acked {
                 removed += conn
                     .execute(
@@ -847,7 +886,9 @@ impl Store {
 }
 
 fn vv_in(conn: &Connection) -> Result<BTreeMap<String, String>> {
-    let mut stmt = conn.prepare("SELECT origin,hlc FROM sync_vv").map_err(err)?;
+    let mut stmt = conn
+        .prepare("SELECT origin,hlc FROM sync_vv")
+        .map_err(err)?;
     let rows = stmt
         .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
         .map_err(err)?;
@@ -1693,10 +1734,7 @@ mod tests {
             .create_track_bookmark("src:1", None, &track("1"), 1.0, Some("one"))
             .unwrap();
         settle(&a, &b);
-        let old_ops = a
-            .sync_ops_for(&BTreeMap::new(), &all(), 1000)
-            .unwrap()
-            .0;
+        let old_ops = a.sync_ops_for(&BTreeMap::new(), &all(), 1000).unwrap().0;
         a.delete_track_bookmark(&bm.id).unwrap();
         a.sync_collect().unwrap();
         std::thread::sleep(std::time::Duration::from_millis(5));
@@ -1949,7 +1987,9 @@ mod tests {
         desktop
             .replace_playlist_entries(&pid, &[track("3"), track("1"), track("2")])
             .unwrap();
-        desktop.set_note("artist", "name:y", "Y", "d", None).unwrap();
+        desktop
+            .set_note("artist", "name:y", "Y", "d", None)
+            .unwrap();
         phone
             .replace_playlist_entries(&pid, &[track("1"), track("2"), track("3"), track("4")])
             .unwrap();
@@ -1995,14 +2035,23 @@ mod tests {
         assert!(phone.get_track_bookmark(&bm.id).unwrap().is_none());
         report("desktop", &desktop);
         report("phone", &phone);
-        assert_eq!(hub.sync_compact().unwrap(), 0, "inside the 30 day Trash window");
+        assert_eq!(
+            hub.sync_compact().unwrap(),
+            0,
+            "inside the 30 day Trash window"
+        );
         let later = chrono::Utc::now().timestamp_millis() + 31 * 24 * 3600 * 1000;
         assert_eq!(hub.sync_compact_at(later).unwrap(), 1);
         // Everyone still agrees, and a later edit still flows.
-        desktop.set_note("artist", "name:z", "Z", "after", None).unwrap();
+        desktop
+            .set_note("artist", "name:z", "Z", "after", None)
+            .unwrap();
         via_hub(&desktop, &hub);
         via_hub(&phone, &hub);
-        assert_eq!(phone.get_note("artist", "name:z").unwrap().unwrap().body, "after");
+        assert_eq!(
+            phone.get_note("artist", "name:z").unwrap().unwrap().body,
+            "after"
+        );
         assert!(hub.get_track_bookmark(&bm.id).unwrap().is_none());
     }
 
@@ -2042,12 +2091,19 @@ mod tests {
         assert!(b.get_track_bookmark(&bm.id).unwrap().is_none());
         // Recoverable from the other device.
         let trash = b.sync_trash().unwrap();
-        assert!(trash.iter().any(|t| t.kind == KIND_BOOKMARK && t.label == "keep me"));
-        assert!(trash.iter().any(|t| t.kind == KIND_PLAYLIST && t.label == "Mix"));
+        assert!(trash
+            .iter()
+            .any(|t| t.kind == KIND_BOOKMARK && t.label == "keep me"));
+        assert!(trash
+            .iter()
+            .any(|t| t.kind == KIND_PLAYLIST && t.label == "Mix"));
         b.sync_restore(KIND_BOOKMARK, &bm.id).unwrap();
         b.sync_restore(KIND_PLAYLIST, &pid).unwrap();
         settle(&a, &b);
-        assert_eq!(a.get_track_bookmark(&bm.id).unwrap().unwrap().name, "keep me");
+        assert_eq!(
+            a.get_track_bookmark(&bm.id).unwrap().unwrap().name,
+            "keep me"
+        );
         assert_eq!(a.list_collections().unwrap().len(), 1);
         assert_eq!(entry_titles(&a, &pid), ["fixture:1", "fixture:2"]);
         assert!(b.sync_trash().unwrap().is_empty());
@@ -2063,7 +2119,8 @@ mod tests {
         b.sync_adopt_group(&id).unwrap();
         assert_eq!(b.sync_group_id().unwrap(), id);
         assert!(b.sync_adopt_group("other").is_err());
-        a.sync_put_local(KIND_DEVICE, "dev-x", &json!({"name":"X"})).unwrap();
+        a.sync_put_local(KIND_DEVICE, "dev-x", &json!({"name":"X"}))
+            .unwrap();
         assert!(!a.sync_device_removed("dev-x").unwrap());
         assert!(a.sync_delete_local(KIND_DEVICE, "dev-x").unwrap());
         assert!(a.sync_device_removed("dev-x").unwrap());

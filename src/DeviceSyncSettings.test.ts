@@ -76,13 +76,13 @@ describe("Sync with another device settings", () => {
     expect(target.querySelector("[data-testid=hub-suggestion]")?.textContent).toContain("Home server");
     buttons(target).find((b) => b.textContent?.includes("Sync through Home server"))!.click();
     await settle();
-    const [library, connections] = Array.from(target.querySelectorAll<HTMLInputElement>(".sync-pick input[type=checkbox]"));
-    expect(library.checked).toBe(true);
-    connections.click();
+    const boxes = Array.from(target.querySelectorAll<HTMLInputElement>(".sync-pick input[type=checkbox]"));
+    expect(boxes.map((b) => b.checked)).toEqual([true, true, true, true]);
+    boxes[1].click(); // switch play history off for this device
     await settle();
     buttons(target).find((b) => b.textContent === "Send request")!.click();
     await settle();
-    expect(calls.find((c) => c.command === "start_device_sync")?.args).toEqual({ action: "request", peer: "srv", categories: ["library", "connections"] });
+    expect(calls.find((c) => c.command === "start_device_sync")?.args).toEqual({ action: "request", peer: "srv", categories: ["library", "settings", "connections"] });
   });
 
   it("shows the hub badge and 'Synced via', and turns a link off", async () => {
@@ -131,6 +131,31 @@ describe("Sync with another device settings", () => {
     await settle();
     expect(calls.find((c) => c.command === "start_device_sync")?.args).toEqual({ action: "confirm", peer: "srv", code: "000000" });
     expect(target.querySelector("[role=alert]")?.textContent).toContain("that code is wrong");
+  });
+
+  it("lists the Trash and restores an item", async () => {
+    handlers = {
+      get_device_sync_status: () => ({ ...base, trash: [{ kind: "playlist", key: "p1", label: "Road trip", deletedAtMs: 1 }] }),
+      start_device_sync: () => ({ restored: true }),
+    };
+    const target = render();
+    await settle();
+    expect(target.querySelector("[data-testid=sync-trash]")?.textContent).toContain("Road trip");
+    buttons(target).find((b) => b.textContent === "Restore")!.click();
+    await settle();
+    expect(calls.find((c) => c.command === "start_device_sync")?.args).toEqual({ action: "restore", kind: "playlist", key: "p1" });
+  });
+
+  it("removes a device from the group", async () => {
+    handlers = {
+      get_device_sync_status: () => ({ ...base, peers: [{ peerId: "ph", name: "Phone", state: "active", categories: ["library"] }] }),
+      start_device_sync: () => ({ state: "removed" }),
+    };
+    const target = render();
+    await settle();
+    buttons(target).find((b) => b.textContent === "Remove from group")!.click();
+    await settle();
+    expect(calls.find((c) => c.command === "start_device_sync")?.args).toEqual({ action: "removeDevice", peer: "ph" });
   });
 
   it("always says YouTube is not copied and lists connection outcomes", async () => {

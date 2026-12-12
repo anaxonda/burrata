@@ -12,8 +12,11 @@
   let busy = $state(false);
   let error = $state("");
   let picking = $state<SyncCandidate | null>(null);
+  // Everything is on by default; each can be switched off for this device.
   let library = $state(true);
-  let connections = $state(false);
+  let history = $state(true);
+  let settings = $state(true);
+  let connections = $state(true);
   let codes = $state<Record<string, string>>({});
 
   const message = (failure: unknown, fallback: string) =>
@@ -21,7 +24,12 @@
   const hub = $derived(suggestedHub(status));
   const via = $derived(syncedViaLine(status));
   const others = $derived((status.candidates ?? []).filter((c) => c !== hub));
-  const chosen = $derived<SyncCategory[]>([...(library ? ["library" as const] : []), ...(connections ? ["connections" as const] : [])]);
+  const chosen = $derived<SyncCategory[]>([
+    ...(library ? ["library" as const] : []),
+    ...(history ? ["history" as const] : []),
+    ...(settings ? ["settings" as const] : []),
+    ...(connections ? ["connections" as const] : []),
+  ]);
 
   async function refresh(): Promise<void> {
     try {
@@ -91,6 +99,7 @@
         {#if peer.lastError && peer.state !== "stopped"}<small class="settings-error">{peer.lastError}</small>{/if}
         {#if peer.state !== "stopped"}
           <button type="button" disabled={busy} onclick={() => void run({ peer: peer.peerId }, "stop_device_sync")}>Turn off</button>
+          <button type="button" disabled={busy} onclick={() => void run({ action: "removeDevice", peer: peer.peerId })}>Remove from group</button>
         {/if}
       </li>
     {/each}
@@ -100,6 +109,17 @@
     <ul class="sync-outcomes" data-testid="connection-outcomes">
       {#each status.connections as item (item.provider)}<li>{outcomeLabel(item.provider, item.outcome)}</li>{/each}
     </ul>
+  {/if}
+  {#if status.trash?.length}
+    <details data-testid="sync-trash">
+      <summary>Trash ({status.trash.length}) · kept 30 days on every device</summary>
+      <ul>
+        {#each status.trash as item (item.kind + item.key)}
+          <li>{item.label} <small>{item.kind}</small>
+            <button type="button" disabled={busy} onclick={() => void run({ action: "restore", kind: item.kind, key: item.key })}>Restore</button></li>
+        {/each}
+      </ul>
+    </details>
   {/if}
   <p class="settings-group-hint">YouTube sign-in is never copied: sign in to YouTube on each device.</p>
 
@@ -113,7 +133,9 @@
   {#if picking}
     <div class="sync-pick" role="group" aria-label={`Sync with ${picking.name}`}>
       <h3>Sync with {picking.name}</h3>
-      <label><input type="checkbox" bind:checked={library} /> Library data (playlists, saved items, notes, bookmarks, history, settings that are not device specific)</label>
+      <label><input type="checkbox" bind:checked={library} /> Library data (playlists, saved items, radio, bookmarks, notes)</label>
+      <label><input type="checkbox" bind:checked={history} /> Play history</label>
+      <label><input type="checkbox" bind:checked={settings} /> Shared settings (not audio device, folders or window)</label>
       <label><input type="checkbox" bind:checked={connections} /> Connections (Jellyfin, Navidrome, Spotify, Lidarr, slskd; never YouTube)</label>
       <button type="button" disabled={busy || chosen.length === 0} onclick={() => void request()}>Send request</button>
       <button type="button" onclick={() => (picking = null)}>Cancel</button>

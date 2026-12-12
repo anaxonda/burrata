@@ -1,6 +1,8 @@
 /** View-model helpers for Settings → Share on network → Sync with another device. */
 
-export type SyncCategory = "library" | "connections";
+export type SyncCategory = "library" | "history" | "settings" | "connections";
+
+export type TrashItem = { kind: string; key: string; label: string; deletedAtMs: number };
 
 export type SyncPeerRow = {
   peerId: string;
@@ -36,6 +38,7 @@ export type DeviceSyncStatus = {
   incoming: SyncIncoming[];
   outgoing: { peerId: string; name: string; hub?: boolean; categories: SyncCategory[] }[];
   syncedVia?: string[];
+  trash?: TrashItem[];
   connections?: { provider: string; outcome: string }[];
 };
 
@@ -51,7 +54,8 @@ export function suggestedHub(status: DeviceSyncStatus): SyncCandidate | null {
 }
 
 export function categoriesLabel(categories: SyncCategory[]): string {
-  const names = categories.map((c) => (c === "library" ? "Library data" : "Connections"));
+  const labels: Record<SyncCategory, string> = { library: "Library data", history: "Play history", settings: "Settings", connections: "Connections" };
+  const names = categories.map((c) => labels[c] ?? c);
   return names.join(" and ") || "Nothing";
 }
 

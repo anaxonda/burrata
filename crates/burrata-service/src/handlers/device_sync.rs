@@ -20,10 +20,12 @@ pub(super) fn call<'a>(
     a: Value,
 ) -> BoxFuture<'a, Result<Value, CommandError>> {
     Box::pin(async move {
-        let service = ctx
-            .device_sync
-            .clone()
-            .ok_or_else(|| CommandError::new(crate::ErrorCode::Unsupported, "Device sync is not available on this host"))?;
+        let service = ctx.device_sync.clone().ok_or_else(|| {
+            CommandError::new(
+                crate::ErrorCode::Unsupported,
+                "Device sync is not available on this host",
+            )
+        })?;
         match name {
             "device_sync_peer" => service.handle_peer(a).await,
             "get_device_sync_status" => {
@@ -33,15 +35,21 @@ pub(super) fn call<'a>(
             }
             "stop_device_sync" => service.stop(&str_arg(&a, "peer", 128)?).await,
             _ => {
-                let action = optional_str_arg(&a, "action", 32)?.unwrap_or_else(|| "request".into());
+                let action =
+                    optional_str_arg(&a, "action", 32)?.unwrap_or_else(|| "request".into());
                 match action.as_str() {
                     "request" => {
                         let peer = str_arg(&a, "peer", 128)?;
                         let categories = match a.get("categories") {
                             Some(v) => super::device_sync_categories(v)?,
-                            None => burrata_store::storage::device_sync::ALL_CATEGORIES.iter().map(|c| (*c).to_owned()).collect(),
+                            None => burrata_store::storage::device_sync::ALL_CATEGORIES
+                                .iter()
+                                .map(|c| (*c).to_owned())
+                                .collect(),
                         };
-                        service.start(&peer, categories, dry_run_requested(&a)?).await
+                        service
+                            .start(&peer, categories, dry_run_requested(&a)?)
+                            .await
                     }
                     "confirm" => {
                         service
@@ -58,13 +66,21 @@ pub(super) fn call<'a>(
                     ),
                     "useConnections" => service.use_connections(string_array(&a, "providers", 16)?),
                     "removeDevice" => service.remove_device(&str_arg(&a, "peer", 128)?).await,
-                    "restore" => service.restore(&str_arg(&a, "kind", 32)?, &str_arg(&a, "key", 512)?),
-                    "syncNow" => service.sync_now(optional_str_arg(&a, "peer", 128)?.as_deref()).await,
+                    "restore" => {
+                        service.restore(&str_arg(&a, "kind", 32)?, &str_arg(&a, "key", 512)?)
+                    }
+                    "syncNow" => {
+                        service
+                            .sync_now(optional_str_arg(&a, "peer", 128)?.as_deref())
+                            .await
+                    }
                     "sendConnections" => {
                         let sealed = service.reseal(true).await?;
                         Ok(json!({"sealedFor": sealed}))
                     }
-                    other => Err(CommandError::invalid_argument(format!("unknown action {other}"))),
+                    other => Err(CommandError::invalid_argument(format!(
+                        "unknown action {other}"
+                    ))),
                 }
             }
         }

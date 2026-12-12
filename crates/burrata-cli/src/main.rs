@@ -954,6 +954,7 @@ data commands (read-only):
           [--sort newest|oldest|FIELD[:dir]] [--availability all|downloaded|not-downloaded]
           [--min-duration S] [--max-duration S]
   radio | radio search <q> [--country C] [--tag T] | radio info <id>
+  sync status | sync start <device> [--categories library,history,settings,connections] [--dry-run] | sync accept|decline [device] | sync confirm <device> <code> | sync now | sync stop <device> | sync remove <device> | sync restore <kind> <key> | sync use-connections <provider>...
   downloads                   download jobs
   settings get [key]          app settings (host paths hidden), or one setting
   note list [TEXT] [--kind artist|album|track|playlist|playlist_entry]   (also: notes)
@@ -2833,6 +2834,7 @@ fn parse_command(cmd: &str, rest: &[String], g: &Globals) -> Result<Action, Stri
             )
         }
         "radio" => parse_radio(rest, g)?,
+        "sync" => parse_sync(rest)?,
         "note" | "notes" => parse_note(rest, g)?,
         "bookmarks" | "bookmark" => parse_bookmarks(rest, g)?,
         "watches" | "watch" => parse_watches(rest)?,
@@ -2977,6 +2979,91 @@ fn parse_command(cmd: &str, rest: &[String], g: &Globals) -> Result<Action, Stri
             }
         }
         other => return Err(format!("unknown command: {other}\n{USAGE}")),
+    })
+}
+
+/// `burrata sync start|status|accept|decline|confirm|now|stop|remove|restore|use-connections`.
+fn parse_sync(rest: &[String]) -> Result<Action, String> {
+    let sub = rest.first().map(|s| s.as_str());
+    let tail = if rest.is_empty() { rest } else { &rest[1..] };
+    let step = |action: &str, extra: Value| {
+        let mut args = json!({"action": action});
+        if let (Some(map), Some(more)) = (args.as_object_mut(), extra.as_object()) {
+            map.extend(more.clone());
+        }
+        mutating("start_device_sync", args)
+    };
+    Ok(match sub {
+        None | Some("status") => {
+            parse_opts(tail, &[], &[])?;
+            query(
+                "get_device_sync_status",
+                Map::new(),
+                Shape::Record,
+                false,
+                None,
+            )
+        }
+        Some("start") => {
+            let o = parse_opts(tail, &["--categories"], &["--dry-run"])?;
+            let peer = o
+                .pos
+                .first()
+                .ok_or("sync start needs a paired device name")?;
+            let mut args = json!({"action": "request", "peer": peer});
+            if let Some(list) = o.val("--categories") {
+                args["categories"] = json!(list.split(',').map(str::trim).collect::<Vec<_>>());
+            }
+            if o.flags.contains("--dry-run") {
+                args["dryRun"] = json!(true);
+            }
+            mutating("start_device_sync", args)
+        }
+        Some("accept") | Some("decline") => {
+            let o = parse_opts(tail, &["--categories"], &[])?;
+            let mut extra = json!({});
+            if let Some(peer) = o.pos.first() {
+                extra["peer"] = json!(peer);
+            }
+            if let Some(list) = o.val("--categories") {
+                extra["categories"] = json!(list.split(',').map(str::trim).collect::<Vec<_>>());
+            }
+            step(sub.unwrap_or("accept"), extra)
+        }
+        Some("confirm") => {
+            let o = parse_opts(tail, &[], &[])?;
+            let (Some(peer), Some(code)) = (o.pos.first(), o.pos.get(1)) else {
+                return Err("sync confirm needs a device name and the code".into());
+            };
+            step("confirm", json!({"peer": peer, "code": code}))
+        }
+        Some("now") => step("syncNow", json!({})),
+        Some("remove") => {
+            let o = parse_opts(tail, &[], &[])?;
+            step(
+                "removeDevice",
+                json!({"peer": o.pos.first().ok_or("sync remove needs a device")?}),
+            )
+        }
+        Some("restore") => {
+            let o = parse_opts(tail, &[], &[])?;
+            let (Some(kind), Some(key)) = (o.pos.first(), o.pos.get(1)) else {
+                return Err("sync restore needs a kind and a key (see sync status, trash)".into());
+            };
+            step("restore", json!({"kind": kind, "key": key}))
+        }
+        Some("use-connections") => {
+            let o = parse_opts(tail, &[], &[])?;
+            step("useConnections", json!({"providers": o.pos}))
+        }
+        Some("stop") => {
+            let o = parse_opts(tail, &[], &[])?;
+            mutating(
+                "stop_device_sync",
+                json!({"peer": o.pos.first().ok_or("sync stop needs a device")?}),
+            )
+        }
+        Some(other) => return Err(format!("unknown sync subcommand: {other}")),
     })
 }
 

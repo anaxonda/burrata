@@ -83,14 +83,22 @@ pub struct BuiltinConnections {
 
 impl BuiltinConnections {
     fn credential(&self, provider: &str) -> Option<String> {
-        self.manager.credential(provider).ok().flatten().filter(|s| !s.is_empty())
+        self.manager
+            .credential(provider)
+            .ok()
+            .flatten()
+            .filter(|s| !s.is_empty())
     }
 }
 
 /// Create an API key named `Burrata <device>` on a Jellyfin server using an
 /// existing admin token. `Err(note)` when the user is not an admin or the
 /// server refuses, so the caller can fall back to copying the token.
-pub async fn jellyfin_create_key(endpoint: &str, token: &str, device: &str) -> Result<String, String> {
+pub async fn jellyfin_create_key(
+    endpoint: &str,
+    token: &str,
+    device: &str,
+) -> Result<String, String> {
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(20))
         .redirect(reqwest::redirect::Policy::none())
@@ -107,7 +115,10 @@ pub async fn jellyfin_create_key(endpoint: &str, token: &str, device: &str) -> R
         .await
         .map_err(|_| "could not reach Jellyfin".to_string())?;
     if !created.status().is_success() {
-        return Err(format!("Jellyfin did not allow creating a key (HTTP {})", created.status().as_u16()));
+        return Err(format!(
+            "Jellyfin did not allow creating a key (HTTP {})",
+            created.status().as_u16()
+        ));
     }
     let list: Value = client
         .get(format!("{base}/Auth/Keys"))
@@ -142,17 +153,29 @@ impl ConnectionsHost for BuiltinConnections {
                         ("slskd", Some(s)) => json!({"baseUrl": s.slskd.base_url}),
                         _ => json!({}),
                     };
-                    out.push(ConnItem { provider: provider.into(), secret, settings: extra });
+                    out.push(ConnItem {
+                        provider: provider.into(),
+                        secret,
+                        settings: extra,
+                    });
                 }
             }
             if let Some(secret) = self.credential("lidarr") {
                 let url = crate::connectors::load_settings(&self.store)
                     .map(|s| s.lidarr.url)
                     .unwrap_or_default();
-                out.push(ConnItem { provider: "lidarr".into(), secret, settings: json!({"url": url}) });
+                out.push(ConnItem {
+                    provider: "lidarr".into(),
+                    secret,
+                    settings: json!({"url": url}),
+                });
             }
             if let Some(host) = &self.sign_ins {
-                out.extend(host.export().into_iter().filter(|i| i.provider != "youtube"));
+                out.extend(
+                    host.export()
+                        .into_iter()
+                        .filter(|i| i.provider != "youtube"),
+                );
             }
             out
         })
@@ -173,16 +196,24 @@ impl ConnectionsHost for BuiltinConnections {
                         return "failed".into();
                     }
                     if p == "slskd" {
-                        if let (Ok(mut s), Some(url)) = (self.manager.settings(), item.settings["baseUrl"].as_str()) {
+                        if let (Ok(mut s), Some(url)) =
+                            (self.manager.settings(), item.settings["baseUrl"].as_str())
+                        {
                             if s.slskd.base_url.is_empty() {
                                 s.slskd.base_url = url.to_owned();
                                 s.slskd.enabled = true;
-                                let _ = self.manager.update(ConnectionUpdate { settings: s, ..Default::default() });
+                                let _ = self.manager.update(ConnectionUpdate {
+                                    settings: s,
+                                    ..Default::default()
+                                });
                             }
                         }
                     }
                     if p == "lidarr" {
-                        if let (Ok(mut s), Some(url)) = (crate::connectors::load_settings(&self.store), item.settings["url"].as_str()) {
+                        if let (Ok(mut s), Some(url)) = (
+                            crate::connectors::load_settings(&self.store),
+                            item.settings["url"].as_str(),
+                        ) {
                             if s.lidarr.url.is_empty() {
                                 s.lidarr.url = url.to_owned();
                                 s.lidarr.enabled = true;
@@ -193,7 +224,9 @@ impl ConnectionsHost for BuiltinConnections {
                     "copied".into()
                 }
                 "jellyfin" | "navidrome" | "spotify" => {
-                    let Some(host) = &self.sign_ins else { return "unsupported".into() };
+                    let Some(host) = &self.sign_ins else {
+                        return "unsupported".into();
+                    };
                     if host.has(&item.provider) && !force {
                         return "kept-existing".into();
                     }

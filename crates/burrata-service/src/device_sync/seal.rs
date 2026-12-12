@@ -76,9 +76,17 @@ impl SyncKeys {
             .map_err(|_| "malformed sealed secret".to_string())?;
         let mut data = field("ct")?;
         let shared = self.secret.diffie_hellman(&PublicKey::from(epk));
-        let key = derive(shared.as_bytes(), &epk, PublicKey::from(&self.secret).as_bytes())?;
+        let key = derive(
+            shared.as_bytes(),
+            &epk,
+            PublicKey::from(&self.secret).as_bytes(),
+        )?;
         let opened = key
-            .open_in_place(Nonce::assume_unique_for_key(nonce), Aad::from(aad.as_bytes()), &mut data)
+            .open_in_place(
+                Nonce::assume_unique_for_key(nonce),
+                Aad::from(aad.as_bytes()),
+                &mut data,
+            )
             .map_err(|_| "this secret is not sealed for this device".to_string())?;
         Ok(opened.to_vec())
     }
@@ -107,8 +115,12 @@ pub fn seal(plaintext: &[u8], recipient_public_hex: &str, aad: &str) -> Result<V
     let key = derive(shared.as_bytes(), epk.as_bytes(), &rpk)?;
     let nonce = random::<12>()?;
     let mut data = plaintext.to_vec();
-    key.seal_in_place_append_tag(Nonce::assume_unique_for_key(nonce), Aad::from(aad.as_bytes()), &mut data)
-        .map_err(|_| "cannot seal".to_string())?;
+    key.seal_in_place_append_tag(
+        Nonce::assume_unique_for_key(nonce),
+        Aad::from(aad.as_bytes()),
+        &mut data,
+    )
+    .map_err(|_| "cannot seal".to_string())?;
     let _ = aead::MAX_TAG_LEN;
     Ok(json!({"v":1,"epk":hex(epk.as_bytes()),"nonce":hex(&nonce),"ct":hex(&data)}))
 }
@@ -123,9 +135,15 @@ mod tests {
         let hub = SyncKeys::generate().unwrap();
         let sealed = seal(b"top secret", &phone.public_hex(), "desktop>phone|slskd").unwrap();
         assert!(!sealed.to_string().contains("top secret"));
-        assert_eq!(phone.open(&sealed, "desktop>phone|slskd").unwrap(), b"top secret");
+        assert_eq!(
+            phone.open(&sealed, "desktop>phone|slskd").unwrap(),
+            b"top secret"
+        );
         assert!(hub.open(&sealed, "desktop>phone|slskd").is_err());
-        assert!(phone.open(&sealed, "desktop>hub|slskd").is_err(), "aad is bound");
+        assert!(
+            phone.open(&sealed, "desktop>hub|slskd").is_err(),
+            "aad is bound"
+        );
     }
 
     #[test]
