@@ -26,7 +26,7 @@
   type Loader = () => Promise<CurrentTrackLyrics>;
   type TranslationLine = { id: string; timeSeconds: number | null; text: string };
   type Translator = (sourceHash: string, lines: TranslationLine[], progress?: (result: LyricsTranslationResult)=>void, signal?:AbortSignal, options?:{useFallback?:boolean}) => Promise<LyricsTranslationResult>;
-  let { fullscreenRequested = false, onFullscreenClose, track, transcriptTrack, absolutePosition, loadLyrics, findLyrics, chooseLyrics, syncLyrics, syncScope = "", saveLyrics, exportLyrics, translationLanguage = "en", changeTranslationLanguage, translationEnabled = false, translationCredentialPresent = false, translateLyrics, bottomInset = 0, onSeek, playbackControlsId = "burrata-playback-controls" }: { fullscreenRequested?: boolean; onFullscreenClose?: () => void; track: Track; transcriptTrack?: Track; absolutePosition: number; loadLyrics: Loader; findLyrics?: () => Promise<LyricCandidates>; chooseLyrics?: (scopeId: string, candidateId: string) => Promise<CurrentTrackLyrics>; syncLyrics?: () => Promise<LyricsSyncResult | null>; syncScope?: string; saveLyrics?: (sourceHash: string) => Promise<unknown>; exportLyrics?: (sourceHash: string, text: string) => Promise<{cancelled?: boolean}>; translationLanguage?: string; changeTranslationLanguage?: (language: string) => Promise<unknown>; translationEnabled?: boolean; translationCredentialPresent?: boolean; translateLyrics?: Translator; bottomInset?: number; onSeek?: (seconds:number) => void; playbackControlsId?:string } = $props();
+  let { inlineRequested = false, fullscreenRequested = false, onFullscreenClose, track, transcriptTrack, absolutePosition, loadLyrics, findLyrics, chooseLyrics, syncLyrics, syncScope = "", saveLyrics, exportLyrics, translationLanguage = "en", changeTranslationLanguage, translationEnabled = false, translationCredentialPresent = false, translateLyrics, bottomInset = 0, onSeek, playbackControlsId = "burrata-playback-controls" }: { inlineRequested?: boolean; fullscreenRequested?: boolean; onFullscreenClose?: () => void; track: Track; transcriptTrack?: Track; absolutePosition: number; loadLyrics: Loader; findLyrics?: () => Promise<LyricCandidates>; chooseLyrics?: (scopeId: string, candidateId: string) => Promise<CurrentTrackLyrics>; syncLyrics?: () => Promise<LyricsSyncResult | null>; syncScope?: string; saveLyrics?: (sourceHash: string) => Promise<unknown>; exportLyrics?: (sourceHash: string, text: string) => Promise<{cancelled?: boolean}>; translationLanguage?: string; changeTranslationLanguage?: (language: string) => Promise<unknown>; translationEnabled?: boolean; translationCredentialPresent?: boolean; translateLyrics?: Translator; bottomInset?: number; onSeek?: (seconds:number) => void; playbackControlsId?:string } = $props();
 
   let open = $state(false);
   let fullscreen = $state(false);
@@ -299,9 +299,17 @@
   $effect(() => {
     const active = activeLine, content = lyrics, container = lyricScroll;
     if (active < 0 || !container || content?.status !== "synced" || lyricsSearchQuery.trim()) return;
+    const inTab = inlineRequested && !fullscreen;
     void tick().then(() => {
       const line = lineNodes[active];
-      if (line && lyricScroll === container && typeof container.scrollTo === "function") container.scrollTo({ top: Math.max(0, line.offsetTop - container.offsetTop - container.clientHeight * 0.4), behavior: "smooth" });
+      if (!line || lyricScroll !== container) return;
+      const tab = inTab && container.closest<HTMLElement>('[role="tabpanel"]');
+      if (tab) {
+        const top = tab.scrollTop + line.getBoundingClientRect().top - tab.getBoundingClientRect().top;
+        tab.scrollTo?.({ top: Math.max(0, top - tab.clientHeight * 0.4), behavior: "smooth" });
+        return;
+      }
+      if (typeof container.scrollTo === "function") container.scrollTo({ top: Math.max(0, line.offsetTop - container.offsetTop - container.clientHeight * 0.4), behavior: "smooth" });
     });
   });
 
@@ -385,8 +393,8 @@
   }
   function closeFullscreen() { fullscreen = false; onFullscreenClose?.(); }
   $effect(() => {
-    const requested = fullscreenRequested, currentScope = scope;
-    if (requested && currentScope) untrack(() => { void showLyrics(); fullscreen = true; });
+    const requested = fullscreenRequested || inlineRequested, currentScope = scope;
+    if (requested && currentScope) untrack(() => { void showLyrics(); fullscreen = fullscreenRequested; });
   });
   function hideLyrics() { closeFullscreen(); open = false; }
   function retry() { candidatePage = null; candidatesOpen = false; candidateMessage = ""; songLyrics = null; translationAbort?.abort(); translationEpoch++; translation = null; translating = false; translationMessage = ""; failure = ""; void showLyrics(); }

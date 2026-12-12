@@ -184,3 +184,19 @@ it("shows the selected music video runtime", async () => {
   await tick();
   expect(document.body.textContent).toContain("music video version · 4:34");
 });
+
+it("routes horizontal artwork swipes and dismisses on a downward swipe", async () => {
+  const artworkGestures = { onSwipeLeft: vi.fn(), onSwipeRight: vi.fn(), onSwipeDown: vi.fn() };
+  setup({ artworkGestures });
+  await tick();
+  const stage = document.querySelector(".artwork-stage")!;
+  const swipe = (x: number, y: number) => {
+    for (const type of ["pointerdown", "pointermove", "pointerup"]) {
+      const start = type === "pointerdown";
+      stage.dispatchEvent(Object.assign(new MouseEvent(type, { clientX: start ? 0 : x, clientY: start ? 0 : y }),
+        { pointerId: 1, pointerType: "touch" }));
+    }
+  };
+  swipe(-90, 3); swipe(90, 0); swipe(1, 100); swipe(1, -100); swipe(0, 20);
+  for (const handler of Object.values(artworkGestures)) expect(handler).toHaveBeenCalledOnce();
+});

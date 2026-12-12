@@ -139,6 +139,7 @@ describe("PartyGuest", () => {
     expect(target.querySelector<HTMLElement>('[aria-label="Queue"]')!.hidden).toBe(false);
     expect(target.querySelector<HTMLElement>('[aria-label="Search"]')!.hidden).toBe(true);
     expect(target.querySelector(".queue-row.own")).not.toBeNull();
+    expect(target.querySelector("[data-testid=party-queue] button, [data-testid=party-queue] [draggable]")).toBeNull();
   });
 
   it("searches online only when the host has not shared the library", async () => {
