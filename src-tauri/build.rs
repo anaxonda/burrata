@@ -380,6 +380,8 @@ const COMMANDS: &[&str] = &[
     "sync_playlists",
     "playlist_watcher_running",
     "get_radio_song_track",
+    "resolve_radio_song",
+    "migrate_radio_songs",
     "set_playlist_shortcut_binding",
     "get_playlist_preferences",
     "set_playlist_shortcut",

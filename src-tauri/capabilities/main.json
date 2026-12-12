@@ -209,6 +209,8 @@
     "allow-sync-playlists",
     "allow-playlist-watcher-running",
     "allow-get-radio-song-track",
+    "allow-resolve-radio-song",
+    "allow-migrate-radio-songs",
     "allow-set-playlist-shortcut-binding",
     "allow-get-playlist-preferences",
     "allow-set-playlist-shortcut",
