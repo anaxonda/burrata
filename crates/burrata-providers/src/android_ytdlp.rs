@@ -266,7 +266,10 @@ impl AndroidYtdlp {
     }
 
     /// Update and remember the outcome (used by the startup loop and the panel's button).
-    pub async fn update_and_note(&self, client: &reqwest::Client) -> Result<Option<String>, String> {
+    pub async fn update_and_note(
+        &self,
+        client: &reqwest::Client,
+    ) -> Result<Option<String>, String> {
         let result = self.update(client).await;
         self.note_update_result(&match &result {
             Ok(Some(v)) => format!("Updated to {v}."),

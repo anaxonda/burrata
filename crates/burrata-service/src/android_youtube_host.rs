@@ -85,7 +85,10 @@ impl crate::YouTubeSupportHost for AndroidYouTubeSupport {
     }
 
     fn rollback_plan(&self) -> Result<Value, String> {
-        let from = self.ytdlp.active_version().ok_or("No managed yt-dlp is active")?;
+        let from = self
+            .ytdlp
+            .active_version()
+            .ok_or("No managed yt-dlp is active")?;
         let to = self
             .ytdlp
             .previous_version()
@@ -96,7 +99,8 @@ impl crate::YouTubeSupportHost for AndroidYouTubeSupport {
     fn rollback(&self) -> BoxFuture<'_, Result<Value, String>> {
         Box::pin(async move {
             self.ytdlp.rollback()?;
-            self.ytdlp.note_update_result("Rolled back to the previous version.");
+            self.ytdlp
+                .note_update_result("Rolled back to the previous version.");
             Ok(self.status_value().await)
         })
     }

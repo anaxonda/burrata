@@ -6,7 +6,11 @@
 
 mod diag;
 
-use std::{path::PathBuf, sync::{Arc, OnceLock}, time::Duration};
+use std::{
+    path::PathBuf,
+    sync::{Arc, OnceLock},
+    time::Duration,
+};
 use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 
 static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
@@ -41,7 +45,9 @@ fn extract_ui(app: &tauri::AppHandle, ui_dir: &std::path::Path) -> Result<usize,
     let paths: Vec<String> = resolver.iter().map(|(p, _)| p.to_string()).collect();
     let mut n = 0;
     for path in paths {
-        let Some(asset) = resolver.get(path.clone()) else { continue };
+        let Some(asset) = resolver.get(path.clone()) else {
+            continue;
+        };
         let rel = path.trim_start_matches('/');
         if rel.is_empty() || rel.split('/').any(|c| c == "..") {
             continue;
@@ -65,7 +71,9 @@ async fn start_embedded(app: tauri::AppHandle) -> Result<(), String> {
 
     // Managed yt-dlp (Python zipapp via the shipped launcher): registered before the daemon so
     // acquisition finds it; kept current without an app release.
-    let native = std::env::var_os("BURRATA_NATIVE_LIB_DIR").map(PathBuf::from).unwrap_or_default();
+    let native = std::env::var_os("BURRATA_NATIVE_LIB_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_default();
     let ytdlp = burrata_providers::android_ytdlp::AndroidYtdlp::new(&files, &native);
     if cfg!(debug_assertions) {
         std::env::set_var("BURRATA_ROUTE_LOG", "1");
@@ -97,7 +105,10 @@ async fn start_embedded(app: tauri::AppHandle) -> Result<(), String> {
             Ok(v) => log(&format!("yt-dlp active: {v}")),
             Err(e) => log(&format!("yt-dlp health: {e}")),
         }
-        let client = reqwest::Client::builder().timeout(Duration::from_secs(120)).build().expect("client");
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(120))
+            .build()
+            .expect("client");
         loop {
             if ytdlp.auto_update() {
                 match ytdlp.update_and_note(&client).await {
@@ -111,14 +122,17 @@ async fn start_embedded(app: tauri::AppHandle) -> Result<(), String> {
     });
 
     let mut config = burrata_daemon::DaemonConfig::new(files.join("data"));
-    config.credentials = Some(burrata_daemon::credential_keystore::ExternalKeyCredentialStore::new(
-        &files,
-        &files.join("data"),
-        &std::path::PathBuf::from(
-            std::env::var("BURRATA_SECRETS_DIR").unwrap_or_else(|_| files.join("no_backup").to_string_lossy().into_owned()),
+    config.credentials = Some(
+        burrata_daemon::credential_keystore::ExternalKeyCredentialStore::new(
+            &files,
+            &files.join("data"),
+            &std::path::PathBuf::from(
+                std::env::var("BURRATA_SECRETS_DIR")
+                    .unwrap_or_else(|_| files.join("no_backup").to_string_lossy().into_owned()),
+            ),
+            std::env::var("BURRATA_CREDENTIAL_KEY").ok().as_deref(),
         ),
-        std::env::var("BURRATA_CREDENTIAL_KEY").ok().as_deref(),
-    ));
+    );
     // The key must not outlive its use: child processes (yt-dlp, ffmpeg) never see it.
     std::env::remove_var("BURRATA_CREDENTIAL_KEY");
     config.direct_youtube_streams = true;
@@ -140,10 +154,11 @@ async fn start_embedded(app: tauri::AppHandle) -> Result<(), String> {
     let addr = daemon.addr;
     let web = daemon.web.clone();
     // One-time owner code; the page redeems it synchronously before the UI boots.
-    let (code, _) = daemon
-        .web
-        .invites
-        .issue(burrata_daemon::web::Role::Owner, Duration::from_secs(300), false);
+    let (code, _) = daemon.web.invites.issue(
+        burrata_daemon::web::Role::Owner,
+        Duration::from_secs(300),
+        false,
+    );
     log(&format!("daemon on {addr}"));
     // Keep the daemon alive for the life of the process.
     std::mem::forget(daemon);
@@ -154,7 +169,11 @@ async fn start_embedded(app: tauri::AppHandle) -> Result<(), String> {
         .flatten()
         .map(|u| u.trim().to_string())
         .filter(|u| u.starts_with("http://127.0.0.1:"));
-    let dev_origin = dev_url.as_deref().and_then(|u| u.parse::<tauri::Url>().ok()).map(|u| u.origin().ascii_serialization()).unwrap_or_default();
+    let dev_origin = dev_url
+        .as_deref()
+        .and_then(|u| u.parse::<tauri::Url>().ok())
+        .map(|u| u.origin().ascii_serialization())
+        .unwrap_or_default();
     let script = format!(
         r#"(function () {{
   try {{
@@ -170,7 +189,10 @@ async fn start_embedded(app: tauri::AppHandle) -> Result<(), String> {
   }} catch (e) {{ window.__BURRATA_PAIR_ERROR__ = String(e); }}
 }})();"#
     );
-    let url: tauri::Url = dev_url.unwrap_or_else(|| format!("http://{addr}/")).parse().map_err(|e: url::ParseError| e.to_string())?;
+    let url: tauri::Url = dev_url
+        .unwrap_or_else(|| format!("http://{addr}/"))
+        .parse()
+        .map_err(|e: url::ParseError| e.to_string())?;
     let handle = app.clone();
     let allowed: Vec<String> = vec![format!("http://{addr}"), dev_origin.clone()];
     let allowed_nav = allowed.clone();
