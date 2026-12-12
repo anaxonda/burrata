@@ -18,7 +18,14 @@
   /** Why guests get no plain-HTTP link although it is switched on. */
   let plainReason = $state("");
   let closed = false;
+  // Guest and party links are browser-only, so they wait for the certificate.
   let pending = false;
+  // An owner can pair the native app at once; only the browser QR waits for
+  // the certificate.
+  let browserPending = $state(false);
+  // The owner invitation was issued before the certificate existed, so it has
+  // no browser QR; re-issue until one is made (the old code is revoked).
+  let needsBrowserQr = false;
 
   const left = $derived(invite ? remaining(invite.expiresAt, now) : null);
   const expired = $derived(invite !== null && left === null);
@@ -52,15 +59,21 @@
         if (initialize) {
           const status = await call<ShareStatus>("get_network_share", {});
           if (closed) return;
-          pending = status.tls?.state === "pending";
-          if (pending) return;
+          const tlsPending = status.tls?.state === "pending";
+          if (role === "owner") browserPending = tlsPending;
+          else {
+            pending = tlsPending;
+            if (pending) return;
+          }
         }
         const next = await call<ShareInvite>("create_share_invite", { role: "owner" });
         if (closed) return;
         invite = next;
+        needsBrowserQr = role === "owner" && browserPending && !next.qrSvg;
       }
     } catch (failure) {
       pending = false;
+      needsBrowserQr = false;
       error = errorText(failure, "Could not create the invitation.");
     } finally {
       busy = false;
@@ -79,11 +92,25 @@
     await create();
   }
 
+  async function watchBrowser(): Promise<void> {
+    try {
+      const status = await call<ShareStatus>("get_network_share", {});
+      if (closed) return;
+      browserPending = status.tls?.state === "pending";
+      // Ask for a browser QR now that the link is real. When a request is in
+      // flight this tick, the next tick tries again (needsBrowserQr stays set).
+      if (needsBrowserQr && !browserPending && invite && !invite.qrSvg && !busy) void create();
+    } catch {
+      /* keep waiting; the native code is unaffected */
+    }
+  }
+
   $effect(() => {
     untrack(() => void create(true));
     const timer = setInterval(() => {
       now = Date.now();
       if (pending) void create(true);
+      else if ((browserPending || needsBrowserQr) && invite) void watchBrowser();
     }, 1000);
     return () => { closed = true; clearInterval(timer); };
   });
@@ -105,7 +132,7 @@
       {role === "party" ? "Scan to join: search and add tracks to the queue, within the limits you set." : "Scan this with the other device, or type the number there."}
     </p>
     <div class="share-qr-code" class:expired>
-      {#if invite.qrSvg}{@html invite.qrSvg}{:else}<p>Browser sharing needs a reachable DNS or .local name. Check the certificate in sharing settings.</p>{/if}
+      {#if invite.qrSvg}{@html invite.qrSvg}{:else if browserPending}<p>Preparing the browser certificate. The code below works for the Burrata app now.</p>{:else}<p>Browser sharing needs a reachable DNS or .local name. Check the certificate in sharing settings.</p>{/if}
       {#if expired}<div class="share-qr-expired">Expired</div>{/if}
     </div>
     {#if role === "owner"}<p class="share-qr-code-text"><strong data-testid="share-code">{invite.display}</strong></p>{/if}
