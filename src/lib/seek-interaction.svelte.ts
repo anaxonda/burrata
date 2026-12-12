@@ -6,6 +6,7 @@ export function seekInteraction(
   disabled: () => boolean,
   duration: () => number,
   seek: (position: number) => void,
+  onActive?: (active: boolean) => void,
 ) {
   let target = $state<number | null>(null);
   let hover = $state<number | null>(null);
@@ -20,6 +21,7 @@ export function seekInteraction(
 
   function clearPending() {
     clearTimeout(timer);
+    if (owner) onActive?.(false);
     owner = null;
     target = null;
     hover = null;
@@ -77,7 +79,7 @@ export function seekInteraction(
     if (position !== null) seek(position);
   }
 
-  onDestroy(() => { clearTimeout(timer); removeGlobalListeners(); });
+  onDestroy(cancel);
 
   return {
     get target() { return target; },
@@ -97,6 +99,7 @@ export function seekInteraction(
       clearPending();
       owner = { identity: identity() };
       pointer = id(event);
+      onActive?.(true);
       addGlobalListeners();
       // Do NOT setPointerCapture here. The element is a native <input type="range">: WebKit tracks the
       // thumb drag by capturing mouse events on the shadow-DOM thumb, and DOM pointer capture on the
@@ -112,7 +115,10 @@ export function seekInteraction(
     },
     input(event: Event & { currentTarget: HTMLInputElement }) {
       if (invalidated !== null || disabled()) return;
-      if (pointer === null) owner = { identity: identity() };
+      if (pointer === null) {
+        owner = { identity: identity() };
+        onActive?.(true);
+      }
       if (!isCurrent()) return;
       target = event.currentTarget.valueAsNumber;
       clearTimeout(timer);

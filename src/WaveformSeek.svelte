@@ -40,8 +40,10 @@
     return Boolean(bin && Number.isFinite(bin.min) && Number.isFinite(bin.max) &&
       bin.min >= -1 && bin.max <= 1 && bin.min <= bin.max);
   }
+  // Keep the native thumb mounted if analysis finishes during a fallback seek.
+  let fallbackActive = $state(false);
   const current = $derived.by(() => {
-    if (!waveform || generation === null || trackId === null || waveform.generation !== generation || waveform.trackId !== trackId) return null;
+    if (fallbackActive || !waveform || generation === null || trackId === null || waveform.generation !== generation || waveform.trackId !== trackId) return null;
     if (!hasTimeline || Math.abs(waveform.durationSeconds - duration) > 0.25 || !waveform.bins.some(isUsableBin)) return null;
     return waveform;
   });
@@ -103,7 +105,7 @@
   </div>
 {:else if !current}
   <div class="waveform-seek-frame waveform-standard">
-    <SeekSlider position={safePosition} {duration} {disabled} {onSeek} {playbackIdentity} {seekIdentity} {bookmarks} {onBookmarkRequest} />
+    <SeekSlider onSeekActive={active => fallbackActive = active} position={safePosition} {duration} {disabled} {onSeek} {playbackIdentity} {seekIdentity} {bookmarks} {onBookmarkRequest} />
     <span class="waveform-status" id={waveformId} role="status">{status}</span>
   </div>
 {:else}

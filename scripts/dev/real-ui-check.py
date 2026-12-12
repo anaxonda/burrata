@@ -311,7 +311,7 @@ def library_tracks_tab(rig):
 def paging(rig):
     """Item 56: scrolling to the bottom pages automatically (no click), without scroll jumps; fast scroll to the end works."""
     library_tracks_tab(rig)
-    total = BULK + 4
+    total = len(rig.ids["bulk"]) + len(rig.ids["album"]) + len(rig.ids["dummy"]) + 1
     first = rig.wait_for("attr", ".track-scroll ol.shared-track-list", "data-loaded-logical-rows", pred=lambda v: v == "200", timeout=30)
     if first != "200":
         return False, f"expected first page of 200 rows, got {first}"
@@ -481,7 +481,12 @@ def seek(rig):
         toggle = 'button[aria-label^="Waveform seek bar"]'
         if rig.probe("attr", toggle, "aria-pressed") != ("true" if mode == "waveform" else "false"):
             rig.click_el(next(e for e in rig.probe("q", toggle) if e["visible"]))
-        sliders = rig.wait_for("q", selector, pred=lambda rows: any(e["visible"] for e in rows))
+        # Automatic local waveform analysis starts only during playback.
+        if mode == "waveform":
+            rig.tool("resume_playback")
+        sliders = rig.wait_for("q", selector, pred=lambda rows: any(e["visible"] for e in rows), timeout=45)
+        if mode == "waveform":
+            rig.tool("pause_playback")
         slider = next((e for e in sliders or [] if e["visible"]), None)
         if not slider:
             return False, f"no visible {mode} range"

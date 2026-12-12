@@ -142,10 +142,11 @@ describe("WaveformSeek", () => {
   });
 
   it("switches from the seek slider to waveform bars when valid samples arrive", async () => {
+    const onSeek = vi.fn();
     const pending = emptyWaveform(8, "arriving-song", 20, 4);
     const target = document.createElement("div"); document.body.append(target);
     const instance = createClassComponent({ component: WaveformSeek, target, props: {
-      position: 3, duration: 20, disabled: false, onSeek: vi.fn(), waveform: pending, generation: 8, trackId: "arriving-song",
+      position: 3, duration: 20, disabled: false, onSeek, waveform: pending, generation: 8, trackId: "arriving-song",
     } as never }) as unknown as { $set: (props: { waveform: typeof pending }) => void };
     destroy = () => unmount(instance as never); await settle();
     expect(target.querySelector('[aria-label="Playback position"]')).not.toBeNull();
@@ -154,7 +155,17 @@ describe("WaveformSeek", () => {
     const populated = observeWaveformSegment(pending, {
       generation: 8, trackId: "arriving-song", startSeconds: 0, endSeconds: 5, min: -0.3, max: 0.4,
     });
+    const input = target.querySelector<HTMLInputElement>("input.seek")!;
+    input.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    input.value = "10";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
     instance.$set({ waveform: populated });
+    await settle();
+    expect(target.querySelector("input.seek")).toBe(input);
+    input.value = "15";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    window.dispatchEvent(new Event("pointerup"));
+    expect(onSeek).toHaveBeenCalledExactlyOnceWith(15);
     await settle();
     expect(target.querySelector('[aria-label="Playback position, waveform"]')).not.toBeNull();
     expect(target.querySelector('[aria-label="Playback position"]')).toBeNull();
