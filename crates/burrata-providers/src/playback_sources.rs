@@ -15817,11 +15817,13 @@ mod tests {
         .is_none());
 
         let counterpart_id = "rpCswezRrLs";
-        for (fresh, cached, known_audio, expected_id, expected_label) in [
-            (240.0, false, false, id, Some(json!(240.0))),
-            (235.0, true, true, id, Some(Value::Null)),
-            (237.0, true, false, counterpart_id, Some(Value::Null)),
-            (237.1, true, false, id, None),
+        for (budget_secs, fresh, cached, known_audio, expected_id, expected_label) in [
+            (5, 240.0, false, false, id, Some(json!(240.0))),
+            (30, 235.0, true, true, id, Some(Value::Null)),
+            // A short deadline leaves the exact video its turn even with a cached counterpart.
+            (5, 240.0, true, false, id, Some(json!(240.0))),
+            (30, 237.0, true, false, counterpart_id, Some(Value::Null)),
+            (30, 237.1, true, false, id, None),
         ] {
             let mut track = track.clone();
             if cached {
@@ -15839,7 +15841,7 @@ mod tests {
             if known_audio {
                 track.provenance["albumAudioVideoId"] = json!(id);
             }
-            let deadline = PlaybackDeadline::after(Duration::from_secs(5));
+            let deadline = PlaybackDeadline::after(Duration::from_secs(budget_secs));
             let fixture = Arc::new(acquisition::RecoveryAcquisitionFixture {
                 audio: acquisition::PreviewAudio {
                     duration_seconds: Some(fresh),
@@ -27722,7 +27724,7 @@ mod prepared_search_result_tests {
             assert_eq!(summary["rows"][1]["ok"], true);
         }
 
-        #[tokio::test]
+        #[tokio::test(start_paused = true)]
         async fn s8_budget_stops_before_next_candidate_when_s3_reserve_missing() {
             let track = spotify_track(
                 "5w2s8BudgetTrack00003",
@@ -27774,7 +27776,8 @@ mod prepared_search_result_tests {
                 audio,
                 crate::recording_match::MatchLevel::Balanced,
                 Default::default(),
-                Duration::from_millis(900),
+                // Above the 1s output reserve, below the 2s S3 reserve for candidate two.
+                Duration::from_millis(1500),
                 2,
             )
             .await;

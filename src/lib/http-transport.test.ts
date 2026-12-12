@@ -151,10 +151,12 @@ describe("HttpTransport browser playback", () => {
   });
 
   it("calls registry tools directly for session sync", async () => {
-    const fetchMock = vi.fn().mockResolvedValue(reply(envelope({ deviceId: "d" })));
+    const fetchMock = vi.fn().mockImplementation(async () => reply(envelope({ deviceId: "d" })));
     const http = new HttpTransport({ fetch: fetchMock });
     expect(await http.callTool("session_save", { deviceId: "d", session: {} })).toEqual({ deviceId: "d" });
     expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({ name: "session_save", arguments: { deviceId: "d", session: {} } });
+    await http.callTool("session_save", { deviceId: "d", session: { withdrawOfferId: "offer" } }, true);
+    expect(fetchMock.mock.calls[1][1].keepalive).toBe(true);
   });
 });
 

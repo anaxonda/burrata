@@ -333,6 +333,35 @@ elif args[:2] == ["run", "download"]:
         self.assertEqual(marker["sha256"], sha(image))
         self.assertEqual([p.name for p in self.out.glob(".fetch-*")], [])
 
+    def test_scratch_destination_refused_before_download(self):
+        self.out.symlink_to("/tmp/claude-fixture/cache")
+        r = self.fetch()
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("scratch", r.stderr)
+        self.assertFalse((self.fixture / "download-dest").exists())
+
+    def test_empty_image_even_with_matching_digest(self):
+        self.artifact(content=b"")
+        self.assertIn("empty file", self.fetch().stderr)
+        self.assertEqual(list(self.out.iterdir()), [])
+
+    def test_ci_sizes_checked_even_with_valid_hashes(self):
+        art = self.fixture / "artifact"
+        sizes = art / "SIZES.txt"
+        for delta in (1, 0):
+            self.artifact()
+            sizes.write_text("".join(f"{p.stat().st_size + delta}  {p.name}\n"
+                                     for p in art.glob("Burrata_*")))
+            with (art / "SHA256SUMS.txt").open("a") as sums:
+                sums.write(f"{sha(sizes)}  SIZES.txt\n")
+            result = self.fetch()
+            if delta:
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("size MISMATCH", result.stderr)
+                self.assertEqual(list(self.out.iterdir()), [])
+            else:
+                self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_numeric_run_id_is_validated_too(self):
         for over, text in (({"conclusion": "failure"}, "not a successful"),
                            ({"status": "in_progress", "conclusion": ""}, "not a successful"),

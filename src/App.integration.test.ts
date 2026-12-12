@@ -13794,6 +13794,34 @@ describe("narrow phone navigation", () => {
     const event = new MouseEvent(type, { bubbles: true, clientX: x, clientY: 100 });
     target.dispatchEvent(Object.assign(event, { pointerId: 1, pointerType: "touch" }));
   }
+  it("keeps History in the Library picker and lets the user pin it without a recent strip", async () => {
+    await mountPhone();
+    expect(document.querySelector(".phone-recent")).toBeNull();
+    const picker = document.querySelector<HTMLSelectElement>('[aria-label="Library section"]')!;
+    picker.value = "history";
+    picker.dispatchEvent(new Event("change", { bubbles: true }));
+    await settle();
+    expect(document.querySelector("main")?.dataset.view).toBe("history");
+    document.querySelector<HTMLButtonElement>('[aria-label="Page options"]')!.click();
+    await tick();
+    document.querySelector<HTMLButtonElement>(".phone-actions button")!.click();
+    await tick();
+    expect(document.querySelector('.phone-tabs [aria-label="History"]')).not.toBeNull();
+  });
+
+  it("opens track filters directly from the phone header", async () => {
+    localStorage.setItem("burrata.phone.library", "tracks");
+    await mountPhone();
+    const filters = document.querySelector<HTMLButtonElement>("main > header .phone-tools-open")!;
+    expect(filters.getAttribute("aria-expanded")).toBe("false");
+    filters.click();
+    await tick();
+    expect(document.querySelector(".table-tools.phone-sheet-open")).not.toBeNull();
+    document.querySelector<HTMLButtonElement>(".table-tools .phone-sheet-head button")!.click();
+    await tick();
+    expect(filters.getAttribute("aria-expanded")).toBe("false");
+  });
+
   it("preserves desktop Tracks and Back to Search when the window narrows", async () => {
     const width = writable(false);
     const narrow = fromStore(width);

@@ -114,8 +114,8 @@ export class HttpTransport implements Transport {
   }
 
   /** Call a registry tool directly (no UI command mapping). */
-  async callTool<T>(tool: string, args: Record<string, unknown> = {}): Promise<T> {
-    return this.invoke<T>(tool, args);
+  async callTool<T>(tool: string, args: Record<string, unknown> = {}, keepalive = false): Promise<T> {
+    return this.invoke<T>(tool, args, keepalive);
   }
 
   capabilities(): TransportCapabilities {
@@ -220,11 +220,12 @@ export class HttpTransport implements Transport {
     this.options.onVersion?.(check);
   }
 
-  private async invoke<T>(tool: string, args: Record<string, unknown>): Promise<T> {
+  private async invoke<T>(tool: string, args: Record<string, unknown>, keepalive = false): Promise<T> {
     const response = await this.fetchImpl(`${this.base}/v1/call`, {
       method: "POST",
       credentials: "same-origin",
       headers: { "Content-Type": "application/json", [CSRF_HEADER]: "1", [CLIENT_HEADER]: clientHeaderValue() },
+      keepalive,
       body: JSON.stringify({ name: tool, arguments: args }),
     });
     if (response.status === 401) this.options.onUnauthorized?.();
@@ -375,7 +376,12 @@ export interface WebStatus {
 
 export async function fetchSession(base = "", fetchImpl: typeof fetch = (...a) => fetch(...a)): Promise<WebSession | null> {
   const response = await fetchImpl(`${base}/v1/web/session`, { credentials: "same-origin" });
-  return response.ok ? ((await response.json()) as WebSession) : null;
+  // Only a definitive 401 allows a saved party name to trigger automatic pairing.
+  if (response.status === 401) return null;
+  if (!response.ok) throw new Error("Session check failed");
+  const session = (await response.json()) as WebSession | null;
+  if (session?.role !== "owner" && session?.role !== "guest") throw new Error("Invalid session");
+  return session;
 }
 
 export async function fetchStatus(base = "", fetchImpl: typeof fetch = (...a) => fetch(...a)): Promise<WebStatus> {

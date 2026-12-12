@@ -1627,6 +1627,19 @@ fn reorder_queue_state(
     Ok(())
 }
 
+/// Remove validated, sorted positions including the idle selection, keeping
+/// its successor selected when possible.
+fn remove_idle_occurrences(state: &mut State, indices: &[usize]) {
+    // An idle queue has no active audio to preserve.
+    let removed_before = indices.partition_point(|&index| index < state.index);
+    for index in indices.iter().copied().rev() {
+        state.queue.remove(index);
+        state.entries.remove(index);
+    }
+    state.index = (state.index - removed_before).min(state.queue.len().saturating_sub(1));
+    mark_queue_changed(state);
+}
+
 /// Remove a selected set of occurrences in one revision, retaining the playing occurrence.
 fn remove_queue_occurrences(
     s: &mut State,
@@ -5062,7 +5075,17 @@ impl PlaybackService {
                 let expected = command.get("expectedQueueRevision").and_then(Value::as_u64);
                 {
                     let mut s = self.inner.state.lock().unwrap();
-                    remove_queue_occurrences(&mut s, &indices, expected)?;
+                    let entry = command.get("expectedEntryId").and_then(Value::as_str);
+                    if s.status == "idle" && indices.as_slice() == [s.index] && entry.is_some() {
+                        if s.entries.get(s.index).map(String::as_str) != entry
+                            || expected.is_some_and(|revision| revision != s.queue_revision)
+                        {
+                            return Err("Queue item changed before moderation".into());
+                        }
+                        remove_idle_occurrences(&mut s, &indices);
+                    } else {
+                        remove_queue_occurrences(&mut s, &indices, expected)?;
+                    }
                     s.revision += 1;
                 }
                 self.publish();
@@ -8201,6 +8224,7 @@ impl PlaybackService {
             history,
         });
         Ok(burrata_providers::radio::RadioMetadata {
+            station_read_failed: false,
             station_id: station.id,
             now_playing: metadata,
             seconds_remaining: None,
@@ -11070,7 +11094,7 @@ fn undo_queue_addition(state: &mut State, token: &str) -> Result<bool, String> {
         );
     }
     let keep_current = !matches!(state.status.as_str(), "idle" | "stopped");
-    let mut indices: Vec<usize> = state
+    let indices: Vec<usize> = state
         .entries
         .iter()
         .enumerate()
@@ -11087,14 +11111,7 @@ fn undo_queue_addition(state: &mut State, token: &str) -> Result<bool, String> {
         .collect();
     cancel_pending_manual_fade(state);
     if indices.contains(&state.index) {
-        // An idle queue has no active audio to preserve.
-        let removed_before = indices.partition_point(|&index| index < state.index);
-        for index in indices.drain(..).rev() {
-            state.queue.remove(index);
-            state.entries.remove(index);
-        }
-        state.index = (state.index - removed_before).min(state.queue.len().saturating_sub(1));
-        mark_queue_changed(state);
+        remove_idle_occurrences(state, &indices);
     } else {
         remove_queue_occurrences(state, &indices, None)?;
     }
@@ -17502,6 +17519,39 @@ mod tests {
         let after = radio_now_for_event(&first, &station, &recognized, Some("occ"));
         assert_eq!(after["metadata"]["artworkUrl"], "https://img.example/c.jpg");
         assert_eq!(after["metadata"]["album"], "The Album");
+    }
+
+    #[test]
+    fn metadata_regression_icy_timeout_repeat_and_empty_tag_reach_display() {
+        let station = radio_test_station();
+        let mut state = State::default();
+        state.station = Some(station.clone());
+        let start = Instant::now();
+        let url = "https://img.example/a.jpg";
+        for (seconds, read) in [
+            (0, Ok(Some(radio_test_metadata("Song", Some(url))))),
+            (30, Err("timed out".into())),
+            (40, Ok(Some(radio_test_metadata("Song", None)))),
+            (41, Ok(None)),
+        ] {
+            let response =
+                burrata_providers::radio::RadioMetadata::from_icy_read(&station.id, read);
+            let (reported, _, failed) = crate::playback_radio::station_report(Ok(response));
+            assert_eq!(failed, seconds == 30);
+            update_radio_display(
+                &mut state,
+                &station,
+                reported.as_ref(),
+                Some("a"),
+                failed,
+                start + Duration::from_secs(seconds),
+            );
+            if seconds == 41 {
+                assert!(state.radio_now.is_null());
+            } else {
+                assert_eq!(state.radio_now["track"]["artworkUrl"], url);
+            }
+        }
     }
 
     #[test]

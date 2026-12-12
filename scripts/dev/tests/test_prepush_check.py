@@ -1,9 +1,11 @@
 import importlib.machinery
 import importlib.util
 import json
+import tempfile
 import textwrap
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 PATH = Path(__file__).resolve().parents[1] / "prepush-check"
 loader = importlib.machinery.SourceFileLoader("prepush_check", str(PATH))
@@ -93,6 +95,70 @@ class StaleDefaults(unittest.TestCase):
         changes = [pc.DefaultChange("a.rs", "LIMIT", "20", "30")]
         files = {"a.rs": "const LIMIT: u64 = 30;\nfn f() { LIMIT_OLD = 20; let limit = 20; }\n#[cfg(test)]\nmod tests {\n}\n"}
         self.assertEqual(pc.find_stale_candidates(changes, files), [])
+
+    def test_only_changed_test_lines_and_new_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            stale = 'expect(version).toBe("old");'
+            (root / "a.test.ts").write_text(f"{stale}\n{stale}\n")
+            (root / "b.test.ts").write_text(stale)
+            diff = """+++ b/config.json
+@@ -1 +1 @@
+-"version": "old"
++"version": "new"
++++ b/a.test.ts
+@@ -1,0 +2 @@
++expect(version).toBe("old");
+"""
+            hits = pc.stale_default_scan(root, diff, {"b.test.ts"})
+            self.assertEqual(sorted(h.split(": still")[0] for h in hits), ["a.test.ts:2", "b.test.ts:1"])
+
+
+class Modes(unittest.TestCase):
+    def commands(self, mode, paths):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "scripts/x").mkdir(parents=True)
+            (root / "scripts/x/Cargo.toml").touch()
+            metadata = {"workspace_members": ["a", "b"], "packages": [
+                {"id": "a", "name": "burrata", "manifest_path": str(root / "src-tauri/Cargo.toml")},
+                {"id": "b", "name": "core", "manifest_path": str(root / "crates/core/Cargo.toml")},
+            ]}
+
+            def output(args, cwd, check=True):
+                if args[:2] == ["cargo", "metadata"]:
+                    return json.dumps(metadata)
+                if args[-1] == "*Cargo.toml":
+                    return "scripts/x/Cargo.toml"
+                return ""
+
+            with (patch.object(pc, "repo_root", return_value=root),
+                  patch.object(pc, "changed_files", return_value=paths) as changed,
+                  patch.object(pc, "run_text", side_effect=output),
+                  patch.object(pc, "find_heavy", return_value=["heavy"]),
+                  patch.object(pc, "run_command") as run):
+                self.assertEqual(pc.main([mode, "--base", "before"]), 0)
+                changed.assert_called_once_with(root, "before")
+                return [call.args[2] for call in run.call_args_list]
+
+    def test_quick_desktop_even_for_deleted_non_rust_file(self):
+        check = ["heavy", "python3", "scripts/burrata-dev", "check"]
+        self.assertIn(check, self.commands("--quick", ["src-tauri/config.json"]))
+        self.assertNotIn(check, self.commands("--quick", ["src/view.ts"]))
+
+    def test_integration_without_frontend_changes(self):
+        cmds = self.commands("--integration", ["src-tauri/src/lib.rs", "crates/core/src/lib.rs", "scripts/x/a.rs"])
+        self.assertIn(["heavy", "npx", "vitest", "run"], cmds)
+        self.assertIn(["heavy", "python3", "scripts/burrata-dev", "check"], cmds)
+        for package in ("burrata", "core"):
+            self.assertIn(["heavy", "cargo", "test", "--locked", "-p", package], cmds)
+        self.assertIn(["heavy", "cargo", "test", "--manifest-path", "scripts/x/Cargo.toml"], cmds)
+        self.assertFalse(any("--lib" in cmd or "related" in cmd for cmd in cmds))
+
+    def test_integration_always_checks_desktop(self):
+        cmds = self.commands("--integration", ["README.md"])
+        self.assertIn(["heavy", "python3", "scripts/burrata-dev", "check"], cmds)
+        self.assertIn(["heavy", "npx", "vitest", "run"], cmds)
 
 
 class PlatformScan(unittest.TestCase):

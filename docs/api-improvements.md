@@ -5,9 +5,16 @@ registry served by the API, MCP and `burrata-cli`), found while building and
 testing. Every agent and the orchestrator add to it as they go. Items move to
 "Done" with the commit that fixed them.
 
+Add one bullet per line under Open. Git keeps both sides of concurrent additions.
+After moving an item to Done, check for duplicate or outdated copies.
+
 Format: `- [area] problem → proposed fix (found by, date)`
 
 ## Open
+
+- [party] A delayed party_vote_skip request cannot identify the queue occurrence the guest saw → accept an optional expectedEntryId and reject a vote if playback changed before the request reached the host (found by codex party-fixes, 2026-12-11)
+- [radio] Station history can mask a failed now-playing read in the API → expose a typed station read status alongside history so clients can distinguish failure from an empty tag (found by codex metadata-fixes, 2026-12-11)
+- [enrichment] A recorded miss does not say which catalogs were disconnected or failed → return per-source availability and the next eligible retry time (found by codex metadata-fixes, 2026-12-11)
 
 - [party] Inactive party status gives no indication that playback is disabled → expose availability and a reason so clients can explain why Start is unavailable (found by codex party-fixes, 2026-12-11)
 

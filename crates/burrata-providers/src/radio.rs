@@ -102,6 +102,10 @@ impl From<RadioBrowserStation> for RadioStation {
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct RadioMetadata {
+    /// A failed station read is distinct from a successful empty tag,
+    /// even when history or recognition subsequently succeeds.
+    #[serde(skip)]
+    pub station_read_failed: bool,
     pub station_id: String,
     pub now_playing: Option<RadioTrackMetadata>,
     pub seconds_remaining: Option<u64>,
@@ -1135,6 +1139,7 @@ pub async fn get_radio_metadata(station_id: String) -> Result<RadioMetadata, Str
     let Some((channel, _, _)) = radio_paradise_station(&station_id) else {
         if station_id.starts_with("rb:") || station_id.starts_with("custom:") {
             return Ok(RadioMetadata {
+                station_read_failed:false,
                 station_id,
                 now_playing: None,
                 seconds_remaining: None,
@@ -1201,6 +1206,7 @@ pub async fn get_radio_metadata(station_id: String) -> Result<RadioMetadata, Str
         _ => None,
     };
     Ok(RadioMetadata {
+        station_read_failed:false,
         station_id,
         now_playing,
         seconds_remaining: data.time.filter(|value| (0..=24 * 60 * 60).contains(value)).map(|value| value as u64),

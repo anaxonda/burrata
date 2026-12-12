@@ -109,8 +109,13 @@ pub fn apply_match(store: &Store, track_id: &str, found: &Match) -> Result<Vec<V
     if hydrated.provider != "youtube" || hydrated.playback_range.is_some() {
         return Ok(Vec::new());
     }
+    // Old MusicBrainz suggestions predate edition evidence.
+    let release_ok = (found.source != "musicbrainz" || !found.edition_ids.is_empty())
+        && crate::youtube_enrichment::Subject::from_track(&hydrated)
+            .accepts_edition(found.edition_date.as_deref(), &found.edition_ids);
     let wanted: Vec<(&str, String)> = FIELDS
         .iter()
+        .filter(|field| release_ok || matches!(**field, "artist" | "composer"))
         .filter(|field| !manual(&hydrated, field) && current_blank(&hydrated, field))
         .filter_map(|field| field_value(found, field).map(|value| (*field, value)))
         .collect();
@@ -119,7 +124,7 @@ pub fn apply_match(store: &Store, track_id: &str, found: &Match) -> Result<Vec<V
     }
     let now = chrono::Utc::now().to_rfc3339();
     let mut changes = Vec::new();
-    store.edit_listing_metadata(track_id, |metadata| {
+    store.edit_listing_metadata_checked(track_id, Some(&hydrated), |metadata| {
         for (field, value) in &wanted {
             let previous = raw_get(metadata, field);
             if metadata["provenance"]["manualFields"][field] == true
@@ -232,6 +237,27 @@ pub async fn enrich_track(
     track_id: &str,
     force: bool,
 ) -> Result<Outcome, String> {
+    enrich_with(
+        store,
+        track_id,
+        force,
+        discovery.spotify_connected(),
+        |source, query| crate::youtube_enrichment::discovery_search(discovery, source, query),
+    )
+    .await
+}
+
+async fn enrich_with<F, Fut>(
+    store: &Store,
+    track_id: &str,
+    force: bool,
+    spotify: impl std::future::Future<Output = Result<bool, String>>,
+    search: F,
+) -> Result<Outcome, String>
+where
+    F: Fn(&'static str, String) -> Fut,
+    Fut: std::future::Future<Output = Option<(Vec<burrata_core::models::Track>, bool)>>,
+{
     let track = store.get_track(track_id)?.ok_or("Saved track not found")?;
     if let Some(record) = store
         .get_enrichment(track_id)?
@@ -243,10 +269,22 @@ pub async fn enrich_track(
         return Err("This track is not a YouTube video missing its artist or album".into());
     }
     let subject = crate::youtube_enrichment::Subject::from_track(&track);
-    let found = crate::youtube_enrichment::find_match(&subject, |source, query| {
-        crate::youtube_enrichment::discovery_search(discovery, source, query)
+    let connected = spotify.await;
+    let connected = &connected;
+    let search = &search;
+    let found = crate::youtube_enrichment::find_match(&subject, |source, query| async move {
+        if source == "spotify" {
+            match connected {
+                Ok(false) => return Some((Vec::new(), false)),
+                Err(_) => return None,
+                Ok(true) => {}
+            }
+        }
+        search(source, query).await
     })
-    .await?;
+    // Failed searches without a candidate use the same bounded retry as empty pages.
+    .await
+    .unwrap_or(None);
     let latest = store.get_track(track_id)?.ok_or("Saved track not found")?;
     if crate::youtube_enrichment::Subject::from_track(&latest) != subject
         || !crate::youtube_enrichment::needs_enrichment(&latest)
@@ -359,6 +397,8 @@ mod tests {
             album: Some("Album X".into()),
             composer: Some("Landestoy".into()),
             year: Some("2026".into()),
+            edition_date: Some("2026".into()),
+            edition_ids: vec!["edition".into()],
             artwork_url: Some("https://img.example.com/a.jpg".into()),
             isrc: None,
             evidence: vec!["title".into(), "runtime".into()],
@@ -401,6 +441,174 @@ mod tests {
         // An undone enrichment is not applied again by a later lookup.
         let again = record_outcome(&store, "youtube:abc", Some(found(Strength::Strong))).unwrap();
         assert!(matches!(again, Outcome::Kept(_)));
+    }
+
+    #[tokio::test]
+    async fn metadata_regression_disconnected_and_failed_sweeps_are_bounded() {
+        for connected in [Ok(false), Err("temporary".to_owned())] {
+            let (_dir, store) = store();
+            store
+                .save_library_tracks(&[yt("Artist", None, json!({}))])
+                .unwrap();
+            let calls = std::cell::RefCell::new(Vec::new());
+            for _ in 0..2 {
+                for row in store.youtube_enrichment_backlog("", 10).unwrap() {
+                    enrich_with(
+                        &store,
+                        &row.id,
+                        false,
+                        std::future::ready(connected.clone()),
+                        |source, _| {
+                            calls.borrow_mut().push(source);
+                            std::future::ready(Some((vec![], true)))
+                        },
+                    )
+                    .await
+                    .unwrap();
+                }
+            }
+            assert_eq!(*calls.borrow(), ["musicbrainz", "youtube-music"]);
+            assert_eq!(
+                store
+                    .get_enrichment("youtube:abc")
+                    .unwrap()
+                    .unwrap()
+                    .attempts,
+                1
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn disconnected_spotify_cannot_promote_a_partial_hit() {
+        let (_dir, store) = store();
+        let mut row = yt("Artist", None, json!({}));
+        row.duration_seconds = Some(180.0);
+        store.save_library_tracks(&[row.clone()]).unwrap();
+        let result = enrich_with(
+            &store,
+            &row.id,
+            false,
+            std::future::ready(Ok(false)),
+            |source, _| {
+                assert_ne!(source, "spotify");
+                let tracks = if source == "youtube-music" {
+                    vec![Track {
+                        provider_id: "recording".into(),
+                        title: row.title.clone(),
+                        artist: row.artist.clone(),
+                        duration_seconds: row.duration_seconds,
+                        album: Some("Reissue".into()),
+                        ..Default::default()
+                    }]
+                } else {
+                    vec![]
+                };
+                std::future::ready(Some((tracks, true)))
+            },
+        )
+        .await
+        .unwrap();
+        assert!(matches!(result, Outcome::Suggested(_)));
+        assert!(store.get_track(&row.id).unwrap().unwrap().album.is_none());
+    }
+
+    #[tokio::test]
+    async fn metadata_regression_date_change_during_lookup_cancels_write() {
+        let (_dir, store) = store();
+        let mut row = yt("Artist", None, json!({}));
+        row.duration_seconds = Some(180.0);
+        store.save_library_tracks(&[row.clone()]).unwrap();
+        let result = enrich_with(
+            &store,
+            &row.id,
+            false,
+            std::future::ready(Ok(true)),
+            |source, _| {
+                let mut tracks = vec![];
+                if source == "musicbrainz" {
+                    store
+                        .edit_listing_metadata(&row.id, |m| {
+                            m["releaseDate"] = json!("1998");
+                            true
+                        })
+                        .unwrap();
+                    tracks.push(Track {
+                        provider_id: "recording".into(),
+                        title: row.title.clone(),
+                        artist: row.artist.clone(),
+                        duration_seconds: row.duration_seconds,
+                        album: Some("Reissue".into()),
+                        release_date: Some("2020".into()),
+                        ..Default::default()
+                    });
+                }
+                std::future::ready(Some((tracks, true)))
+            },
+        )
+        .await;
+        assert!(result.unwrap_err().contains("metadata changed"));
+        assert!(store.get_track(&row.id).unwrap().unwrap().album.is_none());
+        assert!(store.get_enrichment(&row.id).unwrap().is_none());
+    }
+
+    #[test]
+    fn metadata_regression_saved_release_vetoes_reissue() {
+        use crate::youtube_enrichment::{evaluate, Candidate, Subject};
+        for (date, provenance) in [
+            (Some("1998"), json!({"manualFields":{"releaseDate":true}})),
+            (None, json!({"releaseId":"original"})),
+            (Some("2020-03-01"), json!({})),
+        ] {
+            let (_dir, store) = store();
+            let mut row = yt("Artist", None, provenance);
+            row.duration_seconds = Some(180.0);
+            row.release_date = date.map(str::to_owned);
+            store.save_library_tracks(&[row.clone()]).unwrap();
+            let track = Track {
+                provider_id: "recording".into(),
+                artist: row.artist.clone(),
+                title: row.title.clone(),
+                duration_seconds: row.duration_seconds,
+                album: Some("Reissue".into()),
+                artwork_url: Some("https://img.example/cover".into()),
+                release_date: Some("2020-04-01".into()),
+                provenance: json!({"releaseId":"reissue","catalog":{"ambiguousRelease":false}}),
+                ..Default::default()
+            };
+            let hit = evaluate(
+                &Subject::from_track(&row),
+                &burrata_core::youtube_title_parse::parse(&row.title, ""),
+                &[Candidate {
+                    source: "musicbrainz".into(),
+                    track,
+                }],
+            )
+            .unwrap();
+            assert!(hit.album.is_none() && hit.artwork_url.is_none() && hit.year.is_none());
+            record_outcome(&store, &row.id, Some(hit)).unwrap();
+            let saved = store.get_track(&row.id).unwrap().unwrap();
+            assert_eq!(saved.release_date, row.release_date);
+            assert!(saved.album.is_none() && saved.artwork_url.is_none());
+        }
+    }
+
+    #[test]
+    fn accepting_a_suggestion_rechecks_the_current_edition() {
+        let (_dir, store) = store();
+        let row = yt("Daniil Trifonov", None, json!({}));
+        store.save_library_tracks(&[row.clone()]).unwrap();
+        record_outcome(&store, &row.id, Some(found(Strength::Medium))).unwrap();
+        store
+            .edit_listing_metadata(&row.id, |m| {
+                m["releaseDate"] = json!("1998");
+                true
+            })
+            .unwrap();
+        accept(&store, &row.id).unwrap();
+        let saved = store.get_track(&row.id).unwrap().unwrap();
+        assert_eq!(saved.release_date.as_deref(), Some("1998"));
+        assert!(saved.album.is_none() && saved.artwork_url.is_none());
     }
 
     #[test]

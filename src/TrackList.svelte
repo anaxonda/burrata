@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { isPhone } from "./lib/phone.svelte";
   import { trackAvailabilityLabel } from "./lib/library-availability";
   import { ALBUM_LOOKUP_PENDING } from "./lib/album-navigation";
   import HeartIcon from "./HeartIcon.svelte";
@@ -202,7 +203,7 @@
       value === first + index && value <= count,
     );
   });
-  const rowHeight = $derived(fixedRowHeight ?? (presentation === "playlist" ? 60 : 88));
+  const rowHeight = $derived(fixedRowHeight ?? (presentation === "playlist" ? (isPhone() ? 56 : 60) : 88));
   const displayRows = $derived(orderedRows ?? tracks.map((track, trackIndex) => ({ kind: "track" as const, key: rowKeys?.[trackIndex] ?? `${track.id}:${trackIndex}`, trackIndex })));
   // Movements under a work heading row already have their work shown.
   const groupedTrackIndexes = $derived(new Set(displayRows.flatMap(row => row.kind === "work"

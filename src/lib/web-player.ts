@@ -1,3 +1,4 @@
+import { OFFER_TTL_MS, offerRemaining } from "./handoff";
 import { GuestStore } from "./guest-store";
 import type { HttpTransport } from "./http-transport";
 import type { ClientSession, SavedClientSession } from "./playback-backend";
@@ -33,6 +34,7 @@ export interface WebPlayer {
   deviceId: string;
   /** The most recent session saved by another of the owner's devices. */
   otherSession(): Promise<SavedClientSession | null>;
+  disconnect(): void;
   /** Take over that session and start playing. */
   continueHere(saved: SavedClientSession): Promise<void>;
 }
@@ -56,17 +58,27 @@ export async function installWebPlayer(
   const deviceName = options.deviceName ?? browserDeviceName();
   const guestStore = new GuestStore(storage);
   let timer: ReturnType<typeof setTimeout> | null = null;
-  let latest: ClientSession | null = null;
-  const flush = () => {
+  let latest: { session: ClientSession; entryId: string } | null = null;
+  let restoring = true;
+  let disconnected = false;
+  let offer: { id: string; entryId: string; updated: number } | null = null;
+  const flush = (closing = false) => {
     timer = null;
-    const session = latest;
+    if (!latest) return;
+    const { session, entryId } = latest;
     latest = null;
-    if (!session) return;
     if (options.guest) {
       // Guests change nothing on the server: queue and position stay in this browser.
       try { storage.setItem(GUEST_SESSION_KEY, JSON.stringify(session)); } catch { /* storage full */ }
     } else {
-      void http.callTool("session_save", { deviceId, deviceName, session }).catch(() => {});
+      // Keep the same ID through position saves, even for repeated tracks.
+      const now = Date.now();
+      if (!offer || offer.entryId !== entryId || now - offer.updated >= OFFER_TTL_MS) {
+        offer = { id: crypto.randomUUID(), entryId, updated: now };
+      }
+      offer.updated = now;
+      const snapshot = { ...session, offerId: offer.id, offerClosed: closing };
+      void http.callTool("session_save", { deviceId, deviceName, session: snapshot }).catch(() => {});
     }
   };
   const backend = new WebPlaybackBackend({
@@ -76,8 +88,9 @@ export async function installWebPlayer(
     ...(options.createAudio ? { createAudio: options.createAudio } : {}),
     ...(options.fetch ? { fetch: options.fetch } : {}),
     onPlayed: (track) => { if (options.guest) guestStore.recordPlay(track.id); },
-    onSessionChange: (session) => {
-      latest = session;
+    onSessionChange: (session, entryId) => {
+      if (restoring || disconnected) return;
+      latest = { session, entryId };
       timer ??= setTimeout(flush, SAVE_DELAY_MS);
     },
   });
@@ -87,7 +100,17 @@ export async function installWebPlayer(
   http.setPlayback(output ?? backend);
   // Diagnostic seam for browser qualification runs (read-only).
   (globalThis as { __burrataWebPlayer?: unknown }).__burrataWebPlayer = { diagnostics: () => backend.diagnostics(), snapshot: () => backend.snapshot() };
-  window.addEventListener("pagehide", () => { if (timer) { clearTimeout(timer); flush(); } });
+  const closeOffer = () => {
+    disconnected = true;
+    if (offer) {
+      void http.callTool("session_save", { deviceId, session: { withdrawOfferId: offer.id } }, true).catch(() => {});
+    }
+    if (timer) { clearTimeout(timer); flush(true); }
+    offer = null;
+  };
+  const resume = () => { disconnected = false; };
+  window.addEventListener("pagehide", closeOffer);
+  window.addEventListener("pageshow", resume);
 
   // Resume this browser's own last session, paused.
   try {
@@ -102,6 +125,7 @@ export async function installWebPlayer(
     /* no saved session */
   }
 
+  restoring = false;
   if (output && nativeOnly) {
     // Attach to the native engine before any command can be accepted (a few retries: the engine
     // may still be starting); the browser backend is never selected for playback in this mode.
@@ -118,10 +142,17 @@ export async function installWebPlayer(
     backend,
     output,
     deviceId,
+    disconnect() {
+      window.removeEventListener("pagehide", closeOffer);
+      window.removeEventListener("pageshow", resume);
+      closeOffer();
+    },
     otherSession: async () => {
       if (options.guest) return null;
       try {
-        return await http.callTool<SavedClientSession | null>("session_get", { excludeDeviceId: deviceId });
+        const saved = await http.callTool<SavedClientSession | null>("session_get", { excludeDeviceId: deviceId });
+        if (!saved || (offer && saved.session?.offerId === offer.id)) return null;
+        return offerRemaining(saved, deviceId) ? saved : null;
       } catch {
         return null;
       }
