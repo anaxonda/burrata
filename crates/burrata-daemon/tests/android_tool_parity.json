@@ -80,7 +80,15 @@
       "reason": "",
       "status": "supported"
     },
+    "browse_spotify_track": {
+      "reason": "",
+      "status": "supported"
+    },
     "browse_youtube_channel_videos": {
+      "reason": "",
+      "status": "supported"
+    },
+    "cached_spotify_artist_ref": {
       "reason": "",
       "status": "supported"
     },
@@ -140,6 +148,26 @@
       "reason": "capture_main_ui (it drives the desktop window) is not available in the headless daemon",
       "status": "unsupported"
     },
+    "catalog_artist_corroborate": {
+      "reason": "",
+      "status": "supported"
+    },
+    "catalog_artist_crosswalk": {
+      "reason": "",
+      "status": "supported"
+    },
+    "catalog_artist_suggestions": {
+      "reason": "",
+      "status": "supported"
+    },
+    "catalog_search_identity_links": {
+      "reason": "",
+      "status": "supported"
+    },
+    "catalog_search_release_links": {
+      "reason": "",
+      "status": "supported"
+    },
     "check_dependencies": {
       "reason": "",
       "status": "supported"
@@ -149,20 +177,20 @@
       "status": "supported"
     },
     "check_youtube_support_update": {
-      "status": "supported",
-      "reason": "not probed here (network or host state); same shared handler as the daemon"
+      "reason": "not probed here (network or host state); same shared handler as the daemon",
+      "status": "supported"
     },
     "choose_play_anyway_source": {
       "reason": "",
       "status": "supported"
     },
     "clear_playback_diagnostics": {
-      "status": "supported",
-      "reason": "not probed here (network or host state); same shared handler as the daemon"
+      "reason": "not probed here (network or host state); same shared handler as the daemon",
+      "status": "supported"
     },
     "clear_playback_history": {
-      "status": "supported",
-      "reason": "not probed here (network or host state); same shared handler as the daemon"
+      "reason": "not probed here (network or host state); same shared handler as the daemon",
+      "status": "supported"
     },
     "clear_user_chosen_playback_source": {
       "reason": "",
@@ -181,8 +209,8 @@
       "status": "supported"
     },
     "create_backup": {
-      "status": "supported",
-      "reason": "not probed here (network or host state); same shared handler as the daemon"
+      "reason": "not probed here (network or host state); same shared handler as the daemon",
+      "status": "supported"
     },
     "create_collection": {
       "reason": "",
@@ -217,8 +245,8 @@
       "status": "supported"
     },
     "diagnose_youtube_support": {
-      "status": "supported",
-      "reason": "not probed here (network or host state); same shared handler as the daemon"
+      "reason": "not probed here (network or host state); same shared handler as the daemon",
+      "status": "supported"
     },
     "discover_music": {
       "reason": "",
@@ -277,8 +305,8 @@
       "status": "supported"
     },
     "export_lyrics": {
-      "status": "supported",
-      "reason": "not probed here (network or host state); same shared handler as the daemon"
+      "reason": "not probed here (network or host state); same shared handler as the daemon",
+      "status": "supported"
     },
     "export_mixxx_playlist": {
       "reason": "",
@@ -289,8 +317,8 @@
       "status": "supported"
     },
     "factory_reset": {
-      "status": "supported",
-      "reason": "not probed here (network or host state); same shared handler as the daemon"
+      "reason": "not probed here (network or host state); same shared handler as the daemon",
+      "status": "supported"
     },
     "find_download_candidates": {
       "reason": "",
@@ -356,6 +384,10 @@
       "reason": "",
       "status": "supported"
     },
+    "get_cached_track_album": {
+      "reason": "",
+      "status": "supported"
+    },
     "get_capabilities": {
       "reason": "",
       "status": "supported"
@@ -388,6 +420,10 @@
       "reason": "",
       "status": "supported"
     },
+    "get_lastfm_top_track_artwork": {
+      "reason": "",
+      "status": "supported"
+    },
     "get_library_entity": {
       "reason": "",
       "status": "supported"
@@ -397,16 +433,16 @@
       "status": "supported"
     },
     "get_lidarr_status": {
-      "status": "supported",
-      "reason": "not probed here (network or host state); same shared handler as the daemon"
+      "reason": "not probed here (network or host state); same shared handler as the daemon",
+      "status": "supported"
     },
     "get_live_bpm": {
       "reason": "",
       "status": "supported"
     },
     "get_live_playback_estimates": {
-      "status": "supported",
-      "reason": "needs the playback engine (present in the app)"
+      "reason": "needs the playback engine (present in the app)",
+      "status": "supported"
     },
     "get_local_playlist_download_status": {
       "reason": "Release downloads is unavailable on this host",
@@ -417,12 +453,12 @@
       "status": "supported"
     },
     "get_loudness_settings": {
-      "status": "supported",
-      "reason": "needs the playback engine (present in the app)"
+      "reason": "needs the playback engine (present in the app)",
+      "status": "supported"
     },
     "get_lyrics": {
-      "status": "supported",
-      "reason": "not probed here (network or host state); same shared handler as the daemon"
+      "reason": "not probed here (network or host state); same shared handler as the daemon",
+      "status": "supported"
     },
     "get_managed_provider_session_status": {
       "reason": "",
@@ -469,8 +505,8 @@
       "status": "supported"
     },
     "get_playback_snapshot": {
-      "status": "supported",
-      "reason": "needs the playback engine (present in the app)"
+      "reason": "needs the playback engine (present in the app)",
+      "status": "supported"
     },
     "get_playlist": {
       "reason": "",
@@ -557,8 +593,8 @@
       "status": "supported"
     },
     "get_slskd_shares": {
-      "status": "supported",
-      "reason": "not probed here (network or host state); same shared handler as the daemon"
+      "reason": "not probed here (network or host state); same shared handler as the daemon",
+      "status": "supported"
     },
     "get_song_radio": {
       "reason": "",
@@ -601,8 +637,8 @@
       "status": "supported"
     },
     "identify_playing_track": {
-      "status": "supported",
-      "reason": "not probed here (network or host state); same shared handler as the daemon"
+      "reason": "not probed here (network or host state); same shared handler as the daemon",
+      "status": "supported"
     },
     "import_local_playlist": {
       "reason": "",
@@ -649,8 +685,8 @@
       "status": "supported"
     },
     "inspect_youtube_library_page": {
-      "status": "supported",
-      "reason": "not probed here (network or host state); same shared handler as the daemon"
+      "reason": "not probed here (network or host state); same shared handler as the daemon",
+      "status": "supported"
     },
     "inspect_youtube_playlist_page": {
       "reason": "",
@@ -665,8 +701,8 @@
       "status": "supported"
     },
     "lidarr_album_status": {
-      "status": "supported",
-      "reason": "not probed here (network or host state); same shared handler as the daemon"
+      "reason": "not probed here (network or host state); same shared handler as the daemon",
+      "status": "supported"
     },
     "list_assets": {
       "reason": "",
@@ -765,8 +801,8 @@
       "status": "supported"
     },
     "list_search_sources": {
-      "status": "supported",
-      "reason": "not probed here (network or host state); same shared handler as the daemon"
+      "reason": "not probed here (network or host state); same shared handler as the daemon",
+      "status": "supported"
     },
     "list_track_bookmarks": {
       "reason": "",
@@ -793,6 +829,14 @@
       "status": "supported"
     },
     "locate_missing_track_file": {
+      "reason": "",
+      "status": "supported"
+    },
+    "lookup_media_context": {
+      "reason": "",
+      "status": "supported"
+    },
+    "lookup_recording_artwork": {
       "reason": "",
       "status": "supported"
     },
@@ -825,24 +869,24 @@
       "status": "supported"
     },
     "party_end": {
-      "status": "supported",
-      "reason": "not probed here (network or host state); same shared handler as the daemon"
+      "reason": "not probed here (network or host state); same shared handler as the daemon",
+      "status": "supported"
     },
     "party_remove_queue_item": {
       "reason": "",
       "status": "supported"
     },
     "party_start": {
-      "status": "supported",
-      "reason": "not probed here (network or host state); same shared handler as the daemon"
+      "reason": "not probed here (network or host state); same shared handler as the daemon",
+      "status": "supported"
     },
     "party_vote_skip": {
-      "status": "supported",
-      "reason": "not probed here (network or host state); same shared handler as the daemon"
+      "reason": "not probed here (network or host state); same shared handler as the daemon",
+      "status": "supported"
     },
     "pause_playback": {
-      "status": "supported",
-      "reason": "not probed here (network or host state); same shared handler as the daemon"
+      "reason": "not probed here (network or host state); same shared handler as the daemon",
+      "status": "supported"
     },
     "place_imported_playlist_items": {
       "reason": "",
@@ -972,6 +1016,10 @@
       "reason": "",
       "status": "supported"
     },
+    "remember_track_album_choice": {
+      "reason": "",
+      "status": "supported"
+    },
     "remove_directory_root": {
       "reason": "",
       "status": "supported"
@@ -985,8 +1033,8 @@
       "status": "supported"
     },
     "remove_missing_downloads": {
-      "status": "supported",
-      "reason": "not probed here (network or host state); same shared handler as the daemon"
+      "reason": "not probed here (network or host state); same shared handler as the daemon",
+      "status": "supported"
     },
     "remove_missing_track_file_record": {
       "reason": "",
@@ -1021,34 +1069,62 @@
       "status": "supported"
     },
     "repair_soulseek_metadata": {
-      "status": "supported",
-      "reason": "not probed here (network or host state); same shared handler as the daemon"
+      "reason": "not probed here (network or host state); same shared handler as the daemon",
+      "status": "supported"
     },
     "repair_spotify_durations_public": {
-      "status": "supported",
-      "reason": "not probed here (network or host state); same shared handler as the daemon"
+      "reason": "not probed here (network or host state); same shared handler as the daemon",
+      "status": "supported"
     },
     "request_browser_import": {
       "reason": "",
       "status": "supported"
     },
     "rescan_slskd_shares": {
-      "status": "supported",
-      "reason": "not probed here (network or host state); same shared handler as the daemon"
+      "reason": "not probed here (network or host state); same shared handler as the daemon",
+      "status": "supported"
     },
     "reset_application_settings": {
-      "status": "supported",
-      "reason": "not probed here (network or host state); same shared handler as the daemon"
+      "reason": "not probed here (network or host state); same shared handler as the daemon",
+      "status": "supported"
     },
     "resize_app_window": {
       "reason": "resize_app_window (it drives the desktop window) is not available in the headless daemon",
       "status": "unsupported"
     },
     "resolve_any": {
-      "status": "supported",
-      "reason": "not probed here (network or host state); same shared handler as the daemon"
+      "reason": "not probed here (network or host state); same shared handler as the daemon",
+      "status": "supported"
+    },
+    "resolve_artist_biography_entities": {
+      "reason": "",
+      "status": "supported"
+    },
+    "resolve_bandcamp_artist_alias": {
+      "reason": "",
+      "status": "supported"
+    },
+    "resolve_classical_work_composer": {
+      "reason": "",
+      "status": "supported"
     },
     "resolve_portable_playback_candidate": {
+      "reason": "",
+      "status": "supported"
+    },
+    "resolve_radio_station_artwork": {
+      "reason": "",
+      "status": "supported"
+    },
+    "resolve_radio_station_artwork_large": {
+      "reason": "",
+      "status": "supported"
+    },
+    "resolve_recording_metadata": {
+      "reason": "",
+      "status": "supported"
+    },
+    "resolve_track_album": {
       "reason": "",
       "status": "supported"
     },
@@ -1069,8 +1145,8 @@
       "status": "supported"
     },
     "resume_playback": {
-      "status": "supported",
-      "reason": "not probed here (network or host state); same shared handler as the daemon"
+      "reason": "not probed here (network or host state); same shared handler as the daemon",
+      "status": "supported"
     },
     "resume_playlist_mirror": {
       "reason": "",
@@ -1105,16 +1181,16 @@
       "status": "supported"
     },
     "rollback_youtube_support": {
-      "status": "supported",
-      "reason": "not probed here (network or host state); same shared handler as the daemon"
+      "reason": "not probed here (network or host state); same shared handler as the daemon",
+      "status": "supported"
     },
     "save_connections": {
-      "status": "supported",
-      "reason": "not probed here (network or host state); same shared handler as the daemon"
+      "reason": "not probed here (network or host state); same shared handler as the daemon",
+      "status": "supported"
     },
     "save_library_connectors": {
-      "status": "supported",
-      "reason": "not probed here (network or host state); same shared handler as the daemon"
+      "reason": "not probed here (network or host state); same shared handler as the daemon",
+      "status": "supported"
     },
     "save_library_tracks": {
       "reason": "",
@@ -1153,16 +1229,16 @@
       "status": "supported"
     },
     "search_lyric_candidates": {
-      "status": "supported",
-      "reason": "not probed here (network or host state); same shared handler as the daemon"
+      "reason": "not probed here (network or host state); same shared handler as the daemon",
+      "status": "supported"
     },
     "search_playback_history": {
       "reason": "",
       "status": "supported"
     },
     "search_radio_stations": {
-      "status": "supported",
-      "reason": "not probed here (network or host state); same shared handler as the daemon"
+      "reason": "not probed here (network or host state); same shared handler as the daemon",
+      "status": "supported"
     },
     "search_remote_playlist_writeback_candidates": {
       "reason": "",
@@ -1201,8 +1277,8 @@
       "status": "supported"
     },
     "set_backup_schedule": {
-      "status": "supported",
-      "reason": "not probed here (network or host state); same shared handler as the daemon"
+      "reason": "not probed here (network or host state); same shared handler as the daemon",
+      "status": "supported"
     },
     "set_download_layout": {
       "reason": "",
@@ -1241,8 +1317,8 @@
       "status": "supported"
     },
     "set_party_settings": {
-      "status": "supported",
-      "reason": "not probed here (network or host state); same shared handler as the daemon"
+      "reason": "not probed here (network or host state); same shared handler as the daemon",
+      "status": "supported"
     },
     "set_playback_diagnostics_enabled": {
       "reason": "",
@@ -1321,16 +1397,16 @@
       "status": "supported"
     },
     "start_managed_provider_background": {
-      "status": "supported",
-      "reason": "not probed here (network or host state); same shared handler as the daemon"
+      "reason": "not probed here (network or host state); same shared handler as the daemon",
+      "status": "supported"
     },
     "start_managed_provider_login": {
       "reason": "start_managed_provider_login (it drives the desktop window) is not available in the headless daemon",
       "status": "unsupported"
     },
     "start_organize_downloads": {
-      "status": "supported",
-      "reason": "not probed here (network or host state); same shared handler as the daemon"
+      "reason": "not probed here (network or host state); same shared handler as the daemon",
+      "status": "supported"
     },
     "start_selected_analysis": {
       "reason": "",
@@ -1345,16 +1421,16 @@
       "status": "supported"
     },
     "stop_managed_provider_session": {
-      "status": "supported",
-      "reason": "not probed here (network or host state); same shared handler as the daemon"
+      "reason": "not probed here (network or host state); same shared handler as the daemon",
+      "status": "supported"
     },
     "sync_playlists": {
-      "status": "supported",
-      "reason": "not probed here (network or host state); same shared handler as the daemon"
+      "reason": "not probed here (network or host state); same shared handler as the daemon",
+      "status": "supported"
     },
     "test_connections": {
-      "status": "supported",
-      "reason": "not probed here (network or host state); same shared handler as the daemon"
+      "reason": "not probed here (network or host state); same shared handler as the daemon",
+      "status": "supported"
     },
     "translate_lyrics": {
       "reason": "",
@@ -1389,8 +1465,12 @@
       "status": "supported"
     },
     "update_youtube_support": {
-      "status": "supported",
-      "reason": "not probed here (network or host state); same shared handler as the daemon"
+      "reason": "not probed here (network or host state); same shared handler as the daemon",
+      "status": "supported"
+    },
+    "verify_spotify_album_membership": {
+      "reason": "",
+      "status": "supported"
     },
     "wait_for": {
       "reason": "",
