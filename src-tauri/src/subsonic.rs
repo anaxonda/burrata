@@ -293,7 +293,13 @@ impl Drop for LeaseOpen {
 /// Insert `lease`, evicting only idle ones beyond [`MAX_LEASES`]: the longest
 /// idle first, and nothing used within [`LEASE_GRACE`] unless the hard bound
 /// of [`MAX_LIVE_LEASES`] would otherwise be exceeded.
-fn admit_lease(leases: &mut HashMap<String, Lease>, token: String, lease: Lease) {
+/// Refused (and nothing inserted) when every one of [`MAX_LIVE_LEASES`] is
+/// open or pinned.
+fn admit_lease(
+    leases: &mut HashMap<String, Lease>,
+    token: String,
+    lease: Lease,
+) -> Result<(), &'static str> {
     leases.retain(|_, lease| lease.issued.elapsed() < AUDIO_LEASE_TTL);
     while leases.len() >= MAX_LEASES {
         let hard = leases.len() >= MAX_LIVE_LEASES;
@@ -308,7 +314,11 @@ fn admit_lease(leases: &mut HashMap<String, Lease>, token: String, lease: Lease)
             None => break,
         };
     }
+    if leases.len() >= MAX_LIVE_LEASES {
+        return Err("Too many audio streams are open; try again shortly");
+    }
     leases.insert(token, lease);
+    Ok(())
 }
 
 pub(crate) struct Service {
@@ -1115,7 +1125,12 @@ impl Service {
             .leases
             .lock()
             .map_err(|_| format!("The {} audio bridge is unavailable", self.protocol.label()))?;
-        admit_lease(&mut leases, token.clone(), Lease::new(account, id));
+        admit_lease(&mut leases, token.clone(), Lease::new(account, id)).map_err(|reason| {
+            format!(
+                "The {} audio bridge is busy: {reason}",
+                self.protocol.label()
+            )
+        })?;
         Ok(ResolvedSource {
             origin: ResolvedSourceOrigin::MediaServer,
             source: AudioSource {
@@ -1357,6 +1372,19 @@ impl Service {
             .map_err(|_| "Audio lease unavailable".into())
     }
 
+    /// Pin the lease behind `input` for as long as the guard lives.
+    pub(crate) fn pin_resolved_lease(
+        &self,
+        input: &str,
+    ) -> Option<Box<dyn std::any::Any + Send + Sync>> {
+        let base = self.bridge_base.get()?;
+        let prefix = format!("{base}/{}/", self.protocol.bridge_route());
+        let token = input.strip_prefix(&prefix)?;
+        let lease = self.leases.lock().ok()?.get(token).cloned()?;
+        lease.touch();
+        Some(Box::new(LeaseOpen::new(&lease)))
+    }
+
     async fn open_audio(
         &self,
         token: &str,
@@ -1484,7 +1512,7 @@ mod tests {
         leases.insert("desktop".to_string(), desktop.clone());
         // 200 newer resolutions from a shared queue: the open lease stays.
         for n in 0..200 {
-            admit_lease(
+            let _ = admit_lease(
                 &mut leases,
                 format!("q{n}"),
                 Lease::new("acct", n.to_string()),
@@ -1494,7 +1522,7 @@ mod tests {
         // Closing refreshes it, so a seek soon after is still served.
         drop(open);
         for n in 200..400 {
-            admit_lease(
+            let _ = admit_lease(
                 &mut leases,
                 format!("q{n}"),
                 Lease::new("acct", n.to_string()),
@@ -1508,16 +1536,59 @@ mod tests {
             &mut leases,
             "late".into(),
             Lease::new("acct", "late".into()),
-        );
+        )
+        .unwrap();
         assert!(!leases.contains_key("desktop"));
         for n in 400..2000 {
-            admit_lease(
+            let _ = admit_lease(
                 &mut leases,
                 format!("q{n}"),
                 Lease::new("acct", n.to_string()),
             );
         }
         assert!(leases.len() <= MAX_LIVE_LEASES);
+    }
+
+    #[test]
+    fn when_every_lease_is_pinned_a_new_one_is_refused_not_added() {
+        let mut leases = HashMap::new();
+        let mut pins = Vec::new();
+        for n in 0..MAX_LIVE_LEASES {
+            let lease = Lease::new("acct", n.to_string());
+            pins.push(LeaseOpen::new(&lease));
+            admit_lease(&mut leases, format!("p{n}"), lease).unwrap();
+        }
+        let refused = admit_lease(&mut leases, "extra".into(), Lease::new("acct", "x".into()));
+        assert!(refused.is_err());
+        assert_eq!(leases.len(), MAX_LIVE_LEASES);
+        assert!(!leases.contains_key("extra"));
+        // Once one is released there is room again.
+        pins.pop();
+        admit_lease(&mut leases, "extra".into(), Lease::new("acct", "x".into())).unwrap();
+        assert!(leases.len() <= MAX_LIVE_LEASES);
+    }
+
+    #[test]
+    fn a_pinned_conversion_lease_survives_a_flood_of_new_leases() {
+        let mut leases = HashMap::new();
+        let conversion = Lease::new("acct", "long".into());
+        *conversion.used.lock().unwrap() = Instant::now()
+            .checked_sub(LEASE_GRACE + Duration::from_secs(60))
+            .unwrap();
+        leases.insert("long".to_string(), conversion.clone());
+        let pin = LeaseOpen::new(&conversion);
+        for n in 0..300 {
+            let _ = admit_lease(
+                &mut leases,
+                format!("n{n}"),
+                Lease::new("acct", n.to_string()),
+            );
+        }
+        assert!(
+            leases.contains_key("long"),
+            "a pinned conversion lease was evicted"
+        );
+        drop(pin);
     }
 
     #[tokio::test]

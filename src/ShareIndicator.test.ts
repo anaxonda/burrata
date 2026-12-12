@@ -290,10 +290,11 @@ describe("ShareQrView owner pairing during browser setup", () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     try {
       let state = "pending";
-      handlers = { get_network_share: () => ({ running: true, url: "https://host.local:8787", tls: { state } }), create_share_invite: () => owner };
+      handlers = { get_network_share: () => ({ running: true, url: "https://host.local:8787", tls: { state } }), create_share_invite: () => (state === "ready" ? { ...owner, qrSvg: "<svg data-browser></svg>" } : owner) };
       const target = render(ShareQrView, { role: "owner", onclose: () => {} });
       await settle();
       expect(target.querySelector("[data-app]")).not.toBeNull();
+      expect(target.querySelector("[data-browser]")).toBeNull();
       expect(target.querySelector("[data-testid=share-code]")!.textContent).toBe("ABCD-EFGH");
       expect(target.textContent).toContain("burrata://pair?code=ABCDEFGH");
       state = "ready";
@@ -303,7 +304,10 @@ describe("ShareQrView owner pairing during browser setup", () => {
       await settle();
       expect(target.querySelector("[data-testid=share-link]")!.textContent).toBe("https://host.local:8787/#pair=ABCDEFGH");
       expect(target.querySelector("[data-testid=share-code]")!.textContent).toBe("ABCD-EFGH");
-      expect(calls.filter(c => c.command === "create_share_invite")).toHaveLength(1);
+      // The browser QR renders once the certificate is ready, not the DNS hint.
+      expect(target.querySelector("[data-browser]")).not.toBeNull();
+      expect(target.textContent).not.toContain("needs a reachable DNS");
+      expect(calls.filter(c => c.command === "create_share_invite")).toHaveLength(2);
     } finally { destroy?.(); destroy = undefined; vi.useRealTimers(); }
   });
 });

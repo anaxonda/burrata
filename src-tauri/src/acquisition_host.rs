@@ -63,6 +63,10 @@ impl MediaServerPlayback for crate::subsonic::Service {
         self.open_resolved_lease(input, range).await
     }
 
+    fn pin_lease(&self, input: &str) -> Option<Box<dyn std::any::Any + Send + Sync>> {
+        self.pin_resolved_lease(input)
+    }
+
     fn fallback_track(&self, track: &Track) -> Option<Track> {
         crate::subsonic::Service::fallback_track(self, track)
     }

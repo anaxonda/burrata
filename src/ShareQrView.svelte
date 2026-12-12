@@ -88,7 +88,11 @@
       const status = await call<ShareStatus>("get_network_share", {});
       if (closed) return;
       shareUrl = status.url ?? shareUrl;
+      const wasPending = browserPending;
       browserPending = status.tls?.state === "pending";
+      // The invitation was issued before the certificate existed, so it has no
+      // browser QR: ask for one now that the browser link is real.
+      if (wasPending && !browserPending && invite && !invite.qrSvg) void create();
     } catch {
       /* keep waiting; the native code is unaffected */
     }

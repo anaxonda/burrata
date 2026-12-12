@@ -107,6 +107,9 @@ pub struct NetPolicy {
     trusted_hosts: Vec<String>,
     /// Host (any port, any scheme) of the owner's saved station.
     station: Option<String>,
+    /// Exact origin of a catalog (Radio Browser) station: no wider grant, as
+    /// the owner never typed that address.
+    catalog: Option<url::Origin>,
 }
 
 impl Default for NetPolicy {
@@ -133,6 +136,7 @@ impl NetPolicy {
             resolver,
             trusted_hosts,
             station: None,
+            catalog: None,
         }
     }
 
@@ -147,6 +151,13 @@ impl NetPolicy {
         self
     }
 
+    /// A station from a community catalog: only its exact origin (scheme,
+    /// host and port) is trusted, never other ports of the same host.
+    pub(crate) fn for_catalog_station(mut self, url: &str) -> Self {
+        self.catalog = url::Url::parse(url).ok().map(|u| u.origin());
+        self
+    }
+
     /// Vet one URL and return the addresses a connection may use.
     pub async fn vet(&self, url: &url::Url) -> Result<Vec<SocketAddr>, Refusal> {
         if !matches!(url.scheme(), "http" | "https") {
@@ -156,7 +167,9 @@ impl NetPolicy {
             return Err(Refusal::Credentials);
         }
         let port = url.port_or_known_default().ok_or(Refusal::Url)?;
-        let configured = url.host_str().map(host_key).as_ref() == self.station.as_ref();
+        let configured = (self.station.is_some()
+            && url.host_str().map(host_key).as_ref() == self.station.as_ref())
+            || self.catalog.as_ref() == Some(&url.origin());
         match url.host().ok_or(Refusal::Url)? {
             url::Host::Ipv4(ip) => self.literal(IpAddr::V4(ip), port, configured),
             url::Host::Ipv6(ip) => self.literal(IpAddr::V6(ip), port, configured),
@@ -388,6 +401,25 @@ mod tests {
             // No other host gets the grant.
             let other = url::Url::parse("http://192.168.0.99:8787/").unwrap();
             assert!(station.vet(&other).await.is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn catalog_station_trust_is_limited_to_its_exact_origin() {
+        let public = policy(&[("station.test", &["100.80.1.2"])], &[]);
+        for host in ["192.168.0.10", "100.80.1.2", "station.test"] {
+            let url = url::Url::parse(&format!("http://{host}:8787/radio")).unwrap();
+            let station = public.clone().for_catalog_station(url.as_str());
+            assert!(station.vet(&url.join("next.ts").unwrap()).await.is_ok());
+            for other in [
+                format!("http://{host}:8788/"),
+                format!("https://{host}:8787/"),
+            ] {
+                assert!(station
+                    .vet(&url::Url::parse(&other).unwrap())
+                    .await
+                    .is_err());
+            }
         }
     }
 }
