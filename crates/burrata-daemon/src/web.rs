@@ -689,6 +689,8 @@ async fn pair(
             "expected {\"code\": ...}",
         );
     };
+    let party = &state.remote.service().party;
+    let generation = party.generation();
     let now = Instant::now();
     let role = match body.code.as_deref().filter(|code| !code.trim().is_empty()) {
         Some(code) => match state.web.invites.redeem_at(code, now) {
@@ -717,36 +719,28 @@ async fn pair(
             )
         }
     };
-    let party = &state.remote.service().party;
-    if role == Role::Party {
-        if let Err(error) = party.admit(body.name.as_deref(), body.client.as_deref()) {
-            return error_response(StatusCode::FORBIDDEN, error.code.as_str(), &error.message);
-        }
-    }
-    let minted = state.web.mint_session(
-        role,
-        if role == Role::Party {
-            ""
-        } else {
-            body.name.as_deref().unwrap_or("")
-        },
-    );
-    let (device, token, max_age) = match minted {
-        Ok(minted) => minted,
-        Err(message) => {
-            return error_response(StatusCode::INTERNAL_SERVER_ERROR, "FAILED", &message)
-        }
-    };
-    let mut display = None;
-    if role == Role::Party {
-        match party.join(&device, body.name.as_deref(), body.client.as_deref()) {
-            Ok(name) => display = Some(name),
+    let ((device, token, max_age), display) = if role == Role::Party {
+        match party.join(
+            generation.as_deref(),
+            body.name.as_deref(),
+            body.client.as_deref(),
+        ) {
+            Ok((session, name)) => (session, Some(name)),
             Err(error) => {
-                let _ = state.web.devices.revoke(&device.id);
-                return error_response(StatusCode::FORBIDDEN, error.code.as_str(), &error.message);
+                return error_response(StatusCode::FORBIDDEN, error.code.as_str(), &error.message)
             }
         }
-    }
+    } else {
+        match state
+            .web
+            .mint_session(role, body.name.as_deref().unwrap_or(""))
+        {
+            Ok(session) => (session, None),
+            Err(message) => {
+                return error_response(StatusCode::INTERNAL_SERVER_ERROR, "FAILED", &message)
+            }
+        }
+    };
     let mut response = json_response(
         StatusCode::OK,
         json!({

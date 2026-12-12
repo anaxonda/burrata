@@ -9,6 +9,8 @@ Format: `- [area] problem → proposed fix (found by, date)`
 
 ## Open
 
+- [party] Inactive party status gives no indication that playback is disabled → expose availability and a reason so clients can explain why Start is unavailable (found by codex party-fixes, 2026-12-11)
+
 - [web] 68 UI commands still unmapped with a reason (docs/web-player-parity.md "Not done"): update_track (tool takes a field patch, app sends a whole track), save_connections (settings and write-only credentials split differently), set_import_playback_mode / retry_autotag / review_autotag_candidate (tool results are wrappers the UI does not read), get/set_backup_schedule (host folder), apply/preview portable playlist import (needs text input), apply_selected_*_analysis → give the tools the app's argument and result shapes, or add adapters with tests (found by web-parity agent, 2026-12-11)
 - [web] search_tracks only offers library, MusicBrainz, YouTube, SoundCloud, Bandcamp, Soulseek and Monochrome; the app also searches Beatport and Traxsource → add those providers (web-parity agent, 2026-12-11)
 - [tools] no registry tool for album navigation (resolve_track_album, get_cached_track_album, remember_track_album_choice), chart fetch/snapshots (get_chart, list_snapshots), catalog artist crosswalk/suggestions, autotag settings/jobs, cached stream analysis, playback waveform, local library entity save/remove, merge_recordings; logic lives in src-tauri rather than a shared crate → move to a shared crate and add tools (web-parity agent, 2026-12-11)
@@ -51,4 +53,6 @@ Format: `- [area] problem → proposed fix (found by, date)`
 - [youtube support] No MCP/CLI call to warm or inspect the BgUtils helper (state, last readiness failure category) → add a `youtube_support_status`/`warm` tool (found by claude playback-fixes, 2026-12-11)
 
 ## Done
+
+- [queue] A page snapshot cannot identify the occurrences inserted during concurrent edits → return queuedEntryIds in request order from the engine mutation (found by codex party-fixes, 2026-12-11)
 - [web] add_to_collection / append_playlist_entries / bookmarks / radio / slskd / track files / loudness / waveform / lyrics / YouTube support / membership / album note summaries mapped on the web; new tools notes_album_summaries, get_library_track_membership, append_playlist_entries (web-parity agent, 2026-12-11, commit pending)
