@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 pub const CACHE: &str = "playback.youtube-music-album-crosswalk.v1";
-const MAPPING_VERSION: u32 = 1;
+const MAPPING_VERSION: u32 = 2;
 const MAPPING_TTL_SECONDS: u64 = 30 * 24 * 3600;
 const NEGATIVE_TTL_SECONDS: u64 = 12 * 3600;
 /// Per-track runtime tolerance (seconds) between request and YouTube Music.
@@ -39,6 +39,10 @@ pub struct AlbumRequest {
 pub struct MappedTrack {
     pub position: u32,
     pub title: String,
+    /// Credited artist of this row; version 2 mappings bind it so a cached
+    /// positive is re-checked against the request's artist.
+    #[serde(default)]
+    pub artist: String,
     pub duration: Option<f64>,
     pub video_id: Option<String>,
 }
@@ -168,6 +172,33 @@ fn same_title(request: &str, listed: &str) -> bool {
             .is_some_and(|rest| rest.starts_with(' '))
 }
 
+/// A listed title longer than the request must not add a version label
+/// ("Song (Live)", "Song - Remix") the request does not carry.
+fn listed_adds_version(request: &str, listed: &str) -> bool {
+    let labels = |text: &str| {
+        let parsed = burrata_core::recording_identity::parse_recording_text(text);
+        let mut found = parsed
+            .semantic_versions()
+            .map(crate::matching::normalize)
+            .collect::<Vec<_>>();
+        found.sort();
+        found
+    };
+    labels(listed) != labels(request) && !labels(listed).is_empty()
+}
+
+/// The row's own credit must name the requested artist. A credit elsewhere on
+/// the album (or on the release) never vouches for this row.
+fn row_artist_agrees(request_artist: &str, row_artist: &str) -> bool {
+    let request = format!(
+        " {} ",
+        crate::source_fallback::normalize_artist_credit(request_artist)
+    );
+    let name = crate::source_fallback::normalize_artist_credit(row_artist);
+    let row = format!(" {name} ");
+    !name.is_empty() && (request.contains(&row) || row.contains(&request))
+}
+
 fn artist_overlaps(request: &str, release: &ArtistReleaseRef, tracks: &[Track]) -> bool {
     let request = format!(
         " {} ",
@@ -230,6 +261,8 @@ pub fn verify(
     }
     let target = tracks.get(request.position as usize - 1)?;
     if !same_title(&request.title, &target.title)
+        || listed_adds_version(&request.title, &target.title)
+        || !row_artist_agrees(&request.artist, &target.artist)
         || !target
             .duration_seconds
             .is_some_and(|listed| (listed - request.duration).abs() <= RUNTIME_TOLERANCE_SECONDS)
@@ -246,6 +279,7 @@ pub fn verify(
             .map(|row| MappedTrack {
                 position: row.track_number.unwrap_or_default(),
                 title: row.title.clone(),
+                artist: row.artist.clone(),
                 duration: row.duration_seconds,
                 video_id: row.provenance["albumAudioVideoId"]
                     .as_str()
@@ -279,6 +313,8 @@ pub fn video_id_in(mapping: &AlbumMapping, request: &AlbumRequest) -> Option<Str
     let row = mapping.tracks.get(request.position as usize - 1)?;
     (row.position == request.position
         && same_title(&request.title, &row.title)
+        && !listed_adds_version(&request.title, &row.title)
+        && row_artist_agrees(&request.artist, &row.artist)
         && row
             .duration
             .is_some_and(|listed| (listed - request.duration).abs() <= RUNTIME_TOLERANCE_SECONDS))
@@ -304,6 +340,10 @@ pub fn cached(store: &Store, track: &Track) -> Cached {
         .flatten()
         .and_then(|value| serde_json::from_value::<AlbumMapping>(value).ok())
     {
+        // A mapping from an older proof format is refreshed, never trusted.
+        if mapping.version != MAPPING_VERSION {
+            return Cached::Unknown;
+        }
         return video_id_in(&mapping, &request).map_or(Cached::Unmapped, Cached::Mapped);
     }
     if store
@@ -626,5 +666,42 @@ mod tests {
         let mut bare = request_track("Victory Lap", "Nipsey Hussle", "Dedication", 2, 250.0);
         bare.album = None;
         assert!(request_for(&bare).is_none());
+    }
+
+    #[tokio::test]
+    async fn another_artists_live_row_never_maps_through_a_credit_elsewhere() {
+        // Single-disc compilation: artist A only on track 1; track 2 is a
+        // different performer's live take with a close runtime.
+        let (_directory, store) = open();
+        let mut tracks = rows("Artist A", &[("Opener", 180.0), ("Song (Live)", 201.0)]);
+        tracks[1].artist = "Artist B".into();
+        let source = Fake {
+            releases: vec![release("Hits", "Various")],
+            tracks,
+            searches: Mutex::new(0),
+        };
+        let mut track = request_track("Hits", "Artist A", "Song", 2, 200.0);
+        track.track_total = Some(2);
+        assert_eq!(ensure_mapped(&store, &source, &track).await, None);
+    }
+
+    #[tokio::test]
+    async fn listed_version_label_absent_from_the_request_never_maps() {
+        let (_directory, store) = open();
+        let source = fake("Hits", "Artist A", &[("Opener", 180.0), ("Song (Live)", 201.0)]);
+        let track = request_track("Hits", "Artist A", "Song", 2, 200.0);
+        assert_eq!(ensure_mapped(&store, &source, &track).await, None);
+    }
+
+    #[test]
+    fn an_older_stored_mapping_is_refreshed_not_trusted() {
+        let (_directory, store) = open();
+        let track = request_track("Victory Lap", "Nipsey Hussle", "Dedication", 2, 250.0);
+        let request = request_for(&track).unwrap();
+        let old = json!({"version": 1, "browseId": "MPREb_x", "title": "Victory Lap",
+            "artist": "Nipsey Hussle", "tracks": [{"position": 1, "title": "Dedication",
+            "duration": 250.0, "videoId": "vid00000001"}]});
+        store.set_provider_cache(CACHE, &album_key(&request), &old, 60).unwrap();
+        assert_eq!(cached(&store, &track), Cached::Unknown);
     }
 }
