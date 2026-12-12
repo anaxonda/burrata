@@ -383,7 +383,7 @@
 </section>
 
 <style>
-  .remote-playlist-detail { box-sizing:border-box; flex:1 1 0; min-width:0; min-height:0; height:auto; overflow:auto; display:flex; flex-direction:column; align-items:stretch; gap:8px; color:var(--text); container:remote-playlist / inline-size; }
+  .remote-playlist-detail { --sticky-bleed:0px; box-sizing:border-box; flex:1 1 0; min-width:0; min-height:0; height:auto; overflow:auto; display:flex; flex-direction:column; align-items:stretch; gap:8px; color:var(--text); container:remote-playlist / inline-size; }
   .remote-playlist-detail h2 { flex:1 1 220px; min-width:0; margin:0; overflow-wrap:anywhere; }
   .remote-detail-header { box-sizing:border-box; flex:none; min-width:0; min-height:0; height:auto; display:flex; flex-direction:row; flex-wrap:wrap; justify-content:flex-start; align-content:flex-start; gap:6px 12px; }
   .remote-detail-back,.remote-detail-owner { justify-self:start; padding:0; border:0; background:transparent; color:var(--accent,#8e9df2); font-size:11px; line-height:1.4; }
