@@ -123,12 +123,13 @@ fn bearer(headers: &HeaderMap) -> Option<&str> {
 }
 
 fn device(state: &RemoteState, headers: &HeaderMap) -> Option<Device> {
-    match bearer(headers) {
+    let device = match bearer(headers) {
         Some(token) => state.devices.authenticate(token),
         None => state
             .devices
             .authenticate(&crate::web::session_cookie(headers)?),
-    }
+    }?;
+    (!device.is_party_guest() || state.service.party.touch(&device.id)).then_some(device)
 }
 
 fn unauthorized_list() -> (StatusCode, Json<Value>) {

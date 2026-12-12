@@ -4336,6 +4336,21 @@ impl PlaybackService {
         let action = command["action"]
             .as_str()
             .ok_or("Playback action is missing")?;
+        // A moderator may have selected an occurrence before another command
+        // changed the queue. Never remove or skip its replacement.
+        if let Some(entry) = command.get("expectedEntryId").and_then(Value::as_str) {
+            let state = self.inner.state.lock().unwrap();
+            let index = match action {
+                "next" => Some(state.index),
+                "remove_many" => command["indices"][0].as_u64().map(|i| i as usize),
+                _ => None,
+            };
+            if let Some(index) = index {
+                if state.entries.get(index).map(String::as_str) != Some(entry) {
+                    return Err("Queue item changed before moderation".into());
+                }
+            }
+        }
         // Compare while holding commands lock, so a stale cancel cannot stop a
         // newer command between its ownership check and stop mutation.
         if let Some(expected) = command
@@ -4409,6 +4424,7 @@ impl PlaybackService {
         ) {
             self.clear_preload();
         }
+        let mut queued_entries = None;
         match action {
             "play" => {
                 let tracks: Vec<Track> = serde_json::from_value(command["tracks"].clone())
@@ -4589,6 +4605,9 @@ impl PlaybackService {
                         }
                         at
                     };
+                    // Capture the exact occurrences in request order while the
+                    // mutation still owns the state, independent of paging.
+                    queued_entries = Some(s.entries[at..at + track_count].to_vec());
                     bind_loudness_context_to_queue_range(
                         s,
                         at,
@@ -5153,7 +5172,11 @@ impl PlaybackService {
         // occurrence snapshot and the registry commit. The callback follows the
         // same command -> registry lock order as the preparation permit above.
         commit_queued_playback(&_command, || self.queued_playback_acceptance(), commit)?;
-        Ok(self.snapshot_without_queue())
+        let mut result = self.snapshot_without_queue();
+        if let Some(entries) = queued_entries {
+            result["queuedEntryIds"] = json!(entries);
+        }
+        Ok(result)
     }
     fn validate_queue_structure(tracks: &[Track]) -> Result<(), String> {
         if tracks.is_empty() || tracks.len() > 10000 {
@@ -8635,9 +8658,12 @@ impl PlaybackService {
         if !matches!(origin, "userQueued" | "context") {
             return Err("Unknown queue origin".into());
         }
-        self.execute(json!({"action":"queue","tracks":tracks,"mode":mode,"origin":origin}))
+        let mut receipt = self
+            .execute(json!({"action":"queue","tracks":tracks,"mode":mode,"origin":origin}))
             .await?;
-        Ok(self.snapshot_page(0, 50))
+        let mut page = self.snapshot_page(0, 50);
+        page["queuedEntryIds"] = receipt["queuedEntryIds"].take();
+        Ok(page)
     }
 
     /// Undo a queue replacement with the snapshot's `queueUndo.token`.
