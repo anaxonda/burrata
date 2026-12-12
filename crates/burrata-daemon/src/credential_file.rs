@@ -250,14 +250,7 @@ impl AutoCredentialStore {
                     "burrata-daemon: the OS keyring is not usable; connector credentials are kept encrypted in {} (key in a separate owner-only file)",
                     path.display()
                 );
-                let mut store = FileCredentialStore::new(path);
-                if let Some(key) = std::env::var("BURRATA_CREDENTIAL_KEY")
-                    .ok()
-                    .and_then(|hex| parse_hex_key(&hex))
-                {
-                    store = store.with_external_key(key);
-                }
-                std::sync::Arc::new(store)
+                std::sync::Arc::new(FileCredentialStore::new(path))
             })
             .as_ref()
     }

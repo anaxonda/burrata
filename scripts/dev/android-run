@@ -55,25 +55,42 @@ cmd_shot() {
   adb_ shell dumpsys window | grep -q "mCurrentFocus=.*$app" || { echo "Burrata is not the focused window; not capturing" >&2; exit 2; }
   adb_ exec-out screencap -p > "$out"; echo "$out"
 }
+# Credentials for burrata-cli live OUTSIDE the repo (Vite serves the repo root over adb reverse).
+cred_dir="${XDG_RUNTIME_DIR:-$HOME/.cache}/burrata-android-daemon"
 cmd_forward() {
   adb_ forward "tcp:$daemon_port" "tcp:$daemon_port"
+  [ "${1:-}" = "--no-credentials" ] && { echo "phone daemon forwarded on tcp:$daemon_port (no credentials copied)"; return; }
   # The loopback discovery files (url + token) let burrata-cli on this PC drive the phone's daemon.
-  local dir="$root/.cache/android-daemon"; mkdir -p "$dir"; chmod 700 "$dir"
+  ( umask 077; mkdir -p "$cred_dir" ); chmod 700 "$cred_dir"
   for f in automation.json automation-read.json; do
-    adb_ shell "run-as $app cat files/data/$f" > "$dir/$f" 2>/dev/null && chmod 600 "$dir/$f" || rm -f "$dir/$f"
+    ( umask 077; adb_ shell "run-as $app cat files/data/$f" > "$cred_dir/$f" 2>/dev/null ) && chmod 600 "$cred_dir/$f" || rm -f "$cred_dir/$f"
   done
-  echo "phone daemon: http://127.0.0.1:$daemon_port ; CLI: BURRATA_DATA_DIR=$dir burrata-cli <command>"
+  echo "phone daemon: http://127.0.0.1:$daemon_port ; CLI: BURRATA_DATA_DIR=$cred_dir burrata-cli <command>"
+}
+cmd_dev_off() {
+  adb_ shell run-as "$app" rm -f files/dev-ui-url
+  adb_ reverse --remove "tcp:$vite_port" 2>/dev/null || true
+  adb_ forward --remove "tcp:$daemon_port" 2>/dev/null || true
+  rm -rf "$cred_dir"
 }
 cmd_dev() {
+  # Refuse when something else already owns the port: strictPort would fail and the phone would
+  # be pointed at a foreign server.
+  if ss -ltn "sport = :$vite_port" | grep -q LISTEN; then echo "port $vite_port is already in use; not starting hot reload" >&2; exit 1; fi
+  trap 'cmd_dev_off; kill "$vite_pid" "$waiter_pid" 2>/dev/null || true' EXIT INT TERM
   adb_ reverse "tcp:$vite_port" "tcp:$vite_port"
-  cmd_forward
-  echo "http://127.0.0.1:$vite_port/" | adb_ shell "run-as $app sh -c 'cat > files/dev-ui-url'"
+  cmd_forward --no-credentials   # the dev UI is proxied by Vite; no daemon credentials on this PC
   cd "$root"
-  # Start the app once the dev server answers, so the WebView never loads a dead URL.
-  ( until curl -fs -o /dev/null "http://127.0.0.1:$vite_port/"; do sleep 1; done; cmd_launch ) &
-  BURRATA_DAEMON_PROXY="http://127.0.0.1:$daemon_port" exec npx vite --host 127.0.0.1 --port "$vite_port" --strictPort
+  BURRATA_DAEMON_PROXY="http://127.0.0.1:$daemon_port" npx vite --host 127.0.0.1 --port "$vite_port" --strictPort &
+  vite_pid=$!
+  # Point the app at the dev server only once OUR vite answers; stop waiting if it dies.
+  ( until ! kill -0 "$vite_pid" 2>/dev/null || curl -fs -o /dev/null "http://127.0.0.1:$vite_port/"; do sleep 1; done
+    kill -0 "$vite_pid" 2>/dev/null || exit 0
+    echo "http://127.0.0.1:$vite_port/" | adb_ shell "run-as $app sh -c 'cat > files/dev-ui-url'"
+    cmd_launch ) &
+  waiter_pid=$!
+  wait "$vite_pid"
 }
-cmd_dev_off() { adb_ shell run-as "$app" rm -f files/dev-ui-url; adb_ reverse --remove "tcp:$vite_port" 2>/dev/null || true; cmd_launch; }
 cmd_sleep() { adb_ shell input keyevent KEYCODE_SLEEP; }
 
 sub="${1:-}"; shift || true

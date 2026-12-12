@@ -4435,7 +4435,7 @@ fn decode_ffmpeg_with_diagnostics(
         command.args(["-protocol_whitelist", protocols]);
         command.args(["-f", "concat", "-safe", "0", "-i", "pipe:0"]);
     } else {
-        if cfg!(target_os = "android") {
+        if cfg!(target_os = "android") && source.input.starts_with("https://") {
             // The bundled OpenSSL build must verify peers against the CA bundle in SSL_CERT_FILE.
             command.args(["-tls_verify", "1"]);
         }

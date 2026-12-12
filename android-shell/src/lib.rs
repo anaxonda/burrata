@@ -22,11 +22,13 @@ fn runtime() -> &'static tokio::runtime::Runtime {
     })
 }
 
+#[cfg(debug_assertions)]
 #[tauri::command]
 async fn run_a1b() -> Result<String, String> {
     Ok(diag::run_all().await.to_string())
 }
 
+#[cfg(debug_assertions)]
 #[tauri::command]
 fn read_a1b() -> Result<String, String> {
     std::fs::read_to_string(diag::files_dir().join("a1b.json")).map_err(|e| e.to_string())
@@ -94,8 +96,18 @@ async fn start_embedded(app: tauri::AppHandle) -> Result<(), String> {
     });
 
     let mut config = burrata_daemon::DaemonConfig::new(files.join("data"));
+    config.credentials = Some(burrata_daemon::credential_keystore::ExternalKeyCredentialStore::new(
+        &files,
+        &files.join("data"),
+        std::env::var("BURRATA_CREDENTIAL_KEY").ok().as_deref(),
+    ));
+    // The key must not outlive its use: child processes (yt-dlp, ffmpeg) never see it.
+    std::env::remove_var("BURRATA_CREDENTIAL_KEY");
     config.direct_youtube_streams = true;
     config.own_device_label = Some("This phone".into());
+    // The only web owner is this app (loopback listener, in-process pairing): it manages its own
+    // device. When network sharing is added it needs a separate policy for remote owners.
+    config.remote_manage = true;
     if cfg!(debug_assertions) {
         // Fixed port so `scripts/dev/android-run forward` / `dev` can reach it over adb.
         config.listen = "127.0.0.1:7438".parse().expect("listen address");
@@ -196,7 +208,12 @@ pub fn run() {
             .with_tag("burrata"),
     );
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![run_a1b, read_a1b])
+        .invoke_handler(tauri::generate_handler![
+            #[cfg(debug_assertions)]
+            run_a1b,
+            #[cfg(debug_assertions)]
+            read_a1b
+        ])
         .setup(|app| {
             let handle = app.handle().clone();
             runtime().spawn(async move {

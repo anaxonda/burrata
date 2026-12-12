@@ -1776,7 +1776,11 @@ pub async fn run_owned_tool<F: FnMut(&str)>(
         // Android: the managed yt-dlp is a Python zipapp run by the shipped launcher.
         Some(launch) => {
             let mut command = Command::new(&launch.launcher);
-            command.arg(&yt_dlp).envs(launch.env.iter().cloned());
+            // Downloaded code runs with a cleared environment plus only what it needs.
+            command
+                .env_clear()
+                .arg(&yt_dlp)
+                .envs(launch.env.iter().cloned());
             command
         }
         None => Command::new(yt_dlp),

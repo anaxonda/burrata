@@ -129,7 +129,9 @@ impl AndroidYtdlp {
     /// Run the zipapp with `--version`; the output must look like a release date version.
     pub async fn probe(&self, zipapp: &Path) -> Result<String, String> {
         let mut cmd = tokio::process::Command::new(&self.launch.launcher);
-        cmd.arg(zipapp)
+        // A downloaded program gets only the variables it needs (no inherited app secrets).
+        cmd.env_clear()
+            .arg(zipapp)
             .arg("--version")
             .envs(self.launch.env.iter().cloned());
         cmd.stdin(std::process::Stdio::null()).kill_on_drop(true);
@@ -138,9 +140,7 @@ impl AndroidYtdlp {
             .map_err(|_| "yt-dlp probe timed out".to_string())?
             .map_err(|e| format!("yt-dlp probe could not start: {e}"))?;
         let version = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        let ok = out.status.success()
-            && version.len() >= 8
-            && version.chars().all(|c| c.is_ascii_digit() || c == '.');
+        let ok = out.status.success() && is_release_version(&version);
         if ok {
             Ok(version)
         } else {
@@ -198,17 +198,25 @@ impl AndroidYtdlp {
         if current.trim() == want && self.active().is_file() {
             return Ok(None);
         }
-        let bytes = client
+        let mut response = client
             .get(format!("{RELEASE_BASE}/yt-dlp"))
             .send()
             .await
             .and_then(|r| r.error_for_status())
-            .map_err(|e| format!("yt-dlp download: {e}"))?
-            .bytes()
-            .await
-            .map_err(|e| e.to_string())?;
-        if bytes.len() > MAX_ZIPAPP_BYTES {
+            .map_err(|e| format!("yt-dlp download: {e}"))?;
+        if response
+            .content_length()
+            .is_some_and(|n| n as usize > MAX_ZIPAPP_BYTES)
+        {
             return Err("yt-dlp download is unexpectedly large".into());
+        }
+        // Bounded while streaming: an endless or oversized body is cut off, never buffered whole.
+        let mut bytes: Vec<u8> = Vec::new();
+        while let Some(chunk) = response.chunk().await.map_err(|e| e.to_string())? {
+            if bytes.len() + chunk.len() > MAX_ZIPAPP_BYTES {
+                return Err("yt-dlp download is unexpectedly large".into());
+            }
+            bytes.extend_from_slice(&chunk);
         }
         let got = format!("{:x}", Sha256::digest(&bytes));
         if got != want {
@@ -232,6 +240,23 @@ impl AndroidYtdlp {
         }
         Ok(Some(version))
     }
+}
+
+/// `YYYY.MM.DD` optionally followed by `.N` build parts (what yt-dlp prints), not "........".
+fn is_release_version(version: &str) -> bool {
+    let mut parts = version.split('.');
+    let year_ok = parts
+        .next()
+        .is_some_and(|y| y.len() == 4 && y.bytes().all(|b| b.is_ascii_digit()));
+    let month_ok = parts
+        .next()
+        .is_some_and(|m| m.len() == 2 && m.bytes().all(|b| b.is_ascii_digit()));
+    let day_ok = parts
+        .next()
+        .is_some_and(|d| d.len() == 2 && d.bytes().all(|b| b.is_ascii_digit()));
+    let rest_ok =
+        parts.all(|r| !r.is_empty() && r.len() <= 8 && r.bytes().all(|b| b.is_ascii_digit()));
+    year_ok && month_ok && day_ok && rest_ok
 }
 
 fn parse_sums(sums: &str, name: &str) -> Option<String> {
@@ -271,6 +296,15 @@ impl ManagedYoutube for AndroidYtdlp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn version_check_rejects_dots_and_garbage() {
+        assert!(is_release_version("2026.12.06"));
+        assert!(is_release_version("2026.12.06.233141"));
+        assert!(!is_release_version("........"));
+        assert!(!is_release_version("26.12.6"));
+        assert!(!is_release_version("2026.12.06 extra"));
+    }
 
     #[test]
     fn parses_checksum_lines() {

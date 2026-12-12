@@ -1094,6 +1094,10 @@ fn ffmpeg_args(
         Origin::File(path) => format!("file:{}", path.display()),
         Origin::Http { url, .. } => url.clone(),
     };
+    if cfg!(target_os = "android") && input.starts_with("https://") {
+        // FFmpeg 8.1 does not verify TLS peers unless asked; roots come from SSL_CERT_FILE.
+        args.extend(["-tls_verify".into(), "1".into()]);
+    }
     args.extend([
         "-i".into(),
         input,

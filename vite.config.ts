@@ -21,7 +21,13 @@ export default defineConfig({
               ws: true,
               configure: (proxy: any) => {
                 // The daemon only accepts browser requests whose Origin is its own host.
-                proxy.on("proxyReq", (req: { setHeader: (k: string, v: string) => void }) => req.setHeader("origin", runtimeEnv.BURRATA_DAEMON_PROXY as string));
+                proxy.on("proxyReq", (req: { setHeader: (k: string, v: string) => void; getHeader: (k: string) => unknown }, incoming: { headers: Record<string, string | string[] | undefined> }) => {
+                  // Only the hot-reloaded app itself (same loopback origin as this dev server) is
+                  // forwarded; a foreign Origin keeps its value and is refused by the daemon.
+                  const origin = String(incoming.headers.origin ?? "");
+                  const own = /^http:\/\/(127\.0\.0\.1|localhost):1420$/.test(origin);
+                  if (!origin || own) req.setHeader("origin", runtimeEnv.BURRATA_DAEMON_PROXY as string);
+                });
               },
             },
           },

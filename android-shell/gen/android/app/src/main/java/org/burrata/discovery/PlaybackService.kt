@@ -55,6 +55,7 @@ class PlaybackService : Service() {
   private var hasTrack = false
   private var started = false
   private var lastActive = System.currentTimeMillis()
+  private var lastPositionMs = -1L
 
   private val poll = object : Runnable {
     override fun run() {
@@ -76,11 +77,11 @@ class PlaybackService : Service() {
     handler = Handler(thread.looper)
     session = MediaSession(this, "Burrata").apply {
       setCallback(object : MediaSession.Callback() {
-        override fun onPlay() = command("resume")
-        override fun onPause() = command("pause")
-        override fun onStop() = command("pause")
-        override fun onSkipToNext() = command("next")
-        override fun onSkipToPrevious() = command("previous")
+        override fun onPlay() = user("resume")
+        override fun onPause() = user("pause")
+        override fun onStop() = user("stop")
+        override fun onSkipToNext() = user("next")
+        override fun onSkipToPrevious() = user("previous")
         override fun onSeekTo(pos: Long) = command("seek", JSONObject().put("position", pos / 1000.0))
       })
       isActive = true
@@ -88,21 +89,24 @@ class PlaybackService : Service() {
     wakeLock = (getSystemService(Context.POWER_SERVICE) as PowerManager)
       .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "burrata:playback").apply { setReferenceCounted(false) }
     startAsForeground(buildNotification())
+    registerReceiver(noisy, android.content.IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY))
     handler.post(poll)
   }
 
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
     when (intent?.action) {
-      ACTION_PLAY_PAUSE -> command(if (paused) "resume" else "pause")
-      ACTION_NEXT -> command("next")
-      ACTION_PREVIOUS -> command("previous")
+      ACTION_PLAY_PAUSE -> user(if (paused) "resume" else "pause")
+      ACTION_NEXT -> user("next")
+      ACTION_PREVIOUS -> user("previous")
     }
-    return START_STICKY
+    // Not sticky: a restart without the Activity has no live daemon generation to talk to.
+    return START_NOT_STICKY
   }
 
   override fun onDestroy() {
     handler.removeCallbacksAndMessages(null)
     thread.quitSafely()
+    try { unregisterReceiver(noisy) } catch (_: Exception) {}
     abandonFocus()
     wakeLock?.takeIf { it.isHeld }?.release()
     session.isActive = false
@@ -115,6 +119,12 @@ class PlaybackService : Service() {
   private fun discovery(): Pair<String, String>? {
     val f = File(filesDir, "data/automation.json")
     if (!f.isFile) return null
+    // Only a discovery file written by THIS process generation is trusted: after process death
+    // the old file names a dead port (possibly now owned by something else) and its bearer
+    // must never be sent anywhere.
+    val processStart = System.currentTimeMillis() -
+      (android.os.SystemClock.elapsedRealtime() - android.os.Process.getStartElapsedRealtime())
+    if (f.lastModified() < processStart - 2000) return null
     val j = JSONObject(f.readText())
     // The discovery file's url carries a path ("/automation"); the API lives at the origin.
     val u = URL(j.getString("url"))
@@ -137,6 +147,23 @@ class PlaybackService : Service() {
       root.optJSONObject("structuredContent")?.optJSONObject("result") ?: root.optJSONObject("result")
     } finally {
       conn.disconnect()
+    }
+  }
+
+  /** A deliberate user action (notification, lock screen, headset): it always wins over a pending focus resume. */
+  private fun user(action: String) {
+    handler.post {
+      pausedByFocusLoss = false
+      ducked = false
+    }
+    command(action)
+  }
+
+  private val noisy = object : android.content.BroadcastReceiver() {
+    override fun onReceive(c: Context?, i: Intent?) {
+      // Headphones unplugged / BT route lost: pause, and never auto-resume on the speaker.
+      handler.post { pausedByFocusLoss = false }
+      command("pause")
     }
   }
 
@@ -193,7 +220,8 @@ class PlaybackService : Service() {
     )
     if (playing) {
       requestFocus()
-      if (wakeLock?.isHeld == false) wakeLock?.acquire()
+      // Lease only: renewed while the position advances, so a stalled daemon cannot pin the CPU.
+      if (positionMs != lastPositionMs) { wakeLock?.acquire(2 * 60 * 1000L); lastPositionMs = positionMs }
     } else {
       if (wakeLock?.isHeld == true) wakeLock?.release()
       if (!pausedByFocusLoss) abandonFocus()

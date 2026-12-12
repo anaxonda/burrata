@@ -81,7 +81,9 @@ export async function installWebPlayer(
       timer ??= setTimeout(flush, SAVE_DELAY_MS);
     },
   });
-  const output = options.guest ? null : new OutputController({ local: backend, http, deviceId, deviceName, preferDaemon: (globalThis as { __BURRATA_NATIVE_OUTPUT__?: boolean }).__BURRATA_NATIVE_OUTPUT__ === true });
+  // The Android app: the embedded engine is the only audible output (the browser player never plays).
+  const nativeOnly = !options.guest && (globalThis as { __BURRATA_NATIVE_OUTPUT__?: boolean }).__BURRATA_NATIVE_OUTPUT__ === true;
+  const output = options.guest ? null : new OutputController({ local: backend, http, deviceId, deviceName, preferDaemon: nativeOnly });
   http.setPlayback(output ?? backend);
   // Diagnostic seam for browser qualification runs (read-only).
   (globalThis as { __burrataWebPlayer?: unknown }).__burrataWebPlayer = { diagnostics: () => backend.diagnostics(), snapshot: () => backend.snapshot() };
@@ -95,12 +97,22 @@ export async function installWebPlayer(
     } else {
       saved = (await http.callTool<SavedClientSession | null>("session_get", { deviceId }))?.session ?? null;
     }
-    if (saved && Array.isArray(saved.queue) && saved.queue.length) await backend.adopt(saved, false);
+    if (!nativeOnly && saved && Array.isArray(saved.queue) && saved.queue.length) await backend.adopt(saved, false);
   } catch {
     /* no saved session */
   }
 
-  if (output) void output.refresh().then(() => output.watchServer());
+  if (output && nativeOnly) {
+    // Attach to the native engine before any command can be accepted (a few retries: the engine
+    // may still be starting); the browser backend is never selected for playback in this mode.
+    for (let attempt = 0; attempt < 5 && (output.current as string) !== "daemon"; attempt += 1) {
+      try { await output.refresh(); } catch { /* retry */ }
+      if ((output.current as string) !== "daemon") await new Promise((resolve) => setTimeout(resolve, 400));
+    }
+    void output.watchServer();
+  } else if (output) {
+    void output.refresh().then(() => output.watchServer());
+  }
 
   return {
     backend,
@@ -114,6 +126,12 @@ export async function installWebPlayer(
         return null;
       }
     },
-    continueHere: (saved) => backend.adopt(saved.session, true),
+    continueHere: async (saved) => {
+      if (!nativeOnly || !output) return backend.adopt(saved.session, true);
+      // Native-only: hand the other device's queue to the engine, never to the browser player.
+      const s = saved.session;
+      await output.command({ action: "restore", tracks: s.queue, index: s.index, position: s.position, volume: s.volume, repeat: s.repeat, shuffle: s.shuffle });
+      await output.command({ action: "resume" });
+    },
   };
 }

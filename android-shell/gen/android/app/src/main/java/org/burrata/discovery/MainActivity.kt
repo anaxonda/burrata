@@ -11,6 +11,16 @@ import java.io.File
 import java.util.zip.ZipInputStream
 
 class MainActivity : TauriActivity() {
+  override fun onResume() {
+    super.onResume()
+    // The service is not sticky and stops itself when idle: (re)start it whenever the UI is shown.
+    try {
+      startForegroundService(android.content.Intent(this, PlaybackService::class.java))
+    } catch (e: Exception) {
+      android.util.Log.w("burrata", "playback service not started: ${e.javaClass.simpleName}")
+    }
+  }
+
   override fun onCreate(savedInstanceState: Bundle?) {
     val bg = 0xFF101412.toInt() // Burrata background, shown behind the system bars
     enableEdgeToEdge(SystemBarStyle.dark(bg), SystemBarStyle.dark(bg))
@@ -27,7 +37,6 @@ class MainActivity : TauriActivity() {
     if (android.os.Build.VERSION.SDK_INT >= 33 &&
       checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED
     ) requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 1)
-    startForegroundService(android.content.Intent(this, PlaybackService::class.java))
     window.decorView.setBackgroundColor(bg)
     // targetSdk 36 forces edge-to-edge and the WebView does not reliably report
     // env(safe-area-inset-*): inset the content view by the system bars, cutout and keyboard.
