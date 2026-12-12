@@ -6849,6 +6849,131 @@ impl Store {
         }
         tx.commit().map_err(err)
     }
+    /// What `merge_recordings(primary, [other])` will change, captured so it can be undone.
+    /// Refuses a duplicate that owns local files or confirmed sources: those are not restorable here.
+    pub fn recording_merge_snapshot(
+        &self,
+        primary_listing: &str,
+        other_listing: &str,
+    ) -> Result<serde_json::Value> {
+        let conn = self.lock_connection()?;
+        let side = |listing: &str| -> Result<serde_json::Value> {
+            let (recording, in_library): (String, bool) = conn
+                .query_row(
+                    "SELECT recording_id,in_library FROM catalog_listings WHERE id=?1",
+                    [listing],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .map_err(err)?;
+            let (favorite, disposition): (bool, Option<String>) = conn
+                .query_row(
+                    "SELECT favorite,disposition FROM recordings WHERE id=?1",
+                    [&recording],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .map_err(err)?;
+            let mut stmt = conn
+                .prepare(
+                    "SELECT collection_id,position FROM collection_members WHERE recording_id=?1",
+                )
+                .map_err(err)?;
+            let members = stmt
+                .query_map([&recording], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+                })
+                .map_err(err)?
+                .collect::<std::result::Result<Vec<_>, _>>()
+                .map_err(err)?;
+            Ok(serde_json::json!({
+                "listing": listing, "recording": recording, "inLibrary": in_library,
+                "favorite": favorite, "disposition": disposition,
+                "members": members,
+            }))
+        };
+        let other = side(other_listing)?;
+        let recording = other["recording"].as_str().unwrap_or_default().to_owned();
+        let owned: i64 = conn
+            .query_row(
+                "SELECT (SELECT COUNT(*) FROM local_assets WHERE recording_id=?1)+(SELECT COUNT(*) FROM verified_playback_sources WHERE recording_id=?1)",
+                [&recording],
+                |r| r.get(0),
+            )
+            .map_err(err)?;
+        if owned > 0 {
+            return Err("This recording has local files or confirmed sources; it is not merged automatically".into());
+        }
+        Ok(serde_json::json!({"primary": side(primary_listing)?, "other": other}))
+    }
+    /// Reverse a merge made after `recording_merge_snapshot`: the duplicate listing becomes its own
+    /// recording again with its flags and playlist positions; the survivor loses what the merge added.
+    pub fn undo_recording_merge(&self, snapshot: &serde_json::Value) -> Result<()> {
+        let text = |v: &serde_json::Value, k: &str| v[k].as_str().unwrap_or_default().to_owned();
+        let (primary, other) = (&snapshot["primary"], &snapshot["other"]);
+        let (other_listing, other_recording) = (text(other, "listing"), text(other, "recording"));
+        let primary_recording = text(primary, "recording");
+        let mut conn = self.lock_connection()?;
+        let tx = conn.transaction().map_err(err)?;
+        tx.execute(
+            "UPDATE catalog_listings SET recording_id=?2,in_library=?3 WHERE id=?1",
+            params![
+                other_listing,
+                other_recording,
+                other["inLibrary"].as_bool().unwrap_or(false)
+            ],
+        )
+        .map_err(err)?;
+        tx.execute(
+            "UPDATE recordings SET favorite=?2,disposition=?3 WHERE id=?1",
+            params![
+                other_recording,
+                other["favorite"].as_bool().unwrap_or(false),
+                other["disposition"].as_str()
+            ],
+        )
+        .map_err(err)?;
+        tx.execute(
+            "UPDATE recordings SET favorite=?2,disposition=?3 WHERE id=?1",
+            params![
+                primary_recording,
+                primary["favorite"].as_bool().unwrap_or(false),
+                primary["disposition"].as_str()
+            ],
+        )
+        .map_err(err)?;
+        tx.execute(
+            "UPDATE catalog_listings SET in_library=?2 WHERE id=?1",
+            params![
+                text(primary, "listing"),
+                primary["inLibrary"].as_bool().unwrap_or(false)
+            ],
+        )
+        .map_err(err)?;
+        let previously: Vec<String> = primary["members"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|m| m[0].as_str().map(str::to_owned))
+            .collect();
+        for member in other["members"].as_array().into_iter().flatten() {
+            let (collection, position) = (
+                member[0].as_str().unwrap_or_default(),
+                member[1].as_i64().unwrap_or(0),
+            );
+            if !previously.iter().any(|c| c == collection) {
+                tx.execute(
+                    "DELETE FROM collection_members WHERE collection_id=?1 AND recording_id=?2",
+                    params![collection, primary_recording],
+                )
+                .map_err(err)?;
+            }
+            tx.execute(
+                "INSERT OR REPLACE INTO collection_members(collection_id,recording_id,position) VALUES(?1,?2,?3)",
+                params![collection, other_recording, position],
+            )
+            .map_err(err)?;
+        }
+        tx.commit().map_err(err)
+    }
     pub fn save_chart(&self, chart: &Chart) -> Result<Chart> {
         let mut conn = self.lock_connection()?;
         let tx = conn.transaction().map_err(err)?;
