@@ -284,9 +284,17 @@ async fn direct_wiring_failure_leaves_exactly_one_shared_fallback_attempt() {
     .await
     .unwrap();
     assert!(second.is_none());
-    assert_eq!(second_resolves.load(Ordering::SeqCst), 0, "direct is tried once");
+    assert_eq!(
+        second_resolves.load(Ordering::SeqCst),
+        0,
+        "direct is tried once"
+    );
     assert_eq!(calls.load(Ordering::SeqCst), calls_before);
-    assert_eq!(trace.extraction_attempts_used(), 0, "a second direct miss spends nothing");
+    assert_eq!(
+        trace.extraction_attempts_used(),
+        0,
+        "a second direct miss spends nothing"
+    );
     let traced = trace.clone().with_event_provider("youtube");
     assert!(traced.try_spend_extraction());
     assert!(traced.try_spend_extraction());

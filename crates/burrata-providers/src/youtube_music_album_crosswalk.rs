@@ -688,7 +688,11 @@ mod tests {
     #[tokio::test]
     async fn listed_version_label_absent_from_the_request_never_maps() {
         let (_directory, store) = open();
-        let source = fake("Hits", "Artist A", &[("Opener", 180.0), ("Song (Live)", 201.0)]);
+        let source = fake(
+            "Hits",
+            "Artist A",
+            &[("Opener", 180.0), ("Song (Live)", 201.0)],
+        );
         let track = request_track("Hits", "Artist A", "Song", 2, 200.0);
         assert_eq!(ensure_mapped(&store, &source, &track).await, None);
     }
@@ -701,7 +705,9 @@ mod tests {
         let old = json!({"version": 1, "browseId": "MPREb_x", "title": "Victory Lap",
             "artist": "Nipsey Hussle", "tracks": [{"position": 1, "title": "Dedication",
             "duration": 250.0, "videoId": "vid00000001"}]});
-        store.set_provider_cache(CACHE, &album_key(&request), &old, 60).unwrap();
+        store
+            .set_provider_cache(CACHE, &album_key(&request), &old, 60)
+            .unwrap();
         assert_eq!(cached(&store, &track), Cached::Unknown);
     }
 }

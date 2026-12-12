@@ -5371,13 +5371,9 @@ async fn resolve_inner_prepared_ordinary_primary(
             // One fast retry of the explicit own source before any search,
             // with alternate yt-dlp player clients, inside the shared deadline.
             if let Some(retry_candidate) = own_youtube_retry {
-                if result
-                    .as_ref()
-                    .err()
-                    .is_some_and(|error| {
-                        own_source_fast_retry_eligible_within(error, deadline.remaining())
-                    })
-                {
+                if result.as_ref().err().is_some_and(|error| {
+                    own_source_fast_retry_eligible_within(error, deadline.remaining())
+                }) {
                     own_access_failed.store(true, std::sync::atomic::Ordering::Relaxed);
                     let budget = own_source_retry_budget(
                         deadline.remaining(),
@@ -6806,7 +6802,10 @@ where
         return Ok(None);
     };
     let stamp = acquisition.playback_provider_stamp("youtube")?;
-    if trace.direct_misses.load(std::sync::atomic::Ordering::Acquire) > 0
+    if trace
+        .direct_misses
+        .load(std::sync::atomic::Ordering::Acquire)
+        > 0
         || !trace.try_spend_extraction_for("youtube")
     {
         return Ok(None);
@@ -16121,7 +16120,10 @@ mod tests {
         let deadline = PlaybackDeadline::after(Duration::from_secs(30));
         let source = CountingAlbums(Default::default());
         // Without a locator the unknown album is looked up.
-        let _ = linked_album_audio_counterpart_with(&store, &source, &track, &settings, deadline, &trace).await;
+        let _ = linked_album_audio_counterpart_with(
+            &store, &source, &track, &settings, deadline, &trace,
+        )
+        .await;
         assert_eq!(source.0.load(std::sync::atomic::Ordering::SeqCst), 1);
         // A different, still uncached album carries a verified locator.
         let mut track = track;
@@ -16145,9 +16147,11 @@ mod tests {
             )
             .unwrap();
         let source = CountingAlbums(Default::default());
-        assert!(linked_album_audio_counterpart_with(&store, &source, &track, &settings, deadline, &trace)
-            .await
-            .is_none());
+        assert!(linked_album_audio_counterpart_with(
+            &store, &source, &track, &settings, deadline, &trace
+        )
+        .await
+        .is_none());
         assert_eq!(source.0.load(std::sync::atomic::Ordering::SeqCst), 0);
     }
 

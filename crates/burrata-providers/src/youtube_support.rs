@@ -48,8 +48,7 @@ const HELPER_PROBE_ATTEMPTS: usize = 60;
 /// Hard wall-clock limit for readiness. Each probe can itself take 2 s, so the
 /// attempt count alone is not a time bound.
 const HELPER_READY_DEADLINE: Duration = Duration::from_secs(20);
-const HELPER_STILL_STARTING: &str =
-    "BgUtils helper is still starting. Try again in a few seconds.";
+const HELPER_STILL_STARTING: &str = "BgUtils helper is still starting. Try again in a few seconds.";
 const MAX_UPSTREAM_ASSET_BYTES: usize = 120 * 1024 * 1024;
 /// Upper bound for the unpacked one-dir tree (the official Linux build is ~95 MB).
 const MAX_ONEDIR_UNPACKED_BYTES: u64 = 600 * 1024 * 1024;
@@ -3506,14 +3505,15 @@ exit "$status"
         fs::write(dir.path().join("fake-node"), "#!/bin/sh\nexec sleep 60\n").unwrap();
         let started = std::time::Instant::now();
         let error = manager
-            .ensure_provider_with_limits(
-                |_| std::future::ready(Ok(())),
-                Duration::from_millis(700),
-            )
+            .ensure_provider_with_limits(|_| std::future::ready(Ok(())), Duration::from_millis(700))
             .await
             .unwrap_err();
         assert_eq!(error, HELPER_STILL_STARTING);
-        assert!(started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "{:?}",
+            started.elapsed()
+        );
         assert_eq!(
             YouTubeSupportManager::provider_readiness_failure_category(&error),
             "ping_timeout"

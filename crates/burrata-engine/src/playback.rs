@@ -11148,7 +11148,9 @@ mod tests {
     fn only_transient_preload_failures_are_retried() {
         assert!(preload_failure_is_transient("Audio lookup timed out"));
         assert!(!preload_failure_is_transient("Cancelled"));
-        assert!(!preload_failure_is_transient("Verified source identity mismatch"));
+        assert!(!preload_failure_is_transient(
+            "Verified source identity mismatch"
+        ));
     }
 
     #[test]
