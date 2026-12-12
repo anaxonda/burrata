@@ -2,8 +2,11 @@
   import { call } from "./lib/api";
   import { transport } from "./lib/transport";
   import { inAndroidApp } from "./lib/android-app";
+  import { requestBatteryExemptionIfNeeded } from "./lib/android-folder";
+  import PairedDevices from "./PairedDevices.svelte";
   import { PORT_CHOICES, plainHttpLine, shareStatusLine, type ShareStatus } from "./lib/network-share";
   import ShareQrView from "./ShareQrView.svelte";
+  import PartySection from "./PartySection.svelte";
 
   /** Refresh period while the section is open (the certificate finishes preparing in the background). */
   let { intervalMs = 3000 }: { intervalMs?: number } = $props();
@@ -63,6 +66,7 @@
       const direct = inAndroidApp() ? (transport() as { callTool?: <T>(tool: string, args: Record<string, unknown>) => Promise<T> }).callTool : undefined;
       status = direct ? await direct.call(transport(), "set_network_share", args) as ShareStatus : await call<ShareStatus>("set_network_share", args);
       confirming = false;
+      if (enabled) requestBatteryExemptionIfNeeded();
       syncChoice(status);
     } catch (failure) {
       error = message(failure, "Could not change sharing.");
@@ -70,6 +74,19 @@
       await refresh();
     } finally {
       busy = false;
+    }
+  }
+
+  async function revoke(deviceId: string): Promise<void> {
+    busy = true;
+    error = "";
+    try {
+      await call("revoke_paired_device", { deviceId });
+    } catch (failure) {
+      error = message(failure, "Could not revoke the device.");
+    } finally {
+      busy = false;
+      await refresh();
     }
   }
 
@@ -103,6 +120,7 @@
       <button type="button" data-testid="pair-button" disabled={busy || !canPair} onclick={() => (pairing = true)}>Pair</button>
     </div>
     {#if line}<p class="settings-group-hint" role="status" data-testid="share-status-line">{line}</p>{/if}
+    <PartySection running={status.running} {busy} />
   {/if}
   {#if confirming}
     <div class="network-share-confirm" role="alertdialog" aria-labelledby="network-share-confirm-title">
@@ -111,7 +129,7 @@
         <li>This app starts a secure (HTTPS) web server, reachable only from your local network and tailnet.</li>
         <li>Nothing can connect until you pair a device with a one-time code or QR. Guests you invite to a party can search and add to the queue within limits you set, nothing else.</li>
         <li>Paired devices control this app's playback and queue and can read your library. They cannot manage or delete anything unless you separately allow remote management.</li>
-        <li>You can stop sharing any time here or from the indicator in the top bar. Sharing stops when the app closes and returns when you reopen it.</li>
+        <li>You can stop sharing any time here. Sharing stops when the app closes and returns when you reopen it.</li>
       </ul>
       <button type="button" onclick={() => void apply(true, true)} disabled={busy}>Start sharing</button>
       <button type="button" onclick={() => (confirming = false)}>Cancel</button>
@@ -123,6 +141,9 @@
     <button type="button" disabled={busy} onclick={() => void apply(false)}>Retry saving Off</button>
   {:else if !status.running && status.enabled && status.error}
     <p class="settings-error" role="alert">Could not start: {status.error}</p>
+  {/if}
+  {#if status.clients}
+    <PairedDevices clients={status.clients} {busy} onRevoke={revoke} />
   {/if}
   {#if status.running && status.error && !error && status.error !== status.plainHttp?.error}<p class="settings-error" role="alert" data-testid="share-warning">{status.error}</p>{/if}
   {#if plainLine}<p class="settings-error" role="alert" data-testid="plain-http-problem">{plainLine}</p>{/if}

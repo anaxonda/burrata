@@ -244,6 +244,10 @@
       "reason": "",
       "status": "supported"
     },
+    "delete_track_file": {
+      "reason": "",
+      "status": "supported"
+    },
     "diagnose_youtube_support": {
       "reason": "not probed here (network or host state); same shared handler as the daemon",
       "status": "supported"
@@ -640,6 +644,10 @@
       "reason": "not probed here (network or host state); same shared handler as the daemon",
       "status": "supported"
     },
+    "identify_radio_station": {
+      "reason": "",
+      "status": "supported"
+    },
     "import_local_playlist": {
       "reason": "",
       "status": "supported"
@@ -924,6 +932,10 @@
       "reason": "",
       "status": "supported"
     },
+    "poll_radio_station": {
+      "reason": "",
+      "status": "supported"
+    },
     "poll_search_source": {
       "reason": "",
       "status": "supported"
@@ -1021,6 +1033,10 @@
       "status": "supported"
     },
     "remove_directory_root": {
+      "reason": "",
+      "status": "supported"
+    },
+    "remove_download_job": {
       "reason": "",
       "status": "supported"
     },
@@ -1177,6 +1193,10 @@
       "status": "supported"
     },
     "review_recognition": {
+      "reason": "",
+      "status": "supported"
+    },
+    "revoke_paired_device": {
       "reason": "",
       "status": "supported"
     },

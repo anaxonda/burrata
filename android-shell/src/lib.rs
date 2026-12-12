@@ -5,8 +5,13 @@
 //! Debug builds also run the A1b diagnostics.
 
 mod diag;
+mod storage;
 
-use std::{path::PathBuf, sync::OnceLock, time::Duration};
+use std::{
+    path::PathBuf,
+    sync::{Arc, OnceLock},
+    time::Duration,
+};
 use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 
 static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
@@ -41,7 +46,9 @@ fn extract_ui(app: &tauri::AppHandle, ui_dir: &std::path::Path) -> Result<usize,
     let paths: Vec<String> = resolver.iter().map(|(p, _)| p.to_string()).collect();
     let mut n = 0;
     for path in paths {
-        let Some(asset) = resolver.get(path.clone()) else { continue };
+        let Some(asset) = resolver.get(path.clone()) else {
+            continue;
+        };
         let rel = path.trim_start_matches('/');
         if rel.is_empty() || rel.split('/').any(|c| c == "..") {
             continue;
@@ -56,19 +63,36 @@ fn extract_ui(app: &tauri::AppHandle, ui_dir: &std::path::Path) -> Result<usize,
     Ok(n)
 }
 
-/// Start the embedded daemon, then open the main window on its loopback address.
-async fn start_embedded(app: tauri::AppHandle) -> Result<(), String> {
-    let files = diag::files_dir();
-    let ui_dir: PathBuf = files.join("ui");
-    let n = extract_ui(&app, &ui_dir)?;
+/// Everything that must exist once per process: the UI files, managed yt-dlp and the daemon with its engine.
+async fn start_daemon(
+    app: &tauri::AppHandle,
+    files: &std::path::Path,
+    ui_dir: PathBuf,
+) -> Result<Running, String> {
+    let files = files.to_path_buf();
+
+    let n = extract_ui(app, &ui_dir)?;
     log(&format!("ui extracted: {n} files"));
 
     // Managed yt-dlp (Python zipapp via the shipped launcher): registered before the daemon so
     // acquisition finds it; kept current without an app release.
-    let native = std::env::var_os("BURRATA_NATIVE_LIB_DIR").map(PathBuf::from).unwrap_or_default();
+    let native = std::env::var_os("BURRATA_NATIVE_LIB_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_default();
     let ytdlp = burrata_providers::android_ytdlp::AndroidYtdlp::new(&files, &native);
     if cfg!(debug_assertions) {
         std::env::set_var("BURRATA_ROUTE_LOG", "1");
+        // Debug builds only: `files/debug-env` (KEY=VALUE lines, BURRATA_* keys) lets a test switch a
+        // route off, e.g. BURRATA_DIRECT_YOUTUBE=0 to force the yt-dlp fallback. Never read in release.
+        if let Ok(text) = std::fs::read_to_string(files.join("debug-env")) {
+            for line in text.lines() {
+                if let Some((k, v)) = line.split_once('=') {
+                    if k.starts_with("BURRATA_") && !k.contains("TOKEN") && !k.contains("KEY") {
+                        std::env::set_var(k.trim(), v.trim());
+                    }
+                }
+            }
+        }
     }
     // One CA bundle for every child process (yt-dlp's Python and ffmpeg's OpenSSL both read it).
     match ytdlp.ensure_ca_bundle() {
@@ -79,35 +103,49 @@ async fn start_embedded(app: tauri::AppHandle) -> Result<(), String> {
         Err(e) => log(&format!("CA bundle unavailable: {e}")),
     }
     burrata_providers::managed_youtube::initialize_global(ytdlp.clone())?;
+    let support_host: Arc<dyn burrata_service::YouTubeSupportHost> =
+        Arc::new(burrata_service::android_youtube_host::AndroidYouTubeSupport::new(ytdlp.clone()));
     tokio::spawn(async move {
         match ytdlp.health_check().await {
             Ok(v) => log(&format!("yt-dlp active: {v}")),
             Err(e) => log(&format!("yt-dlp health: {e}")),
         }
-        let client = reqwest::Client::builder().timeout(Duration::from_secs(120)).build().expect("client");
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(120))
+            .build()
+            .expect("client");
         loop {
-            match ytdlp.update(&client).await {
-                Ok(Some(v)) => log(&format!("yt-dlp updated to {v}")),
-                Ok(None) => log("yt-dlp is current"),
-                Err(e) => log(&format!("yt-dlp update: {e}")),
+            if ytdlp.auto_update() {
+                match ytdlp.update_and_note(&client).await {
+                    Ok(Some(v)) => log(&format!("yt-dlp updated to {v}")),
+                    Ok(None) => log("yt-dlp is current"),
+                    Err(e) => log(&format!("yt-dlp update: {e}")),
+                }
             }
             tokio::time::sleep(Duration::from_secs(12 * 3600)).await;
         }
     });
 
     let mut config = burrata_daemon::DaemonConfig::new(files.join("data"));
-    config.credentials = Some(burrata_daemon::credential_keystore::ExternalKeyCredentialStore::new(
-        &files,
-        &files.join("data"),
-        &std::path::PathBuf::from(
-            std::env::var("BURRATA_SECRETS_DIR").unwrap_or_else(|_| files.join("no_backup").to_string_lossy().into_owned()),
+    config.credentials = Some(
+        burrata_daemon::credential_keystore::ExternalKeyCredentialStore::new(
+            &files,
+            &files.join("data"),
+            &std::path::PathBuf::from(
+                std::env::var("BURRATA_SECRETS_DIR")
+                    .unwrap_or_else(|_| files.join("no_backup").to_string_lossy().into_owned()),
+            ),
+            std::env::var("BURRATA_CREDENTIAL_KEY").ok().as_deref(),
         ),
-        std::env::var("BURRATA_CREDENTIAL_KEY").ok().as_deref(),
-    ));
+    );
     // The key must not outlive its use: child processes (yt-dlp, ffmpeg) never see it.
     std::env::remove_var("BURRATA_CREDENTIAL_KEY");
     config.direct_youtube_streams = true;
+    config.youtube_support_host = Some(support_host);
     config.own_device_label = Some("This phone".into());
+    config.default_music_directory = Some(diag::files_dir().join("Music"));
+    // Finished downloads are moved into the public Download/Burrata folder (MediaStore).
+    config.storage_exporter = Some(Arc::new(storage::MediaStoreExporter));
     // The only web owner is this app (loopback listener, in-process pairing): it manages its own
     // device. Devices paired over the network never manage it (the share listener has its own policy).
     config.remote_manage = true;
@@ -123,22 +161,46 @@ async fn start_embedded(app: tauri::AppHandle) -> Result<(), String> {
     let daemon = burrata_daemon::start(config).await?;
     let addr = daemon.addr;
     let web = daemon.web.clone();
-    // One-time owner code; the page redeems it synchronously before the UI boots.
-    let (code, _) = daemon
-        .web
-        .invites
-        .issue(burrata_daemon::web::Role::Owner, Duration::from_secs(300), false);
     log(&format!("daemon on {addr}"));
     // Keep the daemon alive for the life of the process.
     std::mem::forget(daemon);
+    Ok(Running { addr, web })
+}
 
+/// The running daemon of this process. The process outlives the activity (playback continues after the app is
+/// swiped away from recents), so a new activity attaches a new window to it instead of starting a second daemon.
+struct Running {
+    addr: std::net::SocketAddr,
+    web: Arc<burrata_daemon::web::Web>,
+}
+static DAEMON: tokio::sync::OnceCell<Running> = tokio::sync::OnceCell::const_new();
+
+/// Start the embedded daemon, then open the main window on its loopback address.
+async fn start_embedded(app: tauri::AppHandle) -> Result<(), String> {
+    let files = diag::files_dir();
+    let ui_dir: PathBuf = files.join("ui");
+    let running = DAEMON
+        .get_or_try_init(|| start_daemon(&app, &files, ui_dir.clone()))
+        .await?;
+    let addr = running.addr;
+    let web = running.web.clone();
+    // One-time owner code; the page redeems it synchronously before the UI boots.
+    let (code, _) = web.invites.issue(
+        burrata_daemon::web::Role::Owner,
+        Duration::from_secs(300),
+        false,
+    );
     // Debug only: `scripts/dev/android-run dev` writes a Vite dev-server URL here for UI hot-reload.
     let dev_url = cfg!(debug_assertions)
         .then(|| std::fs::read_to_string(files.join("dev-ui-url")).ok())
         .flatten()
         .map(|u| u.trim().to_string())
         .filter(|u| u.starts_with("http://127.0.0.1:"));
-    let dev_origin = dev_url.as_deref().and_then(|u| u.parse::<tauri::Url>().ok()).map(|u| u.origin().ascii_serialization()).unwrap_or_default();
+    let dev_origin = dev_url
+        .as_deref()
+        .and_then(|u| u.parse::<tauri::Url>().ok())
+        .map(|u| u.origin().ascii_serialization())
+        .unwrap_or_default();
     let script = format!(
         r#"(function () {{
   try {{
@@ -154,7 +216,10 @@ async fn start_embedded(app: tauri::AppHandle) -> Result<(), String> {
   }} catch (e) {{ window.__BURRATA_PAIR_ERROR__ = String(e); }}
 }})();"#
     );
-    let url: tauri::Url = dev_url.unwrap_or_else(|| format!("http://{addr}/")).parse().map_err(|e: url::ParseError| e.to_string())?;
+    let url: tauri::Url = dev_url
+        .unwrap_or_else(|| format!("http://{addr}/"))
+        .parse()
+        .map_err(|e: url::ParseError| e.to_string())?;
     let handle = app.clone();
     let allowed: Vec<String> = vec![format!("http://{addr}"), dev_origin.clone()];
     let allowed_nav = allowed.clone();
@@ -218,6 +283,32 @@ fn log(line: &str) {
     eprintln!("{line}");
 }
 
+/// Burrata's own crates log at INFO; every dependency only at WARN (the stream cache alone writes a line
+/// per 4 KB chunk at INFO, which costs CPU and battery while a track streams).
+#[cfg(target_os = "android")]
+fn log_filter() -> android_logger::Filter {
+    let mut filter = android_logger::FilterBuilder::new();
+    filter.filter_level(log::LevelFilter::Warn);
+    for module in BURRATA_LOG_MODULES {
+        filter.filter_module(module, log::LevelFilter::Info);
+    }
+    filter.build()
+}
+
+/// The workspace crates that keep INFO logging.
+#[cfg(any(target_os = "android", test))]
+const BURRATA_LOG_MODULES: &[&str] = &[
+    "burrata_android",
+    "burrata_core",
+    "burrata_daemon",
+    "burrata_engine",
+    "burrata_keyfinder_sys",
+    "burrata_providers",
+    "burrata_remote",
+    "burrata_service",
+    "burrata_store",
+];
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     if std::env::var_os("BURRATA_FILES_DIR").is_none() {
@@ -228,6 +319,7 @@ pub fn run() {
     android_logger::init_once(
         android_logger::Config::default()
             .with_max_level(log::LevelFilter::Info)
+            .with_filter(log_filter())
             .with_tag("burrata"),
     );
     tauri::Builder::default()
@@ -245,13 +337,33 @@ pub fn run() {
                     let _ = std::fs::write(diag::files_dir().join("startup-error.txt"), e);
                 }
             });
-            if cfg!(debug_assertions) {
+            // Diagnostics (a tone, network probes) run only when asked for: debug builds with this marker file.
+            if cfg!(debug_assertions) && diag::files_dir().join("run-diagnostics").exists() {
                 runtime().spawn(async {
                     let _ = diag::run_all().await;
                 });
             }
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("error while running Burrata");
+        .build(tauri::generate_context!())
+        .expect("error while building Burrata")
+        .run(|_app, event| {
+            // The activity is gone (swiped away from recents, or finished). The event loop is about to call
+            // `std::process::exit`, whose C++ static destructors crash (SIGSEGV on a destroyed mutex) while the
+            // audio, daemon and child-process threads still run, and exiting would also stop playback. Keep this
+            // thread parked instead: the foreground playback service keeps the process alive and a new activity
+            // starts a new event loop that attaches to the same daemon. The service ends the process itself
+            // when it stops with no activity.
+            match event {
+                tauri::RunEvent::ExitRequested { api, .. } => api.prevent_exit(),
+                tauri::RunEvent::Exit =>
+                {
+                    #[cfg(target_os = "android")]
+                    loop {
+                        std::thread::park();
+                    }
+                }
+                _ => {}
+            }
+        });
 }

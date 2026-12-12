@@ -96,6 +96,8 @@ const note = { kind: "track", targetKey: "t1" };
 const UI_REQUESTS: Record<string, Record<string, unknown>> = {
   count_assets: {},
   create_share_invite: { role: "guest" },
+  revoke_paired_device: { deviceId: "d1" },
+  remove_download_job: { jobId: "j1" },
   get_network_share: {},
   create_collection: { name: "Mix" },
   delete_collection: { collectionId: "c1" },
@@ -161,6 +163,8 @@ const UI_REQUESTS: Record<string, Record<string, unknown>> = {
   cancel_download: { jobId: "j1" },
   retry_download: { jobId: "j1" },
   search_radio_stations: { query: "jazz", country: null, tag: "jazz", limit: 20 },
+  poll_radio_station: { stationId: "s1", recognize: false },
+  identify_radio_station: { stationId: "s1", captureId: null },
 };
 
 describe("command to tool table", () => {
@@ -220,6 +224,7 @@ describe("command to tool table", () => {
     expect(toolFor("find_download_candidates")!.args!(UI_REQUESTS.find_download_candidates)).toEqual({ trackId: "t1", providers: ["youtube"] });
     expect(toolFor("find_candidates")!.result!(rows)).toEqual([{ id: "a" }, { id: "b" }]);
     expect(toolFor("inspect_candidate")!.args!(UI_REQUESTS.inspect_candidate)).toMatchObject({ trackId: "t1" });
+    expect(toolFor("inspect_candidate")!.result!({ candidate: { id: "youtube:abc", provider: "youtube" } })).toEqual({ id: "youtube:abc", provider: "youtube" });
     expect(supportsOnWeb("list_jobs")).toBe(true);
   });
 
@@ -238,7 +243,7 @@ describe("command to tool table", () => {
     expect(missing.every((command) => !supportsOnWeb(command))).toBe(true);
     expect(new Set(CORE_COMMANDS).size).toBe(CORE_COMMANDS.length);
     expect(missing).toEqual([
-      "search_tracks", "enrich_search_result", "prepare_search_result_sources", "poll_radio_station",
+      "search_tracks", "enrich_search_result", "prepare_search_result_sources",
     ].sort((a, b) => CORE_COMMANDS.indexOf(a) - CORE_COMMANDS.indexOf(b)));
   });
 

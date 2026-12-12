@@ -65,6 +65,7 @@ export const EXACT_TOOLS = [
   "get_library_entity",
   "get_live_playback_estimates",
   "create_share_invite",
+  "revoke_paired_device",
   "get_loudness_settings",
   "get_network_share",
   "get_playback_snapshot",
@@ -183,9 +184,18 @@ export const COMMAND_TOOLS: Readonly<Record<string, ToolMapping>> = Object.freez
     tool: "inspect_audio_source",
     shape: "adapted",
     args: (a) => ({ trackId: (a.track as { id?: string } | undefined)?.id, candidate: a.candidate }),
+    // The tool wraps the inspected source in `{candidate}`; the picker reads the candidate itself.
+    result: (result) => (result as { candidate?: unknown } | null)?.candidate ?? result,
+  },
+  poll_radio_station: { tool: "poll_radio_station", shape: "exact" },
+  identify_radio_station: {
+    tool: "identify_radio_station",
+    shape: "adapted",
+    args: (a) => ({ stationId: a.stationId }),
   },
   cancel_download: { tool: "cancel_download", shape: "exact" },
   retry_download: { tool: "retry_download", shape: "exact" },
+  remove_download_job: { tool: "remove_download_job", shape: "exact" },
   // The tools wrap the stations in `{stations}`; the UI reads the array.
   get_radio_stations: { tool: "list_radio_stations", shape: "adapted", result: field("stations") },
   search_radio_stations: { tool: "search_radio_stations", shape: "adapted", result: field("stations") },

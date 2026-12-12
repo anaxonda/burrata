@@ -8532,8 +8532,8 @@ describe("saved recording navigation", () => {
     const instance=mount(App,{target:document.body});unmountApp=()=>{void unmount(instance);};await settle();
     document.querySelector<HTMLButtonElement>('.library-sidebar [aria-label="Settings"]')!.dispatchEvent(new MouseEvent("click",{bubbles:true}));await settle();
     [...document.querySelectorAll<HTMLButtonElement>('.settings-nav button')].find(item=>item.textContent?.trim()==="Downloads")!.click();await settle();
-    const folder=document.querySelector('input[placeholder="/home/you/Music/DJ"]') as HTMLInputElement;
-    folder.value="/unsaved/music";folder.dispatchEvent(new Event("input",{bubbles:true}));
+    // The music folder is chosen with the native picker: there is no typed draft to leak into other saves.
+    expect(document.querySelector('input[placeholder="/home/you/Music/DJ"]')).toBeNull();
     [...document.querySelectorAll<HTMLButtonElement>('.settings-nav button')].find(item=>item.textContent?.trim()==="Playback")!.click();await settle();
     expect(document.querySelector('input[type="number"][max="5000"]')).toBeNull();
     const autoPreview=document.querySelector('#auto-preview-setting') as HTMLInputElement;
@@ -8541,7 +8541,6 @@ describe("saved recording navigation", () => {
     autoPreview.click();await settle();
     const save=mocks.call.mock.calls.filter(([command])=>command==="save_settings").slice(-1)[0]!;
     expect((save[1] as {settings:Settings}).settings).toMatchObject({musicDirectory:"/saved/music",autoPreview:!autoPreviewBefore});
-    expect(folder.value).toBe("/unsaved/music");
   });
 
   it("serializes rapid individual preference saves without losing changes or a folder draft", async () => {
@@ -8562,8 +8561,6 @@ describe("saved recording navigation", () => {
     const instance = mount(App, { target: document.body }); unmountApp = () => { void unmount(instance); }; await settle();
     document.querySelector<HTMLButtonElement>('.library-sidebar [aria-label="Settings"]')!.click(); await settle();
     [...document.querySelectorAll<HTMLButtonElement>(".settings-nav button")].find(button => button.textContent?.trim() === "Downloads")!.click(); await settle();
-    const folder = document.querySelector<HTMLInputElement>('input[placeholder="/home/you/Music/DJ"]')!;
-    folder.value = "/unsaved/music"; folder.dispatchEvent(new Event("input", { bubbles: true }));
     [...document.querySelectorAll<HTMLButtonElement>(".settings-nav button")].find(button => button.textContent?.trim() === "General")!.click(); await settle();
     const theme = [...document.querySelectorAll<HTMLLabelElement>("label")].find(label => label.textContent?.trim().startsWith("Theme"))!.querySelector("select")!;
     theme.value = "light"; theme.dispatchEvent(new Event("change", { bubbles: true })); await settle();
@@ -8572,7 +8569,6 @@ describe("saved recording navigation", () => {
     expect(mocks.call.mock.calls.filter(([command]) => command === "save_settings")).toHaveLength(1);
     releaseFirst?.(); await settle(); await settle();
     expect(persisted).toMatchObject({ theme: "light", compactPlaybackBar: true, musicDirectory: "/saved/music" });
-    expect(folder.value).toBe("/unsaved/music");
   });
 
   it("opens the AcoustID connection from download settings", async () => {
@@ -8603,9 +8599,6 @@ describe("saved recording navigation", () => {
     await settle();
     [...document.querySelectorAll<HTMLButtonElement>('.settings-nav button')].find((item) => item.textContent?.trim()==="Downloads")!.click();
     await settle();
-    const folder = document.querySelector('input[placeholder="/home/you/Music/DJ"]') as HTMLInputElement;
-    folder.value = "/unsaved/music";
-    folder.dispatchEvent(new Event("input", { bubbles: true }));
     const soundcloud = document.querySelector('[aria-label="Use SoundCloud for downloads"]') as HTMLInputElement;
     soundcloud.checked = true;
     soundcloud.dispatchEvent(new Event("change", { bubbles: true }));
@@ -8615,7 +8608,6 @@ describe("saved recording navigation", () => {
     const saves = mocks.call.mock.calls.filter(([command]) => command === "save_settings");
     expect(saves.every(([, args]) => (args as { settings: Settings }).settings.musicDirectory === "/saved/music")).toBe(true);
     expect((saves.slice(-1)[0]![1] as { settings: Settings }).settings).toMatchObject({ musicDirectory: "/saved/music", preferredDownloadSource: "soundcloud", downloadFallbackEnabled: true, downloadFallbackSources: ["youtube"] });
-    expect(folder.value).toBe("/unsaved/music");
     expect(document.body.textContent).toContain("Preferred download source saved: SoundCloud.");
   });
 
@@ -13869,9 +13861,7 @@ describe("narrow phone navigation", () => {
   });
   const pinnedLabels = () => [...document.querySelectorAll(".phone-tabs .phone-tab")].map(tab => tab.getAttribute("aria-label"));
   async function openPhoneSettings() {
-    document.querySelector<HTMLButtonElement>('.phone-tabs [aria-label="More"]')!.click();
-    await settle();
-    document.querySelector<HTMLButtonElement>(".drawer-open .phone-more-settings")!.click();
+    document.querySelector<HTMLButtonElement>('.phone-tabs [aria-label="Settings"]')!.click();
     await settle();
   }
   const tabBox = (label: string) => document.querySelector<HTMLInputElement>(`.phone-tab-editor input[aria-label="${label}"]`)!;
@@ -13890,22 +13880,22 @@ describe("narrow phone navigation", () => {
     await mountPhone();
     await openPhoneSettings();
     expect(document.querySelector(".phone-tab-editor")).not.toBeNull();
-    for (const fixedLabel of ["Library", "Search", "More"]) expect(tabBox(fixedLabel).disabled, fixedLabel).toBe(true);
+    for (const fixedLabel of ["Library", "Search", "Settings"]) expect(tabBox(fixedLabel).disabled, fixedLabel).toBe(true);
     tabBox("Queue").click(); await settle();
     tabBox("History").click(); await settle();
-    expect(pinnedLabels()).toEqual(["Library", "Search", "Queue", "History", "More"]);
-    expect(JSON.parse(localStorage.getItem("burrata.phone.tabs")!).map((tab: { id: string }) => tab.id)).toEqual(["library", "search", "queue", "history", "more"]);
+    expect(pinnedLabels()).toEqual(["Library", "Search", "Queue", "History", "Settings"]);
+    expect(JSON.parse(localStorage.getItem("burrata.phone.tabs")!).map((tab: { id: string }) => tab.id)).toEqual(["library", "search", "queue", "history", "settings"]);
     expect(tabBox("Notes").disabled).toBe(true);
     expect(document.querySelector(".phone-tab-editor")?.textContent).toContain("Five tabs is the limit");
     tabBox("Queue").click(); await settle();
-    expect(pinnedLabels()).toEqual(["Library", "Search", "History", "More"]);
+    expect(pinnedLabels()).toEqual(["Library", "Search", "History", "Settings"]);
     expect(tabBox("Notes").disabled).toBe(false);
     localStorage.removeItem("burrata.phone.tabs");
   });
   it("migrates saved pins: list pins stay, item pins go", async () => {
     localStorage.setItem("burrata.phone.tabs", JSON.stringify([...defaultTabsForTest.slice(0, 2), { id: "playlist:abc", label: "Road trip" }, { id: "history", label: "History" }, defaultTabsForTest[2]]));
     await mountPhone();
-    expect(pinnedLabels()).toEqual(["Library", "Search", "History", "More"]);
+    expect(pinnedLabels()).toEqual(["Library", "Search", "History", "Settings"]);
     localStorage.removeItem("burrata.phone.tabs");
   });
   it("opens the queue from a Queue tab as a page of phone rows", async () => {
@@ -13996,9 +13986,11 @@ describe("narrow phone navigation", () => {
       document.querySelector<HTMLButtonElement>('[aria-label="Close download activity"]')!.click();
       await settle();
       expect(document.querySelector(".phone-library-home")).not.toBeNull();
-      document.querySelector<HTMLButtonElement>(".phone-notice")!.click();
+      document.querySelector<HTMLButtonElement>(".failed-notice-open")!.click();
       await settle();
-      expect(calls.filter(call => call.name === "retry_download")).toEqual([{ name: "retry_download", arguments: { jobId: "failed" } }]);
+      expect(document.querySelectorAll(".download-activity .server-download")).toHaveLength(2);
+      expect(document.querySelector(".failed-notice")).toBeNull();
+      expect(calls.filter(call => call.name === "retry_download")).toEqual([]);
       window.dispatchEvent(new Event("focus"));
       await settle();
       expect(mocks.call.mock.calls.map(([name]) => name)).not.toContain("check_downloads_page");
@@ -14024,12 +14016,17 @@ describe("narrow phone navigation", () => {
     await settle();
     expect(document.querySelector(".phone-library-home")).not.toBeNull();
     expect(homeRow("Tracks").classList.contains("last-opened")).toBe(true);
-    document.querySelector<HTMLButtonElement>('.phone-tabs [aria-label="More"]')!.click();
+    expect(document.querySelector('.phone-tabs [aria-label="More"]')).toBeNull();
+    document.querySelector<HTMLButtonElement>('.phone-tabs [aria-label="Settings"]')!.click();
     await settle();
-    const more = document.querySelector(".drawer-open .phone-more-groups")!;
-    expect(more.querySelector("h3")).toBeNull();
-    expect([...more.querySelectorAll("button")].map(b => b.children[1].textContent)).toEqual(["Settings", "Connections", "Share on network · Off", "Party", "About / updates"]);
-    more.querySelector<HTMLButtonElement>(".phone-more-settings")!.click();
+    expect(document.querySelector(".settings")).not.toBeNull();
+    // The top-left arrow is available in Settings (it returns to the tab Settings was opened from).
+    const back = document.querySelector<HTMLButtonElement>('main > header [aria-label="Go back"]')!;
+    expect(back.disabled).toBe(false);
+    document.querySelector<HTMLButtonElement>('.phone-tabs [aria-label="Library"]')!.click();
+    await settle();
+    expect(document.querySelector(".settings")).toBeNull();
+    document.querySelector<HTMLButtonElement>('.phone-tabs [aria-label="Settings"]')!.click();
     await settle();
     tabBox("Radio stations").click();
     await settle();
@@ -14049,7 +14046,7 @@ describe("narrow phone navigation", () => {
     eventHandlers.get("youtube-support-state")!({ event: "youtube-support-state", id: 1, payload: { updateAvailable: true } });
     await tick();
     expect(document.querySelector(".phone-notice")?.textContent).toContain("Update ready");
-    expect(document.querySelector(".phone-more-about .settings-badge")).not.toBeNull();
+    expect(document.querySelector('.phone-tabs [aria-label="Settings"] .phone-tab-badge')).not.toBeNull();
   });
   it("swipes between recordings and opens the player with a heart beside the title", async () => {
     nativePlaybackSnapshot = makeNativeSnapshot({
@@ -14079,11 +14076,14 @@ describe("narrow phone navigation", () => {
     }));
     await mountPhone();
     expect(homeRow("Downloaded").textContent).toContain("1 running");
-    const retry = document.querySelector<HTMLButtonElement>(".phone-notice")!;
-    expect(retry.textContent).toContain("1 track failed");
-    retry.click();
+    const notice = document.querySelector<HTMLElement>(".failed-notice")!;
+    expect(notice.textContent).toContain("1 download failed");
+    // Dismissing marks the failure as seen: the notice never returns, the Downloaded badge stays.
+    notice.querySelector<HTMLButtonElement>(".failed-notice-close")!.click();
     await settle();
-    expect(mocks.call).toHaveBeenCalledWith("retry_download", { jobId: "failed" });
-    expect(mocks.call).not.toHaveBeenCalledWith("retry_download", { jobId: "downloading" });
+    expect(document.querySelector(".failed-notice")).toBeNull();
+    expect(homeRow("Downloaded").textContent).toContain("1 failed");
+    expect(localStorage.getItem("burrata.failedDownloadsSeen.v1")).toContain("failed");
+    expect(mocks.call).not.toHaveBeenCalledWith("retry_download", expect.anything());
   });
 });

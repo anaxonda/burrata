@@ -226,11 +226,15 @@ fn named_publish(
     };
     owned()?;
     let part = seal(&tmp).ok();
+    let renamed = std::cell::Cell::new(false);
     let result = (|| {
         checkpoint(part.as_ref().map(|s| s.linked_into(parent)).transpose()?)?;
         owned()?;
-        match fs::hard_link(&tmp, target) {
-            Ok(()) => Ok(true),
+        match name_new(&tmp, target) {
+            Ok(moved) => {
+                renamed.set(moved);
+                Ok(true)
+            }
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(false),
             Err(e) => Err(fail(e)),
         }
@@ -238,8 +242,11 @@ fn named_publish(
     if matches!(result, Ok(true)) {
         sync_dir(parent)?;
     }
-    owned()?;
-    remove_staging_entry(&tmp, part.as_ref(), expected)?;
+    // Where the copy was renamed into place (Android) there is no second name left to clean up.
+    if !renamed.get() {
+        owned()?;
+        remove_staging_entry(&tmp, part.as_ref(), expected)?;
+    }
     fs::remove_dir(&private).map_err(fail)?;
     sync_dir(parent)?;
     let published = result?;
@@ -252,6 +259,26 @@ fn named_publish(
 pub fn copy(source: &Path, target: &Path, expected: &str) -> Result<bool, String> {
     regular(source)?.ok_or("Missing source")?;
     publish(File::open(source).map_err(fail)?, target, expected)
+}
+
+/// Give the verified copy its final name without replacing anything. Returns true when the copy itself was
+/// renamed (so the staging name is gone). Android's SELinux policy denies hard links in app storage, so
+/// there the final name is taken by renaming after a check that nothing occupies it.
+fn name_new(tmp: &Path, target: &Path) -> io::Result<bool> {
+    #[cfg(target_os = "android")]
+    {
+        match fs::symlink_metadata(target) {
+            Ok(_) => return Err(io::ErrorKind::AlreadyExists.into()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+        fs::rename(tmp, target)?;
+        Ok(true)
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        fs::hard_link(tmp, target).map(|()| false)
+    }
 }
 
 fn private_dir(path: &Path) -> Result<(), String> {

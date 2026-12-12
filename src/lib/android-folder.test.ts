@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { androidFolderPickerAvailable, pickAndroidFolder, treeIdToPath } from "./android-folder";
+import { androidFolderPickerAvailable, pickAndroidFolder, requestBatteryExemptionIfNeeded, treeIdToPath } from "./android-folder";
 
 describe("android folder picker bridge", () => {
   it("is unavailable without the native bridge", async () => {
@@ -31,5 +31,15 @@ describe("android folder picker bridge", () => {
     const host: Parameters<typeof pickAndroidFolder>[0] = {};
     host.BurrataAndroid = { pickFolder: vi.fn(() => queueMicrotask(() => host.__burrataFolderPicked?.("!all-files"))) };
     await expect(pickAndroidFolder(host)).rejects.toThrow(/all-files/);
+  });
+});
+
+describe("battery exemption request", () => {
+  it("asks only when not exempt yet, and never throws", () => {
+    const ask = vi.fn();
+    requestBatteryExemptionIfNeeded({ BurrataAndroid: { batteryExempt: () => false, requestBatteryExemption: ask } });
+    requestBatteryExemptionIfNeeded({ BurrataAndroid: { batteryExempt: () => true, requestBatteryExemption: ask } });
+    requestBatteryExemptionIfNeeded({});
+    expect(ask).toHaveBeenCalledTimes(1);
   });
 });

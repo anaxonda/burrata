@@ -80,12 +80,11 @@ describe("OutputSelector", () => {
   });
 });
 
-it("opens the phone output sheet with only Burrata targets and sharing actions", () => {
+it("opens the phone output sheet with only playback outputs (no sharing or party entries)", () => {
   const output = fakeOutput({ available: true, serverName: "Studio" });
-  const onSharing = vi.fn();
-  mounted = mount(PhoneOutput, { target: document.body, props: { output, sharing: "sharing", onSharing } });
+  mounted = mount(PhoneOutput, { target: document.body, props: { output } });
   flushSync();
-  const chip = document.querySelector<HTMLButtonElement>(".device-chip.sharing")!;
+  const chip = document.querySelector<HTMLButtonElement>(".device-chip")!;
   expect(chip.textContent?.trim()).toBe("");
   expect(chip.title).toBe("This device");
   chip.click(); flushSync();
@@ -94,14 +93,12 @@ it("opens the phone output sheet with only Burrata targets and sharing actions",
   (select as HTMLSelectElement).value = "daemon";
   select.dispatchEvent(new Event("change", { bubbles: true })); flushSync();
   expect(chip.title).toBe("Studio");
-  expect(document.querySelector("dialog")?.textContent).toContain("Share on network");
-  [...document.querySelectorAll("dialog button")].find(button => button.textContent === "Start party")!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-  expect(onSharing).toHaveBeenCalled();
+  expect(document.querySelector("dialog")?.textContent).not.toMatch(/Share on network|party/i);
 });
 
 it.each(["This phone", "This computer"])("uses the own-device label %s in the tooltip and output sheet", ownDevice => {
   const output = fakeOutput({ available: true, serverName: "Burrata server", ownDevice }, "daemon");
-  mounted = mount(PhoneOutput, { target: document.body, props: { output, sharing: "off", onSharing: vi.fn() } });
+  mounted = mount(PhoneOutput, { target: document.body, props: { output } });
   flushSync();
   const chip = document.querySelector<HTMLButtonElement>(".device-chip")!;
   expect(chip.title).toBe(ownDevice);

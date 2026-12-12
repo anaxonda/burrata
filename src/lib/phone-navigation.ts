@@ -6,7 +6,7 @@ export const sections = {
 export type Section = keyof typeof sections;
 export const sectionIds = Object.keys(sections) as Section[];
 export const defaults = [
-  { id: "library", label: "Library" }, { id: "search", label: "Search" }, { id: "more", label: "More" },
+  { id: "library", label: "Library" }, { id: "search", label: "Search" }, { id: "settings", label: "Settings" },
 ];
 /** Bottom-bar tab. Library, Search and the Settings/More tab are fixed; the rest are chosen in Settings → Tab bar. */
 export type PhoneTab = { id: string; label: string };
@@ -33,14 +33,15 @@ export function readTabs(): PhoneTab[] {
     const seen = new Set<string>();
     const tabs: PhoneTab[] = [];
     for (const item of saved) {
-      const id = item?.id;
+      // "More" was replaced by Settings: carry an old tab list over.
+      const id = item?.id === "more" ? "settings" : item?.id;
       if (typeof id !== "string" || seen.has(id)) continue;
       const base = defaults.find(tab => tab.id === id) ?? (id === "settings" ? { id, label: "Settings" } : optionalTabs.find(tab => tab.id === id));
       if (!base) continue;
       seen.add(id);
       tabs.push(base);
     }
-    if (!seen.has("library") || !seen.has("search") || !(seen.has("more") || seen.has("settings"))) return defaults;
+    if (!seen.has("library") || !seen.has("search") || !seen.has("settings")) return defaults;
     return tabs.slice(0, MAX_TABS);
   } catch { /* Invalid or unavailable device storage. */ }
   return defaults;

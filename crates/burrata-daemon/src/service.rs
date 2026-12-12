@@ -243,7 +243,10 @@ impl Handler for DaemonService {
                 "set_network_share" if self.share_manager.get().is_some() => {
                     self.share_manager.get().unwrap().set(&arguments).await
                 }
-                "get_network_share" | "create_share_invite" | "set_network_share" => {
+                "get_network_share"
+                | "create_share_invite"
+                | "set_network_share"
+                | "revoke_paired_device" => {
                     crate::embedded::share_tool(self.share.get(), &spec.name, &arguments)
                 }
                 // Observes the engine, the store and the playback frontend,
