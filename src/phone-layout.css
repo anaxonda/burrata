@@ -547,15 +547,15 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 .app-shell.phone > main:has(.playlist-pinned-tools) > header .header-new-playlist { display: none; }
 .app-shell.phone .phone-page-list { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: 0 12px; }
 /* Long playlist and station names wrap inside the row; the count stays visible at the right. */
-.app-shell.phone .phone-page-list button > span { flex: 1 1 0; min-width: 0; white-space: normal; overflow-wrap: anywhere; }
-.app-shell.phone .phone-page-list button > small { flex: none; }
-.app-shell.phone .phone-page-list button {
+.app-shell.phone .phone-page-list > button > span { flex: 1 1 0; min-width: 0; white-space: normal; overflow-wrap: anywhere; }
+.app-shell.phone .phone-page-list > button > small { flex: none; }
+.app-shell.phone .phone-page-list > button {
   display: flex; align-items: center; justify-content: space-between; gap: 12px;
   width: 100%; padding: 12px; background: transparent; text-align: left;
   border: 0; border-bottom: 1px solid var(--line); border-radius: 0; box-shadow: none;
 }
 .app-shell.phone .phone-page-list small { color: var(--muted); }
-.app-shell.phone .phone-page-list button:first-child { color: var(--accent); }
+.app-shell.phone .phone-page-list > button:first-child { color: var(--accent); }
 .app-shell.phone .phone-actions {
   position: fixed; inset: auto 0 0; margin: 0 auto; width: 100%; box-sizing: border-box;
   padding: 16px 20px calc(12px + env(safe-area-inset-bottom, 0px)); max-height: 85dvh;

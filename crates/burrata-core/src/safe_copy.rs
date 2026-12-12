@@ -301,8 +301,14 @@ fn handle_hash(file: &mut File) -> Result<String, String> {
 
 pub fn sync_tree(dir: &Path) -> Result<(), String> {
     directory(dir, false)?;
-    for p in dir.ancestors() {
-        sync_dir(p)?;
+    for (depth, p) in dir.ancestors().enumerate() {
+        match sync_dir(p) {
+            Ok(()) => {}
+            // Above the app's own storage (Android: /data/user/0, /data, /) directories cannot be opened;
+            // everything the app owns has been synced by then.
+            Err(e) if depth > 0 && e == "permission denied" => break,
+            Err(e) => return Err(e),
+        }
     }
     Ok(())
 }

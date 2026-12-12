@@ -70,8 +70,24 @@ impl ExportHook {
 
     /// Export one staged file. Returns the new library path, or an error that leaves everything as it was.
     pub fn export_one(&self, path: &Path) -> Result<Option<String>, String> {
-        let Ok(relative) = path.strip_prefix(&self.staging_root) else {
-            return Ok(None);
+        // The app's files directory is reachable under more than one name (/data/user/0 and /data/data on
+        // Android), so compare real paths when the names differ.
+        let relative_owned;
+        let relative = match path.strip_prefix(&self.staging_root) {
+            Ok(relative) => relative,
+            Err(_) => {
+                let (Ok(real_root), Ok(real_path)) = (
+                    std::fs::canonicalize(&self.staging_root),
+                    std::fs::canonicalize(path),
+                ) else {
+                    return Ok(None);
+                };
+                let Ok(relative) = real_path.strip_prefix(&real_root) else {
+                    return Ok(None);
+                };
+                relative_owned = relative.to_path_buf();
+                &relative_owned
+            }
         };
         let old = path.to_string_lossy().into_owned();
         let Some(asset) = self.store.get_asset_by_path(&old)? else {

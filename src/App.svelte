@@ -1,4 +1,8 @@
 <script lang="ts">
+  import { directStationLogo, radioCover, resolveStationLogo } from "./lib/radio-station-art";
+  import PhoneListRow from "./PhoneListRow.svelte";
+  import StationLogo from "./StationLogo.svelte";
+  import { radioSecondary } from "./lib/phone-list";
   let { startupWarning = "", startupBackupReads }: {
     startupWarning?: string;
     startupBackupReads?: BackupStartupReads;
@@ -8625,17 +8629,22 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     const station = playingRadioStation;
     // Resolved whenever a station plays: full screen uses it as the cover and the
     // mini player falls back to it when the listed favicon fails.
-    if (!station || !desktop()) return;
+    if (!station) return;
     if (untrack(() => radioLargeArtwork?.stationId === station.id)) return;
     const stationId = station.id;
     radioLargeArtwork = { stationId, url: null };
-    void call<string | null>("resolve_radio_station_artwork_large", { stationId }).then(url => {
-      if (radioLargeArtwork?.stationId === stationId) radioLargeArtwork = { stationId, url: typeof url === "string" && url.startsWith("data:image/") ? url : null };
-    }).catch(() => {});
+    // A larger image when the station has one, else its regular logo (both resolved by the host, so a
+    // plain-http logo still shows); the player draws a placeholder only when neither exists.
+    void call<string | null>("resolve_radio_station_artwork_large", { stationId })
+      .then(url => (typeof url === "string" && url.startsWith("data:image/") ? url : resolveStationLogo(stationId)))
+      .catch(() => resolveStationLogo(stationId))
+      .then(url => {
+        if (radioLargeArtwork?.stationId === stationId) radioLargeArtwork = { stationId, url: typeof url === "string" && url.startsWith("data:image/") ? url : null };
+      }).catch(() => {});
   });
   const radioStationCover = $derived(playingRadioStation && radioLargeArtwork?.stationId === playingRadioStation.id && !currentRadioSong?.artworkUrl && !activeDetectedArtwork
     && !((playingTrack?.provenance as { radioMetadata?: { artworkUrl?: string | null } } | undefined)?.radioMetadata?.artworkUrl)
-    ? radioLargeArtwork.url : null);
+    ? radioCover({ stationLogo: radioLargeArtwork.url }) : null);
   const playingRadioStationName = $derived.by(() => {
     if (!liveRadioPlayback) return "";
     const provenance = playingTrack?.provenance as {radioStationName?:string} | undefined;
@@ -8648,7 +8657,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       providerId: station.id,
       title: station.name,
       artist: station.provider === "radio_paradise" ? "Radio Paradise" : "Internet radio",
-      artworkUrl: station.faviconUrl ?? undefined,
+      artworkUrl: directStationLogo(station.faviconUrl) || undefined,
       sourceUrl: station.homepageUrl ?? station.sourceUrl,
       favorite: false,
       provenance: { stationId: station.id, radioStreamUrl: station.streamUrl, sourceKind: "radio" },
@@ -10904,7 +10913,9 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       <section class="phone-page-list" aria-label="Radio stations">
         <button onclick={() => showAddRadio = true}>＋ Add station</button>
         {#each radioStations as station (station.id)}
-          <button onclick={() => selectRadioStation(station)}><span>{station.name}</span></button>
+          <PhoneListRow title={station.name} subtitle={radioSecondary(station)} active={playingRadioStationId === station.id} onclick={() => selectRadioStation(station)}>
+            {#snippet art()}<StationLogo stationId={station.id} favicon={station.faviconUrl} />{/snippet}
+          </PhoneListRow>
         {/each}
       </section>
     {:else if view === "artist"}
