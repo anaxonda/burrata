@@ -113,6 +113,10 @@ async fn ui_requests_reach_the_service_alike_through_http_and_in_process() {
     let (web, desktop) = (Side::start(&library).await, Side::start(&library).await);
     let mut checked = 0;
     for (command, entry) in fixtures["commands"].as_object().unwrap() {
+        // Commands that reach a provider over the network are covered by the web-transport test only.
+        if entry["network"] == json!(true) {
+            continue;
+        }
         let tool = entry["tool"].as_str().unwrap();
         let kinds: Vec<(&str, Value)> = if entry["perTrack"] == json!(true) {
             tracks.iter().map(|(k, v)| (k.as_str(), v.clone())).collect()
@@ -136,7 +140,7 @@ async fn ui_requests_reach_the_service_alike_through_http_and_in_process() {
             checked += 1;
         }
     }
-    assert!(checked >= 25, "{checked}");
+    assert!(checked >= 21, "{checked}");
     // The playlist edits must have left the same entries behind.
     let entries = |side: &Side| -> Vec<String> {
         side.daemon.service.ctx.store.list_tracks("collection", Some(&side.playlist)).unwrap().into_iter().map(|t| t.id).collect()

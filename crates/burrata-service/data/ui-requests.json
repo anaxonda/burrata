@@ -10,7 +10,9 @@
       "title": "Library Song",
       "durationSeconds": 200.0,
       "provenance": {},
-      "album": "Record"
+      "album": "Record",
+      "favorite": false,
+      "localAvailability": "none"
     },
     "catalog": {
       "id": "bandcamp:cat1",
@@ -22,7 +24,9 @@
       "durationSeconds": 180.0,
       "provenance": {},
       "album": "Catalog Record",
-      "isrc": "USRC17607839"
+      "isrc": "USRC17607839",
+      "favorite": false,
+      "localAvailability": "none"
     },
     "radio": {
       "id": "radio_song:abc",
@@ -37,7 +41,9 @@
           "stationId": "main"
         }
       },
-      "album": "Ophelia"
+      "album": "Ophelia",
+      "favorite": false,
+      "localAvailability": "none"
     },
     "local": {
       "id": "local:a1",
@@ -51,7 +57,8 @@
       "provenance": {},
       "album": "Local Record",
       "localPath": "/music/Local.flac",
-      "localAvailability": "available"
+      "localAvailability": "available",
+      "favorite": false
     }
   },
   "candidate": {
@@ -109,7 +116,8 @@
       "args": {
         "track": "$track",
         "requestId": "r1"
-      }
+      },
+      "network": true
     },
     "add_to_collection": {
       "tool": "add_to_collection",

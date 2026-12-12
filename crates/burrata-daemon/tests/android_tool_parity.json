@@ -172,6 +172,10 @@
       "reason": "",
       "status": "supported"
     },
+    "catalog_search_verified_playback_links": {
+      "reason": "",
+      "status": "supported"
+    },
     "check_dependencies": {
       "reason": "",
       "status": "supported"
@@ -296,6 +300,10 @@
       "reason": "",
       "status": "supported"
     },
+    "enrich_search_result": {
+      "reason": "",
+      "status": "supported"
+    },
     "enrich_youtube_track": {
       "reason": "",
       "status": "supported"
@@ -373,6 +381,10 @@
       "status": "supported"
     },
     "get_automation_audit": {
+      "reason": "",
+      "status": "supported"
+    },
+    "get_autotag_settings": {
       "reason": "",
       "status": "supported"
     },
@@ -696,6 +708,10 @@
       "reason": "",
       "status": "supported"
     },
+    "inspect_youtube_source": {
+      "reason": "",
+      "status": "supported"
+    },
     "interact_queue_ui": {
       "reason": "interact_queue_ui (it drives the desktop window) is not available in the headless daemon",
       "status": "unsupported"
@@ -706,6 +722,10 @@
     },
     "lidarr_album_status": {
       "reason": "not probed here (network or host state); same shared handler as the daemon",
+      "status": "supported"
+    },
+    "list_artist_local_assets_page": {
+      "reason": "",
       "status": "supported"
     },
     "list_assets": {
@@ -796,6 +816,10 @@
       "reason": "",
       "status": "supported"
     },
+    "list_release_owned_tracks": {
+      "reason": "",
+      "status": "supported"
+    },
     "list_remote_playlist_bindings": {
       "reason": "",
       "status": "supported"
@@ -832,6 +856,10 @@
       "reason": "",
       "status": "supported"
     },
+    "load_youtube_video_description": {
+      "reason": "",
+      "status": "supported"
+    },
     "locate_missing_track_file": {
       "reason": "",
       "status": "supported"
@@ -841,6 +869,14 @@
       "status": "supported"
     },
     "lookup_recording_artwork": {
+      "reason": "",
+      "status": "supported"
+    },
+    "match_artist_playback_sources": {
+      "reason": "",
+      "status": "supported"
+    },
+    "migrate_radio_songs": {
       "reason": "",
       "status": "supported"
     },
@@ -944,6 +980,10 @@
       "reason": "",
       "status": "supported"
     },
+    "prepare_search_result_sources": {
+      "reason": "",
+      "status": "supported"
+    },
     "prepare_spotify_recording_crosswalk": {
       "reason": "",
       "status": "supported"
@@ -1024,11 +1064,19 @@
       "reason": "",
       "status": "supported"
     },
+    "remote_playlist_connection_status": {
+      "reason": "",
+      "status": "supported"
+    },
     "remove_directory_root": {
       "reason": "",
       "status": "supported"
     },
     "remove_from_collection": {
+      "reason": "",
+      "status": "supported"
+    },
+    "remove_library_entity_save": {
       "reason": "",
       "status": "supported"
     },
@@ -1116,6 +1164,10 @@
       "reason": "",
       "status": "supported"
     },
+    "resolve_radio_song": {
+      "reason": "",
+      "status": "supported"
+    },
     "resolve_radio_station_artwork": {
       "reason": "",
       "status": "supported"
@@ -1188,8 +1240,20 @@
       "reason": "not probed here (network or host state); same shared handler as the daemon",
       "status": "supported"
     },
+    "save_autotag_settings": {
+      "reason": "",
+      "status": "supported"
+    },
     "save_connections": {
       "reason": "not probed here (network or host state); same shared handler as the daemon",
+      "status": "supported"
+    },
+    "save_library_album": {
+      "reason": "",
+      "status": "supported"
+    },
+    "save_library_artist": {
+      "reason": "",
       "status": "supported"
     },
     "save_library_connectors": {
@@ -1282,6 +1346,10 @@
     },
     "set_backup_schedule": {
       "reason": "not probed here (network or host state); same shared handler as the daemon",
+      "status": "supported"
+    },
+    "set_disposition": {
+      "reason": "",
       "status": "supported"
     },
     "set_download_layout": {
