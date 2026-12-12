@@ -57,8 +57,23 @@ cfg=(--prefix="$work/ffinst" --enable-cross-compile --target-os=android --arch=a
   --extra-cflags="-I$prefix/include" --extra-ldflags="-L$prefix/lib -pie -Wl,-z,max-page-size=16384")
 ( cd "$work/ffmpeg" && ./configure "${cfg[@]}" >"$work/ffmpeg-configure.log" 2>&1 || { tail -30 "$work/ffmpeg-configure.log"; exit 1; }
   grep -Eq "^License: (LGPL|nonfree)" ffbuild/config.log 2>/dev/null || true
-  make -j"$jobs" ffmpeg ffprobe >/dev/null && cp ffmpeg "$out/libffmpeg.so" && cp ffprobe "$out/libffprobe.so" )
+  make -j"$jobs" ffmpeg ffprobe >/dev/null && make install >/dev/null && cp ffmpeg "$out/libffmpeg.so" && cp ffprobe "$out/libffprobe.so" )
 "$STRIP" --strip-unneeded "$out/libffmpeg.so" "$out/libffprobe.so"
+
+# --- libfpcalc.so: Chromaprint (pinned, LGPL/MIT) + a small CLI against the same libav* build ---
+cpv="$(lock "d['fpcalc']['version']")"
+cp_tar="$(fetch chromaprint "$(lock "d['fpcalc']['upstream']")" "$(lock "d['fpcalc']['sha256']")")"; unpack chromaprint "$cp_tar"
+cmake -S "$work/chromaprint" -B "$work/chromaprint-build" -G "Unix Makefiles" \
+  -DCMAKE_TOOLCHAIN_FILE="$NDK_HOME/build/cmake/android.toolchain.cmake" -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-$API \
+  -DCMAKE_BUILD_TYPE=Release -DBUILD_TOOLS=OFF -DBUILD_TESTS=OFF -DBUILD_SHARED_LIBS=OFF -DFFT_LIB=kissfft \
+  -DCMAKE_INSTALL_PREFIX="$work/cpinst" >"$work/chromaprint-configure.log" 2>&1 || { tail -20 "$work/chromaprint-configure.log"; exit 1; }
+cmake --build "$work/chromaprint-build" -j"$jobs" --target install >/dev/null
+export PKG_CONFIG_PATH="$work/ffinst/lib/pkgconfig:$prefix/lib/pkgconfig"
+"$CXX" -O2 -std=c++17 -fPIE -pie -static-libstdc++ -Wl,-z,max-page-size=16384 \
+  -I"$work/cpinst/include" $(pkg-config --static --cflags libavformat libavcodec libswresample libavutil) \
+  "$here/android-shell/native/fpcalc_android.cpp" -o "$out/libfpcalc.so" \
+  -L"$work/cpinst/lib" -lchromaprint $(pkg-config --static --libs libavformat libavcodec libswresample libavutil) -lm
+"$STRIP" --strip-unneeded "$out/libfpcalc.so"
 license="$(grep -E "^License:" "$work/ffmpeg-configure.log" | head -1 || true)"
 case "$license" in "License: LGPL"*) ;; *) echo "unexpected license (must be LGPL-only): $license" >&2; exit 1;; esac
 sum() { sha256sum "$1" | cut -d' ' -f1; }
