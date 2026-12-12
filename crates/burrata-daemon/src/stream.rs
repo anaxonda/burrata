@@ -98,7 +98,7 @@ pub struct StreamLimits {
     per_window: u32,
     windows: Mutex<HashMap<String, (Instant, u32)>>,
     tmp_dir: PathBuf,
-    client: reqwest::Client,
+    policy: crate::net_policy::NetPolicy,
 }
 
 impl StreamLimits {
@@ -114,12 +114,14 @@ impl StreamLimits {
             per_window,
             windows: Mutex::new(HashMap::new()),
             tmp_dir,
-            client: reqwest::Client::builder()
-                .connect_timeout(Duration::from_secs(10))
-                .redirect(reqwest::redirect::Policy::limited(5))
-                .build()
-                .expect("stream http client"),
+            policy: crate::net_policy::NetPolicy::default(),
         }
+    }
+
+    /// Replace the destination policy (tests inject a fake resolver).
+    pub fn with_policy(mut self, policy: crate::net_policy::NetPolicy) -> Self {
+        self.policy = policy;
+        self
     }
 
     /// Count one request; the seconds to wait when the window is full.
@@ -850,14 +852,12 @@ async fn serve_direct(
             url,
             headers: upstream_headers,
         } => {
-            let mut request = service.stream.client.get(url);
-            for (name, value) in upstream_headers {
-                request = request.header(name.as_str(), value.as_str());
-            }
-            if let Some(range) = range {
-                request = request.header(header::RANGE, range);
-            }
-            let upstream = match request.send().await {
+            let upstream = match service
+                .stream
+                .policy
+                .get(url, upstream_headers, range)
+                .await
+            {
                 Ok(response) => response,
                 Err(_) => return bad_gateway(),
             };
@@ -1020,6 +1020,7 @@ struct ChildStream {
     first: Option<Bytes>,
     stdout: ReaderStream<ChildStdout>,
     _child: Child,
+    _pump: PumpGuard,
     _permit: OwnedSemaphorePermit,
 }
 
@@ -1046,18 +1047,16 @@ fn ffmpeg_args(
     let mut args: Vec<String> = ["-nostdin", "-hide_banner", "-loglevel", "error", "-y"]
         .map(String::from)
         .to_vec();
-    if let Origin::Http { headers, .. } = &plan.origin {
-        if !headers.is_empty() {
-            let joined: String = headers
-                .iter()
-                .filter(|(name, value)| {
-                    !name.contains(['\r', '\n']) && !value.contains(['\r', '\n'])
-                })
-                .map(|(name, value)| format!("{name}: {value}\r\n"))
-                .collect();
-            args.extend(["-headers".into(), joined]);
-        }
-    }
+    // ffmpeg may open nothing but the one input it is handed: a local file,
+    // or stdin for a remote source the daemon fetched through the destination
+    // policy. It never receives a URL or upstream credentials.
+    args.extend([
+        "-protocol_whitelist".into(),
+        match &plan.origin {
+            Origin::File(_) => "file".into(),
+            Origin::Http { .. } => "pipe".into(),
+        },
+    ]);
     let seek = plan.range.map_or(0.0, |(from, _)| from) + start;
     if seek > 0.0 {
         args.extend(["-ss".into(), format!("{seek:.3}")]);
@@ -1068,7 +1067,7 @@ fn ffmpeg_args(
     }
     let input = match &plan.origin {
         Origin::File(path) => format!("file:{}", path.display()),
-        Origin::Http { url, .. } => url.clone(),
+        Origin::Http { .. } => "pipe:0".to_string(),
     };
     args.extend([
         "-i".into(),
@@ -1128,15 +1127,68 @@ fn ffmpeg_args(
     args
 }
 
-fn spawn(ffmpeg: &FsPath, args: &[String], pipe: bool) -> std::io::Result<Child> {
+fn spawn(ffmpeg: &FsPath, args: &[String], pipe: bool, stdin: bool) -> std::io::Result<Child> {
     let mut command = Command::new(ffmpeg);
     command
         .args(args)
-        .stdin(Stdio::null())
+        .stdin(if stdin { Stdio::piped() } else { Stdio::null() })
         .stderr(Stdio::null())
         .stdout(if pipe { Stdio::piped() } else { Stdio::null() })
         .kill_on_drop(true);
     command.spawn()
+}
+
+/// Stops the task feeding ffmpeg's stdin when the response or download ends.
+struct PumpGuard(Option<tokio::task::JoinHandle<()>>);
+
+impl Drop for PumpGuard {
+    fn drop(&mut self) {
+        if let Some(task) = self.0.take() {
+            task.abort();
+        }
+    }
+}
+
+/// Start ffmpeg for a plan. A remote source is fetched here, through the
+/// destination policy, and piped into ffmpeg's stdin.
+async fn start_ffmpeg(
+    service: &Arc<DaemonService>,
+    plan: &Plan,
+    args: &[String],
+    pipe: bool,
+) -> Result<(Child, PumpGuard), ()> {
+    let upstream = match &plan.origin {
+        Origin::File(_) => None,
+        Origin::Http { url, headers } => {
+            let response = service
+                .stream
+                .policy
+                .get(url, headers, None)
+                .await
+                .map_err(|_| ())?;
+            if !response.status().is_success() {
+                return Err(());
+            }
+            Some(response)
+        }
+    };
+    let mut child = spawn(&plan.ffmpeg, args, pipe, upstream.is_some()).map_err(|_| ())?;
+    let Some(upstream) = upstream else {
+        return Ok((child, PumpGuard(None)));
+    };
+    let mut stdin = child.stdin.take().ok_or(())?;
+    let task = tokio::spawn(async move {
+        let mut body = upstream.bytes_stream();
+        while let Some(Ok(chunk)) = body.next().await {
+            if tokio::io::AsyncWriteExt::write_all(&mut stdin, &chunk)
+                .await
+                .is_err()
+            {
+                return;
+            }
+        }
+    });
+    Ok((child, PumpGuard(Some(task))))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1187,11 +1239,10 @@ async fn transcode(
             .insert(header::RETRY_AFTER, HeaderValue::from_static("5"));
         return response;
     };
-    let ffmpeg = plan.ffmpeg.clone();
     if !download {
         let args = ffmpeg_args(&plan, target, meta.start, &[], false, "pipe:1", None, true);
-        let mut child = match spawn(&ffmpeg, &args, true) {
-            Ok(child) => child,
+        let (mut child, pump) = match start_ffmpeg(service, &plan, &args, true).await {
+            Ok(started) => started,
             Err(_) => return bad_gateway(),
         };
         let Some(stdout) = child.stdout.take() else {
@@ -1217,6 +1268,7 @@ async fn transcode(
                 first: Some(first),
                 stdout,
                 _child: child,
+                _pump: pump,
                 _permit: permit,
             }))
             .expect("transcode response");
@@ -1267,8 +1319,8 @@ async fn transcode(
         direct,
         false,
     );
-    let mut child = match spawn(&ffmpeg, &args, false) {
-        Ok(child) => child,
+    let (mut child, _pump) = match start_ffmpeg(service, &plan, &args, false).await {
+        Ok(started) => started,
         Err(_) => return bad_gateway(),
     };
     let finished = tokio::time::timeout(DOWNLOAD_TIMEOUT, child.wait()).await;
@@ -1461,6 +1513,42 @@ mod tests {
             "{text}"
         );
         assert!(!text.contains('\n'));
+    }
+
+    #[test]
+    fn ffmpeg_never_receives_a_remote_url_or_upstream_headers() {
+        let plan = |origin| Plan {
+            origin,
+            ffmpeg: PathBuf::from("ffmpeg"),
+            direct: None,
+            range: None,
+            duration: None,
+            gain_db: None,
+        };
+        let remote = plan(Origin::Http {
+            url: "http://169.254.169.254/latest/meta-data?token=SECRETMARK".into(),
+            headers: vec![("Authorization".into(), "Bearer SECRETMARK".into())],
+        });
+        let args = ffmpeg_args(&remote, Target::Opus, 0.0, &[], false, "pipe:1", None, true);
+        assert!(!args
+            .iter()
+            .any(|a| a.contains("SECRETMARK") || a.contains("169.254")));
+        let at = args
+            .iter()
+            .position(|a| a == "-protocol_whitelist")
+            .unwrap();
+        assert_eq!(args[at + 1], "pipe");
+        assert_eq!(
+            args[args.iter().position(|a| a == "-i").unwrap() + 1],
+            "pipe:0"
+        );
+        let local = plan(Origin::File(PathBuf::from("/music/a.flac")));
+        let args = ffmpeg_args(&local, Target::Opus, 0.0, &[], false, "pipe:1", None, true);
+        let at = args
+            .iter()
+            .position(|a| a == "-protocol_whitelist")
+            .unwrap();
+        assert_eq!(args[at + 1], "file");
     }
 
     #[test]
