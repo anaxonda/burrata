@@ -321,7 +321,7 @@ describe("sharing persistence and roles", () => {
     expect(retry.textContent).toContain("Retry saving Off");
     retry.click();
     await settle();
-    expect(calls.at(-1)?.args).toEqual({ enabled: false });
+    expect(calls[calls.length - 1]?.args).toEqual({ enabled: false });
     expect(target.querySelector("button")).toBeNull();
   });
   it("labels native and expiring browser owners by tier and only the guest as guest", async () => {
