@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { currentAlbumIndex } from "./lib/album-playback-edition";
   import { autoPage } from "./lib/auto-page";
   import { albumOwnershipCounts } from "./lib/album-ownership.svelte";
   import SaveArtistButton from "./SaveArtistButton.svelte";
@@ -118,6 +119,7 @@
     });
     return sortTracks(filtered, sort, sortDirection).map(track => bySortObject.get(track)!);
   });
+  const currentTrackIndex = $derived(currentAlbumIndex(playingTrack, tracks));
   const visibleTracks = $derived(visibleTrackOccurrences.map(row => row.track));
   const albumTracksComplete = $derived(Boolean(albumPage && albumPage.complete !== false && albumPage.total !== null && albumPage.total !== undefined && tracks.length === albumPage.total && !trackCursor));
   const sortAvailability = $derived(trackSortAvailabilityForSources(
@@ -134,6 +136,7 @@
     });
     return sortTracks(filtered, topTrackSort, topTrackSortDirection).map(track => bySortObject.get(track)!);
   });
+  const currentTopTrackIndex = $derived(currentAlbumIndex(playingTrack, topTracks));
   const visibleTopTracks = $derived(visibleTopTrackOccurrences.map(row => row.track));
   const topTrackSortAvailability = $derived(trackSortAvailabilityForSources(
     topTracks, ["spotify"], Boolean(topTracksCursor || (topTracksTotal != null && topTracks.length < topTracksTotal)),
@@ -505,7 +508,16 @@
     return albumPage?.album.title ?? null;
   }
 
+  let restoring = $state(false);
+  let restoreRun = 0;
   async function restoreArtist(id: string, snapshotKey: string | null = null) {
+    const run = ++restoreRun;
+    restoring = true;
+    try { await restoreArtistPages(id, snapshotKey); }
+    finally { if (run === restoreRun) restoring = false; }
+  }
+
+  async function restoreArtistPages(id: string, snapshotKey: string | null) {
     cancelAlbumActions();
     if (initializedArtistId) saveArtistSnapshot(initializedArtistId);
     const albumTarget = initialAlbumId;
@@ -617,8 +629,8 @@
     </div>
     <p class="collection-scope">Sorting and duration filters apply to collected tracks ({tracks.length}{albumPage.total != null ? ` of ${albumPage.total}` : ""}).{#if trackCursor} Load more to include additional tracks.{/if}</p>
     {#if librarySaveStatus?.albumId === albumPage.album.id}<p class={librarySaveStatus.kind === "error" ? "error" : "notice"} role={librarySaveStatus.kind === "error" ? "alert" : "status"}>{librarySaveStatus.text}</p>{/if}
-    <TrackList {showProviderCounts} showLibraryStatus libraryMembership={ownership.ids(albumPage.album.id)} presentation="playlist" position={(_track, index) => (visibleTrackOccurrences[index]?.sourceIndex ?? index) + 1} tracks={visibleTracks} selectionContext={`album:${artistId}:${albumPage.album.id}`} selectionKeys={visibleTrackOccurrences.map(row => String(row.sourceIndex))} selectionTracks={tracks} selectionTrackKeys={tracks.map((_, index) => String(index))} listLabel={`${albumPage.album.title} tracks`} onPlay={(track, list, index) => onPlay(track, list, index)} onDownload={onDownload} onFavorite={onFavorite} onNext={onNext} onQueue={onQueue} onPlaylist={onPlaylist} onArtist={onArtist} onAlbum={onTrackAlbum} onContext={onContext} {onAddSelectedToPlaylist} {onQueueSelected} {playingTrack} {bufferingTrack} {playingTrackId} {bufferingTrackId} {paused} />
-    {#if trackCursor}<button use:autoPage={{key:`${trackCursor}:${tracks.length}`,enabled:!busy,onMore:() => { cancelRestore(); return moreTracks(); }}} disabled={busy} onclick={() => { cancelRestore(); void moreTracks(); }}>Load more tracks</button>{/if}
+    <TrackList {showProviderCounts} showLibraryStatus libraryMembership={ownership.ids(albumPage.album.id)} presentation="playlist" position={(_track, index) => (visibleTrackOccurrences[index]?.sourceIndex ?? index) + 1} tracks={visibleTracks} isCurrentRow={playingTrack ? (_, index) => visibleTrackOccurrences[index]?.sourceIndex === currentTrackIndex : undefined} selectionContext={`album:${artistId}:${albumPage.album.id}`} selectionKeys={visibleTrackOccurrences.map(row => String(row.sourceIndex))} selectionTracks={tracks} selectionTrackKeys={tracks.map((_, index) => String(index))} listLabel={`${albumPage.album.title} tracks`} onPlay={(track, list, index) => onPlay(track, list, index)} onDownload={onDownload} onFavorite={onFavorite} onNext={onNext} onQueue={onQueue} onPlaylist={onPlaylist} onArtist={onArtist} onAlbum={onTrackAlbum} onContext={onContext} {onAddSelectedToPlaylist} {onQueueSelected} {playingTrack} {bufferingTrack} {playingTrackId} {bufferingTrackId} {paused} />
+    {#if trackCursor}<button use:autoPage={{key:`${trackCursor}:${tracks.length}`,enabled:!busy && !restoring && !error,onMore:() => moreTracks()}} disabled={busy} onclick={() => { cancelRestore(); void moreTracks(); }}>Load more tracks</button>{/if}
   {:else if page}
     <ArtistBanner class="hero" heading="h1" name={page.artist.name} label="Spotify artist" artworkUrl={artistArtworkUrl} onArtworkError={rejectArtistArtwork}>
       {#snippet details()}{#if page?.artist.genres.length}<p class="artist-genres">{page.artist.genres.join(" · ")}</p>{/if}{/snippet}
@@ -640,14 +652,14 @@
           <TrackDurationFilter bind:minDuration={topTrackMinDuration} bind:maxDuration={topTrackMaxDuration} minLabel="Minimum top track duration" maxLabel="Maximum top track duration" /><TrackDownloadFilter bind:value={downloadAvailability} />
           <span>{visibleTopTracks.length} matching · {topTracks.length} loaded{topTracksTotal != null ? ` of ${topTracksTotal}` : ""}</span>
         </div>
-        <TrackList {showProviderCounts} showLibraryStatus presentation="playlist" tracks={visibleTopTracks} selectionContext={`artist-top:${artistId}`} selectionKeys={visibleTopTrackOccurrences.map(row => String(row.sourceIndex))} selectionTracks={topTracks} selectionTrackKeys={topTracks.map((_, index) => String(index))} listLabel={`${page.artist.name} top tracks`} onPlay={onPlay} onDownload={onDownload} onFavorite={onFavorite} onNext={onNext} onQueue={onQueue} onPlaylist={onPlaylist} onArtist={onArtist} onAlbum={onTrackAlbum} onContext={onContext} {onAddSelectedToPlaylist} {onQueueSelected} {playingTrack} {bufferingTrack} {playingTrackId} {bufferingTrackId} {paused} />
+        <TrackList {showProviderCounts} showLibraryStatus presentation="playlist" tracks={visibleTopTracks} isCurrentRow={playingTrack ? (_, index) => visibleTopTrackOccurrences[index]?.sourceIndex === currentTopTrackIndex : undefined} selectionContext={`artist-top:${artistId}`} selectionKeys={visibleTopTrackOccurrences.map(row => String(row.sourceIndex))} selectionTracks={topTracks} selectionTrackKeys={topTracks.map((_, index) => String(index))} listLabel={`${page.artist.name} top tracks`} onPlay={onPlay} onDownload={onDownload} onFavorite={onFavorite} onNext={onNext} onQueue={onQueue} onPlaylist={onPlaylist} onArtist={onArtist} onAlbum={onTrackAlbum} onContext={onContext} {onAddSelectedToPlaylist} {onQueueSelected} {playingTrack} {bufferingTrack} {playingTrackId} {bufferingTrackId} {paused} />
       {:else if topTracksBusy}<p class="notice" role="status">Loading Spotify top tracks…</p>
       {:else if topTracksError}<p class="notice error" role="alert">{topTracksError}</p>
       {:else}<p class="notice" role="status">{page.topTracksUnavailable || "No top tracks are available for this artist."}</p>{/if}
       {#if topTracksError && topTracks.length}<p class="notice error" role="alert">{topTracksError}</p>{/if}
       {#if topTracksNotice}<p class="notice" role="status">{topTracksNotice}</p>{/if}
       {#if topTracksError}<button disabled={topTracksBusy} onclick={() => void loadTopTracks(artistId, topTracksCursor)}>Retry top tracks</button>{/if}
-      {#if topTracksCursor}<button disabled={topTracksBusy} onclick={() => void loadTopTracks(artistId, topTracksCursor)}>Load more top tracks</button>{/if}
+      {#if topTracksCursor}<button use:autoPage={{key:`${artistId}:${topTracks.length}`,enabled:!restoring && !topTracksBusy && !topTracksError,onMore:()=>loadTopTracks(artistId, topTracksCursor)}} disabled={topTracksBusy} onclick={() => void loadTopTracks(artistId, topTracksCursor)}>Load more top tracks</button>{/if}
     </section>
     <h2>Releases {#if page.totalAlbums != null}<span>{page.totalAlbums}</span>{/if}</h2>
     <div class="release-controls" aria-label="Discography filters">
@@ -688,7 +700,8 @@
             {#if disclosure?.loading}<p class="notice" role="status">Loading Spotify album tracks…</p>
             {:else if disclosure?.error}<p class="error" role="alert">{disclosure.error}</p><button type="button" onclick={() => void showInlineAlbum(album)}>Retry</button>
             {:else if disclosure?.tracks.length}
-              <TrackList {showProviderCounts} showLibraryStatus libraryMembership={ownership.ids(album.id)} presentation="playlist" tracks={disclosure.tracks} position={(_, index) => index + 1}
+              {@const inlineIndex = currentAlbumIndex(playingTrack, disclosure.tracks)}
+              <TrackList isCurrentRow={playingTrack ? (_, index) => index === inlineIndex : undefined} {showProviderCounts} showLibraryStatus libraryMembership={ownership.ids(album.id)} presentation="playlist" tracks={disclosure.tracks} position={(_, index) => index + 1}
                 selectionContext={`spotify-inline-album:${album.id}`} listLabel={`${album.title} tracks`}
                 {onPlay} {onDownload} {onFavorite} {onNext} {onQueue} {onPlaylist} {onArtist} onAlbum={onTrackAlbum} {onContext}
                 {onAddSelectedToPlaylist} {onQueueSelected} {playingTrack} {bufferingTrack} {playingTrackId} {bufferingTrackId} {paused} />
@@ -698,7 +711,7 @@
       {/each}
     </div>
     {#if releaseQuery.trim() && !visibleAlbums.length}<p class="notice">No loaded releases match this search.</p>{/if}
-    {#if albumCursor}<button disabled={busy} onclick={() => { cancelRestore(); void loadArtist(artistId, albumCursor!); }}>Load more releases</button>{/if}
+    {#if albumCursor}<button use:autoPage={{key:`${artistId}:${albums.length}`,enabled:!restoring && !busy && !error,onMore:()=>loadArtist(artistId, albumCursor!)}} disabled={busy} onclick={() => { cancelRestore(); void loadArtist(artistId, albumCursor!); }}>Load more releases</button>{/if}
   {:else if busy}<p role="status">Loading Spotify artist…</p>{/if}
 </section>
 

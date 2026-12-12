@@ -257,3 +257,20 @@ describe("AlbumDetailView", () => {
     });
   });
 });
+
+it("highlights a cross-provider recording after filtering and sorting the album", async () => {
+  const playingTrack = { ...trackB, provider: "youtube", providerId: "abcdefghijk", id: "youtube:abcdefghijk" };
+  const second = { ...trackB, title: "Different spelling", provenance: { albumAudioVideoId: playingTrack.providerId } };
+  const target = render({ albumTracks: [trackA, second], trackListProps: { tracks: [second], playingTrack } });
+  await settle();
+  expect(target.querySelectorAll("li.current")).toHaveLength(1);
+  expect(target.querySelector("li.current")?.textContent).toContain("Different spelling");
+});
+
+it("keeps ambiguous recordings unmarked even when a duplicate is filtered out", async () => {
+  const playingTrack = { ...trackA, provider: "youtube", id: "youtube:1", isrc: "USABC1234567" };
+  const row = { ...trackA, isrc: playingTrack.isrc };
+  const target = render({ albumTracks: [row, { ...row, id: "duplicate" }], trackListProps: { tracks: [row], playingTrack } });
+  await settle();
+  expect(target.querySelector("li.current")).toBeNull();
+});

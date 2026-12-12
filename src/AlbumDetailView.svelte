@@ -10,6 +10,7 @@
   import { albumLidarrStanding, destinationAvailability, downloadAlbumOnServer, lidarrBadgeLabel, type LidarrStanding } from "./lib/server-downloads";
   import { serverDownloads } from "./lib/server-downloads.svelte";
   import { webDevice } from "./lib/web-device.svelte";
+  import { currentAlbumIndex } from "./lib/album-playback-edition";
   import TrackList from "./TrackList.svelte";
   import NoteCard from "./NoteCard.svelte";
   import TrackDurationFilter from "./TrackDurationFilter.svelte";
@@ -100,6 +101,9 @@
     const pick = <T,>(items: T[] | undefined) => items?.filter((_, index) => keep[index]);
     return { ...trackListProps, tracks: pick(trackListProps.tracks)!, rowKeys: pick(trackListProps.rowKeys), orderedRows: undefined };
   });
+  // Filtering and sorting retain the original track references. Resolve ties
+  // before filtering so hiding one duplicate cannot manufacture a match.
+  const currentTrack = $derived(albumTracks[currentAlbumIndex(trackListProps.playingTrack, albumTracks)]);
   const visibleCount = $derived(noteFiltered ? listProps.tracks.length : visibleTrackCount || trackListProps.tracks.length);
   const workRows = $derived(
     !noteFiltered && !loading && !trackListProps.orderedRows && !filterValue.trim() && sortValue === "sourceOrder" && sortDirection === "asc"
@@ -378,7 +382,7 @@
     {/if}
   </div>
   {@render notices?.()}
-  {#if listProps.tracks.length}<TrackList {...listProps} showLibraryStatus libraryMembership={ownership.ids(analysisIdentity)} orderedRows={workRows ?? listProps.orderedRows} onPlayWork={playWork} presentation="playlist" />{:else}<p class="empty-message" role={loading || (notedOnly && notedIds === null) ? "status" : undefined}>{loading ? loadingMessage : noteFiltered ? "No tracks on this album have a note." : emptyMessage}</p>{/if}
+  {#if listProps.tracks.length}<TrackList {...listProps} isCurrentRow={listProps.isCurrentRow ?? (listProps.playingTrack ? track => track === currentTrack : undefined)} showLibraryStatus libraryMembership={ownership.ids(analysisIdentity)} orderedRows={workRows ?? listProps.orderedRows} onPlayWork={playWork} presentation="playlist" />{:else}<p class="empty-message" role={loading || (notedOnly && notedIds === null) ? "status" : undefined}>{loading ? loadingMessage : noteFiltered ? "No tracks on this album have a note." : emptyMessage}</p>{/if}
 </section>
 
 <style>

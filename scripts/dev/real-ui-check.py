@@ -311,7 +311,7 @@ def library_tracks_tab(rig):
 def paging(rig):
     """Item 56: scrolling to the bottom pages automatically (no click), without scroll jumps; fast scroll to the end works."""
     library_tracks_tab(rig)
-    total = BULK + 4
+    total = len(rig.ids["bulk"]) + len(rig.ids["album"]) + len(rig.ids["dummy"]) + 1
     first = rig.wait_for("attr", ".track-scroll ol.shared-track-list", "data-loaded-logical-rows", pred=lambda v: v == "200", timeout=30)
     if first != "200":
         return False, f"expected first page of 200 rows, got {first}"
@@ -476,11 +476,29 @@ def seek(rig):
     time.sleep(3)
     rig.tool("pause_playback")
     time.sleep(1)
-    slider = next(e for e in rig.probe("q", 'input[aria-label="Playback position"]') if e["visible"])
+    results = []
+    for mode, selector in [("plain", "input.seek"), ("waveform", "input.waveform-range")]:
+        toggle = 'button[aria-label^="Waveform seek bar"]'
+        if rig.probe("attr", toggle, "aria-pressed") != ("true" if mode == "waveform" else "false"):
+            rig.click_el(next(e for e in rig.probe("q", toggle) if e["visible"]))
+        # Automatic local waveform analysis starts only during playback.
+        if mode == "waveform":
+            rig.tool("resume_playback")
+        sliders = rig.wait_for("q", selector, pred=lambda rows: any(e["visible"] for e in rows), timeout=45)
+        if mode == "waveform":
+            rig.tool("pause_playback")
+        slider = next((e for e in sliders or [] if e["visible"]), None)
+        if not slider:
+            return False, f"no visible {mode} range"
+        results.append(seek_cases(rig, slider, mode, D))
+    return all(ok for ok, _ in results), "; ".join(detail for _, detail in results)
+
+
+def seek_cases(rig, slider, mode, D):
     x0, w = rig.off[0] + slider["rect"]["x"], slider["rect"]["w"]
     y = rig.off[1] + slider["rect"]["y"] + slider["rect"]["h"] / 2
     at = lambda frac: int(x0 + w * frac)
-    rig.shot("seek-before")
+    rig.shot(f"seek-{mode}-before")
 
     def settle(before, limit=4.0):
         end = time.time() + limit
@@ -498,7 +516,7 @@ def seek(rig):
             f = a + (b - a) * i / steps
             rig.xdo("mousemove", str(at(f)), str(int(release_y if release_y is not None and i == steps else y))); time.sleep(0.05)
         mid = rig.position()[0]
-        rig.shot("seek-mid-drag")
+        rig.shot(f"seek-{mode}-mid-drag")
         time.sleep(0.6)
         mid2 = rig.position()[0]
         rig.xdo("mouseup", "1")
@@ -526,9 +544,9 @@ def seek(rig):
         rec = fn()
         ok = rec[-1] is not None and abs(rec[-1] - expect * D) < D * 0.04
         verdicts.append((name, ok, rec[-1]))
-    rig.shot("seek-after")
+    rig.shot(f"seek-{mode}-after")
     bad = [f"{n}={p}" for n, ok, p in verdicts if not ok]
-    return not bad, "; ".join(f"{n}:{'ok' if ok else 'FAIL'}({p})" for n, ok, p in verdicts)
+    return not bad, f"{mode}: " + "; ".join(f"{n}:{'ok' if ok else 'FAIL'}({p})" for n, ok, p in verdicts)
 
 
 
@@ -592,15 +610,17 @@ def edition(rig):
     """Item 43: "Choose edition" is not left showing once a release group's editions are all loaded and dedupe to one."""
     open_dummy_album(rig)
     card = album_card(rig, r"Dummy / Portishead")
-    btn = [b for b in rig.probe("qt", ".release-list button", r"^Choose edition$") if b["visible"]]
-    before = len(btn)
-    detail = f"card header '{card['text'][:90]}'; before click: {before} Choose edition button(s)"
-    if btn:
-        rig.click_el(btn[0]); time.sleep(5)
-    after = [b for b in rig.probe("qt", ".release-list button", r"^Choose edition$") if b["visible"] and abs(b["rect"]["y"] - card["rect"]["y"]) < 400]
+    selector = ".release-card:has(li[data-track-index])"
+    lookup = selector + " .edition-discovery button"
+    buttons = rig.probe("qt", lookup, r"^Check editions$")
+    if buttons:
+        rig.click_el(buttons[0])
+        rig.wait_for("count", lookup, pred=lambda count: count == 0)
     rig.shot("edition-after-load")
-    text = rig.probe("text", ".release-list")
-    return not after and "All available editions loaded" in text, detail + f"; after loading editions: {len(after)} button(s), 'All available editions loaded' {'present' if 'All available editions loaded' in text else 'absent'}"
+    text = rig.probe("text", selector) or ""
+    choices = rig.probe("count", selector + " .edition-select option")
+    ok = bool(card and text) and "Could not load editions" not in text and not rig.probe("count", lookup)
+    return ok and "Choose edition" not in text and choices <= 1, f"single-edition card has {choices} options"
 
 
 @scenario("highlight")

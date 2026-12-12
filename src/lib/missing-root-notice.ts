@@ -3,7 +3,7 @@
 // missing paths), so the fingerprint is the missing count plus root-missing state.
 //
 // Rules, per folder:
-// - no dismissal record: show.
+// - no dismissal record: show and remember on display.
 // - dismissed: hide while the missing count is <= the dismissed count (a lower
 //   count lowers the stored baseline so later regrowth shows again); show when
 //   it grows (new files went missing).
@@ -30,18 +30,22 @@ export function shouldShowMissingRootNotice(
   return current.missingCount > prior.missingCount;
 }
 
-/** Returns updated dismissals after a startup check. flaggedRoots are the roots currently triggered. */
+/** Only a completed probe of this root can confirm recovery. */
 export function reconcileMissingRootDismissals(
-  flaggedRoots: Map<string, MissingRootFingerprint>,
+  observed: Map<string, MissingRootFingerprint & { triggered?: boolean }>,
   dismissals: MissingRootDismissals,
 ): MissingRootDismissals {
-  const next: MissingRootDismissals = {};
+  const next = { ...dismissals };
   for (const [root, prior] of Object.entries(dismissals)) {
-    const current = flaggedRoots.get(root);
-    if (!current) continue; // healthy again: forget so a recurrence is announced
+    const current = observed.get(root);
+    if (!current) continue;
+    if (current.triggered === false) {
+      delete next[root];
+      continue;
+    }
     next[root] = prior.dontRemind
       ? prior
-      : { ...prior, missingCount: Math.min(prior.missingCount, current.missingCount) };
+      : { ...prior, rootMissing: prior.rootMissing && current.rootMissing, missingCount: Math.min(prior.missingCount, current.missingCount) };
   }
   return next;
 }

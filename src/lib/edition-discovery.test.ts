@@ -1,8 +1,8 @@
 import { expect, it } from "vitest";
 import { editionDiscoveryControl } from "./edition-discovery";
 
-it("offers Choose edition until editions are loaded", () => {
-  expect(editionDiscoveryControl(false, false, 0)).toBe("choose");
+it("offers a lookup while the number of editions is unknown", () => {
+  expect(editionDiscoveryControl(false, false, 0)).toBe("check");
 });
 it("hides the control when editions dedupe to one", () => {
   expect(editionDiscoveryControl(true, false, 1)).toBe("none");

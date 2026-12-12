@@ -7,9 +7,9 @@
   import SeekNoteAnchors from "./SeekNoteAnchors.svelte";
   import type { NoteAnchor } from "./lib/notes";
   import { bookmarkMarkerTitle, contextMenuSeekPosition, visibleBookmarkMarkers, type SeekBookmarkMarker, type SeekBookmarkRequest } from "./lib/track-bookmarks";
-  let { position, duration, disabled, onSeek, detections = [], detectionSourceOffset = 0, playing = false, playbackIdentity = null, seekIdentity, bookmarks = [], noteAnchors = [], onBookmarkRequest }: {noteAnchors?:NoteAnchor[];position:number;duration:number;disabled:boolean;onSeek:(value:number)=>void;detections?:DetectedTrackObservation[];detectionSourceOffset?:number;playing?:boolean;playbackIdentity?:unknown;seekIdentity?:unknown;bookmarks?:SeekBookmarkMarker[];onBookmarkRequest?:(request:SeekBookmarkRequest)=>void} = $props();
+  let { position, duration, disabled, onSeek, onSeekActive, detections = [], detectionSourceOffset = 0, playing = false, playbackIdentity = null, seekIdentity, bookmarks = [], noteAnchors = [], onBookmarkRequest }: {onSeekActive?:(active:boolean)=>void;noteAnchors?:NoteAnchor[];position:number;duration:number;disabled:boolean;onSeek:(value:number)=>void;detections?:DetectedTrackObservation[];detectionSourceOffset?:number;playing?:boolean;playbackIdentity?:unknown;seekIdentity?:unknown;bookmarks?:SeekBookmarkMarker[];onBookmarkRequest?:(request:SeekBookmarkRequest)=>void} = $props();
   const animated = smoothPlaybackPosition(() => ({ position, duration, playing, identity: playbackIdentity }));
-  const gesture = seekInteraction(() => seekIdentity ?? playbackIdentity, () => disabled, () => duration, value => onSeek(value));
+  const gesture = seekInteraction(() => seekIdentity ?? playbackIdentity, () => disabled, () => duration, value => onSeek(value), active => onSeekActive?.(active));
   const previewPosition = $derived(gesture.preview);
   const markers = $derived(detectionMarkers(detections, duration, detectionSourceOffset));
   const bookmarkMarkers = $derived(visibleBookmarkMarkers(bookmarks, duration));
@@ -43,9 +43,10 @@
   onpointerdown={(event) => { if (event.button !== 2) gesture.pointerDown(event); }}
   oncontextmenu={seekContextMenu}
   oninput={gesture.input}
-  onpointerup={gesture.commit}
-  onlostpointercapture={gesture.lostPointerCapture}
-  onpointercancel={gesture.cancel}
+  onkeydown={gesture.keyDown}
+  onpointerup={gesture.pointerUp}
+  onlostpointercapture={gesture.pointerUp}
+  onpointercancel={gesture.pointerCancel}
   onblur={gesture.commit} />
 {#if previewPosition !== null && !disabled && duration > 0}
   <span class="seek-hover-guide" style={`left:${100 * previewPosition / duration}%`} aria-hidden="true"></span>

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { autoPage, roundRobinPages } from "./lib/auto-page";
   import TrackDownloadFilter from "./TrackDownloadFilter.svelte";
   let downloadAvailability = $state<"all"|"downloaded"|"not-downloaded">("all");
   import { onDestroy, onMount, tick, untrack } from "svelte";
@@ -198,7 +199,8 @@
   let soulseekFolderErrors = $state<Record<string, string>>({});
   let soulseekFolderRequests: Record<string, number> = {};
   let generation = 0;
-  let loadingSourceRequests: Record<string, number> = {};
+  let loadingSourceRequests = $state.raw<Record<string, number>>({});
+  let automationGeneration = -1;
   let soulseekSessions: Record<string, string> = {};
   let consumedPageCursors: Record<string, Set<string>> = {};
   let enrichmentQueue: { sourceId: string; row: SearchRow; request: number }[] = [];
@@ -876,6 +878,7 @@
       collectingSearch = false; collectionProgress = "";
       void cancelSoulseek(); collectionSoulseekSource = null;
       generation++;
+      automationGeneration = automationRequestId ? generation : -1;
       prepareVisibleResults([]);
       seenSearchRows = new Set();
       mergedAnchors = new Map(); nextMergedAnchor = 0;
@@ -1161,6 +1164,18 @@
   })));
   const mergedMode = $derived(searchMode === "online" && mergeCatalogs);
   const mergedSource = { id: "merged", name: "Merged catalogs" };
+  const searchPages = roundRobinPages();
+  const automaticSearchPage = $derived.by(() => {
+    const candidates = displayedSources.flatMap(({ id }) => {
+      const overflow = overflowRows[id]?.length ?? 0;
+      if (id === "soulseek" || collapsedSources[id] || errors[id] || statuses[id] === "Cancelled"
+        || (!cursors[id] && !overflow)) return [];
+      return [{ id, progress: `${rowsBySource[id]?.length ?? 0}:${overflow}`, load: () => runSearch(id) }];
+    });
+    return searchPages(generation, candidates, Boolean(submitted) && navigationReady && !navigationRestorePending
+      && !activeAutomationSearchId && automationGeneration !== generation && !collectingSearch
+      && !Object.entries(loadingSourceRequests).some(([id, request]) => id !== "soulseek" && request === generation));
+  });
   const resultSections = $derived(mergedMode ? [mergedSource] : displayedSources);
   let supplementalArtistLinks = $state<Record<string, string[]>>({});
   let supplementalReleaseLinks = $state<Record<string, string[]>>({});
@@ -2379,6 +2394,7 @@
         {#if !searchingSoulseek && (cursors[source.id] || overflowRows[source.id]?.length)}<button class="load-more" disabled={statuses[source.id] === "Loading more…"} onclick={() => void runSearch(source.id)}>Load more</button>{/if}
       </section>
     {/each}
+    <div class="search-tail" aria-hidden="true" use:autoPage={automaticSearchPage}></div>
   </div>
   </div>
 </section>
@@ -2427,6 +2443,7 @@
   .recording-credits dd{margin:0;overflow-wrap:anywhere}
   .recording-credits button{border:0;padding:0;background:none;color:var(--accent);text-decoration:underline;text-align:left}
   .search-toolbar { display:grid; flex:none; gap:.45rem; }
+  .search-tail { flex:0 0 1px }
   .search-content { display:flex; flex:1; flex-direction:column; gap:inherit; min-height:0; overflow-y:auto; overflow-x:hidden; }
   .search-content > .search-form { position:sticky; top:0; flex:none; flex-wrap:nowrap; align-items:center; z-index:4; background:var(--panel); }
   .search-content > .search-form .search-input-wrap { flex:1 1 0; min-width:0; }

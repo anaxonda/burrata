@@ -117,7 +117,7 @@ function normalizeText(value: string): string {
   return value.normalize("NFKC").toLocaleLowerCase().replace(/[\p{P}\p{S}\s]+/gu, "").trim();
 }
 
-function recordingIdFromTrack(track: Track): string | null {
+export function recordingIdFromTrack(track: Track): string | null {
   const provenance = object(track.provenance);
   const catalog = object(provenance.catalog);
   const values = [
@@ -129,7 +129,7 @@ function recordingIdFromTrack(track: Track): string | null {
   return values.find(validMbid) ?? null;
 }
 
-function isrcFromTrack(track: Track): string | null {
+export function isrcFromTrack(track: Track): string | null {
   const provenance = object(track.provenance);
   const catalog = object(provenance.catalog);
   const remoteCatalog = object(provenance.remoteCatalog);

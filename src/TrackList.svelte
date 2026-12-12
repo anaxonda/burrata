@@ -445,7 +445,7 @@
     {:else}
     {@const track = tracks[index]}
     {#if track}
-    {@const current = isCurrentRow?.(track, index) || (playingTrack ? sameTrackIdentity(track, playingTrack) : track.id === playingTrackId)}
+    {@const current = isCurrentRow?.(track, index) ?? (playingTrack ? sameTrackIdentity(track, playingTrack) : track.id === playingTrackId)}
     {@const failed = current && playbackFailed}
     {@const buffering = !failed && (bufferingTrack ? sameTrackIdentity(track, bufferingTrack) : track.id === bufferingTrackId)}
     {@const duration = playableDuration(track)}

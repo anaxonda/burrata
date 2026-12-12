@@ -190,3 +190,52 @@ it("cancels the drag on window pointercancel", async () => {
   window.dispatchEvent(new Event("pointerup"));
   expect(onSeek).not.toHaveBeenCalled();
 });
+
+function pointerEvent(type: string, pointerId: number, isPrimary = true) {
+  return Object.assign(new Event(type, { bubbles: true, cancelable: true }), { pointerId, isPrimary });
+}
+
+it("ignores other pointers including their cancel, lost capture and release", () => {
+  const { input, onSeek } = render();
+  const secondary = pointerEvent("pointerdown", 2, false);
+  input.dispatchEvent(secondary);
+  expect(secondary.defaultPrevented).toBe(true);
+  input.dispatchEvent(pointerEvent("pointerdown", 1));
+  input.value = "37";
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  for (const type of ["pointerdown", "pointercancel", "lostpointercapture", "pointerup"]) {
+    input.dispatchEvent(pointerEvent(type, 2));
+  }
+  expect(onSeek).not.toHaveBeenCalled();
+  window.dispatchEvent(pointerEvent("pointerup", 1));
+  expect(onSeek).toHaveBeenCalledExactlyOnceWith(37);
+});
+
+it.each(["disable", "replace"])("recovers keyboard seeking after %s with a lost release", async mode => {
+  vi.useFakeTimers();
+  const onSeek = vi.fn();
+  const slider = createClassComponent({ component: SeekSlider, target: document.body, props: {
+    position: 4, duration: 100, disabled: false, seekIdentity: "first", onSeek,
+  } });
+  try {
+    await tick();
+    const input = document.querySelector("input")!;
+    input.dispatchEvent(pointerEvent("pointerdown", 4));
+    input.value = "70";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    slider.$set(mode === "disable" ? { disabled: true } : { seekIdentity: "second" });
+    await tick();
+    slider.$set({ disabled: false });
+    await tick();
+    input.dispatchEvent(pointerEvent("pointerup", 5));
+    input.value = "80";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    vi.advanceTimersByTime(200);
+    expect(onSeek).not.toHaveBeenCalled();
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+    input.value = "5";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    vi.advanceTimersByTime(150);
+    expect(onSeek).toHaveBeenCalledExactlyOnceWith(5);
+  } finally { slider.$destroy(); }
+});
