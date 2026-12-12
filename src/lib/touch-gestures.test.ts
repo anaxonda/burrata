@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { dragToDismiss, touchGestures } from "./touch-gestures";
+import { dragToDismiss, pullToRefresh, swipeUp, touchGestures } from "./touch-gestures";
 
 function pointer(type: string, target: Element, x: number, y: number, pointerType = "touch") {
   const event = new MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y });
@@ -83,5 +83,41 @@ describe("dragToDismiss", () => {
     expect(sheet.style.getPropertyValue("--sheet-y")).toBe("");
     pointer("pointerdown", handle, 10, 10); pointer("pointermove", handle, 10, 140); pointer("pointerup", handle, 10, 140);
     expect(dismiss).toHaveBeenCalledTimes(1);
+  });
+});
+
+function touch(type: string, target: Element, y: number, x = 100) {
+  const event = new Event(type, { bubbles: true, cancelable: true });
+  const point = { clientX: x, clientY: y };
+  Object.assign(event, { touches: type === "touchend" ? [] : [point], changedTouches: [point] });
+  target.dispatchEvent(event);
+}
+
+describe("swipeUp and pullToRefresh", () => {
+  afterEach(() => { document.body.innerHTML = ""; });
+
+  it("swipe up fires once past the distance and ignores mouse and sideways drags", () => {
+    const node = document.createElement("footer"); document.body.append(node);
+    const up = vi.fn();
+    swipeUp(node, { onSwipeUp: up });
+    pointer("pointerdown", node, 100, 300); pointer("pointermove", node, 100, 280); pointer("pointerup", node, 100, 280);
+    pointer("pointerdown", node, 100, 300); pointer("pointermove", node, 180, 270); pointer("pointerup", node, 180, 270);
+    pointer("pointerdown", node, 100, 300, "mouse"); pointer("pointermove", node, 100, 100, "mouse"); pointer("pointerup", node, 100, 100, "mouse");
+    expect(up).not.toHaveBeenCalled();
+    pointer("pointerdown", node, 100, 300); pointer("pointermove", node, 100, 240); pointer("pointermove", node, 100, 200); pointer("pointerup", node, 100, 200);
+    expect(up).toHaveBeenCalledTimes(1);
+  });
+
+  it("pull to refresh fires after a long enough pull from the top, not when scrolled or pulled sideways", () => {
+    const page = document.createElement("main"); const list = document.createElement("div");
+    page.append(list); document.body.append(page);
+    const refresh = vi.fn();
+    pullToRefresh(page, { onRefresh: refresh });
+    touch("touchstart", list, 100); touch("touchmove", list, 150); touch("touchend", list, 150);
+    expect(refresh).not.toHaveBeenCalled();
+    touch("touchstart", list, 100); touch("touchmove", list, 220); touch("touchend", list, 220);
+    expect(refresh).toHaveBeenCalledTimes(1);
+    touch("touchstart", list, 100, 100); touch("touchmove", list, 140, 300); touch("touchend", list, 260, 300);
+    expect(refresh).toHaveBeenCalledTimes(1);
   });
 });

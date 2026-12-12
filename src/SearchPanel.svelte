@@ -139,6 +139,15 @@
   // Phone layout: one Filters sheet holds scope, sources, result type, sort and the loaded-track options.
   const phone = $derived(isPhone());
   let filtersOpen = $state(false);
+  // On a phone each source shows a few rows (tracks first, then albums, artists, the rest) with See all.
+  const PHONE_PREVIEW_ROWS = 5;
+  let seeAllSources = $state<Record<string, boolean>>({});
+  const kindRank = (row: SearchRow) => row.kind === "track" ? 0 : row.kind === "video" || row.kind === "set" ? 1 : row.kind === "album" ? 2 : row.kind === "artist" || row.kind === "profile" || row.kind === "channel" ? 3 : 4;
+  function phonePreview(rows: SearchRow[], sourceId: string): SearchRow[] {
+    if (!phone || kind !== "all" || mergedMode) return rows;
+    const ordered = [...rows].sort((a, b) => kindRank(a) - kindRank(b));
+    return seeAllSources[sourceId] ? ordered : ordered.slice(0, PHONE_PREVIEW_ROWS);
+  }
   $effect(() => { if (!phone) filtersOpen = false; });
   let searchInputElement: HTMLInputElement | null = null;
   let searchHistoryIndex = $state(-1);
@@ -2273,7 +2282,7 @@
         {#if errors[source.id]}<p class="notice error">{errors[source.id]} <button onclick={() => void runSearch(source.id)}>Retry</button></p>{/if}
         {#each warnings[source.id] ?? [] as warning}<p class="notice">{warning}</p>{/each}
         {#if rows.length}
-          <VirtualResults items={rows} itemKey={resultKey} estimateHeight={(row) => row.track ? searchTrackHeight + 1 : 76} scrollKey={`${searchMode}:${sourceChoice}:${kind}:${submitted}:${collectedSort}:${collectedDirection}:${minimumDuration}:${maximumDuration}:${downloadAvailability}`} regionKey={source.id} scrollRootSelector=".search-content">
+          <VirtualResults items={phonePreview(rows, source.id)} itemKey={resultKey} estimateHeight={(row) => row.track ? searchTrackHeight + 1 : 76} scrollKey={`${searchMode}:${sourceChoice}:${kind}:${submitted}:${collectedSort}:${collectedDirection}:${minimumDuration}:${maximumDuration}:${downloadAvailability}`} regionKey={source.id} scrollRootSelector=".search-content">
           {#snippet children(row, _index)}
             {@const track = row.track}
             {@const providerName = sourceName(row.sourceId)}
@@ -2360,6 +2369,9 @@
             </article>
           {/snippet}
           </VirtualResults>
+          {#if phone && kind === "all" && !mergedMode && rows.length > PHONE_PREVIEW_ROWS}
+            <button type="button" class="phone-see-all" aria-expanded={Boolean(seeAllSources[source.id])} onclick={() => seeAllSources = { ...seeAllSources, [source.id]: !seeAllSources[source.id] }}>{seeAllSources[source.id] ? "Show fewer" : `See all ${rows.length}`}</button>
+          {/if}
         {:else if mergedMode && submitted && displayedSources.length && displayedSources.every(provider => statuses[provider.id] === "Complete")}<p class="search-empty">No results from the selected sources.</p>
         {:else if statuses[source.id] === "Complete"}<p class="search-empty">No results from {source.name}.</p>
         {:else if statuses[source.id] === "Not available for this result type"}<p class="search-empty">{source.name} does not support this result type. Choose another source or result type.</p>{/if}

@@ -23,6 +23,8 @@
   let {
     tracks,
     entryIds = undefined,
+    partyItems = {},
+    onPartyBlock,
     userQueuedEntryIds = [],
     contextName = null,
     undoNotice = null,
@@ -81,6 +83,10 @@
     tracks: Track[];
     /** Occurrence IDs aligned with `tracks`. */
     entryIds?: string[];
+    /** During a party: who added each queued entry (by entry id), shown on the row. */
+    partyItems?: Record<string, { addedBy: string | null; addedById?: string | null }>;
+    /** Block the guest who added a row (and drop what they queued). */
+    onPartyBlock?: (guestId: string, name: string) => void;
     /** Occurrences added with Play next / Add to queue. */
     userQueuedEntryIds?: string[];
     /** The list that started playback, when known. */
@@ -444,13 +450,14 @@
           {@const trackDetections = detectionsByTrack[track.id] ?? []}
           {@const duration=playableDuration(track)}
           {@const displayVersion = trackDisplayVersion(track)}
+          {@const partyAdd = entryIds && entryIds.length === tracks.length ? partyItems[entryIds[index]!] : undefined}
           {#if heading}<h3 class="queue-section-heading" class:next-up={heading.kind === "next-up"} data-queue-section={heading.kind}>{heading.label}</h3>{/if}
           <!-- svelte-ignore a11y_no_noninteractive_element_interactions (Keyboard menu shortcuts delegate from the focused row controls.) -->
-          <article data-queue-index={index} use:touchGestures={rowGestures(index)} oncontextmenu={event => openRowMenu(event, `queue:${index}`)} onkeydown={event => openRowMenu(event, `queue:${index}`)} use:observeQueueTrack={track} class:user-queued={userQueuedRows.has(index) && index > currentIndex} data-queue-origin={userQueuedRows.has(index) ? "userQueued" : "context"} class:queue-selected={selectedRows.includes(index)} ondragover={event=>{if(draggedRows.length&&!movingRows)event.preventDefault();}} ondrop={event=>{event.preventDefault();if(draggedRows.length){const rows=draggedRows;draggedRows=[];void moveSelection(rows,index-rows.filter(at=>at<index).length,undefined,!event.isTrusted,draggedRevision);}}} class:current={index === currentIndex} class:paused={index === currentIndex && paused} class:buffering={index === currentIndex && buffering} aria-current={index === currentIndex ? "true" : undefined} aria-busy={index === currentIndex && buffering ? "true" : undefined}>
+          <article data-queue-index={index} use:touchGestures={rowGestures(index)} oncontextmenu={event => openRowMenu(event, `queue:${index}`)} onkeydown={event => openRowMenu(event, `queue:${index}`)} use:observeQueueTrack={track} class:user-queued={userQueuedRows.has(index) && index > currentIndex} class:party-added={Boolean(partyAdd?.addedBy)} data-queue-origin={userQueuedRows.has(index) ? "userQueued" : "context"} class:queue-selected={selectedRows.includes(index)} ondragover={event=>{if(draggedRows.length&&!movingRows)event.preventDefault();}} ondrop={event=>{event.preventDefault();if(draggedRows.length){const rows=draggedRows;draggedRows=[];void moveSelection(rows,index-rows.filter(at=>at<index).length,undefined,!event.isTrusted,draggedRevision);}}} class:current={index === currentIndex} class:paused={index === currentIndex && paused} class:buffering={index === currentIndex && buffering} aria-current={index === currentIndex ? "true" : undefined} aria-busy={index === currentIndex && buffering ? "true" : undefined}>
             <button onkeydown={event=>moveSelectionKey(event,index)} use:touchReorder={index} class="queue-drag-select" draggable={!movingRows} aria-label={`Select queue occurrence ${index+1}: ${track.title}`} aria-pressed={selectedRows.includes(index)} title="Drag to reorder; Ctrl or Shift click to select; arrow keys move selection" onclick={event=>selectQueueRow(index,event)} ondragstart={event=>{if(movingRows){event.preventDefault();return;}draggedRevision=queueRevision;draggedRows=selectedRows.includes(index)?[...selectedRows]:[index];selectedRows=draggedRows;event.dataTransfer?.setData("text/plain","burrata-queue-row");if(event.dataTransfer)event.dataTransfer.effectAllowed="move";}} ondragend={()=>draggedRows=[]}>⠿</button>
             <button onkeydown={event=>moveSelectionKey(event,index)} class="track-select" title={`${track.title}${track.artist ? ` · ${track.artist}` : ""}`} aria-label={index === currentIndex ? `${buffering ? "Buffering" : paused ? "Paused" : "Playing"} ${track.title}` : "Play " + track.title} onclick={event => { if(event.ctrlKey||event.metaKey||event.shiftKey)selectQueueRow(index,event);else onPlay(index); }}>
               <span class="track-index">{index === currentIndex ? buffering ? "…" : paused ? "Ⅱ" : "♫" : String(index + 1).padStart(2, "0")}</span>
-              <span class="track-copy"><strong>{track.title}{displayVersion ? " (" + displayVersion + ")" : ""}</strong><small>{track.artist || "Unknown artist"}{displayAlbum(track.album) ? " · " + displayAlbum(track.album) : ""}</small></span>
+              <span class="track-copy"><strong>{track.title}{displayVersion ? " (" + displayVersion + ")" : ""}</strong><small>{track.artist || "Unknown artist"}{displayAlbum(track.album) ? " · " + displayAlbum(track.album) : ""}</small>{#if partyAdd?.addedBy}<small class="party-added-by">added by {partyAdd.addedBy}</small>{/if}</span>
               {#if favoriteIds ? favoriteIds.has(track.id) : track.favorite}<span class="queue-favorite" role="img" aria-label="Favorited" title="In Liked Songs"><HeartIcon filled /></span>{/if}
               {#if duration!==null}<span class="track-duration">{time(duration)}</span>{/if}
             </button>
@@ -463,6 +470,7 @@
                 {#if onAppendChapters}<button onclick={(event) => runMenuAction(event, () => onAppendChapters?.(track, trackChapters))}><MenuIcon name="queue"/><span>Append chapters</span></button>{/if}
                 {#if onQueueAllChapters}<button onclick={(event) => runMenuAction(event, () => onQueueAllChapters?.(track, trackChapters))}><MenuIcon name="queue"/><span>Queue all chapters</span></button>{/if}
               {:else if onInspectChapters && !track.playbackRange && ["youtube","soundcloud"].includes(track.provider)}<button class="menu-section" onclick={(event) => runMenuAction(event, () => onInspectChapters?.(track))}><MenuIcon name="search"/><span>Check for chapters</span></button>{/if}
+              {#if partyAdd?.addedById && onPartyBlock}<button class="menu-section destructive party-block" onclick={(event) => runMenuAction(event, () => onPartyBlock?.(partyAdd.addedById!, partyAdd.addedBy ?? "guest"))}><MenuIcon name="remove"/><span>Block guest {partyAdd.addedBy ?? ""}</span></button>{/if}
               <button class="menu-section destructive" disabled={index === currentIndex} title={index === currentIndex ? "Current track" : "Remove from queue"} onclick={(event) => runMenuAction(event, () => onRemove(index))}><MenuIcon name="remove"/><span>Remove from queue</span></button>
               <button class="destructive" disabled={index === tracks.length - 1} title={index === tracks.length - 1 ? "No tracks below" : "Clear tracks below this one"} onclick={(event) => runMenuAction(event, () => removeQueueRows(Array.from({ length: tracks.length - index - 1 }, (_, offset) => index + offset + 1)))}><MenuIcon name="remove"/><span>Clear below</span></button>
             </ActionMenu>{/if}</details>
@@ -718,4 +726,6 @@
   .queue-drag-select { flex:0 0 24px; width:24px; min-width:24px; box-sizing:border-box; cursor:grab; padding:4px 2px; touch-action:none; }
 
 
+  .party-added-by { display:block; color:#e879f9; font-size:.75em; }
+  article.party-added { border-inline-start:3px solid #e879f9; }
 </style>

@@ -196,3 +196,58 @@ export function swipeUp(node: HTMLElement, options: { onSwipeUp: () => void; ena
     },
   };
 }
+
+/**
+ * Pull to refresh for the phone layout. Attach to a container (the page); the gesture works on whichever scrollable
+ * element the finger is on, and only when that element is scrolled to the top. Uses touch events (they keep
+ * arriving while the browser scrolls). `--pull` (px) follows the finger on the node for an indicator.
+ */
+export function pullToRefresh(node: HTMLElement, options: { onRefresh: () => void | Promise<void>; enabled?: () => boolean; distance?: number }) {
+  let current = options;
+  let startY = 0;
+  let startX = 0;
+  let active = false;
+  const scrollParent = (from: EventTarget | null): HTMLElement | null => {
+    let element = from instanceof HTMLElement ? from : null;
+    while (element && element !== node.parentElement) {
+      const overflow = getComputedStyle(element).overflowY;
+      if ((overflow === "auto" || overflow === "scroll") && element.scrollHeight > element.clientHeight) return element;
+      element = element.parentElement;
+    }
+    return null;
+  };
+  const start = (event: TouchEvent) => {
+    active = false;
+    if (current.enabled && !current.enabled()) return;
+    if (event.touches.length !== 1) return;
+    const parent = scrollParent(event.target);
+    if (parent && parent.scrollTop > 0) return;
+    startY = event.touches[0]!.clientY; startX = event.touches[0]!.clientX;
+    active = true;
+  };
+  const move = (event: TouchEvent) => {
+    if (!active) return;
+    const dy = event.touches[0]!.clientY - startY;
+    const dx = event.touches[0]!.clientX - startX;
+    if (dy < 0 || Math.abs(dx) > dy) { active = false; node.style.removeProperty("--pull"); return; }
+    node.style.setProperty("--pull", `${Math.min(dy, 120)}px`);
+  };
+  const end = (event: TouchEvent) => {
+    if (!active) return;
+    active = false;
+    const dy = (event.changedTouches[0]?.clientY ?? startY) - startY;
+    node.style.removeProperty("--pull");
+    if (dy >= (current.distance ?? 90)) void current.onRefresh();
+  };
+  node.addEventListener("touchstart", start, { passive: true });
+  node.addEventListener("touchmove", move, { passive: true });
+  node.addEventListener("touchend", end, { passive: true });
+  node.addEventListener("touchcancel", end, { passive: true });
+  return {
+    update(next: typeof options) { current = next; },
+    destroy() {
+      node.removeEventListener("touchstart", start); node.removeEventListener("touchmove", move);
+      node.removeEventListener("touchend", end); node.removeEventListener("touchcancel", end);
+    },
+  };
+}

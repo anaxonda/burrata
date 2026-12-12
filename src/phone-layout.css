@@ -409,3 +409,24 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 .app-shell.phone .phone-swipe-hint button { min-height: 44px; padding: 0 14px; }
 /* Before the first search the page is just the box and the recent searches. */
 .app-shell.phone .search-panel.phone-idle .source-results { display: none; }
+.app-shell.phone .phone-see-all { width: 100%; min-height: 48px; margin: 4px 0 8px; border-radius: 24px; }
+
+/* ---- Artist and album pages: large header image, sticky Play / Shuffle ----------------- */
+.app-shell.phone .artist-banner.album-hero,
+.app-shell.phone .artist-banner.artist-heading { flex-direction: column; align-items: stretch; text-align: center; }
+.app-shell.phone .artist-banner .portrait { width: min(44vw, 176px); height: auto; aspect-ratio: 1; align-self: center; }
+.app-shell.phone .artist-banner .portrait img { width: 100%; height: 100%; object-fit: cover; }
+.app-shell.phone .album-detail .phone-sticky-actions {
+  display: flex; gap: 8px; position: sticky; top: 0; z-index: 6; padding: 8px 0; margin: 0;
+  background: var(--panel, var(--surface)); border-bottom: 1px solid var(--line);
+}
+.app-shell.phone .album-detail .phone-sticky-actions > button { flex: 1 1 0; min-height: 48px; border-radius: 24px; }
+.app-shell.phone .album-hero .hero-actions > button.primary { display: none; }
+
+/* ---- Now Playing: bigger seek target, labelled secondary row -------------------------- */
+.app-shell.phone.phone-np > footer.player .player-scrubber { min-height: 48px; }
+.app-shell.phone.phone-np > footer.player .player-scrubber .seek-control,
+.app-shell.phone.phone-np > footer.player .player-scrubber .seek,
+.app-shell.phone.phone-np > footer.player .player-scrubber input[type="range"] { min-height: 44px; touch-action: none; }
+.app-shell.phone.phone-np > footer.player .player-scrubber input[type="range"]::-webkit-slider-thumb { width: 22px; height: 22px; }
+.app-shell.phone.phone-np > footer.player .player-scrubber input[type="range"]::-moz-range-thumb { width: 22px; height: 22px; }

@@ -34,6 +34,8 @@ export interface PartySettings {
   rateLimitSeconds: number;
   explicitFilter: boolean;
   autoStart: boolean;
+  /** Guests may browse the host library; off means guests search online only (the server enforces it). */
+  shareLibrary: boolean;
 }
 
 export interface PartySkip {
@@ -55,7 +57,7 @@ export interface PartyYou {
 /** `get_party_state`: what a guest sees. */
 export interface PartyGuestState {
   active: boolean;
-  settings?: { allowPlayNext: boolean; skipMode: SkipMode; voteThreshold: number; queueLimit: number; rateLimitSeconds: number; explicitFilter: boolean };
+  settings?: { allowPlayNext: boolean; skipMode: SkipMode; voteThreshold: number; queueLimit: number; rateLimitSeconds: number; explicitFilter: boolean; shareLibrary?: boolean };
   guests?: number;
   connected?: number;
   status?: string;
