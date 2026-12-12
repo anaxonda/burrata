@@ -64,6 +64,8 @@ fn extract_ui(app: &tauri::AppHandle, ui_dir: &std::path::Path) -> Result<usize,
 
 /// Start the embedded daemon, then open the main window on its loopback address.
 async fn start_embedded(app: tauri::AppHandle) -> Result<(), String> {
+    // One TLS provider for the whole process (reqwest 0.13 in the stream path is built without one).
+    let _ = rustls::crypto::ring::default_provider().install_default();
     let files = diag::files_dir();
     let ui_dir: PathBuf = files.join("ui");
     let n = extract_ui(&app, &ui_dir)?;

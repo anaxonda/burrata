@@ -28,6 +28,7 @@ cpal = { path = "../src-tauri/vendor/cpal" }
 burrata-core = { path = "../crates/burrata-core" }
 burrata-providers = { path = "../crates/burrata-providers" }
 burrata-daemon = { path = "../crates/burrata-daemon" }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 burrata-service = { path = "../crates/burrata-service" }
 
 [target.'cfg(target_os = "android")'.dependencies]
