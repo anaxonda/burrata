@@ -105,6 +105,18 @@ async fn session_save(ctx: &ServiceCtx, a: &Value) -> Result<Value, CommandError
         .cloned()
         .filter(Value::is_object)
         .ok_or_else(|| CommandError::invalid_argument("session must be an object"))?;
+    // A small pagehide request can outlive navigation even for large queues.
+    // Only withdraw this tab's offer, never a newer one from the same profile.
+    if let Some(id) = session.get("withdrawOfferId").and_then(Value::as_str) {
+        let _guard = ctx.mutations.lock().await;
+        let mut sessions = load_sessions(ctx)?;
+        if withdraw_offer(&mut sessions, &device_id, id) {
+            ctx.store
+                .set_json_preference(SESSIONS_KEY, &Value::Array(sessions))
+                .map_err(failed)?;
+        }
+        return Ok(json!({"deviceId": device_id}));
+    }
     let queue_len = session
         .get("queue")
         .and_then(Value::as_array)
@@ -155,17 +167,40 @@ pub(super) fn load_sessions(ctx: &ServiceCtx) -> Result<Vec<Value>, CommandError
     )
 }
 
-/// The saved session of `deviceId`, or (without it) the most recent one saved
-/// by any device other than `excludeDeviceId`. `null` when there is none.
+fn withdraw_offer(entries: &mut [Value], device: &str, offer: &str) -> bool {
+    for entry in entries {
+        if entry["deviceId"] == device && entry["session"]["offerId"] == offer {
+            entry["session"]["offerClosed"] = json!(true);
+            return true;
+        }
+    }
+    false
+}
+
+fn live_offer(entry: &Value, excluded: Option<&str>, now: chrono::DateTime<chrono::Utc>) -> bool {
+    let Some(id) = entry["deviceId"].as_str() else {
+        return false;
+    };
+    if id.is_empty() || Some(id) == excluded || entry["session"]["offerClosed"] == true {
+        return false;
+    }
+    entry["updatedAt"]
+        .as_str()
+        .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+        .is_some_and(|updated| {
+            let age = now - updated.to_utc();
+            (chrono::Duration::zero()..chrono::Duration::minutes(5)).contains(&age)
+        })
+}
+
+/// Direct resume is durable. Only cross-device offers expire.
 fn session_get(ctx: &ServiceCtx, a: &Value) -> Result<Value, CommandError> {
     let wanted = a.get("deviceId").and_then(Value::as_str);
     let excluded = a.get("excludeDeviceId").and_then(Value::as_str);
-    let found = load_sessions(ctx)?.into_iter().find(|entry| {
-        let id = entry.get("deviceId").and_then(Value::as_str);
-        match wanted {
-            Some(wanted) => id == Some(wanted),
-            None => id != excluded,
-        }
+    let now = chrono::Utc::now();
+    let found = load_sessions(ctx)?.into_iter().find(|entry| match wanted {
+        Some(id) => entry["deviceId"] == id,
+        None => live_offer(entry, excluded, now),
     });
     Ok(found.map_or(Value::Null, |mut entry| {
         strip_file_fields(&mut entry);
@@ -916,4 +951,33 @@ fn playlist_edit(
     ctx.playlist_edit
         .clone()
         .ok_or_else(|| CommandError::failed("Playlist editing is unavailable"))
+}
+
+#[cfg(test)]
+mod handoff_tests {
+    use super::*;
+
+    #[test]
+    fn handoff_expires_and_excludes_self() {
+        let now = chrono::Utc::now();
+        let mut entry = json!({"deviceId":"a","updatedAt":now});
+        assert!(live_offer(&entry, Some("b"), now));
+        assert!(!live_offer(&entry, Some("a"), now));
+        assert!(!live_offer(&entry, None, now + chrono::Duration::minutes(5)));
+        entry["updatedAt"] = json!("invalid");
+        assert!(!live_offer(&entry, None, now));
+    }
+
+    #[test]
+    fn handoff_disconnect_only_withdraws_matching_offer_and_keeps_queue() {
+        let now = chrono::Utc::now();
+        let mut entries = [json!({"deviceId":"a","updatedAt":now,
+            "session":{"offerId":"new","queue":[{"id":"track"}]}})];
+        assert!(!withdraw_offer(&mut entries, "a", "old"));
+        assert!(!withdraw_offer(&mut entries, "b", "new"));
+        assert!(live_offer(&entries[0], None, now));
+        assert!(withdraw_offer(&mut entries, "a", "new"));
+        assert!(!live_offer(&entries[0], None, now));
+        assert_eq!(entries[0]["session"]["queue"][0]["id"], "track");
+    }
 }
