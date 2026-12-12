@@ -37,6 +37,8 @@ pub mod local_albums;
 mod local_match_tests;
 #[path = "storage_local_matches.rs"]
 pub mod local_matches;
+#[path = "storage_locators.rs"]
+pub mod locators;
 #[path = "storage_notes.rs"]
 pub mod notes;
 #[path = "storage_playlist_artwork.rs"]
@@ -1723,6 +1725,7 @@ impl Store {
         }
         server_library::initialize(&conn)?;
         bookmarks::initialize(&conn)?;
+        locators::initialize(&conn)?;
         notes::initialize(&conn)?;
         download_operations::initialize(&conn)?;
         enrichment::initialize(&conn)?;

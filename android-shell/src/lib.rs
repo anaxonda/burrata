@@ -5,6 +5,7 @@
 //! Debug builds also run the A1b diagnostics.
 
 mod diag;
+mod storage;
 
 use std::{
     path::PathBuf,
@@ -143,6 +144,8 @@ async fn start_daemon(
     config.youtube_support_host = Some(support_host);
     config.own_device_label = Some("This phone".into());
     config.default_music_directory = Some(diag::files_dir().join("Music"));
+    // Finished downloads are moved into the public Download/Burrata folder (MediaStore).
+    config.storage_exporter = Some(Arc::new(storage::MediaStoreExporter));
     // The only web owner is this app (loopback listener, in-process pairing): it manages its own
     // device. Devices paired over the network never manage it (the share listener has its own policy).
     config.remote_manage = true;

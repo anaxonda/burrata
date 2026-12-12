@@ -86,6 +86,8 @@ pub struct DaemonConfig {
     pub default_music_directory: Option<PathBuf>,
     /// Replaces the desktop yt-dlp support host (Android's managed zipapp).
     pub youtube_support_host: Option<Arc<dyn burrata_service::YouTubeSupportHost>>,
+    /// Android: move finished downloads from `default_music_directory` into shared storage.
+    pub storage_exporter: Option<Arc<dyn burrata_service::storage_export::StorageExporter>>,
     /// Let the owner switch the LAN listener on and off at runtime (`set_network_share`),
     /// as the Android app does. Off by default; `listen`/`allow_network` stay the static route.
     pub share_toggle: bool,
@@ -132,6 +134,7 @@ impl DaemonConfig {
             own_device_label: None,
             default_music_directory: None,
             youtube_support_host: None,
+            storage_exporter: None,
             share_toggle: false,
             speakers: true,
             web_ui: None,
@@ -417,6 +420,15 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
     let downloads = burrata_service::download_ops::DownloadService::new(
         burrata_service::download_ops::DESTINATION_SERVER,
     );
+    if let (Some(exporter), Some(root)) =
+        (&config.storage_exporter, &config.default_music_directory)
+    {
+        downloads.add_hook(Arc::new(burrata_service::storage_export::ExportHook::new(
+            store.clone(),
+            exporter.clone(),
+            root.clone(),
+        )));
+    }
     let artists = Arc::new(ArtistService::new(store.clone())?);
     let autotagger = burrata_engine::autotag::AutoTagger::deferred(
         events.clone(),

@@ -36,6 +36,7 @@ pub mod policy;
 mod registry;
 pub mod shared;
 mod spec;
+pub mod storage_export;
 pub mod support;
 pub mod tracks;
 pub mod wait;
