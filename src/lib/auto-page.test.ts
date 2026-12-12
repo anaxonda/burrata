@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { autoPage } from "./auto-page";
+import { autoPage, roundRobinPages } from "./auto-page";
 
 let callback: IntersectionObserverCallback;
 let instances: { disconnect: ReturnType<typeof vi.fn>; options: IntersectionObserverInit }[];
@@ -46,4 +46,32 @@ describe("autoPage", () => {
     expect(instances[0]!.options.rootMargin).toMatch(/^0px 0px \d+px 0px$/);
     action.destroy();
   });
+});
+
+it("ignores queued notifications after a query changes or the sentinel unmounts", () => {
+  const onMore = vi.fn();
+  const action = autoPage(document.createElement("div"), { key: "a", onMore });
+  const stale = callback;
+  action.update({ key: "b", onMore });
+  stale([{ isIntersecting: true } as IntersectionObserverEntry], {} as IntersectionObserver);
+  action.destroy();
+  hit(true);
+  expect(onMore).not.toHaveBeenCalled();
+});
+
+it("rotates providers one page at a time and stops on no progress", async () => {
+  const pages = roundRobinPages();
+  const calls: string[] = [];
+  const source = (id: string, progress: string) => ({ id, progress, load: async () => calls.push(id) });
+  const a = source("a", "30:60"), b = source("b", "10:0");
+  const first = pages(1, [a, b], true);
+  await first.onMore();
+  await first.onMore();
+  expect(pages(1, [a, b], false).enabled).toBe(false);
+  const advanced = [source("a", "30:30"), b];
+  await pages(1, advanced, true).onMore();
+  await pages(1, advanced, true).onMore();
+  expect(pages(1, advanced, true).enabled).toBe(false);
+  await pages(2, advanced, true).onMore();
+  expect(calls).toEqual(["a", "b", "a", "a"]);
 });

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { autoPage } from "./lib/auto-page";
+  import { autoPage, roundRobinPages, type PageSource } from "./lib/auto-page";
   import { createOwnershipVisibility } from "./lib/ownership-visibility.svelte";
   import { releaseRecordingIdentities } from "./lib/local-ownership";
   import { albumOwnershipCounts } from "./lib/album-ownership.svelte";
@@ -118,6 +118,7 @@
   let query = $state("");
   let results = $state<ArtistSearchResult[]>([]);
   let searchWarnings = $state<string[]>([]);
+  let searchTerm = $state("");
   let searchPage = $state(0);
   let searchHasMore = $state(false);
   let selectedArtist = $state<ArtistSearchResult | null>(null);
@@ -637,7 +638,7 @@
   let navigationDestroyed = false;
   onDestroy(() => { navigationDestroyed=true; navigationRestoreGeneration++; advanceRequestGeneration(); localArtistRequestGeneration++; });
   function nativeNavigationSnapshot() {
-    return { controls:{query, section, catalogTrackInput, catalogTrackQuery, releaseFilter, releaseQuery, releaseProvider, releaseSort, trackQuery, trackSort, trackSortDirection, trackMinDuration, trackMaxDuration, releaseTrackQuery, releaseTrackSort, releaseTrackSortDirection, releaseTrackMinDuration, releaseTrackMaxDuration, trackAvailability, topTrackQuery, topTrackSort, topTrackDirection, topTrackMinDuration, topTrackMaxDuration, localArtistQuery, localArtistSort, localArtistDirection, localArtistMinDuration, localArtistMaxDuration, localArtistAvailability, expandedEditionUrl, editionByGroup:{...editionByGroup}}, selectedArtist, requestedArtistRef, profile, releases, tracks, collaborations, results, searchPage, searchHasMore, searchWarnings,
+    return { controls:{query, section, catalogTrackInput, catalogTrackQuery, releaseFilter, releaseQuery, releaseProvider, releaseSort, trackQuery, trackSort, trackSortDirection, trackMinDuration, trackMaxDuration, releaseTrackQuery, releaseTrackSort, releaseTrackSortDirection, releaseTrackMinDuration, releaseTrackMaxDuration, trackAvailability, topTrackQuery, topTrackSort, topTrackDirection, topTrackMinDuration, topTrackMaxDuration, localArtistQuery, localArtistSort, localArtistDirection, localArtistMinDuration, localArtistMaxDuration, localArtistAvailability, expandedEditionUrl, editionByGroup:{...editionByGroup}}, selectedArtist, requestedArtistRef, profile, releases, tracks, collaborations, results, searchTerm, searchPage, searchHasMore, searchWarnings,
       localArtistTracks,localArtistTotal,localArtistSortAvailability,releaseTrackCache:{...releaseTrackCache},releaseEditionPages:{...releaseEditionPages},linkedReleasePages:{...linkedReleasePages},releaseIdentityLinks:{...releaseIdentityLinks},
       loadedEditionPageTargets:Object.entries(releaseEditionPages).map(([sourceUrl,page])=>({sourceUrl,loadedPages:page.loadedPages})),
       loadedReleases:releases?.items.length??0,loadedTracks:tracks?.items.length??0,loadedCollaborations:collaborations?.items.length??0,loadedLocal:localArtistTracks.length,loadedSearch:results.length,
@@ -726,7 +727,7 @@
         if(group){if(!await guarded(()=>loadReleaseTracks(selectedEdition(group))))return;}
       } else {if(!await guarded(runSearch))return;const deadline=Date.now()+15_000;while(isCurrent()&&Date.now()<deadline&&searchHasMore&&results.length<saved.loadedSearch){const before=results.length;if(!await guarded(moreSearchResults))return;if(results.length<=before)break;}}
     } else {
-      profile=saved.profile;releases=saved.releases;tracks=saved.tracks;collaborations=saved.collaborations;results=saved.results;searchPage=saved.searchPage;searchHasMore=saved.searchHasMore;searchWarnings=saved.searchWarnings;
+      profile=saved.profile;releases=saved.releases;tracks=saved.tracks;collaborations=saved.collaborations;results=saved.results;searchTerm=saved.searchTerm;searchPage=saved.searchPage;searchHasMore=saved.searchHasMore;searchWarnings=saved.searchWarnings;
       localArtistTracks=saved.localArtistTracks;localArtistTotal=saved.localArtistTotal;localArtistSortAvailability=saved.localArtistSortAvailability;releaseTrackCache={...saved.releaseTrackCache};releaseEditionPages={...saved.releaseEditionPages};linkedReleasePages={...saved.linkedReleasePages};releaseIdentityLinks={...saved.releaseIdentityLinks};
       for (const key of Object.keys(releaseIdentityLinks)) checkedReleaseIdentities.add(key);
     }
@@ -1680,6 +1681,7 @@
       }
       const page = await searchArtists(term, 1);
       if (generation !== requestGeneration) return;
+      searchTerm = term;
       results = dedupeArtistResults(page.results);
       searchPage = page.page;
       searchHasMore = page.hasMore;
@@ -1773,7 +1775,7 @@
     const generation = requestGeneration;
     busy = true;
     try {
-      const page = await searchArtists(query.trim(), searchPage + 1);
+      const page = await searchArtists(searchTerm, searchPage + 1);
       if (generation !== requestGeneration) return;
       results = dedupeArtistResults([...results, ...page.results]);
       searchPage = page.page;
@@ -1872,6 +1874,26 @@
     releaseOrderLoads.set(taskKey, task);
     return task;
   }
+
+  const releasePages = roundRobinPages();
+  const automaticReleasePage = $derived.by(() => {
+    const sources: PageSource[] = [];
+    if (releases?.nextCursor && !primaryReleaseUnavailable && !releases.warnings.length
+      && (sharedDiscography || releaseProvider === releases.artist.provider
+        || releases.sourceCoverage.some(item => item.provider === releaseProvider))) {
+      sources.push({ id: "primary", progress: String(releases.items.length), load: moreReleases });
+    }
+    for (const artist of supplementalArtists) {
+      const id = artistCatalogKey(artist);
+      const page = linkedReleasePages[id];
+      const cursor = page?.nextCursor;
+      if (cursor && !linkedReleaseErrors[id] && (sharedDiscography || releaseProvider === artist.provider)) {
+        sources.push({ id, progress: String(page.items.length), load: () => loadLinkedReleasePage(artist, cursor) });
+      }
+    }
+    return releasePages(requestGeneration, sources, !busy && !restoringNavigationSnapshot && !loadingReleaseOrder
+      && !Object.values(linkedReleaseLoading).some(Boolean));
+  });
 
   async function moreReleases() {
     if (!selectedArtist || !releases?.nextCursor || busy) return;
@@ -2038,7 +2060,7 @@
         </button>
       {/each}
     </div>
-    {#if searchHasMore}<button class="secondary" onclick={() => void moreSearchResults()} disabled={busy}>Load more artists</button>{/if}
+    {#if searchHasMore}<button class="secondary" use:autoPage={{key:`${requestGeneration}:${results.length}`,enabled:!busy && query.trim() === searchTerm && !restoringNavigationSnapshot,onMore:moreSearchResults}} onclick={() => void moreSearchResults()} disabled={busy}>Load more artists</button>{/if}
   {:else}
     {#if showSearchResultsButton}<button class="back" onclick={backToResults}>← Search results</button>{/if}
     {@const display = artistDisplayName(selectedArtist, profile?.aliases, navigator.language)}
@@ -2186,7 +2208,7 @@
           {#if activeTopPage.error}
             <p class="muted">Unavailable right now · <button onclick={() => void loadTopPage(ref, cursor)}>Retry</button></p>
           {:else}
-            <button onclick={() => void loadTopPage(ref, cursor)}>Load more top tracks</button>
+            <button use:autoPage={{key:`${artistCatalogKey(ref)}:${cursor}`,enabled:!restoringNavigationSnapshot,onMore:()=>loadTopPage(ref,cursor)}} onclick={() => void loadTopPage(ref, cursor)}>Load more top tracks</button>
           {/if}
         {/if}
         </section>
@@ -2364,7 +2386,7 @@
       {#if primaryReleaseUnavailable}
         <p class="muted">Some releases couldn't load · <button type="button" onclick={() => void retryPrimaryReleases()}>Retry</button></p>
       {/if}
-      <div class="release-pagination" role="group" aria-label="Discography source pages">
+      <div class="release-pagination" role="group" aria-label="Discography source pages" use:autoPage={automaticReleasePage}>
         {#if !primaryReleaseUnavailable && releases?.nextCursor && (releaseProvider === "All sources" || releaseProvider === releases.artist.provider || releases.sourceCoverage.some(coverage => coverage.provider === releaseProvider))}
           <button class="secondary" onclick={() => void moreReleases()} disabled={busy}>{releases.warnings.length ? "Retry" : "Load more"}{supplementalArtists.length ? ` ${providerLabel(releases.artist.provider)}` : ""} releases</button>
         {/if}
@@ -2410,7 +2432,7 @@
             </li>{/each}</ul>
         </section>
       {/each}
-      {#if collaborations?.nextCursor}<button class="secondary" onclick={() => void moreCollaborations()} disabled={busy}>Load more collaborations</button>{/if}
+      {#if collaborations?.nextCursor}<button class="secondary" use:autoPage={{key:`${requestGeneration}:${collaborations.items.length}`,enabled:!busy && !restoringNavigationSnapshot,onMore:moreCollaborations}} onclick={() => void moreCollaborations()} disabled={busy}>Load more collaborations</button>{/if}
       {#if collaborations?.warnings.length}<p class="muted">Some relationships are unavailable.</p>{/if}
       {#if collaborations && !collaborations.items.length && !collaborations.nextCursor}<p class="muted">No relationships are listed by the available sources.</p>{/if}
     {:else if section === "history"}
