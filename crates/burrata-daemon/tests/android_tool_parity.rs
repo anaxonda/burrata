@@ -64,7 +64,10 @@ async fn probe() -> BTreeMap<String, (String, String)> {
         let outcome = if body["isError"] == json!(true) && error["code"] == "UNSUPPORTED" {
             let message = error["message"].as_str().unwrap_or("").to_owned();
             if ENGINE_REASONS.iter().any(|reason| message.contains(reason)) {
-                ("supported".to_owned(), "needs the playback engine (present in the app)".to_owned())
+                (
+                    "supported".to_owned(),
+                    "needs the playback engine (present in the app)".to_owned(),
+                )
             } else {
                 ("unsupported".to_owned(), message)
             }
@@ -98,23 +101,52 @@ async fn every_tool_is_classified_for_android() {
             next.insert(spec.name.clone(), entry);
         }
         let text = serde_json::to_string_pretty(&json!({"tools": next})).unwrap() + "\n";
-        std::fs::write(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/android_tool_parity.json"), text).unwrap();
+        std::fs::write(
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/android_tool_parity.json"
+            ),
+            text,
+        )
+        .unwrap();
         return;
     }
 
-    let names: Vec<_> = registry.list().iter().map(|spec| spec.name.clone()).collect();
-    let missing: Vec<_> = names.iter().filter(|name| !tools.contains_key(*name)).collect();
-    assert!(missing.is_empty(), "tools missing from android_tool_parity.json: {missing:?}");
+    let names: Vec<_> = registry
+        .list()
+        .iter()
+        .map(|spec| spec.name.clone())
+        .collect();
+    let missing: Vec<_> = names
+        .iter()
+        .filter(|name| !tools.contains_key(*name))
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "tools missing from android_tool_parity.json: {missing:?}"
+    );
     let stale: Vec<_> = tools.keys().filter(|name| !names.contains(name)).collect();
-    assert!(stale.is_empty(), "ledger lists tools that no longer exist: {stale:?}");
+    assert!(
+        stale.is_empty(),
+        "ledger lists tools that no longer exist: {stale:?}"
+    );
     for (name, entry) in &tools {
         let status = entry["status"].as_str().unwrap();
-        assert!(matches!(status, "supported" | "unsupported"), "{name}: bad status");
+        assert!(
+            matches!(status, "supported" | "unsupported"),
+            "{name}: bad status"
+        );
         if status == "unsupported" {
-            assert!(!entry["reason"].as_str().unwrap_or("").is_empty(), "{name}: unsupported needs a reason");
+            assert!(
+                !entry["reason"].as_str().unwrap_or("").is_empty(),
+                "{name}: unsupported needs a reason"
+            );
         }
         if let Some((actual, _)) = probed.get(name) {
-            assert_eq!(actual, status, "{name}: the probe says {actual}, the ledger says {status}");
+            assert_eq!(
+                actual, status,
+                "{name}: the probe says {actual}, the ledger says {status}"
+            );
         }
     }
 }

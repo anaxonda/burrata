@@ -51,7 +51,8 @@ impl ExternalKeyCredentialStore {
         if phase.is_none() && (!old.is_file() || target.is_file()) {
             return Ok(());
         }
-        let write_journal = |phase: &str| std::fs::write(&journal, phase).map_err(|e| e.to_string());
+        let write_journal =
+            |phase: &str| std::fs::write(&journal, phase).map_err(|e| e.to_string());
         if phase.as_deref() != Some("delete") {
             if !old.is_file() && !target.is_file() {
                 let _ = std::fs::remove_file(&journal);
@@ -158,7 +159,8 @@ mod tests {
         let again = ExternalKeyCredentialStore::new(&files, &data, &secrets, Some(&key));
         assert_eq!(again.get("discogs").unwrap().as_deref(), Some("old-secret"));
         // A different key cannot read it.
-        let wrong = ExternalKeyCredentialStore::new(&files, &data, &secrets, Some(&"cd".repeat(32)));
+        let wrong =
+            ExternalKeyCredentialStore::new(&files, &data, &secrets, Some(&"cd".repeat(32)));
         assert!(wrong.get("discogs").is_err());
     }
 
@@ -189,7 +191,10 @@ mod tests {
         assert_eq!(store.get("discogs").unwrap().as_deref(), Some("kept"));
         assert!(!old.exists(), "the old copy is gone");
         assert!(secrets.join(DEFAULT_NAME).is_file());
-        assert!(!secrets.join(JOURNAL).exists(), "the journal is dropped when done");
+        assert!(
+            !secrets.join(JOURNAL).exists(),
+            "the journal is dropped when done"
+        );
     }
 
     #[test]
@@ -221,8 +226,12 @@ mod tests {
             .with_external_key(parse_hex_key(&"ab".repeat(32)).unwrap())
             .set("discogs", "kept")
             .unwrap();
-        let store = ExternalKeyCredentialStore::new(&files, &data, &secrets, Some(&"cd".repeat(32)));
+        let store =
+            ExternalKeyCredentialStore::new(&files, &data, &secrets, Some(&"cd".repeat(32)));
         assert!(store.get("discogs").is_err());
-        assert!(old.is_file(), "nothing is deleted when the moved store cannot be read");
+        assert!(
+            old.is_file(),
+            "nothing is deleted when the moved store cannot be read"
+        );
     }
 }
