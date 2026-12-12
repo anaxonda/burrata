@@ -48,6 +48,8 @@ class PlaybackService : Service() {
   private var ducked = false
   private var volumeBeforeDuck = 1.0
   private var lastTrackId: String? = null
+  private var lastEntryId: String? = null
+  private var duckedTo = -1.0
   private var lastStatus = ""
   private var title = ""
   private var artist = ""
@@ -82,7 +84,7 @@ class PlaybackService : Service() {
         override fun onStop() = user("stop")
         override fun onSkipToNext() = user("next")
         override fun onSkipToPrevious() = user("previous")
-        override fun onSeekTo(pos: Long) = command("seek", JSONObject().put("position", pos / 1000.0))
+        override fun onSeekTo(pos: Long) = command("seek", JSONObject().put("position", pos / 1000.0).put("expectedEntryId", lastEntryId))
       })
       isActive = true
     }
@@ -154,9 +156,16 @@ class PlaybackService : Service() {
   private fun user(action: String) {
     handler.post {
       pausedByFocusLoss = false
-      ducked = false
+      if (action == "resume") {
+        // An audible start needs audio focus first; without it nothing is started.
+        requestFocus()
+        if (!hasFocus) return@post
+      }
+      try {
+        call("playback_command", JSONObject().put("command", JSONObject().put("action", action)))
+        refresh()
+      } catch (_: Exception) {}
     }
-    command(action)
   }
 
   private val noisy = object : android.content.BroadcastReceiver() {
@@ -183,6 +192,7 @@ class PlaybackService : Service() {
     val track = snap.optJSONObject("track")
     val status = snap.optString("status")
     val trackId = snap.optString("trackId", "")
+    lastEntryId = snap.optString("entryId", "").ifEmpty { null }
     paused = snap.optBoolean("paused", true) || status == "paused" || status == "idle" || status == "ended" || status == "failed"
     hasTrack = track != null
     title = track?.optString("title", "") ?: ""
@@ -253,18 +263,24 @@ class PlaybackService : Service() {
 
   private fun onFocus(change: Int) {
     when (change) {
-      AudioManager.AUDIOFOCUS_LOSS -> { hasFocus = false; pausedByFocusLoss = false; command("pause") }
+      AudioManager.AUDIOFOCUS_LOSS -> { hasFocus = false; pausedByFocusLoss = false; ducked = false; command("pause") }
       AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> { if (!paused) { pausedByFocusLoss = true; command("pause") } }
       AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
         if (!paused && !ducked) {
           ducked = true
           volumeBeforeDuck = call("get_playback_snapshot")?.optDouble("volume", 1.0) ?: 1.0
-          command("volume", JSONObject().put("volume", volumeBeforeDuck * 0.3))
+          duckedTo = volumeBeforeDuck * 0.3
+          command("volume", JSONObject().put("volume", duckedTo))
         }
       }
       AudioManager.AUDIOFOCUS_GAIN -> {
         hasFocus = true
-        if (ducked) { ducked = false; command("volume", JSONObject().put("volume", volumeBeforeDuck)) }
+        if (ducked) {
+          ducked = false
+          // Restore only if the user did not change the volume while it was ducked.
+          val now = call("get_playback_snapshot")?.optDouble("volume", duckedTo) ?: duckedTo
+          if (kotlin.math.abs(now - duckedTo) < 0.01) command("volume", JSONObject().put("volume", volumeBeforeDuck))
+        }
         if (pausedByFocusLoss) { pausedByFocusLoss = false; command("resume") }
       }
     }

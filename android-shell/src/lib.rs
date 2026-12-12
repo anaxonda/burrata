@@ -152,9 +152,19 @@ async fn start_embedded(app: tauri::AppHandle) -> Result<(), String> {
     let url: tauri::Url = dev_url.unwrap_or_else(|| format!("http://{addr}/")).parse().map_err(|e: url::ParseError| e.to_string())?;
     let handle = app.clone();
     let allowed: Vec<String> = vec![format!("http://{addr}"), dev_origin.clone()];
+    let allowed_nav = allowed.clone();
     app.run_on_main_thread(move || {
         let built = WebviewWindowBuilder::new(&handle, "main", WebviewUrl::External(url))
             .initialization_script(&script)
+            // Only the daemon's own origin (or the debug dev server) may be shown in this window:
+            // anything else is refused (links to other sites must open outside the app).
+            .on_navigation({
+                let allowed_nav = allowed_nav.clone();
+                move |target| {
+                    target.scheme() == "about"
+                        || allowed_nav.iter().any(|o| target.origin().ascii_serialization() == *o)
+                }
+            })
             // Session lost (cleared storage, expiry) while the process lives: the start-up code is
             // single-use, so issue a fresh one for this document and re-pair once, then reload.
             .on_page_load(move |window, payload| {

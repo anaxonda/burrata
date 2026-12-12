@@ -151,6 +151,7 @@ impl AndroidYtdlp {
     /// Start-up health check: keep the active version if it runs, otherwise roll back.
     pub async fn health_check(&self) -> Result<String, String> {
         self.ensure_ca_bundle()?;
+        self.recover_interrupted_swap();
         if self.active().is_file() {
             match self.probe(&self.active()).await {
                 Ok(v) => return Ok(v),
@@ -168,7 +169,44 @@ impl AndroidYtdlp {
         Err("no yt-dlp installed yet".into())
     }
 
+    /// An update interrupted between "active -> previous" and "staging -> active" leaves no active
+    /// slot; bring the previous version back so the app is never stranded without a working one.
+    pub fn recover_interrupted_swap(&self) {
+        if !self.active().is_file() && self.previous().is_file() {
+            let _ = std::fs::remove_dir_all(self.root.join("active"));
+            let _ = std::fs::rename(self.root.join("previous"), self.root.join("active"));
+        }
+    }
+
+    /// The stored program still has the hash recorded when it was installed.
+    fn active_matches_sidecar(&self) -> bool {
+        let Ok(bytes) = std::fs::read(self.active()) else {
+            return false;
+        };
+        let want = std::fs::read_to_string(self.root.join("active/sha256")).unwrap_or_default();
+        format!("{:x}", Sha256::digest(&bytes)) == want.trim()
+    }
+
+    /// Hashes of releases that failed their probe: never reinstalled automatically.
+    fn rejected_hashes(&self) -> Vec<String> {
+        std::fs::read_to_string(self.root.join("rejected-hashes"))
+            .map(|text| text.lines().map(str::to_owned).collect())
+            .unwrap_or_default()
+    }
+
+    fn quarantine(&self, hash: &str) {
+        let mut all = self.rejected_hashes();
+        if !all.iter().any(|h| h == hash) {
+            all.push(hash.to_owned());
+            let _ = std::fs::write(self.root.join("rejected-hashes"), all.join("\n"));
+        }
+    }
+
     pub fn rollback(&self) -> Result<(), String> {
+        // Remember what is being rolled back so the updater does not immediately reinstall it.
+        if let Ok(hash) = std::fs::read_to_string(self.root.join("active/sha256")) {
+            self.quarantine(hash.trim());
+        }
         if !self.previous().is_file() {
             return Err("no previous yt-dlp to roll back to".into());
         }
@@ -195,8 +233,11 @@ impl AndroidYtdlp {
             .map_err(|e| e.to_string())?;
         let want = parse_sums(&sums, "yt-dlp").ok_or("yt-dlp missing from SHA2-256SUMS")?;
         let current = std::fs::read_to_string(self.root.join("active/sha256")).unwrap_or_default();
-        if current.trim() == want && self.active().is_file() {
+        if current.trim() == want && self.active_matches_sidecar() {
             return Ok(None);
+        }
+        if self.rejected_hashes().iter().any(|h| *h == want) {
+            return Ok(None); // this exact release already failed here; wait for a newer one
         }
         let mut response = client
             .get(format!("{RELEASE_BASE}/yt-dlp"))
@@ -227,7 +268,14 @@ impl AndroidYtdlp {
         std::fs::create_dir_all(&staging).map_err(|e| e.to_string())?;
         std::fs::write(staging.join("yt-dlp"), &bytes).map_err(|e| e.to_string())?;
         std::fs::write(staging.join("sha256"), &got).map_err(|e| e.to_string())?;
-        let version = self.probe(&staging.join("yt-dlp")).await?;
+        let version = match self.probe(&staging.join("yt-dlp")).await {
+            Ok(version) => version,
+            Err(error) => {
+                self.quarantine(&got);
+                let _ = std::fs::remove_dir_all(&staging);
+                return Err(error);
+            }
+        };
         std::fs::write(staging.join("version"), &version).map_err(|e| e.to_string())?;
         let (active, previous) = (self.root.join("active"), self.root.join("previous"));
         let _ = std::fs::remove_dir_all(&previous);
@@ -296,6 +344,28 @@ impl ManagedYoutube for AndroidYtdlp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_interrupted_swap_is_recovered_and_a_rolled_back_release_is_quarantined() {
+        let dir = std::env::temp_dir().join(format!("burrata-ytdlp-swap-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (files, native) = (dir.join("files"), dir.join("native"));
+        std::fs::create_dir_all(&native).unwrap();
+        let manager = AndroidYtdlp::new(&files, &native);
+        // Interrupted: only `previous` exists.
+        std::fs::create_dir_all(manager.root.join("previous")).unwrap();
+        std::fs::write(manager.root.join("previous/yt-dlp"), b"old").unwrap();
+        manager.recover_interrupted_swap();
+        assert!(manager.active().is_file());
+        assert!(!manager.root.join("previous").exists());
+        // Rolling back records the rejected hash.
+        std::fs::write(manager.root.join("active/sha256"), "abc123").unwrap();
+        std::fs::create_dir_all(manager.root.join("previous")).unwrap();
+        std::fs::write(manager.root.join("previous/yt-dlp"), b"older").unwrap();
+        manager.rollback().unwrap();
+        assert_eq!(manager.rejected_hashes(), vec!["abc123".to_string()]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn version_check_rejects_dots_and_garbage() {
