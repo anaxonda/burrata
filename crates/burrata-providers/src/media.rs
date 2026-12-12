@@ -1271,6 +1271,10 @@ async fn probe(path: &Path, settings: &Settings) -> Result<MediaInfo, String> {
         .args([
             "-v",
             "error",
+            "-protocol_whitelist",
+            "file",
+            "-format_whitelist",
+            crate::tools::INPUT_FORMATS,
             "-select_streams",
             "a:0",
             "-show_entries",
@@ -4943,7 +4947,17 @@ async fn transcode(
     crate::tools::configure_no_console_tokio(&mut command);
     command
         .kill_on_drop(true)
-        .args(["-nostdin", "-v", "error", "-n", "-i"])
+        .args([
+            "-nostdin",
+            "-v",
+            "error",
+            "-n",
+            "-protocol_whitelist",
+            "file",
+            "-format_whitelist",
+            crate::tools::INPUT_FORMATS,
+            "-i",
+        ])
         .arg(input)
         .args(["-map", "0:a:0", "-vn", "-map_metadata", "-1"]);
     if mp3 {
@@ -5289,7 +5303,16 @@ pub async fn split_chapter(
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
-        .args(["-nostdin", "-v", "error", "-ss"])
+        .args([
+            "-nostdin",
+            "-v",
+            "error",
+            "-protocol_whitelist",
+            "file",
+            "-format_whitelist",
+            crate::tools::INPUT_FORMATS,
+            "-ss",
+        ])
         .arg(chapter.start_seconds.to_string())
         .arg("-i")
         .arg(path)

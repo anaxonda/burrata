@@ -410,6 +410,13 @@ impl Invitations {
             .map(|left| now_unix() + left.as_secs())
     }
 
+    pub fn guest_open_remaining(&self, now: Instant) -> Option<Duration> {
+        self.lock()
+            .open_guest_until
+            .and_then(|until| until.checked_duration_since(now))
+            .filter(|left| !left.is_zero())
+    }
+
     pub fn guest_open(&self, now: Instant) -> bool {
         self.lock()
             .open_guest_until
@@ -1426,6 +1433,10 @@ async fn create_invitation(
         );
     }
     let now = Instant::now();
+    if role == Role::Owner {
+        // A re-issued pairing code replaces the previous unused one.
+        state.web.invites.revoke_role(Role::Owner);
+    }
     let (code, ttl) = state
         .web
         .invites
@@ -1451,6 +1462,7 @@ async fn create_invitation(
             "expiresInSeconds": ttl.as_secs(),
             "singleUse": role == Role::Owner,
             "networkWide": state.web.invites.guest_open(now),
+            "networkWideExpiresInSeconds": state.web.invites.guest_open_remaining(now).map(|d| d.as_secs()),
             // Opening a URL with the fragment pairs without typing.
             "links": urls.iter().map(|url| format!("{url}/#{fragment}")).collect::<Vec<_>>(),
             "appLink": (role == Role::Owner).then(|| state.web.app_link(&code)),
@@ -2066,6 +2078,12 @@ mod tests {
         let late = now + DEFAULT_PAIR_TTL + Duration::from_secs(1);
         assert_eq!(invites.redeem_at(&code, late), Err(RedeemError::Invalid));
         // Guest codes are reusable until they expire.
+        // Revoking the previous owner code on re-issue (as the handler does).
+        let (first, _) = invites.issue_at(Role::Owner, DEFAULT_PAIR_TTL, false, now);
+        invites.revoke_role(Role::Owner);
+        let (second, _) = invites.issue_at(Role::Owner, DEFAULT_PAIR_TTL, false, now);
+        assert_eq!(invites.redeem_at(&first, now), Err(RedeemError::Invalid));
+        assert_eq!(invites.redeem_at(&second, now), Ok(Role::Owner));
         let (guest, _) = invites.issue_at(Role::Guest, Duration::from_secs(600), true, now);
         assert_eq!(invites.redeem_at(&guest, now), Ok(Role::Guest));
         assert_eq!(invites.redeem_at(&guest, now), Ok(Role::Guest));

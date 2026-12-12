@@ -247,6 +247,9 @@ describe("ShareQrView pair and party", () => {
     await settle();
     expect(calls.map(c => c.command)).toEqual(["get_network_share","get_network_share"]);
   });
+  // Integration: an owner pairs the native app at once (the code works before the
+  // certificate exists), so the invitation is issued without waiting; it is only
+  // re-issued when it came without a browser QR. This test used to expect waiting.
   it("issues only one code after the certificate is ready", async () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     try {
@@ -254,12 +257,13 @@ describe("ShareQrView pair and party", () => {
       handlers = { get_network_share: () => ({ tls: { state } }), create_share_invite: () => invitation };
       const target = render(ShareQrView, props);
       await settle();
-      expect(calls.map(c => c.command)).toEqual(["get_network_share"]);
+      expect(calls.map(c => c.command)).toEqual(["get_network_share", "create_share_invite"]);
       state = "needsTrust";
       await vi.advanceTimersByTimeAsync(2000);
       await settle();
       expect(target.querySelector("[data-testid=share-code]")!.textContent).toBe("1234 5678");
-      expect(calls.map(c => c.command)).toEqual(["get_network_share","get_network_share","create_share_invite"]);
+      // The invitation already had a QR: no second code is issued.
+      expect(calls.filter(c => c.command === "create_share_invite")).toHaveLength(1);
     } finally { destroy?.(); destroy = undefined; vi.useRealTimers(); }
   });
   const link = { code: "ABCDEFGH", display: "ABCD-EFGH", url: "http://192.168.1.5:8788", link: "http://192.168.1.5:8788/#party=ABCDEFGH", qrSvg: "<svg id=\"pq\"></svg>", expiresAt: Math.floor(Date.now() / 1000) + 3600 };
@@ -317,7 +321,52 @@ describe("ShareQrView pair and party", () => {
   });
 });
 
+describe("ShareQrView owner pairing during browser setup", () => {
+  const owner = { role: "owner", code: "ABCDEFGH", display: "ABCD-EFGH", expiresInSeconds: 300, expiresAt: Math.floor(Date.now() / 1000) + 300, singleUse: true, url: null, link: null, appLink: "burrata://pair?code=ABCDEFGH", fingerprint: "SHA256:AB", qrSvg: null, appQrSvg: "<svg data-app></svg>" };
+  // Integration: the redesigned Pair view shows one QR and one 8-digit code.
+  // While the certificate is pending the code works for the app and there is no
+  // QR; when it is ready the code is re-issued (old one revoked) with the QR.
+  it("shows the code at once and re-issues it with a browser QR when the certificate is ready", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      let state = "pending";
+      handlers = { get_network_share: () => ({ running: true, url: "https://host.local:8787", tls: { state } }), create_share_invite: () => (state === "ready" ? { ...owner, display: "5555 6666", qrSvg: "<svg data-browser></svg>" } : owner) };
+      const target = render(ShareQrView, { role: "owner", onclose: () => {} });
+      await settle();
+      expect(target.querySelector("[data-browser]")).toBeNull();
+      expect(target.querySelector("[data-testid=share-code]")!.textContent).toBe("ABCD-EFGH");
+      expect(target.textContent).toContain("Preparing the browser certificate");
+      state = "ready";
+      await vi.advanceTimersByTimeAsync(1000);
+      await settle();
+      expect(target.querySelector("[data-browser]")).not.toBeNull();
+      expect(target.querySelector("[data-testid=share-code]")!.textContent).toBe("5555 6666");
+      expect(target.textContent).not.toContain("needs a reachable DNS");
+      expect(calls.filter(c => c.command === "create_share_invite")).toHaveLength(2);
+      // No further re-issue once the QR exists.
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(calls.filter(c => c.command === "create_share_invite")).toHaveLength(2);
+    } finally { destroy?.(); destroy = undefined; vi.useRealTimers(); }
+  });
+});
+
 describe("sharing persistence and roles", () => {
+  it("refreshes settings while the browser certificate is pending", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      let state: Record<string, unknown> = { ...running, url: null, tls: { state: "pending" } };
+      handlers = { get_network_share: () => state };
+      const target = render(NetworkShareSettings);
+      await settle();
+      expect(target.textContent).not.toContain("https://ready.example:8787");
+      state = { ...running, url: "https://ready.example:8787", tls: { state: "ready" } };
+      await vi.advanceTimersByTimeAsync(2000);
+      await settle();
+      expect(target.textContent).toContain("https://ready.example:8787");
+      // (Integration: the section keeps polling at its own interval, so the
+      // security branch's "polling stops once ready" assertion no longer applies.)
+    } finally { destroy?.(); destroy = undefined; vi.useRealTimers(); }
+  });
   it("lets settings retry a failed Stop without enabling the host", async () => {
     let state: Record<string, unknown> = { ...running, enabled: true, acknowledged: true };
     handlers = {

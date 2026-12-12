@@ -609,12 +609,12 @@ describe("DirectoryBrowser", () => {
         expect(bar.length).toBe(2);
         target.querySelector<HTMLButtonElement>(".phone-folder-more")!.click();
         await settle();
-        const items = [...target.querySelectorAll<HTMLButtonElement>('[role=menuitem]')];
+        const items = [...document.querySelectorAll<HTMLButtonElement>('dialog.phone-sheet .sheet-row')];
         expect(items.map(i => i.textContent!.trim()).slice(0, 3)).toEqual(["Play all", "Shuffle", "Add to queue"]);
         items[1].click();
         await settle();
         expect(onPlayAll).toHaveBeenCalledWith([track], true);
-        expect(target.querySelector('[role=menu]')).toBeNull();
+        expect(document.querySelector('dialog.phone-sheet')).toBeNull();
       } finally { phone.mockRestore(); }
     });
   });

@@ -530,7 +530,8 @@ describe("TrackList", () => {
     const playingIcon = status.querySelector<SVGSVGElement>(".playback-playing-icon");
     expect(playingIcon).not.toBeNull();
     expect(playingIcon?.querySelector(".playback-speaker-shape")).toBeNull();
-    expect(playingIcon?.querySelectorAll("path")).toHaveLength(1);
+    expect(playingIcon?.querySelectorAll(".eq-bar")).toHaveLength(3);
+    expect(status.querySelector(".playback-paused-icon")).toBeNull();
     expect(status.textContent?.trim()).toBe("");
     expect(status.getAttribute("aria-label")).toBe("Playing Song Title");
     expect(status.querySelector(".buffering-spinner")).toBeNull();
@@ -540,7 +541,10 @@ describe("TrackList", () => {
     resetRendered();
     const pausedTarget = render({ playingTrackId: "track-1", paused: true, onPlay });
     status = pausedTarget.querySelector<HTMLElement>(".playback-state")!;
-    expect(status.textContent).toBe("Ⅱ");
+    expect(status.textContent?.trim()).toBe("");
+    expect(status.textContent).not.toContain("Ⅱ");
+    expect(status.querySelector(".playback-paused-icon")).not.toBeNull();
+    expect(status.querySelector(".playback-playing-icon")).toBeNull();
     expect(status.getAttribute("aria-label")).toBe("Paused Song Title");
     expect(status.querySelector(".buffering-spinner")).toBeNull();
 
