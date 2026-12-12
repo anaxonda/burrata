@@ -420,6 +420,9 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
     let downloads = burrata_service::download_ops::DownloadService::new(
         burrata_service::download_ops::DESTINATION_SERVER,
     );
+    if let Some(exporter) = &config.storage_exporter {
+        burrata_service::storage_export::set_host_exporter(exporter.clone());
+    }
     if let (Some(exporter), Some(root)) =
         (&config.storage_exporter, &config.default_music_directory)
     {
