@@ -92,12 +92,6 @@ reqwest-rustls = [
     "reqwest",
     "reqwest/rustls",
 ]
-# Burrata: rustls without a bundled crypto provider (the embedder installs one), so Android can use
-# `ring` instead of also linking aws-lc.
-reqwest-rustls-no-provider = [
-    "reqwest",
-    "reqwest/rustls-no-provider",
-]
 temp-storage = ["dep:tempfile"]
 
 [lib]
