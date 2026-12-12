@@ -45,6 +45,11 @@ const HELPER_PORT: u16 = 4416;
 /// Probes are 250 ms apart. The bundled Node server measured 3.5-4 s to its
 /// first /ping on a loaded machine, so allow about 15 s before giving up.
 const HELPER_PROBE_ATTEMPTS: usize = 60;
+/// Hard wall-clock limit for readiness. Each probe can itself take 2 s, so the
+/// attempt count alone is not a time bound.
+const HELPER_READY_DEADLINE: Duration = Duration::from_secs(20);
+const HELPER_STILL_STARTING: &str =
+    "BgUtils helper is still starting. Try again in a few seconds.";
 const MAX_UPSTREAM_ASSET_BYTES: usize = 120 * 1024 * 1024;
 /// Upper bound for the unpacked one-dir tree (the official Linux build is ~95 MB).
 const MAX_ONEDIR_UNPACKED_BYTES: u64 = 600 * 1024 * 1024;
@@ -1023,6 +1028,15 @@ impl YouTubeSupportManager {
             .await
     }
 
+    /// Start the helper before the first YouTube request needs it, so the first
+    /// cold extraction or mpv launch does not also pay for its startup. Errors
+    /// are ignored: the on-demand path reports them when playback needs them.
+    pub async fn warm_provider(&self) {
+        if self.provider_assets_ready() {
+            let _ = self.ensure_provider().await;
+        }
+    }
+
     async fn ensure_provider_with_probe_gate<F, Fut>(
         &self,
         before_probe: F,
@@ -1031,6 +1045,20 @@ impl YouTubeSupportManager {
         F: Fn(bool) -> Fut,
         Fut: std::future::Future<Output = Result<(), String>>,
     {
+        self.ensure_provider_with_limits(before_probe, HELPER_READY_DEADLINE)
+            .await
+    }
+
+    async fn ensure_provider_with_limits<F, Fut>(
+        &self,
+        before_probe: F,
+        ready_deadline: Duration,
+    ) -> Result<String, String>
+    where
+        F: Fn(bool) -> Fut,
+        Fut: std::future::Future<Output = Result<(), String>>,
+    {
+        let started = std::time::Instant::now();
         self.ensure_helper_admission()?;
         if !self.provider_assets_ready() {
             return Err("BgUtils provider is unavailable. Install/package the matching 2.0.2 plugin, server build and bundled Node runtime.".into());
@@ -1044,6 +1072,9 @@ impl YouTubeSupportManager {
             .map_err(|e| e.to_string())?;
         let mut retried = false;
         for attempt in 1..=HELPER_PROBE_ATTEMPTS {
+            if attempt > 1 && started.elapsed() >= ready_deadline {
+                break;
+            }
             let (port, generation) = helper;
             let url = format!("http://{HELPER_HOST}:{port}");
             before_probe(retried).await?;
@@ -1100,7 +1131,9 @@ impl YouTubeSupportManager {
         if lock.is_some() && self.helper_generation.load(Ordering::Relaxed) == helper.1 {
             self.provider_verified.store(false, Ordering::Relaxed);
         }
-        Err("BgUtils helper started but its /ping probe did not succeed. Check the bundled provider server build.".into())
+        // The child is alive but has not answered yet: a slow start, not
+        // evidence of a broken build.
+        Err(HELPER_STILL_STARTING.into())
     }
 
     async fn start_or_reuse_helper(&self) -> Result<(u16, u64), String> {
@@ -1163,7 +1196,9 @@ impl YouTubeSupportManager {
             "helper_missing"
         } else if error.starts_with("Could not start bundled BgUtils helper") {
             "helper_spawn_failed"
-        } else if error.starts_with("BgUtils helper started but its /ping probe did not succeed") {
+        } else if error.starts_with("BgUtils helper started but its /ping probe did not succeed")
+            || error.starts_with("BgUtils helper is still starting")
+        {
             "ping_timeout"
         } else if error.starts_with("Could not reserve local BgUtils port") {
             "port_reservation_failed"
@@ -3460,6 +3495,29 @@ exit "$status"
         };
         assert!(ready.starts_with("http://127.0.0.1:"));
         assert!(!ready.contains('?'));
+        manager.shutdown().await.unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_live_helper_that_never_answers_reports_a_slow_start_within_the_deadline() {
+        let dir = tempfile::tempdir().unwrap();
+        let manager = helper_test_manager(dir.path(), "");
+        fs::write(dir.path().join("fake-node"), "#!/bin/sh\nexec sleep 60\n").unwrap();
+        let started = std::time::Instant::now();
+        let error = manager
+            .ensure_provider_with_limits(
+                |_| std::future::ready(Ok(())),
+                Duration::from_millis(700),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error, HELPER_STILL_STARTING);
+        assert!(started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
+        assert_eq!(
+            YouTubeSupportManager::provider_readiness_failure_category(&error),
+            "ping_timeout"
+        );
         manager.shutdown().await.unwrap();
     }
 

@@ -10526,6 +10526,8 @@ pub fn run() {
             let plugin=resources.join("youtube-support/bgutil/plugin");
             let manager=youtube_support::YouTubeSupportManager::new(dir.join("youtube-support"),yt,node,helper.is_file().then_some(helper),plugin.is_dir().then_some(plugin));
             youtube_support::initialize_global(manager.clone()).map_err(std::io::Error::other)?;
+            let warm_manager=manager.clone();
+            tauri::async_runtime::spawn(async move{tokio::time::sleep(std::time::Duration::from_secs(8)).await;warm_manager.warm_provider().await;});
             tauri::async_runtime::spawn(async move{loop{tokio::time::sleep(std::time::Duration::from_secs(30)).await;let _=manager.stop_helper_if_idle().await;}});
 
             startup_mark("store.open.begin");
