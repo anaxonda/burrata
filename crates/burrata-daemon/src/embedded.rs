@@ -959,6 +959,12 @@ impl ShareManager {
             remote_manage: self.remote_manage,
             lan_only: true,
             party: self.party.clone(),
+            bus: self.bus.clone(),
+            remote: self.remote_state.clone(),
+            bind_ip: listen.ip(),
+            identity: identity.clone(),
+            plain: Default::default(),
+            plain_status: Default::default(),
         });
         *self.current.write().unwrap() = Some(inner);
         *active = Some(ActiveShare {
@@ -973,6 +979,10 @@ impl ShareManager {
     /// Stop listening on the network; the loopback listener and paired devices stay.
     pub async fn disable(&self) {
         let taken = self.active.lock().await.take();
+        let inner = self.current.read().unwrap().clone();
+        if let Some(inner) = inner {
+            inner.stop_plain().await;
+        }
         if let Some(share) = taken {
             let _ = share.stop.send(true);
             let _ = share.server.await;

@@ -14,9 +14,12 @@ class ShareCheckHygiene(unittest.TestCase):
         self.assertNotIn("qrText.replace", SCRIPT)
 
     def test_qr_is_masked_before_capture(self):
-        mask = SCRIPT.index("await maskInvite(A);")
-        shot = SCRIPT.index('A.shot("web-owner-show-qr-guest")')
-        self.assertLess(mask, shot)
+        # The simple Pair view lives in Settings only (the indicator panel has no
+        # QR step any more), so the check takes no QR screenshot. Should one be
+        # added, the invitation must be masked before it is captured.
+        shot = SCRIPT.find("-show-qr")
+        if shot != -1:
+            self.assertLess(SCRIPT.index("await maskInvite("), shot)
 
     def test_transport_failures_are_not_proof(self):
         self.assertIn("anon === 401", SCRIPT)
