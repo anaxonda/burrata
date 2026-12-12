@@ -10395,7 +10395,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
   function phoneSharing(startParty = false) {
     if (showFullNowPlaying) closePhonePlayer();
     if (sharing !== "off" && shareIndicator) shareIndicator.showSharing(startParty && sharing === "sharing");
-    else if (capabilities().tauri) void phoneSettings("general", "network-share-toggle");
+    else if (capabilities().tauri || inAndroidApp()) void phoneSettings("general", "network-share-toggle");
     else setNotice("Enable Share on network in Burrata on the host to share or start a party.");
   }
   async function openPin(id: string) {
@@ -12019,7 +12019,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
   {#if showFullscreenLyrics}{@render playerLyrics(false)}{/if}
   {#if phoneNowPlaying}
     <PhonePlayerTabs active={phonePanel} select={selectPhonePanel}>
-      {#if inlineLyrics}{@render playerLyrics(true)}{:else}{@render playerPanel()}{/if}
+      {#if phonePanel === "lyrics"}{@render playerLyrics(true)}{:else}{@render playerPanel()}{/if}
     </PhonePlayerTabs>
   {/if}
   {#if phoneNowPlaying && !phonePanel}<div class="phone-sheet-handle phone-np-handle" use:dragToDismiss={{ onDismiss: closePhonePlayer, sheetSelector: ".now-playing-view" }}><button type="button" aria-label="Close Now Playing" onclick={closePhonePlayer}><svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></button></div>{/if}

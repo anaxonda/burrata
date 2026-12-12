@@ -694,6 +694,9 @@
   .phone-add-path { padding:8px 12px; justify-content:flex-start; }
   .directory-add-path-details summary { cursor:pointer; min-height:34px; display:inline-flex; align-items:center; }
   .directory-add-path input { flex:1 1 200px; min-width:0; min-height:34px; }
+  .directory-import-review { display:flex; flex-wrap:wrap; align-items:center; gap:8px; padding:8px 12px; }
+  .directory-import-review span { flex:1 1 100%; }
+  .phone .directory-scan-note,.phone .directory-error,.phone .directory-scan-status { padding:4px 12px; }
   .directory-error { color:var(--danger); }.directory-scan-note { color:var(--muted); }
   .directory-scan-status { display:flex; justify-content:space-between; align-items:center; gap:10px; padding:8px 10px; background:var(--raised); border-radius:6px; font-size:.85rem; }
   @container folder-pane (max-width:600px) {
