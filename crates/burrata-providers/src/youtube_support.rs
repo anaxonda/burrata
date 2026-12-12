@@ -1057,7 +1057,20 @@ impl YouTubeSupportManager {
         F: Fn(bool) -> Fut,
         Fut: std::future::Future<Output = Result<(), String>>,
     {
-        let started = std::time::Instant::now();
+        let deadline = tokio::time::Instant::now() + ready_deadline;
+        let result = tokio::time::timeout_at(deadline, self.probe_provider(before_probe)).await;
+        // A synchronous setup step can overrun without yielding to the timer.
+        if tokio::time::Instant::now() >= deadline {
+            return Err(HELPER_STILL_STARTING.into());
+        }
+        result.unwrap_or_else(|_| Err(HELPER_STILL_STARTING.into()))
+    }
+
+    async fn probe_provider<F, Fut>(&self, before_probe: F) -> Result<String, String>
+    where
+        F: Fn(bool) -> Fut,
+        Fut: std::future::Future<Output = Result<(), String>>,
+    {
         self.ensure_helper_admission()?;
         if !self.provider_assets_ready() {
             return Err("BgUtils provider is unavailable. Install/package the matching 2.0.2 plugin, server build and bundled Node runtime.".into());
@@ -1071,9 +1084,6 @@ impl YouTubeSupportManager {
             .map_err(|e| e.to_string())?;
         let mut retried = false;
         for attempt in 1..=HELPER_PROBE_ATTEMPTS {
-            if attempt > 1 && started.elapsed() >= ready_deadline {
-                break;
-            }
             let (port, generation) = helper;
             let url = format!("http://{HELPER_HOST}:{port}");
             before_probe(retried).await?;

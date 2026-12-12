@@ -984,6 +984,7 @@ fn track(
             Some(artist_credit(id, credit.name.clone()))
         })
         .collect();
+    let inherited_artist = credits.is_empty() && item.artist.as_deref().is_none_or(|name| name.trim().is_empty());
     if credits.is_empty() {
         if let Some(release) = release {
             credits.clone_from(&release.credits);
@@ -1022,6 +1023,7 @@ fn track(
         .or_else(|| release.and_then(|release| release.artwork_urls.first().cloned()));
     let mut provenance = json!({
         "catalogProvider": PROVIDER, "releaseId": release_id, "albumBrowseId": release_id,
+        "inheritedArtist": inherited_artist,
         "artistCredits": credits, "albumArtistCredits": release.map(|release| &release.credits),
     });
     if let Some(views) = item.views {

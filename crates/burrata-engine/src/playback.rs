@@ -241,6 +241,7 @@ async fn wait_for_preload_retry(
         tokio::select! {
             biased;
             _ = burrata_providers::playback_sources::wait_for_cancellation(cancel.clone()) => return false,
+            _ = tokio::time::sleep_until(handoff - Duration::from_secs_f64(PRELOAD_RETRY_MIN_SECONDS)) => return false,
             changed = updates.changed() => if changed.is_err() { return false },
         }
     }

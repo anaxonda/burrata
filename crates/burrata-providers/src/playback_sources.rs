@@ -5959,7 +5959,7 @@ async fn linked_album_audio_counterpart(
     store: &Store,
     track: &Track,
     settings: &Settings,
-    _failed: &[FailedPlaybackCandidate],
+    failed: &[FailedPlaybackCandidate],
     deadline: PlaybackDeadline,
     trace: &SourceTrace,
 ) -> Option<Track> {
@@ -5968,7 +5968,7 @@ async fn linked_album_audio_counterpart(
         &crate::youtube_music_album_crosswalk::YoutubeMusicAlbums(store),
         track,
         settings,
-        _failed,
+        failed,
         deadline,
         trace,
     )
@@ -5977,7 +5977,7 @@ async fn linked_album_audio_counterpart(
 
 /// A verified single-track locator for this exact request already proves a
 /// recording; an uncached album lookup must never delay it.
-fn verified_locator_present(store: &Store, track: &Track, settings: &Settings) -> bool {
+fn verified_locator_present(store: &Store, track: &Track, settings: &Settings, failed: &[FailedPlaybackCandidate]) -> bool {
     policy_matching::request_fingerprint_with_options(
         track,
         settings.matching_level,
@@ -5988,6 +5988,7 @@ fn verified_locator_present(store: &Store, track: &Track, settings: &Settings) -
             .verified_playback_source(&track.id, &fingerprint, "youtube")
             .ok()
             .flatten()
+            .and_then(|mapping| remembered_for_request(track, &mapping, failed))
             .is_some()
     })
 }
@@ -5997,7 +5998,7 @@ async fn linked_album_audio_counterpart_with(
     source: &dyn crate::youtube_music_album_crosswalk::AlbumSource,
     track: &Track,
     settings: &Settings,
-    _failed: &[FailedPlaybackCandidate],
+    failed: &[FailedPlaybackCandidate],
     deadline: PlaybackDeadline,
     trace: &SourceTrace,
 ) -> Option<Track> {
@@ -6015,7 +6016,7 @@ async fn linked_album_audio_counterpart_with(
         crosswalk::Cached::Mapped(id) => Some(id),
         crosswalk::Cached::Unmapped => None,
         // A verified locator starts without waiting on an uncached album.
-        crosswalk::Cached::Unknown if verified_locator_present(store, track, settings) => {
+        crosswalk::Cached::Unknown if verified_locator_present(store, track, settings, failed) => {
             trace.event(
                 "album_crosswalk_skipped",
                 "youtube",
@@ -16182,12 +16183,13 @@ mod tests {
         };
         let request = crosswalk::request_for(&track).unwrap();
         let mapping = crosswalk::AlbumMapping {
-            version: 2,
+            version: crosswalk::MAPPING_VERSION,
             browse_id: "MPREb_fixture1".into(),
             title: "Victory Lap".into(),
             artist: "Nipsey Hussle".into(),
             tracks: (1..=4)
                 .map(|position| crosswalk::MappedTrack {
+                    versions: vec![],
                     position,
                     title: if position == 2 {
                         "Dedication".into()
