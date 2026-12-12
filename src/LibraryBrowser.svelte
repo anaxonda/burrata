@@ -1,6 +1,8 @@
 <script lang="ts">
   import { albumOwnershipCounts } from "./lib/album-ownership.svelte";
   import ListGridToggle from "./ListGridToggle.svelte";
+  import LetterScrubber from "./LetterScrubber.svelte";
+  import { groupByLetter, sectionLetter, showLetterIndex } from "./lib/phone-list";
   import PhoneSheet from "./PhoneSheet.svelte";
   import MenuIcon from "./MenuIcon.svelte";
   import { isPhone } from "./lib/phone.svelte";
@@ -206,6 +208,16 @@
   const combinationListView = $derived(artistListView && browserState.artistGrouping === 'credited');
   const entityLayout = $derived(artistListView ? browserState.artistLayout : browserState.albumLayout);
   const layoutLabel = $derived(artistListView ? 'artists' : 'albums');
+  const letterIndexOn = $derived(!trackView && showLetterIndex(entityGroups.length, browserState.entitySort, entityLayout, phone));
+  const letterSections = $derived(letterIndexOn ? groupByLetter(entityGroups, group => group.entries[0].name) : []);
+  const letterStarts = $derived(new Map(letterSections.map(section => [section.items[0].key, section.letter])));
+  const letterList = $derived(letterSections.map(section => section.letter));
+  function jumpToLetter(letter: string) {
+    const target = [...(scrollElement?.querySelectorAll<HTMLElement>('[data-letter]') ?? [])].find(el => el.dataset.letter === letter);
+    if (target && scrollElement) scrollElement.scrollTop = target.offsetTop - scrollElement.offsetTop;
+  }
+  const albumSecondary = (edition: LibraryEntity) => phone && entityLayout === 'list' ? [edition.artist, edition.releaseDate?.slice(0, 4)].filter(Boolean).join(' · ') : edition.artist;
+  const artistSecondary = (entry: LibraryEntity) => `${countLabel(entry.albumCount, 'album')} · ${countLabel(entry.trackCount, 'track')}`;
   function entityArtworkLookup(entry: LibraryEntity): ArtworkLookup | undefined {
     const provider = entry.provider;
     const id = entry.providerId;
@@ -537,6 +549,7 @@
     <small>{items.length} of {total} {combinationListView ? 'credited combinations' : artistListView ? 'artists' : 'albums'} · {countLabel(entityGroups.length, 'card')}</small>
     <div class="entity-grid" class:album-grid={!artistListView && entityLayout === 'grid'} class:entity-list={entityLayout === 'list'}>{#each entityGroups as group (group.key)}
       {@const entry = group.entries[0]}
+      {#if letterStarts.get(group.key)}<h3 class="phone-letter-head" data-letter={letterStarts.get(group.key)}>{letterStarts.get(group.key)}</h3>{/if}
       {#if entry.kind === 'album'}
         {@const edition = listedAlbumEdition(group)}
         {@const sourceCount = new Set(group.entries.map(version => version.provider ?? '')).size}
@@ -544,7 +557,7 @@
         {@const action = listedAlbumAction?.groupKey === group.key ? listedAlbumAction : null}
         {@const cannotAct = (knownSavedCount(edition) ?? 0) === 0 || Boolean(listedAlbumAction?.busy)}
         <CompactAlbumCard class={group.entries.length > 1 ? 'entity-card album-family' : 'entity-card'} layout={entityLayout}
-          title={edition.name} artist={edition.artist} expanded={Boolean(openAlbum)} loading={Boolean(openAlbum?.loading || action?.busy)}
+          title={edition.name} artist={albumSecondary(edition)} expanded={Boolean(openAlbum)} loading={Boolean(openAlbum?.loading || action?.busy)}
           artwork={[edition, ...group.entries.filter(item => item.id !== edition.id)].flatMap(item => [item.artworkUrl, musicBrainzCover(item.sourceUrl)])}
           artworkLookup={entityArtworkLookup(edition) ?? group.entries.map(entityArtworkLookup).find(Boolean)}
           playDisabled={cannotAct} playLabel="Play" playAccessibleName={`Play saved tracks for ${edition.name}`} onPlay={() => void runListedAlbumAction(group, edition, rows => onPlay(rows[0], rows, 0))}
@@ -557,6 +570,7 @@
               listedAlbumCount(edition), listedOwnership.label(edition.id), edition.explicitlySaved ? 'Saved album' : null,
               group.entries.length > 1 ? `${countLabel(group.entries.length, 'version')} · ${countLabel(sourceCount, 'source')}` : null,
             ].filter(Boolean).join(' · ')}</small>
+            {#if phone && entityLayout === 'list' && listedOwnership.label(edition.id)}<span class="phone-own" role="img" aria-label={listedOwnership.label(edition.id)} title={listedOwnership.label(edition.id)}>⇩</span>{/if}
             {#if edition.artist && edition.name}<AlbumNoteBadge artist={edition.artist} album={edition.name} />{/if}
           {/snippet}
           {#snippet menu()}
@@ -617,7 +631,8 @@
           </div>
         </details>
       </article>
-    {:else}<button class="entity-card" onclick={() => open(entry)}><div class="card-art"><ArtworkImage artworkLookup={entityArtworkLookup(entry)} urls={[entry.artworkUrl]} /></div><strong>{entry.name}</strong><small>{countLabel(entry.trackCount, entry.provider === 'subsonic' || entry.provider === 'jellyfin' ? 'track' : 'saved track')} · {countLabel(entry.albumCount, 'album')}</small>{#if entry.explicitlySaved}<small>Saved artist</small>{/if}<small>{artistSourceLabel(entry.provider)}</small></button>{/if}{/each}</div>{/if}
+    {:else}<button class="entity-card" onclick={() => open(entry)}><div class="card-art"><ArtworkImage artworkLookup={entityArtworkLookup(entry)} urls={[entry.artworkUrl]} /></div><strong>{entry.name}</strong>{#if phone && entityLayout === 'list'}<small>{artistSecondary(entry)}</small>{:else}<small>{countLabel(entry.trackCount, entry.provider === 'subsonic' || entry.provider === 'jellyfin' ? 'track' : 'saved track')} · {countLabel(entry.albumCount, 'album')}</small>{/if}{#if entry.explicitlySaved}<small>Saved artist</small>{/if}<small>{artistSourceLabel(entry.provider)}</small></button>{/if}{/each}</div>{/if}
+  {#if letterIndexOn && letterList.length > 1}<LetterScrubber letters={letterList} onJump={jumpToLetter} />{/if}
   {#if (trackView ? tracks.length : items.length) < total}<button disabled={loading} onclick={() => { onStateChange({ ...browserState, loadedCount: (trackView ? tracks.length : items.length) + 200 }); void load({ ...browserState }, true); }}>Load more</button>{/if}
   {/if}
 </section>

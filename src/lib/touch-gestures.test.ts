@@ -84,6 +84,21 @@ describe("dragToDismiss", () => {
     pointer("pointerdown", handle, 10, 10); pointer("pointermove", handle, 10, 140); pointer("pointerup", handle, 10, 140);
     expect(dismiss).toHaveBeenCalledTimes(1);
   });
+
+  it("a short tap on the handle is not captured, so the close button still receives its click", () => {
+    const sheet = document.createElement("div"); sheet.className = "sheet";
+    const handle = document.createElement("div"); const button = document.createElement("button"); handle.append(button); sheet.append(handle); document.body.append(sheet);
+    const capture = vi.fn(); handle.setPointerCapture = capture;
+    const dismiss = vi.fn(); const clicked = vi.fn();
+    button.addEventListener("click", clicked);
+    dragToDismiss(handle, { onDismiss: dismiss, sheetSelector: ".sheet" });
+    pointer("pointerdown", button, 10, 10); pointer("pointerup", button, 10, 12);
+    button.click();
+    expect(capture).not.toHaveBeenCalled();
+    expect(dismiss).not.toHaveBeenCalled();
+    expect(clicked).toHaveBeenCalledTimes(1);
+    expect(sheet.style.getPropertyValue("--sheet-y")).toBe("");
+  });
 });
 
 function touch(type: string, target: Element, y: number, x = 100) {

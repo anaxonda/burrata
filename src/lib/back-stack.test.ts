@@ -72,4 +72,32 @@ describe("back stack", () => {
     await traverse();
     expect(handlers.goBack).toHaveBeenCalledTimes(1);
   });
+
+  it("Now Playing: Back closes the panel, then the cover, then goes to the previous page", async () => {
+    pages = 1;
+    installBackStack(handlers);
+    const events: string[] = [];
+    pushLayer(() => events.push("close-now-playing"));
+    pushLayer(() => events.push("close-panel"));
+    await traverse();
+    expect(events).toEqual(["close-panel"]);
+    await traverse();
+    expect(events).toEqual(["close-panel", "close-now-playing"]);
+    expect(handlers.goBack).not.toHaveBeenCalled();
+    await traverse();
+    expect(handlers.goBack).toHaveBeenCalledTimes(1);
+  });
+
+  it("closing Now Playing from the UI with a panel open leaves no dead entries behind", async () => {
+    pages = 1;
+    installBackStack(handlers);
+    const events: string[] = [];
+    const releaseNowPlaying = pushLayer(() => events.push("close-now-playing"));
+    const releasePanel = pushLayer(() => events.push("close-panel"));
+    releaseNowPlaying(); releasePanel();
+    await new Promise(resolve => setTimeout(resolve, 50));
+    await traverse();
+    expect(events).toEqual([]);
+    expect(handlers.goBack).toHaveBeenCalledTimes(1);
+  });
 });

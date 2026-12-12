@@ -10588,6 +10588,8 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
   backLayer(() => phoneToolsOpen, () => { phoneToolsOpen = false; });
   // One layer for Now Playing: Back closes the panel and the player together (closePhonePlayer resets the panel).
   backLayer(() => showFullNowPlaying, closePhonePlayer);
+  // A second layer above it for an open Queue / Lyrics / Track info panel: Back returns to the cover view first.
+  backLayer(() => showFullNowPlaying && phonePanel !== null, () => selectPhonePanel(null));
   $effect(() => {
     if (!phone) return;
     installBackStack({ canGoBack: () => backRoutes.length > 0 && !restoringRoute, goBack: () => void travelRoute("back") });
@@ -12241,7 +12243,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
         {#if barShows("repeat")}<button class="transport-mode" class:active={repeatMode !== "off"} title={repeatMode === "off" ? "Repeat: off. Repeat the queue." : repeatMode === "all" ? "Repeat: queue. Switch to repeat one." : "Repeat: one. Turn off repeat."} aria-label={`Repeat: ${repeatMode}`} aria-pressed={repeatMode !== "off"} onclick={cycleRepeat}><span aria-hidden="true">↻</span>{#if repeatMode === "one"}<span class="repeat-one-badge" aria-hidden="true">1</span>{/if}</button>{/if}
       </div>
 
-      {#if liveRadioPlayback && playbarLayout === "medium"}<div class="player-live-pill" role="status" aria-label={`Live radio. Station: ${playingRadioStationName}. Elapsed ${time(playerPosition)}`}>
+      {#if liveRadioPlayback && (playbarLayout === "medium" || phoneNowPlaying)}<div class="player-live-pill" role="status" aria-label={`Live radio. Station: ${playingRadioStationName}. Elapsed ${time(playerPosition)}`}>
         <span class="live-dot" aria-hidden="true"></span><span class="radio-live-label">LIVE</span><span class="pill-sep" aria-hidden="true">·</span><span class="radio-status-copy" title={playingRadioStationName}>{playingRadioStationName}</span><span class="time">{time(playerPosition)}</span>
       </div>{/if}
       {#if !liveRadioPlayback}<div class="player-scrubber">

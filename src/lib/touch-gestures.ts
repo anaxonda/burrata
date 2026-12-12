@@ -139,16 +139,24 @@ export function dragToDismiss(node: HTMLElement, options: { onDismiss: () => voi
   let pointer = -1;
   let startY = 0;
   let sheet: HTMLElement | null = null;
+  let dragging = false;
+  const TAP_SLOP = 8;
   const down = (event: PointerEvent) => {
     if (event.pointerType !== "touch" || pointer !== -1) return;
-    pointer = event.pointerId; startY = event.clientY;
+    pointer = event.pointerId; startY = event.clientY; dragging = false;
     sheet = node.closest<HTMLElement>(current.sheetSelector);
-    try { node.setPointerCapture(pointer); } catch { /* synthetic pointers */ }
-    sheet?.style.setProperty("transition", "none");
   };
   const move = (event: PointerEvent) => {
     if (event.pointerId !== pointer) return;
-    sheet?.style.setProperty("--sheet-y", `${Math.max(0, event.clientY - startY)}px`);
+    const dy = event.clientY - startY;
+    // A short tap must stay a tap: capturing the pointer on pointerdown retargets the click away from the button inside the handle.
+    if (!dragging) {
+      if (Math.abs(dy) < TAP_SLOP) return;
+      dragging = true;
+      try { node.setPointerCapture(pointer); } catch { /* synthetic pointers */ }
+      sheet?.style.setProperty("transition", "none");
+    }
+    sheet?.style.setProperty("--sheet-y", `${Math.max(0, dy)}px`);
   };
   const end = (event: PointerEvent, cancelled: boolean) => {
     if (event.pointerId !== pointer) return;
@@ -158,7 +166,9 @@ export function dragToDismiss(node: HTMLElement, options: { onDismiss: () => voi
     sheet?.style.removeProperty("--sheet-y");
     const leaving = sheet;
     sheet = null;
-    if (!cancelled && dy >= (current.distance ?? 96)) {
+    const wasDragging = dragging;
+    dragging = false;
+    if (!cancelled && wasDragging && dy >= (current.distance ?? 96)) {
       // Continue the drag off the bottom before dismissing, so the sheet leaves along the finger's path.
       if (leaving && !prefersReducedMotion() && typeof leaving.animate === "function") {
         const animation = leaving.animate([{ transform: `translate3d(0, ${dy}px, 0)` }, { transform: "translate3d(0, 100%, 0)" }], { duration: MOTION_MS - 40, easing: EASING, fill: "forwards" });
