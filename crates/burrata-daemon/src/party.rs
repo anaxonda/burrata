@@ -1183,6 +1183,9 @@ impl Party {
             }
         };
         if skip {
+            // Give the regression test a deterministic poll boundary before dispatch.
+            #[cfg(test)]
+            tokio::task::yield_now().await;
             playback
                 .execute(json!({"action": "next"}))
                 .await
@@ -1327,6 +1330,155 @@ mod tests {
             ..Active::default()
         });
         party
+    }
+
+    async fn test_host(dir: &std::path::Path) -> crate::RunningDaemon {
+        burrata_engine::native_output::use_null_output_for_tests();
+        let mut config = crate::DaemonConfig::new(dir.to_owned());
+        config.secrets_file = Some(dir.join("test-secrets"));
+        let host = crate::start(config).await.unwrap();
+        host.service
+            .party
+            .start(
+                &host.service.ctx,
+                &json!({
+                    "autoStart": false, "skipMode": "vote", "voteThreshold": 1
+                }),
+            )
+            .unwrap();
+        host
+    }
+
+    fn test_track() -> Track {
+        Track {
+            id: "local:fixture".into(),
+            provider: "local".into(),
+            provider_id: "fixture".into(),
+            title: "Fixture".into(),
+            ..Default::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn regression_first_stream_request_expires_idle_guest() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = test_host(dir.path()).await;
+        let party = &host.service.party;
+        let http = reqwest::Client::builder().no_proxy().build().unwrap();
+        for signed in [false, true] {
+            for download in [false, true] {
+                let ((guest, session, _), _) = party
+                    .join(party.generation().as_deref(), None, None)
+                    .unwrap();
+                let path = if signed {
+                    host.web
+                        .signer()
+                        .sign("local:missing", &guest.id, download, now_unix())
+                } else if download {
+                    "/v1/stream/local:missing/download".into()
+                } else {
+                    "/v1/stream/local:missing".into()
+                };
+                party
+                    .lock()
+                    .as_mut()
+                    .unwrap()
+                    .guests
+                    .get_mut(&guest.id)
+                    .unwrap()
+                    .last_seen -= CONNECTED_WINDOW;
+                let mut request = http.get(format!("http://{}{path}", host.addr));
+                if !signed {
+                    request = request.header("Cookie", format!("{}={session}", crate::web::COOKIE));
+                }
+                let status = request.send().await.unwrap().status();
+                assert_eq!(status.as_u16(), if signed { 403 } else { 401 });
+                assert!(host.devices.lookup(&guest.id).is_none());
+            }
+        }
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn regression_deciding_vote_cannot_skip_the_next_occurrence() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = test_host(dir.path()).await;
+        let service = host.service.clone();
+        let party = &service.party;
+        let ctx = &service.ctx;
+        let playback = engine(ctx).unwrap();
+        playback
+            .execute(json!({"action":"restore","tracks":vec![test_track();3]}))
+            .await
+            .unwrap();
+        let ((guest, _, _), _) = party
+            .join(party.generation().as_deref(), None, None)
+            .unwrap();
+        let mut vote = std::pin::pin!(CALLER.scope(guest, party.vote_skip(ctx)));
+        assert!(futures_util::poll!(&mut vote).is_pending());
+        assert_eq!(party.lock().as_ref().unwrap().votes.len(), 1);
+        playback.execute(json!({"action":"next"})).await.unwrap();
+        assert_eq!(playback.queue_position().1, 1);
+        let result = vote.await;
+        assert_eq!(playback.queue_position().1, 1);
+        assert!(result.is_err());
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn regression_removing_idle_head_deletes_without_starting() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = test_host(dir.path()).await;
+        let ctx = &host.service.ctx;
+        let playback = engine(ctx).unwrap();
+        playback
+            .queue_tracks(vec![test_track(); 2], "append", "userQueued")
+            .await
+            .unwrap();
+        let entries = playback.queue_position().0;
+        assert_eq!(entries.len(), 2);
+        for (i, entry) in entries.iter().enumerate() {
+            host.service
+                .party
+                .remove_item(ctx, &json!({"entryId":entry}))
+                .await
+                .unwrap();
+            assert_eq!(
+                playback.queue_position(),
+                (entries[i + 1..].to_vec(), 0, "idle".into())
+            );
+        }
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn regression_pending_moderation_cannot_cross_party_turnover() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = test_host(dir.path()).await;
+        let service = host.service.clone();
+        let party = &service.party;
+        let ctx = &service.ctx;
+        let playback = engine(ctx).unwrap();
+        playback
+            .queue_tracks(vec![test_track(); 2], "append", "userQueued")
+            .await
+            .unwrap();
+        let before = playback.queue_position();
+        let gate = party.gate.lock().await;
+        let empty = json!({});
+        let args = json!({"entryId":before.0[1]});
+        let mut end = std::pin::pin!(party.tool(ctx, "party_end", &empty));
+        let mut start = std::pin::pin!(party.tool(ctx, "party_start", &empty));
+        let mut remove = std::pin::pin!(party.tool(ctx, "party_remove_queue_item", &args));
+        assert!(futures_util::poll!(&mut end).is_pending());
+        assert!(futures_util::poll!(&mut start).is_pending());
+        assert!(futures_util::poll!(&mut remove).is_pending());
+        drop(gate);
+        end.await.unwrap();
+        start.await.unwrap();
+        assert!(remove.await.is_err());
+        assert_eq!(playback.queue_position(), before);
+        host.shutdown().await;
     }
 
     #[test]
