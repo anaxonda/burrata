@@ -887,16 +887,15 @@ async fn edit_radio_station_url(
     radio::edit_radio_station_url(station_id, url, &state.store).await
 }
 #[tauri::command]
-async fn list_radio_playlist_targets(state: State<'_, AppState>) -> Result<Vec<Collection>> {
-    shared_tool::<Vec<Collection>>(&state, "list_radio_playlist_targets", serde_json::json!({}))
-        .await
+async fn list_radio_playlist_targets(state: State<'_, AppState>) -> Result<serde_json::Value> {
+    shared_tool(&state, "list_radio_playlist_targets", serde_json::json!({})).await
 }
 #[tauri::command]
 async fn get_radio_playlist_option(
     state: State<'_, AppState>,
     station_id: String,
-) -> Result<radio::RadioPlaylistOption> {
-    shared_tool::<radio::RadioPlaylistOption>(
+) -> Result<serde_json::Value> {
+    shared_tool(
         &state,
         "get_radio_playlist_option",
         serde_json::json!({"stationId": station_id}),
@@ -909,8 +908,8 @@ async fn set_radio_playlist_option(
     station_id: String,
     enabled: bool,
     collection_id: Option<String>,
-) -> Result<radio::RadioPlaylistOption> {
-    shared_tool::<radio::RadioPlaylistOption>(&state, "set_radio_playlist_option", serde_json::json!({"stationId": station_id, "enabled": enabled, "collectionId": collection_id})).await
+) -> Result<serde_json::Value> {
+    shared_tool(&state, "set_radio_playlist_option", serde_json::json!({"stationId": station_id, "enabled": enabled, "collectionId": collection_id})).await
 }
 #[tauri::command]
 fn remove_radio_station(
@@ -931,8 +930,8 @@ fn rename_radio_station(
 async fn resolve_radio_station_artwork(
     state: State<'_, AppState>,
     station_id: String,
-) -> Result<Option<String>> {
-    shared_tool::<Option<String>>(
+) -> Result<serde_json::Value> {
+    shared_tool(
         &state,
         "resolve_radio_station_artwork",
         serde_json::json!({"stationId": station_id}),
@@ -943,8 +942,8 @@ async fn resolve_radio_station_artwork(
 async fn resolve_radio_station_artwork_large(
     state: State<'_, AppState>,
     station_id: String,
-) -> Result<Option<String>> {
-    shared_tool::<Option<String>>(
+) -> Result<serde_json::Value> {
+    shared_tool(
         &state,
         "resolve_radio_station_artwork_large",
         serde_json::json!({"stationId": station_id}),
@@ -956,8 +955,8 @@ async fn resolve_radio_station_artwork_large(
 async fn get_station_details(
     state: State<'_, AppState>,
     station_id: String,
-) -> Result<radio::RadioStationDetails> {
-    shared_tool::<radio::RadioStationDetails>(
+) -> Result<serde_json::Value> {
+    shared_tool(
         &state,
         "get_station_details",
         serde_json::json!({"stationId": station_id}),
@@ -1966,12 +1965,15 @@ async fn get_radio_song_track(
     .map_err(|error| error.to_string())?
 }
 #[tauri::command]
-async fn get_radio_history_setting(state: State<'_, AppState>) -> Result<bool> {
-    shared_tool::<bool>(&state, "get_radio_history_setting", serde_json::json!({})).await
+async fn get_radio_history_setting(state: State<'_, AppState>) -> Result<serde_json::Value> {
+    shared_tool(&state, "get_radio_history_setting", serde_json::json!({})).await
 }
 #[tauri::command]
-async fn set_radio_history_setting(state: State<'_, AppState>, enabled: bool) -> Result<()> {
-    shared_tool::<()>(
+async fn set_radio_history_setting(
+    state: State<'_, AppState>,
+    enabled: bool,
+) -> Result<serde_json::Value> {
+    shared_tool(
         &state,
         "set_radio_history_setting",
         serde_json::json!({"enabled": enabled}),
@@ -2337,8 +2339,8 @@ async fn start_slskd_search(
 async fn get_slskd_search(
     state: State<'_, AppState>,
     search_id: String,
-) -> Result<acquisition::SlskdSearchPoll> {
-    shared_tool::<acquisition::SlskdSearchPoll>(
+) -> Result<serde_json::Value> {
+    shared_tool(
         &state,
         "get_slskd_search",
         serde_json::json!({"searchId": search_id}),
@@ -2346,8 +2348,11 @@ async fn get_slskd_search(
     .await
 }
 #[tauri::command]
-async fn cancel_slskd_search(state: State<'_, AppState>, search_id: String) -> Result<()> {
-    shared_tool::<()>(
+async fn cancel_slskd_search(
+    state: State<'_, AppState>,
+    search_id: String,
+) -> Result<serde_json::Value> {
+    shared_tool(
         &state,
         "cancel_slskd_search",
         serde_json::json!({"searchId": search_id}),
@@ -2471,8 +2476,8 @@ async fn lookup_recording_artwork(
     state: State<'_, AppState>,
     artist: String,
     title: String,
-) -> Result<Option<String>> {
-    shared_tool::<Option<String>>(
+) -> Result<serde_json::Value> {
+    shared_tool(
         &state,
         "lookup_recording_artwork",
         serde_json::json!({"artist": artist, "title": title}),
@@ -2536,8 +2541,8 @@ async fn catalog_artist_suggestions(
     provider: String,
     query: String,
     request_id: Option<String>,
-) -> Result<Vec<catalog_artist_navigation::Suggestion>> {
-    shared_tool::<Vec<catalog_artist_navigation::Suggestion>>(
+) -> Result<serde_json::Value> {
+    shared_tool(
         &state,
         "catalog_artist_suggestions",
         serde_json::json!({"provider": provider, "query": query, "requestId": request_id}),
@@ -2549,8 +2554,8 @@ async fn catalog_artist_suggestions(
 async fn get_artist_overrides(
     state: State<'_, AppState>,
     artist: artists::ArtistRef,
-) -> Result<storage::artist_links::Overrides> {
-    shared_tool::<storage::artist_links::Overrides>(
+) -> Result<serde_json::Value> {
+    shared_tool(
         &state,
         "get_artist_overrides",
         serde_json::json!({"artist": artist}),
@@ -2564,8 +2569,8 @@ async fn set_artist_override(
     artist: artists::ArtistRef,
     target: artists::ArtistRef,
     decision: storage::artist_links::Decision,
-) -> Result<storage::artist_links::Overrides> {
-    shared_tool::<storage::artist_links::Overrides>(
+) -> Result<serde_json::Value> {
+    shared_tool(
         &state,
         "set_artist_override",
         serde_json::json!({"artist": artist, "target": target, "decision": decision}),
@@ -2594,8 +2599,8 @@ async fn catalog_artist_crosswalk(
     state: State<'_, AppState>,
     artist: artists::ArtistRef,
     name: String,
-) -> Result<Vec<artists::ArtistRef>> {
-    shared_tool::<Vec<artists::ArtistRef>>(
+) -> Result<serde_json::Value> {
+    shared_tool(
         &state,
         "catalog_artist_crosswalk",
         serde_json::json!({"artist": artist, "name": name}),
@@ -2621,8 +2626,8 @@ async fn catalog_search_identity_links(
     state: State<'_, AppState>,
     artists: Vec<artists::ArtistRef>,
     expand_youtube: Option<bool>,
-) -> Result<std::collections::BTreeMap<String, Vec<String>>> {
-    shared_tool::<std::collections::BTreeMap<String, Vec<String>>>(
+) -> Result<serde_json::Value> {
+    shared_tool(
         &state,
         "catalog_search_identity_links",
         serde_json::json!({"artists": artists, "expandYoutube": expand_youtube}),
@@ -2635,8 +2640,8 @@ async fn catalog_search_release_links(
     state: State<'_, AppState>,
     releases: Vec<CatalogReleaseLinkRequest>,
     request_id: Option<String>,
-) -> Result<std::collections::BTreeMap<String, Vec<String>>> {
-    shared_tool::<std::collections::BTreeMap<String, Vec<String>>>(
+) -> Result<serde_json::Value> {
+    shared_tool(
         &state,
         "catalog_search_release_links",
         serde_json::json!({"releases": releases, "requestId": request_id}),
@@ -2649,8 +2654,8 @@ async fn resolve_bandcamp_artist_alias(
     state: State<'_, AppState>,
     url: String,
     request_id: Option<String>,
-) -> Result<artists::ArtistRef> {
-    shared_tool::<artists::ArtistRef>(
+) -> Result<serde_json::Value> {
+    shared_tool(
         &state,
         "resolve_bandcamp_artist_alias",
         serde_json::json!({"url": url, "requestId": request_id}),
@@ -2731,8 +2736,8 @@ async fn get_artist_releases(
     state: State<'_, AppState>,
     artist: artists::ArtistRef,
     cursor: Option<String>,
-) -> Result<artists::ArtistReleasePage> {
-    shared_tool::<artists::ArtistReleasePage>(
+) -> Result<serde_json::Value> {
+    shared_tool(
         &state,
         "get_artist_releases",
         serde_json::json!({"artist": artist, "cursor": cursor}),
@@ -3095,8 +3100,8 @@ async fn get_artist_collaborations(
     state: State<'_, AppState>,
     artist: artists::ArtistRef,
     cursor: Option<String>,
-) -> Result<artists::ArtistCollaborationPage> {
-    shared_tool::<artists::ArtistCollaborationPage>(
+) -> Result<serde_json::Value> {
+    shared_tool(
         &state,
         "get_artist_collaborations",
         serde_json::json!({"artist": artist, "cursor": cursor}),
@@ -3108,7 +3113,7 @@ async fn get_musicbrainz_recording_credits(
     state: State<'_, AppState>,
     recording_id: String,
 ) -> Result<serde_json::Value> {
-    shared_tool::<serde_json::Value>(
+    shared_tool(
         &state,
         "get_musicbrainz_recording_credits",
         serde_json::json!({"recordingId": recording_id}),
@@ -3121,8 +3126,8 @@ async fn resolve_classical_work_composer(
     composer: String,
     title: String,
     catalogue: Option<String>,
-) -> Result<Option<String>> {
-    shared_tool::<Option<String>>(
+) -> Result<serde_json::Value> {
+    shared_tool(
         &state,
         "resolve_classical_work_composer",
         serde_json::json!({"composer": composer, "title": title, "catalogue": catalogue}),
@@ -4061,15 +4066,8 @@ async fn search_source(
         .await
 }
 #[tauri::command]
-async fn list_search_sources(
-    state: State<'_, AppState>,
-) -> Result<Vec<discovery::SourceCapability>> {
-    shared_tool::<Vec<discovery::SourceCapability>>(
-        &state,
-        "list_search_sources",
-        serde_json::json!({}),
-    )
-    .await
+async fn list_search_sources(state: State<'_, AppState>) -> Result<serde_json::Value> {
+    shared_tool(&state, "list_search_sources", serde_json::json!({})).await
 }
 #[tauri::command]
 async fn register_chapter_track(state: State<'_, AppState>, mut track: Track) -> Result<Track> {
@@ -4130,8 +4128,8 @@ async fn poll_search_source(
     state: State<'_, AppState>,
     search_id: String,
     source_id: String,
-) -> Result<discovery::DiscoveryPage> {
-    shared_tool::<discovery::DiscoveryPage>(
+) -> Result<serde_json::Value> {
+    shared_tool(
         &state,
         "poll_search_source",
         serde_json::json!({"searchId": search_id, "sourceId": source_id}),
@@ -7811,17 +7809,16 @@ async fn service_tool(
 }
 
 /// A desktop command that is the shared tool: null arguments are dropped as on the HTTP path and the
-/// result is read back as the command's own type.
-async fn shared_tool<T: serde::de::DeserializeOwned>(
+/// result is returned as the tool's JSON (the command serializes it to the shape the UI already reads).
+async fn shared_tool(
     state: &AppState,
     tool: &str,
     mut args: serde_json::Value,
-) -> Result<T> {
+) -> Result<serde_json::Value> {
     if let Some(map) = args.as_object_mut() {
         map.retain(|_, value| !value.is_null());
     }
-    let value = service_tool(state, tool, args).await?;
-    serde_json::from_value(value).map_err(|error| error.to_string())
+    service_tool(state, tool, args).await
 }
 
 #[tauri::command]
@@ -8304,7 +8301,7 @@ async fn choose_play_anyway_source(
     track_id: String,
     candidate_id: String,
 ) -> Result<serde_json::Value> {
-    shared_tool::<serde_json::Value>(
+    shared_tool(
         &state,
         "choose_play_anyway_source",
         serde_json::json!({"trackId": track_id, "candidateId": candidate_id}),
@@ -8380,8 +8377,8 @@ async fn load_youtube_video_description(
     state: State<'_, AppState>,
     video_id: String,
     request_id: String,
-) -> Result<acquisition::YoutubeVideoDescription> {
-    shared_tool::<acquisition::YoutubeVideoDescription>(
+) -> Result<serde_json::Value> {
+    shared_tool(
         &state,
         "load_youtube_video_description",
         serde_json::json!({"videoId": video_id, "requestId": request_id}),
@@ -8906,15 +8903,8 @@ async fn get_settings(state: State<'_, AppState>) -> Result<Settings> {
         .map_err(|error| error.to_string())?
 }
 #[tauri::command]
-async fn get_live_playback_estimates(
-    state: State<'_, AppState>,
-) -> Result<Option<playback::LivePlaybackEstimates>> {
-    shared_tool::<Option<playback::LivePlaybackEstimates>>(
-        &state,
-        "get_live_playback_estimates",
-        serde_json::json!({}),
-    )
-    .await
+async fn get_live_playback_estimates(state: State<'_, AppState>) -> Result<serde_json::Value> {
+    shared_tool(&state, "get_live_playback_estimates", serde_json::json!({})).await
 }
 
 #[tauri::command]
@@ -9240,8 +9230,8 @@ async fn browse_spotify_track(
     track_id: String,
     listing_id: Option<String>,
     artist_name: Option<String>,
-) -> Result<Track> {
-    shared_tool::<Track>(&state, "browse_spotify_track", serde_json::json!({"trackId": track_id, "listingId": listing_id, "artistName": artist_name})).await
+) -> Result<serde_json::Value> {
+    shared_tool(&state, "browse_spotify_track", serde_json::json!({"trackId": track_id, "listingId": listing_id, "artistName": artist_name})).await
 }
 #[tauri::command]
 async fn browse_remote_album_tracks(
@@ -9619,23 +9609,16 @@ async fn get_analysis_status_for_assets(
 }
 
 #[tauri::command]
-async fn get_loudness_settings(
-    state: State<'_, AppState>,
-) -> Result<loudness_manager::LoudnessSettings> {
-    shared_tool::<loudness_manager::LoudnessSettings>(
-        &state,
-        "get_loudness_settings",
-        serde_json::json!({}),
-    )
-    .await
+async fn get_loudness_settings(state: State<'_, AppState>) -> Result<serde_json::Value> {
+    shared_tool(&state, "get_loudness_settings", serde_json::json!({})).await
 }
 
 #[tauri::command]
 async fn set_loudness_settings(
     state: State<'_, AppState>,
     settings: loudness_manager::LoudnessSettings,
-) -> Result<loudness_manager::LoudnessStatus> {
-    shared_tool::<loudness_manager::LoudnessStatus>(
+) -> Result<serde_json::Value> {
+    shared_tool(
         &state,
         "set_loudness_settings",
         serde_json::json!({"settings": settings}),
@@ -9683,8 +9666,8 @@ fn start_loudness_analysis(
 async fn get_loudness_analysis_status(
     state: State<'_, AppState>,
     job_id: String,
-) -> Result<loudness_manager::LoudnessAnalysisJobStatus> {
-    shared_tool::<loudness_manager::LoudnessAnalysisJobStatus>(
+) -> Result<serde_json::Value> {
+    shared_tool(
         &state,
         "get_loudness_analysis_status",
         serde_json::json!({"jobId": job_id}),
@@ -9693,8 +9676,11 @@ async fn get_loudness_analysis_status(
 }
 
 #[tauri::command]
-async fn cancel_loudness_analysis(state: State<'_, AppState>, job_id: String) -> Result<()> {
-    shared_tool::<()>(
+async fn cancel_loudness_analysis(
+    state: State<'_, AppState>,
+    job_id: String,
+) -> Result<serde_json::Value> {
+    shared_tool(
         &state,
         "cancel_loudness_analysis",
         serde_json::json!({"jobId": job_id}),
