@@ -114,6 +114,12 @@
     {/each}
   </ul>
 
+  {#each status.pendingApproval ?? [] as device (device.deviceId)}
+    <div class="sync-suggest" data-testid="pending-approval">
+      <span><strong>{device.name}</strong> joined your devices through a server. Approve it here before connections are shared with it.</span>
+      <button type="button" disabled={busy} onclick={() => run({ action: "approveDevice", peer: device.name })}>Approve {device.name}</button>
+    </div>
+  {/each}
   {#if status.connections?.length}
     <ul class="sync-outcomes" data-testid="connection-outcomes">
       {#each status.connections as item (item.provider)}<li>{outcomeLabel(item.provider, item.outcome)}</li>{/each}

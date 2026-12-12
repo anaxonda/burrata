@@ -67,19 +67,23 @@ impl Node {
     }
     /// `self` pairs as an owner-tier client of `server` (as after Pair in the app).
     fn pair_to(&self, server: &Node, tier: Tier) -> String {
+        self.pair_to_with_token(server, tier).0
+    }
+    fn pair_to_with_token(&self, server: &Node, tier: Tier) -> (String, String) {
         let token = server.daemon.devices.create(&self.name, tier).unwrap().1;
         let address = format!(
             "https://127.0.0.1:{}",
             server.daemon.network_addr.unwrap().port()
         );
-        StoredPeerDirectory::new(self.dir.path(), self.keyring.clone())
+        let id = StoredPeerDirectory::new(self.dir.path(), self.keyring.clone())
             .add(
                 &server.name,
                 &address,
                 server.daemon.tls_fingerprint.as_deref(),
                 &token,
             )
-            .unwrap()
+            .unwrap();
+        (id, token)
     }
     fn track(&self, id: &str) -> Track {
         Track {
@@ -421,6 +425,11 @@ async fn connection_secrets_are_sealed_for_the_phone_and_unreadable_by_the_hub()
     phone.pair_to(&hub, Tier::Manage);
     join(&desktop, &hub, all()).await;
     join(&phone, &hub, all()).await;
+    // Only a hub vouches for the phone: nothing flows until a person approves it.
+    sync_all(&[&phone, &desktop, &hub]).await;
+    assert!(phone.keyring.get("slskd").unwrap().is_none());
+    desktop.sync().approve_device("Phone").await.unwrap();
+    phone.sync().approve_device("Desktop").await.unwrap();
     let mut seen = String::new();
     for _ in 0..3 {
         for n in [&phone, &desktop, &hub, &phone] {
@@ -563,10 +572,8 @@ async fn youtube_is_excluded_and_jellyfin_gets_a_new_device_key() {
     );
     // Not an admin: falls back to copying the token, with a note.
     let endpoint = mock_jellyfin(false).await;
-    let item = ConnItem {
-        settings: json!({"endpoint": endpoint}),
-        ..item
-    };
+    let mut item = item;
+    item.settings = json!({"endpoint": endpoint});
     assert!(jellyfin_create_key(
         item.settings["endpoint"].as_str().unwrap(),
         "old-token",
@@ -700,11 +707,39 @@ fn remote_client(server: &Node, token: &str) -> burrata_remote::RemoteClient {
     .unwrap()
 }
 
+fn signed_device_record(
+    id: &str,
+    name: &str,
+    keys: &burrata_service::device_sync::seal::SyncKeys,
+    endorsements: Value,
+) -> Value {
+    let mut payload = json!({"name": name, "pubkey": keys.public_hex(), "sigkey": keys.sign_public_hex(),
+        "hub": false, "receivesConnections": true, "connectionProviders": null,
+        "endorsements": endorsements, "seq": 1u64});
+    payload["sig"] = json!(keys.sign(&burrata_service::device_sync::record_message(id, &payload)));
+    payload
+}
+
+fn device_op(id: &str, payload: Value) -> burrata_store::storage::device_sync::SyncOp {
+    burrata_store::storage::device_sync::SyncOp {
+        kind: burrata_store::storage::device_sync::KIND_DEVICE.into(),
+        key: id.into(),
+        hlc: burrata_store::storage::device_sync::format_hlc(
+            chrono::Utc::now().timestamp_millis(),
+            0,
+            id,
+        ),
+        origin: id.into(),
+        deleted: false,
+        payload,
+    }
+}
+
 /// B1: a relay (or any peer) that injects a device record of its own must not
 /// receive a single sealed secret, however well formed the record is.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_injected_device_record_gets_no_sealed_secret() {
-    use burrata_store::storage::device_sync::{format_hlc, SyncOp, KIND_DEVICE, KIND_SEALED};
+    use burrata_store::storage::device_sync::KIND_SEALED;
     let (desktop, hub) = (
         node("Desktop", false).await,
         node("Home server", true).await,
@@ -712,38 +747,113 @@ async fn an_injected_device_record_gets_no_sealed_secret() {
     desktop.pair_to(&hub, Tier::Manage);
     join(&desktop, &hub, all()).await;
     desktop.keyring.set("slskd", "slskd-secret-key").unwrap();
-    // The attacker is a perfectly consistent device: own keys, own signature.
+    // 1. A perfectly consistent device with nobody vouching for it.
     let evil = burrata_service::device_sync::seal::SyncKeys::generate().unwrap();
-    let mut payload = json!({"name": "Evil", "pubkey": evil.public_hex(), "sigkey": evil.sign_public_hex(),
-        "hub": false, "receivesConnections": true, "connectionProviders": null, "endorsements": []});
-    payload["sig"] = json!(evil.sign(&format!(
-        "device|evil|Evil|{}|{}|false|true|*",
-        evil.public_hex(),
-        evil.sign_public_hex()
-    )));
-    let now = chrono::Utc::now().timestamp_millis();
-    let op = SyncOp {
-        kind: KIND_DEVICE.into(),
-        key: "evil".into(),
-        hlc: format_hlc(now, 0, "evil"),
-        origin: "evil".into(),
-        deleted: false,
-        payload,
-    };
-    let outcome = desktop.store().sync_apply(&[op], &cats(all())).unwrap();
-    assert_eq!(
-        outcome.applied, 1,
-        "the store accepts the record (it only relays)"
-    );
+    let payload = signed_device_record("evil", "Evil", &evil, json!([]));
+    let outcome = desktop
+        .store()
+        .sync_apply(&[device_op("evil", payload)], &cats(all()))
+        .unwrap();
+    assert_eq!(outcome.applied, 1, "the store only relays records");
+    // 2. A compromised hub that signs an endorsement for a second fake device.
+    let hub_keys = burrata_service::device_sync::seal::SyncKeys::from_hex(
+        &hub.keyring
+            .get("device-sync:device-sync-key")
+            .unwrap()
+            .unwrap(),
+    )
+    .unwrap();
+    let hub_id = hub.sync().device_id().unwrap();
+    let evil2 = burrata_service::device_sync::seal::SyncKeys::generate().unwrap();
+    let endorsed = json!([{"by": hub_id, "sig": hub_keys.sign(&burrata_service::device_sync::endorse_message(
+        "evil2", &evil2.public_hex(), &evil2.sign_public_hex()))}]);
+    let payload = signed_device_record("evil2", "Evil Two", &evil2, endorsed);
+    desktop
+        .store()
+        .sync_apply(&[device_op("evil2", payload)], &cats(all()))
+        .unwrap();
     desktop.sync().sync_now(None).await.unwrap();
     desktop.sync().reseal(true).await.unwrap();
+    for target in ["evil", "evil2"] {
+        assert!(
+            desktop
+                .store()
+                .sync_record(KIND_SEALED, &format!("slskd/{target}"))
+                .unwrap()
+                .is_none(),
+            "no secret may be sealed to {target}"
+        );
+    }
+    // The second one waits for the owner at the device.
+    let status = desktop.sync().status().unwrap();
+    assert!(status["pendingApproval"].to_string().contains("Evil Two"));
+}
+
+/// N1: replaying a removed device's old (validly signed) record gets it nothing
+/// and does not bring it back.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_replayed_record_of_a_removed_device_stays_removed() {
+    use burrata_store::storage::device_sync::{KIND_DEVICE, KIND_SEALED};
+    let (desktop, phone, hub) = (
+        node("Desktop", false).await,
+        node("Phone", false).await,
+        node("Home server", true).await,
+    );
+    desktop.pair_to(&hub, Tier::Manage);
+    join(&desktop, &hub, all()).await;
+    desktop.pair_to(&phone, Tier::Manage);
+    join(&desktop, &phone, all()).await;
+    desktop.keyring.set("slskd", "slskd-secret-key").unwrap();
+    sync_all(&[&desktop, &phone, &hub]).await;
+    let phone_id = phone.sync().device_id().unwrap();
     assert!(
-        desktop
+        desktop.sync().reseal(true).await.unwrap() >= 1,
+        "a trusted phone gets its secret"
+    );
+    let old = desktop
+        .store()
+        .sync_record(KIND_DEVICE, &phone_id)
+        .unwrap()
+        .unwrap()
+        .1;
+    desktop.sync().remove_device("Phone").await.unwrap();
+    desktop
+        .store()
+        .sync_apply(&[device_op(&phone_id, old)], &cats(all()))
+        .unwrap();
+    desktop.sync().sync_now(None).await.unwrap();
+    desktop.sync().reseal(true).await.unwrap();
+    assert!(desktop.store().sync_device_removed(&phone_id).unwrap());
+    assert!(
+        !desktop
             .store()
-            .sync_record(KIND_SEALED, "slskd/evil")
+            .sync_records_of_kind(KIND_SEALED)
             .unwrap()
-            .is_none(),
-        "no secret may be sealed to an unconfirmed device"
+            .iter()
+            .any(|(k, _, _)| k.ends_with(&format!("/{phone_id}"))),
+        "nothing is sealed to a removed device, replay or not"
+    );
+}
+
+/// N2: removing a device on one member revokes its token on the hub that holds it.
+#[tokio::test(flavor = "multi_thread")]
+async fn removing_a_device_revokes_its_token_on_the_hub() {
+    let (laptop, phone, hub) = (
+        node("Laptop", false).await,
+        node("Phone", false).await,
+        node("Home server", true).await,
+    );
+    let (_, laptop_token) = laptop.pair_to_with_token(&hub, Tier::Manage);
+    phone.pair_to(&hub, Tier::Manage);
+    join(&laptop, &hub, all()).await;
+    join(&phone, &hub, all()).await;
+    sync_all(&[&laptop, &phone, &hub]).await;
+    assert!(hub.daemon.devices.authenticate(&laptop_token).is_some());
+    phone.sync().remove_device("Laptop").await.unwrap();
+    sync_all(&[&phone, &hub]).await;
+    assert!(
+        hub.daemon.devices.authenticate(&laptop_token).is_none(),
+        "the removed laptop's token must stop working on the hub"
     );
 }
 
@@ -813,4 +923,114 @@ async fn a_remote_manage_token_cannot_run_the_pairing_by_itself() {
         .await
         .unwrap();
     assert!(status.to_string().contains(&code));
+}
+
+/// S1: a sealed secret that is not signed by its (trusted) sender is never opened.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sealed_secret_with_a_bad_signature_is_not_imported() {
+    use burrata_store::storage::device_sync::{format_hlc, SyncOp, KIND_SEALED};
+    let (desktop, phone) = (node("Desktop", false).await, node("Phone", false).await);
+    desktop.pair_to(&phone, Tier::Manage);
+    join(&desktop, &phone, all()).await;
+    sync_all(&[&desktop, &phone]).await;
+    let (desktop_id, phone_id) = (
+        desktop.sync().device_id().unwrap(),
+        phone.sync().device_id().unwrap(),
+    );
+    // Properly sealed to the phone, from the (trusted) desktop, but not signed.
+    let phone_pub = phone
+        .store()
+        .sync_record("device", &phone_id)
+        .unwrap()
+        .unwrap()
+        .1["pubkey"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let item = ConnItem {
+        provider: "slskd".into(),
+        secret: "planted-key".into(),
+        settings: json!({}),
+    };
+    let body = burrata_service::device_sync::seal::seal(
+        &item.to_plain_json(),
+        &phone_pub,
+        &format!("{desktop_id}>{phone_id}|slskd"),
+    )
+    .unwrap();
+    let op = SyncOp {
+        kind: KIND_SEALED.into(),
+        key: format!("slskd/{phone_id}"),
+        hlc: format_hlc(chrono::Utc::now().timestamp_millis(), 0, &desktop_id),
+        origin: desktop_id.clone(),
+        deleted: false,
+        payload: json!({"from": desktop_id, "provider": "slskd", "sealed": body, "sig": "00"}),
+    };
+    phone.store().sync_apply(&[op], &cats(all())).unwrap();
+    phone.sync().receive_sealed().await.unwrap();
+    assert!(phone.keyring.get("slskd").unwrap().is_none());
+    assert!(phone.sync().status().unwrap()["connections"]
+        .to_string()
+        .contains("rejected"));
+}
+
+/// S3 and S8: admissions are replaced (the old token dies), and a hub the group
+/// does not know is never joined or even dialled.
+#[tokio::test(flavor = "multi_thread")]
+async fn hub_admissions_are_replaced_and_unknown_hubs_are_refused() {
+    let (desktop, hub) = (
+        node("Desktop", false).await,
+        node("Home server", true).await,
+    );
+    let (dir_id, token) = desktop.pair_to_with_token(&hub, Tier::Manage);
+    join(&desktop, &hub, all()).await;
+    let hub_client = remote_client(&hub, &token);
+    let first = hub_client
+        .call_tool(
+            "device_sync_peer",
+            json!({"op":"admit","deviceId":"newcomer","name":"New"}),
+        )
+        .await
+        .unwrap();
+    let first_token = first["token"].as_str().unwrap().to_owned();
+    assert!(hub.daemon.devices.authenticate(&first_token).is_some());
+    let second = hub_client
+        .call_tool(
+            "device_sync_peer",
+            json!({"op":"admit","deviceId":"newcomer","name":"New"}),
+        )
+        .await
+        .unwrap();
+    assert!(
+        hub.daemon.devices.authenticate(&first_token).is_none(),
+        "the old grant is revoked"
+    );
+    assert!(hub
+        .daemon
+        .devices
+        .authenticate(second["token"].as_str().unwrap())
+        .is_some());
+    // S8: the desktop is offered a hub it does not know.
+    let before = StoredPeerDirectory::new(desktop.dir.path(), desktop.keyring.clone())
+        .list()
+        .len();
+    let desktop_client = {
+        let phone_like = node("Other", false).await;
+        let (_, t) = phone_like.pair_to_with_token(&desktop, Tier::Manage);
+        // The member must be linked to be listened to at all: link it for real.
+        join(&phone_like, &desktop, all()).await;
+        remote_client(&desktop, &t)
+    };
+    let refused = desktop_client
+        .call_tool(
+            "device_sync_peer",
+            json!({"op":"receive_hub","hubId":"unknown","hubName":"X","address":"https://127.0.0.1:9","token":"t"}),
+        )
+        .await;
+    assert!(refused.is_err());
+    let after = StoredPeerDirectory::new(desktop.dir.path(), desktop.keyring.clone())
+        .list()
+        .len();
+    assert_eq!(before, after, "nothing was added or dialled");
+    let _ = dir_id;
 }

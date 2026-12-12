@@ -954,7 +954,7 @@ data commands (read-only):
           [--sort newest|oldest|FIELD[:dir]] [--availability all|downloaded|not-downloaded]
           [--min-duration S] [--max-duration S]
   radio | radio search <q> [--country C] [--tag T] | radio info <id>
-  sync status | sync pair <address> <code> [--fingerprint SHA256:..] | sync start <device> [--categories library,history,settings,connections] [--dry-run] | sync accept|decline [device] | sync confirm <device> <code> | sync now | sync stop <device> | sync remove <device> | sync restore <kind> <key> | sync use-connections <provider>...
+  sync status | sync pair <address> [code] [--fingerprint SHA256:..] | sync start <device> [--categories library,history,settings,connections] [--dry-run] | sync accept|decline [device] | sync confirm <device> [code] | sync approve <device> | sync now | sync stop <device> | sync remove <device> | sync restore <kind> <key> | sync use-connections <provider>...
   downloads                   download jobs
   settings get [key]          app settings (host paths hidden), or one setting
   note list [TEXT] [--kind artist|album|track|playlist|playlist_entry]   (also: notes)
@@ -2983,6 +2983,30 @@ fn parse_command(cmd: &str, rest: &[String], g: &Globals) -> Result<Action, Stri
 }
 
 /// `burrata sync start|status|accept|decline|confirm|now|stop|remove|restore|use-connections`.
+/// A code given on the command line is visible to other users in `ps`: it is
+/// still accepted, with a warning. Without it, the code is read from stdin
+/// (a pipe, or typed at a prompt).
+fn secret_arg(arg: Option<&String>, what: &str) -> Result<String, String> {
+    if let Some(value) = arg {
+        eprintln!("warning: {what} on the command line can be seen by other users; omit it to be asked instead");
+        return Ok(value.clone());
+    }
+    use std::io::{IsTerminal, Write};
+    if std::io::stdin().is_terminal() {
+        eprint!("Enter {what}: ");
+        let _ = std::io::stderr().flush();
+    }
+    let mut line = String::new();
+    std::io::stdin()
+        .read_line(&mut line)
+        .map_err(|_| format!("could not read {what}"))?;
+    let line = line.trim().to_owned();
+    if line.is_empty() {
+        return Err(format!("{what} is empty"));
+    }
+    Ok(line)
+}
+
 fn parse_sync(rest: &[String]) -> Result<Action, String> {
     let sub = rest.first().map(|s| s.as_str());
     let tail = if rest.is_empty() { rest } else { &rest[1..] };
@@ -3032,9 +3056,12 @@ fn parse_sync(rest: &[String]) -> Result<Action, String> {
         }
         Some("confirm") => {
             let o = parse_opts(tail, &[], &[])?;
-            let (Some(peer), Some(code)) = (o.pos.first(), o.pos.get(1)) else {
-                return Err("sync confirm needs a device name and the code".into());
+            let Some(peer) = o.pos.first() else {
+                return Err(
+                    "sync confirm needs a device name (the code is read from stdin)".into(),
+                );
             };
+            let code = secret_arg(o.pos.get(1), "the confirmation code")?;
             step("confirm", json!({"peer": peer, "code": code}))
         }
         Some("pair") => {
@@ -3049,6 +3076,13 @@ fn parse_sync(rest: &[String]) -> Result<Action, String> {
                 extra["fingerprint"] = json!(fp);
             }
             step("pairPeer", extra)
+        }
+        Some("approve") => {
+            let o = parse_opts(tail, &[], &[])?;
+            step(
+                "approveDevice",
+                json!({"peer": o.pos.first().ok_or("sync approve needs a device name")?}),
+            )
         }
         Some("now") => step("syncNow", json!({})),
         Some("remove") => {

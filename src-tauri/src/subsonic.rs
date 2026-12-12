@@ -636,7 +636,7 @@ impl Service {
     ) -> Result<(), String> {
         let endpoint = item.settings["endpoint"].as_str().ok_or("missing server")?;
         let username = item.settings["username"].as_str().ok_or("missing user")?;
-        self.connect(endpoint, username, item.secret)
+        self.connect(endpoint, username, item.secret.clone())
             .await
             .map(|_| ())
     }

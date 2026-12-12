@@ -99,6 +99,8 @@ pub struct ApplyOutcome {
     pub stale: usize,
     pub conflicts: usize,
     pub rejected: usize,
+    /// Ops dropped because their clock is too far ahead of this device's.
+    pub skewed: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
@@ -316,6 +318,16 @@ pub fn validate_op(op: &SyncOp) -> std::result::Result<(), String> {
     }
     if !op.deleted && op.payload.to_string().len() > MAX_PAYLOAD_BYTES {
         return Err("payload too large".into());
+    }
+    // A live device record is authored by that device; a live sealed secret by its sender.
+    if !op.deleted && op.kind == KIND_DEVICE && op.origin != op.key {
+        return Err("a device record must come from that device".into());
+    }
+    if !op.deleted
+        && op.kind == KIND_SEALED
+        && op.payload["from"].as_str() != Some(op.origin.as_str())
+    {
+        return Err("a sealed secret must come from its sender".into());
     }
     if op.kind == KIND_SETTING && !SYNCED_SETTING_KEYS.contains(&op.key.as_str()) {
         return Err("setting is not synced".into());
@@ -628,6 +640,11 @@ impl Store {
     /// True when the device was removed from the group.
     pub fn sync_device_removed(&self, device_id: &str) -> Result<bool> {
         let conn = self.lock_connection()?;
+        // A removal is permanent: the marker outlives the tombstone and no later
+        // record can clear it.
+        if meta_get(&conn, &format!("removed:{device_id}"))?.is_some() {
+            return Ok(true);
+        }
         Ok(conn
             .query_row(
                 "SELECT deleted FROM sync_records WHERE kind=?1 AND key=?2",
@@ -637,6 +654,51 @@ impl Store {
             .optional()
             .map_err(err)?
             == Some(1))
+    }
+
+    /// Devices whose record is a tombstone here (someone removed them).
+    pub fn sync_removed_devices(&self) -> Result<Vec<String>> {
+        let conn = self.lock_connection()?;
+        let mut stmt = conn
+            .prepare("SELECT key FROM sync_records WHERE kind=?1 AND deleted=1")
+            .map_err(err)?;
+        let rows = stmt
+            .query_map([KIND_DEVICE], |r| r.get::<_, String>(0))
+            .map_err(err)?;
+        rows.collect::<std::result::Result<_, _>>().map_err(err)
+    }
+
+    /// Records that could not be written into the live tables (kept, not deleted).
+    pub fn sync_unmaterialized(&self) -> Result<Vec<String>> {
+        let conn = self.lock_connection()?;
+        let mut stmt = conn
+            .prepare("SELECT key FROM sync_meta WHERE key LIKE 'unmat:%'")
+            .map_err(err)?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0)).map_err(err)?;
+        rows.collect::<std::result::Result<_, _>>().map_err(err)
+    }
+
+    /// Try again to write the records that failed earlier (a newer app version,
+    /// a track that has arrived since). Returns how many are still unwritten.
+    pub fn sync_retry_unmaterialized(&self) -> Result<usize> {
+        for marker in self.sync_unmaterialized()? {
+            let Some((kind, key)) = marker.trim_start_matches("unmat:").split_once('|') else {
+                continue;
+            };
+            let touched = if kind == "entries" || kind == KIND_ENTRY {
+                // Entries are written by rebuilding their playlist.
+                let pid = key.split_once('/').map(|(p, _)| p).unwrap_or(key);
+                self.sync_delete_meta(&marker)?;
+                if self.rebuild_playlist_entries(pid).is_err() {
+                    self.sync_set_meta(&format!("unmat:entries|{pid}"), "1")?;
+                }
+                continue;
+            } else {
+                vec![(kind.to_owned(), key.to_owned())]
+            };
+            self.sync_materialize(&touched)?;
+        }
+        Ok(self.sync_unmaterialized()?.len())
     }
 
     /// Deleted records still inside the 30-day window, newest first.
@@ -819,6 +881,9 @@ impl Store {
                 let (wall, _, origin) = parse_hlc(&op.hlc).expect("validated");
                 if wall - now > MAX_CLOCK_SKEW_MS || origin != op.origin {
                     outcome.rejected += 1;
+                    if wall - now > MAX_CLOCK_SKEW_MS {
+                        outcome.skewed += 1;
+                    }
                     continue;
                 }
                 Self::observe_hlc(&tx, &op.hlc)?;
@@ -2271,11 +2336,12 @@ mod tests {
     fn device_records_and_sealed_secrets_travel_but_only_with_their_category() {
         let (_da, a) = open();
         let (_db, b) = open();
+        let me = a.sync_device_id().unwrap();
         assert!(a
-            .sync_put_local(KIND_DEVICE, "dev-a", &json!({"name":"A","pubkey":"00"}))
+            .sync_put_local(KIND_DEVICE, &me, &json!({"name":"A","pubkey":"00"}))
             .unwrap());
         assert!(a
-            .sync_put_local(KIND_SEALED, "slskd/dev-b", &json!({"ct":"zz"}))
+            .sync_put_local(KIND_SEALED, "slskd/dev-b", &json!({"ct":"zz","from": me}))
             .unwrap());
         a.sync_collect().unwrap();
         let library = vec![CATEGORY_LIBRARY.to_string()];
@@ -2284,7 +2350,7 @@ mod tests {
         assert!(!ops.iter().any(|o| o.kind == KIND_SEALED));
         let (all_ops, _) = a.sync_ops_for(&BTreeMap::new(), &all(), 100).unwrap();
         assert_eq!(b.sync_apply(&all_ops, &library).unwrap().rejected, 1);
-        assert!(b.sync_record(KIND_DEVICE, "dev-a").unwrap().is_some());
+        assert!(b.sync_record(KIND_DEVICE, &me).unwrap().is_some());
         assert!(b.sync_record(KIND_SEALED, "slskd/dev-b").unwrap().is_none());
     }
 
@@ -2445,7 +2511,9 @@ mod tests {
             .sync_put_local(KIND_DEVICE, "me", &json!({"n": 1}))
             .unwrap();
         assert!(next);
-        assert!(parse_hlc(&a.sync_record(KIND_DEVICE, "me").unwrap().unwrap().0).is_some() || true);
+        let hlc = a.sync_record(KIND_DEVICE, "me").unwrap().unwrap().0;
+        let (wall, counter, _) = parse_hlc(&hlc).expect("the next local clock still parses");
+        assert!(counter < 10 && wall - now < 60_000, "{hlc}");
     }
 
     #[test]
@@ -2457,5 +2525,67 @@ mod tests {
         assert!(!a
             .sync_put_local(KIND_DEVICE, "gone", &json!({"n": 2}))
             .unwrap());
+    }
+
+    #[test]
+    fn a_device_record_must_come_from_that_device_and_removal_is_permanent() {
+        let (_d, a) = open();
+        let now = chrono::Utc::now().timestamp_millis();
+        let op = |origin: &str| SyncOp {
+            kind: KIND_DEVICE.into(),
+            key: "phone".into(),
+            hlc: format_hlc(now, 0, origin),
+            origin: origin.into(),
+            deleted: false,
+            payload: json!({"name": "p"}),
+        };
+        assert_eq!(a.sync_apply(&[op("hub")], &all()).unwrap().rejected, 1);
+        assert_eq!(a.sync_apply(&[op("phone")], &all()).unwrap().applied, 1);
+        assert!(!a.sync_device_removed("phone").unwrap());
+        a.sync_set_meta("removed:phone", "1").unwrap();
+        // No later record clears it.
+        let later = SyncOp {
+            hlc: format_hlc(now + 1000, 0, "phone"),
+            ..op("phone")
+        };
+        a.sync_apply(&[later], &all()).unwrap();
+        assert!(a.sync_device_removed("phone").unwrap());
+    }
+
+    #[test]
+    fn a_peer_cannot_acknowledge_clocks_from_the_future() {
+        let (_d, a) = open();
+        a.sync_peer_activate("p", "P", &all(), "initiator").unwrap();
+        let now = chrono::Utc::now().timestamp_millis();
+        let mut vv = BTreeMap::new();
+        vv.insert("x".to_owned(), format_hlc(now + 3_600_000, 0, "x"));
+        vv.insert("y".to_owned(), format_hlc(now, 0, "y"));
+        a.sync_peer_progress("p", Some(&vv), 0, None).unwrap();
+        let stored = a.sync_peer("p").unwrap().unwrap().vv;
+        assert!(stored.contains_key("y") && !stored.contains_key("x"));
+    }
+
+    #[test]
+    fn a_record_that_cannot_be_written_is_kept_and_never_becomes_a_deletion() {
+        let (_d, a) = open();
+        let pid = a.create_collection("Mix").unwrap().id;
+        a.sync_collect().unwrap();
+        let now = chrono::Utc::now().timestamp_millis();
+        let key = format!("{pid}/e1");
+        let bad = SyncOp {
+            kind: KIND_ENTRY.into(),
+            key: key.clone(),
+            hlc: format_hlc(now, 0, "other"),
+            origin: "other".into(),
+            deleted: false,
+            payload: json!({"track": 5, "pos": "a"}),
+        };
+        a.sync_apply(&[bad], &all()).unwrap();
+        a.sync_collect().unwrap();
+        let ops = a.sync_ops_for(&BTreeMap::new(), &all(), 1000).unwrap().0;
+        assert!(ops
+            .iter()
+            .any(|o| o.kind == KIND_ENTRY && o.key == key && !o.deleted));
+        assert_eq!(a.sync_unmaterialized().unwrap().len(), 1);
     }
 }

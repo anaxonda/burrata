@@ -223,3 +223,35 @@ Spotify copy; an API-key sign-in mode for Jellyfin in the desktop app.
 - A credential store read error is an error: the sync key is never regenerated on a failed read.
 - Known limits: op origins are not individually signed (a peer can still claim another origin
   within the 5 minute skew); secrets are not zeroized in memory; the CLI takes codes as arguments.
+
+## 13. Hardening, round 2
+
+- Trust. A device is trusted for sealing and for opening its secrets when its record is validly
+  self-signed with a sequence number that never goes backwards, it was not removed, and it is
+  pinned here (confirmed link), approved here by the owner (`approveDevice`), or endorsed by a
+  trusted member that is not a hub. A hub's endorsement never counts, so a hub cannot introduce a
+  device. A device that only a hub vouched for is listed as `pendingApproval` and gets nothing
+  until a person at this device approves it. Secrets from a sender that is not trusted yet wait
+  (outcome `waiting-for-approval`) and are opened after approval.
+- Removal is final. The device record becomes a tombstone, `removed:<id>` is stored permanently
+  on every device that sees it, the pins are deleted, the link stops, and its access tokens
+  (`link:<id>`, `admit:<id>`) are revoked on every device that holds them, the hub included. No
+  later record clears the marker. A live device record must be authored by that device and a
+  live sealed secret by its sender.
+- Rule for connections (replaces "Send connections again overwrites"): a receiving device never
+  overwrites a sign-in it already has. To replace one, disconnect it on the receiver first.
+  `sendConnections` only seals again (for example after approving a device).
+- Clock: an op more than 5 minutes ahead is refused, and the link shows "the clocks differ by more
+  than 5 minutes". Records that cannot be written locally are kept, retried on every exchange and
+  counted in the status (`unappliedRecords`).
+- Signed texts are JSON arrays (no separator ambiguity). A hub grant is dialled only after the hub
+  is known to the group, and an address that fails verification is forgotten.
+- What "local" means (the only callers who may accept, confirm, pair, remove, approve, restore, or
+  see a pairing code): a request from the device's own browser or app session (cookie, same
+  origin, with the `X-Burrata-Request` header, never a guest), a call made inside the app itself,
+  or a bearer token of the Admin tier, which can only be minted on the device. A remote bearer
+  manage token is never local. Note that an Admin token used from another machine, and a request
+  that reaches the loopback listener through a reverse proxy, also count as local.
+- Secrets are zeroized after use (the connection secret, the key text read from the store); the CLI
+  reads pairing and confirmation codes from stdin or a prompt, and warns if one is given as an
+  argument.

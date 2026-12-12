@@ -48,6 +48,7 @@ pub(super) fn call<'a>(
                         | "useConnections"
                         | "sendConnections"
                         | "restore"
+                        | "approveDevice"
                 ) {
                     service.require_local()?;
                 }
@@ -102,6 +103,7 @@ pub(super) fn call<'a>(
                             .await
                             .map_err(CommandError::failed)
                     }
+                    "approveDevice" => service.approve_device(&str_arg(&a, "peer", 128)?).await,
                     "syncNow" => {
                         service
                             .sync_now(optional_str_arg(&a, "peer", 128)?.as_deref())

@@ -70,6 +70,16 @@ impl PeerDirectory for StoredPeerDirectory {
         Ok(id)
     }
 
+    fn remove(&self, id: &str) {
+        let _guard = self.write.lock();
+        let mut entries = self.entries();
+        entries.retain(|e| e.id != id);
+        if let Ok(bytes) = serde_json::to_vec(&entries) {
+            let _ = std::fs::write(self.data_dir.join("sync-peers.json"), bytes);
+        }
+        let _ = self.creds.delete(&format!("sync-peer:{id}"));
+    }
+
     fn list(&self) -> Vec<DirPeer> {
         self.entries()
             .iter()

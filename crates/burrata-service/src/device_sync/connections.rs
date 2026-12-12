@@ -27,6 +27,13 @@ impl std::fmt::Debug for ConnItem {
     }
 }
 
+impl Drop for ConnItem {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        self.secret.zeroize();
+    }
+}
+
 impl ConnItem {
     pub fn to_plain_json(&self) -> Vec<u8> {
         json!({"provider": self.provider, "secret": self.secret, "settings": self.settings})

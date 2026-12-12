@@ -191,3 +191,18 @@ describe("pairing another device", () => {
     expect(target.querySelector('input[aria-label="Pairing code"]')).toBeNull();
   });
 });
+
+describe("approving a device that only a server vouched for", () => {
+  it("asks the owner and sends approveDevice", async () => {
+    handlers = {
+      get_device_sync_status: () => ({ ...base, pendingApproval: [{ deviceId: "d2", name: "Tablet" }] }),
+      start_device_sync: () => ({ approved: "d2" }),
+    };
+    const target = render();
+    await settle();
+    expect(target.querySelector('[data-testid="pending-approval"]')?.textContent).toContain("Tablet");
+    buttons(target).find((b) => b.textContent === "Approve Tablet")!.click();
+    await settle();
+    expect(calls.find((c) => c.command === "start_device_sync")?.args).toEqual({ action: "approveDevice", peer: "Tablet" });
+  });
+});

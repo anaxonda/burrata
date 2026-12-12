@@ -38,6 +38,9 @@ export type DeviceSyncStatus = {
   incoming: SyncIncoming[];
   outgoing: { peerId: string; name: string; hub?: boolean; categories: SyncCategory[] }[];
   syncedVia?: string[];
+  /** Group devices only a hub vouched for: secrets wait for the owner here. */
+  pendingApproval?: { deviceId: string; name: string }[];
+  unappliedRecords?: number;
   trash?: TrashItem[];
   connections?: { provider: string; outcome: string }[];
 };
