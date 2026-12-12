@@ -62,6 +62,28 @@ function make(options: Parameters<typeof fakeServer>[0] = {}) {
   return { local, server, output };
 }
 
+describe("OutputController preferDaemon (Android app)", () => {
+  it("claims free speakers at start-up and controls them", async () => {
+    const local = new FakeLocal();
+    const server = fakeServer();
+    const output = new OutputController({ local, http: server.http, deviceId: "dev-1", deviceName: "Phone", preferDaemon: true });
+    await output.refresh();
+    expect(output.current).toBe("daemon");
+    expect(server.calls.map(c => c.tool)).not.toContain("speakers_take");
+    await output.command({ action: "pause" });
+    expect(server.calls[server.calls.length - 1]).toMatchObject({ tool: "playback_command" });
+  });
+
+  it("stays on the device when the speakers are unavailable or owned by someone else", async () => {
+    for (const options of [{ available: false }, { owner: { deviceId: "other", deviceName: "Laptop" } }]) {
+      const server = fakeServer(options);
+      const output = new OutputController({ local: new FakeLocal(), http: server.http, deviceId: "dev-1", deviceName: "Phone", preferDaemon: true });
+      await output.refresh();
+      expect(output.current).toBe("device");
+    }
+  });
+});
+
 describe("OutputController", () => {
   it("reports the speakers, and hides them with a reason when unavailable", async () => {
     const a = make();

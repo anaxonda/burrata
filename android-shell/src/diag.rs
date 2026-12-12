@@ -16,9 +16,11 @@ const VISITOR_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:140.0) Ge
 const YTDLP_BASE: &str = "https://github.com/yt-dlp/yt-dlp/releases/latest/download";
 
 pub fn files_dir() -> PathBuf {
+    // App-owned root only: never a shared fallback such as /tmp (startup deletes and rewrites `ui/`).
     std::env::var_os("BURRATA_FILES_DIR")
         .map(PathBuf::from)
-        .unwrap_or_else(|| std::env::temp_dir())
+        .filter(|p| p.is_absolute())
+        .expect("BURRATA_FILES_DIR must be set by the Android activity")
 }
 fn native_dir() -> PathBuf {
     std::env::var_os("BURRATA_NATIVE_LIB_DIR").map(PathBuf::from).unwrap_or_default()

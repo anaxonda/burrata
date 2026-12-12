@@ -1711,7 +1711,15 @@ pub async fn run_owned_tool<F: FnMut(&str)>(
     }
     let yt_dlp = yt_dlp_executable(settings);
     let temp_dir = owned_helper_temp_dir(managed_root)?;
-    let mut command = Command::new(yt_dlp);
+    let mut command = match crate::android_ytdlp::wrap(&yt_dlp) {
+        // Android: the managed yt-dlp is a Python zipapp run by the shipped launcher.
+        Some(launch) => {
+            let mut command = Command::new(&launch.launcher);
+            command.arg(&yt_dlp).envs(launch.env.iter().cloned());
+            command
+        }
+        None => Command::new(yt_dlp),
+    };
     command
         .args(args)
         .env("TMPDIR", temp_dir.path())

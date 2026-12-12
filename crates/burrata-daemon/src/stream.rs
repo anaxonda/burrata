@@ -75,6 +75,15 @@ const FIRST_BYTE_TIMEOUT: Duration = Duration::from_secs(30);
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(20 * 60);
 const TMP_DIR: &str = "stream-tmp";
 
+/// Let browser streams use the direct YouTube resolver (the same first route as a
+/// foreground native start). Off by default: a headless server keeps its yt-dlp-first
+/// behaviour. The Android app turns it on because it ships no standalone yt-dlp binary.
+static DIRECT_YOUTUBE_STREAMS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_direct_youtube_streams(enabled: bool) {
+    DIRECT_YOUTUBE_STREAMS.store(enabled, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// Who is asking (rate-limit key and, for network devices, audit identity).
 #[derive(Clone)]
 pub struct Caller {
@@ -474,12 +483,17 @@ async fn plan_for(service: &Arc<DaemonService>, id: &str) -> Result<(Track, Plan
     let (_cancel_tx, cancel) = tokio::sync::watch::channel(false);
     let resolved = tokio::time::timeout(
         RESOLVE_TIMEOUT,
-        burrata_providers::playback_sources::resolve(
+        burrata_providers::playback_sources::resolve_with_trace_context(
             &ctx.store,
             &ctx.acquisition,
             &track,
             None,
             cancel,
+            DIRECT_YOUTUBE_STREAMS
+                .load(std::sync::atomic::Ordering::Relaxed)
+                .then(|| format!("daemon-stream:{id}")),
+            None,
+            None,
         ),
     )
     .await

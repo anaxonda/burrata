@@ -61,11 +61,37 @@ async fn start_embedded(app: tauri::AppHandle) -> Result<(), String> {
     let n = extract_ui(&app, &ui_dir)?;
     log(&format!("ui extracted: {n} files"));
 
+    // Managed yt-dlp (Python zipapp via the shipped launcher): registered before the daemon so
+    // acquisition finds it; kept current without an app release.
+    let native = std::env::var_os("BURRATA_NATIVE_LIB_DIR").map(PathBuf::from).unwrap_or_default();
+    let ytdlp = burrata_providers::android_ytdlp::AndroidYtdlp::new(&files, &native);
+    burrata_providers::managed_youtube::initialize_global(ytdlp.clone())?;
+    tokio::spawn(async move {
+        match ytdlp.health_check().await {
+            Ok(v) => log(&format!("yt-dlp active: {v}")),
+            Err(e) => log(&format!("yt-dlp health: {e}")),
+        }
+        let client = reqwest::Client::builder().timeout(Duration::from_secs(120)).build().expect("client");
+        loop {
+            match ytdlp.update(&client).await {
+                Ok(Some(v)) => log(&format!("yt-dlp updated to {v}")),
+                Ok(None) => log("yt-dlp is current"),
+                Err(e) => log(&format!("yt-dlp update: {e}")),
+            }
+            tokio::time::sleep(Duration::from_secs(12 * 3600)).await;
+        }
+    });
+
     let mut config = burrata_daemon::DaemonConfig::new(files.join("data"));
+    config.direct_youtube_streams = true;
+    if cfg!(debug_assertions) {
+        // Fixed port so `scripts/dev/android-run forward` / `dev` can reach it over adb.
+        config.listen = "127.0.0.1:7438".parse().expect("listen address");
+    }
     config.web_ui = Some(ui_dir);
-    // Playback is in the WebView (web player) for now; the native engine comes with the foreground service.
-    config.start_playback = false;
-    config.speakers = false;
+    // Native engine (rodio -> cpal -> AAudio) in this process; the UI starts on these "speakers".
+    config.start_playback = true;
+    config.speakers = true;
     let daemon = burrata_daemon::start(config).await?;
     let addr = daemon.addr;
     // One-time owner code; the page redeems it synchronously before the UI boots.
@@ -77,18 +103,28 @@ async fn start_embedded(app: tauri::AppHandle) -> Result<(), String> {
     // Keep the daemon alive for the life of the process.
     std::mem::forget(daemon);
 
+    // Debug only: `scripts/dev/android-run dev` writes a Vite dev-server URL here for UI hot-reload.
+    let dev_url = cfg!(debug_assertions)
+        .then(|| std::fs::read_to_string(files.join("dev-ui-url")).ok())
+        .flatten()
+        .map(|u| u.trim().to_string())
+        .filter(|u| u.starts_with("http://127.0.0.1:"));
+    let dev_origin = dev_url.as_deref().and_then(|u| u.parse::<tauri::Url>().ok()).map(|u| u.origin().ascii_serialization()).unwrap_or_default();
     let script = format!(
         r#"(function () {{
   try {{
+    if (location.origin !== "http://{addr}" && location.origin !== "{dev_origin}") return;
+    window.__BURRATA_NATIVE_OUTPUT__ = true;
     var s = new XMLHttpRequest(); s.open("GET", "/v1/web/session", false); s.send();
     if (s.status === 200) return;
     var p = new XMLHttpRequest(); p.open("POST", "/v1/web/pair", false);
     p.setRequestHeader("content-type", "application/json"); p.setRequestHeader("x-burrata-request", "1");
     p.send(JSON.stringify({{ code: "{code}", name: "Android app" }}));
-  }} catch (e) {{}}
+    if (p.status !== 200) {{ window.__BURRATA_PAIR_ERROR__ = "pairing refused (" + p.status + ")"; console.error(window.__BURRATA_PAIR_ERROR__); }}
+  }} catch (e) {{ window.__BURRATA_PAIR_ERROR__ = String(e); }}
 }})();"#
     );
-    let url: tauri::Url = format!("http://{addr}/").parse().map_err(|e: url::ParseError| e.to_string())?;
+    let url: tauri::Url = dev_url.unwrap_or_else(|| format!("http://{addr}/")).parse().map_err(|e: url::ParseError| e.to_string())?;
     let handle = app.clone();
     app.run_on_main_thread(move || {
         let built = WebviewWindowBuilder::new(&handle, "main", WebviewUrl::External(url))
@@ -110,6 +146,10 @@ fn log(line: &str) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    if std::env::var_os("BURRATA_FILES_DIR").is_none() {
+        eprintln!("burrata-android: BURRATA_FILES_DIR is not set; this shell only runs inside the Android app");
+        return;
+    }
     #[cfg(target_os = "android")]
     android_logger::init_once(
         android_logger::Config::default()

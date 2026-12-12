@@ -1,0 +1,90 @@
+#!/usr/bin/env bash
+# Android dev loop for the Burrata shell (android-shell/). Device: $BURRATA_ANDROID_SERIAL
+# (default: the S10e). Only ever touches the org.burrata.discovery test build.
+#
+#   scripts/dev/android-run build           incremental debug APK (nice; own worktree target dir)
+#   scripts/dev/android-run install         adb install -r the last APK
+#   scripts/dev/android-run run             build + install + launch + tail logs
+#   scripts/dev/android-run launch          wake, dismiss keyguard, force-stop + start the app
+#   scripts/dev/android-run logs            filtered logcat for the app pid (daemon + Rust logs)
+#   scripts/dev/android-run shot [name]     screenshot of the app -> .cache/android-shots/<name>.png
+#   scripts/dev/android-run forward         adb forward the embedded daemon (127.0.0.1:7438) to this PC
+#   scripts/dev/android-run dev             hot-reload UI: vite dev server (proxying /v1 to the daemon)
+#                                           reached by the phone over adb reverse; edits appear live
+#   scripts/dev/android-run dev-off         back to the packaged UI
+#   scripts/dev/android-run sleep           put the screen to sleep
+set -euo pipefail
+root="$(cd "$(dirname "$0")/../.." && pwd)"
+serial="${BURRATA_ANDROID_SERIAL:-RF8M218MMHP}"
+app=org.burrata.discovery
+daemon_port="${BURRATA_ANDROID_PORT:-7438}"
+vite_port=1420
+adb_() { adb -s "$serial" "$@"; }
+shot_dir="${BURRATA_ANDROID_SHOTS:-$root/.cache/android-shots}"
+apk="$root/src-tauri/target/android-gradle/app/outputs/apk/universal/debug/app-universal-debug.apk"
+
+env_file="${BURRATA_ANDROID_ENV:-$HOME/projects/.burrata-android-env.sh}"
+[ -f "$env_file" ] && . "$env_file"
+
+free_gb() { df -BG --output=avail "$HOME" | tail -1 | tr -dc 0-9; }
+need_disk() { [ "$(free_gb)" -ge 5 ] || { echo "android-run: under 5 GB free, stopping" >&2; exit 3; }; }
+
+cmd_build() {
+  need_disk
+  ( cd "$root/android-shell" && nice -n 15 npx --no-install tauri android build --debug --apk --target aarch64 )
+}
+cmd_install() { adb_ install -r "$apk" | tail -1; }
+cmd_launch() {
+  adb_ shell input keyevent KEYCODE_WAKEUP
+  adb_ shell wm dismiss-keyguard
+  adb_ shell am force-stop "$app"
+  adb_ shell am start -n "$app/.MainActivity" >/dev/null
+}
+app_pid() { adb_ shell pidof "$app" | tr -d '\r' | awk '{print $1}'; }
+cmd_logs() {
+  local pid; pid="$(app_pid)"
+  [ -n "$pid" ] || { echo "app not running" >&2; exit 1; }
+  adb_ logcat --pid="$pid" -v time | grep --line-buffered -E "burrata|RustStdoutStderr|chromium|AndroidRuntime|FATAL"
+}
+cmd_shot() {
+  mkdir -p "$shot_dir"
+  local out="$shot_dir/${1:-shot-$(date +%H%M%S)}.png"
+  # Refuse to capture anything but the Burrata window.
+  adb_ shell dumpsys window | grep -q "mCurrentFocus=.*$app" || { echo "Burrata is not the focused window; not capturing" >&2; exit 2; }
+  adb_ exec-out screencap -p > "$out"; echo "$out"
+}
+cmd_forward() {
+  adb_ forward "tcp:$daemon_port" "tcp:$daemon_port"
+  # The loopback discovery files (url + token) let burrata-cli on this PC drive the phone's daemon.
+  local dir="$root/.cache/android-daemon"; mkdir -p "$dir"; chmod 700 "$dir"
+  for f in automation.json automation-read.json; do
+    adb_ shell "run-as $app cat files/data/$f" > "$dir/$f" 2>/dev/null && chmod 600 "$dir/$f" || rm -f "$dir/$f"
+  done
+  echo "phone daemon: http://127.0.0.1:$daemon_port ; CLI: BURRATA_DATA_DIR=$dir burrata-cli <command>"
+}
+cmd_dev() {
+  adb_ reverse "tcp:$vite_port" "tcp:$vite_port"
+  cmd_forward
+  echo "http://127.0.0.1:$vite_port/" | adb_ shell "run-as $app sh -c 'cat > files/dev-ui-url'"
+  cd "$root"
+  # Start the app once the dev server answers, so the WebView never loads a dead URL.
+  ( until curl -fs -o /dev/null "http://127.0.0.1:$vite_port/"; do sleep 1; done; cmd_launch ) &
+  BURRATA_DAEMON_PROXY="http://127.0.0.1:$daemon_port" exec npx vite --host 127.0.0.1 --port "$vite_port" --strictPort
+}
+cmd_dev_off() { adb_ shell run-as "$app" rm -f files/dev-ui-url; adb_ reverse --remove "tcp:$vite_port" 2>/dev/null || true; cmd_launch; }
+cmd_sleep() { adb_ shell input keyevent KEYCODE_SLEEP; }
+
+sub="${1:-}"; shift || true
+case "$sub" in
+  build) cmd_build ;;
+  install) cmd_install ;;
+  run) cmd_build; cmd_install; cmd_launch; sleep 8; cmd_logs ;;
+  launch) cmd_launch ;;
+  logs) cmd_logs ;;
+  shot) cmd_shot "$@" ;;
+  forward) cmd_forward ;;
+  dev) cmd_dev ;;
+  dev-off) cmd_dev_off ;;
+  sleep) cmd_sleep ;;
+  *) sed -n 2,17p "$0"; exit 2 ;;
+esac

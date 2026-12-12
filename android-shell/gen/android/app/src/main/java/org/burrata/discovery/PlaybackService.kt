@@ -1,0 +1,292 @@
+package org.burrata.discovery
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.graphics.drawable.Icon
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
+import android.media.MediaMetadata
+import android.media.session.MediaSession
+import android.media.session.PlaybackState
+import android.os.Build
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.IBinder
+import android.os.PowerManager
+import org.json.JSONObject
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
+
+/**
+ * Keeps Burrata playing with the screen off and gives it system media controls.
+ *
+ * The audio itself is played by the embedded daemon's native engine (Rust, AAudio) in this
+ * process; this service is a thin client of that daemon's loopback API: it polls the playback
+ * snapshot, mirrors it into a MediaSession + media notification (lock screen, headset buttons,
+ * Bluetooth), and turns notification/lock-screen/headset/audio-focus events into
+ * `playback_command` calls. It also holds a foreground-service slot and a partial wake lock
+ * while playing so Android does not freeze the process.
+ */
+class PlaybackService : Service() {
+  private lateinit var thread: HandlerThread
+  private lateinit var handler: Handler
+  private lateinit var session: MediaSession
+  private lateinit var audio: AudioManager
+  private lateinit var notifications: NotificationManager
+  private var wakeLock: PowerManager.WakeLock? = null
+  private var focusRequest: AudioFocusRequest? = null
+  private var hasFocus = false
+  private var pausedByFocusLoss = false
+  private var ducked = false
+  private var volumeBeforeDuck = 1.0
+  private var lastTrackId: String? = null
+  private var lastStatus = ""
+  private var title = ""
+  private var artist = ""
+  private var paused = true
+  private var hasTrack = false
+  private var started = false
+  private var lastActive = System.currentTimeMillis()
+
+  private val poll = object : Runnable {
+    override fun run() {
+      try { refresh() } catch (_: Exception) { /* daemon not up yet */ }
+      handler.postDelayed(this, if (paused) 2000 else 1000)
+    }
+  }
+
+  override fun onBind(intent: Intent?): IBinder? = null
+
+  override fun onCreate() {
+    super.onCreate()
+    audio = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+    notifications = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+    notifications.createNotificationChannel(
+      NotificationChannel(CHANNEL, "Playback", NotificationManager.IMPORTANCE_LOW).apply { setShowBadge(false) }
+    )
+    thread = HandlerThread("burrata-playback").also { it.start() }
+    handler = Handler(thread.looper)
+    session = MediaSession(this, "Burrata").apply {
+      setCallback(object : MediaSession.Callback() {
+        override fun onPlay() = command("resume")
+        override fun onPause() = command("pause")
+        override fun onStop() = command("pause")
+        override fun onSkipToNext() = command("next")
+        override fun onSkipToPrevious() = command("previous")
+        override fun onSeekTo(pos: Long) = command("seek", JSONObject().put("position", pos / 1000.0))
+      })
+      isActive = true
+    }
+    wakeLock = (getSystemService(Context.POWER_SERVICE) as PowerManager)
+      .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "burrata:playback").apply { setReferenceCounted(false) }
+    startAsForeground(buildNotification())
+    handler.post(poll)
+  }
+
+  override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+    when (intent?.action) {
+      ACTION_PLAY_PAUSE -> command(if (paused) "resume" else "pause")
+      ACTION_NEXT -> command("next")
+      ACTION_PREVIOUS -> command("previous")
+    }
+    return START_STICKY
+  }
+
+  override fun onDestroy() {
+    handler.removeCallbacksAndMessages(null)
+    thread.quitSafely()
+    abandonFocus()
+    wakeLock?.takeIf { it.isHeld }?.release()
+    session.isActive = false
+    session.release()
+    super.onDestroy()
+  }
+
+  // ---- daemon API (loopback, bearer token from the discovery file) ----
+
+  private fun discovery(): Pair<String, String>? {
+    val f = File(filesDir, "data/automation.json")
+    if (!f.isFile) return null
+    val j = JSONObject(f.readText())
+    return j.getString("url").trimEnd('/') to j.getString("token")
+  }
+
+  private fun call(name: String, args: JSONObject = JSONObject()): JSONObject? {
+    val (base, token) = discovery() ?: return null
+    val conn = URL("$base/v1/call").openConnection() as HttpURLConnection
+    return try {
+      conn.requestMethod = "POST"
+      conn.connectTimeout = 2000
+      conn.readTimeout = 8000
+      conn.doOutput = true
+      conn.setRequestProperty("Authorization", "Bearer $token")
+      conn.setRequestProperty("Content-Type", "application/json")
+      conn.outputStream.use { it.write(JSONObject().put("name", name).put("arguments", args).toString().toByteArray()) }
+      val text = (if (conn.responseCode < 400) conn.inputStream else conn.errorStream)?.bufferedReader()?.readText() ?: return null
+      val root = JSONObject(text)
+      root.optJSONObject("structuredContent")?.optJSONObject("result") ?: root.optJSONObject("result")
+    } finally {
+      conn.disconnect()
+    }
+  }
+
+  private fun command(action: String, extra: JSONObject = JSONObject()) {
+    handler.post {
+      try {
+        call("playback_command", JSONObject().put("command", extra.put("action", action)))
+        refresh()
+      } catch (_: Exception) {}
+    }
+  }
+
+  // ---- state mirror ----
+
+  private fun refresh() {
+    val snap = call("get_playback_snapshot") ?: return
+    val track = snap.optJSONObject("track")
+    val status = snap.optString("status")
+    val trackId = snap.optString("trackId", "")
+    paused = snap.optBoolean("paused", true) || status == "paused" || status == "idle" || status == "ended" || status == "failed"
+    hasTrack = track != null
+    title = track?.optString("title", "") ?: ""
+    artist = track?.optString("artist", "") ?: ""
+    val positionMs = (snap.optDouble("position", 0.0) * 1000).toLong()
+    val durationMs = (snap.optDouble("duration", 0.0) * 1000).toLong()
+    if (!paused) lastActive = System.currentTimeMillis()
+
+    if (trackId != lastTrackId) {
+      lastTrackId = trackId
+      session.setMetadata(
+        MediaMetadata.Builder()
+          .putString(MediaMetadata.METADATA_KEY_TITLE, title)
+          .putString(MediaMetadata.METADATA_KEY_ARTIST, artist)
+          .putLong(MediaMetadata.METADATA_KEY_DURATION, durationMs)
+          .build()
+      )
+    }
+    val playing = !paused && (status == "playing" || status == "buffering" || status == "resolving")
+    val state = when {
+      status == "buffering" || status == "resolving" -> PlaybackState.STATE_BUFFERING
+      playing -> PlaybackState.STATE_PLAYING
+      hasTrack -> PlaybackState.STATE_PAUSED
+      else -> PlaybackState.STATE_NONE
+    }
+    session.setPlaybackState(
+      PlaybackState.Builder()
+        .setActions(
+          PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PAUSE or PlaybackState.ACTION_PLAY_PAUSE or
+            PlaybackState.ACTION_SKIP_TO_NEXT or PlaybackState.ACTION_SKIP_TO_PREVIOUS or PlaybackState.ACTION_SEEK_TO or
+            PlaybackState.ACTION_STOP
+        )
+        .setState(state, positionMs, if (playing) 1f else 0f)
+        .build()
+    )
+    if (playing) {
+      requestFocus()
+      if (wakeLock?.isHeld == false) wakeLock?.acquire()
+    } else {
+      if (wakeLock?.isHeld == true) wakeLock?.release()
+      if (!pausedByFocusLoss) abandonFocus()
+    }
+    val key = "$status|$trackId|$paused|$title"
+    if (key != lastStatus) {
+      lastStatus = key
+      notifications.notify(NOTIFICATION_ID, buildNotification())
+    }
+    // Idle for a long time: let the process go (the app reopens it).
+    if (!playing && System.currentTimeMillis() - lastActive > 30 * 60 * 1000) stopSelf()
+  }
+
+  // ---- audio focus ----
+
+  private fun requestFocus() {
+    if (hasFocus) return
+    val req = focusRequest ?: AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+      .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build())
+      .setOnAudioFocusChangeListener { change -> handler.post { onFocus(change) } }
+      .build().also { focusRequest = it }
+    hasFocus = audio.requestAudioFocus(req) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+  }
+
+  private fun abandonFocus() {
+    focusRequest?.let { audio.abandonAudioFocusRequest(it) }
+    hasFocus = false
+  }
+
+  private fun onFocus(change: Int) {
+    when (change) {
+      AudioManager.AUDIOFOCUS_LOSS -> { hasFocus = false; pausedByFocusLoss = false; command("pause") }
+      AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> { if (!paused) { pausedByFocusLoss = true; command("pause") } }
+      AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
+        if (!paused && !ducked) {
+          ducked = true
+          volumeBeforeDuck = call("get_playback_snapshot")?.optDouble("volume", 1.0) ?: 1.0
+          command("volume", JSONObject().put("volume", volumeBeforeDuck * 0.3))
+        }
+      }
+      AudioManager.AUDIOFOCUS_GAIN -> {
+        hasFocus = true
+        if (ducked) { ducked = false; command("volume", JSONObject().put("volume", volumeBeforeDuck)) }
+        if (pausedByFocusLoss) { pausedByFocusLoss = false; command("resume") }
+      }
+    }
+  }
+
+  // ---- notification ----
+
+  private fun action(label: String, icon: Int, intentAction: String): Notification.Action {
+    val pi = PendingIntent.getService(
+      this, intentAction.hashCode(), Intent(this, PlaybackService::class.java).setAction(intentAction),
+      PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+    )
+    return Notification.Action.Builder(Icon.createWithResource(this, icon), label, pi).build()
+  }
+
+  private fun buildNotification(): Notification {
+    val open = PendingIntent.getActivity(
+      this, 0, Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+      PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+    )
+    val b = Notification.Builder(this, CHANNEL)
+      .setSmallIcon(android.R.drawable.ic_media_play)
+      .setContentTitle(if (title.isEmpty()) "Burrata" else title)
+      .setContentText(if (title.isEmpty()) "Nothing playing" else artist)
+      .setContentIntent(open)
+      .setOnlyAlertOnce(true)
+      .setOngoing(!paused)
+      .setVisibility(Notification.VISIBILITY_PUBLIC)
+      .setCategory(Notification.CATEGORY_TRANSPORT)
+    if (hasTrack) {
+      b.addAction(action("Previous", android.R.drawable.ic_media_previous, ACTION_PREVIOUS))
+      b.addAction(
+        if (paused) action("Play", android.R.drawable.ic_media_play, ACTION_PLAY_PAUSE)
+        else action("Pause", android.R.drawable.ic_media_pause, ACTION_PLAY_PAUSE)
+      )
+      b.addAction(action("Next", android.R.drawable.ic_media_next, ACTION_NEXT))
+      b.setStyle(Notification.MediaStyle().setMediaSession(session.sessionToken).setShowActionsInCompactView(0, 1, 2))
+    }
+    return b.build()
+  }
+
+  private fun startAsForeground(n: Notification) {
+    if (Build.VERSION.SDK_INT >= 29) startForeground(NOTIFICATION_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
+    else startForeground(NOTIFICATION_ID, n)
+    started = true
+  }
+
+  companion object {
+    const val CHANNEL = "playback"
+    const val NOTIFICATION_ID = 7438
+    const val ACTION_PLAY_PAUSE = "org.burrata.discovery.PLAY_PAUSE"
+    const val ACTION_NEXT = "org.burrata.discovery.NEXT"
+    const val ACTION_PREVIOUS = "org.burrata.discovery.PREVIOUS"
+  }
+}

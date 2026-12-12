@@ -81,7 +81,7 @@ export async function installWebPlayer(
       timer ??= setTimeout(flush, SAVE_DELAY_MS);
     },
   });
-  const output = options.guest ? null : new OutputController({ local: backend, http, deviceId, deviceName });
+  const output = options.guest ? null : new OutputController({ local: backend, http, deviceId, deviceName, preferDaemon: (globalThis as { __BURRATA_NATIVE_OUTPUT__?: boolean }).__BURRATA_NATIVE_OUTPUT__ === true });
   http.setPlayback(output ?? backend);
   // Diagnostic seam for browser qualification runs (read-only).
   (globalThis as { __burrataWebPlayer?: unknown }).__burrataWebPlayer = { diagnostics: () => backend.diagnostics(), snapshot: () => backend.snapshot() };

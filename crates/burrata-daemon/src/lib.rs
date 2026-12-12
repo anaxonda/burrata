@@ -70,6 +70,8 @@ pub struct DaemonConfig {
     /// Construct the native playback engine (cheap; the audio device is only
     /// opened when something plays).
     pub start_playback: bool,
+    /// Resolve browser streams through the direct YouTube route first (see `stream`).
+    pub direct_youtube_streams: bool,
     /// Offer this machine's speakers to clients as an output target
     /// (`--no-speakers`, config `speakers: false` turn it off). Needs
     /// `start_playback` and an audio output device.
@@ -102,6 +104,7 @@ impl DaemonConfig {
             remote_manage: false,
             tls_sans: Vec::new(),
             start_playback: true,
+            direct_youtube_streams: false,
             speakers: true,
             web_ui: None,
             chain: chain::ChainConfig::default(),
@@ -291,6 +294,7 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         ));
     }
     config.chain.validate()?;
+    stream::set_direct_youtube_streams(config.direct_youtube_streams);
     let data_dir = config.data_dir.clone();
     std::fs::create_dir_all(&data_dir)
         .map_err(|error| format!("cannot create {}: {error}", data_dir.display()))?;
