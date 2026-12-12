@@ -24,6 +24,12 @@
   $effect(() => {
     void refresh();
   });
+  // The certificate takes a moment to settle after sharing starts; show what the server reports.
+  $effect(() => {
+    if (!status.running || (status.tls?.state && status.tls.state !== "pending")) return;
+    const timer = setInterval(() => void refresh(), 2000);
+    return () => clearInterval(timer);
+  });
 
   async function apply(enabled: boolean, acknowledged = false): Promise<void> {
     busy = true;
@@ -91,5 +97,6 @@
 <style>
   .mono { font-family: monospace; font-size: 0.8rem; word-break: break-all; }
   .network-share-confirm { border: 1px solid var(--border, #444); border-radius: 8px; padding: 0.8rem; margin: 0.6rem 0; }
-  .network-share-details { display: grid; grid-template-columns: auto 1fr; gap: 0.2rem 0.8rem; }
+  .network-share-details { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0.2rem 0.8rem; }
+  .network-share-details dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
 </style>

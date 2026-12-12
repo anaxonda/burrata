@@ -333,11 +333,14 @@
 /* ---- Search: one box at the top, a Filters sheet, recent searches as chips ----------------- */
 .app-shell.phone .search-panel { padding: 0; gap: 0; }
 .app-shell.phone .search-content > .search-form {
-  display: flex; flex-wrap: nowrap; align-items: center; box-sizing: border-box;
-  gap: 4px; padding: env(safe-area-inset-top, 0px) 62px 0 56px;
+  display: flex; flex-wrap: wrap; align-items: center; box-sizing: border-box;
+  gap: 4px; padding: env(safe-area-inset-top, 0px) 12px 4px 12px;
   position: sticky; top: 0; z-index: 4; background: var(--panel, var(--surface));
 }
-.app-shell.phone .search-content > .search-form .search-input-wrap { flex: 1 1 0; min-width: 0; }
+.app-shell.phone .search-content > .search-form .search-input-wrap { order: 2; flex: 1 0 100%; min-width: 0; }
+/* Row one clears the back arrow and the page-options button; the box below gets the full width. */
+.app-shell.phone .search-content > .search-form > button { order: 1; }
+.app-shell.phone .search-content > .search-form > button:first-of-type { margin-left: 44px; }
 .app-shell.phone .search-content > .search-form input { width: 100%; min-height: 44px; padding-inline: 6px; box-sizing: border-box; font-size: 16px; }
 .app-shell.phone .search-content > .search-form > button { min-height: 44px; min-width: 44px; padding: 0 6px; }
 .app-shell.phone .phone-filters-open { display: inline-flex; align-items: center; gap: 6px; border-radius: 24px; }
@@ -613,3 +616,27 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 .app-shell.phone > main > header.phone-home-header .navigation-controls { display: none; }
 .app-shell.phone .phone-library-heading { flex: 1 1 auto; min-width: 0; }
 .app-shell.phone .phone-library-heading .phone-home-settings { margin-left: auto; min-width: 44px; min-height: 44px; background: transparent; border-color: transparent; box-shadow: none; font-size: 20px; }
+
+/*
+ * Landscape Now Playing: artwork and transport on the left, the Queue / Lyrics / Track info panel on the right
+ * so the panel gets the whole height. Applies to the short-screen phone layout (see PHONE_QUERY).
+ */
+@media (orientation: landscape) and (max-height: 500px) {
+  .app-shell.phone {
+    --np-left: min(44vw, 100dvh - 150px);
+    --np-art: max(48px, min(calc(var(--np-left) - 24px), 100dvh - 190px));
+    --np-stage: calc(env(safe-area-inset-top, 0px) + var(--np-art) + 16px);
+  }
+  .app-shell.phone .now-playing-view { position: fixed; top: 0; left: 0; width: var(--np-left); z-index: 58; }
+  .app-shell.phone .now-playing-view .artwork-stage { padding: 8px 12px 4px; }
+  .app-shell.phone.phone-np > footer.player {
+    top: var(--np-stage); right: auto; width: var(--np-left); padding-left: 8px; padding-right: 8px;
+  }
+  .app-shell.phone.phone-np .phone-player-tabs { inset: 0 0 0 var(--np-left); height: auto; }
+  .app-shell.phone .phone-np-handle { display: none; }
+}
+
+/* Settings: the pinned-tab editor is as tall as its content, and the (i) help button stays round. */
+.app-shell.phone .phone-tab-editor { align-self: start; min-height: 0; height: auto; }
+.app-shell.phone .setting-row > .setting-row-info { align-self: center; }
+.app-shell.phone .setting-row-info summary { box-sizing: border-box; flex: none; width: 36px; height: 36px; min-width: 36px; min-height: 36px; max-width: 36px; padding: 0; aspect-ratio: 1; }

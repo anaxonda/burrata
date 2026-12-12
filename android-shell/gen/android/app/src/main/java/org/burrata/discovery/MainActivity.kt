@@ -94,9 +94,21 @@ class MainActivity : TauriActivity() {
   }
 
   /** Back from a remote server's first screen returns to this phone. */
+  private var lastBackAt = 0L
+
   override fun onBackPressed() {
     val view = webView
     if (remoteOrigin != null && view != null && !view.canGoBack()) { leaveRemote(); return }
+    // The page keeps one history entry per open sheet and page step; with none left we are at a tab root,
+    // where a second Back within two seconds is needed to leave the app.
+    if (view != null && !view.canGoBack()) {
+      val now = android.os.SystemClock.elapsedRealtime()
+      if (now - lastBackAt > 2000) {
+        lastBackAt = now
+        android.widget.Toast.makeText(this, "Press Back again to exit", android.widget.Toast.LENGTH_SHORT).show()
+        return
+      }
+    }
     super.onBackPressed()
   }
 

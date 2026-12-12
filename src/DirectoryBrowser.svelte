@@ -20,7 +20,8 @@
   const PAGE_SIZE = 200;
   type Location = DirectoryBrowserLocation;
   type LocationChangeMeta = { reason: "user" | "registry"; previousSnapshot: DirectoryBrowserSnapshot };
-  let { call, location = null, rootRegistryRevision = 0, onLocationChange = (_location: Location | null, _meta: LocationChangeMeta) => {}, onRootsChanged = () => {}, onPlayFile = (_file: DirectoryAudioFile, _track: Track) => {}, onDownload, onFavorite, onQueue, onNext, onPlaylist, onArtist, onTrackAlbum, onInfo, onContext, onAddSelectedToPlaylist, onPlayAll, onQueueAll, playingTrack = null, bufferingTrack = null, playingTrackId = "", bufferingTrackId = "", paused = false }: {
+  let { call, onPin, location = null, rootRegistryRevision = 0, onLocationChange = (_location: Location | null, _meta: LocationChangeMeta) => {}, onRootsChanged = () => {}, onPlayFile = (_file: DirectoryAudioFile, _track: Track) => {}, onDownload, onFavorite, onQueue, onNext, onPlaylist, onArtist, onTrackAlbum, onInfo, onContext, onAddSelectedToPlaylist, onPlayAll, onQueueAll, playingTrack = null, bufferingTrack = null, playingTrackId = "", bufferingTrackId = "", paused = false }: {
+    onPin?: () => void;
     location?: Location | null;
     rootRegistryRevision?: number;
     onLocationChange?: (location: Location | null, meta: LocationChangeMeta) => void;
@@ -516,6 +517,7 @@
       <div class="phone-folder-menu-wrap">
         <button type="button" class="phone-folder-more" aria-label="Folder actions" aria-haspopup="menu" aria-expanded={folderMenuOpen} onclick={() => folderMenuOpen = !folderMenuOpen}>⋯</button>
         {#if folderMenuOpen}
+          <div class="phone-folder-scrim" aria-hidden="true"></div>
           <div class="phone-folder-menu" role="menu" aria-label="Folder actions">
             <button type="button" role="menuitem" disabled={!folderTracks.length || rootsLevel} onclick={() => menuAction(() => onPlayAll?.(folderTracks, false))}>Play all</button>
             <button type="button" role="menuitem" disabled={!folderTracks.length || rootsLevel} onclick={() => menuAction(() => onPlayAll?.(folderTracks, true))}>Shuffle</button>
@@ -525,6 +527,7 @@
             <button type="button" role="menuitem" disabled={rootsLevel} onclick={() => menuAction(() => { phoneToolsOpen = !phoneToolsOpen; })}>{phoneToolsOpen ? "Hide filter and sort" : "Filter and sort…"}</button>
             {#if canPickFolder}<button type="button" role="menuitem" disabled={rootBusy} onclick={() => menuAction(() => void chooseRoot())}>Add folder…</button>{/if}
             {#if canAddByPath}<button type="button" role="menuitem" onclick={() => menuAction(() => { pathFormOpen = !pathFormOpen; })}>Add folder by path…</button>{/if}
+            {#if onPin}<button type="button" role="menuitem" onclick={() => menuAction(() => onPin?.())}>Pin to tab bar…</button>{/if}
           </div>
         {/if}
       </div>
@@ -565,7 +568,7 @@
       {#if page}<span class="directory-file-count" aria-live="polite">{page.files.length}{page.total > page.files.length ? ` of ${page.total}` : ""}{page.total === 1 ? " file" : " files"}</span>{/if}
     </div>
 {/snippet}
-<svelte:window onkeydown={event => { if (event.key === "Escape") folderMenuOpen = false; }} onpointerdown={event => { if (folderMenuOpen && !(event.target as Element | null)?.closest?.(".phone-folder-menu-wrap")) folderMenuOpen = false; }} />
+<svelte:window onkeydown={event => { if (event.key === "Escape") folderMenuOpen = false; }} onpointerdown={event => { if (folderMenuOpen && !(event.target as Element | null)?.closest?.(".phone-folder-menu")) folderMenuOpen = false; }} />
 <section class="directory-browser" class:phone aria-label="Music folders">
   {#if phone}{@render phoneBar()}{/if}
   {#if phone && pathFormOpen && canAddByPath}<form class="directory-add-path phone-add-path" onsubmit={(event) => { event.preventDefault(); void addTypedRoot().then(() => { if (!error) pathFormOpen = false; }); }}>
@@ -651,7 +654,8 @@
   .phone-folder-path button { flex:none; border:0; background:transparent; color:var(--accent); min-width:0; padding:0 4px; }
   .phone-folder-path [aria-current] { flex:none; font-weight:650; }
   .phone-folder-menu-wrap { position:relative; flex:none; }
-  .phone-folder-menu { position:absolute; right:0; top:100%; z-index:40; min-width:200px; max-width:calc(100vw - 16px); display:flex; flex-direction:column; padding:4px; background:var(--raised, #1c211f); border:1px solid var(--border, rgba(255,255,255,.12)); border-radius:10px; box-shadow:0 8px 24px rgba(0,0,0,.5); }
+  .phone-folder-scrim { position:fixed; inset:0; z-index:70; background:rgba(0,0,0,.5); }
+  .phone-folder-menu { position:fixed; left:0; right:0; bottom:0; z-index:71; max-height:70dvh; overflow-y:auto; display:flex; flex-direction:column; padding:8px 8px calc(8px + env(safe-area-inset-bottom, 0px)); background:var(--raised, #1c211f); border-top:1px solid var(--border, rgba(255,255,255,.12)); border-radius:16px 16px 0 0; box-shadow:0 -8px 24px rgba(0,0,0,.5); }
   .phone-folder-menu button { min-height:44px; text-align:left; border:0; background:transparent; padding:0 12px; }
   .phone-folder-scroll { flex:1 1 0; min-height:0; overflow-y:auto; overscroll-behavior:contain; }
   .phone-folder-row { display:flex; align-items:center; gap:12px; width:100%; min-height:52px; padding:0 12px; border:0; border-bottom:1px solid var(--border, rgba(255,255,255,.06)); background:transparent; color:inherit; text-align:left; border-radius:0; }

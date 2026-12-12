@@ -139,7 +139,7 @@
           <h4>Connected ({status.connected ?? 0})</h4>
           <ul class="share-clients">
             {#each status.clients ?? [] as client (client.id)}
-              <li class:connected={client.connected}><span class="dot"></span>{client.name}<small>{client.guest ? "guest" : client.tier}</small></li>
+              <li class:connected={client.connected}><span class="dot"></span><span class="client-name">{client.name}</span><small>{client.guest ? "guest" : client.tier}</small></li>
             {:else}
               <li class="none">No devices paired yet</li>
             {/each}
@@ -172,11 +172,16 @@
   .share-fingerprint { font-family: monospace; font-size: 0.7rem; }
   .share-panel-actions { display: flex; gap: 0.4rem; margin-top: 0.6rem; }
   .share-clients { list-style: none; margin: 0; padding: 0; max-height: 9rem; overflow: auto; font-size: 0.8rem; }
-  .share-clients li { display: flex; align-items: center; gap: 0.4rem; padding: 0.1rem 0; }
-  .share-clients small { margin-left: auto; opacity: 0.6; }
+  .share-clients li { display: grid; grid-template-columns: 7px minmax(0, 1fr) auto; align-items: center; column-gap: 0.5rem; padding: 0.25rem 0; margin: 0; }
+  .share-clients .client-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .share-clients small { justify-self: end; opacity: 0.6; }
   .share-clients .dot { width: 7px; height: 7px; border-radius: 50%; background: #666; }
   .share-clients .connected .dot { background: var(--share-colour); }
-  .share-clients .none { opacity: 0.6; }
+  .share-clients .none { opacity: 0.6; grid-template-columns: 1fr; }
+  @media (max-width: 699px), (pointer: coarse) and (max-height: 500px) {
+    .share-indicator { position: static; }
+    .share-panel { position: fixed; top: calc(env(safe-area-inset-top, 0px) + 64px); left: 8px; right: 8px; width: auto; max-width: none; max-height: calc(100dvh - 140px); overflow-y: auto; box-sizing: border-box; }
+  }
   .share-stop { margin-top: 0.7rem; }
   .share-panel-error { color: #ff8a80; font-size: 0.8rem; }
   .party-end { margin-top: 0.7rem; }
