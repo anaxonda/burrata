@@ -161,7 +161,16 @@ describe("ShareIndicator party mode", () => {
     expect(document.body.querySelector("#share-qr-title")!.textContent).toBe("Join the party");
     expect(document.body.querySelector("[data-testid=share-link]")!.textContent).toContain("#party=");
     expect(target.querySelector("[data-testid=party-panel]")!.textContent).toContain("Ann");
-    expect(target.querySelector("[data-testid=party-kiosk]")!.textContent).toBe("Show on a screen");
+    const kiosk = target.querySelector<HTMLButtonElement>("[data-testid=party-kiosk]")!;
+    expect(kiosk.textContent).toBe("Show on a screen");
+    // Opening the screen must not change the URL: a new history entry reads as Back on the phone.
+    const opened = vi.fn();
+    window.addEventListener("burrata:open-kiosk", opened);
+    const before = location.hash;
+    kiosk.click();
+    window.removeEventListener("burrata:open-kiosk", opened);
+    expect(opened).toHaveBeenCalledTimes(1);
+    expect(location.hash).toBe(before);
     target.querySelector<HTMLButtonElement>("[data-testid=party-end]")!.click();
     await settle();
     expect(calls.some((c) => c.command === "party_end")).toBe(true);

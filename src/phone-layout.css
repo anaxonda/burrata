@@ -855,3 +855,9 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
     inset: 0 0 var(--player-height, var(--phone-mini-height)) calc(64px + env(safe-area-inset-left, 0px));
   }
 }
+/* Party settings inside Settings → Share on network: rows, not centred columns. */
+.app-shell.phone .party-panel { font-size: 15px; gap: 4px; }
+.app-shell.phone .party-panel label { display: flex; flex-direction: row; align-items: center; justify-content: space-between; text-align: left; gap: 12px; min-height: 48px; margin: 0; }
+.app-shell.phone .party-panel label > select { flex: 0 1 50%; width: auto; }
+.app-shell.phone .party-panel input[type="checkbox"] { flex: none; order: 2; }
+.app-shell.phone .party-panel h4 { font-size: 15px; }

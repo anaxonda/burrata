@@ -6,8 +6,11 @@
   let kioskOpen = $state(typeof location !== "undefined" && isKioskHash(location.hash));
   $effect(() => {
     const sync = () => (kioskOpen = isKioskHash(location.hash));
+    // Settings opens the party screen with an event: changing the URL would push a history entry that Back mistakes for a page step.
+    const open = () => (kioskOpen = true);
     window.addEventListener("hashchange", sync);
-    return () => window.removeEventListener("hashchange", sync);
+    window.addEventListener("burrata:open-kiosk", open);
+    return () => { window.removeEventListener("hashchange", sync); window.removeEventListener("burrata:open-kiosk", open); };
   });
   import { beginBackupStartupReads, type BackupStartupReads } from "./lib/backup-startup-reads";
   import { autoPage } from "./lib/auto-page";
@@ -10579,6 +10582,8 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       return pushLayer(close);
     });
   }
+  function closeKiosk() { kioskOpen = false; if (isKioskHash(location.hash)) location.hash = ""; }
+  backLayer(() => kioskOpen, () => { kioskOpen = false; });
   backLayer(() => phoneMoreOpen, () => { phoneMoreOpen = false; });
   backLayer(() => phoneToolsOpen, () => { phoneToolsOpen = false; });
   // One layer for Now Playing: Back closes the panel and the player together (closePhonePlayer resets the panel).
@@ -10755,7 +10760,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
         {#if capabilities().tauri || (capabilities().web && !capabilities().guest)}<ShareIndicator onMode={mode => sharing = mode} onOpen={openShareSettings} />
         {/if}
         {#if phoneHomeShown}<button aria-label="Library settings" onclick={() => void phoneSettings()}><SettingsIcon size={22} /></button>{/if}
-        {#if kioskOpen && (capabilities().tauri || (capabilities().web && !capabilities().guest))}<PartyKiosk onclose={() => { location.hash = ""; }} />{/if}
+        {#if kioskOpen && (capabilities().tauri || (capabilities().web && !capabilities().guest))}<PartyKiosk onclose={closeKiosk} />{/if}
         {#if busy}<span class="busy">Working…</span>{/if}{#if !phone && view !== "directory-browser" && view !== "artist" && view !== "settings" && !searchRelease && !phoneHomeShown}<button
           class="header-new-playlist" aria-label="New playlist" title="New playlist"
           onclick={() => void createNewPlaylist()}><span class="header-new-playlist-label">＋ New playlist</span><span class="header-new-playlist-compact" aria-hidden="true">♫＋</span></button

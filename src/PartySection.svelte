@@ -41,7 +41,7 @@
       {#if party?.active}
         <span class="party-actions">
           <button type="button" data-testid="party-qr" onclick={() => (qr = true)}>QR</button>
-          <button type="button" data-testid="party-kiosk" onclick={() => { location.hash = "kiosk"; }}>Show on a screen</button>
+          <button type="button" data-testid="party-kiosk" onclick={() => window.dispatchEvent(new CustomEvent("burrata:open-kiosk"))}>Show on a screen</button>
           <button type="button" class="party-end" data-testid="party-end" disabled={busy} onclick={() => void end()}>End party</button>
         </span>
       {:else}
