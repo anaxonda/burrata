@@ -42,6 +42,29 @@ function render(props: Record<string, unknown> = {}) {
   return target;
 }
 
+describe("PlaybackQueuePanel during a party", () => {
+  it("shows who added each party track and offers Block guest from the row menu", async () => {
+    const rows = ["a", "b"].map(id => ({...track, id, providerId:id, title:id}));
+    const onPartyBlock = vi.fn();
+    const target = render({ tracks: rows, entryIds: ["e0", "e1"], partyItems: { e1: { addedBy: "Ann", addedById: "g1" } }, onPartyBlock });
+    await tick();
+    expect(target.querySelectorAll(".party-added-by")).toHaveLength(1);
+    expect(target.querySelector(".party-added-by")!.textContent).toBe("added by Ann");
+    expect(target.querySelectorAll("article.party-added")).toHaveLength(1);
+    target.querySelector<HTMLElement>('article[data-queue-index="1"] summary')!.click();
+    await tick();
+    const block = [...document.querySelectorAll<HTMLButtonElement>("button.party-block")][0];
+    expect(block?.textContent).toContain("Block guest Ann");
+    block!.click();
+    expect(onPartyBlock).toHaveBeenCalledWith("g1", "Ann");
+  });
+  it("shows nothing party-related outside a party", async () => {
+    const target = render({ tracks: [track], entryIds: ["e0"] });
+    await tick();
+    expect(target.querySelector(".party-added-by")).toBeNull();
+  });
+});
+
 describe("PlaybackQueuePanel", () => {
   it("groups unplayed user-queued tracks under Next up above the list context", async () => {
     const rows = ["current", "queued-a", "queued-b", "context-a", "context-b"].map(id => ({...track, id, providerId:id, title:id}));
