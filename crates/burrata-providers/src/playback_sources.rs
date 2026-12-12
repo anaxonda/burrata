@@ -394,6 +394,7 @@ pub struct SourceTrace {
     /// Set only for the single fast retry of an explicit own source.
     pub alternate_youtube_client: bool,
     recovery_attempts: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    direct_misses: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     bandcamp_linked_album_started: std::sync::Arc<std::sync::atomic::AtomicBool>,
     catalog_duration_enriched: bool,
     catalog_artist_variants: Vec<String>,
@@ -555,6 +556,7 @@ impl SourceTrace {
             skip_youtube_forbidden_retry: false,
             alternate_youtube_client: false,
             recovery_attempts: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            direct_misses: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             bandcamp_linked_album_started: Default::default(),
             catalog_duration_enriched: false,
             catalog_artist_variants: Vec::new(),
@@ -5372,7 +5374,9 @@ async fn resolve_inner_prepared_ordinary_primary(
                 if result
                     .as_ref()
                     .err()
-                    .is_some_and(|error| own_source_fast_retry_eligible(error))
+                    .is_some_and(|error| {
+                        own_source_fast_retry_eligible_within(error, deadline.remaining())
+                    })
                 {
                     own_access_failed.store(true, std::sync::atomic::Ordering::Relaxed);
                     let budget = own_source_retry_budget(
@@ -5668,6 +5672,16 @@ const OWN_SOURCE_RETRY_FALLBACK_RESERVE: Duration = Duration::from_secs(6);
 /// A source-access refusal or timeout of an explicit own source is often a
 /// transient stream/session hiccup. Terminal, support and sign-in failures are
 /// not retried.
+/// A child attempt that hit its own sub-deadline reports the shared deadline
+/// text even though the parent request still has time. That is a timeout the
+/// one fast retry exists for; a parent that really expired is not.
+fn own_source_fast_retry_eligible_within(error: &str, parent_remaining: Duration) -> bool {
+    if error == PLAYBACK_DEADLINE_MESSAGE {
+        return parent_remaining > OWN_SOURCE_RETRY_DELAY + Duration::from_secs(2);
+    }
+    own_source_fast_retry_eligible(error)
+}
+
 fn own_source_fast_retry_eligible(error: &str) -> bool {
     use crate::playback_failure::FailureCategory;
     if error == "Cancelled"
@@ -5952,6 +5966,42 @@ async fn linked_album_audio_counterpart(
     deadline: PlaybackDeadline,
     trace: &SourceTrace,
 ) -> Option<Track> {
+    linked_album_audio_counterpart_with(
+        store,
+        &crate::youtube_music_album_crosswalk::YoutubeMusicAlbums(store),
+        track,
+        settings,
+        deadline,
+        trace,
+    )
+    .await
+}
+
+/// A verified single-track locator for this exact request already proves a
+/// recording; an uncached album lookup must never delay it.
+fn verified_locator_present(store: &Store, track: &Track, settings: &Settings) -> bool {
+    policy_matching::request_fingerprint_with_options(
+        track,
+        settings.matching_level,
+        settings.flexible_matching,
+    )
+    .is_some_and(|fingerprint| {
+        store
+            .verified_playback_source(&track.id, &fingerprint, "youtube")
+            .ok()
+            .flatten()
+            .is_some()
+    })
+}
+
+async fn linked_album_audio_counterpart_with(
+    store: &Store,
+    source: &dyn crate::youtube_music_album_crosswalk::AlbumSource,
+    track: &Track,
+    settings: &Settings,
+    deadline: PlaybackDeadline,
+    trace: &SourceTrace,
+) -> Option<Track> {
     use crate::youtube_music_album_crosswalk as crosswalk;
     if !settings.album_youtube_music_linking
         || !matches!(
@@ -5965,18 +6015,20 @@ async fn linked_album_audio_counterpart(
     let video_id = match crosswalk::cached(store, track) {
         crosswalk::Cached::Mapped(id) => Some(id),
         crosswalk::Cached::Unmapped => None,
+        // A verified locator starts without waiting on an uncached album.
+        crosswalk::Cached::Unknown if verified_locator_present(store, track, settings) => {
+            trace.event(
+                "album_crosswalk_skipped",
+                "youtube",
+                json!({"reason": "verified_locator"}),
+            );
+            None
+        }
         crosswalk::Cached::Unknown => {
             let lookup = PlaybackDeadline::at(deadline.cap(Duration::from_secs(5)));
             within_shared_deadline(
                 lookup,
-                Box::pin(async {
-                    Ok(crosswalk::ensure_mapped(
-                        store,
-                        &crosswalk::YoutubeMusicAlbums(store),
-                        track,
-                    )
-                    .await)
-                }),
+                Box::pin(async { Ok(crosswalk::ensure_mapped(store, source, track).await) }),
             )
             .await
             .ok()
@@ -6754,7 +6806,9 @@ where
         return Ok(None);
     };
     let stamp = acquisition.playback_provider_stamp("youtube")?;
-    if !trace.try_spend_extraction_for("youtube") {
+    if trace.direct_misses.load(std::sync::atomic::Ordering::Acquire) > 0
+        || !trace.try_spend_extraction_for("youtube")
+    {
         return Ok(None);
     }
     let started = Instant::now();
@@ -6830,7 +6884,16 @@ where
         }
         Err(_) if *cancel.borrow() => Err("Cancelled".into()),
         Err(_) if deadline.remaining().is_zero() => Err(PLAYBACK_DEADLINE_MESSAGE.into()),
-        Err(_) => Ok(None),
+        Err(_) => {
+            // A direct miss launched no extractor. It spent its slot only to
+            // bound work, so return it: the extractor and one more upload
+            // keep their own attempts. Direct itself runs once per request.
+            trace.refund_extraction_attempt();
+            trace
+                .direct_misses
+                .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+            Ok(None)
+        }
     }
 }
 
@@ -12043,6 +12106,17 @@ fn is_definitive_source_failure(error: &str) -> bool {
     }
 }
 
+/// Exact-release branches run with one candidate attempt, which also disabled
+/// the same-ID denied-source recovery. Recovery has its own one-shot counter
+/// and needs no extra candidate, so an exact release is granted it.
+fn denied_recovery_attempt_limit(attempt_limit: usize, exact_release: bool) -> usize {
+    if exact_release {
+        attempt_limit.max(2)
+    } else {
+        attempt_limit
+    }
+}
+
 async fn try_verified_candidate(
     store: &Store,
     acquisition: &AcquisitionManager,
@@ -12214,7 +12288,7 @@ async fn try_verified_candidate(
             proof,
             false,
             false,
-            attempt_limit,
+            denied_recovery_attempt_limit(attempt_limit, exact_release.is_some()),
             cancel.clone(),
             trace,
             deadline,
@@ -14340,6 +14414,29 @@ mod tests {
     }
 
     #[test]
+    fn child_deadline_expiry_still_gets_the_fast_retry_when_the_parent_has_time() {
+        assert!(own_source_fast_retry_eligible_within(
+            PLAYBACK_DEADLINE_MESSAGE,
+            Duration::from_secs(15)
+        ));
+        assert!(!own_source_fast_retry_eligible_within(
+            PLAYBACK_DEADLINE_MESSAGE,
+            Duration::from_secs(2)
+        ));
+        assert!(!own_source_fast_retry_eligible_within(
+            "Cancelled",
+            Duration::from_secs(15)
+        ));
+    }
+
+    #[test]
+    fn exact_release_branches_get_denied_source_recovery_without_an_extra_candidate() {
+        assert_eq!(denied_recovery_attempt_limit(1, true), 2);
+        assert_eq!(denied_recovery_attempt_limit(2, true), 2);
+        assert_eq!(denied_recovery_attempt_limit(1, false), 1);
+    }
+
+    #[test]
     fn own_source_fast_retry_is_limited_to_access_and_timeout_failures() {
         for error in [
             "Audio source access was denied; refresh or choose another source",
@@ -15989,6 +16086,71 @@ mod tests {
         ));
     }
 
+    struct CountingAlbums(std::sync::atomic::AtomicU32);
+    #[async_trait::async_trait]
+    impl crate::youtube_music_album_crosswalk::AlbumSource for CountingAlbums {
+        async fn search(&self, _: &str) -> Result<Vec<crate::artists::ArtistReleaseRef>, String> {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(Vec::new())
+        }
+        async fn tracks(&self, _: &crate::artists::ArtistReleaseRef) -> Result<Vec<Track>, String> {
+            Ok(Vec::new())
+        }
+    }
+
+    #[tokio::test]
+    async fn verified_locator_starts_without_an_uncached_album_lookup() {
+        let directory = tempfile::tempdir().unwrap();
+        let store =
+            crate::test_support::open_store(&directory.path().join("locator.sqlite")).unwrap();
+        let track = Track {
+            id: "deezer:77".into(),
+            provider: "deezer".into(),
+            provider_id: "77".into(),
+            artist: "Nipsey Hussle".into(),
+            title: "Dedication".into(),
+            album: Some("Victory Lap".into()),
+            track_number: Some(2),
+            duration_seconds: Some(250.0),
+            provenance: json!({}),
+            ..Track::default()
+        };
+        store.save_track(&track).unwrap();
+        let settings = Settings::default();
+        let trace = SourceTrace::new(None, None, None);
+        let deadline = PlaybackDeadline::after(Duration::from_secs(30));
+        let source = CountingAlbums(Default::default());
+        // Without a locator the unknown album is looked up.
+        let _ = linked_album_audio_counterpart_with(&store, &source, &track, &settings, deadline, &trace).await;
+        assert_eq!(source.0.load(std::sync::atomic::Ordering::SeqCst), 1);
+        // A different, still uncached album carries a verified locator.
+        let mut track = track;
+        track.id = "deezer:78".into();
+        track.provider_id = "78".into();
+        track.album = Some("Other Album".into());
+        store.save_track(&track).unwrap();
+        let fingerprint = policy_matching::request_fingerprint_with_options(
+            &track,
+            settings.matching_level,
+            settings.flexible_matching,
+        )
+        .unwrap();
+        store
+            .save_verified_playback_source(
+                &track.id,
+                &fingerprint,
+                "youtube",
+                "dQw4w9WgXcQ",
+                "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+            )
+            .unwrap();
+        let source = CountingAlbums(Default::default());
+        assert!(linked_album_audio_counterpart_with(&store, &source, &track, &settings, deadline, &trace)
+            .await
+            .is_none());
+        assert_eq!(source.0.load(std::sync::atomic::Ordering::SeqCst), 0);
+    }
+
     #[tokio::test]
     async fn album_crosswalk_toggle_off_uses_per_track_matching() {
         use crate::youtube_music_album_crosswalk as crosswalk;
@@ -16009,7 +16171,7 @@ mod tests {
         };
         let request = crosswalk::request_for(&track).unwrap();
         let mapping = crosswalk::AlbumMapping {
-            version: 1,
+            version: 2,
             browse_id: "MPREb_fixture1".into(),
             title: "Victory Lap".into(),
             artist: "Nipsey Hussle".into(),
@@ -16021,6 +16183,7 @@ mod tests {
                     } else {
                         format!("Song {position}")
                     },
+                    artist: "Nipsey Hussle".into(),
                     duration: Some(if position == 2 { 250.0 } else { 200.0 }),
                     video_id: Some(format!("vid0000000{position}")),
                 })
