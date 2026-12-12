@@ -14087,6 +14087,24 @@ describe("narrow phone navigation", () => {
     }
   });
 
+  it("never calls a desktop-only command while the web phone UI loads and opens its pages", async () => {
+    const { DESKTOP_ONLY_COMMANDS } = await import("./lib/http-commands-parity");
+    const http = new HttpTransport({ fetch: async () => Response.json({ structuredContent: { result: { items: [] } } }) });
+    mocks.http = http;
+    try {
+      await mountPhone();
+      for (const row of ["Tracks", "Radio stations", "Playlists"]) {
+        await openHome(row);
+        document.querySelector<HTMLButtonElement>('.phone-tabs [aria-label="Library"]')!.click();
+        await settle();
+      }
+      const called = [...new Set(mocks.call.mock.calls.map(([name]) => String(name)))];
+      expect(called.filter(name => DESKTOP_ONLY_COMMANDS.includes(name))).toEqual([]);
+    } finally {
+      mocks.http = undefined;
+    }
+  });
+
   it("remembers Library choices, pins a header and opens it from the tab bar", async () => {
     await mountPhone();
     expect(homeRow("Playlists").classList.contains("last-opened")).toBe(true);

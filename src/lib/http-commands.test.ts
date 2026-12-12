@@ -238,7 +238,7 @@ describe("command to tool table", () => {
     expect(missing.every((command) => !supportsOnWeb(command))).toBe(true);
     expect(new Set(CORE_COMMANDS).size).toBe(CORE_COMMANDS.length);
     expect(missing).toEqual([
-      "search_tracks", "enrich_search_result", "prepare_search_result_sources", "poll_radio_station",
+      "poll_radio_station",
     ].sort((a, b) => CORE_COMMANDS.indexOf(a) - CORE_COMMANDS.indexOf(b)));
   });
 
