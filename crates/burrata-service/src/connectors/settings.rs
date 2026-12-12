@@ -12,8 +12,8 @@ pub const JELLYFIN_CREDENTIAL: &str = "jellyfin_notify";
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, Default, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum ImportMode {
-    #[default]
     Move,
+    #[default]
     Copy,
 }
 
@@ -62,7 +62,7 @@ impl LidarrSettings {
             .filter(|m| !m.remote.is_empty() && !m.local.is_empty())
             .filter_map(|m| {
                 let rest = remote
-                    .strip_prefix(m.remote.trim_end_matches(['/', '\\']))
+                    .strip_prefix(&m.remote)
                     .ok()?;
                 Some((m.remote.len(), m, rest.to_path_buf()))
             })
@@ -159,6 +159,7 @@ pub fn validate_settings(settings: &ConnectorSettings) -> Result<(), String> {
     if settings.lidarr.path_map.len() > 32 {
         return Err("lidarr.pathMap has too many entries (at most 32)".into());
     }
+    let mut remote_seen = std::collections::HashSet::new();
     let mut seen = std::collections::HashSet::new();
     for mapping in &settings.lidarr.path_map {
         absolute_or_empty("lidarr.pathMap local", &mapping.local)?;
@@ -170,7 +171,16 @@ pub fn validate_settings(settings: &ConnectorSettings) -> Result<(), String> {
                 "lidarr.pathMap remote must be an absolute folder path as Lidarr sees it".into(),
             );
         }
-        if !seen.insert(mapping.local.trim_end_matches('/').to_owned()) {
+        if !remote_seen.insert(std::path::PathBuf::from(&mapping.remote))
+            || [&mapping.local, &mapping.remote].iter().any(|s| {
+                std::path::Path::new(s)
+                    .components()
+                    .any(|p| matches!(p, std::path::Component::ParentDir))
+            })
+        {
+            return Err("Ambiguous Lidarr path mapping".into());
+        }
+        if !seen.insert(std::path::PathBuf::from(&mapping.local)) {
             return Err("lidarr.pathMap lists the same local folder twice".into());
         }
     }

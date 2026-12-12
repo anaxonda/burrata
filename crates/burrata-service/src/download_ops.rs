@@ -192,7 +192,7 @@ impl DownloadService {
     /// Stop every operation worker and wait until each task has finished,
     /// leaving the operations as they are persisted (an unfinished one is
     /// restored on the next start). There is no timeout: a worker is never
-    /// left running detached. Call before acquisition's own shutdown.
+    /// left running detached. Signal acquisition concurrently.
     pub async fn shutdown(&self) {
         self.stopping
             .store(true, std::sync::atomic::Ordering::SeqCst);
@@ -203,6 +203,11 @@ impl DownloadService {
             }
             Err(_) => Vec::new(),
         };
+        if let Ok(connector) = self.connector.read() {
+            if let Some(connector) = connector.as_ref() {
+                connector.stop()
+            }
+        }
         if let Ok(operations) = self.operations.lock() {
             for op in operations.iter() {
                 if let Ok(inner) = op.inner.lock() {
@@ -302,6 +307,11 @@ impl DownloadService {
         let first = jobs[0];
         PostDownloadEvent {
             job_id: first.id.clone(),
+            job_ids: jobs
+                .iter()
+                .filter(|j| j.output_path.is_some())
+                .map(|j| j.id.clone())
+                .collect(),
             paths: jobs
                 .iter()
                 .filter_map(|job| job.output_path.as_deref().map(std::path::PathBuf::from))
@@ -324,11 +334,18 @@ impl DownloadService {
         let Ok(handle) = tokio::runtime::Handle::try_current() else {
             return;
         };
+        let Ok(mut workers) = self.workers.lock() else {
+            return;
+        };
+        if workers.0 {
+            return;
+        }
+        workers.1.retain(|h| !h.is_finished());
         for hook in hooks {
             let event = event.clone();
-            handle.spawn(async move {
+            workers.1.push(handle.spawn(async move {
                 hook.on_download_finished(event).await;
-            });
+            }));
         }
     }
 
@@ -429,6 +446,37 @@ impl DownloadService {
                 self.spawn_worker(ctx.clone(), op, indices);
             }
         }
+        // The completion outbox also covers a final publication after the
+        // operation monitor exited. Never replay historical completed jobs.
+        let mut albums = std::collections::BTreeMap::<String, Vec<DownloadJob>>::new();
+        if let Ok(pending) = ctx.store.pending_download_imports() {
+            for id in pending {
+                let Ok(job) = ctx.store.get_job(&id) else {
+                    continue;
+                };
+                if let Some(op) = self.album_operation(&job) {
+                    albums.entry(op.id.clone()).or_default().push(job);
+                } else if job.track.provenance["downloadOperationKind"] == "album" {
+                    albums
+                        .entry(
+                            job.track.provenance[PROVENANCE_OPERATION]
+                                .as_str()
+                                .unwrap_or(&id)
+                                .to_owned(),
+                        )
+                        .or_default()
+                        .push(job);
+                } else {
+                    self.job_finished(&job);
+                }
+            }
+        }
+        for (_, jobs) in albums {
+            self.run_hooks(Self::event_for(
+                &jobs.iter().collect::<Vec<_>>(),
+                DownloadKind::Album,
+            ));
+        }
         restored
     }
 
@@ -459,6 +507,9 @@ impl DownloadService {
             )));
         }
         let id = new.id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        if self.stopping.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(CommandError::failed("Downloads are stopping"));
+        }
         let mut operations = self
             .operations
             .lock()
@@ -514,9 +565,21 @@ impl DownloadService {
         operations.push_back(op.clone());
         // Forget the oldest finished operations beyond the cap.
         while operations.len() > MAX_OPERATIONS {
-            let drop_at = operations
-                .iter()
-                .position(|o| o.inner.lock().map(|i| !i.matching).unwrap_or(true));
+            let drop_at = operations.iter().position(|o| {
+                Arc::strong_count(o) == 1
+                    && o.inner.lock().is_ok_and(|i| {
+                        !i.matching
+                            && i.tracks.iter().all(|t| {
+                                !matches!(
+                                    t.state,
+                                    track_state::QUEUED
+                                        | track_state::WATCHING
+                                        | track_state::PENDING
+                                        | track_state::MATCHING
+                                )
+                            })
+                    })
+            });
             match drop_at {
                 Some(index) => {
                     if let Some(old) = operations.remove(index) {
@@ -543,9 +606,14 @@ impl DownloadService {
         }
         let (tx, rx) = watch::channel(false);
         if let Ok(mut inner) = op.inner.lock() {
+            if inner.cancelled {
+                inner.matching = false;
+                return;
+            }
             inner.matching = true;
-            inner.cancelled = false;
-            inner.cancel = Some(tx);
+            if let Some(previous) = inner.cancel.replace(tx) {
+                previous.send_replace(true);
+            }
         }
         let service = self.clone();
         workers.1.retain(|handle| !handle.is_finished());
@@ -707,13 +775,31 @@ impl DownloadService {
                     (track_state::SKIPPED, None, Some(reason), None, None)
                 }
             };
-            if let Ok(mut inner) = op.inner.lock() {
-                let entry = &mut inner.tracks[index];
-                entry.state = result.0;
-                entry.job_id = result.1;
-                entry.reason = result.2;
-                entry.provider = result.3;
-                entry.watch_id = result.4;
+            // The cancellation snapshot and this assignment share the lock.
+            // Whichever loses the race is responsible for a late job/watch.
+            let late = if let Ok(mut inner) = op.inner.lock() {
+                if inner.cancelled {
+                    true
+                } else {
+                    let entry = &mut inner.tracks[index];
+                    entry.state = result.0;
+                    entry.job_id = result.1.clone();
+                    entry.reason = result.2;
+                    entry.provider = result.3;
+                    entry.watch_id = result.4.clone();
+                    false
+                }
+            } else {
+                true
+            };
+            if late {
+                if let Some(id) = result.1 {
+                    let _ = ctx.acquisition.cancel(&id).await;
+                }
+                if let Some(id) = result.4 {
+                    let _ = ctx.acquisition.control_download_watch(&id, "cancel").await;
+                }
+                break;
             }
             self.emit(&ctx, &op, Some(index));
         }
@@ -758,7 +844,7 @@ impl DownloadService {
                     }
                 }
             }
-            if !active && op.kind == "album" && !done.is_empty() {
+            if !active && !*cancel.borrow() && op.kind == "album" && !done.is_empty() {
                 let refs: Vec<&DownloadJob> = done.iter().collect();
                 if self.first_time(format!("album:{}:{}", op.id, refs.len())) {
                     self.run_hooks(Self::event_for(&refs, DownloadKind::Album));
@@ -769,7 +855,11 @@ impl DownloadService {
                 last = snapshot;
                 self.emit(ctx, op, None);
             }
-            if !active || *cancel.borrow() {
+            if !active
+                || self.stopping.load(std::sync::atomic::Ordering::SeqCst)
+                || *cancel.borrow()
+                || cancel.has_changed().is_err()
+            {
                 break;
             }
             tokio::time::sleep(MONITOR_INTERVAL).await;
@@ -943,8 +1033,25 @@ impl DownloadService {
                 "Nothing in this operation can be retried",
             ));
         }
+        {
+            let mut inner = op
+                .inner
+                .lock()
+                .map_err(|_| CommandError::failed("Operation state unavailable"))?;
+            if inner.matching || self.stopping.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err(CommandError::failed("Operation busy or stopping"));
+            }
+            inner.cancelled = false;
+            inner.matching = true;
+            if let Some(tx) = &inner.cancel {
+                tx.send_replace(true);
+            }
+        }
         let mut rematch = Vec::new();
         for (index, action) in plan {
+            if op.inner.lock().is_ok_and(|inner| inner.cancelled) {
+                break;
+            }
             if action == "match" {
                 if let Ok(mut inner) = op.inner.lock() {
                     let entry = &mut inner.tracks[index];
@@ -962,6 +1069,12 @@ impl DownloadService {
             let Some(job_id) = job_id else { continue };
             let retried =
                 crate::shared::retry_download(&ctx.acquisition, &ctx.store, &job_id).await;
+            if op.inner.lock().is_ok_and(|inner| inner.cancelled) {
+                if let Ok(job) = retried {
+                    let _ = ctx.acquisition.cancel(&job.id).await;
+                }
+                break;
+            }
             if let Ok(mut inner) = op.inner.lock() {
                 let entry = &mut inner.tracks[index];
                 match retried {
@@ -978,6 +1091,7 @@ impl DownloadService {
             }
         }
         self.spawn_worker(ctx.clone(), op.clone(), rematch);
+        self.emit(ctx, &op, None);
         Ok(status_full(ctx, &op))
     }
 
@@ -1064,7 +1178,6 @@ fn persist(ctx: &ServiceCtx, op: &Arc<Operation>) {
             })
             .collect(),
     };
-    drop(inner);
     if let Ok(payload) = serde_json::to_string(&saved) {
         let _ = ctx.store.save_download_operation(&op.id, op.seq, &payload);
     }
@@ -1543,6 +1656,15 @@ pub struct EnqueueOptions<'a> {
     pub disposition: Option<ReplacementDisposition>,
 }
 
+async fn await_track_number(lookup:impl std::future::Future<Output=()>,mut signal:watch::Receiver<bool>)->Result<(),String>{
+    if *signal.borrow(){return Err("Cancelled".into())}
+    tokio::select!{
+        biased;
+        _=signal.changed()=>Err("Cancelled".into()),
+        _=lookup=>if *signal.borrow(){Err("Cancelled".into())}else{Ok(())}
+    }
+}
+
 /// Queue one download job. `explicit` marks a source the user chose, which
 /// the downloader treats as the user's own choice.
 pub async fn enqueue_job(
@@ -1557,10 +1679,27 @@ pub async fn enqueue_job(
         track.provenance = json!({});
     }
     stamp_release_group_id(&mut track);
-    fill_track_number(&mut track, &candidate).await;
     track.provenance[PROVENANCE_DESTINATION] = json!(options.destination);
     if let Some(id) = options.operation_id {
+        let op = ctx.downloads.find(id).ok_or("Download operation expired")?;
+        let signal=op.inner.lock().map_err(|_|"Operation unavailable")?.cancel.as_ref().ok_or("Operation has stopped")?.subscribe();
+        await_track_number(fill_track_number(&mut track,&candidate),signal).await?;
+        if op
+            .inner
+            .lock()
+            .map_err(|_| "Operation unavailable")?
+            .cancelled
+            || ctx
+                .downloads
+                .stopping
+                .load(std::sync::atomic::Ordering::SeqCst)
+        {
+            return Err("Cancelled".into());
+        }
         track.provenance[PROVENANCE_OPERATION] = json!(id);
+        track.provenance["downloadOperationKind"] = json!(op.kind);
+    }else{
+        fill_track_number(&mut track,&candidate).await;
     }
     if explicit {
         track.provenance["userSelectedSource"] = json!(true);
@@ -1636,6 +1775,44 @@ mod release_group_tests {
 #[cfg(test)]
 mod shutdown_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn cancel_during_metadata_lookup_never_reaches_admission(){
+        let (tx,rx)=watch::channel(false);
+        let (started,gate)=tokio::sync::oneshot::channel();
+        let lookup=async move{
+            started.send(()).unwrap();
+            std::future::pending::<()>().await
+        };
+        let task=tokio::spawn(await_track_number(lookup,rx));
+        gate.await.unwrap();
+        tx.send_replace(true);
+        assert_eq!(task.await.unwrap().unwrap_err(),"Cancelled");
+    }
+
+    #[tokio::test]
+    async fn shutdown_waits_for_the_actual_post_download_hook(){
+        struct Blocked(Arc<tokio::sync::Notify>,Arc<tokio::sync::Notify>);
+        impl PostDownloadHook for Blocked{
+            fn on_download_finished<'a>(&'a self,event:PostDownloadEvent)->BoxFuture<'a,crate::connectors::PostDownloadOutcome>{
+                Box::pin(async move{
+                    self.0.notify_one();
+                    self.1.notified().await;
+                    crate::connectors::PostDownloadOutcome{job_id:event.job_id,status:ImportStatus::Skipped,message:None,library_paths:vec![],jellyfin:"disabled"}
+                })
+            }
+        }
+        let service=DownloadService::new(DESTINATION_SERVER);
+        let hook=Arc::new(Blocked(Arc::default(),Arc::default()));
+        service.add_hook(hook.clone());
+        service.run_hooks(PostDownloadEvent{job_id:"one".into(),job_ids:vec![],paths:vec![],kind:DownloadKind::Album,album:AlbumMeta::default()});
+        hook.0.notified().await;
+        let worker=tokio::spawn(async move{service.shutdown().await});
+        tokio::task::yield_now().await;
+        assert!(!worker.is_finished());
+        hook.1.notify_one();
+        worker.await.unwrap();
+    }
 
     #[tokio::test]
     async fn shutdown_joins_a_slow_worker_instead_of_detaching_it() {

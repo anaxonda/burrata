@@ -7245,6 +7245,29 @@ impl Store {
         new_path: &str,
         organize: Option<&burrata_core::download_organize::OrganizeEntry>,
     ) -> std::result::Result<(), DownloadMoveCommitError> {
+        self.commit_checked_move(asset_id, hash, old_path, new_path, organize, None)
+    }
+
+    pub fn commit_import_move(
+        &self,
+        asset_id: &str,
+        hash: &str,
+        old_path: &str,
+        new_path: &str,
+        job_id: &str,
+    ) -> std::result::Result<(), DownloadMoveCommitError> {
+        self.commit_checked_move(asset_id, hash, old_path, new_path, None, Some(job_id))
+    }
+
+    fn commit_checked_move(
+        &self,
+        asset_id: &str,
+        hash: &str,
+        old_path: &str,
+        new_path: &str,
+        organize: Option<&burrata_core::download_organize::OrganizeEntry>,
+        owner: Option<&str>,
+    ) -> std::result::Result<(), DownloadMoveCommitError> {
         let mut conn = self
             .lock_connection()
             .map_err(DownloadMoveCommitError::Uncertain)?;
@@ -7253,6 +7276,37 @@ impl Store {
             .map_err(|error| DownloadMoveCommitError::Uncertain(err(error)))?;
         let updates = (|| -> Result<()> {
             let (mut asset, job) = download_move_records(&tx, asset_id, hash, old_path, new_path)?;
+            if let Some(owner) = owner {
+                if old_path == new_path
+                    || asset.path != old_path
+                    || asset.id != asset_id
+                    || asset.hash != hash
+                    || asset.track.provenance["publicationJobId"].as_str() != Some(owner)
+                    || !job.as_ref().is_some_and(|j| {
+                        j.id == owner
+                            && j.state == "completed"
+                            && j.output_path.as_deref() == Some(old_path)
+                    })
+                {
+                    return Err("Import no longer owns this download".into());
+                }
+                let eligible: bool = tx.query_row(
+                    "SELECT EXISTS(
+                        SELECT 1 FROM download_imports WHERE job_id=?1 AND source=?2
+                        AND asset_id=?3 AND digest=?4 AND done=0 AND attempt IS NOT NULL
+                    ) AND NOT EXISTS(
+                        SELECT 1 FROM local_assets WHERE path=?2 AND id<>?3
+                    ) AND NOT EXISTS(
+                        SELECT 1 FROM download_jobs WHERE id<>?1
+                        AND json_extract(payload,'$.outputPath')=?2
+                    )",
+                    params![owner,old_path,asset_id,hash],
+                    |r| r.get(0),
+                ).map_err(err)?;
+                if !eligible {
+                    return Err("Ambiguous or unclaimed import source".into());
+                }
+            }
             asset.path = new_path.to_owned();
             asset.track.local_path = Some(new_path.to_owned());
             tx.execute(

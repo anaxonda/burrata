@@ -392,6 +392,7 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         connections.clone(),
     );
     let autotag: Arc<dyn burrata_service::AutoTagHost> = autotagger;
+    store.enable_download_imports()?;
     downloads.set_connector(Arc::new(
         burrata_service::connectors::LibraryConnector::new(
             store.clone(),
@@ -577,9 +578,6 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         playback,
         playback_frontend,
     };
-    // Album and playlist downloads that were running when the daemon last
-    // stopped come back (unmatched tracks are matched again).
-    ctx.downloads.restore(&ctx);
     // Remote management enabled on the server (daemon.json `remoteManage` or
     // --remote-manage) also turns the manage permission switch on; without it
     // every manage tool answers PERMISSION_DENIED whatever the token tier.
@@ -687,7 +685,7 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
                 .layer(axum::middleware::from_fn(web::lan_only));
             let mut plain_stop = stop.clone();
             let plain_grace = stop.clone();
-            plain_server = Some(tokio::spawn(async move {
+            plain_server = Some(async move {
                 let serve = axum::serve(
                     plain,
                     plain_app.into_make_service_with_connect_info::<SocketAddr>(),
@@ -704,7 +702,7 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
                         tokio::time::sleep(SHUTDOWN_GRACE).await;
                     } => {}
                 }
-            }));
+            });
         }
         let token = secrets::dns_token(&data_dir);
         let dns = match (&config.chain.dns_provider, token) {
@@ -726,23 +724,23 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         });
         web.set_setup(chain::pending_status(&config.chain));
         let publisher = web.clone();
-        chain_task = Some(tokio::spawn(chain::run(
+        chain_task = Some(chain::run(
             env,
             config.chain.clone(),
             identity.clone(),
             bound.port(),
             plain_http_addr,
             Arc::new(move |status| publisher.set_setup(status)),
-        )));
+        ));
         let acceptor = identity.acceptor();
         let stop = stop.clone();
-        network_server = Some(tokio::spawn(tls::serve(
+        network_server = Some(tls::serve(
             network,
             remote_app,
             acceptor,
             stop,
             SHUTDOWN_GRACE,
-        )));
+        ));
     } else {
         let status = chain::ChainStatus {
             state: "loopback".into(),
@@ -761,6 +759,12 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
     web.set_urls(urls);
     discovery::write(&data_dir, addr, &tokens)?;
 
+    // Restore only after every fallible startup step, under the host lease.
+    service.ctx.downloads.restore(&service.ctx);
+    // Accept no network commands while startup can still return an error.
+    let network_server=network_server.map(tokio::spawn);
+    let plain_server=plain_server.map(tokio::spawn);
+    let chain_task=chain_task.map(tokio::spawn);
     let mut serve_stop = stop.clone();
     let server = tokio::spawn(async move {
         let serve = axum::serve(listener, app).with_graceful_shutdown(async move {

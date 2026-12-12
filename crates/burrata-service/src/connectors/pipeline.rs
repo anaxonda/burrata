@@ -6,10 +6,15 @@ use super::{
 };
 use crate::BoxFuture;
 use burrata_core::event_sink::EventSink;
+use burrata_core::safe_copy;
 use burrata_providers::connections::ConnectionManager;
 use burrata_store::storage::Store;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::{
+    fs,
+    sync::atomic::{AtomicBool, Ordering},
+};
 use std::{
     path::{Component, Path, PathBuf},
     sync::Arc,
@@ -36,8 +41,9 @@ pub struct AlbumMeta {
     pub musicbrainz_release_group_id: Option<String>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PostDownloadEvent {
+    pub job_ids: Vec<String>,
     pub job_id: String,
     /// Final files of the finished download.
     pub paths: Vec<PathBuf>,
@@ -99,6 +105,8 @@ pub struct LibraryConnector {
     connections: Arc<ConnectionManager>,
     events: Arc<dyn EventSink>,
     poll: PollConfig,
+    serial: tokio::sync::Mutex<()>,
+    stopping: AtomicBool,
 }
 
 impl LibraryConnector {
@@ -112,6 +120,8 @@ impl LibraryConnector {
             connections,
             events,
             poll: PollConfig::default(),
+            serial: Default::default(),
+            stopping: AtomicBool::new(false),
         }
     }
 
@@ -149,164 +159,293 @@ impl LibraryConnector {
         }
     }
 
+    pub(crate) fn stop(&self) {
+        self.stopping.store(true, Ordering::SeqCst);
+    }
+
     async fn run(&self, event: PostDownloadEvent) -> PostDownloadOutcome {
-        let id = event.job_id.clone();
+        // One host holds the data-dir lease. Serialize all of its connector
+        // attempts, including an album retry arriving during a previous poll.
+        let _guard = self.serial.lock().await;
+        let id = &event.job_id;
+        let skipped = || Self::outcome(id, ImportStatus::Skipped, None, vec![], "disabled");
+        if self.stopping.load(Ordering::SeqCst) {
+            return skipped();
+        }
         let settings = match load_settings(&self.store) {
             Ok(s) => s,
-            Err(_) => {
-                return self.fail(&id, "Could not read the connector settings".into());
-            }
+            Err(_) => return self.fail(id, "Could not read connector settings".into()),
         };
-        let lidarr_wanted = settings.lidarr.enabled && event.kind == DownloadKind::Album;
-        let extras_wanted = event.kind == DownloadKind::Track && !settings.extras_folder.is_empty();
-        let jellyfin_wanted = settings.jellyfin.enabled;
-        if event.paths.is_empty() || !(lidarr_wanted || extras_wanted || jellyfin_wanted) {
-            return Self::outcome(&id, ImportStatus::Skipped, None, Vec::new(), "disabled");
+        if let Err(e) = super::validate_settings(&settings) {
+            return self.fail(id, e);
+        }
+        let mut fresh = Vec::new();
+        let mut attempts = std::collections::BTreeSet::new();
+        for (i, path) in event.paths.iter().enumerate() {
+            let job = event.job_ids.get(i).unwrap_or(id);
+            let row = match self.store.download_import(job) {
+                Ok(Some(row)) => row,
+                Ok(None) => Value::Null,
+                Err(_) => return self.fail(id, "Could not read the import queue".into()),
+            };
+            if row["done"] == true {
+                continue;
+            }
+            if let Some(attempt) = row["attempt"].as_str() {
+                attempts.insert(attempt.to_owned());
+                continue;
+            }
+            fresh.push(Input::new(job, path, &row));
+        }
+        let mut result = skipped();
+        for attempt in attempts {
+            let mut manifest = match self
+                .store
+                .download_handoff(&attempt)
+                .and_then(|s| serde_json::from_str::<Manifest>(&s).map_err(|e| e.to_string()))
+            {
+                Ok(m) => m,
+                Err(_) => return self.fail(id, "Could not recover import manifest".into()),
+            };
+            if manifest.settings != settings {
+                return self.fail(
+                    id,
+                    "Import settings changed. Previous handoff retained for review.".into(),
+                );
+            }
+            result = self.process(&mut manifest).await;
+            if !manifest.terminal() {
+                return result;
+            }
+        }
+        if !fresh.is_empty() {
+            let mut m = Manifest::new(event, settings, fresh);
+            result = self.process(&mut m).await;
+        }
+        result
+    }
+
+    async fn process(&self, m: &mut Manifest) -> PostDownloadOutcome {
+        let id = m.event.job_id.clone();
+        let lidarr = m.settings.lidarr.enabled && m.event.kind == DownloadKind::Album;
+        let extras = !m.settings.extras_folder.is_empty() && m.event.kind == DownloadKind::Track;
+        if !lidarr && !extras && !m.settings.jellyfin.enabled {
+            if m.save(&self.store, true).is_err() {
+                return self.fail(&id, "Could not acknowledge the download".into());
+            }
+            return Self::outcome(&id, ImportStatus::Skipped, None, vec![], "disabled");
         }
         self.emit_status(&id, ImportStatus::Importing, None);
-
-        let mut library_paths = event.paths.clone();
-        let mut note: Option<String> = None;
-        if lidarr_wanted {
-            match self.import_with_lidarr(&settings, &event).await {
-                Ok(imported) => {
-                    library_paths = imported.paths.unwrap_or_else(|| event.paths.clone());
-                    library_paths.extend(imported.kept);
-                    note = imported.note;
-                }
-                Err(message) => return self.fail(&id, message),
+        if let Err(e) = m.save(&self.store, false) {
+            return self.fail(&id, e);
+        }
+        let mut notes = vec![];
+        if lidarr {
+            if let Err(e) = self.import_with_lidarr(m).await {
+                notes.push(e);
             }
-        } else if extras_wanted {
-            match place_extras(&self.store, &settings, &event.paths).await {
-                Ok(paths) => library_paths = paths,
-                Err(message) => return self.fail(&id, message),
+        } else {
+            m.phase = Phase::Completed;
+        }
+        // A failed or ambiguous command can have partially imported files.
+        // Inspect the holdings even then, but authorize no deletion.
+        let mut held = vec![];
+        if lidarr && m.phase != Phase::Preparing {
+            if let Ok(paths) = self.holdings(m).await {
+                held = paths
             }
         }
-
-        let jellyfin = if jellyfin_wanted {
-            match self.notify_jellyfin(&settings, &library_paths).await {
+        let mut paths = vec![];
+        for i in 0..m.files.len() {
+            let file = &m.files[i];
+            let _lock = match &file.asset {
+                Some(asset) => Some(burrata_providers::media::lock_asset_retag(asset).await),
+                None => None,
+            };
+            let store = self.store.clone();
+            let snapshot = m.clone();
+            let candidates = held.clone();
+            let checked = tokio::task::spawn_blocking(move || {
+                reconcile_file(&store, &snapshot, i, &candidates, lidarr, extras)
+            })
+            .await;
+            match checked {
+                Ok(Ok(file)) => m.files[i] = file,
+                _ => m.files[i].unresolved = true,
+            }
+            let file = &m.files[i];
+            if let Some(path) = &file.confirmed {
+                paths.push(path.clone())
+            }
+            if file.unresolved || file.cleanup_failed {
+                paths.push(file.source.clone())
+            }
+        }
+        paths.sort();
+        paths.dedup();
+        let unresolved = m.files.iter().filter(|f| f.unresolved).count();
+        let cleanup = m.files.iter().filter(|f| f.cleanup_failed).count();
+        if unresolved > 0 {
+            notes.push(format!("Confirmed {} of {} files. {unresolved} unresolved. Originals retained where possible.",m.files.len()-unresolved,m.files.len()));
+        }
+        if cleanup > 0 {
+            notes.push(format!(
+                "Could not safely remove {cleanup} original(s). Check the import record."
+            ))
+        }
+        if m.terminal() && lidarr {
+            let snapshot=m.clone();
+            if !tokio::task::spawn_blocking(move||snapshot.clean_stage()).await.unwrap_or(false){
+                notes.push("Unverified handoff files retained for review.".into());
+            }
+        }
+        if !m.interrupted_staging.is_empty(){
+            notes.push("Interrupted staging directories retained for review.".into());
+        }
+        let status = if !notes.is_empty() {
+            ImportStatus::Failed
+        } else {
+            ImportStatus::Available
+        };
+        // No verified Jellyfin mount mapping exists. Never send a path from
+        // the host or Lidarr namespace to another server.
+        let jellyfin = if m.settings.jellyfin.enabled && m.phase == Phase::Completed {
+            match self.notify_jellyfin(&m.settings, &[]).await {
                 Ok(NotifyMode::Paths) => "notified",
                 Ok(NotifyMode::FullRefresh) => "notifiedFullRefresh",
-                Err(message) => {
-                    // The files are in place; the library just was not told.
-                    emit_status(
-                        self.events.as_ref(),
-                        &id,
-                        ImportStatus::Available,
-                        Some(&message),
-                    );
-                    return Self::outcome(
-                        &id,
-                        ImportStatus::Available,
-                        Some(message),
-                        library_paths,
-                        "failed",
-                    );
+                Err(e) => {
+                    notes.push(e);
+                    "failed"
                 }
             }
         } else {
             "disabled"
         };
-        self.emit_status(&id, ImportStatus::Available, note.as_deref());
-        Self::outcome(&id, ImportStatus::Available, note, library_paths, jellyfin)
+        let message = (!notes.is_empty()).then(|| notes.join(" "));
+        let outcome = Self::outcome(&id, status, message, paths, jellyfin);
+        m.result = Some(json!(outcome));
+        if let Err(e) = m.save(&self.store, m.terminal()) {
+            return self.fail(&id, e);
+        }
+        self.emit_status(&id, status, outcome.message.as_deref());
+        outcome
     }
 
     fn fail(&self, id: &str, message: String) -> PostDownloadOutcome {
         self.emit_status(id, ImportStatus::Failed, Some(&message));
-        Self::outcome(
-            id,
-            ImportStatus::Failed,
-            Some(message),
-            Vec::new(),
-            "disabled",
-        )
+        Self::outcome(id, ImportStatus::Failed, Some(message), vec![], "disabled")
     }
 
-    /// Hand the album to Lidarr. In Move mode with a hand-over copy, an
-    /// original is deleted only once Lidarr is shown to hold an identical
-    /// file and the library record points at it; anything unconfirmed stays
-    /// where it is and is reported.
-    async fn import_with_lidarr(
-        &self,
-        settings: &ConnectorSettings,
-        event: &PostDownloadEvent,
-    ) -> Result<LidarrImport, String> {
-        let key = self.secret(LIDARR_CREDENTIAL).await?;
-        let client = LidarrClient::new(&settings.lidarr.url, &key)?;
-        let dir = common_dir(&event.paths).ok_or("The download has no folder to import")?;
-        // Files outside the staging folder are copied into it first, so Lidarr
-        // reads them from a folder both sides can see.
-        let staged = stage_for_lidarr(&settings.lidarr, &dir, &event.paths, &event.job_id).await?;
-        let scan_dir = staged.as_ref().map(|s| s.scan_dir.clone()).unwrap_or(dir);
-        let scan_path = settings.lidarr.to_lidarr_path(&scan_dir);
-        let finished = self
-            .run_lidarr_scan(&client, &scan_path, settings.lidarr.import_mode)
-            .await;
-        if let Some(staged) = &staged {
-            // Our copy is only a hand-over: it goes whatever happened, except
-            // when Lidarr may still be reading it (timeout).
-            if !matches!(&finished, Err(e) if e.contains("did not finish in time")) {
-                let _ = tokio::fs::remove_dir_all(&staged.job_dir).await;
-            }
-        }
-        finished?;
-        // Without a release group on the track, ask Lidarr which album it
-        // now holds under the artist and album names.
-        let found = match event
+    async fn holdings(&self, m: &Manifest) -> Result<Vec<PathBuf>, String> {
+        let settings = &m.settings.lidarr;
+        let client = LidarrClient::new(&settings.url, &self.secret(LIDARR_CREDENTIAL).await?)?;
+        let group = match m
+            .event
             .album
             .musicbrainz_release_group_id
-            .as_deref()
-            .filter(|g| !g.is_empty())
+            .clone()
+            .filter(|s| !s.is_empty())
         {
-            Some(group) => Some(group.to_owned()),
-            None => resolve_release_group(&client, &event.album).await,
+            Some(group) => group,
+            None => resolve_release_group(&client, &m.event.album)
+                .await
+                .ok_or("Unresolved album")?,
         };
-        let held: Vec<PathBuf> = match found.as_deref() {
-            Some(group) => client.imported_paths(group).await.unwrap_or_default(),
-            None => Vec::new(),
-        };
-        let delete_originals = staged.is_some() && settings.lidarr.import_mode == ImportMode::Move;
-        let reconciled = reconcile_originals(
-            &self.store,
-            &settings.lidarr,
-            &event.paths,
-            &held,
-            delete_originals,
-        )
-        .await;
-        let note = (!reconciled.kept.is_empty()).then(|| {
-            format!(
-                "Lidarr confirmed {} of {} files; the other {} stay in the download folder",
-                event.paths.len() - reconciled.kept.len(),
-                event.paths.len(),
-                reconciled.kept.len()
-            )
-        });
-        Ok(LidarrImport {
-            paths: (!held.is_empty()).then_some(held),
-            kept: reconciled.kept,
-            note,
-        })
+        let roots = client.root_folders().await?;
+        Ok(client
+            .imported_paths(&group)
+            .await?
+            .into_iter()
+            .filter_map(|remote| {
+                let allowed = roots.as_array()?.iter().any(|r| {
+                    r["accessible"] != false
+                        && r["path"]
+                            .as_str()
+                            .is_some_and(|s| Path::new(s).is_absolute() && remote.starts_with(s))
+                });
+                let local = settings.to_local_path(&remote);
+                if !allowed
+                    || !remote.is_absolute()
+                    || remote
+                        .components()
+                        .any(|p| matches!(p, Component::ParentDir))
+                    || Path::new(&settings.to_lidarr_path(&local)) != remote
+                    || temporary_path(&local)
+                {
+                    return None;
+                }
+                Some(local)
+            })
+            .collect())
     }
 
-    /// Queue the scan and wait for Lidarr to finish it.
-    async fn run_lidarr_scan(
-        &self,
-        client: &LidarrClient,
-        path: &str,
-        mode: ImportMode,
-    ) -> Result<(), String> {
-        let command = client.scan_downloaded_album(path, mode).await?;
+    async fn import_with_lidarr(&self, m: &mut Manifest) -> Result<(), String> {
+        let key = self.secret(LIDARR_CREDENTIAL).await?;
+        let client = LidarrClient::new(&m.settings.lidarr.url, &key)?;
+        if m.phase == Phase::Preparing {
+            // Record the exclusive name before writing even the first byte.
+            // A crash mid-copy leaves an untrusted tree. Never reuse it.
+            m.plan_stage()?;
+            m.save(&self.store,false)?;
+            let snapshot = m.clone();
+            *m = tokio::task::spawn_blocking(move || snapshot.stage())
+                .await
+                .map_err(|_| "Staging worker stopped")??;
+            m.save(&self.store, false)?;
+        }
+        if m.phase == Phase::Ready {
+            let dir = m.scan.as_ref().ok_or("Missing scan path")?;
+            let path = m.settings.lidarr.to_lidarr_path(dir);
+            if m.settings.lidarr.to_local_path(Path::new(&path)) != *dir {
+                return Err("Ambiguous scan mapping".into());
+            }
+            let snapshot=m.clone();
+            if !tokio::task::spawn_blocking(move||snapshot.scan_is_exclusive()).await.unwrap_or(false){
+                return Err("Handoff changed before scan".into())
+            }
+            if self.stopping.load(Ordering::SeqCst) {
+                return Err("Import checkpointed".into());
+            }
+            // A crash between POST and recording its id is indeterminate.
+            // Never repeat the POST or remove these files in that state.
+            m.phase = Phase::Submitting;
+            m.save(&self.store, false)?;
+            m.command = Some(
+                client
+                    .scan_downloaded_album(&path, ImportMode::Copy)
+                    .await?,
+            );
+            m.phase = Phase::Polling;
+            m.save(&self.store, false)?;
+        }
+        if m.phase == Phase::Submitting {
+            return Err("Lidarr command identity is unknown. Handoff retained.".into());
+        }
+        if m.phase == Phase::Completed {
+            return Ok(());
+        }
+        if m.phase == Phase::Failed {
+            return Err("Lidarr import failed".into());
+        }
+        let command = m.command.ok_or("Missing command id")?;
         let started = tokio::time::Instant::now();
         loop {
+            if self.stopping.load(Ordering::SeqCst) {
+                return Err("Import checkpointed".into());
+            }
             let (status, message) = client.command(command).await?;
             match status.as_str() {
-                "completed" => return Ok(()),
+                "completed" => {
+                    m.phase = Phase::Completed;
+                    return m.save(&self.store, false);
+                }
                 "failed" | "aborted" | "cancelled" => {
-                    return Err(match message {
-                        Some(message) => format!("Lidarr import {status}: {message}"),
-                        None => format!("Lidarr import {status}"),
-                    })
+                    m.phase = Phase::Failed;
+                    m.save(&self.store, false)?;
+                    return Err(format!(
+                        "Lidarr import {status} {}",
+                        message.unwrap_or_default()
+                    ));
                 }
                 _ => {}
             }
@@ -364,157 +503,414 @@ fn emit_status(events: &dyn EventSink, job_id: &str, status: ImportStatus, messa
     let _ = burrata_core::event_sink::try_emit(events, STATUS_EVENT, payload);
 }
 
-struct LidarrImport {
-    /// Where Lidarr holds the album, when it could be resolved.
-    paths: Option<Vec<PathBuf>>,
-    /// Originals that were not confirmed as imported and were left in place.
-    kept: Vec<PathBuf>,
-    note: Option<String>,
+#[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
+enum Phase {
+    Preparing,
+    Ready,
+    Submitting,
+    Polling,
+    Completed,
+    Failed,
 }
 
-struct Reconciled {
-    kept: Vec<PathBuf>,
+#[derive(Clone, Serialize, Deserialize)]
+struct Manifest {
+    id: String,
+    event: PostDownloadEvent,
+    settings: ConnectorSettings,
+    files: Vec<Input>,
+    phase: Phase,
+    scan: Option<PathBuf>,
+    #[serde(default)]
+    interrupted_staging: Vec<PathBuf>,
+    command: Option<u64>,
+    result: Option<Value>,
 }
 
-async fn hash_of(path: PathBuf) -> Option<String> {
-    tokio::task::spawn_blocking(move || burrata_core::file_identity::hash_file(&path).ok())
-        .await
-        .ok()
-        .flatten()
+type Identity = (u64, u64);
+
+fn identity(path: &Path) -> Option<Identity> {
+    let _meta = safe_copy::regular(path).ok()??;
+    #[cfg(unix)]
+    {
+        Some(safe_copy::identity(&_meta))
+    }
+    #[cfg(not(unix))]
+    {
+        None
+    }
 }
 
-/// Match each original against the files Lidarr holds by content. A match
-/// moves the library record to Lidarr's copy; when `delete_originals` the
-/// original is removed only after that. Originals without a confirmed match
-/// (and, in delete mode, every one whose record could not be moved) are
-/// returned as kept.
-async fn reconcile_originals(
-    store: &Store,
-    lidarr: &super::LidarrSettings,
-    originals: &[PathBuf],
-    held: &[PathBuf],
-    delete_originals: bool,
-) -> Reconciled {
-    let mut held_files: Vec<(PathBuf, u64, Option<String>)> = Vec::new();
-    for remote in held {
-        let local = lidarr.to_local_path(remote);
-        if let Ok(meta) = tokio::fs::metadata(&local).await {
-            if meta.is_file() {
-                held_files.push((local, meta.len(), None));
-            }
+#[derive(Clone, Serialize, Deserialize)]
+struct Input {
+    job: String,
+    queued: bool,
+    source: PathBuf,
+    original: Option<Identity>,
+    asset: Option<String>,
+    hash: String,
+    staged: Option<PathBuf>,
+    staged_id: Option<Identity>,
+    confirmed: Option<PathBuf>,
+    target_id: Option<Identity>,
+    kept: bool,
+    unresolved: bool,
+    cleanup_failed: bool,
+}
+
+impl Input {
+    fn new(job: &str, path: &Path, row: &Value) -> Self {
+        let queued = !row.is_null();
+        let source = row["source"]
+            .as_str()
+            .map(PathBuf::from)
+            .unwrap_or_else(|| path.into());
+        Self {
+            job: job.into(),
+            queued,
+            original: identity(&source),
+            asset: row["asset"].as_str().map(String::from),
+            hash: row["hash"].as_str().unwrap_or_default().to_owned(),
+            staged: None,
+            staged_id: None,
+            confirmed: None,
+            target_id: None,
+            source,
+            kept: true,
+            unresolved: true,
+            cleanup_failed: false,
         }
     }
-    let mut kept = Vec::new();
-    for original in originals {
-        let asset = store
-            .get_asset_by_path(&original.to_string_lossy())
-            .ok()
-            .flatten();
-        let original_exists = tokio::fs::metadata(original).await.is_ok();
-        let hash = match &asset {
-            Some(asset) if !asset.hash.is_empty() => Some(asset.hash.clone()),
-            _ if original_exists => hash_of(original.clone()).await,
-            _ => None,
+    fn verify_source(&mut self) -> Result<(), String> {
+        let hash = safe_copy::digest(&self.source)?;
+        if self.hash.is_empty() {
+            self.hash = hash;
+            self.asset = None
+        } else if hash != self.hash {
+            return Err("Download content changed".into());
+        }
+        Ok(())
+    }
+    fn staged_ok(&self) -> bool {
+        self.staged.as_ref().is_some_and(|p| {
+            identity(p) == self.staged_id && safe_copy::digest(p).ok().as_ref() == Some(&self.hash)
+        })
+    }
+}
+
+impl Manifest {
+    fn new(event: PostDownloadEvent, settings: ConnectorSettings, files: Vec<Input>) -> Self {
+        Self {
+            id: uuid::Uuid::new_v4().to_string(),
+            event,
+            settings,
+            files,
+            phase: Phase::Preparing,
+            scan: None,
+            interrupted_staging: Vec::new(),
+            command: None,
+            result: None,
+        }
+    }
+    fn save(&self, store: &Store, done: bool) -> Result<(), String> {
+        let jobs = self
+            .files
+            .iter()
+            .filter(|f| f.queued)
+            .map(|f| f.job.as_str())
+            .collect::<Vec<_>>();
+        store
+            .checkpoint_handoff(
+                &self.id,
+                &jobs,
+                &serde_json::to_string(self).map_err(|_| "Invalid import manifest")?,
+                done,
+            )
+            .map_err(|_| "Could not checkpoint import. Files retained.".into())
+    }
+    fn terminal(&self) -> bool {
+        matches!(self.phase, Phase::Completed | Phase::Failed)
+    }
+    fn plan_stage(&mut self) -> Result<(), String> {
+        let sources = self
+            .files
+            .iter()
+            .map(|f| f.source.clone())
+            .collect::<Vec<_>>();
+        let dir = common_dir(&sources).ok_or("No common source directory")?;
+        let base = if self.settings.lidarr.staging_folder.is_empty() {
+            dir.as_path()
+        } else {
+            Path::new(&self.settings.lidarr.staging_folder)
         };
-        let size = tokio::fs::metadata(original).await.ok().map(|m| m.len());
-        let mut confirmed: Option<PathBuf> = None;
-        if let Some(hash) = &hash {
-            for (path, len, cached) in held_files.iter_mut() {
-                if size.is_some_and(|size| size != *len) {
-                    continue;
+        let private = base.join(format!("burrata-handoff-{}", uuid::Uuid::new_v4()));
+        if let Some(prior)=self.scan.take(){
+            self.interrupted_staging.push(prior);
+        }
+        let scan=private.join(dir.file_name().unwrap_or_else(||std::ffi::OsStr::new("album")));
+        for f in &mut self.files{
+            f.staged=Some(scan.join(f.source.strip_prefix(&dir).map_err(|_|"Invalid album path")?));
+        }
+        self.scan=Some(scan);
+        Ok(())
+    }
+    fn stage(mut self) -> Result<Self, String> {
+        let private=self.scan.as_ref().and_then(|p|p.parent()).ok_or("Missing scan plan")?;
+        let base=private.parent().ok_or("Missing staging directory")?;
+        safe_copy::directory(base,true)?;
+        let mut builder = fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder
+            .create(&private)
+            .map_err(|_| "Could not reserve private staging")?;
+        safe_copy::sync_dir(base)?;
+        for f in &mut self.files {
+            f.verify_source()?;
+            let target=f.staged.as_ref().ok_or("Missing staging target")?;
+            if !safe_copy::copy(&f.source, target, &f.hash)? {
+                return Err("Occupied handoff path".into());
+            }
+            f.staged_id = identity(target);
+        }
+        self.phase = Phase::Ready;
+        Ok(self)
+    }
+    fn scan_is_exclusive(&self)->bool{
+        let Some(scan)=self.scan.as_ref() else{return false};
+        if safe_copy::directory(scan,false).is_err() || !self.files.iter().all(Input::staged_ok){return false}
+        let mut pending=vec![scan.clone()];
+        while let Some(dir)=pending.pop(){
+            let Ok(entries)=fs::read_dir(dir) else{return false};
+            for entry in entries{
+                let Ok(entry)=entry else{return false};
+                let Ok(kind)=entry.file_type() else{return false};
+                let path=entry.path();
+                if kind.is_dir() && self.files.iter().any(|f|f.staged.as_ref().is_some_and(|p|p.starts_with(&path))){
+                    pending.push(path)
+                }else if !kind.is_file() || !self.files.iter().any(|f|f.staged.as_ref()==Some(&path)){
+                    return false
                 }
-                if cached.is_none() {
-                    *cached = Some(hash_of(path.clone()).await.unwrap_or_default());
-                }
-                if cached.as_deref() == Some(hash.as_str()) {
-                    confirmed = Some(path.clone());
+            }
+        }
+        true
+    }
+
+    fn clean_stage(&self) -> bool {
+        let Some(root) = self.scan.as_ref().and_then(|s| s.parent()) else {
+            return false;
+        };
+        let mut clean = true;
+        for file in &self.files {
+            let Some(path) = file.staged.as_ref().filter(|p| p.starts_with(root)) else {
+                return false;
+            };
+            if matches!(safe_copy::regular(path), Ok(None)) {
+                continue;
+            }
+            let backed = safe_copy::digest(&file.source).ok().as_ref() == Some(&file.hash)
+                || file
+                    .confirmed
+                    .as_ref()
+                    .is_some_and(|p| safe_copy::digest(p).ok().as_ref() == Some(&file.hash));
+            if !backed
+                || file.staged_id.is_none()
+                || !file.staged_ok()
+                || fs::remove_file(path).is_err()
+            {
+                clean = false;
+                continue;
+            }
+            for parent in path.ancestors().skip(1).take_while(|p| p.starts_with(root)) {
+                if fs::remove_dir(parent).is_err() {
                     break;
                 }
             }
         }
-        let mut relocated = confirmed.is_some();
-        if let (Some(target), Some(asset)) = (&confirmed, &asset) {
-            relocated = store
-                .commit_download_move(
-                    &asset.id,
-                    &asset.hash,
-                    &original.to_string_lossy(),
-                    &target.to_string_lossy(),
-                )
-                .is_ok();
-        }
-        if delete_originals {
-            if relocated && original_exists {
-                let _ = tokio::fs::remove_file(original).await;
-            } else if !relocated && original_exists {
-                kept.push(original.clone());
-            }
-        }
+        clean && !root.try_exists().unwrap_or(true)
     }
-    Reconciled { kept }
 }
 
-struct StagedAlbum {
-    /// Hand-over folder for this job, removed afterwards.
-    job_dir: PathBuf,
-    /// The album folder inside it, which Lidarr is told to scan.
-    scan_dir: PathBuf,
+fn temporary_path(path:&Path)->bool{
+    path.components().any(|part|{
+        let name=part.as_os_str().to_string_lossy();
+        name.starts_with("burrata-handoff-") || name==".burrata-staging"
+    })
 }
 
-/// Copy an album into the configured staging folder when it is not already
-/// there. `None` when no staging folder is set or the album is already in it.
-async fn stage_for_lidarr(
-    lidarr: &super::LidarrSettings,
-    dir: &Path,
-    paths: &[PathBuf],
-    job_id: &str,
-) -> Result<Option<StagedAlbum>, String> {
-    if lidarr.staging_folder.is_empty() {
-        return Ok(None);
+fn extra_target(m: &Manifest, file: &Input) -> Result<PathBuf, String> {
+    let extras = Path::new(&m.settings.extras_folder);
+    if file.source.starts_with(extras) {
+        return Ok(file.source.clone());
     }
-    let staging = Path::new(&lidarr.staging_folder);
-    if dir.starts_with(staging) {
-        return Ok(None);
-    }
-    let safe_job: String = job_id
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
-        .collect();
-    let album_name = dir
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "album".into());
-    let job_dir = staging.join(format!("burrata-{safe_job}"));
-    let scan_dir = job_dir.join(&album_name);
-    let result: Result<(), String> = async {
-        for source in paths {
-            let relative: PathBuf = source
-                .strip_prefix(dir)
-                .map_err(|_| "A downloaded file is outside the album folder".to_string())?
-                .components()
-                .filter(|c| matches!(c, Component::Normal(_)))
-                .collect();
-            let target = scan_dir.join(&relative);
-            if let Some(parent) = target.parent() {
-                tokio::fs::create_dir_all(parent).await.map_err(|e| {
-                    format!("Could not create the Lidarr staging folder: {}", e.kind())
-                })?;
-            }
-            tokio::fs::copy(source, &target).await.map_err(|e| {
-                format!(
-                    "Could not copy into the Lidarr staging folder: {}",
-                    e.kind()
-                )
-            })?;
+    let staging = &m.settings.lidarr.staging_folder;
+    let relative = if !staging.is_empty() && file.source.starts_with(staging) {
+        file.source
+            .strip_prefix(staging)
+            .map_err(|_| "Invalid extras path")?
+    } else {
+        Path::new(file.source.file_name().ok_or("Missing track name")?)
+    };
+    let wanted = extras.join(relative);
+    if temporary_path(&wanted){return Err("The extras destination is temporary".into())}
+    safe_copy::directory(wanted.parent().ok_or("Missing extras directory")?, true)?;
+    let stem = wanted
+        .file_stem()
+        .ok_or("Missing track name")?
+        .to_string_lossy();
+    let ext = wanted
+        .extension()
+        .map(|e| format!(".{}", e.to_string_lossy()))
+        .unwrap_or_default();
+    for n in 1..=200 {
+        let target = if n == 1 {
+            wanted.clone()
+        } else {
+            wanted.with_file_name(format!("{stem} ({n}){ext}"))
+        };
+        if safe_copy::regular(&target)?.is_none()
+            && safe_copy::copy(&file.source, &target, &file.hash)?
+        {
+            return Ok(target);
         }
-        Ok(())
+        if safe_copy::digest(&target)? == file.hash {
+            return Ok(target);
+        }
     }
-    .await;
-    if let Err(error) = result {
-        let _ = tokio::fs::remove_dir_all(&job_dir).await;
-        return Err(error);
+    Err("No free extras name".into())
+}
+
+fn verified_pair(file: &Input, target: &Path) -> bool {
+    file.original.is_some()
+        && file.target_id.is_some()
+        && file.original != file.target_id
+        && safe_copy::digest(&file.source).ok().as_ref() == Some(&file.hash)
+        && safe_copy::digest(target).ok().as_ref() == Some(&file.hash)
+        && identity(&file.source) == file.original
+        && identity(target) == file.target_id
+}
+
+fn registered(store: &Store, file: &Input, path: &Path) -> Result<bool, String> {
+    let path = path.to_str().ok_or("Invalid download path")?;
+    let job = store.get_job(&file.job)?;
+    Ok(job.state == "completed"
+        && job.output_path.as_deref() == Some(path)
+        && store.get_asset_by_path(path)?.is_some_and(|a| {
+            Some(&a.id) == file.asset.as_ref()
+                && a.hash == file.hash
+                && a.path == path
+                && a.track.provenance["publicationJobId"] == file.job
+        }))
+}
+
+fn reconcile_file(
+    store: &Store,
+    m: &Manifest,
+    i: usize,
+    held: &[PathBuf],
+    lidarr: bool,
+    extras: bool,
+) -> Result<Input, String> {
+    let mut file = m.files[i].clone();
+    file.unresolved = true;
+    file.cleanup_failed = false;
+    // Crash after commit: never delete a name which may have since been reused.
+    if let Some(path) = &file.confirmed {
+        if file.asset.is_some()
+            && registered(store, &file, path)?
+            && safe_copy::digest(path)? == file.hash
+        {
+            file.kept = !matches!(safe_copy::regular(&file.source), Ok(None));
+            file.cleanup_failed = file.kept && path != &file.source;
+            file.unresolved = false;
+            return Ok(file);
+        }
     }
-    Ok(Some(StagedAlbum { job_dir, scan_dir }))
+    file.confirmed=None;
+    file.target_id=None;
+    file.verify_source()?;
+    let target = if extras {
+        extra_target(m, &file)?
+    } else if lidarr {
+        let size = fs::metadata(&file.source)
+            .map_err(|_| "Missing download")?
+            .len();
+        let Some(path) = held.iter().find(|p| {
+            safe_copy::regular(p)
+                .ok()
+                .flatten()
+                .is_some_and(|meta| meta.len() == size)
+                && !m
+                    .files
+                    .iter()
+                    .any(|f| f.source == **p || (f.original.is_some() && f.original == identity(p)))
+                && safe_copy::digest(p).ok().as_ref() == Some(&file.hash)
+        }) else {
+            return Ok(file);
+        };
+        path.clone()
+    } else {
+        file.source.clone()
+    };
+    file.confirmed = Some(target.clone());
+    file.target_id = identity(&target);
+    file.unresolved = false;
+    if target == file.source
+        || m.settings.lidarr.import_mode == ImportMode::Copy
+        || m.phase != Phase::Completed
+    {
+        return Ok(file);
+    }
+    file.unresolved = true;
+    let Some(asset) = &file.asset else {
+        return Ok(file);
+    };
+    if !file.queued
+        || file.source.components().any(|c|matches!(c,Component::ParentDir))
+        || !registered(store, &file, &file.source)?
+        || !verified_pair(&file, &target)
+        || m.files
+            .iter()
+            .any(|f| f.original == file.target_id || f.staged_id == file.target_id)
+    {
+        return Ok(file);
+    }
+    let _permit = store.try_library_write()?;
+    fs::File::open(&target)
+        .and_then(|f| f.sync_all())
+        .map_err(|_| "Could not flush destination")?;
+    safe_copy::sync_dir(target.parent().ok_or("Missing destination folder")?)?;
+    let mut intent = m.clone();
+    intent.files[i] = file.clone();
+    intent.save(store, false)?;
+    if !verified_pair(&file, &target) {
+        return Ok(file);
+    }
+    if store
+        .commit_import_move(
+            asset,
+            &file.hash,
+            file.source.to_str().ok_or("Invalid source")?,
+            target.to_str().ok_or("Invalid destination")?,
+            &file.job,
+        )
+        .is_err()
+    {
+        return Ok(file);
+    }
+    file.unresolved = false;
+    file.cleanup_failed = true;
+    if registered(store, &file, &target).unwrap_or(false)
+        && verified_pair(&file, &target)
+        && fs::remove_file(&file.source).is_ok()
+    {
+        file.kept = false;
+        file.cleanup_failed = false;
+    }
+    Ok(file)
 }
 
 /// Deepest folder containing every path.
@@ -534,128 +930,35 @@ fn common_dir(paths: &[PathBuf]) -> Option<PathBuf> {
     (!dir.as_os_str().is_empty()).then_some(dir)
 }
 
-/// Move or copy loose tracks into the extras folder, keeping the layout
-/// relative to the staging folder when the file is under it. Nothing already
-/// in the extras folder is ever replaced: a different file with the same name
-/// gets a numbered name, an identical one is reused. A source is removed only
-/// after its copy is verified and its library record points at the copy.
-async fn place_extras(
-    store: &Store,
-    settings: &ConnectorSettings,
-    paths: &[PathBuf],
-) -> Result<Vec<PathBuf>, String> {
-    let extras = Path::new(&settings.extras_folder);
-    let staging = (!settings.lidarr.staging_folder.is_empty())
-        .then(|| Path::new(&settings.lidarr.staging_folder));
-    let mut placed = Vec::new();
-    for source in paths {
-        let relative: PathBuf = staging
-            .and_then(|s| source.strip_prefix(s).ok())
-            .unwrap_or_else(|| Path::new(source.file_name().unwrap_or_default()))
-            .components()
-            .filter(|c| matches!(c, Component::Normal(_)))
-            .collect();
-        if relative.as_os_str().is_empty() {
-            return Err("A downloaded file has no usable name".into());
-        }
-        let wanted = extras.join(relative);
-        if let Some(parent) = wanted.parent() {
-            tokio::fs::create_dir_all(parent)
-                .await
-                .map_err(|e| format!("Could not create the extras folder: {}", e.kind()))?;
-        }
-        let target = publish_without_replacing(source, &wanted).await?;
-        if settings.lidarr.import_mode == ImportMode::Move {
-            let moved = match store.get_asset_by_path(&source.to_string_lossy()) {
-                Ok(Some(asset)) => store
-                    .commit_download_move(
-                        &asset.id,
-                        &asset.hash,
-                        &source.to_string_lossy(),
-                        &target.to_string_lossy(),
-                    )
-                    .map_err(|error| {
-                        let (burrata_store::storage::DownloadMoveCommitError::Rejected(m)
-                        | burrata_store::storage::DownloadMoveCommitError::Uncertain(m)) = error;
-                        format!("Could not update the library record: {m}")
-                    }),
-                _ => Ok(()),
-            };
-            match moved {
-                Ok(()) => {
-                    let _ = tokio::fs::remove_file(source).await;
-                }
-                // The copy is in place but the record still names the source:
-                // keep the source so the library entry stays playable.
-                Err(message) => return Err(message),
-            }
-        }
-        placed.push(target);
-    }
-    Ok(placed)
-}
-
-/// Copy `source` to `wanted` (or `wanted` with " (2)", " (3)", ... before the
-/// extension) without replacing anything, verifying the bytes. An existing
-/// file with identical content is reused. Returns the final path.
-async fn publish_without_replacing(source: &Path, wanted: &Path) -> Result<PathBuf, String> {
-    let source_hash = hash_of(source.to_path_buf())
-        .await
-        .ok_or("Could not read the downloaded file")?;
-    let stem = wanted
-        .file_stem()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let extension = wanted
-        .extension()
-        .map(|e| format!(".{}", e.to_string_lossy()));
-    for attempt in 1..=200u32 {
-        let candidate = if attempt == 1 {
-            wanted.to_path_buf()
-        } else {
-            wanted.with_file_name(format!(
-                "{stem} ({attempt}){}",
-                extension.as_deref().unwrap_or("")
-            ))
-        };
-        // Reserve the name atomically; an existing file is never opened for
-        // writing.
-        match tokio::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&candidate)
-            .await
-        {
-            Ok(file) => {
-                drop(file);
-                let copied = tokio::fs::copy(source, &candidate).await;
-                let verified = copied.is_ok()
-                    && hash_of(candidate.clone()).await.as_deref() == Some(source_hash.as_str());
-                if !verified {
-                    let _ = tokio::fs::remove_file(&candidate).await;
-                    return Err("Could not write a verified copy to the extras folder".into());
-                }
-                return Ok(candidate);
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                if hash_of(candidate.clone()).await.as_deref() == Some(source_hash.as_str()) {
-                    return Ok(candidate);
-                }
-            }
-            Err(error) => {
-                return Err(format!(
-                    "Could not write to the extras folder: {}",
-                    error.kind()
-                ))
-            }
-        }
-    }
-    Err("Could not find a free name in the extras folder".into())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn checked_pair_rejects_same_content_replacement_and_links(){
+        let dir=std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        fs::create_dir(&dir).unwrap();
+        let src=dir.join("source");
+        let dst=dir.join("target");
+        fs::write(&src,b"audio").unwrap();
+        fs::write(&dst,b"audio").unwrap();
+        let mut input=Input::new("job",&src,&Value::Null);
+        input.verify_source().unwrap();
+        input.target_id=identity(&dst);
+        assert!(verified_pair(&input,&dst));
+        fs::rename(&dst,dir.join("old")).unwrap();
+        fs::write(&dst,b"audio").unwrap();
+        assert!(!verified_pair(&input,&dst));
+        fs::remove_file(&dst).unwrap();
+        fs::hard_link(&src,&dst).unwrap();
+        input.target_id=identity(&dst);
+        assert!(!verified_pair(&input,&dst));
+        fs::remove_file(&dst).unwrap();
+        std::os::unix::fs::symlink(&src,&dst).unwrap();
+        assert!(!verified_pair(&input,&dst));
+        assert_eq!(fs::read(src).unwrap(),b"audio");
+    }
 
     #[test]
     fn common_dir_is_the_album_folder() {
