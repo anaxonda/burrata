@@ -435,7 +435,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import LibrarySidebar from "./LibrarySidebar.svelte";
   import PhoneTabs from "./PhoneTabs.svelte";
   import PhoneRecentlyPlayed from "./PhoneRecentlyPlayed.svelte";
-  import { dragToDismiss, swipeUp, touchGestures } from "./lib/touch-gestures";
+  import { dragToDismiss, pullToRefresh, swipeUp, touchGestures } from "./lib/touch-gestures";
   import { isPhone } from "./lib/phone.svelte";
   import { armPageBack, installBackStack, pushLayer } from "./lib/back-stack";
   import AddRadioStationDialog from "./AddRadioStationDialog.svelte";
@@ -10374,6 +10374,25 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     try { await partyTool("party_block_guest", { guestId, removeQueued: true }); setNotice(`Blocked ${name}`); }
     catch (failure) { setNotice(safePreviewError(failure)); }
   }
+  // Pull to refresh on the long lists (Library, playlists, History).
+  let pullRefreshing = $state(false);
+  async function refreshCurrentList() {
+    if (pullRefreshing || busy > 0) return;
+    pullRefreshing = true;
+    try {
+      if (view === "history") await loadHistory();
+      else if (view === "library" || view === "collections" || view === "favorites") { await refreshCollections(); await loadLocalPage(); }
+      setNotice("Refreshed");
+    } catch (failure) { setNotice(safePreviewError(failure)); }
+    finally { pullRefreshing = false; }
+  }
+  $effect(() => {
+    if (!phone || startupPending) return;
+    const main = document.querySelector<HTMLElement>("main#main-content");
+    if (!main) return;
+    const action = pullToRefresh(main, { onRefresh: refreshCurrentList, enabled: () => !phoneMoreOpen && !showFullNowPlaying && (view === "library" || view === "history" || view === "collections" || view === "favorites") });
+    return () => action.destroy();
+  });
   /** One history entry per open sheet, so the back gesture closes the top sheet first. */
   function backLayer(open: () => boolean, close: () => void) {
     $effect(() => {

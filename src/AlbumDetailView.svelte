@@ -258,6 +258,15 @@
       }
     }
   }
+  /** Phone: Shuffle next to Play in the sticky bar. */
+  async function shuffleAlbum() {
+    localActionStatus = "";
+    try {
+      const actionTracks = [...(loudnessAlbumResource ? loudnessPlaybackTracks : await resolveActionTracks())];
+      for (let i = actionTracks.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [actionTracks[i], actionTracks[j]] = [actionTracks[j]!, actionTracks[i]!]; }
+      await onPlayAlbum(actionTracks, loudnessAlbumResource);
+    } catch (failure) { if (!destroyed) localActionStatus = `Could not shuffle album: ${failure instanceof Error ? failure.message : String(failure)}`; }
+  }
   async function queueAlbum() {
     localActionStatus = "";
     try {
@@ -348,6 +357,10 @@
       {/if}
     {/snippet}
   </ArtistBanner>
+  <div class="phone-sticky-actions" role="group" aria-label="Play album">
+    <button type="button" class="primary" disabled={actionTrackCount < 1 || loading} onclick={() => void playAlbum()}>Play</button>
+    <button type="button" disabled={actionTrackCount < 1 || loading} onclick={() => void shuffleAlbum()}>Shuffle</button>
+  </div>
   {#if albumTracks[0]?.album}<NoteCard kind="album" label={metadata.title} args={{ trackId: albumTracks[0].id }} heading="Album note" addLabel="Add album note" />{/if}
   <h2 class="album-tracks-title">Tracks <span>{visibleCount}</span></h2>
   <div class="track-controls sticky-toolbar compact-track-filter-bar">
@@ -389,6 +402,7 @@
   @media(max-width:620px){.album-detail{padding:.7rem}.hero-actions > button{padding:.4rem .5rem}.track-controls{width:100%}.track-controls input{flex:1;min-width:0}.menu-content{max-width:calc(100vw - 1.4rem)}}
   .album-detail{container-name:album-detail;container-type:inline-size}
   .album-detail > :global(.album-hero:has(.album-menu[open])) { z-index: 5; }
+  .phone-sticky-actions { display: none; }
   .album-detail.owns-scroll { --album-top-inset: 1rem; padding-block-start: 0; }
   .album-detail.owns-scroll > :global(.album-hero) { margin-block-start: var(--album-top-inset); }
   @media(max-width:620px) { .album-detail.owns-scroll { --album-top-inset: .7rem; } }

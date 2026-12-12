@@ -210,4 +210,8 @@
   .tabs button { min-height: 56px; border: 0; border-radius: 0; background: transparent; color: inherit; opacity: 0.7; font-weight: 600; }
   .tabs button.active { color: #e879f9; opacity: 1; box-shadow: inset 0 2px 0 #e879f9; }
   button { min-height: 2.4rem; }
+  @media (prefers-color-scheme: light) {
+    .party-guest { --text: #1a1d1b; --bg: #f6f6f3; }
+    .tabs, .mini { border-top-color: rgba(0,0,0,.14); }
+  }
 </style>
