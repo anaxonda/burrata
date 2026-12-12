@@ -164,10 +164,13 @@ async fn start_embedded(app: tauri::AppHandle) -> Result<(), String> {
                 if !allowed.iter().any(|o| payload.url().origin().ascii_serialization() == *o) {
                     return;
                 }
-                let (fresh, _) = web.invites.issue(burrata_daemon::web::Role::Owner, Duration::from_secs(120), false);
+                let (fresh, _) = web.invites.issue(burrata_daemon::web::Role::Owner, Duration::from_secs(60), false);
+                let page_origin = payload.url().origin().ascii_serialization();
                 let _ = window.eval(format!(
                     r#"(function () {{
   try {{
+    // Bind to the exact document that finished loading: top frame, same origin.
+    if (window.top !== window || location.origin !== "{page_origin}") return;
     var s = new XMLHttpRequest(); s.open("GET", "/v1/web/session", false); s.send();
     if (s.status === 200) {{ sessionStorage.removeItem("burrata-repair"); return; }}
     if (sessionStorage.getItem("burrata-repair") === "1") return;
