@@ -1626,6 +1626,7 @@ describe("ArtistPage", () => {
     await settle();
     const card = target.querySelector(".release-list article")!;
     const editionSelect = target.querySelector<HTMLSelectElement>('[aria-label="Edition of Shared Album"]')!;
+    expect(editionSelect.closest("label")?.textContent).toContain("Choose edition");
     editionSelect.value = first.sourceUrl; editionSelect.dispatchEvent(new Event("change", { bubbles: true })); await settle();
     card.querySelector<HTMLButtonElement>('.release-actions button[aria-expanded="false"]')!.click();
     await settle();
@@ -2108,10 +2109,12 @@ describe("ArtistPage", () => {
     expect(getReleaseEditions).not.toHaveBeenCalled();
     [...target.querySelectorAll<HTMLButtonElement>(".release-actions button")].find(button => button.textContent?.trim() === "Tracks")!.click(); await settle();
     expect(getReleaseEditions).not.toHaveBeenCalled();
+    expect(target.querySelector(".edition-discovery button")?.textContent).toBe("Check editions");
+    expect(target.textContent).not.toContain("Choose edition");
     target.querySelector<HTMLButtonElement>(".edition-discovery button")!.click(); await settle();
     expect(getReleaseEditions).toHaveBeenCalledTimes(1);
-    const select = target.querySelector<HTMLSelectElement>('[aria-label="Edition of Lazy Album"]')!;
-    select.value = edition.sourceUrl; select.dispatchEvent(new Event("change", { bubbles: true })); await settle();
+    expect(target.querySelector('[aria-label="Edition of Lazy Album"]')).toBeNull();
+    expect(target.querySelector(".edition-discovery button")).toBeNull();
     expect(getReleaseTracks).toHaveBeenCalledWith(edition, ref.artist, expect.any(AbortSignal));
     expect(target.querySelector(".expanded-tracks")?.textContent).toContain("Exact edition track");
   });

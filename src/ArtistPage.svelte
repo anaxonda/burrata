@@ -1296,6 +1296,7 @@
   function selectedEdition(group: { key: string; editions: ArtistReleaseRef[] }): ArtistReleaseRef {
     return group.editions.find(edition => expandedEditionUrl && edition.sourceUrl === expandedEditionUrl)
       ?? group.editions.find(edition => edition.sourceUrl === editionByGroup[group.key])
+      ?? group.editions.find(item => item.release.provider === "musicbrainz" && !isReleaseGroup(item) && item.trackCount !== 0)
       ?? (sharedDiscography ? preferredDisplayEdition(group.editions) : undefined)
       ?? group.editions.find(edition => edition.release.provider === selectedArtist?.artist.provider && isReleaseGroup(edition))
       ?? group.editions.find(edition => edition.release.provider === selectedArtist?.artist.provider)
@@ -1378,6 +1379,14 @@
           warnings: [...new Set([...(previous?.warnings ?? []), ...page.warnings])],
           loadedPages: (previous?.loadedPages ?? 0) + 1,
         }};
+        // A representative group is not another edition. Keep its tracks
+        // accessible when the lookup resolves to a single concrete release.
+        const first = releaseEditionPages[groupRef.sourceUrl].items.find(item =>
+          !isReleaseGroup(item) && item.trackCount !== 0 && canUseReleasePlayback(item));
+        if (first && expandedEditionUrl === groupRef.sourceUrl) {
+          expandedEditionUrl = first.sourceUrl;
+          void loadReleaseTracks(first);
+        }
         return true;
       } catch (cause) {
         if (generation === requestGeneration) releaseEditionErrors = { ...releaseEditionErrors, [groupRef.sourceUrl]: message(cause) };
@@ -2266,6 +2275,9 @@
       {#if loadingReleaseOrder}<p class="muted" role="status">Loading remaining releases to order albums…</p>{/if}
       <div class="release-list" class:discography-grid={discographyLayout === "grid"}>{#each releaseGroups as group (group.key)}
         {@const release = selectedEdition(group)}
+        {@const concreteEditions = group.editions.filter(item => !isReleaseGroup(item) && canUseReleasePlayback(item) && item.trackCount !== 0)}
+        {@const versions = concreteEditions.some(item => item.release.provider === "musicbrainz")
+          ? concreteEditions : group.editions.filter(item => isReleaseGroup(item) || concreteEditions.includes(item))}
         {@const editionProviders = [...new Set(group.editions.map(edition => edition.release.provider))]}
         {@const sharedRow = sharedDiscography && editionProviders.length > 1}
         {@const displayEdition = sharedRow ? preferredDisplayEdition(group.editions) ?? release : release}
@@ -2302,13 +2314,13 @@
               release.label, release.format ?? release.primaryType, release.catalogNumber,
               release.trackCount == null ? null : `${release.trackCount} ${release.trackCount === 1 ? "track" : "tracks"}`,
               ownership.label(release.sourceUrl),
-              group.editions.length > 1 ? `${group.editions.length} versions · ${editionProviders.length} ${editionProviders.length === 1 ? "source" : "sources"}` : null,
+              versions.length > 1 ? `${versions.length} versions · ${editionProviders.length} ${editionProviders.length === 1 ? "source" : "sources"}` : null,
             ].filter(Boolean).join(" · ")}</small>
           {/snippet}
           {#snippet menu()}
-            {#if group.editions.length > 1}
+            {#if versions.length > 1}
               {@const creditNoteId = group.partialCreditTrackCount ? `edition-credit-note-${encodeURIComponent(group.key)}` : undefined}
-              <label class="edition-select">Choose a version
+              <label class="edition-select">{concreteEditions.length > 1 ? "Choose edition" : "Choose a source"}
                 <select value={release.sourceUrl} aria-describedby={creditNoteId} onchange={(event) => {
                   const sourceUrl = event.currentTarget.value;
                   const chosen = group.editions.find(item => item.sourceUrl === sourceUrl);
@@ -2319,7 +2331,7 @@
                     void loadReleaseTracks(chosen);
                   }
                 }} aria-label={`Edition of ${release.title}`}>
-                  {#each group.editions as edition (edition.sourceUrl)}<option value={edition.sourceUrl}>{isReleaseGroup(edition) ? "MusicBrainz release group · representative" : `${providerLabel(edition.release.provider)} · ${edition.releaseDate ?? edition.year ?? "Year unknown"}${splitAlbumEdition(edition.title).label ? ` · ${splitAlbumEdition(edition.title).label}` : ""}${edition.country ? ` · ${territoryLabel(edition.country)}` : ""}${edition.format ? ` · ${edition.format}` : ""}${edition.catalogNumber ? ` · ${edition.catalogNumber}` : ""}`}{ownership.label(edition.sourceUrl) ? ` · ${ownership.label(edition.sourceUrl)}` : ""}</option>{/each}
+                  {#each versions as edition (edition.sourceUrl)}<option value={edition.sourceUrl}>{isReleaseGroup(edition) ? "MusicBrainz release group · representative" : `${providerLabel(edition.release.provider)} · ${edition.releaseDate ?? edition.year ?? "Year unknown"}${splitAlbumEdition(edition.title).label ? ` · ${splitAlbumEdition(edition.title).label}` : ""}${edition.country ? ` · ${territoryLabel(edition.country)}` : ""}${edition.format ? ` · ${edition.format}` : ""}${edition.catalogNumber ? ` · ${edition.catalogNumber}` : ""}`}{ownership.label(edition.sourceUrl) ? ` · ${ownership.label(edition.sourceUrl)}` : ""}</option>{/each}
                 </select>
               </label>
               {#if group.partialCreditTrackCount}
@@ -2349,7 +2361,7 @@
             {#if (onAddAlbumToPlaylist || onSaveAlbumToLibrary) && albumSaveState[release.sourceUrl]}<p class={`notice album-save-status ${albumSaveState[release.sourceUrl].status === "error" ? "error" : ""}`} aria-live="polite">{albumSaveState[release.sourceUrl].message}</p>{/if}
           {/snippet}
           {#snippet tracks()}
-            {#if group.editions.find(isReleaseGroup) && getReleaseEditions}{@const groupRef = group.editions.find(isReleaseGroup)!}{@const editionControl = editionDiscoveryControl(Boolean(releaseEditionPages[groupRef.sourceUrl]), Boolean(releaseEditionPages[groupRef.sourceUrl]?.nextCursor), group.editions.filter(edition => !isReleaseGroup(edition)).length)}<div class="edition-discovery">{#if editionControl === "choose"}<button class="secondary" onclick={() => void loadReleaseEditions(groupRef)} disabled={loadingReleaseEditions[groupRef.sourceUrl]}>{loadingReleaseEditions[groupRef.sourceUrl] ? "Loading editions…" : "Choose edition"}</button>{:else if editionControl === "more"}<button class="secondary" onclick={() => void loadReleaseEditions(groupRef, releaseEditionPages[groupRef.sourceUrl].nextCursor)} disabled={loadingReleaseEditions[groupRef.sourceUrl]}>More editions</button>{:else if editionControl === "done"}<p class="muted" role="status">All available editions loaded.</p>{/if}{#if releaseEditionErrors[groupRef.sourceUrl]}<p class="notice error" role="alert">Could not load editions.</p>{/if}{#if releaseEditionPages[groupRef.sourceUrl]?.warnings.length}<p class="notice">Some editions are unavailable.</p>{/if}</div>{/if}
+            {#if group.editions.find(isReleaseGroup) && getReleaseEditions}{@const groupRef = group.editions.find(isReleaseGroup)!}{@const editionControl = editionDiscoveryControl(Boolean(releaseEditionPages[groupRef.sourceUrl]), Boolean(releaseEditionPages[groupRef.sourceUrl]?.nextCursor), concreteEditions.length)}<div class="edition-discovery">{#if editionControl === "check"}<button class="secondary" onclick={() => void loadReleaseEditions(groupRef)} disabled={loadingReleaseEditions[groupRef.sourceUrl]}>{loadingReleaseEditions[groupRef.sourceUrl] ? "Loading editions…" : "Check editions"}</button>{:else if editionControl === "more"}<button class="secondary" onclick={() => void loadReleaseEditions(groupRef, releaseEditionPages[groupRef.sourceUrl].nextCursor)} disabled={loadingReleaseEditions[groupRef.sourceUrl]}>More editions</button>{:else if editionControl === "done"}<p class="muted" role="status">All available editions loaded.</p>{/if}{#if releaseEditionErrors[groupRef.sourceUrl]}<p class="notice error" role="alert">Could not load editions.</p>{/if}{#if releaseEditionPages[groupRef.sourceUrl]?.warnings.length}<p class="notice">Some editions are unavailable.</p>{/if}</div>{/if}
             {#if !loadingRelease[release.sourceUrl] && (releaseTrackCache[release.sourceUrl] ?? []).length}
               {@const sourceTracks = releaseTrackCache[release.sourceUrl] ?? []}
               {@const currentReleaseIndex = currentAlbumIndex(playingTrack, sourceTracks, playingEditionViews(playbackEditions, release))}
