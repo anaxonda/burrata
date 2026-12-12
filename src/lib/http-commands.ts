@@ -18,6 +18,8 @@
  * `null` arguments are dropped before sending (a Tauri `Option` and an absent
  * JSON property mean the same).
  */
+import { PARITY_COMMAND_TOOLS, PARITY_EMPTY_RESULTS, PARITY_LOCAL_COMMANDS } from "./http-commands-parity";
+
 export interface ToolMapping {
   tool: string;
   /** Rewrite UI arguments into the tool's arguments (default: verbatim). */
@@ -28,7 +30,7 @@ export interface ToolMapping {
 }
 
 /** Commands the web client answers itself (never sent to the server). */
-export const WEB_LOCAL_COMMANDS: readonly string[] = ["open_external_url"];
+export const WEB_LOCAL_COMMANDS: readonly string[] = ["open_external_url", ...PARITY_LOCAL_COMMANDS];
 
 /**
  * Background refreshes the shell fires at startup that mean nothing in a
@@ -44,6 +46,7 @@ export const WEB_EMPTY_RESULTS: Readonly<Record<string, unknown>> = Object.freez
   sync_playlists: { synchronized: 0, warnings: [] },
   // The server's downloads are listed by the server downloads panel (with their import status), not as local jobs.
   list_jobs: [],
+  ...PARITY_EMPTY_RESULTS,
 });
 
 /** UI commands that are also registry tools with the UI's own shapes. */
@@ -178,6 +181,8 @@ export const COMMAND_TOOLS: Readonly<Record<string, ToolMapping>> = Object.freez
   // The tools wrap the stations in `{stations}`; the UI reads the array.
   get_radio_stations: { tool: "list_radio_stations", shape: "adapted", result: field("stations") },
   search_radio_stations: { tool: "search_radio_stations", shape: "adapted", result: field("stations") },
+  // Web player parity (item 74): kept in its own module.
+  ...PARITY_COMMAND_TOOLS,
 });
 
 /**

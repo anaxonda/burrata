@@ -3,7 +3,7 @@
 import { mount, tick, unmount } from "../node_modules/svelte/src/index-client.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 const { callMock } = vi.hoisted(() => ({ callMock: vi.fn() }));
-vi.mock("./lib/api", () => ({ call: callMock, desktop: () => true }));
+vi.mock("./lib/api", () => ({ call: callMock, desktop: () => true, supports: () => true }));
 // @ts-expect-error Match the browser runtime used by the direct import above.
 vi.mock("svelte", async () => await import("../node_modules/svelte/src/index-client.js"));
 import PlayingInfo from "./PlayingInfo.svelte";

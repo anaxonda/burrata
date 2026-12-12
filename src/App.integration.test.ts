@@ -24,6 +24,7 @@ vi.mock("./lib/api", () => ({
   desktop: () => mocks.isDesktop,
   capabilities: () => ({ tauri: mocks.isDesktop, fileDialogs: mocks.isDesktop, fileDrop: mocks.isDesktop, assetUrls: mocks.isDesktop, uiBridge: mocks.isDesktop }),
   playable: (url: string) => url,
+  supports: () => mocks.isDesktop,
 }));
 vi.mock("svelte", async () => {
   // @ts-expect-error Match the browser runtime used by the direct import above.

@@ -1,3 +1,4 @@
+import tauriLib from "../../src-tauri/src/lib.rs?raw";
 import commands from "../../crates/burrata-service/data/commands.json";
 import { describe, expect, it } from "vitest";
 import {
@@ -8,6 +9,9 @@ import {
   supportsOnWeb,
   toolFor,
 } from "./http-commands";
+import { DESKTOP_ONLY_BY_REASON, DESKTOP_ONLY_COMMANDS } from "./http-commands-parity";
+import { PARITY_UI_REQUESTS, PARITY_UNSENT } from "./http-commands-parity.fixtures";
+import { WEB_EMPTY_RESULTS } from "./http-commands";
 import { withoutNulls } from "./http-transport";
 
 interface Entry {
@@ -163,7 +167,23 @@ describe("command to tool table", () => {
   });
 
   it("has a recorded UI request for every mapped command", () => {
-    expect(Object.keys(COMMAND_TOOLS).sort()).toEqual(Object.keys(UI_REQUESTS).sort());
+    const parityMapped = Object.keys(PARITY_UI_REQUESTS).filter((command) => !PARITY_UNSENT.has(command));
+    expect(Object.keys(COMMAND_TOOLS).sort()).toEqual([...Object.keys(UI_REQUESTS), ...parityMapped].sort());
+  });
+
+  it.each(Object.keys(PARITY_UI_REQUESTS).filter((command) => !PARITY_UNSENT.has(command)))(
+    "%s: the request the UI sends satisfies the tool's input schema",
+    (command) => {
+      const mapping = toolFor(command)!;
+      const request = PARITY_UI_REQUESTS[command];
+      const sent = withoutNulls(mapping.args ? mapping.args(request) : request);
+      expect(violation(sent, registry.get(mapping.tool)!.inputSchema), JSON.stringify(sent)).toBeNull();
+    },
+  );
+
+  it.each([...PARITY_UNSENT])("%s: is answered in the browser, not sent to a tool", (command) => {
+    expect(supportsOnWeb(command)).toBe(true);
+    expect(toolFor(command)).toBeUndefined();
   });
 
   it.each(Object.keys(UI_REQUESTS))("%s: the request the UI sends satisfies the tool's input schema", (command) => {
@@ -215,8 +235,7 @@ describe("command to tool table", () => {
     expect(missing.every((command) => !supportsOnWeb(command))).toBe(true);
     expect(new Set(CORE_COMMANDS).size).toBe(CORE_COMMANDS.length);
     expect(missing).toEqual([
-      "get_cached_track_album", "list_track_files", "search_tracks", "enrich_search_result",
-      "prepare_search_result_sources", "poll_radio_station", "cache_artwork",
+      "get_cached_track_album", "search_tracks", "enrich_search_result", "prepare_search_result_sources", "poll_radio_station",
     ].sort((a, b) => CORE_COMMANDS.indexOf(a) - CORE_COMMANDS.indexOf(b)));
   });
 
@@ -229,5 +248,91 @@ describe("command to tool table", () => {
   it("never maps prototype keys", () => {
     expect(supportsOnWeb("constructor")).toBe(false);
     expect(supportsOnWeb("__proto__")).toBe(false);
+  });
+});
+
+
+/** The UI's source files (tests, fixtures and typings excluded), as text. */
+const uiSources = import.meta.glob(["../**/*.ts", "../**/*.svelte", "!../**/*.test.ts", "!../**/*.fixtures.ts", "!../**/*.d.ts", "!../lib/http-commands*.ts"], {
+  query: "?raw",
+  import: "default",
+  eager: true,
+}) as Record<string, string>;
+
+/** Every Tauri command the app registers that the UI names as a string literal (the UI calls a command by literal name). */
+function uiCommands(): string[] {
+  const start = tauriLib.indexOf("generate_handler![");
+  const handlers = new Set([...tauriLib.slice(start, tauriLib.indexOf("]", start)).matchAll(/(?:[\w:]+::)?(\w+)\s*,/g)].map((match) => match[1]));
+  const literals = new Set<string>();
+  for (const source of Object.values(uiSources)) {
+    for (const match of source.matchAll(/["'`]([a-z][a-z0-9]*(?:_[a-z0-9]+)+)["'`]/g)) literals.add(match[1]);
+  }
+  return [...handlers].filter((name) => literals.has(name)).sort();
+}
+
+describe("web parity: every UI command is supported on the web or explicitly desktop-only", () => {
+  const commandsOfTheUi = uiCommands();
+
+  it("finds the UI's commands", () => {
+    expect(commandsOfTheUi.length).toBeGreaterThan(300);
+    expect(commandsOfTheUi).toContain("get_current_track_lyrics");
+  });
+
+  it("has no UI command that is neither supported on the web nor listed in DESKTOP_ONLY_COMMANDS", () => {
+    const gaps = commandsOfTheUi.filter((command) => !supportsOnWeb(command) && !DESKTOP_ONLY_COMMANDS.includes(command));
+    // A new UI command must be mapped in http-commands-parity.ts or declared desktop-only with a reason.
+    expect(gaps).toEqual([]);
+  });
+
+  it("does not list a supported or unused command as desktop-only", () => {
+    const wrong = DESKTOP_ONLY_COMMANDS.filter((command) => supportsOnWeb(command) || !commandsOfTheUi.includes(command));
+    expect(wrong).toEqual([]);
+    expect(new Set(DESKTOP_ONLY_COMMANDS).size).toBe(DESKTOP_ONLY_COMMANDS.length);
+    expect(Object.keys(DESKTOP_ONLY_BY_REASON).length).toBeGreaterThan(3);
+  });
+
+  it("never answers a desktop-only command with a tool or an empty result", () => {
+    for (const command of DESKTOP_ONLY_COMMANDS) {
+      expect(toolFor(command), command).toBeUndefined();
+      expect(command in WEB_EMPTY_RESULTS, command).toBe(false);
+    }
+  });
+});
+
+describe("web parity adapters", () => {
+  it("names the shown track for the lyrics tools and drops the app's file path and detection claim", () => {
+    const sent = toolFor("get_current_track_lyrics")!.args!(PARITY_UI_REQUESTS.get_current_track_lyrics);
+    expect(sent).toEqual({
+      visibleTrack: { provider: "musicbrainz", trackId: "t1", trackName: "Song", artistName: "Band", albumName: null, durationSeconds: 200, playbackRange: null, radio: false },
+    });
+  });
+
+  it("maps list_all_track_bookmarks to the bookmark tool, page-capped, and keeps the page shape", () => {
+    const mapping = toolFor("list_all_track_bookmarks")!;
+    expect(mapping.args!(PARITY_UI_REQUESTS.list_all_track_bookmarks)).toMatchObject({ limit: 100, offset: 0 });
+    expect(mapping.result!({ items: [{ id: "b" }], total: 3, hasMore: true })).toEqual({ items: [{ id: "b" }], total: 3 });
+  });
+
+  it("unwraps results the UI reads as plain values", () => {
+    expect(toolFor("add_radio_station")!.result!({ stations: [{ id: "s" }] })).toEqual([{ id: "s" }]);
+    expect(toolFor("delete_track_bookmark")!.result!({ id: "b", deleted: true })).toBe(true);
+    expect(toolFor("start_slskd_search")!.result!({ searchId: "s1" })).toEqual({ id: "s1" });
+    expect(toolFor("get_chart_memberships")!.result!({ memberships: [{ chart: "x" }] })).toEqual([{ chart: "x" }]);
+    expect(toolFor("get_local_waveform_analysis")!.result!({ cached: false })).toBeNull();
+    expect(toolFor("get_local_waveform_analysis")!.result!({ bins: [1] })).toEqual({ bins: [1] });
+    expect(toolFor("start_loudness_analysis")!.result!({ jobId: "j" })).toBe("j");
+    expect(toolFor("render_portable_playlist_export")!.result!({ fileName: "p.m3u8", text: "#EXTM3U" })).toBe("#EXTM3U");
+  });
+
+  it("turns saved-track objects into the ids the tools take", () => {
+    expect(toolFor("add_to_collection")!.args!(PARITY_UI_REQUESTS.add_to_collection)).toEqual({ playlistId: "c1", trackIds: ["t1", "t2"] });
+    expect(toolFor("get_song_radio")!.args!(PARITY_UI_REQUESTS.get_song_radio)).toMatchObject({ trackId: "t1", limit: 25 });
+    expect(toolFor("get_song_radio")!.args!(PARITY_UI_REQUESTS.get_song_radio)).not.toHaveProperty("persist");
+  });
+
+  it("keeps destructive local-only tools off the web", () => {
+    for (const command of ["factory_reset", "reset_application_settings", "clear_playback_history", "restore_backup", "set_network_share"]) {
+      expect(supportsOnWeb(command), command).toBe(false);
+    }
   });
 });

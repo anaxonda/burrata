@@ -57,6 +57,10 @@ pub(super) const NAMES: &[&str] = &[
     "playback_command",
     "session_save",
     "session_get",
+    // Web player parity (item 74): kept in a separate block to merge cleanly.
+    "notes_album_summaries",
+    "get_library_track_membership",
+    "append_playlist_entries",
 ];
 
 const SESSIONS_KEY: &str = "clientSessions.v1";
@@ -541,6 +545,60 @@ pub(super) fn call<'a>(
                         .list_track_files_for_recordings(&ids)
                         .map_err(failed)?,
                 )
+            }
+            "notes_album_summaries" => {
+                let albums = a
+                    .get("albums")
+                    .and_then(Value::as_array)
+                    .ok_or_else(|| CommandError::invalid_argument("albums must be an array"))?;
+                Ok(Value::Array(crate::notes::album_note_summaries(
+                    &ctx.store, albums,
+                )?))
+            }
+            "get_library_track_membership" => {
+                let tracks: Vec<Track> =
+                    parse(a.get("tracks").ok_or_else(|| {
+                        CommandError::invalid_argument("tracks must be an array")
+                    })?)?;
+                let store = ctx.store.clone();
+                let saved =
+                    tokio::task::spawn_blocking(move || store.library_track_membership(&tracks))
+                        .await
+                        .map_err(|_| CommandError::failed("The operation did not finish"))?
+                        .map_err(failed)?;
+                Ok(json!(saved))
+            }
+            "append_playlist_entries" => {
+                let playlist_id = crate::args::str_arg(&a, "playlistId", 300)?;
+                let ids = crate::args::string_array(&a, "trackIds", 500)?;
+                if ids.is_empty() {
+                    return Err(CommandError::invalid_argument("trackIds must not be empty"));
+                }
+                // The app supplies the rule that edits a synced playlist through a personal copy; a headless host edits in place.
+                let edit = ctx.playlist_edit.clone();
+                let _guard = ctx.mutations.lock().await;
+                let mut tracks = Vec::with_capacity(ids.len());
+                for id in &ids {
+                    tracks.push(ctx.store.get_track(id).map_err(failed)?.ok_or_else(|| {
+                        CommandError::new(ErrorCode::NotFound, format!("Track was not found: {id}"))
+                    })?);
+                }
+                let store = ctx.store.clone();
+                let appended = tracks.len();
+                let target = tokio::task::spawn_blocking(move || {
+                    let _writer = store.try_library_write()?;
+                    let target = match edit {
+                        Some(edit) => edit.ensure_editable_collection(&store, &playlist_id)?,
+                        None => playlist_id,
+                    };
+                    store.append_playlist_entries(&target, &tracks)?;
+                    Ok::<String, String>(target)
+                })
+                .await
+                .map_err(|_| CommandError::failed("The operation did not finish"))?
+                .map_err(failed)?;
+                ctx.notify_library();
+                Ok(json!({"playlistId": target, "appended": appended}))
             }
             "notes_markers" => {
                 let rows = a

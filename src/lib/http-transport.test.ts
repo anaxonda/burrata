@@ -63,9 +63,9 @@ describe("HttpTransport.call", () => {
   it("rejects commands without a registry tool without calling the server", async () => {
     const fetchMock = vi.fn();
     const http = new HttpTransport({ fetch: fetchMock });
-    await expect(http.call("create_backup")).rejects.toMatchObject({ code: "UNSUPPORTED_ON_WEB" });
+    await expect(http.call("factory_reset")).rejects.toMatchObject({ code: "UNSUPPORTED_ON_WEB" });
     expect(fetchMock).not.toHaveBeenCalled();
-    expect(http.supports("create_backup")).toBe(false);
+    expect(http.supports("factory_reset")).toBe(false);
     expect(http.supports("list_tracks_page")).toBe(true);
   });
 
@@ -241,7 +241,65 @@ describe("api.supports", () => {
     setTransport(new TauriTransport());
     expect(supports("anything")).toBe(true);
     setTransport(new HttpTransport({ fetch: vi.fn() }));
-    expect(supports("create_backup")).toBe(false);
+    expect(supports("factory_reset")).toBe(false);
     setTransport(new TauriTransport());
+  });
+});
+
+
+describe("HttpTransport web parity commands", () => {
+  const bodies = (fetchMock: ReturnType<typeof vi.fn>) => fetchMock.mock.calls.map((call) => JSON.parse(call[1].body));
+
+  it("sends the shown track to the lyrics tool and a bookmark list by saved track id", async () => {
+    const fetchMock = vi.fn().mockImplementation(async () => reply(envelope({ items: [{ id: "b" }] })));
+    const http = new HttpTransport({ fetch: fetchMock });
+    expect(await http.call("list_track_bookmarks", { track: { id: "t1" } })).toEqual([{ id: "b" }]);
+    await http.call("get_current_track_lyrics", { visibleTrack: { trackName: "S", artistName: "A", durationSeconds: 90, localPath: "/secret.flac" } });
+    expect(bodies(fetchMock)).toEqual([
+      { name: "list_track_bookmarks", arguments: { trackId: "t1", limit: 100 } },
+      { name: "get_lyrics", arguments: { visibleTrack: { trackName: "S", artistName: "A", durationSeconds: 90 } } },
+    ]);
+  });
+
+  it("answers cache_artwork with the URL itself and no request", async () => {
+    const fetchMock = vi.fn();
+    const http = new HttpTransport({ fetch: fetchMock });
+    expect(await http.call("cache_artwork", { url: "https://example.test/a.jpg" })).toBe("https://example.test/a.jpg");
+    expect(await http.call("cancel_playback_resolution", { requestGeneration: 1 })).toBeNull();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("downloads lyrics text and a rendered playlist in the browser instead of a save dialog", async () => {
+    const fetchMock = vi.fn().mockImplementation(async () => reply(envelope({ fileName: "playlist.m3u8", text: "#EXTM3U" })));
+    const download = vi.fn();
+    const http = new HttpTransport({ fetch: fetchMock, download });
+    expect(await http.call("export_current_track_lyrics_text", { text: "la la", sourceHash: "h" })).toEqual({ cancelled: false });
+    expect(await http.call("export_portable_playlist", { collectionId: "c1", options: { purpose: "share" } })).toBe("playlist.m3u8");
+    expect(download.mock.calls).toEqual([["lyrics.txt", "la la"], ["playlist.m3u8", "#EXTM3U"]]);
+    expect(bodies(fetchMock)).toEqual([{ name: "render_portable_playlist_export", arguments: { collectionId: "c1", options: { purpose: "share" } } }]);
+    await expect(http.call("export_current_track_lyrics_text", { text: "  " })).rejects.toBeInstanceOf(WebCallError);
+  });
+
+  it("saves only the settings that changed", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(reply(envelope({ theme: "light", musicDirectory: "/m" })))
+      .mockResolvedValueOnce(reply(envelope({ changed: true })));
+    const http = new HttpTransport({ fetch: fetchMock });
+    await http.call("save_settings", { settings: { theme: "dark", musicDirectory: "/m" } });
+    expect(bodies(fetchMock)).toEqual([
+      { name: "get_settings", arguments: {} },
+      { name: "update_settings", arguments: { settings: { theme: "dark" } } },
+    ]);
+    const unchanged = vi.fn().mockImplementation(async () => reply(envelope({ theme: "dark" })));
+    await new HttpTransport({ fetch: unchanged }).call("save_settings", { settings: { theme: "dark" } });
+    expect(unchanged).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses desktop-only commands with UNSUPPORTED_ON_WEB and reports them unsupported", async () => {
+    const http = new HttpTransport({ fetch: vi.fn() });
+    expect(http.supports("pick_directory")).toBe(false);
+    await expect(http.call("open_in_file_manager", {})).rejects.toMatchObject({ code: "UNSUPPORTED_ON_WEB" });
+    expect(http.supports("get_current_track_lyrics")).toBe(true);
   });
 });

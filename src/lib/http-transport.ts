@@ -33,6 +33,8 @@ export interface HttpTransportOptions {
   onVersion?: (check: { level: "warning" | "error"; message: string }) => void;
   /** Opens a web link (default: `window.open` with noopener). */
   openWindow?: (url: string) => void;
+  /** Saves generated text as a browser download (default: a temporary link). */
+  download?: (fileName: string, text: string) => void;
 }
 
 /** A Tauri `Option` and an absent JSON property mean the same: drop top-level nulls. */
@@ -141,6 +143,8 @@ export class HttpTransport implements Transport {
       (this.options.openWindow ?? ((target: string) => window.open(target, "_blank", "noopener,noreferrer")))(url);
       return undefined as T;
     }
+    const local = await this.callInBrowser(command, args);
+    if (local.handled) return local.value as T;
     if (this.playback) {
       if (command === "playback_command") return (await this.playback.command(args.command as never)) as T;
       if (command === "get_playback_snapshot") return this.playback.snapshot() as T;
@@ -160,6 +164,51 @@ export class HttpTransport implements Transport {
     }
     const result = await this.invoke<unknown>(mapping.tool, withoutNulls(mapping.args ? mapping.args(args) : args));
     return (mapping.result ? mapping.result(result) : result) as T;
+  }
+
+  /**
+   * Commands whose desktop behaviour is a file dialog or a local file: the
+   * browser downloads the document, and a settings save sends only what changed.
+   */
+  private async callInBrowser(command: string, args: Record<string, unknown>): Promise<{ handled: boolean; value?: unknown }> {
+    switch (command) {
+      case "cache_artwork":
+        // There is no artwork folder in a page: the URL itself is the key `assetUrl` loads.
+        return { handled: true, value: String(args.url ?? "") };
+      case "export_current_track_lyrics_text": {
+        const text = String(args.text ?? "");
+        if (!text.trim() || text.length > 131072 || text.includes("\0")) throw new WebCallError("Lyrics text is empty or too large", "INVALID_ARGUMENT");
+        this.saveDownload("lyrics.txt", text);
+        return { handled: true, value: { cancelled: false } };
+      }
+      case "export_portable_playlist": {
+        const rendered = await this.invoke<{ fileName?: string; text: string }>("render_portable_playlist_export", withoutNulls({ collectionId: args.collectionId, options: args.options }));
+        const fileName = rendered.fileName || "playlist.m3u8";
+        this.saveDownload(fileName, rendered.text);
+        return { handled: true, value: fileName };
+      }
+      case "save_settings": {
+        const next = (args.settings ?? {}) as Record<string, unknown>;
+        const current = await this.invoke<Record<string, unknown>>("get_settings", {});
+        const changed = Object.fromEntries(Object.entries(next).filter(([key, value]) => JSON.stringify(current[key]) !== JSON.stringify(value)));
+        if (Object.keys(changed).length) await this.invoke("update_settings", { settings: changed });
+        return { handled: true, value: undefined };
+      }
+      default:
+        return { handled: false };
+    }
+  }
+
+  private saveDownload(fileName: string, text: string): void {
+    if (this.options.download) return this.options.download(fileName, text);
+    const url = URL.createObjectURL(new Blob([text], { type: "text/plain;charset=utf-8" }));
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = fileName;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 0);
   }
 
   private lastVersionMessage = "";
