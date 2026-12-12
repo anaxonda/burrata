@@ -12,11 +12,14 @@ pub mod artwork;
 pub mod backups;
 pub mod ca;
 pub mod chain;
+pub mod credential_file;
 pub mod discovery;
 pub mod dns;
+pub mod embedded;
 pub mod hooks;
 pub mod hosts;
 pub mod http;
+pub mod party;
 pub mod playback;
 pub mod remote;
 pub mod remote_http;
@@ -26,6 +29,7 @@ pub mod stream;
 pub mod tailscale;
 pub mod tls;
 pub mod tokens;
+pub mod version;
 pub mod web;
 
 use burrata_core::event_sink::EventSink;
@@ -74,14 +78,21 @@ pub struct DaemonConfig {
     pub direct_youtube_streams: bool,
     /// Offer this machine's speakers to clients as an output target
     /// (`--no-speakers`, config `speakers: false` turn it off). Needs
-    /// `start_playback` and an audio output device.
+    /// `start_playback` and an audio output device. Turning it off also
+    /// means no playback engine is built: the daemon never opens a local
+    /// audio output and the playback tools answer `UNSUPPORTED`.
     pub speakers: bool,
     /// Built web UI directory served at `/` (`--web-ui`, config `webUi`);
     /// `None` falls back to a packaged `web`/`dist` next to the executable.
     pub web_ui: Option<PathBuf>,
     /// Browser TLS chain and the opt-in plain-HTTP listener (see [`chain`]).
     pub chain: chain::ChainConfig,
-    /// Credential store for source connections; `None` is the OS keyring.
+    /// Encrypted credentials file (`--secrets-file`, config `secretsFile`).
+    /// `None`: the OS keyring when it works, else
+    /// `DATA_DIR/secrets/credentials.enc` (see [`credential_file`]).
+    pub secrets_file: Option<PathBuf>,
+    /// Credential store for source connections; `None` picks one (see
+    /// `secrets_file`).
     /// Tests inject an in-memory one so they never touch the real keyring.
     pub credentials: Option<Arc<dyn burrata_providers::connections::CredentialStore>>,
 }
@@ -108,6 +119,7 @@ impl DaemonConfig {
             speakers: true,
             web_ui: None,
             chain: chain::ChainConfig::default(),
+            secrets_file: None,
             credentials: None,
         }
     }
@@ -166,6 +178,9 @@ pub struct FileConfig {
     /// Do not look for Tailscale.
     #[serde(default)]
     pub disable_tailscale: bool,
+    /// Encrypted credentials file instead of the OS keyring (see
+    /// `--secrets-file`).
+    pub secrets_file: Option<String>,
     /// Offer the server's speakers to clients (default true).
     #[serde(default = "default_true")]
     pub speakers: bool,
@@ -272,7 +287,7 @@ impl RunningDaemon {
     }
 }
 
-fn lock_data_dir(data_dir: &Path) -> Result<File, String> {
+pub(crate) fn lock_data_dir(data_dir: &Path) -> Result<File, String> {
     let file = std::fs::OpenOptions::new()
         .create(true)
         .truncate(false)
@@ -282,6 +297,41 @@ fn lock_data_dir(data_dir: &Path) -> Result<File, String> {
     file.try_lock()
         .map_err(|_| format!("another burrata-daemon already uses {}", data_dir.display()))?;
     Ok(file)
+}
+
+/// Turn the user permission switch `manage` on, keeping read and control as
+/// they are.
+pub fn enable_manage_permission(store: &Store) -> Result<(), String> {
+    let mut permissions: service::Permissions = store
+        .get_json_preference(service::PERMISSIONS_KEY)?
+        .and_then(|value| serde_json::from_value(value).ok())
+        .unwrap_or_default();
+    if permissions.manage {
+        return Ok(());
+    }
+    permissions.manage = true;
+    store.set_json_preference(
+        service::PERMISSIONS_KEY,
+        &serde_json::to_value(permissions).map_err(|error| error.to_string())?,
+    )
+}
+
+/// The credential store: an injected one (tests), the explicit secrets file,
+/// else one chosen on first use (the OS keyring when it works, otherwise the
+/// daemon's own encrypted file).
+fn select_credential_store(
+    config: &DaemonConfig,
+    data_dir: &Path,
+) -> Arc<dyn burrata_providers::connections::CredentialStore> {
+    if let Some(credentials) = config.credentials.clone() {
+        return credentials;
+    }
+    if let Some(path) = &config.secrets_file {
+        return Arc::new(credential_file::FileCredentialStore::new(path.clone()));
+    }
+    Arc::new(credential_file::AutoCredentialStore::new(
+        data_dir.to_path_buf(),
+    ))
 }
 
 /// Open everything and start serving. Must run inside a Tokio runtime.
@@ -322,10 +372,8 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
     if let Err(error) = burrata_engine::backup_manager::finalize_pending_restore(&data_dir) {
         eprintln!("burrata-daemon: restore cleanup needs review: {error}");
     }
-    let connections = Arc::new(match config.credentials.clone() {
-        Some(credentials) => ConnectionManager::with_keyring(store.clone(), credentials),
-        None => ConnectionManager::new(store.clone()),
-    });
+    let credentials = select_credential_store(&config, &data_dir);
+    let connections = Arc::new(ConnectionManager::with_keyring(store.clone(), credentials));
     let analysis = Arc::new(AnalysisManager::new(
         events.clone(),
         store.clone(),
@@ -360,7 +408,12 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         store.clone(),
         connections.clone(),
     ));
-    let playback = if config.start_playback {
+    // `--no-speakers` (or config `speakers: false`) means this host never
+    // opens a local audio output: no playback engine is constructed at all, so
+    // no tool path (play_tracks, resume, speakers_take, native output
+    // inspection, ...) can reach the machine's audio device.
+    let local_output = config.start_playback && config.speakers;
+    let playback = if local_output {
         // The daemon has no webview session to migrate: it owns the queue
         // natively from the start (an existing queue in this store is kept).
         if burrata_engine::native_session_migration::needs_legacy_session(&store)? {
@@ -388,23 +441,29 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
     } else {
         None
     };
-    let speaker_info = {
-        let wanted = config.speakers && playback.is_some();
+    let speaker_info = if playback.is_some() {
         // Probing opens the default output device for an instant (cached).
-        let device = wanted
-            && tokio::task::spawn_blocking(burrata_engine::native_output::output_device_available)
+        let device =
+            tokio::task::spawn_blocking(burrata_engine::native_output::output_device_available)
                 .await
                 .unwrap_or(false);
-        playback::speaker_availability(
-            config.speakers && config.start_playback,
-            device || !wanted,
-            &playback::server_name(),
-        )
+        playback::speaker_availability(true, device, &playback::server_name())
+    } else if local_output {
+        let mut info = playback::speaker_availability(false, false, &playback::server_name());
+        info.reason = Some("The server's playback engine could not start".into());
+        info
+    } else {
+        playback::speaker_availability(false, false, &playback::server_name())
     };
-    let playback_frontend = playback.as_ref().map(|service| {
-        playback::DaemonPlayback::new(service.clone(), store.clone(), speaker_info)
-            as Arc<dyn burrata_service::PlaybackFrontend>
-    });
+    let playback_frontend = match playback.as_ref() {
+        Some(service) => {
+            playback::DaemonPlayback::new(service.clone(), store.clone(), speaker_info)
+                as Arc<dyn burrata_service::PlaybackFrontend>
+        }
+        None => playback::NoOutputPlayback::new(speaker_info)
+            as Arc<dyn burrata_service::PlaybackFrontend>,
+    };
+    let playback_frontend = Some(playback_frontend);
     let discovery = Arc::new(burrata_providers::discovery::DiscoveryService::new(
         artists.clone(),
         acquisition.clone(),
@@ -521,6 +580,12 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
     // Album and playlist downloads that were running when the daemon last
     // stopped come back (unmatched tracks are matched again).
     ctx.downloads.restore(&ctx);
+    // Remote management enabled on the server (daemon.json `remoteManage` or
+    // --remote-manage) also turns the manage permission switch on; without it
+    // every manage tool answers PERMISSION_DENIED whatever the token tier.
+    if config.remote_manage {
+        enable_manage_permission(&ctx.store)?;
+    }
     let service = DaemonService::new(ctx, bus.clone(), &data_dir);
     let tokens = discovery::load_or_create_tokens(&data_dir);
     let devices = Arc::new(tokens::TokenStore::open(&data_dir)?);
@@ -535,6 +600,7 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         devices.clone(),
         config.remote_manage,
     );
+    service.party.bind(web.clone(), devices.clone());
     let remote_state = remote_http::RemoteState::new(
         service.clone(),
         devices.clone(),
@@ -556,7 +622,8 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         remote_state.clone(),
         Some(loopback_tokens),
         false,
-    ));
+    ))
+    .layer(axum::middleware::from_fn(version::negotiate));
 
     // Loopback listener: plain HTTP for the discovery files and the local CLI.
     // With a network listen it binds its own ephemeral port; the configured
@@ -590,12 +657,9 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         network_addr = Some(bound);
         tls_fingerprint = Some(identity.fingerprint.clone());
         web.set_fingerprint(identity.fingerprint.clone());
-        let remote_app = remote_http::router(bus.clone(), remote_state.clone()).merge(web::router(
-            web.clone(),
-            remote_state.clone(),
-            None,
-            true,
-        ));
+        let remote_app = remote_http::router(bus.clone(), remote_state.clone())
+            .merge(web::router(web.clone(), remote_state.clone(), None, true))
+            .layer(axum::middleware::from_fn(version::negotiate));
         if config.chain.allow_plain_http {
             let ip = config.listen.ip();
             let explicit = config.chain.plain_http_port;
@@ -619,6 +683,7 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
             plain_http_addr = Some(plain.local_addr().map_err(|error| error.to_string())?);
             let plain_app = remote_http::router(bus.clone(), remote_state.clone())
                 .merge(web::router(web.clone(), remote_state.clone(), None, false))
+                .layer(axum::middleware::from_fn(version::negotiate))
                 .layer(axum::middleware::from_fn(web::lan_only));
             let mut plain_stop = stop.clone();
             let plain_grace = stop.clone();

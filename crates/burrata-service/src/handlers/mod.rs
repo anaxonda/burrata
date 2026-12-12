@@ -118,12 +118,27 @@ pub async fn call(ctx: &ServiceCtx, name: &str, arguments: Value) -> Result<Valu
 ///   frontend readiness and discovery state.
 /// - `get_app_status`: summarises app/frontend readiness, playback and active
 ///   work from the same internals.
+/// - `get_network_share`, `set_network_share`, `create_share_invite`: the
+///   desktop's embedded server (Share on network); host-owned state.
 /// They move with the HTTP/dispatch glue (S4/S6), not into a host trait.
 pub const APP_SIDE_NAMES: &[&str] = &[
     "get_automation_audit",
     "wait_for",
     "get_capabilities",
     "get_app_status",
+    "get_network_share",
+    "set_network_share",
+    "create_share_invite",
+    // Party mode (item 73c): state lives in the embedded/daemon server.
+    "party_start",
+    "party_end",
+    "get_party",
+    "set_party_settings",
+    "party_block_guest",
+    "party_remove_queue_item",
+    "party_add_to_queue",
+    "party_vote_skip",
+    "get_party_state",
 ];
 
 #[cfg(test)]

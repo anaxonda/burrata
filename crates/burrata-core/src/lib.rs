@@ -2,6 +2,7 @@
 
 pub mod album_membership;
 pub mod analysis_model;
+pub mod api_version;
 pub mod artist_credit;
 pub mod artist_ref;
 pub mod audio_source;

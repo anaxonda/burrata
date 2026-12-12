@@ -1,0 +1,674 @@
+//! Party mode (item 73c) end to end on the embedded server: start, join
+//! without an account, limits and attribution enforced server-side, vote to
+//! skip, block, end, and that ordinary guests cannot add. No audio is played
+//! (volume 0, and only when an output device exists).
+#![cfg(not(windows))]
+use burrata_core::models::{LocalAsset, Track};
+use burrata_daemon::{
+    chain::ChainConfig,
+    embedded::{start_embedded, EmbeddedConfig, EmbeddedHost, InviteRequest},
+    start,
+    web::{Role, UiAssets},
+    DaemonConfig, RunningDaemon,
+};
+use futures_util::StreamExt;
+use reqwest::Client;
+use serde_json::{json, Value};
+use std::{path::Path, sync::Arc, time::Duration};
+
+/// The "host": a standalone daemon used only as a source of services (its
+/// own listener is never used), standing in for the desktop's ServiceCtx.
+async fn host_services(dir: &Path) -> RunningDaemon {
+    let mut config = DaemonConfig::new(dir.to_path_buf());
+    config.start_playback = true;
+    start(config).await.unwrap()
+}
+
+struct Assets;
+impl UiAssets for Assets {
+    fn get(&self, path: &str) -> Option<Vec<u8>> {
+        match path {
+            "/index.html" => Some(b"<html><body>embedded ui</body></html>".to_vec()),
+            "/assets/app.js" => Some(b"console.log(1)".to_vec()),
+            _ => None,
+        }
+    }
+}
+
+fn config(dir: &Path) -> EmbeddedConfig {
+    let mut config = EmbeddedConfig::new(dir.to_path_buf(), 0);
+    config.bind_ip = "127.0.0.1".parse().unwrap();
+    config.lan_only = false;
+    config.chain = ChainConfig {
+        disable_tailscale: true,
+        ..Default::default()
+    };
+    config.ui_assets = Some(Arc::new(Assets));
+    config
+}
+
+async fn share(source: &RunningDaemon, dir: &Path) -> Result<EmbeddedHost, String> {
+    start_embedded(source.service.ctx.clone(), source.bus.clone(), config(dir)).await
+}
+
+fn client(share_dir: &Path) -> Client {
+    let pem = std::fs::read(share_dir.join("tls/cert.pem")).unwrap();
+    Client::builder()
+        .tls_built_in_root_certs(false)
+        .add_root_certificate(reqwest::Certificate::from_pem(&pem).unwrap())
+        .timeout(Duration::from_secs(20))
+        .build()
+        .unwrap()
+}
+
+fn base(host: &EmbeddedHost) -> String {
+    format!("https://127.0.0.1:{}", host.addr().port())
+}
+
+async fn redeem(host: &EmbeddedHost, http: &Client, request: InviteRequest) -> (Value, String) {
+    let invite = host.invite(request).unwrap();
+    let response = http
+        .post(format!("{}/v1/pair/device", base(host)))
+        .json(&json!({"code": invite["code"], "name": "test device"}))
+        .send()
+        .await
+        .unwrap();
+    (invite, response.text().await.unwrap())
+}
+
+async fn owner_token(host: &EmbeddedHost, http: &Client) -> String {
+    let (_, body) = redeem(
+        host,
+        http,
+        InviteRequest {
+            role: Role::Owner,
+            ttl: None,
+            network_wide: false,
+        },
+    )
+    .await;
+    serde_json::from_str::<Value>(&body).unwrap()["token"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+async fn call(http: &Client, host: &EmbeddedHost, token: &str, name: &str, args: Value) -> Value {
+    http.post(format!("{}/v1/call", base(host)))
+        .bearer_auth(token)
+        .json(&json!({"name": name, "arguments": args}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap()
+}
+
+fn seed(source: &RunningDaemon, dir: &Path, name: &str, explicit: bool) -> String {
+    let path = dir.join(format!("{name}.wav"));
+    let mut bytes = b"RIFF".to_vec();
+    bytes.extend_from_slice(&(36u32 + 16000).to_le_bytes());
+    bytes.extend_from_slice(b"WAVEfmt ");
+    bytes.extend_from_slice(&16u32.to_le_bytes());
+    bytes.extend_from_slice(&[1, 0, 1, 0]);
+    bytes.extend_from_slice(&8000u32.to_le_bytes());
+    bytes.extend_from_slice(&16000u32.to_le_bytes());
+    bytes.extend_from_slice(&[2, 0, 16, 0]);
+    bytes.extend_from_slice(b"data");
+    bytes.extend_from_slice(&16000u32.to_le_bytes());
+    bytes.resize(44 + 16000, 0);
+    std::fs::write(&path, bytes).unwrap();
+    let id = format!("local:{name}");
+    let track = Track {
+        id: id.clone(),
+        provider: "local".into(),
+        provider_id: name.into(),
+        title: format!("Fixture {name}"),
+        artist: "Fixture Artist".into(),
+        duration_seconds: Some(1.0),
+        local_path: Some(path.to_string_lossy().into_owned()),
+        asset_id: Some(format!("asset-{name}")),
+        local_availability: "available".into(),
+        provenance: if explicit {
+            json!({"spotify": {"explicit": true}})
+        } else {
+            Value::Null
+        },
+        ..Default::default()
+    };
+    source
+        .service
+        .ctx
+        .store
+        .save_asset(&LocalAsset {
+            id: format!("asset-{name}"),
+            recording_id: String::new(),
+            path: path.to_string_lossy().into_owned(),
+            hash: format!("hash-{name}"),
+            source_codec: "pcm_s16le".into(),
+            final_codec: "pcm_s16le".into(),
+            source_bitrate: None,
+            final_bitrate: None,
+            sample_rate: Some(8_000),
+            channels: Some(1),
+            bit_depth: Some(16),
+            duration_seconds: Some(1.0),
+            size_bytes: None,
+            bitrate_origin: None,
+            processing: "none".into(),
+            track,
+        })
+        .unwrap();
+    id
+}
+
+struct Net<'a> {
+    host: &'a EmbeddedHost,
+    http: Client,
+}
+
+impl Net<'_> {
+    fn url(&self, path: &str) -> String {
+        format!("{}{path}", base(self.host))
+    }
+
+    /// Join (or try to join) a party with its code; returns (status, body, cookie).
+    async fn join(&self, code: &str, name: &str, client: &str) -> (u16, Value, String) {
+        let response = self
+            .http
+            .post(self.url("/v1/web/pair"))
+            .header("x-burrata-request", "1")
+            .header("origin", base(self.host))
+            .json(&json!({"code": code, "name": name, "client": client}))
+            .send()
+            .await
+            .unwrap();
+        let status = response.status().as_u16();
+        let cookie = response
+            .headers()
+            .get("set-cookie")
+            .map(|c| c.to_str().unwrap().split(';').next().unwrap().to_owned())
+            .unwrap_or_default();
+        (status, response.json().await.unwrap_or(Value::Null), cookie)
+    }
+
+    /// A tool call with a browser session cookie: (http status, body).
+    async fn cookie_call(&self, cookie: &str, name: &str, args: Value) -> (u16, Value) {
+        let response = self
+            .http
+            .post(self.url("/v1/call"))
+            .header("x-burrata-request", "1")
+            .header("origin", base(self.host))
+            .header("cookie", cookie)
+            .json(&json!({"name": name, "arguments": args}))
+            .send()
+            .await
+            .unwrap();
+        let status = response.status().as_u16();
+        (status, response.json().await.unwrap_or(Value::Null))
+    }
+
+    async fn owner(&self, token: &str, name: &str, args: Value) -> Value {
+        call(&self.http, self.host, token, name, args).await
+    }
+}
+
+fn result(reply: &Value) -> &Value {
+    assert!(
+        reply["isError"] != true && reply.get("error").is_none(),
+        "unexpected error: {reply}"
+    );
+    &reply["structuredContent"]["result"]
+}
+
+fn error_code(reply: &Value) -> String {
+    reply["structuredContent"]["error"]["code"]
+        .as_str()
+        .or_else(|| reply["error"]["code"].as_str())
+        .unwrap_or_else(|| panic!("expected an error: {reply}"))
+        .to_owned()
+}
+
+fn error_message(reply: &Value) -> String {
+    reply["structuredContent"]["error"]["message"]
+        .as_str()
+        .or_else(|| reply["error"]["message"].as_str())
+        .unwrap_or_default()
+        .to_owned()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_party_runs_from_link_to_end_with_server_side_limits() {
+    let source_dir = tempfile::tempdir().unwrap();
+    let share_dir = tempfile::tempdir().unwrap();
+    let source = host_services(source_dir.path()).await;
+    let ids: Vec<String> = ["t1", "t2", "t3", "t4", "t5", "t6"]
+        .iter()
+        .map(|name| seed(&source, source_dir.path(), name, false))
+        .collect();
+    let explicit = seed(&source, source_dir.path(), "rude", true);
+    let host = share(&source, share_dir.path()).await.unwrap();
+    let net = Net {
+        host: &host,
+        http: client(share_dir.path()),
+    };
+    let owner = owner_token(&host, &net.http).await;
+
+    // No party yet: nobody can join, and the host sees it is off.
+    assert_eq!(
+        result(&net.owner(&owner, "get_party", json!({})).await)["active"],
+        false
+    );
+    assert_eq!(host.status()["party"], false);
+
+    // Start with tight limits so the test runs in seconds.
+    let started = net
+        .owner(
+            &owner,
+            "party_start",
+            json!({"autoStart": false, "rateLimitSeconds": 1, "queueLimit": 3, "skipMode": "vote", "voteThreshold": 2}),
+        )
+        .await;
+    let started = result(&started);
+    assert_eq!(started["active"], true, "{started}");
+    let link = started["link"]["link"].as_str().unwrap();
+    assert!(link.contains("/#party="), "{link}");
+    assert!(started["link"]["qrSvg"]
+        .as_str()
+        .unwrap()
+        .starts_with("<svg"));
+    let code = started["link"]["code"].as_str().unwrap().to_owned();
+    assert_eq!(host.status()["party"], true);
+    let status: Value = net
+        .http
+        .get(net.url("/v1/web/status"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(status["party"], true);
+
+    // An ordinary guest (a plain guest link) cannot touch the party tools or the queue.
+    let guest_invite = host
+        .invite(InviteRequest {
+            role: Role::Guest,
+            ttl: None,
+            network_wide: false,
+        })
+        .unwrap();
+    let (code_status, _, plain) = net
+        .join(
+            guest_invite["code"].as_str().unwrap(),
+            "Plain",
+            "client-plain-0001",
+        )
+        .await;
+    assert_eq!(code_status, 200);
+    for (tool, args) in [
+        ("party_add_to_queue", json!({"trackId": ids[0]})),
+        ("party_vote_skip", json!({})),
+        ("queue_tracks", json!({"trackIds": [ids[0]]})),
+        ("party_start", json!({})),
+        ("get_party", json!({})),
+        ("party_end", json!({})),
+    ] {
+        let (_, body) = net.cookie_call(&plain, tool, args).await;
+        assert_eq!(error_code(&body), "TOKEN_SCOPE_DENIED", "{tool}: {body}");
+    }
+    // The owner token cannot add either: the tools are for party guests.
+    let owner_add = net
+        .owner(&owner, "party_add_to_queue", json!({"trackId": ids[0]}))
+        .await;
+    assert_eq!(error_code(&owner_add), "TOKEN_SCOPE_DENIED", "{owner_add}");
+
+    // Ann joins with a name and a browser id.
+    let (joined, body, ann) = net.join(&code, "  Ann  ", "client-ann-00001").await;
+    assert_eq!(joined, 200, "{body}");
+    assert_eq!(body["displayName"], "Ann");
+    assert_eq!(body["role"], "guest");
+    assert_eq!(body["party"], true);
+    let session: Value = net
+        .http
+        .get(net.url("/v1/web/session"))
+        .header("origin", base(&host))
+        .header("cookie", &ann)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(session["party"], true);
+    assert_eq!(session["displayName"], "Ann");
+    // A party guest is still a guest: no settings, no transport control.
+    for tool in [
+        "pause_playback",
+        "set_party_settings",
+        "party_end",
+        "get_party",
+    ] {
+        let (_, body) = net.cookie_call(&ann, tool, json!({})).await;
+        assert_eq!(error_code(&body), "TOKEN_SCOPE_DENIED", "{tool}: {body}");
+    }
+    let (_, state) = net.cookie_call(&ann, "get_party_state", json!({})).await;
+    let state = result(&state);
+    assert_eq!(state["active"], true);
+    assert_eq!(state["you"]["limit"], 3);
+    assert_eq!(state["you"]["queued"], 0);
+    assert_eq!(state["you"]["canAdd"], true);
+    assert_eq!(state["settings"]["rateLimitSeconds"], 1);
+    assert!(
+        !state.to_string().contains(&code),
+        "guests never see the party code"
+    );
+
+    // Play next is off by default.
+    let (_, denied) = net
+        .cookie_call(
+            &ann,
+            "party_add_to_queue",
+            json!({"trackId": ids[0], "playNext": true}),
+        )
+        .await;
+    assert_eq!(error_code(&denied), "PERMISSION_DENIED", "{denied}");
+
+    // Add within the limit; the rate limit and the queue limit are enforced by the server.
+    let (_, first) = net
+        .cookie_call(&ann, "party_add_to_queue", json!({"trackId": ids[0]}))
+        .await;
+    assert_eq!(result(&first)["addedBy"], "Ann", "{first}");
+    assert!(result(&first)["entryId"].is_string());
+    let (_, too_fast) = net
+        .cookie_call(&ann, "party_add_to_queue", json!({"trackId": ids[1]}))
+        .await;
+    assert_eq!(error_code(&too_fast), "RATE_LIMITED");
+    assert!(error_message(&too_fast).contains("again in"), "{too_fast}");
+    let (_, state) = net.cookie_call(&ann, "get_party_state", json!({})).await;
+    assert_eq!(result(&state)["you"]["queued"], 1);
+    assert_eq!(result(&state)["you"]["canAdd"], false);
+    assert!(result(&state)["you"]["nextAddInSeconds"].as_u64().unwrap() >= 1);
+    for id in [&ids[1], &ids[2]] {
+        tokio::time::sleep(Duration::from_millis(1100)).await;
+        let (_, ok) = net
+            .cookie_call(&ann, "party_add_to_queue", json!({"trackId": id}))
+            .await;
+        assert_eq!(result(&ok)["added"], true, "{ok}");
+    }
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    let (_, full) = net
+        .cookie_call(&ann, "party_add_to_queue", json!({"trackId": ids[3]}))
+        .await;
+    assert_eq!(error_code(&full), "RATE_LIMITED");
+    assert!(error_message(&full).contains("3 of 3"), "{full}");
+    let (_, state) = net.cookie_call(&ann, "get_party_state", json!({})).await;
+    assert_eq!(result(&state)["you"]["queued"], 3);
+    assert_eq!(result(&state)["you"]["canAdd"], false);
+
+    // The limit is per guest: Bob can still add.
+    let (_, _, bob) = net.join(&code, "Bob", "client-bob-00001").await;
+    let (_, bobs) = net
+        .cookie_call(&bob, "party_add_to_queue", json!({"trackId": ids[3]}))
+        .await;
+    assert_eq!(result(&bobs)["addedBy"], "Bob", "{bobs}");
+
+    // Attribution is stored with the queue items and returned by the queue state.
+    let party = net.owner(&owner, "get_party", json!({})).await;
+    let party = result(&party);
+    let adders: Vec<&str> = party["queue"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .chain(party["nowPlaying"].as_array().into_iter().flatten())
+        .map(|item| item["addedBy"].as_str().unwrap_or(""))
+        .collect();
+    assert_eq!(adders, vec!["Ann", "Ann", "Ann", "Bob"], "{party}");
+    assert_eq!(party["guests"].as_array().unwrap().len(), 2);
+    let ann_row = party["guests"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|g| g["name"] == "Ann")
+        .unwrap();
+    assert_eq!(ann_row["pending"], 3);
+    let playback = net.owner(&owner, "playback_state", json!({})).await;
+    let attribution = result(&playback)["queueAttribution"].as_object().unwrap();
+    let mut names: Vec<&str> = attribution.values().filter_map(Value::as_str).collect();
+    names.sort_unstable();
+    assert_eq!(names, vec!["Ann", "Ann", "Ann", "Bob"], "{playback}");
+    // Guests see names, never guest ids.
+    let (_, state) = net.cookie_call(&bob, "get_party_state", json!({})).await;
+    let text = result(&state).to_string();
+    assert!(
+        text.contains("Ann") && !text.contains("addedById"),
+        "{text}"
+    );
+
+    // Host moderation: remove Bob's item from the queue.
+    let bobs_entry = result(&bobs)["entryId"].as_str().unwrap().to_owned();
+    let removed = net
+        .owner(
+            &owner,
+            "party_remove_queue_item",
+            json!({"entryId": bobs_entry}),
+        )
+        .await;
+    assert_eq!(result(&removed)["removed"], true, "{removed}");
+    let after = net.owner(&owner, "get_party", json!({})).await;
+    assert_eq!(result(&after)["queue"].as_array().unwrap().len(), 3);
+    // Bob has room again (the rate limit has long passed).
+    let unknown = net
+        .owner(
+            &owner,
+            "party_remove_queue_item",
+            json!({"entryId": "nope"}),
+        )
+        .await;
+    assert_eq!(error_code(&unknown), "NOT_FOUND");
+
+    // Explicit filter and play next follow the host's settings.
+    let set = net
+        .owner(
+            &owner,
+            "set_party_settings",
+            json!({"explicitFilter": true, "allowPlayNext": true}),
+        )
+        .await;
+    assert_eq!(result(&set)["settings"]["explicitFilter"], true);
+    let (_, rude) = net
+        .cookie_call(&bob, "party_add_to_queue", json!({"trackId": explicit}))
+        .await;
+    assert_eq!(error_code(&rude), "PERMISSION_DENIED", "{rude}");
+    assert!(error_message(&rude).contains("explicit"));
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    let (_, next) = net
+        .cookie_call(
+            &bob,
+            "party_add_to_queue",
+            json!({"trackId": ids[4], "playNext": true}),
+        )
+        .await;
+    assert_eq!(result(&next)["added"], true, "{next}");
+    let bad = net
+        .owner(&owner, "set_party_settings", json!({"queueLimit": 0}))
+        .await;
+    assert_eq!(error_code(&bad), "INVALID_ARGUMENT");
+    // Settings persist in the store for the next party.
+    let saved = source
+        .service
+        .ctx
+        .store
+        .get_json_preference("party.settings.v1")
+        .unwrap()
+        .unwrap();
+    assert_eq!(saved["explicitFilter"], true);
+
+    // Vote to skip: threshold 2 triggers the skip. Needs something playing, so
+    // start the current track silently (volume 0); without an output device the
+    // engine cannot start and this part is skipped.
+    let engine = source.service.ctx.playback.as_ref().expect("engine");
+    let _ = engine
+        .execute(json!({"action": "volume", "volume": 0.0}))
+        .await;
+    let _ = engine
+        .execute(json!({"action": "select", "index": 0}))
+        .await;
+    let mut playing = false;
+    for _ in 0..30 {
+        let (_, _, status) = engine.queue_position();
+        if status != "idle" {
+            playing = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    if playing {
+        let before = engine.queue_position().0[engine.queue_position().1].clone();
+        let (_, first) = net.cookie_call(&ann, "party_vote_skip", json!({})).await;
+        assert_eq!(result(&first)["skipped"], false, "{first}");
+        assert_eq!(result(&first)["votes"], 1);
+        assert_eq!(result(&first)["needed"], 2);
+        let (_, again) = net.cookie_call(&ann, "party_vote_skip", json!({})).await;
+        assert_eq!(result(&again)["votes"], 1, "a guest's vote counts once");
+        let (_, second) = net.cookie_call(&bob, "party_vote_skip", json!({})).await;
+        assert_eq!(result(&second)["skipped"], true, "{second}");
+        let (entries, index, _) = engine.queue_position();
+        assert_ne!(entries[index], before, "the vote moved playback on");
+        // Skipping off refuses votes.
+        net.owner(&owner, "set_party_settings", json!({"skipMode": "off"}))
+            .await;
+        let (_, off) = net.cookie_call(&ann, "party_vote_skip", json!({})).await;
+        assert_eq!(error_code(&off), "PERMISSION_DENIED", "{off}");
+        let _ = engine.execute(json!({"action": "pause"})).await;
+    } else {
+        eprintln!("vote-skip step skipped: the engine could not start without an output device");
+        let (_, idle) = net.cookie_call(&ann, "party_vote_skip", json!({})).await;
+        assert_eq!(error_code(&idle), "NOT_FOUND", "{idle}");
+    }
+
+    // Block Ann: her token dies at once, open event streams end, she cannot come back.
+    let events = net
+        .http
+        .get(net.url("/v1/events"))
+        .header("cookie", &ann)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(events.status(), 200);
+    let mut sse = events.bytes_stream();
+    let party = net.owner(&owner, "get_party", json!({})).await;
+    let ann_id = result(&party)["guests"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|g| g["name"] == "Ann")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let blocked = net
+        .owner(
+            &owner,
+            "party_block_guest",
+            json!({"guestId": ann_id, "removeQueued": true}),
+        )
+        .await;
+    assert_eq!(result(&blocked)["blocked"], true, "{blocked}");
+    let ended = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            match sse.next().await {
+                None | Some(Err(_)) => break,
+                Some(Ok(_)) => {}
+            }
+        }
+    })
+    .await;
+    assert!(
+        ended.is_ok(),
+        "Ann's event stream must end when she is blocked"
+    );
+    let (status, _) = net.cookie_call(&ann, "get_party_state", json!({})).await;
+    assert_eq!(status, 401);
+    let (status, body, _) = net.join(&code, "Ann again", "client-ann-00001").await;
+    assert_eq!(status, 403, "{body}");
+    assert_eq!(body["error"]["code"], "PERMISSION_DENIED");
+    // Bob is unaffected; Ann's pending items left the queue.
+    let (status, state) = net.cookie_call(&bob, "get_party_state", json!({})).await;
+    assert_eq!(status, 200);
+    assert_eq!(result(&state)["guests"], 1);
+    let after = net.owner(&owner, "get_party", json!({})).await;
+    assert_eq!(result(&after)["blockedCount"], 1);
+    assert!(!result(&after)["queue"]
+        .to_string()
+        .contains("\"addedBy\":\"Ann\""));
+
+    // End the party: every guest is signed out; the link stops working.
+    let end = net.owner(&owner, "party_end", json!({})).await;
+    assert_eq!(result(&end)["ended"], true, "{end}");
+    assert!(result(&end)["revoked"].as_u64().unwrap() >= 1);
+    let (status, _) = net.cookie_call(&bob, "get_party_state", json!({})).await;
+    assert_eq!(status, 401);
+    let (status, body, _) = net.join(&code, "Late", "client-late-0001").await;
+    assert_ne!(status, 200, "{body}");
+    let status: Value = net
+        .http
+        .get(net.url("/v1/web/status"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(status["party"], false);
+    assert_eq!(host.status()["party"], false);
+    // Ending again is harmless; the queue and settings survive.
+    let again = net.owner(&owner, "party_end", json!({})).await;
+    assert_eq!(result(&again)["ended"], false);
+    assert_eq!(
+        result(&net.owner(&owner, "get_party", json!({})).await)["settings"]["explicitFilter"],
+        true
+    );
+    // The plain guest session was never part of the party.
+    let (status, _) = net.cookie_call(&plain, "get_party_state", json!({})).await;
+    assert_eq!(status, 200);
+    host.stop().await;
+    source.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn party_guests_do_not_survive_a_restart_of_the_host() {
+    let source_dir = tempfile::tempdir().unwrap();
+    let share_dir = tempfile::tempdir().unwrap();
+    let source = host_services(source_dir.path()).await;
+    let host = share(&source, share_dir.path()).await.unwrap();
+    let net = Net {
+        host: &host,
+        http: client(share_dir.path()),
+    };
+    let owner = owner_token(&host, &net.http).await;
+    let started = net.owner(&owner, "party_start", json!({})).await;
+    let code = result(&started)["link"]["code"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (_, _, guest) = net.join(&code, "Ann", "client-ann-00002").await;
+    let (status, _) = net.cookie_call(&guest, "get_party_state", json!({})).await;
+    assert_eq!(status, 200);
+    host.stop().await;
+
+    // A party lives in memory: after a restart it is over and its tokens are gone.
+    let again = share(&source, share_dir.path()).await.unwrap();
+    let net = Net {
+        host: &again,
+        http: client(share_dir.path()),
+    };
+    let (status, _) = net.cookie_call(&guest, "get_party_state", json!({})).await;
+    assert_eq!(status, 401);
+    assert_eq!(again.status()["party"], false);
+    let (status, _, _) = net.join(&code, "Ann", "client-ann-00002").await;
+    assert_ne!(status, 200);
+    again.stop().await;
+    source.shutdown().await;
+}

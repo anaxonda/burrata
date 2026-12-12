@@ -135,6 +135,8 @@ log={log:?}
 if args==['--fixture-warmup']:
     with open({ready:?},'w') as f:json.dump({{'ready':True,'python':sys.executable}},f)
     sys.exit(0)
+if args==['--help']:
+    sys.exit(0)
 query=args[-1]
 search=query.startswith('scsearch')
 corrected='correct catalog title' in query.lower()

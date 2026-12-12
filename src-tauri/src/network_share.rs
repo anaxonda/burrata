@@ -1,0 +1,437 @@
+//! "Share on network" (item 73b): the desktop app runs the Burrata server
+//! (the `burrata-daemon` crate's routers, device-token auth, pairing, guests,
+//! TLS chain and web UI) inside the app, on the app's own services, so web
+//! clients on the LAN/tailnet control this app's playback, queue and library.
+//!
+//! - state: `<profile>/network-share.json` (`enabled`, `port`, `acknowledged`),
+//!   so a share left on comes back after a restart;
+//! - tokens, TLS and the daemon lock live in the profile directory, exactly
+//!   where a `burrata-daemon --data-dir <profile>` would keep them: the lock
+//!   makes the two mutually exclusive, and paired devices carry over;
+//! - `daemon.json` in the profile (when present) supplies the existing
+//!   opt-ins (`remoteManage`, TLS chain settings, `tlsSans`);
+//! - the toggle is also the registry tools `get_network_share`,
+//!   `set_network_share` and `create_share_invite` (CLI parity).
+use burrata_daemon::{
+    embedded::{self, EmbeddedConfig, EmbeddedHost, InviteRequest, DEFAULT_SHARE_PORT},
+    web::{Role, UiAssets},
+    FileConfig,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::{
+    path::PathBuf,
+    sync::{Arc, Mutex, OnceLock},
+    time::Duration,
+};
+use tauri::{AppHandle, Manager};
+
+const CONFIG_FILE: &str = "network-share.json";
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ShareConfig {
+    pub enabled: bool,
+    pub port: u16,
+    /// The user has read what is exposed and confirmed it once.
+    pub acknowledged: bool,
+}
+
+impl Default for ShareConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            port: DEFAULT_SHARE_PORT,
+            acknowledged: false,
+        }
+    }
+}
+
+/// The web UI the app embeds, served to browsers.
+struct TauriAssets {
+    app: AppHandle,
+}
+
+impl UiAssets for TauriAssets {
+    fn get(&self, path: &str) -> Option<Vec<u8>> {
+        let key = path.trim_start_matches('/');
+        self.app
+            .asset_resolver()
+            .get(key.to_owned())
+            .map(|asset| asset.bytes.to_vec())
+    }
+}
+
+pub struct NetworkShare {
+    app: AppHandle,
+    dir: PathBuf,
+    host: tokio::sync::Mutex<Option<EmbeddedHost>>,
+    last_error: Mutex<Option<String>>,
+}
+
+static GLOBAL: OnceLock<Arc<NetworkShare>> = OnceLock::new();
+
+pub fn global() -> Option<Arc<NetworkShare>> {
+    GLOBAL.get().cloned()
+}
+
+/// Create the manager (once) and start the share when it was left on.
+pub fn install(app: &AppHandle, dir: PathBuf) -> Arc<NetworkShare> {
+    let share = Arc::new(NetworkShare {
+        app: app.clone(),
+        dir,
+        host: tokio::sync::Mutex::new(None),
+        last_error: Mutex::new(None),
+    });
+    let _ = GLOBAL.set(share.clone());
+    share
+}
+
+impl NetworkShare {
+    pub fn config(&self) -> ShareConfig {
+        std::fs::read(self.dir.join(CONFIG_FILE))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default()
+    }
+
+    fn save(&self, config: &ShareConfig) -> Result<(), String> {
+        let bytes = serde_json::to_vec_pretty(config).map_err(|error| error.to_string())?;
+        let path = self.dir.join(CONFIG_FILE);
+        let tmp = self.dir.join(format!("{CONFIG_FILE}.tmp"));
+        std::fs::write(&tmp, bytes)
+            .map_err(|error| format!("cannot save {CONFIG_FILE}: {error}"))?;
+        std::fs::rename(&tmp, &path).map_err(|error| format!("cannot save {CONFIG_FILE}: {error}"))
+    }
+
+    fn set_error(&self, error: Option<String>) {
+        *self.last_error.lock().unwrap_or_else(|e| e.into_inner()) = error;
+    }
+
+    fn error(&self) -> Option<String> {
+        self.last_error
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// Start serving (no-op when running). Errors are for the user.
+    async fn start(&self, config: &ShareConfig) -> Result<(), String> {
+        let mut slot = self.host.lock().await;
+        if slot.is_some() {
+            return Ok(());
+        }
+        let automation = self
+            .app
+            .try_state::<crate::AppState>()
+            .map(|state| state.automation.clone())
+            .ok_or("The app is still starting; try again in a moment")?;
+        let bus = crate::app_context::event_bus().ok_or("The event bus is not ready")?;
+        let file = FileConfig::load(&self.dir)?;
+        let mut options = EmbeddedConfig::new(self.dir.clone(), config.port);
+        options.remote_manage = file.remote_manage;
+        options.chain = file.chain();
+        options.tls_sans = file.tls_sans.clone();
+        let assets = TauriAssets {
+            app: self.app.clone(),
+        };
+        if assets.get("/index.html").is_some() {
+            options.ui_assets = Some(Arc::new(assets));
+        } else {
+            // A development build serves its UI from Vite: use a built
+            // `dist` (BURRATA_WEB_UI_DIR, or one next to the executable).
+            options.ui_dir = std::env::var_os("BURRATA_WEB_UI_DIR")
+                .map(PathBuf::from)
+                .or_else(burrata_daemon::web::default_ui_dir);
+        }
+        let host = embedded::start_embedded(automation.service_ctx(), bus, options).await?;
+        *slot = Some(host);
+        Ok(())
+    }
+
+    async fn stop(&self) {
+        let host = self.host.lock().await.take();
+        if let Some(host) = host {
+            host.stop().await;
+        }
+    }
+
+    /// Bring the share up after startup when it was left on.
+    pub async fn resume(&self) {
+        let config = self.config();
+        if config.enabled {
+            if let Err(error) = self.start(&config).await {
+                eprintln!("Share on network could not start: {error}");
+                self.set_error(Some(error));
+            }
+        }
+    }
+
+    /// Stop for app exit (blocking).
+    pub fn shutdown_for_exit(&self) {
+        tauri::async_runtime::block_on(self.stop());
+    }
+
+    pub async fn status(&self) -> Value {
+        let config = self.config();
+        let slot = self.host.lock().await;
+        let mut status = match slot.as_ref() {
+            Some(host) => host.status(),
+            None => json!({"running": false}),
+        };
+        let map = status.as_object_mut().expect("status is an object");
+        map.insert("enabled".into(), json!(config.enabled));
+        map.insert("configuredPort".into(), json!(config.port));
+        map.insert("acknowledged".into(), json!(config.acknowledged));
+        if let Some(error) = self.error() {
+            map.insert("error".into(), json!(error));
+        }
+        status
+    }
+
+    pub async fn set_enabled(
+        &self,
+        enabled: bool,
+        port: Option<u16>,
+        acknowledged: bool,
+    ) -> Result<Value, String> {
+        let mut config = self.config();
+        if let Some(port) = port {
+            if port < 1024 {
+                return Err("Choose a port from 1024 to 65535".into());
+            }
+            if port != config.port && self.host.lock().await.is_some() {
+                // A running server keeps its port until it is restarted.
+                self.stop().await;
+            }
+            config.port = port;
+        }
+        if enabled {
+            if !config.acknowledged && !acknowledged {
+                return Err("Turning on Share on network needs your confirmation first: it lets devices on your network and tailnet that you pair control this app and read your library".into());
+            }
+            config.acknowledged = true;
+            self.set_error(None);
+            // Start first: a failure (port in use, a burrata-daemon owns the
+            // data directory) leaves the share off and the setting unchanged.
+            if let Err(error) = self.start(&config).await {
+                self.set_error(Some(error.clone()));
+                config.enabled = false;
+                let _ = self.save(&config);
+                return Err(error);
+            }
+            config.enabled = true;
+        } else {
+            self.stop().await;
+            self.set_error(None);
+            config.enabled = false;
+        }
+        self.save(&config)?;
+        Ok(self.status().await)
+    }
+
+    pub async fn invite(
+        &self,
+        role: &str,
+        ttl_seconds: Option<u64>,
+        network_wide: bool,
+    ) -> Result<Value, String> {
+        let role = match role {
+            "owner" => Role::Owner,
+            "guest" => Role::Guest,
+            _ => return Err("role must be owner or guest".into()),
+        };
+        if network_wide && role != Role::Guest {
+            return Err("networkWide applies to guest invitations only".into());
+        }
+        let slot = self.host.lock().await;
+        let host = slot
+            .as_ref()
+            .ok_or("Share on network is off. Turn it on first")?;
+        host.invite(InviteRequest {
+            role,
+            ttl: ttl_seconds.map(Duration::from_secs),
+            network_wide,
+        })
+    }
+}
+
+impl NetworkShare {
+    /// A party tool run on the embedded server's own service (local callers:
+    /// the UI, MCP and the CLI; party guests reach it over HTTP instead).
+    pub async fn party(
+        &self,
+        name: &str,
+        arguments: Value,
+    ) -> Result<Value, burrata_service::CommandError> {
+        let slot = self.host.lock().await;
+        let host = slot.as_ref().ok_or_else(|| {
+            burrata_service::CommandError::new(
+                burrata_service::ErrorCode::Unsupported,
+                "Share on network is off. Turn it on first",
+            )
+        })?;
+        host.service
+            .party
+            .tool(&host.service.ctx, name, &arguments)
+            .await
+    }
+}
+
+pub(crate) async fn party_tool(
+    name: &str,
+    arguments: Value,
+) -> Result<Value, crate::automation::ToolError> {
+    let share = global()
+        .ok_or_else(|| crate::automation::ToolError::failed("Share on network is not ready"))?;
+    share
+        .party(name, arguments)
+        .await
+        .map_err(crate::automation::ToolError::from)
+}
+
+/// The registry tools (`get_network_share`, `set_network_share`,
+/// `create_share_invite`) as the desktop handler runs them.
+pub(crate) async fn tool(
+    name: &str,
+    arguments: Value,
+) -> Result<Value, crate::automation::ToolError> {
+    use crate::automation::ToolError;
+    let share = global().ok_or_else(|| ToolError::failed("Share on network is not ready"))?;
+    let object = arguments.as_object().cloned().unwrap_or_default();
+    match name {
+        "get_network_share" => Ok(share.status().await),
+        "set_network_share" => {
+            let enabled = object
+                .get("enabled")
+                .and_then(Value::as_bool)
+                .ok_or_else(|| ToolError::bad("enabled must be a boolean"))?;
+            let port = match object.get("port") {
+                None | Some(Value::Null) => None,
+                Some(value) => Some(
+                    value
+                        .as_u64()
+                        .and_then(|p| u16::try_from(p).ok())
+                        .ok_or_else(|| ToolError::bad("port must be 1024 to 65535"))?,
+                ),
+            };
+            let acknowledged = object
+                .get("acknowledged")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            share
+                .set_enabled(enabled, port, acknowledged)
+                .await
+                .map_err(ToolError::failed)
+        }
+        _ => {
+            let request = embedded::parse_invite_request(&arguments)
+                .map_err(crate::automation::ToolError::from)?;
+            share
+                .invite(
+                    request.role.as_str(),
+                    request.ttl.map(|ttl| ttl.as_secs()),
+                    request.network_wide,
+                )
+                .await
+                .map_err(ToolError::failed)
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn get_network_share(
+    share: tauri::State<'_, Arc<NetworkShare>>,
+) -> Result<Value, String> {
+    Ok(share.status().await)
+}
+
+#[tauri::command]
+pub async fn set_network_share(
+    share: tauri::State<'_, Arc<NetworkShare>>,
+    enabled: bool,
+    port: Option<u16>,
+    acknowledged: Option<bool>,
+) -> Result<Value, String> {
+    share
+        .set_enabled(enabled, port, acknowledged.unwrap_or(false))
+        .await
+}
+
+#[tauri::command]
+pub async fn create_share_invite(
+    share: tauri::State<'_, Arc<NetworkShare>>,
+    role: String,
+    ttl_seconds: Option<u64>,
+    network_wide: Option<bool>,
+) -> Result<Value, String> {
+    share
+        .invite(&role, ttl_seconds, network_wide.unwrap_or(false))
+        .await
+}
+
+#[tauri::command]
+pub async fn party_start(
+    share: tauri::State<'_, Arc<NetworkShare>>,
+    arguments: Option<Value>,
+) -> Result<Value, String> {
+    share
+        .party("party_start", arguments.unwrap_or(Value::Null))
+        .await
+        .map_err(|error| error.message)
+}
+
+#[tauri::command]
+pub async fn party_end(
+    share: tauri::State<'_, Arc<NetworkShare>>,
+    arguments: Option<Value>,
+) -> Result<Value, String> {
+    share
+        .party("party_end", arguments.unwrap_or(Value::Null))
+        .await
+        .map_err(|error| error.message)
+}
+
+#[tauri::command]
+pub async fn get_party(
+    share: tauri::State<'_, Arc<NetworkShare>>,
+    arguments: Option<Value>,
+) -> Result<Value, String> {
+    share
+        .party("get_party", arguments.unwrap_or(Value::Null))
+        .await
+        .map_err(|error| error.message)
+}
+
+#[tauri::command]
+pub async fn set_party_settings(
+    share: tauri::State<'_, Arc<NetworkShare>>,
+    arguments: Option<Value>,
+) -> Result<Value, String> {
+    share
+        .party("set_party_settings", arguments.unwrap_or(Value::Null))
+        .await
+        .map_err(|error| error.message)
+}
+
+#[tauri::command]
+pub async fn party_block_guest(
+    share: tauri::State<'_, Arc<NetworkShare>>,
+    arguments: Option<Value>,
+) -> Result<Value, String> {
+    share
+        .party("party_block_guest", arguments.unwrap_or(Value::Null))
+        .await
+        .map_err(|error| error.message)
+}
+
+#[tauri::command]
+pub async fn party_remove_queue_item(
+    share: tauri::State<'_, Arc<NetworkShare>>,
+    arguments: Option<Value>,
+) -> Result<Value, String> {
+    share
+        .party("party_remove_queue_item", arguments.unwrap_or(Value::Null))
+        .await
+        .map_err(|error| error.message)
+}

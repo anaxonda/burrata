@@ -53,7 +53,7 @@ pub const MAX_INVITE_TTL: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 pub const GUEST_SESSION: Duration = Duration::from_secs(12 * 60 * 60);
 const OWNER_SESSION: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 const MAX_GUEST_SESSIONS: usize = 200;
-const GUEST_PREFIX: &str = "guest-";
+use crate::tokens::{GUEST_PREFIX, PARTY_GUEST_PREFIX};
 const CODE_LEN: usize = 8;
 /// No I, L, O, 0 or 1: codes are typed from a screen.
 const CODE_ALPHABET: &[u8] = b"ABCDEFGHJKMNPQRSTUVWXYZ23456789";
@@ -68,6 +68,8 @@ pub const CONTENT_SECURITY_POLICY: &str = "default-src 'self'; script-src 'self'
 pub enum Role {
     Owner,
     Guest,
+    /// A party-mode guest (item 73c): a guest that may use the party tools.
+    Party,
 }
 
 impl Role {
@@ -75,6 +77,7 @@ impl Role {
         match self {
             Role::Owner => "owner",
             Role::Guest => "guest",
+            Role::Party => "party",
         }
     }
 }
@@ -168,6 +171,11 @@ impl Invitations {
         self.lock().open_guest_until = Some(now + ttl.min(MAX_INVITE_TTL));
     }
 
+    /// Forget every outstanding code of `role` (ending a party voids its link).
+    pub fn revoke_role(&self, role: Role) {
+        self.lock().invites.retain(|invite| invite.role != role);
+    }
+
     pub fn close_guest_access(&self) {
         self.lock().open_guest_until = None;
     }
@@ -221,9 +229,17 @@ impl Invitations {
     }
 }
 
+/// A source of the built web UI that is not a directory (the desktop app
+/// serves the assets it embeds). `path` is absolute, e.g. `/index.html`.
+pub trait UiAssets: Send + Sync {
+    fn get(&self, path: &str) -> Option<Vec<u8>>;
+}
+
 pub struct Web {
     /// Built web UI (`dist/`), when one is configured or packaged.
     pub ui_dir: Option<PathBuf>,
+    /// Embedded UI assets; used instead of `ui_dir` when set (before routing).
+    assets: OnceLock<Arc<dyn UiAssets>>,
     pub data_dir: PathBuf,
     devices: Arc<TokenStore>,
     pub invites: Invitations,
@@ -257,6 +273,7 @@ impl Web {
         });
         Arc::new(Self {
             ui_dir,
+            assets: OnceLock::new(),
             data_dir,
             signer: Arc::new(crate::stream::StreamSigner::new(
                 url_key.clone(),
@@ -270,6 +287,21 @@ impl Web {
             setup: std::sync::RwLock::new(json!({"state":"pending"})),
             url_key,
         })
+    }
+
+    /// Serve the UI from embedded assets (call before building the router).
+    pub fn set_ui_assets(&self, assets: Arc<dyn UiAssets>) {
+        let _ = self.assets.set(assets);
+    }
+
+    /// Whether a web UI is served (a directory or embedded assets).
+    pub fn serves_ui(&self) -> bool {
+        self.ui_dir.is_some() || self.assets.get().is_some()
+    }
+
+    /// The pinned certificate fingerprint (`AB:CD:..`), once networked.
+    pub fn fingerprint(&self) -> Option<&str> {
+        self.fingerprint.get().map(String::as_str)
     }
 
     /// Signs stream links; shared with the stream routes.
@@ -288,9 +320,18 @@ impl Web {
         let mut value = self.setup.read().unwrap_or_else(|p| p.into_inner()).clone();
         if let Some(map) = value.as_object_mut() {
             map.insert("urls".into(), json!(self.urls()));
-            map.insert("ui".into(), json!(self.ui_dir.is_some()));
+            map.insert("ui".into(), json!(self.serves_ui()));
         }
         value
+    }
+
+    /// The address to open in a browser: the chain's own URL (Tailscale,
+    /// domain, built-in CA name) once known, else the first advertised one.
+    pub fn primary_url(&self) -> Option<String> {
+        self.setup()["url"]
+            .as_str()
+            .map(str::to_owned)
+            .or_else(|| self.urls().into_iter().next())
     }
 
     pub fn set_urls(&self, urls: Vec<String>) {
@@ -348,7 +389,7 @@ impl Web {
                     OWNER_SESSION.as_secs(),
                 ))
             }
-            Role::Guest => {
+            Role::Guest | Role::Party => {
                 // Bound the store: drop the oldest guests beyond the cap.
                 let mut guests: Vec<_> = self
                     .devices
@@ -364,8 +405,13 @@ impl Web {
                 }
                 let expires =
                     Utc::now() + chrono::Duration::seconds(GUEST_SESSION.as_secs() as i64);
+                let prefix = if role == Role::Party {
+                    PARTY_GUEST_PREFIX
+                } else {
+                    GUEST_PREFIX
+                };
                 let (info, token) = self.devices.create_expiring(
-                    &format!("{GUEST_PREFIX}{suffix}"),
+                    &format!("{prefix}{suffix}"),
                     Tier::Read,
                     Some(expires),
                 )?;
@@ -384,7 +430,9 @@ impl Web {
 }
 
 pub fn role_of(device: &Device) -> Role {
-    if device.name.starts_with(GUEST_PREFIX) {
+    if device.is_party_guest() {
+        Role::Party
+    } else if device.name.starts_with(GUEST_PREFIX) {
         Role::Guest
     } else {
         Role::Owner
@@ -471,7 +519,7 @@ pub fn router(
     loopback: Option<Arc<Tokens>>,
     secure: bool,
 ) -> Router {
-    let serves_ui = web.ui_dir.is_some();
+    let serves_ui = web.serves_ui();
     let mut router = Router::new()
         .route("/v1/web/status", get(status))
         .route("/v1/web/session", get(session))
@@ -556,9 +604,12 @@ async fn status(State(state): State<WebState>) -> Response {
     json_response(
         StatusCode::OK,
         json!({
-            "ui": state.web.ui_dir.is_some(),
+            "ui": state.web.serves_ui(),
             "guestOpen": state.web.invites.guest_open(Instant::now()),
             "secure": state.secure,
+            // Public on purpose: a party guest whose session stopped working
+            // asks whether the party is still on ("The party has ended").
+            "party": state.remote.service().party.is_active(),
         }),
     )
 }
@@ -572,10 +623,17 @@ async fn session(State(state): State<WebState>, headers: HeaderMap) -> Response 
     else {
         return error_response(StatusCode::UNAUTHORIZED, "UNAUTHORIZED", "Unauthorized");
     };
+    let role = role_of(&device);
+    // A party guest is a guest to the web client (read-only session); the
+    // `party` flag selects the party view.
+    let party = role == Role::Party;
+    let display = party.then(|| state.remote.service().party.guest_name(&device.id));
     json_response(
         StatusCode::OK,
         json!({
-            "role": role_of(&device).as_str(),
+            "role": if party { "guest" } else { role.as_str() },
+            "party": party,
+            "displayName": display.flatten(),
             "name": device.name,
             "tier": device.tier.as_str(),
             "remoteManage": state.web.remote_manage,
@@ -590,8 +648,12 @@ struct PairBody {
     /// is open).
     #[serde(default)]
     guest: bool,
-    /// Optional browser label shown in `token list`.
+    /// Optional browser label shown in `token list`. For a party link this is
+    /// the display name the guest chose.
     name: Option<String>,
+    /// A random id the guest's browser keeps; lets a blocked guest stay out
+    /// of a party (best effort: clearing browser storage gets a new one).
+    client: Option<String>,
 }
 
 fn browser_request_ok(headers: &HeaderMap) -> Result<(), Response> {
@@ -655,19 +717,42 @@ async fn pair(
             )
         }
     };
-    let minted = state
-        .web
-        .mint_session(role, body.name.as_deref().unwrap_or(""));
+    let party = &state.remote.service().party;
+    if role == Role::Party {
+        if let Err(error) = party.admit(body.name.as_deref(), body.client.as_deref()) {
+            return error_response(StatusCode::FORBIDDEN, error.code.as_str(), &error.message);
+        }
+    }
+    let minted = state.web.mint_session(
+        role,
+        if role == Role::Party {
+            ""
+        } else {
+            body.name.as_deref().unwrap_or("")
+        },
+    );
     let (device, token, max_age) = match minted {
         Ok(minted) => minted,
         Err(message) => {
             return error_response(StatusCode::INTERNAL_SERVER_ERROR, "FAILED", &message)
         }
     };
+    let mut display = None;
+    if role == Role::Party {
+        match party.join(&device, body.name.as_deref(), body.client.as_deref()) {
+            Ok(name) => display = Some(name),
+            Err(error) => {
+                let _ = state.web.devices.revoke(&device.id);
+                return error_response(StatusCode::FORBIDDEN, error.code.as_str(), &error.message);
+            }
+        }
+    }
     let mut response = json_response(
         StatusCode::OK,
         json!({
-            "role": role.as_str(),
+            "role": if role == Role::Party { "guest" } else { role.as_str() },
+            "party": role == Role::Party,
+            "displayName": display,
             "name": device.name,
             "tier": device.tier.as_str(),
         }),
@@ -712,7 +797,7 @@ async fn pair_device(
     };
     match state.web.invites.redeem_at(code, Instant::now()) {
         Ok(Role::Owner) => {}
-        Ok(Role::Guest) => {
+        Ok(Role::Guest | Role::Party) => {
             return error_response(
                 StatusCode::FORBIDDEN,
                 "GUEST_CODE",
@@ -815,7 +900,7 @@ async fn create_invitation(
     };
     let default_ttl = match role {
         Role::Owner => DEFAULT_PAIR_TTL,
-        Role::Guest => DEFAULT_GUEST_TTL,
+        Role::Guest | Role::Party => DEFAULT_GUEST_TTL,
     };
     let ttl = body
         .ttl_seconds
@@ -1238,9 +1323,11 @@ fn file_response(path: &Path, bytes: Vec<u8>, request_path: &str, head: bool) ->
 }
 
 async fn static_files(State(state): State<WebState>, method: Method, uri: Uri) -> Response {
-    let Some(root) = state.web.ui_dir.clone() else {
+    let assets = state.web.assets.get().cloned();
+    let root = state.web.ui_dir.clone();
+    if root.is_none() && assets.is_none() {
         return StatusCode::NOT_FOUND.into_response();
-    };
+    }
     if method != Method::GET && method != Method::HEAD {
         return StatusCode::METHOD_NOT_ALLOWED.into_response();
     }
@@ -1260,6 +1347,24 @@ async fn static_files(State(state): State<WebState>, method: Method, uri: Uri) -
         decoded.clone()
     };
     let result = tokio::task::spawn_blocking(move || {
+        if let Some(assets) = assets {
+            // Embedded assets: names are plain keys, no filesystem involved.
+            if !lookup.split('/').any(|part| part == "..") {
+                if let Some(bytes) = assets.get(&lookup) {
+                    return Some((PathBuf::from(&lookup), bytes, lookup));
+                }
+            }
+            if wants_file {
+                return None;
+            }
+            let bytes = assets.get("/index.html")?;
+            return Some((
+                PathBuf::from("/index.html"),
+                bytes,
+                "/index.html".to_owned(),
+            ));
+        }
+        let root = root?;
         if let Some(file) = resolve_in(&root, &lookup) {
             let bytes = std::fs::read(&file).ok()?;
             return Some((file, bytes, lookup));

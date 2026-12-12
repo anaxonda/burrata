@@ -1,0 +1,550 @@
+//! The daemon's server, embedded in another host (the desktop app's "Share on
+//! network"): the same routers, device-token auth, pairing, guest model, TLS
+//! chain and web UI serving as [`crate::start`], but driven by an existing
+//! [`ServiceCtx`] (the host's own store, playback engine and event bus), so
+//! web clients control the host's own state and there is no second store.
+//!
+//! Differences from the standalone daemon: no loopback listener or discovery
+//! files (the host has its own), the network listener only accepts peers on
+//! the LAN or tailnet (private, link-local, unique-local, Tailscale CGNAT),
+//! and the daemon data-dir lock is held while sharing, so a `burrata-daemon`
+//! can never serve the same directory at the same time.
+use crate::{
+    chain, dns, remote,
+    remote_http::{self, RemoteState},
+    secrets,
+    service::DaemonService,
+    tailscale, tls, tokens,
+    web::{self, Role, UiAssets, Web},
+    SHUTDOWN_GRACE,
+};
+use burrata_service::{events::EventBus, CommandError, ErrorCode, ServiceCtx};
+use hyper_util::{rt::TokioIo, service::TowerToHyperService};
+use serde_json::{json, Value};
+use std::{
+    fs::File,
+    net::{IpAddr, SocketAddr},
+    path::PathBuf,
+    sync::Arc,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+use tokio::{net::TcpListener, sync::watch, task::JoinHandle};
+
+/// Default port for "Share on network".
+pub const DEFAULT_SHARE_PORT: u16 = 8787;
+
+pub struct EmbeddedConfig {
+    /// The host's data directory (the daemon would use it as its own).
+    pub data_dir: PathBuf,
+    pub port: u16,
+    /// Interface to bind; `0.0.0.0` by default (peers are still LAN-filtered).
+    pub bind_ip: IpAddr,
+    pub tls_sans: Vec<String>,
+    /// Config `remoteManage` (daemon.json), the existing opt-in.
+    pub remote_manage: bool,
+    pub chain: chain::ChainConfig,
+    pub ui_assets: Option<Arc<dyn UiAssets>>,
+    pub ui_dir: Option<PathBuf>,
+    /// Accept only LAN/tailnet peers (default true; tests turn it off).
+    pub lan_only: bool,
+}
+
+impl EmbeddedConfig {
+    pub fn new(data_dir: PathBuf, port: u16) -> Self {
+        Self {
+            data_dir,
+            port,
+            bind_ip: IpAddr::from([0, 0, 0, 0]),
+            tls_sans: Vec::new(),
+            remote_manage: false,
+            chain: chain::ChainConfig::default(),
+            ui_assets: None,
+            ui_dir: None,
+            lan_only: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct InviteRequest {
+    pub role: Role,
+    pub ttl: Option<Duration>,
+    pub network_wide: bool,
+}
+
+/// What the host exposes to the registry tools (`get_network_share`,
+/// `create_share_invite`).
+pub trait ShareControl: Send + Sync {
+    fn status(&self) -> Value;
+    fn invite(&self, request: InviteRequest) -> Result<Value, String>;
+}
+
+fn now_unix() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// Arguments of `create_share_invite`.
+pub fn parse_invite_request(arguments: &Value) -> Result<InviteRequest, CommandError> {
+    let object = match arguments {
+        Value::Null => None,
+        Value::Object(object) => Some(object),
+        _ => {
+            return Err(CommandError::invalid_argument(
+                "arguments must be an object",
+            ))
+        }
+    };
+    let get = |key: &str| object.and_then(|o| o.get(key));
+    if let Some(object) = object {
+        if let Some(key) = object
+            .keys()
+            .find(|k| !matches!(k.as_str(), "role" | "ttlSeconds" | "networkWide"))
+        {
+            return Err(CommandError::invalid_argument(format!(
+                "unknown argument {key:?}"
+            )));
+        }
+    }
+    let role = match get("role").and_then(Value::as_str) {
+        Some("owner") => Role::Owner,
+        Some("guest") | None => Role::Guest,
+        Some(_) => {
+            return Err(CommandError::invalid_argument(
+                "role must be owner or guest",
+            ))
+        }
+    };
+    let ttl = match get("ttlSeconds") {
+        None | Some(Value::Null) => None,
+        Some(value) => Some(Duration::from_secs(
+            value
+                .as_u64()
+                .filter(|s| *s > 0)
+                .ok_or_else(|| CommandError::invalid_argument("ttlSeconds must be positive"))?,
+        )),
+    };
+    let network_wide = match get("networkWide") {
+        None | Some(Value::Null) => false,
+        Some(value) => value
+            .as_bool()
+            .ok_or_else(|| CommandError::invalid_argument("networkWide must be a boolean"))?,
+    };
+    if network_wide && role != Role::Guest {
+        return Err(CommandError::invalid_argument(
+            "networkWide applies to guest invitations only",
+        ));
+    }
+    Ok(InviteRequest {
+        role,
+        ttl,
+        network_wide,
+    })
+}
+
+/// The three share tools as the daemon handler sees them. Without an embedded
+/// host (the standalone daemon) they are unsupported; turning sharing on or
+/// off is done on the desktop itself.
+pub fn share_tool(
+    control: Option<&Arc<dyn ShareControl>>,
+    name: &str,
+    arguments: &Value,
+) -> Result<Value, CommandError> {
+    let unsupported = |what: &str| {
+        CommandError::new(
+            ErrorCode::Unsupported,
+            format!("{what} is only available in the desktop app"),
+        )
+    };
+    match name {
+        "set_network_share" => Err(unsupported("Turning network sharing on or off")),
+        "get_network_share" => match control {
+            Some(control) => Ok(control.status()),
+            None => Err(unsupported("Network sharing")),
+        },
+        "create_share_invite" => {
+            let request = parse_invite_request(arguments)?;
+            control
+                .ok_or_else(|| unsupported("Share invitations"))?
+                .invite(request)
+                .map_err(CommandError::failed)
+        }
+        other => Err(CommandError::new(
+            ErrorCode::UnknownTool,
+            format!("Unknown tool: {other}"),
+        )),
+    }
+}
+
+/// A QR code as a standalone SVG (black modules, white quiet zone). Our own
+/// markup only; safe to inline.
+pub fn qr_svg(text: &str) -> Result<String, String> {
+    use qrcode::{Color, QrCode};
+    let code = QrCode::new(text.as_bytes()).map_err(|error| error.to_string())?;
+    let width = code.width();
+    let colors = code.to_colors();
+    let quiet = 4;
+    let size = width + 2 * quiet;
+    let mut path = String::new();
+    for y in 0..width {
+        let mut x = 0;
+        while x < width {
+            if colors[y * width + x] == Color::Dark {
+                let start = x;
+                while x < width && colors[y * width + x] == Color::Dark {
+                    x += 1;
+                }
+                path.push_str(&format!(
+                    "M{},{}h{}v1h-{}z",
+                    start + quiet,
+                    y + quiet,
+                    x - start,
+                    x - start
+                ));
+            } else {
+                x += 1;
+            }
+        }
+    }
+    Ok(format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {size} {size}\" shape-rendering=\"crispEdges\" role=\"img\" aria-label=\"QR code\"><rect width=\"{size}\" height=\"{size}\" fill=\"#fff\"/><path d=\"{path}\" fill=\"#000\"/></svg>"
+    ))
+}
+
+struct Inner {
+    web: Arc<Web>,
+    devices: Arc<tokens::TokenStore>,
+    port: u16,
+    bound: SocketAddr,
+    fingerprint: String,
+    remote_manage: bool,
+    lan_only: bool,
+    party: Arc<crate::party::Party>,
+}
+
+impl Inner {
+    /// The address to open in a browser: the chain's own URL (Tailscale,
+    /// domain, built-in CA name) once known, else the first advertised one.
+    fn primary_url(&self) -> Option<String> {
+        self.web.primary_url()
+    }
+}
+
+impl ShareControl for Inner {
+    fn status(&self) -> Value {
+        let setup = self.web.setup();
+        let devices = self.devices.list().unwrap_or_default();
+        let recent = chrono::Utc::now() - chrono::Duration::minutes(5);
+        let clients: Vec<Value> = devices
+            .iter()
+            .map(|d| {
+                let connected = d.last_used_at.is_some_and(|at| at > recent);
+                json!({
+                    "id": d.id,
+                    "name": d.name,
+                    "tier": d.tier.as_str(),
+                    "guest": d.expires_at.is_some(),
+                    "lastUsedAt": d.last_used_at.map(|at| at.timestamp()),
+                    "connected": connected,
+                })
+            })
+            .collect();
+        let connected = clients.iter().filter(|c| c["connected"] == true).count();
+        json!({
+            "running": true,
+            "port": self.port,
+            "listen": self.bound.to_string(),
+            "url": self.primary_url(),
+            "urls": self.web.urls(),
+            "fingerprint": format!("SHA256:{}", self.fingerprint),
+            "tls": {
+                "state": setup["state"],
+                "kind": setup["kind"],
+                "message": setup["message"],
+                "caUrl": setup["caUrl"],
+                "warnings": setup["warnings"],
+            },
+            "lanOnly": self.lan_only,
+            "remoteManage": self.remote_manage,
+            "uiServed": self.web.serves_ui(),
+            "pairedDevices": devices.len(),
+            "connected": connected,
+            "clients": clients,
+            // Party mode (item 73c): the indicator has its own state for it.
+            "party": self.party.is_active(),
+            "partyGuests": self.party.guest_count(),
+        })
+    }
+
+    fn invite(&self, request: InviteRequest) -> Result<Value, String> {
+        let default_ttl = match request.role {
+            Role::Owner => web::DEFAULT_PAIR_TTL,
+            Role::Guest | Role::Party => web::DEFAULT_GUEST_TTL,
+        };
+        let now = std::time::Instant::now();
+        let (code, ttl) = self.web.invites.issue_at(
+            request.role,
+            request.ttl.unwrap_or(default_ttl),
+            request.role == Role::Guest,
+            now,
+        );
+        if request.network_wide {
+            self.web.invites.open_guest_access(ttl, now);
+        }
+        let urls = self.web.urls();
+        let base = self.primary_url();
+        let link = base.as_ref().map(|base| format!("{base}/#pair={code}"));
+        let app_link = (request.role == Role::Owner).then(|| self.web.app_link(&code));
+        // What the QR encodes: guests and browsers open the link; the Burrata
+        // apps use the app link (owner only), offered as a second code.
+        let qr = link.as_deref().map(qr_svg).transpose()?;
+        let app_qr = app_link.as_deref().map(qr_svg).transpose()?;
+        Ok(json!({
+            "role": request.role.as_str(),
+            "code": code,
+            "display": web::display_code(&code),
+            "expiresInSeconds": ttl.as_secs(),
+            "expiresAt": now_unix() + ttl.as_secs(),
+            "singleUse": request.role == Role::Owner,
+            "networkWide": request.network_wide,
+            "url": base,
+            "link": link,
+            "links": urls.iter().map(|url| format!("{url}/#pair={code}")).collect::<Vec<_>>(),
+            "appLink": app_link,
+            "fingerprint": format!("SHA256:{}", self.fingerprint),
+            "qrSvg": qr,
+            "appQrSvg": app_qr,
+            "setup": self.web.setup(),
+        }))
+    }
+}
+
+pub struct EmbeddedHost {
+    inner: Arc<Inner>,
+    pub service: Arc<DaemonService>,
+    stop: watch::Sender<bool>,
+    server: JoinHandle<()>,
+    chain_task: JoinHandle<()>,
+    _lock: File,
+}
+
+impl EmbeddedHost {
+    pub fn control(&self) -> Arc<dyn ShareControl> {
+        self.inner.clone()
+    }
+
+    pub fn status(&self) -> Value {
+        self.inner.status()
+    }
+
+    pub fn invite(&self, request: InviteRequest) -> Result<Value, String> {
+        self.inner.invite(request)
+    }
+
+    pub fn addr(&self) -> SocketAddr {
+        self.inner.bound
+    }
+
+    pub fn web(&self) -> &Arc<Web> {
+        &self.inner.web
+    }
+
+    pub fn devices(&self) -> &Arc<tokens::TokenStore> {
+        &self.inner.devices
+    }
+
+    pub fn fingerprint(&self) -> &str {
+        &self.inner.fingerprint
+    }
+
+    /// Stop listening, give open streams [`SHUTDOWN_GRACE`], release the
+    /// data-dir lock.
+    pub async fn stop(self) {
+        let _ = self.stop.send(true);
+        let _ = self.server.await;
+        self.chain_task.abort();
+        self.inner.devices.flush();
+    }
+}
+
+/// Peers allowed to connect: loopback, LAN, link-local, tailnet.
+async fn serve_lan(
+    listener: TcpListener,
+    app: axum::Router,
+    acceptor: tokio_rustls::TlsAcceptor,
+    mut stop: watch::Receiver<bool>,
+    lan_only: bool,
+) {
+    let mut connections = tokio::task::JoinSet::new();
+    loop {
+        tokio::select! {
+            accepted = listener.accept() => {
+                let Ok((tcp, peer)) = accepted else {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                    continue;
+                };
+                if lan_only && !chain::is_lan_peer(peer.ip()) {
+                    continue;
+                }
+                let acceptor = acceptor.clone();
+                let app = app.clone();
+                connections.spawn(async move {
+                    let Ok(Ok(tls)) = tokio::time::timeout(Duration::from_secs(10), acceptor.accept(tcp)).await else {
+                        return;
+                    };
+                    let connection = hyper::server::conn::http1::Builder::new()
+                        .serve_connection(TokioIo::new(tls), TowerToHyperService::new(app))
+                        .with_upgrades();
+                    let _ = connection.await;
+                });
+                while connections.try_join_next().is_some() {}
+            }
+            _ = async { let _ = stop.wait_for(|stopped| *stopped).await; } => break,
+        }
+    }
+    let _ = tokio::time::timeout(SHUTDOWN_GRACE, async {
+        while connections.join_next().await.is_some() {}
+    })
+    .await;
+    connections.abort_all();
+}
+
+/// Start serving `ctx` (the host's services) on `config.port`. Fails, with a
+/// message for the user, when a `burrata-daemon` owns the directory, the
+/// configuration is invalid or the port is taken.
+pub async fn start_embedded(
+    ctx: ServiceCtx,
+    bus: Arc<EventBus>,
+    config: EmbeddedConfig,
+) -> Result<EmbeddedHost, String> {
+    config.chain.validate()?;
+    let data_dir = config.data_dir.clone();
+    std::fs::create_dir_all(&data_dir)
+        .map_err(|error| format!("cannot create {}: {error}", data_dir.display()))?;
+    let lock = crate::lock_data_dir(&data_dir)?;
+    let listen = SocketAddr::new(config.bind_ip, config.port);
+    let network = TcpListener::bind(listen).await.map_err(|error| {
+        if error.kind() == std::io::ErrorKind::AddrInUse {
+            format!(
+                "port {} is already in use; choose another port",
+                config.port
+            )
+        } else {
+            format!("cannot listen on {listen}: {error}")
+        }
+    })?;
+    let bound = network.local_addr().map_err(|error| error.to_string())?;
+
+    let service = DaemonService::new(ctx, bus.clone(), &data_dir);
+    let devices = Arc::new(tokens::TokenStore::open(&data_dir)?);
+    let ui_dir = config
+        .ui_dir
+        .clone()
+        .filter(|dir| dir.join("index.html").is_file());
+    let web = Web::new(
+        ui_dir,
+        data_dir.clone(),
+        devices.clone(),
+        config.remote_manage,
+    );
+    if let Some(assets) = config.ui_assets.clone() {
+        web.set_ui_assets(assets);
+    }
+    service.party.bind(web.clone(), devices.clone());
+    let remote_state = RemoteState::new(
+        service.clone(),
+        devices.clone(),
+        remote::RemotePolicy {
+            remote_manage: config.remote_manage,
+        },
+        web.signer(),
+    );
+    let sans = chain::lan_sans(listen, &config.tls_sans, chain::primary_lan_ip());
+    let identity = Arc::new(tls::load_or_create(&data_dir, sans.clone())?);
+    web.set_fingerprint(identity.fingerprint.clone());
+    let mut urls: Vec<String> = sans
+        .iter()
+        .filter(|san| !matches!(san.as_str(), "localhost" | "127.0.0.1" | "::1"))
+        .map(|san| {
+            if san.contains(':') {
+                format!("https://[{san}]:{}", bound.port())
+            } else {
+                format!("https://{san}:{}", bound.port())
+            }
+        })
+        .collect();
+    // The detected LAN address first: it is the one other devices can reach.
+    if let Some(ip) = chain::primary_lan_ip() {
+        let preferred = format!("https://{ip}:{}", bound.port());
+        urls.retain(|url| *url != preferred);
+        urls.insert(0, preferred);
+    }
+    if urls.is_empty() {
+        urls.push(format!("https://127.0.0.1:{}", bound.port()));
+    }
+    web.set_urls(urls);
+    let app = remote_http::router(bus, remote_state.clone()).merge(web::router(
+        web.clone(),
+        remote_state,
+        None,
+        true,
+    ));
+
+    let dns = match (&config.chain.dns_provider, secrets::dns_token(&data_dir)) {
+        (Some(name), Some(token)) => Some(dns::provider(
+            name,
+            token,
+            config.chain.dns_zone_id.clone(),
+            config.chain.dns_api_url.clone(),
+        )?),
+        _ => None,
+    };
+    let env = Arc::new(chain::Env {
+        data_dir: data_dir.clone(),
+        tailscale: Arc::new(tailscale::TailscaleCli),
+        acme: Arc::new(crate::acme::InstantAcme),
+        dns,
+        sans: sans.clone(),
+        propagation: Duration::from_secs(15),
+    });
+    web.set_setup(chain::pending_status(&config.chain));
+    let publisher = web.clone();
+    let chain_task = tokio::spawn(chain::run(
+        env,
+        config.chain.clone(),
+        identity.clone(),
+        bound.port(),
+        None,
+        Arc::new(move |status| publisher.set_setup(status)),
+    ));
+
+    let (stop_tx, stop_rx) = watch::channel(false);
+    let server = tokio::spawn(serve_lan(
+        network,
+        app,
+        identity.acceptor(),
+        stop_rx,
+        config.lan_only,
+    ));
+    let inner = Arc::new(Inner {
+        web,
+        devices,
+        port: bound.port(),
+        bound,
+        fingerprint: identity.fingerprint.clone(),
+        remote_manage: config.remote_manage,
+        lan_only: config.lan_only,
+        party: service.party.clone(),
+    });
+    let _ = service.share.set(inner.clone());
+    Ok(EmbeddedHost {
+        inner,
+        service,
+        stop: stop_tx,
+        server,
+        chain_task,
+        _lock: lock,
+    })
+}

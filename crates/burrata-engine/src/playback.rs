@@ -4097,6 +4097,14 @@ impl PlaybackService {
         Ok(handle)
     }
 
+    /// The queue's occurrence ids, the current position and the player status,
+    /// read together from one locked state (party mode attributes queue
+    /// additions by occurrence id).
+    pub fn queue_position(&self) -> (Vec<String>, usize, String) {
+        let state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+        (state.entries.clone(), state.index, state.status.clone())
+    }
+
     pub fn snapshot_page(&self, offset: usize, limit: usize) -> Value {
         self.inner
             .state
@@ -4779,6 +4787,11 @@ impl PlaybackService {
                 // seek beyond it; only an explicit chapter is a hard boundary.
                 if explicit_range && duration > 0. && position > duration {
                     return Err("Position exceeds track duration".into());
+                }
+                if seek_clearly_past_end(duration, position) {
+                    return Err(format!(
+                        "Cannot seek to {position:.0} s: the track is only {duration:.0} s long"
+                    ));
                 }
                 let mut seek_watchdog = None;
                 let deferred_seek = deferred_seek_status(&status, ready)
@@ -8649,6 +8662,11 @@ fn positive(value: Option<&Value>, default: f64) -> Result<f64, String> {
     }
     Ok(value)
 }
+/// A seek far enough beyond the (possibly estimated) duration that no
+/// estimate error explains it: at least 30 s and 10% past the end.
+fn seek_clearly_past_end(duration: f64, position: f64) -> bool {
+    duration > 0. && position > duration + 30_f64.max(duration * 0.1)
+}
 fn playback_position_value(value: Option<&Value>, default: f64) -> Result<f64, String> {
     let seconds = positive(value, default)?;
     burrata_core::playback_policy::position_duration(seconds)?;
@@ -11029,6 +11047,14 @@ fn set_queue_shuffle(state: &mut State, enabled: bool) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn seeks_far_past_the_end_are_refused_but_estimate_slack_is_allowed() {
+        assert!(super::seek_clearly_past_end(235., 9999.));
+        assert!(!super::seek_clearly_past_end(235., 250.));
+        assert!(!super::seek_clearly_past_end(0., 9999.));
+        assert!(super::seek_clearly_past_end(3000., 3400.));
+        assert!(!super::seek_clearly_past_end(3000., 3250.));
+    }
     #[test]
     fn next_preparation_is_exposed_only_for_the_playing_generation() {
         let mut state = super::State::default();

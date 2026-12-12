@@ -1,7 +1,7 @@
 # systemd user unit for the headless Burrata daemon.
 #
 # Install:
-#   install -Dm755 burrata-daemon ~/.local/bin/burrata-daemon
+#   keep the unpacked tarball directory together (web/, tools/, youtube-support/) and run burrata-daemon from it
 #   install -Dm644 burrata-daemon.service ~/.config/systemd/user/burrata-daemon.service
 #   systemctl --user daemon-reload
 #   systemctl --user enable --now burrata-daemon
@@ -17,7 +17,7 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-ExecStart=%h/.local/bin/burrata-daemon
+ExecStart=%h/.local/opt/burrata-daemon/burrata-daemon
 Restart=on-failure
 RestartSec=3
 # SIGTERM is a graceful stop (queue checkpointed, discovery files removed).

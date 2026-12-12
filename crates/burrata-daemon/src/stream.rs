@@ -16,7 +16,14 @@
 //!   (`Accept-Ranges: none`); to seek, the client restarts the request with
 //!   `?start=<seconds>` (relative to the track or chapter start). The applied
 //!   offset is echoed in `X-Burrata-Start`. For pass-through sources `start`
-//!   is ignored (`X-Burrata-Start: 0`): use `Range`.
+//!   is ignored (`X-Burrata-Start: 0`): use `Range`. That includes
+//!   `format=aac` on a source that already is AAC (MP4/M4A) and `format=opus`
+//!   on an Opus source: they are streamed as they are (`Accept-Ranges:
+//!   bytes`, whole file, `start` ignored), not re-encoded. Only a source in
+//!   another codec family is transcoded, and only that response has
+//!   `Accept-Ranges: none` and honours `start`. A tagged download
+//!   (`download=1&tags=1`) writes a temp file first and then serves it with
+//!   ranges.
 //! * Chapters: a track with a playback range is served as that range only
 //!   (ffmpeg `-ss`/`-t`), unless the resolved source is already a saved
 //!   excerpt file of exactly that chapter.
@@ -640,6 +647,61 @@ async fn serve(
             None => return error(StatusCode::UNAUTHORIZED, "UNAUTHORIZED", "Unauthorized"),
         }
     };
+    let device = caller.device.clone();
+    let devices = state.signer.devices.clone();
+    let response = serve_authorized(state, caller, id, query, method, headers, download).await;
+    match device {
+        Some(device) => end_on_revoke(response, devices, device.id),
+        None => response,
+    }
+}
+
+/// Ends the body of an in-flight response with an error the moment the
+/// device is revoked (or expires), so the connection is dropped mid-stream
+/// instead of finishing the track. Dropping the stream stops ffmpeg too.
+fn end_on_revoke(
+    response: Response<Body>,
+    devices: Arc<crate::tokens::TokenStore>,
+    device_id: String,
+) -> Response<Body> {
+    if !response.status().is_success() {
+        return response;
+    }
+    let (parts, body) = response.into_parts();
+    let watcher: Pin<Box<dyn std::future::Future<Output = ()> + Send>> =
+        Box::pin(async move { devices.wait_revoked(&device_id).await });
+    let stream = futures_util::stream::unfold(
+        (body.into_data_stream(), Some(watcher)),
+        |(mut data, mut watcher)| async move {
+            let revoked = watcher.as_mut()?;
+            tokio::select! {
+                biased;
+                _ = revoked => Some((
+                    Err(std::io::Error::new(
+                        std::io::ErrorKind::ConnectionAborted,
+                        "device revoked",
+                    )),
+                    (data, None),
+                )),
+                chunk = data.next() => {
+                    let chunk = chunk?;
+                    Some((chunk.map_err(std::io::Error::other), (data, watcher)))
+                }
+            }
+        },
+    );
+    Response::from_parts(parts, Body::from_stream(stream))
+}
+
+async fn serve_authorized(
+    state: StreamState,
+    caller: Caller,
+    id: String,
+    query: StreamQuery,
+    method: Method,
+    headers: HeaderMap,
+    download: bool,
+) -> Response<Body> {
     let service = state.service;
     if let Err(wait) = service.stream.admit(&caller.key) {
         let mut response = error(
@@ -698,11 +760,7 @@ async fn serve(
 
     // Pass-through when the source already plays in browsers and the client
     // did not ask for the other codec family.
-    let direct = plan.direct.filter(|container| match format {
-        Format::Auto | Format::Source => true,
-        Format::Opus => container.family() == Some(Target::Opus),
-        Format::Aac => container.family() == Some(Target::Aac),
-    });
+    let direct = direct_for_format(plan.direct, format);
     let mut meta = Meta {
         duration: plan.duration,
         gain_db: plan.gain_db,
@@ -730,6 +788,19 @@ async fn serve(
             .await
         }
     }
+}
+
+/// The pass-through container to serve for the requested `format`: `auto` and
+/// `source` keep any browser-playable source; `opus` and `aac` keep only a
+/// source already in that codec family (an AAC source with `format=aac` is
+/// streamed as is, with byte ranges and without a `start` offset); anything
+/// else is transcoded.
+fn direct_for_format(direct: Option<Container>, format: Format) -> Option<Container> {
+    direct.filter(|container| match format {
+        Format::Auto | Format::Source => true,
+        Format::Opus => container.family() == Some(Target::Opus),
+        Format::Aac => container.family() == Some(Target::Aac),
+    })
 }
 
 struct Meta {
@@ -1348,6 +1419,25 @@ fn cookie_caller(devices: &crate::tokens::TokenStore, headers: &HeaderMap) -> Op
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn format_aac_passes_an_aac_source_through_and_transcodes_others() {
+        assert_eq!(
+            direct_for_format(Some(Container::Mp4Aac), Format::Aac),
+            Some(Container::Mp4Aac)
+        );
+        assert_eq!(direct_for_format(Some(Container::Mp3), Format::Aac), None);
+        assert_eq!(direct_for_format(Some(Container::Flac), Format::Aac), None);
+        assert_eq!(
+            direct_for_format(Some(Container::Mp4Aac), Format::Opus),
+            None
+        );
+        assert_eq!(
+            direct_for_format(Some(Container::Mp3), Format::Auto),
+            Some(Container::Mp3)
+        );
+        assert_eq!(direct_for_format(None, Format::Aac), None);
+    }
 
     #[test]
     fn ranges() {

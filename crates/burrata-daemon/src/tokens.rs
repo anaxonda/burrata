@@ -23,6 +23,12 @@ use std::{
 };
 use uuid::Uuid;
 
+/// Browser guest sessions are named `guest-<suffix>` (see `web.rs`).
+pub const GUEST_PREFIX: &str = "guest-";
+/// Party-mode guests (item 73c) are guests whose name carries this prefix
+/// (`guest-party-<suffix>`); plain guest suffixes are hex, so no ordinary
+/// guest session can look like one.
+pub const PARTY_GUEST_PREFIX: &str = "guest-party-";
 pub const TOKENS_FILE: &str = "device-tokens.json";
 const PREFIX: &str = "brt_";
 /// Last-used times are persisted at most this often.
@@ -104,6 +110,19 @@ pub struct Device {
     pub tier: Tier,
 }
 
+impl Device {
+    /// A browser guest session: read-only and kept away from server
+    /// configuration (see [`crate::remote::guest_allows`]).
+    pub fn is_guest(&self) -> bool {
+        self.name.starts_with(GUEST_PREFIX)
+    }
+
+    /// A guest that joined through a party link (may use the party tools).
+    pub fn is_party_guest(&self) -> bool {
+        self.name.starts_with(PARTY_GUEST_PREFIX)
+    }
+}
+
 impl From<&Record> for TokenInfo {
     fn from(record: &Record) -> Self {
         Self {
@@ -139,6 +158,8 @@ struct State {
 pub struct TokenStore {
     path: PathBuf,
     state: Mutex<State>,
+    /// Bumped on every revocation so open streams re-check their device.
+    revoked: tokio::sync::watch::Sender<u64>,
 }
 
 impl TokenStore {
@@ -161,6 +182,7 @@ impl TokenStore {
                 dirty: false,
                 persisted_at: Instant::now(),
             }),
+            revoked: tokio::sync::watch::channel(0).0,
         })
     }
 
@@ -288,8 +310,25 @@ impl TokenStore {
             })
             .ok_or_else(|| format!("no token {id_or_name:?}"))?;
         let record = state.file.tokens.remove(position);
-        self.persist(&mut state)?;
+        let persisted = self.persist(&mut state);
+        // End the device's open streams and event connections at once, even
+        // if the file write failed (the in-memory list no longer has it).
+        self.revoked.send_modify(|generation| *generation += 1);
+        persisted?;
         Ok(TokenInfo::from(&record))
+    }
+
+    /// Resolves once the device is no longer live: revoked at once, or expired
+    /// (checked every few seconds). Open streams and event connections race
+    /// this so a revoked device loses them immediately, not only new requests.
+    pub async fn wait_revoked(&self, device_id: &str) {
+        let mut changes = self.revoked.subscribe();
+        loop {
+            if self.lookup(device_id).is_none() {
+                return;
+            }
+            let _ = tokio::time::timeout(Duration::from_secs(5), changes.changed()).await;
+        }
     }
 
     /// Resolve a presented bearer token. Updates the last-used time (written
@@ -389,6 +428,27 @@ mod tests {
         store.revoke("kitchen phone").unwrap();
         assert!(store.authenticate(&token).is_none());
         assert!(store.revoke("kitchen phone").is_err());
+    }
+
+    #[tokio::test]
+    async fn wait_revoked_resolves_at_once_on_revoke() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = std::sync::Arc::new(TokenStore::open(dir.path()).unwrap());
+        let (info, _) = store.create("phone", Tier::Read).unwrap();
+        let waiter = {
+            let store = store.clone();
+            let id = info.id.clone();
+            tokio::spawn(async move { store.wait_revoked(&id).await })
+        };
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(!waiter.is_finished(), "a live device is not revoked");
+        store.revoke(&info.id).unwrap();
+        tokio::time::timeout(Duration::from_secs(1), waiter)
+            .await
+            .expect("revocation must be seen well under the poll interval")
+            .unwrap();
+        // Unknown ids count as revoked.
+        store.wait_revoked("nope").await;
     }
 
     #[test]

@@ -267,6 +267,63 @@ mod tests {
     }
 
     #[test]
+    fn headless_hosts_can_set_validated_music_and_playlist_folders() {
+        let current = Settings::default();
+        let dir =
+            std::env::temp_dir().join(format!("burrata-headless-dir-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let canonical = std::fs::canonicalize(&dir).unwrap();
+        // Desktop hosts keep refusing the key.
+        let denied = plan_settings_patch(
+            &current,
+            &patch_of(json!({"musicDirectory": dir.to_str().unwrap()})),
+        )
+        .unwrap_err();
+        assert!(denied.contains("cannot be changed"), "{denied}");
+        let (next, changes) = plan_settings_patch_for(
+            &current,
+            &patch_of(json!({
+                "musicDirectory": dir.to_str().unwrap(),
+                "playlistDirectories": [dir.to_str().unwrap()],
+            })),
+            true,
+        )
+        .unwrap();
+        assert_eq!(next.music_directory, canonical.to_str().unwrap());
+        assert_eq!(
+            next.playlist_directories,
+            vec![canonical.to_str().unwrap().to_owned()]
+        );
+        assert_eq!(changes.len(), 2);
+        // The write probe leaves nothing behind.
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+        for bad in [
+            json!(""),
+            json!("relative/music"),
+            json!(format!("{}/../x", dir.display())),
+            json!(dir.join("missing").to_str().unwrap()),
+            json!("/"),
+            json!(7),
+        ] {
+            let error =
+                plan_settings_patch_for(&current, &patch_of(json!({"musicDirectory": bad})), true)
+                    .unwrap_err();
+            assert!(!error.is_empty());
+        }
+        let file = dir.join("file.txt");
+        std::fs::write(&file, b"x").unwrap();
+        assert!(validate_headless_directory(file.to_str().unwrap(), true)
+            .unwrap_err()
+            .contains("not a folder"));
+        // Tool locations stay denied even on a headless host.
+        let tool =
+            plan_settings_patch_for(&current, &patch_of(json!({"ytDlpPath":"/bin/x"})), true)
+                .unwrap_err();
+        assert!(tool.contains("cannot be changed"), "{tool}");
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
     fn settings_patch_rejects_unknown_and_path_keys_listing_the_allowed_ones() {
         let current = Settings::default();
         let unknown =
@@ -443,6 +500,57 @@ pub fn validate_settings_for_save(settings: &Settings) -> Result<(), String> {
     Ok(())
 }
 
+/// The host-path settings a headless host (no desktop window, so no native
+/// folder picker) lets `update_settings` change, with validation. Tool
+/// locations and the DJ export root stay in [`SETTINGS_PATCH_DENIED`].
+pub const HEADLESS_PATH_KEYS: &[&str] = &["musicDirectory", "playlistDirectories"];
+
+/// Validates a folder the headless host will write to or read from: an
+/// absolute path without `..`, not the filesystem root, an existing folder
+/// that the daemon can create files in (probed with a throwaway file), and not
+/// a symlink to somewhere else than what is reported. Returns the canonical
+/// path.
+pub fn validate_headless_directory(raw: &str, must_write: bool) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("The folder path is empty".into());
+    }
+    if trimmed.contains('\0') {
+        return Err("The folder path contains an invalid character".into());
+    }
+    let path = std::path::Path::new(trimmed);
+    if !path.is_absolute() {
+        return Err(format!("'{trimmed}' must be an absolute path"));
+    }
+    if path
+        .components()
+        .any(|part| matches!(part, std::path::Component::ParentDir))
+    {
+        return Err("The folder path must not contain '..'".into());
+    }
+    let canonical = std::fs::canonicalize(path)
+        .map_err(|error| format!("'{trimmed}' cannot be used: {error}"))?;
+    if canonical.parent().is_none() {
+        return Err("Choose a folder, not the filesystem root".into());
+    }
+    if !canonical.is_dir() {
+        return Err(format!("'{trimmed}' is not a folder"));
+    }
+    if must_write {
+        let probe = canonical.join(format!(
+            ".burrata-write-check-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::File::create(&probe)
+            .map_err(|error| format!("'{trimmed}' is not writable by the daemon: {error}"))?;
+        let _ = std::fs::remove_file(&probe);
+    }
+    canonical
+        .to_str()
+        .map(str::to_owned)
+        .ok_or_else(|| "The folder path is not valid UTF-8".into())
+}
+
 /// Keys `update_settings` also accepts that are not fields of `Settings`: the
 /// Settings UI saves these through their own commands (radio, history,
 /// loudness, playlist shortcuts, favorites playlist, auto-tagger). Shortcut
@@ -480,11 +588,19 @@ pub fn split_preference_patch(
 
 /// Keys `update_settings` accepts, sorted.
 pub fn patchable_settings_keys() -> Vec<String> {
+    patchable_settings_keys_for(false)
+}
+
+/// As [`patchable_settings_keys`]; `headless_paths` adds [`HEADLESS_PATH_KEYS`].
+pub fn patchable_settings_keys_for(headless_paths: bool) -> Vec<String> {
     let mut keys: Vec<String> = serde_json::to_value(Settings::default())
         .ok()
         .and_then(|value| value.as_object().map(|o| o.keys().cloned().collect()))
         .unwrap_or_default();
-    keys.retain(|key| !SETTINGS_PATCH_DENIED.contains(&key.as_str()));
+    keys.retain(|key| {
+        !SETTINGS_PATCH_DENIED.contains(&key.as_str())
+            || (headless_paths && HEADLESS_PATH_KEYS.contains(&key.as_str()))
+    });
     keys.extend(PREFERENCE_PATCH_KEYS.iter().map(|key| (*key).to_owned()));
     keys.sort();
     keys
@@ -496,7 +612,18 @@ pub fn plan_settings_patch(
     current: &Settings,
     patch: &serde_json::Map<String, Value>,
 ) -> Result<(Settings, Vec<(String, Value, Value)>), String> {
-    let allowed = patchable_settings_keys();
+    plan_settings_patch_for(current, patch, false)
+}
+
+/// As [`plan_settings_patch`]. With `headless_paths` (a host without a
+/// desktop window) `musicDirectory` and `playlistDirectories` can be set too,
+/// after [`validate_headless_directory`]; the paths are stored canonical.
+pub fn plan_settings_patch_for(
+    current: &Settings,
+    patch: &serde_json::Map<String, Value>,
+    headless_paths: bool,
+) -> Result<(Settings, Vec<(String, Value, Value)>), String> {
+    let allowed = patchable_settings_keys_for(headless_paths);
     if patch.is_empty() {
         return Err(format!(
             "settings must contain at least one key. Allowed keys: {}",
@@ -506,7 +633,11 @@ pub fn plan_settings_patch(
     for key in patch.keys() {
         if !allowed.contains(key) {
             let why = if SETTINGS_PATCH_DENIED.contains(&key.as_str()) {
-                "cannot be changed through automation (host paths and tool locations are set in the app)"
+                if HEADLESS_PATH_KEYS.contains(&key.as_str()) {
+                    "cannot be changed through automation on this host (it is set in the app)"
+                } else {
+                    "cannot be changed through automation (tool locations are set in the app)"
+                }
             } else {
                 "is not a setting"
             };
@@ -520,6 +651,30 @@ pub fn plan_settings_patch(
     let mut after = before.clone();
     for (key, value) in patch {
         after[key] = value.clone();
+    }
+    if headless_paths {
+        if let Some(value) = patch.get("musicDirectory") {
+            let text = value
+                .as_str()
+                .ok_or("musicDirectory must be a folder path (text)")?;
+            after["musicDirectory"] = Value::String(validate_headless_directory(text, true)?);
+        }
+        if let Some(value) = patch.get("playlistDirectories") {
+            let list = value
+                .as_array()
+                .ok_or("playlistDirectories must be a list of folder paths")?;
+            if list.len() > 32 {
+                return Err("Playlist folders must be absolute paths (at most 32 folders)".into());
+            }
+            let mut folders = Vec::new();
+            for item in list {
+                let text = item
+                    .as_str()
+                    .ok_or("playlistDirectories must be a list of folder paths")?;
+                folders.push(Value::String(validate_headless_directory(text, false)?));
+            }
+            after["playlistDirectories"] = Value::Array(folders);
+        }
     }
     let next = Settings::from_persisted_value(after.clone())
         .map_err(|error| format!("Invalid setting value: {error}"))?;

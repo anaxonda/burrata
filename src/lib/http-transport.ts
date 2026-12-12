@@ -1,4 +1,5 @@
 import { WEB_EMPTY_RESULTS, supportsOnWeb, toolFor } from "./http-commands";
+import { CLIENT_HEADER, checkResponse, clientHeaderValue } from "./server-version";
 import type { PlaybackBackend } from "./playback-backend";
 import type { Transport, TransportCapabilities, TransportEvent, TransportHandler } from "./transport";
 
@@ -28,6 +29,8 @@ export interface HttpTransportOptions {
   /** Delay before re-opening a closed event stream. */
   reconnectDelayMs?: number;
   guest?: boolean;
+  /** Called when the server's version needs an update (error) or merely differs (warning). Once per distinct message. */
+  onVersion?: (check: { level: "warning" | "error"; message: string }) => void;
   /** Opens a web link (default: `window.open` with noopener). */
   openWindow?: (url: string) => void;
 }
@@ -159,14 +162,24 @@ export class HttpTransport implements Transport {
     return (mapping.result ? mapping.result(result) : result) as T;
   }
 
+  private lastVersionMessage = "";
+
+  private reportVersion(response: Response): void {
+    const check = checkResponse(response);
+    if (check.level === "ok" || check.message === this.lastVersionMessage) return;
+    this.lastVersionMessage = check.message;
+    this.options.onVersion?.(check);
+  }
+
   private async invoke<T>(tool: string, args: Record<string, unknown>): Promise<T> {
     const response = await this.fetchImpl(`${this.base}/v1/call`, {
       method: "POST",
       credentials: "same-origin",
-      headers: { "Content-Type": "application/json", [CSRF_HEADER]: "1" },
+      headers: { "Content-Type": "application/json", [CSRF_HEADER]: "1", [CLIENT_HEADER]: clientHeaderValue() },
       body: JSON.stringify({ name: tool, arguments: args }),
     });
     if (response.status === 401) this.options.onUnauthorized?.();
+    this.reportVersion(response);
     let body: Envelope | null = null;
     try {
       body = (await response.json()) as Envelope;
@@ -298,12 +311,17 @@ export interface WebSession {
   name: string;
   tier: string;
   remoteManage: boolean;
+  /** Joined through a party link (item 73c): the party view replaces the full app. */
+  party?: boolean;
+  displayName?: string | null;
 }
 
 export interface WebStatus {
   ui: boolean;
   guestOpen: boolean;
   secure: boolean;
+  /** A party is on (public: a guest whose session stopped asks whether it ended). */
+  party?: boolean;
 }
 
 export async function fetchSession(base = "", fetchImpl: typeof fetch = (...a) => fetch(...a)): Promise<WebSession | null> {
@@ -318,7 +336,7 @@ export async function fetchStatus(base = "", fetchImpl: typeof fetch = (...a) =>
 
 /** Redeem a pairing/guest code (or join as a guest when the network is open). */
 export async function pairBrowser(
-  input: { code?: string; guest?: boolean; name?: string },
+  input: { code?: string; guest?: boolean; name?: string; client?: string },
   base = "",
   fetchImpl: typeof fetch = (...a) => fetch(...a),
 ): Promise<WebSession> {

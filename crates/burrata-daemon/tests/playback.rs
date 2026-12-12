@@ -216,8 +216,14 @@ async fn playback_tools_are_unsupported_without_the_engine() {
     let dir = tempfile::tempdir().unwrap();
     let daemon = start_daemon(dir.path(), false).await;
     let t = target(&daemon);
+    // Without an engine the state is an idle snapshot that says why.
+    let state = t
+        .call(&t.full_token, "playback_state", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(state["outputAvailable"], false, "{state}");
+    assert_eq!(state["queueLength"], 0);
     for (tool, arguments) in [
-        ("playback_state", json!({})),
         ("pause_playback", json!({})),
         ("queue_tracks", json!({"trackIds":["x"]})),
     ] {
@@ -358,6 +364,24 @@ async fn speakers_are_refused_when_disabled_or_when_there_is_no_engine() {
             .unwrap_err(),
         "UNSUPPORTED"
     );
+    // B0: no engine exists, so nothing can open the server's audio output.
+    assert!(daemon.service.ctx.playback.is_none());
+    for (tool, args) in [
+        ("play_tracks", json!({"trackIds":["missing"]})),
+        ("queue_tracks", json!({"trackIds":["missing"]})),
+        ("resume_playback", json!({})),
+        ("next_track", json!({})),
+        ("seek_playback", json!({"position":1})),
+        ("inspect_native_output", json!({})),
+    ] {
+        let error = t.call(&t.full_token, tool, args).await.unwrap_err();
+        assert!(
+            error == "UNSUPPORTED"
+                || error == "UNKNOWN_TOOL"
+                || (tool == "inspect_native_output" && error == "OPERATION_FAILED"),
+            "{tool} must be refused without an output, got {error}"
+        );
+    }
     daemon.shutdown().await;
     // --no-playback: no engine, so no speakers either.
     let dir = tempfile::tempdir().unwrap();

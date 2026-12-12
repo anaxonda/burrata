@@ -467,6 +467,55 @@ impl Harness {
         count(&self.dir.path().join("music"))
     }
 
+    /// Names of the audio files in the library, relative to it.
+    fn music_names(&self) -> Vec<String> {
+        fn walk(dir: &Path, out: &mut Vec<String>) {
+            for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if name.starts_with('.') {
+                    continue;
+                }
+                if entry.path().is_dir() {
+                    walk(&entry.path(), out);
+                } else if entry.path().extension().is_some_and(|x| x == "wav") {
+                    out.push(name);
+                }
+            }
+        }
+        let mut out = Vec::new();
+        walk(&self.dir.path().join("music"), &mut out);
+        out.sort();
+        out
+    }
+
+    /// Per-job staging folders and retag scratch files left in the library.
+    fn scratch_leftovers(&self) -> Vec<String> {
+        fn walk(dir: &Path, out: &mut Vec<String>) {
+            for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                let path = entry.path();
+                if name == ".burrata-staging" {
+                    for job in std::fs::read_dir(&path).into_iter().flatten().flatten() {
+                        let job_name = job.file_name().to_string_lossy().into_owned();
+                        // Journals and caches are not per-job transfer folders.
+                        if uuid::Uuid::parse_str(&job_name).is_ok() {
+                            out.push(format!(".burrata-staging/{job_name}"));
+                        }
+                    }
+                } else if name.starts_with(".burrata-retag-")
+                    || name.starts_with(".burrata-autotag-")
+                {
+                    out.push(name);
+                } else if path.is_dir() {
+                    walk(&path, out);
+                }
+            }
+        }
+        let mut out = Vec::new();
+        walk(&self.dir.path().join("music"), &mut out);
+        out
+    }
+
     async fn finish(self) {
         self.daemon.shutdown().await;
         self.server.abort();
@@ -610,7 +659,7 @@ async fn album_of_three_tracks_downloads_with_progress_events() {
     assert_eq!(done["counts"]["completed"], 3);
     assert_eq!(done["tracks"].as_array().unwrap().len(), 3);
     for track in done["tracks"].as_array().unwrap() {
-        assert_eq!(track["state"], "queued");
+        assert_eq!(track["state"], "completed");
         assert_eq!(track["job"]["state"], "completed");
     }
     assert_eq!(h.music_files(), 3);
@@ -687,6 +736,80 @@ async fn album_of_three_tracks_downloads_with_progress_events() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn album_files_use_the_real_track_number_and_no_scratch_is_left_behind() {
+    let h = Harness::start().await;
+    // A catalog row without a track number (as a search result has): the
+    // number comes from the source's own file name, not a default of 01.
+    let tracks: Vec<Track> = TITLES
+        .iter()
+        .enumerate()
+        .map(|(i, title)| {
+            let mut track = h.save_track(i as u32 + 1, title);
+            track.track_number = None;
+            h.store().save_track(&track).unwrap();
+            track
+        })
+        .collect();
+    let ids: Vec<&str> = tracks.iter().map(|t| t.id.as_str()).collect();
+    let started = h
+        .full(
+            "download_album",
+            json!({"trackIds": ids, "name": "Numbered"}),
+        )
+        .await
+        .unwrap();
+    let done = h
+        .wait_operation(&op_id(&started), &["completed", "partial", "failed"])
+        .await;
+    assert_eq!(done["state"], "completed", "{done}");
+    let names = h.music_names();
+    assert_eq!(names.len(), 3, "no duplicate files: {names:?}");
+    for (index, title) in TITLES.iter().enumerate() {
+        let prefix = format!("{:02} - ", index + 1);
+        assert!(
+            names
+                .iter()
+                .any(|n| n.starts_with(&prefix) && n.contains(title)),
+            "{title} should be numbered {prefix}: {names:?}"
+        );
+    }
+    // Let background analysis and tagging settle, then look for scratch.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while !h.scratch_leftovers().is_empty() && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    assert_eq!(h.scratch_leftovers(), Vec::<String>::new());
+    assert_eq!(h.music_names().len(), 3);
+    h.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_download_ends_the_operation_with_a_reason_and_cleans_its_staging() {
+    let h = Harness::start().await;
+    let track = h.save_track(1, "Track One");
+    h.slskd.mode.store(FAIL, Ordering::SeqCst);
+    let started = h
+        .full(
+            "download_album",
+            json!({"trackIds": [track.id], "name": "Doomed"}),
+        )
+        .await
+        .unwrap();
+    let done = h
+        .wait_operation(&op_id(&started), &["completed", "partial", "failed"])
+        .await;
+    assert_eq!(done["state"], "failed", "{done}");
+    let entry = &done["tracks"][0];
+    assert_eq!(entry["state"], "failed", "{done}");
+    assert!(
+        !entry["reason"].as_str().unwrap_or("").is_empty(),
+        "a failed track records why: {done}"
+    );
+    assert_eq!(h.scratch_leftovers(), Vec::<String>::new());
+    h.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn album_uses_client_picks_and_skips_unpicked_tracks_when_not_auto() {
     let h = Harness::start().await;
     let tracks = h.album();
@@ -721,7 +844,7 @@ async fn album_uses_client_picks_and_skips_unpicked_tracks_when_not_auto() {
         .wait_operation(&op_id(&started), &["completed", "partial", "failed"])
         .await;
     assert_eq!(done["state"], "partial", "{done}");
-    assert_eq!(done["tracks"][0]["state"], "queued");
+    assert_eq!(done["tracks"][0]["state"], "completed");
     assert_eq!(done["tracks"][1]["state"], "skipped");
     assert!(done["tracks"][1]["reason"]
         .as_str()
@@ -1195,12 +1318,30 @@ async fn operations_survive_a_daemon_restart_and_can_be_retried() {
     assert_eq!(finished["counts"]["completed"], 2);
 
     // The interrupted download shows as not finished and retries to completion.
-    let interrupted = h
-        .read_only("get_download_operation", json!({"operationId": held_id}))
-        .await
-        .unwrap();
+    // (The stopped daemon's worker can touch the shared job row for a moment
+    // after shutdown, so give the interrupted state a few seconds to settle.)
+    let settle = tokio::time::Instant::now() + Duration::from_secs(15);
+    let interrupted = loop {
+        let status = h
+            .read_only("get_download_operation", json!({"operationId": held_id}))
+            .await
+            .unwrap();
+        if status["tracks"][0]["state"] == "failed" || tokio::time::Instant::now() >= settle {
+            break status;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    };
     assert!(
         ["failed", "partial"].contains(&interrupted["state"].as_str().unwrap()),
+        "{interrupted}"
+    );
+    // The track says why, and is not left looking queued.
+    assert_eq!(interrupted["tracks"][0]["state"], "failed", "{interrupted}");
+    assert!(
+        !interrupted["tracks"][0]["reason"]
+            .as_str()
+            .unwrap_or("")
+            .is_empty(),
         "{interrupted}"
     );
     h.slskd.mode.store(OK, Ordering::SeqCst);

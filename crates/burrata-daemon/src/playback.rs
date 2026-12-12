@@ -49,6 +49,103 @@ fn clean(event: &str, mut payload: Value) -> Value {
     payload
 }
 
+/// The frontend of a daemon without a local audio output (`--no-speakers`,
+/// `--no-playback`, no engine): every playback command is refused with the
+/// reason instead of playing on the server's own speakers.
+pub struct NoOutputPlayback {
+    speakers: SpeakerInfo,
+}
+
+impl NoOutputPlayback {
+    pub fn new(speakers: SpeakerInfo) -> Arc<Self> {
+        Arc::new(Self { speakers })
+    }
+
+    fn refusal(&self) -> CommandError {
+        let reason = self
+            .speakers
+            .reason
+            .as_deref()
+            .unwrap_or("The server has no audio output");
+        CommandError::new(
+            ErrorCode::Unsupported,
+            format!(
+                "This server has no audio output, so it cannot play or queue audio: {reason}. Play in a browser or the Burrata app instead."
+            ),
+        )
+    }
+}
+
+impl PlaybackFrontend for NoOutputPlayback {
+    fn speakers(&self) -> SpeakerInfo {
+        self.speakers.clone()
+    }
+    fn playback(
+        &self,
+        _action: &str,
+        _track_ids: Vec<String>,
+        _mode: Option<String>,
+        _position: Option<f64>,
+        _volume: Option<f64>,
+    ) -> BoxFuture<'_, Result<Value, CommandError>> {
+        let error = self.refusal();
+        Box::pin(async move { Err(error) })
+    }
+    fn playback_snapshot_page(&self, _offset: usize, _limit: usize) -> Value {
+        json!({
+            "status": "stopped",
+            "nativeEnabled": false,
+            "outputAvailable": false,
+            "reason": self.speakers.reason,
+            "queue": [],
+            "queueLength": 0,
+        })
+    }
+    fn queued_play_tracks(
+        &self,
+        _operation_id: String,
+        _track_ids: Vec<String>,
+    ) -> BoxFuture<'_, Result<Value, CommandError>> {
+        let error = self.refusal();
+        Box::pin(async move { Err(error) })
+    }
+    fn queued_playback_status(&self, operation_id: &str) -> Value {
+        json!({"operationId":operation_id,"status":"unknown_or_expired"})
+    }
+    fn cancel_queued_playback(
+        &self,
+        _operation_id: String,
+    ) -> BoxFuture<'_, Result<Value, CommandError>> {
+        let error = self.refusal();
+        Box::pin(async move { Err(error) })
+    }
+    fn queue_tracks(
+        &self,
+        _track_ids: Vec<String>,
+        _mode: Option<String>,
+        _origin: &'static str,
+    ) -> BoxFuture<'_, Result<Value, CommandError>> {
+        let error = self.refusal();
+        Box::pin(async move { Err(error) })
+    }
+    fn restore_queue(&self, _token: String) -> BoxFuture<'_, Result<Value, CommandError>> {
+        let error = self.refusal();
+        Box::pin(async move { Err(error) })
+    }
+    fn snapshot_queue(&self) -> BoxFuture<'_, Result<Value, CommandError>> {
+        let error = self.refusal();
+        Box::pin(async move { Err(error) })
+    }
+    fn restore_queue_snapshot(
+        &self,
+        _snapshot_id: String,
+        _resume: Option<bool>,
+    ) -> BoxFuture<'_, Result<Value, CommandError>> {
+        let error = self.refusal();
+        Box::pin(async move { Err(error) })
+    }
+}
+
 pub struct DaemonPlayback {
     service: Arc<PlaybackService>,
     store: Arc<Store>,

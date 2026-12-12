@@ -227,27 +227,27 @@ impl LibraryConnector {
         let key = self.secret(LIDARR_CREDENTIAL).await?;
         let client = LidarrClient::new(&settings.lidarr.url, &key)?;
         let dir = common_dir(&event.paths).ok_or("The download has no folder to import")?;
-        let command = client
-            .scan_downloaded_album(&dir, settings.lidarr.import_mode)
-            .await?;
-        let started = tokio::time::Instant::now();
-        loop {
-            let (status, message) = client.command(command).await?;
-            match status.as_str() {
-                "completed" => break,
-                "failed" | "aborted" | "cancelled" => {
-                    return Err(match message {
-                        Some(message) => format!("Lidarr import {status}: {message}"),
-                        None => format!("Lidarr import {status}"),
-                    })
+        // Files outside the staging folder are copied into it first, so Lidarr
+        // reads them from a folder both sides can see.
+        let staged = stage_for_lidarr(&settings.lidarr, &dir, &event.paths, &event.job_id).await?;
+        let scan_dir = staged.as_ref().map(|s| s.scan_dir.clone()).unwrap_or(dir);
+        let scan_path = settings.lidarr.to_lidarr_path(&scan_dir);
+        let finished = self
+            .run_lidarr_scan(&client, &scan_path, settings.lidarr.import_mode)
+            .await;
+        if let Some(staged) = &staged {
+            // Our copy is only a hand-over: it goes whatever happened, except
+            // when Lidarr may still be reading it (timeout).
+            if !matches!(&finished, Err(e) if e.contains("did not finish in time")) {
+                let _ = tokio::fs::remove_dir_all(&staged.job_dir).await;
+            }
+            if finished.is_ok() && settings.lidarr.import_mode == ImportMode::Move {
+                for path in &event.paths {
+                    let _ = tokio::fs::remove_file(path).await;
                 }
-                _ => {}
             }
-            if started.elapsed() >= self.poll.timeout {
-                return Err("Lidarr import did not finish in time".into());
-            }
-            tokio::time::sleep(self.poll.interval).await;
         }
+        finished?;
         // Without a release group on the track, ask Lidarr which album it
         // now holds under the artist and album names.
         let found = match event
@@ -266,6 +266,34 @@ impl LibraryConnector {
         match client.imported_paths(group).await {
             Ok(paths) if !paths.is_empty() => Ok(Some(paths)),
             _ => Ok(None),
+        }
+    }
+
+    /// Queue the scan and wait for Lidarr to finish it.
+    async fn run_lidarr_scan(
+        &self,
+        client: &LidarrClient,
+        path: &str,
+        mode: ImportMode,
+    ) -> Result<(), String> {
+        let command = client.scan_downloaded_album(path, mode).await?;
+        let started = tokio::time::Instant::now();
+        loop {
+            let (status, message) = client.command(command).await?;
+            match status.as_str() {
+                "completed" => return Ok(()),
+                "failed" | "aborted" | "cancelled" => {
+                    return Err(match message {
+                        Some(message) => format!("Lidarr import {status}: {message}"),
+                        None => format!("Lidarr import {status}"),
+                    })
+                }
+                _ => {}
+            }
+            if started.elapsed() >= self.poll.timeout {
+                return Err("Lidarr import did not finish in time".into());
+            }
+            tokio::time::sleep(self.poll.interval).await;
         }
     }
 
@@ -314,6 +342,69 @@ pub(crate) async fn resolve_release_group(
 fn emit_status(events: &dyn EventSink, job_id: &str, status: ImportStatus, message: Option<&str>) {
     let payload: Value = json!({"jobId": job_id, "status": status, "message": message});
     let _ = burrata_core::event_sink::try_emit(events, STATUS_EVENT, payload);
+}
+
+struct StagedAlbum {
+    /// Hand-over folder for this job, removed afterwards.
+    job_dir: PathBuf,
+    /// The album folder inside it, which Lidarr is told to scan.
+    scan_dir: PathBuf,
+}
+
+/// Copy an album into the configured staging folder when it is not already
+/// there. `None` when no staging folder is set or the album is already in it.
+async fn stage_for_lidarr(
+    lidarr: &super::LidarrSettings,
+    dir: &Path,
+    paths: &[PathBuf],
+    job_id: &str,
+) -> Result<Option<StagedAlbum>, String> {
+    if lidarr.staging_folder.is_empty() {
+        return Ok(None);
+    }
+    let staging = Path::new(&lidarr.staging_folder);
+    if dir.starts_with(staging) {
+        return Ok(None);
+    }
+    let safe_job: String = job_id
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
+        .collect();
+    let album_name = dir
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "album".into());
+    let job_dir = staging.join(format!("burrata-{safe_job}"));
+    let scan_dir = job_dir.join(&album_name);
+    let result: Result<(), String> = async {
+        for source in paths {
+            let relative: PathBuf = source
+                .strip_prefix(dir)
+                .map_err(|_| "A downloaded file is outside the album folder".to_string())?
+                .components()
+                .filter(|c| matches!(c, Component::Normal(_)))
+                .collect();
+            let target = scan_dir.join(&relative);
+            if let Some(parent) = target.parent() {
+                tokio::fs::create_dir_all(parent).await.map_err(|e| {
+                    format!("Could not create the Lidarr staging folder: {}", e.kind())
+                })?;
+            }
+            tokio::fs::copy(source, &target).await.map_err(|e| {
+                format!(
+                    "Could not copy into the Lidarr staging folder: {}",
+                    e.kind()
+                )
+            })?;
+        }
+        Ok(())
+    }
+    .await;
+    if let Err(error) = result {
+        let _ = tokio::fs::remove_dir_all(&job_dir).await;
+        return Err(error);
+    }
+    Ok(Some(StagedAlbum { job_dir, scan_dir }))
 }
 
 /// Deepest folder containing every path.

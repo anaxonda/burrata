@@ -5174,19 +5174,24 @@ pub async fn analyze_and_retag_asset_with_force(
         uuid::Uuid::new_v4(),
         extension
     ));
-    tokio::fs::copy(&target, &temporary)
-        .await
-        .map_err(|e| format!("Cannot stage audio for analysis: {e}"))?;
     let result = async {
-        if hash_file(&temporary)? != asset.hash || hash_file(&target)? != asset.hash {
+        if hash_file(&target)? != asset.hash {
             return Err("Archived audio changed while analysis was starting".into());
         }
+        // Analysis reads the original; the scratch copy only exists for the
+        // short tagging step, not for the whole (slow) analysis.
         let track = analyze_missing_fields(&target, &asset.track, settings, force, analyzer).await;
         let cover = embedded_artwork(&target);
         let cover = match cover {
             Some(bytes) => Some(bytes),
             None => artwork(&track).await?,
         };
+        tokio::fs::copy(&target, &temporary)
+            .await
+            .map_err(|e| format!("Cannot stage audio for analysis: {e}"))?;
+        if hash_file(&temporary)? != asset.hash || hash_file(&target)? != asset.hash {
+            return Err("Archived audio changed while analysis was starting".into());
+        }
         let path_for_tagging = temporary.clone();
         let track_for_tagging = track.clone();
         tokio::task::spawn_blocking(move || {
@@ -5216,6 +5221,7 @@ pub async fn analyze_and_retag_asset_with_force(
                 .expect("object was initialized")
                 .remove("retagJournalId");
             updated.track.local_path = Some(asset.path.clone());
+            let _ = fs::remove_file(&temporary);
             return Ok(updated);
         }
         if hash_file(&target)? != asset.hash {
@@ -5254,9 +5260,9 @@ pub async fn analyze_and_retag_asset_with_force(
         Ok(updated)
     }
     .await;
-    if result.is_err() {
-        let _ = fs::remove_file(&temporary);
-    }
+    // On success the temporary was renamed over the target (or removed), so
+    // this only ever removes a scratch copy left by a failure.
+    let _ = fs::remove_file(&temporary);
     result
 }
 
@@ -7250,6 +7256,26 @@ mod tests {
         let journal_id = updated.track.provenance["retagJournalId"]
             .as_str()
             .expect("retag journal id should be returned");
+        let scratch = |dir: &Path| {
+            fs::read_dir(dir)
+                .unwrap()
+                .flatten()
+                .filter(|e| {
+                    e.file_name()
+                        .to_string_lossy()
+                        .starts_with(".burrata-retag-")
+                })
+                .count()
+        };
+        assert_eq!(scratch(&library), 0, "a retag leaves no scratch copy");
+        // A second pass changes nothing: its scratch copy must go too, and
+        // it must not exist while the (slow) analysis runs.
+        let _ = analyze_and_retag_asset(&updated, &settings, &analyzer).await;
+        assert_eq!(
+            scratch(&library),
+            0,
+            "a no-change pass leaves no scratch copy"
+        );
 
         let inspected = inspect_local_file(&path, &settings).await.unwrap();
         assert_eq!(inspected.artist, "Corrected artist");

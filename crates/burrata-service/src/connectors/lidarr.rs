@@ -2,7 +2,7 @@
 use super::{clean_base_url, describe_error, describe_status, http_client, ImportMode};
 use serde::Serialize;
 use serde_json::{json, Value};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 const SERVICE: &str = "Lidarr";
 
@@ -72,15 +72,38 @@ impl LidarrClient {
             .await
     }
 
+    /// Whether Lidarr can see the folder `remote`: it appears in a listing of
+    /// its parent (Lidarr's filesystem browser).
+    pub async fn can_see_folder(&self, remote: &str) -> Result<bool, String> {
+        let trimmed = remote.trim_end_matches('/');
+        if trimmed.is_empty() {
+            return Ok(true);
+        }
+        let parent = match trimmed.rsplit_once('/') {
+            Some(("", _)) | None => "/",
+            Some((parent, _)) => parent,
+        };
+        let listing = self
+            .send(
+                self.http
+                    .get(self.url("/api/v1/filesystem"))
+                    .query(&[("path", parent), ("includeFiles", "false")]),
+            )
+            .await?;
+        Ok(listing["directories"].as_array().is_some_and(|dirs| {
+            dirs.iter().any(|dir| {
+                dir["path"]
+                    .as_str()
+                    .is_some_and(|path| path.trim_end_matches('/') == trimmed)
+            })
+        }))
+    }
+
     /// Queue `DownloadedAlbumsScan` for `path`; returns the command id.
-    pub async fn scan_downloaded_album(
-        &self,
-        path: &Path,
-        mode: ImportMode,
-    ) -> Result<u64, String> {
+    pub async fn scan_downloaded_album(&self, path: &str, mode: ImportMode) -> Result<u64, String> {
         let body = json!({
             "name": "DownloadedAlbumsScan",
-            "path": path.to_string_lossy(),
+            "path": path,
             "importMode": mode.lidarr_value(),
         });
         let value = self

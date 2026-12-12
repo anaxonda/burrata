@@ -1,0 +1,1361 @@
+//! Party mode (item 73c): a host shares a link; anyone who opens it joins as a
+//! party guest without an account, searches, sees the queue and adds to it,
+//! within limits the host sets. Everything is enforced here, never in the
+//! client.
+//!
+//! - A party guest is an ordinary browser guest (read tier, `guest-party-<id>`
+//!   token name) that may also call `party_add_to_queue` and
+//!   `party_vote_skip`. Ordinary guests cannot (see `remote::check_device`).
+//! - Host tools (`party_start`, `party_end`, `get_party`, `set_party_settings`,
+//!   `party_block_guest`, `party_remove_queue_item`) are control-scope tools,
+//!   so they belong to owner sessions and local automation.
+//! - Settings persist in the store (`party.settings.v1`). The active party
+//!   (link, guests, attribution, votes) lives in memory: it ends when the host
+//!   app or daemon restarts, and leftover party guest tokens are revoked then.
+//! - Attribution is kept per queue occurrence id and returned with the queue
+//!   by `get_party`, `get_party_state` and the playback state tools.
+use crate::{
+    embedded::qr_svg,
+    tokens::{Device, TokenStore, PARTY_GUEST_PREFIX},
+    web::{Role, Web},
+};
+use burrata_core::models::Track;
+use burrata_service::{CommandError, ErrorCode, ServiceCtx};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Map, Value};
+use std::{
+    collections::{HashMap, HashSet, VecDeque},
+    sync::{Arc, Mutex, OnceLock},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
+pub const SETTINGS_KEY: &str = "party.settings.v1";
+/// How long a party link stays valid (the host can refresh it with `get_party`).
+pub const LINK_TTL: Duration = Duration::from_secs(12 * 60 * 60);
+const MAX_GUESTS: usize = 100;
+const MAX_NAME_CHARS: usize = 24;
+/// A guest counts as connected while it has called the server this recently.
+pub const CONNECTED_WINDOW: Duration = Duration::from_secs(90);
+const RECENT_ADDS: usize = 30;
+const QUEUE_PAGE: usize = 30;
+
+/// The party tools only a party guest may call.
+pub const GUEST_TOOLS: &[&str] = &["party_add_to_queue", "party_vote_skip"];
+/// Every party tool the daemon handles.
+pub const TOOLS: &[&str] = &[
+    "party_start",
+    "party_end",
+    "get_party",
+    "set_party_settings",
+    "party_block_guest",
+    "party_remove_queue_item",
+    "party_add_to_queue",
+    "party_vote_skip",
+    "get_party_state",
+];
+
+tokio::task_local! {
+    /// The network device behind the current call; set by the remote gate so
+    /// the party tools know who is asking. Absent for local callers.
+    pub static CALLER: Device;
+}
+
+pub fn is_guest_tool(name: &str) -> bool {
+    GUEST_TOOLS.contains(&name)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SkipMode {
+    Off,
+    Vote,
+    Direct,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct PartySettings {
+    /// Guests may put a track at the top of Next up.
+    pub allow_play_next: bool,
+    pub skip_mode: SkipMode,
+    /// Votes needed; `None` is a majority of connected guests (at least 2).
+    pub vote_threshold: Option<u32>,
+    /// Pending (not yet played) tracks one guest may have in the queue.
+    pub queue_limit: u32,
+    /// Seconds a guest waits between additions (0 turns the limit off).
+    pub rate_limit_seconds: u32,
+    /// Refuse tracks the provider flags (or labels) explicit; best effort.
+    pub explicit_filter: bool,
+    /// Start playback when the first guest adds to an idle, empty queue.
+    pub auto_start: bool,
+}
+
+impl Default for PartySettings {
+    fn default() -> Self {
+        Self {
+            allow_play_next: false,
+            skip_mode: SkipMode::Vote,
+            vote_threshold: None,
+            queue_limit: 3,
+            rate_limit_seconds: 20,
+            explicit_filter: false,
+            auto_start: true,
+        }
+    }
+}
+
+impl PartySettings {
+    /// Apply the keys present in `patch`; unknown keys and bad values are
+    /// refused.
+    pub fn apply(&mut self, patch: &Map<String, Value>) -> Result<(), CommandError> {
+        for (key, value) in patch {
+            match key.as_str() {
+                "allowPlayNext" => self.allow_play_next = boolean(key, value)?,
+                "explicitFilter" => self.explicit_filter = boolean(key, value)?,
+                "autoStart" => self.auto_start = boolean(key, value)?,
+                "skipMode" => {
+                    self.skip_mode = match value.as_str() {
+                        Some("off") => SkipMode::Off,
+                        Some("vote") => SkipMode::Vote,
+                        Some("direct") => SkipMode::Direct,
+                        _ => {
+                            return Err(CommandError::invalid_argument(
+                                "skipMode must be off, vote or direct",
+                            ))
+                        }
+                    }
+                }
+                "voteThreshold" => {
+                    self.vote_threshold = match value {
+                        Value::Null => None,
+                        other => Some(bounded(key, other, 1, 100)?),
+                    }
+                }
+                "queueLimit" => self.queue_limit = bounded(key, value, 1, 50)?,
+                "rateLimitSeconds" => self.rate_limit_seconds = bounded(key, value, 0, 3600)?,
+                other => {
+                    return Err(CommandError::invalid_argument(format!(
+                        "unknown party setting {other:?}"
+                    )))
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// What a guest may see of the settings.
+    pub fn guest_view(&self, needed: usize) -> Value {
+        json!({
+            "allowPlayNext": self.allow_play_next,
+            "skipMode": self.skip_mode,
+            "voteThreshold": needed,
+            "queueLimit": self.queue_limit,
+            "rateLimitSeconds": self.rate_limit_seconds,
+            "explicitFilter": self.explicit_filter,
+        })
+    }
+}
+
+fn boolean(key: &str, value: &Value) -> Result<bool, CommandError> {
+    value
+        .as_bool()
+        .ok_or_else(|| CommandError::invalid_argument(format!("{key} must be a boolean")))
+}
+
+fn bounded(key: &str, value: &Value, min: u64, max: u64) -> Result<u32, CommandError> {
+    value
+        .as_u64()
+        .filter(|n| (min..=max).contains(n))
+        .map(|n| n as u32)
+        .ok_or_else(|| {
+            CommandError::invalid_argument(format!(
+                "{key} must be a whole number from {min} to {max}"
+            ))
+        })
+}
+
+/// Votes needed to skip: the host's threshold, else a majority of the
+/// connected guests, never fewer than 2.
+pub fn votes_needed(settings: &PartySettings, connected: usize) -> usize {
+    match settings.vote_threshold {
+        Some(threshold) => threshold as usize,
+        None => (connected / 2 + 1).max(2),
+    }
+}
+
+/// Record `voter`'s vote (once per guest) and count the votes of guests still
+/// in the party. Returns (threshold reached, votes counted).
+pub fn tally_vote(
+    votes: &mut HashSet<String>,
+    voter: &str,
+    in_party: impl Fn(&str) -> bool,
+    needed: usize,
+) -> (bool, usize) {
+    votes.insert(voter.to_owned());
+    let counted = votes.iter().filter(|id| in_party(id)).count();
+    (counted >= needed, counted)
+}
+
+/// Why an addition was refused.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Refusal {
+    QueueFull { limit: u32 },
+    RateLimited { retry_after: u64 },
+    PlayNextOff,
+    Explicit,
+}
+
+impl Refusal {
+    pub fn into_error(self) -> CommandError {
+        match self {
+            Refusal::QueueFull { limit } => CommandError::new(
+                ErrorCode::RateLimited,
+                format!("You already have {limit} of {limit} tracks queued. Wait for one to play."),
+            ),
+            Refusal::RateLimited { retry_after } => CommandError::new(
+                ErrorCode::RateLimited,
+                format!("You can add again in {retry_after} s"),
+            ),
+            Refusal::PlayNextOff => CommandError::new(
+                ErrorCode::PermissionDenied,
+                "The host has not allowed guests to play tracks next",
+            ),
+            Refusal::Explicit => CommandError::new(
+                ErrorCode::PermissionDenied,
+                "This party does not allow explicit tracks",
+            ),
+        }
+    }
+}
+
+/// The limit checks of one addition, in the order a guest should hear them.
+pub fn check_add(
+    settings: &PartySettings,
+    pending: usize,
+    since_last_add: Option<Duration>,
+    play_next: bool,
+    explicit: bool,
+) -> Result<(), Refusal> {
+    if play_next && !settings.allow_play_next {
+        return Err(Refusal::PlayNextOff);
+    }
+    if settings.explicit_filter && explicit {
+        return Err(Refusal::Explicit);
+    }
+    if let Some(wait) = rate_wait(settings, since_last_add) {
+        return Err(Refusal::RateLimited { retry_after: wait });
+    }
+    if pending >= settings.queue_limit as usize {
+        return Err(Refusal::QueueFull {
+            limit: settings.queue_limit,
+        });
+    }
+    Ok(())
+}
+
+/// Whole seconds (rounded up) until the guest may add again.
+pub fn rate_wait(settings: &PartySettings, since_last_add: Option<Duration>) -> Option<u64> {
+    let limit = Duration::from_secs(u64::from(settings.rate_limit_seconds));
+    let since = since_last_add?;
+    (since < limit).then(|| (limit - since).as_millis().div_ceil(1000) as u64)
+}
+
+/// Best-effort explicit flag from provider data: a truthy `explicit`-style key
+/// anywhere in the provenance, or "explicit" in the title/version.
+pub fn is_explicit(track: &Track) -> bool {
+    fn flagged(value: &Value, depth: u8) -> bool {
+        if depth > 4 {
+            return false;
+        }
+        match value {
+            Value::Object(map) => map.iter().any(|(key, value)| {
+                let key = key.to_ascii_lowercase();
+                let named = matches!(
+                    key.as_str(),
+                    "explicit"
+                        | "isexplicit"
+                        | "is_explicit"
+                        | "explicitcontent"
+                        | "explicit_content"
+                );
+                (named
+                    && (value == &Value::Bool(true)
+                        || value
+                            .as_str()
+                            .is_some_and(|s| s.eq_ignore_ascii_case("explicit"))))
+                    || flagged(value, depth + 1)
+            }),
+            Value::Array(items) => items.iter().any(|item| flagged(item, depth + 1)),
+            _ => false,
+        }
+    }
+    let labelled = |text: &str| {
+        let text = text.to_ascii_lowercase();
+        text.contains("explicit")
+            && !text.contains("non-explicit")
+            && !text.contains("not explicit")
+    };
+    flagged(&track.provenance, 0)
+        || labelled(&track.title)
+        || track.version.as_deref().is_some_and(labelled)
+}
+
+/// A display name: control characters dropped, spaces collapsed, at most
+/// [`MAX_NAME_CHARS`] characters.
+pub fn sanitize_name(raw: &str) -> Option<String> {
+    let cleaned: String = raw
+        .chars()
+        .filter(|c| !c.is_control())
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let cleaned: String = cleaned.chars().take(MAX_NAME_CHARS).collect();
+    let cleaned = cleaned.trim().to_owned();
+    (!cleaned.is_empty()).then_some(cleaned)
+}
+
+fn sanitize_client(raw: Option<&str>) -> Option<String> {
+    raw.map(str::trim)
+        .filter(|id| {
+            (8..=64).contains(&id.len())
+                && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+        })
+        .map(str::to_owned)
+}
+
+fn now_unix() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+struct GuestRec {
+    name: String,
+    client: Option<String>,
+    joined_at: u64,
+    joined: Instant,
+    last_add: Option<Instant>,
+    adds: u32,
+}
+
+#[derive(Clone)]
+struct Item {
+    device_id: String,
+    name: String,
+}
+
+struct Added {
+    seq: u64,
+    name: String,
+    title: String,
+    at: u64,
+}
+
+struct Active {
+    id: String,
+    started_at: u64,
+    code: String,
+    code_expires_at: u64,
+    guests: HashMap<String, GuestRec>,
+    /// Queue occurrence id -> who added it.
+    items: HashMap<String, Item>,
+    votes: HashSet<String>,
+    vote_entry: Option<String>,
+    blocked_clients: HashSet<String>,
+    blocked: u32,
+    recent: VecDeque<Added>,
+    seq: u64,
+}
+
+struct Bound {
+    web: Arc<Web>,
+    devices: Arc<TokenStore>,
+}
+
+#[derive(Default)]
+pub struct Party {
+    state: Mutex<Option<Active>>,
+    /// Serialises additions, votes and skips so limits cannot race.
+    gate: tokio::sync::Mutex<()>,
+    bound: OnceLock<Bound>,
+}
+
+fn err(code: ErrorCode, message: impl Into<String>) -> CommandError {
+    CommandError::new(code, message)
+}
+
+fn no_party() -> CommandError {
+    err(ErrorCode::NotFound, "There is no party right now")
+}
+
+fn engine(
+    ctx: &ServiceCtx,
+) -> Result<&Arc<burrata_engine::playback::PlaybackService>, CommandError> {
+    ctx.playback.as_ref().ok_or_else(|| {
+        err(
+            ErrorCode::Unsupported,
+            "Party mode needs the native playback engine",
+        )
+    })
+}
+
+fn load_settings(ctx: &ServiceCtx) -> Result<PartySettings, CommandError> {
+    ctx.store
+        .get_json_preference(SETTINGS_KEY)
+        .map_err(CommandError::failed)?
+        .map(serde_json::from_value)
+        .transpose()
+        .map(Option::unwrap_or_default)
+        .map_err(|error| CommandError::failed(error.to_string()))
+}
+
+fn save_settings(ctx: &ServiceCtx, settings: &PartySettings) -> Result<(), CommandError> {
+    ctx.store
+        .set_json_preference(
+            SETTINGS_KEY,
+            &serde_json::to_value(settings).map_err(|e| CommandError::failed(e.to_string()))?,
+        )
+        .map_err(CommandError::failed)
+}
+
+fn object(arguments: &Value, allowed: &[&str]) -> Result<Map<String, Value>, CommandError> {
+    let map = match arguments {
+        Value::Null => Map::new(),
+        Value::Object(map) => map.clone(),
+        _ => {
+            return Err(CommandError::invalid_argument(
+                "arguments must be an object",
+            ))
+        }
+    };
+    if let Some(key) = map.keys().find(|k| !allowed.contains(&k.as_str())) {
+        return Err(CommandError::invalid_argument(format!(
+            "unknown argument {key:?}"
+        )));
+    }
+    Ok(map)
+}
+
+const SETTING_KEYS: &[&str] = &[
+    "allowPlayNext",
+    "skipMode",
+    "voteThreshold",
+    "queueLimit",
+    "rateLimitSeconds",
+    "explicitFilter",
+    "autoStart",
+];
+
+impl Party {
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self::default())
+    }
+
+    /// Connect the party to the server it runs in. Any party guest token left
+    /// over from an earlier run is revoked: a party ends with its host process.
+    pub fn bind(&self, web: Arc<Web>, devices: Arc<TokenStore>) {
+        if let Ok(list) = devices.list() {
+            for info in list
+                .iter()
+                .filter(|info| info.name.starts_with(PARTY_GUEST_PREFIX))
+            {
+                let _ = devices.revoke(&info.id);
+            }
+        }
+        let _ = self.bound.set(Bound { web, devices });
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Option<Active>> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn bound(&self) -> Result<&Bound, CommandError> {
+        self.bound.get().ok_or_else(|| {
+            err(
+                ErrorCode::Unsupported,
+                "Party mode needs the network server (turn on Share on network)",
+            )
+        })
+    }
+
+    pub fn is_active(&self) -> bool {
+        self.lock().is_some()
+    }
+
+    pub fn guest_count(&self) -> usize {
+        self.lock().as_ref().map_or(0, |a| a.guests.len())
+    }
+
+    pub fn guest_name(&self, device_id: &str) -> Option<String> {
+        self.lock()
+            .as_ref()
+            .and_then(|a| a.guests.get(device_id))
+            .map(|g| g.name.clone())
+    }
+
+    /// Before a token is minted: is there a party this guest may join?
+    pub fn admit(&self, _name: Option<&str>, client: Option<&str>) -> Result<(), CommandError> {
+        let state = self.lock();
+        let active = state
+            .as_ref()
+            .ok_or_else(|| err(ErrorCode::NotFound, "The party has ended"))?;
+        if sanitize_client(client).is_some_and(|c| active.blocked_clients.contains(&c)) {
+            return Err(err(
+                ErrorCode::PermissionDenied,
+                "You were removed from this party",
+            ));
+        }
+        if active.guests.len() >= MAX_GUESTS {
+            return Err(err(ErrorCode::Busy, "This party is full"));
+        }
+        Ok(())
+    }
+
+    /// Register a minted party guest; returns the display name in use.
+    pub fn join(
+        &self,
+        device: &Device,
+        name: Option<&str>,
+        client: Option<&str>,
+    ) -> Result<String, CommandError> {
+        let mut state = self.lock();
+        let active = state
+            .as_mut()
+            .ok_or_else(|| err(ErrorCode::NotFound, "The party has ended"))?;
+        let name = name
+            .and_then(sanitize_name)
+            .unwrap_or_else(|| format!("Guest {}", active.guests.len() + 1));
+        active.guests.insert(
+            device.id.clone(),
+            GuestRec {
+                name: name.clone(),
+                client: sanitize_client(client),
+                joined_at: now_unix(),
+                joined: Instant::now(),
+                last_add: None,
+                adds: 0,
+            },
+        );
+        Ok(name)
+    }
+
+    fn connected_ids(&self, active: &Active) -> HashSet<String> {
+        let Some(bound) = self.bound.get() else {
+            return HashSet::new();
+        };
+        let recent = chrono::Utc::now() - chrono::Duration::from_std(CONNECTED_WINDOW).unwrap();
+        let listed = bound.devices.list().unwrap_or_default();
+        active
+            .guests
+            .iter()
+            .filter(|(id, guest)| {
+                listed
+                    .iter()
+                    .find(|info| &info.id == *id)
+                    .is_some_and(|info| {
+                        info.last_used_at.is_some_and(|at| at > recent)
+                            || guest.joined.elapsed() < CONNECTED_WINDOW
+                    })
+            })
+            .map(|(id, _)| id.clone())
+            .collect()
+    }
+
+    /// Fresh link details for the active party (re-issues an expired code).
+    fn link(&self, web: &Web, active: &mut Active) -> Result<Value, CommandError> {
+        let now = now_unix();
+        if active.code_expires_at <= now + 30 {
+            let (code, ttl) = web.invites.issue(Role::Party, LINK_TTL, true);
+            active.code = code;
+            active.code_expires_at = now + ttl.as_secs();
+        }
+        let base = web.primary_url();
+        let link = base
+            .as_ref()
+            .map(|base| format!("{base}/#party={}", active.code));
+        let qr = link
+            .as_deref()
+            .map(qr_svg)
+            .transpose()
+            .map_err(CommandError::failed)?;
+        Ok(json!({
+            "code": active.code,
+            "display": crate::web::display_code(&active.code),
+            "url": base,
+            "link": link,
+            "links": web.urls().iter().map(|url| format!("{url}/#party={}", active.code)).collect::<Vec<_>>(),
+            "qrSvg": qr,
+            "expiresAt": active.code_expires_at,
+        }))
+    }
+
+    /// Attribution for the queue entries named in `value` (a playback
+    /// snapshot): adds `queueAttribution` (occurrence id -> name) and the
+    /// current entry's `addedBy`. No-op without a party.
+    pub fn decorate(&self, value: &mut Value) {
+        let state = self.lock();
+        let Some(active) = state.as_ref() else {
+            return;
+        };
+        let Some(object) = value.as_object_mut() else {
+            return;
+        };
+        let mut names = Map::new();
+        if let Some(ids) = object.get("queueEntryIds").and_then(Value::as_array) {
+            for id in ids.iter().filter_map(Value::as_str) {
+                if let Some(item) = active.items.get(id) {
+                    names.insert(id.to_owned(), json!(item.name));
+                }
+            }
+        }
+        if let Some(entry) = object.get("entryId").and_then(Value::as_str) {
+            if let Some(item) = active.items.get(entry) {
+                object.insert("addedBy".into(), json!(item.name));
+            }
+        }
+        if !names.is_empty() || object.contains_key("queueEntryIds") {
+            object.insert("queueAttribution".into(), Value::Object(names));
+        }
+    }
+
+    /// The queue as a party sees it: now playing and the next tracks, each
+    /// with who added it. `host` adds the adder's guest id.
+    fn queue_view(
+        &self,
+        ctx: &ServiceCtx,
+        active: &Active,
+        host: bool,
+    ) -> Result<Value, CommandError> {
+        let playback = engine(ctx)?;
+        let (entries, index, _) = playback.queue_position();
+        let offset = if entries.is_empty() { 0 } else { index };
+        let mut snapshot = playback.snapshot_page(offset, QUEUE_PAGE);
+        burrata_service::tracks::strip_native_playback_fields(&mut snapshot);
+        let tracks = snapshot["queue"].as_array().cloned().unwrap_or_default();
+        let ids = snapshot["queueEntryIds"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        let status = snapshot["status"].as_str().unwrap_or("idle").to_owned();
+        let items: Vec<Value> = tracks
+            .iter()
+            .zip(ids.iter())
+            .map(|(track, id)| {
+                let entry = id.as_str().unwrap_or_default();
+                let item = active.items.get(entry);
+                let mut view = json!({
+                    "entryId": entry,
+                    "track": compact_track(track),
+                    "addedBy": item.map(|i| i.name.clone()),
+                });
+                if host {
+                    view["addedById"] = json!(item.map(|i| i.device_id.clone()));
+                }
+                view
+            })
+            .collect();
+        let playing = !entries.is_empty() && !matches!(status.as_str(), "idle");
+        let mut items = items.into_iter();
+        let now_playing = if playing { items.next() } else { None };
+        Ok(json!({
+            "status": status,
+            "nowPlaying": now_playing.map(|mut item| {
+                item["position"] = snapshot["position"].clone();
+                item["duration"] = snapshot["duration"].clone();
+                item["paused"] = snapshot["paused"].clone();
+                item
+            }),
+            "queue": items.collect::<Vec<_>>(),
+            "queueTotal": snapshot["queueTotal"],
+            "currentEntryId": playing.then(|| entries.get(index).cloned()).flatten(),
+        }))
+    }
+
+    fn pending_for(
+        active: &Active,
+        device_id: &str,
+        entries: &[String],
+        index: usize,
+        status: &str,
+    ) -> usize {
+        let start = if status == "idle" { index } else { index + 1 };
+        entries
+            .iter()
+            .enumerate()
+            .filter(|(position, entry)| {
+                *position >= start
+                    && active
+                        .items
+                        .get(*entry)
+                        .is_some_and(|item| item.device_id == device_id)
+            })
+            .count()
+    }
+
+    fn sync_votes(active: &mut Active, current: Option<&str>, entries: &[String]) {
+        active.items.retain(|entry, _| entries.contains(entry));
+        if active.vote_entry.as_deref() != current {
+            active.votes.clear();
+            active.vote_entry = current.map(str::to_owned);
+        }
+    }
+
+    // ---------------------------------------------------------------- tools
+
+    /// Dispatch one party tool.
+    pub async fn tool(
+        &self,
+        ctx: &ServiceCtx,
+        name: &str,
+        arguments: &Value,
+    ) -> Result<Value, CommandError> {
+        match name {
+            "party_start" => self.start(ctx, arguments),
+            "party_end" => {
+                object(arguments, &[])?;
+                self.end()
+            }
+            "get_party" => {
+                object(arguments, &[])?;
+                self.host_view(ctx)
+            }
+            "set_party_settings" => self.set_settings(ctx, arguments),
+            "party_block_guest" => self.block(ctx, arguments).await,
+            "party_remove_queue_item" => self.remove_item(ctx, arguments).await,
+            "get_party_state" => {
+                object(arguments, &[])?;
+                self.guest_view(ctx)
+            }
+            "party_add_to_queue" => self.add(ctx, arguments).await,
+            "party_vote_skip" => {
+                object(arguments, &[])?;
+                self.vote_skip(ctx).await
+            }
+            other => Err(err(
+                ErrorCode::UnknownTool,
+                format!("Unknown tool: {other}"),
+            )),
+        }
+    }
+
+    fn start(&self, ctx: &ServiceCtx, arguments: &Value) -> Result<Value, CommandError> {
+        let mut allowed = SETTING_KEYS.to_vec();
+        allowed.push("settings");
+        let map = object(arguments, &allowed)?;
+        let bound = self.bound()?;
+        let mut settings = load_settings(ctx)?;
+        if let Some(patch) = map.get("settings") {
+            settings.apply(
+                patch
+                    .as_object()
+                    .ok_or_else(|| CommandError::invalid_argument("settings must be an object"))?,
+            )?;
+        }
+        let direct: Map<String, Value> = map
+            .iter()
+            .filter(|(key, _)| key.as_str() != "settings")
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        settings.apply(&direct)?;
+        {
+            let mut state = self.lock();
+            if state.is_none() {
+                let (code, ttl) = bound.web.invites.issue(Role::Party, LINK_TTL, true);
+                *state = Some(Active {
+                    id: uuid::Uuid::new_v4().simple().to_string()[..8].to_owned(),
+                    started_at: now_unix(),
+                    code,
+                    code_expires_at: now_unix() + ttl.as_secs(),
+                    guests: HashMap::new(),
+                    items: HashMap::new(),
+                    votes: HashSet::new(),
+                    vote_entry: None,
+                    blocked_clients: HashSet::new(),
+                    blocked: 0,
+                    recent: VecDeque::new(),
+                    seq: 0,
+                });
+            }
+        }
+        save_settings(ctx, &settings)?;
+        self.host_view(ctx)
+    }
+
+    fn end(&self) -> Result<Value, CommandError> {
+        let bound = self.bound()?;
+        let Some(active) = self.lock().take() else {
+            return Ok(json!({"active": false, "ended": false, "revoked": 0}));
+        };
+        bound.web.invites.revoke_role(Role::Party);
+        let mut revoked = 0;
+        let mut ids: HashSet<String> = active.guests.keys().cloned().collect();
+        // Also any party token the registry lost track of.
+        for info in bound.devices.list().unwrap_or_default() {
+            if info.name.starts_with(PARTY_GUEST_PREFIX) {
+                ids.insert(info.id);
+            }
+        }
+        for id in ids {
+            if bound.devices.revoke(&id).is_ok() {
+                revoked += 1;
+            }
+        }
+        Ok(json!({"active": false, "ended": true, "revoked": revoked}))
+    }
+
+    fn set_settings(&self, ctx: &ServiceCtx, arguments: &Value) -> Result<Value, CommandError> {
+        let map = object(arguments, SETTING_KEYS)?;
+        let mut settings = load_settings(ctx)?;
+        settings.apply(&map)?;
+        save_settings(ctx, &settings)?;
+        if self.is_active() {
+            self.host_view(ctx)
+        } else {
+            Ok(json!({"active": false, "settings": settings}))
+        }
+    }
+
+    fn host_view(&self, ctx: &ServiceCtx) -> Result<Value, CommandError> {
+        let settings = load_settings(ctx)?;
+        let mut state = self.lock();
+        let Some(active) = state.as_mut() else {
+            return Ok(json!({"active": false, "settings": settings}));
+        };
+        let bound = self.bound()?;
+        let link = self.link(&bound.web, active)?;
+        let connected = self.connected_ids(active);
+        let (entries, index, status) = engine(ctx)?.queue_position();
+        let view = self.queue_view(ctx, active, true)?;
+        Self::sync_votes(active, view["currentEntryId"].as_str(), &entries);
+        let needed = votes_needed(&settings, connected.len());
+        let mut guests: Vec<Value> = active
+            .guests
+            .iter()
+            .map(|(id, guest)| {
+                json!({
+                    "id": id,
+                    "name": guest.name,
+                    "connected": connected.contains(id),
+                    "pending": Self::pending_for(active, id, &entries, index, &status),
+                    "adds": guest.adds,
+                    "joinedAt": guest.joined_at,
+                })
+            })
+            .collect();
+        guests.sort_by_key(|g| g["joinedAt"].as_u64());
+        let recent: Vec<Value> = active
+            .recent
+            .iter()
+            .map(|a| json!({"seq": a.seq, "name": a.name, "title": a.title, "at": a.at}))
+            .collect();
+        Ok(json!({
+            "active": true,
+            "partyId": active.id,
+            "startedAt": active.started_at,
+            "settings": settings,
+            "link": link,
+            "guests": guests,
+            "connected": connected.len(),
+            "blockedCount": active.blocked,
+            "nowPlaying": view["nowPlaying"],
+            "queue": view["queue"],
+            "queueTotal": view["queueTotal"],
+            "status": view["status"],
+            "skip": {"mode": settings.skip_mode, "votes": active.votes.len(), "needed": needed},
+            "recentAdds": recent,
+        }))
+    }
+
+    /// What a guest (or any read caller) may see.
+    fn guest_view(&self, ctx: &ServiceCtx) -> Result<Value, CommandError> {
+        let settings = load_settings(ctx)?;
+        let caller = CALLER.try_with(|d| d.clone()).ok();
+        let mut state = self.lock();
+        let Some(active) = state.as_mut() else {
+            return Ok(json!({"active": false}));
+        };
+        let (entries, index, status) = engine(ctx)?.queue_position();
+        let view = self.queue_view(ctx, active, false)?;
+        Self::sync_votes(active, view["currentEntryId"].as_str(), &entries);
+        let connected = self.connected_ids(active);
+        let needed = votes_needed(&settings, connected.len());
+        let mut out = json!({
+            "active": true,
+            "settings": settings.guest_view(needed),
+            "guests": active.guests.len(),
+            "connected": connected.len(),
+            "status": view["status"],
+            "nowPlaying": view["nowPlaying"],
+            "queue": view["queue"],
+            "queueTotal": view["queueTotal"],
+            "skip": {"mode": settings.skip_mode, "votes": active.votes.len(), "needed": needed},
+        });
+        if let Some(device) = caller.filter(Device::is_party_guest) {
+            if let Some(guest) = active.guests.get(&device.id) {
+                let pending = Self::pending_for(active, &device.id, &entries, index, &status);
+                let wait = rate_wait(&settings, guest.last_add.map(|at| at.elapsed()));
+                let reason = if let Some(wait) = wait {
+                    Some(format!("You can add again in {wait} s"))
+                } else if pending >= settings.queue_limit as usize {
+                    Some(format!(
+                        "You have {} of {} queued",
+                        pending, settings.queue_limit
+                    ))
+                } else {
+                    None
+                };
+                out["you"] = json!({
+                    "name": guest.name,
+                    "queued": pending,
+                    "limit": settings.queue_limit,
+                    "nextAddInSeconds": wait.unwrap_or(0),
+                    "canAdd": reason.is_none(),
+                    "reason": reason,
+                    "votedToSkip": active.votes.contains(&device.id),
+                });
+            }
+        }
+        Ok(out)
+    }
+
+    fn caller_guest(&self) -> Result<Device, CommandError> {
+        CALLER
+            .try_with(|d| d.clone())
+            .ok()
+            .filter(Device::is_party_guest)
+            .ok_or_else(|| {
+                err(
+                    ErrorCode::TokenScopeDenied,
+                    "This tool is for party guests: join through the party link",
+                )
+            })
+    }
+
+    async fn add(&self, ctx: &ServiceCtx, arguments: &Value) -> Result<Value, CommandError> {
+        let device = self.caller_guest()?;
+        let map = object(arguments, &["trackId", "playNext"])?;
+        let track_id = map
+            .get("trackId")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty() && id.chars().count() <= 300)
+            .ok_or_else(|| CommandError::invalid_argument("trackId must be a track id"))?
+            .to_owned();
+        let play_next = match map.get("playNext") {
+            None | Some(Value::Null) => false,
+            Some(Value::Bool(flag)) => *flag,
+            Some(_) => return Err(CommandError::invalid_argument("playNext must be a boolean")),
+        };
+        let _gate = self.gate.lock().await;
+        let settings = load_settings(ctx)?;
+        let playback = engine(ctx)?;
+        let frontend = ctx
+            .playback_frontend
+            .as_ref()
+            .ok_or_else(|| err(ErrorCode::Unsupported, "Playback is not available"))?;
+        let track = ctx
+            .store
+            .get_track(&track_id)
+            .map_err(CommandError::failed)?
+            .ok_or_else(|| err(ErrorCode::NotFound, "That track is not available"))?;
+        let (before, index, status) = playback.queue_position();
+        let name = {
+            let mut state = self.lock();
+            let active = state
+                .as_mut()
+                .ok_or_else(|| err(ErrorCode::NotFound, "The party has ended"))?;
+            let guest = active
+                .guests
+                .get(&device.id)
+                .ok_or_else(|| err(ErrorCode::PermissionDenied, "Join the party first"))?;
+            active.items.retain(|entry, _| before.contains(entry));
+            let pending = Self::pending_for(active, &device.id, &before, index, &status);
+            check_add(
+                &settings,
+                pending,
+                guest.last_add.map(|at| at.elapsed()),
+                play_next,
+                is_explicit(&track),
+            )
+            .map_err(Refusal::into_error)?;
+            guest.name.clone()
+        };
+        let was_idle = before.is_empty() || status == "idle";
+        frontend
+            .queue_tracks(
+                vec![track_id.clone()],
+                Some(if play_next { "next" } else { "append" }.into()),
+                "userQueued",
+            )
+            .await?;
+        let (after, _, _) = playback.queue_position();
+        let known: HashSet<&String> = before.iter().collect();
+        let fresh: Vec<String> = after.into_iter().filter(|e| !known.contains(e)).collect();
+        let entry = fresh.first().cloned();
+        {
+            let mut state = self.lock();
+            if let Some(active) = state.as_mut() {
+                if let Some(entry) = &entry {
+                    active.items.insert(
+                        entry.clone(),
+                        Item {
+                            device_id: device.id.clone(),
+                            name: name.clone(),
+                        },
+                    );
+                }
+                if let Some(guest) = active.guests.get_mut(&device.id) {
+                    guest.last_add = Some(Instant::now());
+                    guest.adds += 1;
+                }
+                active.seq += 1;
+                let seq = active.seq;
+                active.recent.push_back(Added {
+                    seq,
+                    name: name.clone(),
+                    title: track.title.clone(),
+                    at: now_unix(),
+                });
+                while active.recent.len() > RECENT_ADDS {
+                    active.recent.pop_front();
+                }
+            }
+        }
+        if settings.auto_start && was_idle && before.is_empty() {
+            let _ = playback.execute(json!({"action": "resume"})).await;
+        }
+        Ok(json!({
+            "added": true,
+            "entryId": entry,
+            "addedBy": name,
+            "title": track.title,
+        }))
+    }
+
+    async fn vote_skip(&self, ctx: &ServiceCtx) -> Result<Value, CommandError> {
+        let device = self.caller_guest()?;
+        let _gate = self.gate.lock().await;
+        let settings = load_settings(ctx)?;
+        let playback = engine(ctx)?;
+        let (entries, index, status) = playback.queue_position();
+        if entries.is_empty() || status == "idle" {
+            return Err(err(ErrorCode::NotFound, "Nothing is playing"));
+        }
+        let current = entries.get(index).cloned();
+        let (skip, votes, needed) = {
+            let mut state = self.lock();
+            let active = state
+                .as_mut()
+                .ok_or_else(|| err(ErrorCode::NotFound, "The party has ended"))?;
+            if !active.guests.contains_key(&device.id) {
+                return Err(err(ErrorCode::PermissionDenied, "Join the party first"));
+            }
+            Self::sync_votes(active, current.as_deref(), &entries);
+            let connected = self.connected_ids(active).len();
+            let needed = votes_needed(&settings, connected);
+            match settings.skip_mode {
+                SkipMode::Off => {
+                    return Err(err(
+                        ErrorCode::PermissionDenied,
+                        "The host has turned skipping off",
+                    ))
+                }
+                SkipMode::Direct => (true, 1, 1),
+                SkipMode::Vote => {
+                    let guests = &active.guests;
+                    let (reached, votes) = tally_vote(
+                        &mut active.votes,
+                        &device.id,
+                        |id| guests.contains_key(id),
+                        needed,
+                    );
+                    (reached, votes, needed)
+                }
+            }
+        };
+        if skip {
+            playback
+                .execute(json!({"action": "next"}))
+                .await
+                .map_err(CommandError::failed)?;
+            if let Some(active) = self.lock().as_mut() {
+                active.votes.clear();
+                active.vote_entry = None;
+            }
+        }
+        Ok(json!({"skipped": skip, "votes": votes, "needed": needed}))
+    }
+
+    async fn block(&self, ctx: &ServiceCtx, arguments: &Value) -> Result<Value, CommandError> {
+        let map = object(arguments, &["guestId", "removeQueued"])?;
+        let id = map
+            .get("guestId")
+            .and_then(Value::as_str)
+            .ok_or_else(|| {
+                CommandError::invalid_argument("guestId must be a guest id from get_party")
+            })?
+            .to_owned();
+        let remove_queued = match map.get("removeQueued") {
+            None | Some(Value::Null) => false,
+            Some(Value::Bool(flag)) => *flag,
+            Some(_) => {
+                return Err(CommandError::invalid_argument(
+                    "removeQueued must be a boolean",
+                ))
+            }
+        };
+        let bound = self.bound()?;
+        let _gate = self.gate.lock().await;
+        let (name, entries) = {
+            let mut state = self.lock();
+            let active = state.as_mut().ok_or_else(no_party)?;
+            let guest = active
+                .guests
+                .remove(&id)
+                .ok_or_else(|| err(ErrorCode::NotFound, "No such guest in this party"))?;
+            if let Some(client) = guest.client {
+                active.blocked_clients.insert(client);
+            }
+            active.blocked += 1;
+            active.votes.remove(&id);
+            let entries: Vec<String> = active
+                .items
+                .iter()
+                .filter(|(_, item)| item.device_id == id)
+                .map(|(entry, _)| entry.clone())
+                .collect();
+            (guest.name, entries)
+        };
+        bound.devices.revoke(&id).map_err(CommandError::failed)?;
+        let mut removed = 0;
+        if remove_queued {
+            for entry in entries {
+                if self.remove_entry(ctx, &entry).await.is_ok() {
+                    removed += 1;
+                }
+            }
+        }
+        Ok(json!({"blocked": true, "name": name, "removedItems": removed}))
+    }
+
+    /// Take one occurrence out of the queue (the playing one is skipped).
+    async fn remove_entry(&self, ctx: &ServiceCtx, entry: &str) -> Result<(), CommandError> {
+        let playback = engine(ctx)?;
+        let (entries, index, _) = playback.queue_position();
+        let position = entries
+            .iter()
+            .position(|e| e == entry)
+            .ok_or_else(|| err(ErrorCode::NotFound, "That item is no longer in the queue"))?;
+        let command = if position == index {
+            json!({"action": "next"})
+        } else {
+            json!({"action": "remove_many", "indices": [position]})
+        };
+        playback
+            .execute(command)
+            .await
+            .map_err(CommandError::failed)?;
+        if let Some(active) = self.lock().as_mut() {
+            active.items.remove(entry);
+        }
+        Ok(())
+    }
+
+    async fn remove_item(
+        &self,
+        ctx: &ServiceCtx,
+        arguments: &Value,
+    ) -> Result<Value, CommandError> {
+        let map = object(arguments, &["entryId"])?;
+        let entry = map
+            .get("entryId")
+            .and_then(Value::as_str)
+            .filter(|e| !e.is_empty() && e.len() <= 100)
+            .ok_or_else(|| CommandError::invalid_argument("entryId must be a queue entry id"))?
+            .to_owned();
+        if !self.is_active() {
+            return Err(no_party());
+        }
+        let _gate = self.gate.lock().await;
+        self.remove_entry(ctx, &entry).await?;
+        Ok(json!({"removed": true, "entryId": entry}))
+    }
+}
+
+/// The few track fields a guest needs (never paths or provenance).
+fn compact_track(track: &Value) -> Value {
+    let mut out = Map::new();
+    for key in [
+        "id",
+        "title",
+        "artist",
+        "album",
+        "artworkUrl",
+        "durationSeconds",
+        "provider",
+        "version",
+    ] {
+        if let Some(value) = track.get(key).filter(|v| !v.is_null()) {
+            out.insert(key.into(), value.clone());
+        }
+    }
+    Value::Object(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn settings() -> PartySettings {
+        PartySettings::default()
+    }
+
+    #[test]
+    fn defaults_match_the_spec() {
+        let s = settings();
+        assert!(!s.allow_play_next);
+        assert_eq!(s.queue_limit, 3);
+        assert_eq!(s.rate_limit_seconds, 20);
+        assert_eq!(s.skip_mode, SkipMode::Vote);
+        assert!(!s.explicit_filter);
+    }
+
+    #[test]
+    fn queue_limit_blocks_the_fourth_pending_track() {
+        let s = settings();
+        assert_eq!(check_add(&s, 2, None, false, false), Ok(()));
+        assert_eq!(
+            check_add(&s, 3, None, false, false),
+            Err(Refusal::QueueFull { limit: 3 })
+        );
+    }
+
+    #[test]
+    fn rate_limit_counts_down_and_rounds_up() {
+        let s = settings();
+        assert_eq!(
+            check_add(&s, 0, Some(Duration::from_secs(8)), false, false),
+            Err(Refusal::RateLimited { retry_after: 12 })
+        );
+        assert_eq!(
+            check_add(&s, 0, Some(Duration::from_millis(19_200)), false, false),
+            Err(Refusal::RateLimited { retry_after: 1 })
+        );
+        assert_eq!(
+            check_add(&s, 0, Some(Duration::from_secs(20)), false, false),
+            Ok(())
+        );
+        let off = PartySettings {
+            rate_limit_seconds: 0,
+            ..settings()
+        };
+        assert_eq!(
+            check_add(&off, 0, Some(Duration::ZERO), false, false),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn play_next_and_explicit_follow_the_host_switches() {
+        let mut s = settings();
+        assert_eq!(
+            check_add(&s, 0, None, true, false),
+            Err(Refusal::PlayNextOff)
+        );
+        s.allow_play_next = true;
+        assert_eq!(check_add(&s, 0, None, true, false), Ok(()));
+        assert_eq!(check_add(&s, 0, None, false, true), Ok(()));
+        s.explicit_filter = true;
+        assert_eq!(check_add(&s, 0, None, false, true), Err(Refusal::Explicit));
+    }
+
+    #[test]
+    fn vote_threshold_is_majority_with_a_minimum_of_two() {
+        let s = settings();
+        assert_eq!(votes_needed(&s, 0), 2);
+        assert_eq!(votes_needed(&s, 1), 2);
+        assert_eq!(votes_needed(&s, 2), 2);
+        assert_eq!(votes_needed(&s, 3), 2);
+        assert_eq!(votes_needed(&s, 4), 3);
+        assert_eq!(votes_needed(&s, 9), 5);
+        let fixed = PartySettings {
+            vote_threshold: Some(4),
+            ..settings()
+        };
+        assert_eq!(votes_needed(&fixed, 2), 4);
+    }
+
+    #[test]
+    fn votes_count_once_per_guest_and_only_guests_still_present() {
+        let mut votes = HashSet::new();
+        let present: HashSet<&str> = ["a", "b", "c"].into_iter().collect();
+        let live = |id: &str| present.contains(id);
+        assert_eq!(tally_vote(&mut votes, "a", live, 2), (false, 1));
+        assert_eq!(tally_vote(&mut votes, "a", live, 2), (false, 1));
+        assert_eq!(tally_vote(&mut votes, "b", live, 2), (true, 2));
+        // A blocked guest's earlier vote no longer counts.
+        let mut votes: HashSet<String> = ["gone".to_owned()].into_iter().collect();
+        assert_eq!(tally_vote(&mut votes, "a", live, 2), (false, 1));
+    }
+
+    #[test]
+    fn settings_patches_validate_and_leave_other_keys() {
+        let mut s = settings();
+        let patch = json!({"queueLimit": 5, "skipMode": "direct", "voteThreshold": 3});
+        s.apply(patch.as_object().unwrap()).unwrap();
+        assert_eq!(s.queue_limit, 5);
+        assert_eq!(s.skip_mode, SkipMode::Direct);
+        assert_eq!(s.vote_threshold, Some(3));
+        assert_eq!(s.rate_limit_seconds, 20);
+        s.apply(json!({"voteThreshold": null}).as_object().unwrap())
+            .unwrap();
+        assert_eq!(s.vote_threshold, None);
+        for bad in [
+            json!({"queueLimit": 0}),
+            json!({"queueLimit": 51}),
+            json!({"rateLimitSeconds": 3601}),
+            json!({"skipMode": "sometimes"}),
+            json!({"allowPlayNext": "yes"}),
+            json!({"nope": 1}),
+        ] {
+            assert!(s.apply(bad.as_object().unwrap()).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn explicit_is_read_from_provider_flags_and_labels() {
+        let mut track = Track {
+            title: "Song".into(),
+            ..Default::default()
+        };
+        assert!(!is_explicit(&track));
+        track.provenance = json!({"spotify": {"explicit": true}});
+        assert!(is_explicit(&track));
+        track.provenance = json!({"spotify": {"explicit": false}});
+        assert!(!is_explicit(&track));
+        track.provenance = json!({});
+        track.title = "Song (Explicit)".into();
+        assert!(is_explicit(&track));
+        track.title = "Song".into();
+        track.version = Some("Non-Explicit".into());
+        assert!(!is_explicit(&track));
+    }
+
+    #[test]
+    fn display_names_are_cleaned() {
+        assert_eq!(sanitize_name("  Dana \n  K  ").as_deref(), Some("Dana K"));
+        assert_eq!(sanitize_name("\u{7}\u{0}"), None);
+        assert_eq!(sanitize_name("").as_deref(), None);
+        assert_eq!(
+            sanitize_name(&"x".repeat(60)).unwrap().chars().count(),
+            MAX_NAME_CHARS
+        );
+    }
+
+    #[test]
+    fn tool_names_are_pinned() {
+        assert!(TOOLS.iter().all(|name| name.contains("party")));
+        assert!(GUEST_TOOLS.iter().all(|name| TOOLS.contains(name)));
+    }
+}

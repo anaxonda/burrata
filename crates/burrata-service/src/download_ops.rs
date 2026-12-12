@@ -62,6 +62,7 @@ mod track_state {
     pub const PENDING: &str = "pending";
     pub const MATCHING: &str = "matching";
     pub const QUEUED: &str = "queued";
+    pub const COMPLETED: &str = "completed";
     pub const WATCHING: &str = "watching";
     pub const SKIPPED: &str = "skipped";
     pub const FAILED: &str = "failed";
@@ -73,6 +74,7 @@ fn intern_state(state: &str) -> &'static str {
         track_state::PENDING,
         track_state::MATCHING,
         track_state::QUEUED,
+        track_state::COMPLETED,
         track_state::WATCHING,
         track_state::SKIPPED,
         track_state::FAILED,
@@ -378,6 +380,7 @@ impl DownloadService {
                 operations.push_back(op.clone());
             }
             restored += 1;
+            reconcile(ctx, &op);
             if !indices.is_empty() {
                 self.spawn_worker(ctx.clone(), op, indices);
             }
@@ -1040,6 +1043,70 @@ fn linked_source(track: &Track) -> Option<Candidate> {
     serde_json::from_value(track.provenance.get("audioCandidate")?.clone()).ok()
 }
 
+/// Bring the per-track state in line with its job: a queued track whose job
+/// has ended is completed, failed (with the job's reason) or cancelled, so an
+/// operation never keeps showing `queued` for work that is over. Returns
+/// whether anything changed.
+fn reconcile_inner(inner: &mut OpInner, store: &burrata_store::storage::Store) -> bool {
+    let mut changed = false;
+    for entry in &mut inner.tracks {
+        if entry.state != track_state::QUEUED {
+            continue;
+        }
+        let Some(job) = entry
+            .job_id
+            .as_deref()
+            .and_then(|id| store.get_job_if_exists(id).ok().flatten())
+        else {
+            continue;
+        };
+        match job.state.as_str() {
+            "completed" => {
+                entry.state = track_state::COMPLETED;
+                entry.reason = None;
+            }
+            "cancelled" => {
+                entry.state = track_state::CANCELLED;
+                entry.reason = Some(job.error.clone().unwrap_or_else(|| "Cancelled".into()));
+            }
+            "failed" => {
+                entry.state = track_state::FAILED;
+                entry.reason = Some(
+                    job.error
+                        .clone()
+                        .filter(|e| !e.trim().is_empty())
+                        .unwrap_or_else(|| "The download failed".into()),
+                );
+            }
+            "interrupted" => {
+                entry.state = track_state::FAILED;
+                entry.reason = Some(
+                    job.error
+                        .clone()
+                        .filter(|e| !e.trim().is_empty())
+                        .unwrap_or_else(|| {
+                            "Interrupted by a restart; retry the operation to resume".into()
+                        }),
+                );
+            }
+            _ => continue,
+        }
+        changed = true;
+    }
+    changed
+}
+
+fn reconcile(ctx: &ServiceCtx, op: &Arc<Operation>) {
+    let changed = op
+        .inner
+        .lock()
+        .map(|mut inner| reconcile_inner(&mut inner, &ctx.store))
+        .unwrap_or(false);
+    if changed {
+        persist(ctx, op);
+    }
+}
+
 fn counts(inner: &OpInner, store: &burrata_store::storage::Store) -> Value {
     let mut by_state = std::collections::BTreeMap::<&str, usize>::new();
     let mut downloading = 0usize;
@@ -1115,6 +1182,7 @@ fn op_state_in(inner: &OpInner, store: &burrata_store::storage::Store) -> &'stat
 }
 
 fn op_state(ctx: &ServiceCtx, op: &Arc<Operation>) -> String {
+    reconcile(ctx, op);
     op.inner
         .lock()
         .map(|inner| {
@@ -1128,6 +1196,7 @@ fn op_state(ctx: &ServiceCtx, op: &Arc<Operation>) -> String {
 }
 
 fn status_summary(ctx: &ServiceCtx, op: &Arc<Operation>) -> Value {
+    reconcile(ctx, op);
     let Ok(inner) = op.inner.lock() else {
         return json!({"operationId": op.id, "state": "unknown"});
     };
@@ -1320,6 +1389,84 @@ pub async fn prepare_identity(
     .await
 }
 
+/// Deezer API root; tests point it at a local fake.
+fn deezer_api_base() -> String {
+    std::env::var("BURRATA_DEEZER_API_BASE")
+        .ok()
+        .filter(|base| !base.trim().is_empty())
+        .unwrap_or_else(|| "https://api.deezer.com".into())
+}
+
+fn leading_number(name: &str) -> Option<u32> {
+    let stem = name.rsplit(['/', '\\']).next().unwrap_or(name);
+    let digits: String = stem.chars().take_while(char::is_ascii_digit).collect();
+    let number = digits.parse::<u32>().ok()?;
+    let rest = stem[digits.len()..].trim_start();
+    // "03 - Title", "03. Title", "03 Title" -- not "1979" or "7 rings".
+    ((1..=999).contains(&number)
+        && digits.len() <= 3
+        && (rest.starts_with(['-', '.', '_']) || digits.len() == 2))
+        .then_some(number)
+}
+
+/// A track number the source itself states, without a network call.
+fn candidate_track_number(candidate: &Candidate) -> Option<u32> {
+    let meta = candidate.source_metadata.as_ref()?;
+    for value in [
+        &meta["trackNumber"],
+        &meta["track_number"],
+        &meta["pageMetadata"]["metadata"]["trackNumber"],
+    ] {
+        if let Some(n) = value.as_u64().filter(|n| (1..=999).contains(n)) {
+            return Some(n as u32);
+        }
+    }
+    None
+}
+
+/// Give a track without a number its real one, so the published file is not
+/// named `01 - ...` for every track of an album. Order of trust: what the
+/// source states, the Soulseek file name, then Deezer's own track record.
+/// Best effort: on failure the track is left as it was.
+pub async fn fill_track_number(track: &mut Track, candidate: &Candidate) {
+    if track.track_number.is_some_and(|n| n > 0) {
+        return;
+    }
+    let mut found = candidate_track_number(candidate);
+    if found.is_none() {
+        if let Some(burrata_core::models::CandidateSource::Soulseek { filename, .. }) =
+            &candidate.source
+        {
+            found = leading_number(filename);
+        }
+    }
+    if found.is_none() && track.provider == "deezer" && !track.provider_id.is_empty() {
+        let url = format!("{}/track/{}", deezer_api_base(), track.provider_id);
+        if let Ok(client) = reqwest::Client::builder()
+            .timeout(Duration::from_secs(6))
+            .build()
+        {
+            if let Ok(response) = client.get(url).send().await {
+                if let Ok(body) = response.json::<Value>().await {
+                    found = body["track_position"]
+                        .as_u64()
+                        .filter(|n| (1..=999).contains(n))
+                        .map(|n| n as u32);
+                    if track.disc_number.is_none() {
+                        track.disc_number = body["disk_number"]
+                            .as_u64()
+                            .filter(|n| (1..=99).contains(n))
+                            .map(|n| n as u32);
+                    }
+                }
+            }
+        }
+    }
+    if let Some(number) = found {
+        track.track_number = Some(number);
+    }
+}
+
 /// How one job is queued.
 #[derive(Default)]
 pub struct EnqueueOptions<'a> {
@@ -1346,6 +1493,7 @@ pub async fn enqueue_job(
         track.provenance = json!({});
     }
     stamp_release_group_id(&mut track);
+    fill_track_number(&mut track, &candidate).await;
     track.provenance[PROVENANCE_DESTINATION] = json!(options.destination);
     if let Some(id) = options.operation_id {
         track.provenance[PROVENANCE_OPERATION] = json!(id);

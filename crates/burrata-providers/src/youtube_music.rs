@@ -1217,12 +1217,16 @@ pub async fn search_page(
         vec!["YouTube Music community search was unavailable; used yt-dlp search fallback".into()];
     let mut command = Command::new(yt_dlp);
     crate::tools::configure_no_console_tokio(&mut command);
+    let js_options = crate::acquisition::configured_ytdlp_supports_js_runtime_options(yt_dlp);
     let output = command
+        .args(["--ignore-config", "--no-plugin-dirs"])
+        .args(
+            js_options
+                .then_some(["--no-remote-components", "--no-js-runtimes"])
+                .into_iter()
+                .flatten(),
+        )
         .args([
-            "--ignore-config",
-            "--no-plugin-dirs",
-            "--no-remote-components",
-            "--no-js-runtimes",
             "--no-warnings",
             "--flat-playlist",
             "--dump-single-json",
@@ -1334,21 +1338,21 @@ pub async fn inspect_url_with_runtime(
         _ => "deno",
     };
     let runtime_path = crate::tools::executable(js_runtime, runtime_kind);
-    let mut command = Command::new(crate::tools::executable(yt_dlp, "yt-dlp"));
+    let ytdlp_path = crate::tools::executable(yt_dlp, "yt-dlp");
+    let js_options = crate::acquisition::configured_ytdlp_supports_js_runtime_options(yt_dlp);
+    let mut command = Command::new(&ytdlp_path);
     crate::tools::configure_no_console_tokio(&mut command);
+    command.args(["--ignore-config", "--no-plugin-dirs"]);
+    if js_options {
+        command
+            .arg("--no-remote-components")
+            .arg("--js-runtimes")
+            .arg(format!("{runtime_kind}:{}", runtime_path.display()));
+    }
     let output = tokio::time::timeout(
         Duration::from_secs(20),
         command
-            .args([
-                "--ignore-config",
-                "--no-plugin-dirs",
-                "--no-remote-components",
-                "--no-warnings",
-                "--skip-download",
-                "--dump-single-json",
-            ])
-            .arg("--js-runtimes")
-            .arg(format!("{runtime_kind}:{}", runtime_path.display()))
+            .args(["--no-warnings", "--skip-download", "--dump-single-json"])
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .kill_on_drop(true)

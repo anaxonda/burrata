@@ -26,9 +26,27 @@ function resetBurrataStorage(storage: Storage) {
 
 /** Browser mode: HTTP transport, pairing screen until the cookie session exists. */
 async function startWeb(): Promise<boolean> {
-  const http = new HttpTransport({ onUnauthorized: () => location.reload() });
+  const http = new HttpTransport({
+    onUnauthorized: () => location.reload(),
+    onVersion: (check) => {
+      if (check.level === "error") {
+        // The server and this page cannot work together: say so instead of failing call by call.
+        target.replaceChildren(Object.assign(document.createElement("p"), { textContent: check.message, role: "alert" }));
+      } else {
+        console.warn(check.message);
+        window.dispatchEvent(new CustomEvent("burrata:version-warning", { detail: check.message }));
+      }
+    },
+  });
   setTransport(http);
   const session = await fetchSession().catch(() => null);
+  if (session?.party) {
+    // A party guest sees the party view (search, queue, add, vote), not the full app.
+    http.setGuest(true);
+    const { default: PartyGuest } = await import("./PartyGuest.svelte");
+    mount(PartyGuest, { target, props: { name: session.displayName ?? "" } });
+    return false;
+  }
   if (session) {
     http.setGuest(session.role === "guest");
     // Audio plays in this browser; the queue is synced to the daemon (owner) or kept here (guest).
