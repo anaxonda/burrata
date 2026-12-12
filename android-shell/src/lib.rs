@@ -165,9 +165,14 @@ async fn start_embedded(app: tauri::AppHandle) -> Result<(), String> {
             // anything else is refused (links to other sites must open outside the app).
             .on_navigation({
                 let allowed_nav = allowed_nav.clone();
+                let remote_file = files.join("remote-origin");
                 move |target| {
+                    let origin = target.origin().ascii_serialization();
                     target.scheme() == "about"
-                        || allowed_nav.iter().any(|o| target.origin().ascii_serialization() == *o)
+                        || allowed_nav.iter().any(|o| origin == *o)
+                        // Remote client mode: the activity records the one https server the user paired.
+                        || (target.scheme() == "https"
+                            && std::fs::read_to_string(&remote_file).is_ok_and(|saved| saved.trim() == origin))
                 }
             })
             // Session lost (cleared storage, expiry) while the process lives: the start-up code is

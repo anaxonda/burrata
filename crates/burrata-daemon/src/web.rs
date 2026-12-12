@@ -245,7 +245,7 @@ pub struct Web {
     pub invites: Invitations,
     remote_manage: bool,
     /// Base URLs clients can open, set once the listeners are bound.
-    urls: OnceLock<Vec<String>>,
+    urls: std::sync::RwLock<Vec<String>>,
     /// SHA-256 of the pinned (self-signed) certificate, `AB:CD:..`, once networked.
     fingerprint: OnceLock<String>,
     /// The browser TLS chain result shown by the setup screen.
@@ -282,7 +282,7 @@ impl Web {
             devices,
             invites: Invitations::default(),
             remote_manage,
-            urls: OnceLock::new(),
+            urls: std::sync::RwLock::new(Vec::new()),
             fingerprint: OnceLock::new(),
             setup: std::sync::RwLock::new(json!({"state":"pending"})),
             url_key,
@@ -335,11 +335,11 @@ impl Web {
     }
 
     pub fn set_urls(&self, urls: Vec<String>) {
-        let _ = self.urls.set(urls);
+        *self.urls.write().unwrap() = urls;
     }
 
     pub fn urls(&self) -> Vec<String> {
-        self.urls.get().cloned().unwrap_or_default()
+        self.urls.read().unwrap().clone()
     }
 
     pub fn set_fingerprint(&self, fingerprint: String) {

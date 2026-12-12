@@ -101,6 +101,7 @@ class MainActivity : TauriActivity() {
   }
 
   private fun leaveRemote() {
+    java.io.File(filesDir, "remote-origin").delete()
     remoteOrigin = null
     remoteFingerprint = null
     webView?.loadUrl(localUrl ?: return)
@@ -135,6 +136,8 @@ class MainActivity : TauriActivity() {
         installPinning(view)
         remoteOrigin = origin
         remoteFingerprint = pin
+        // The Rust navigation guard reads this file: only this one https origin may be shown.
+        java.io.File(filesDir, "remote-origin").writeText(origin)
         view.loadUrl("$origin/#pair=$code")
       }
       return ""
@@ -208,6 +211,7 @@ class MainActivity : TauriActivity() {
     Os.setenv("HOME", filesDir.absolutePath, true)
     // Connector credentials: the daemon encrypts them under this Keystore-wrapped key.
     KeystoreVault.dataKeyHex(this)?.let { Os.setenv("BURRATA_CREDENTIAL_KEY", it, true) }
+    java.io.File(filesDir, "remote-origin").delete() // a remote session never survives a restart
     extractPythonBundle()
     super.onCreate(savedInstanceState)
     if (android.os.Build.VERSION.SDK_INT >= 33 &&
