@@ -66,6 +66,8 @@ pub struct NetworkShare {
     app: AppHandle,
     dir: PathBuf,
     host: tokio::sync::Mutex<Option<EmbeddedHost>>,
+    /// Serializes on/off transitions (start, save and rollback are one unit).
+    transition: tokio::sync::Mutex<()>,
     last_error: Mutex<Option<String>>,
 }
 
@@ -81,10 +83,37 @@ pub fn install(app: &AppHandle, dir: PathBuf) -> Arc<NetworkShare> {
         app: app.clone(),
         dir,
         host: tokio::sync::Mutex::new(None),
+        transition: tokio::sync::Mutex::new(()),
         last_error: Mutex::new(None),
     });
     let _ = GLOBAL.set(share.clone());
     share
+}
+
+/// Write the share configuration atomically (unique temporary file).
+pub(crate) fn write_config(dir: &std::path::Path, config: &ShareConfig) -> Result<(), String> {
+    let bytes = serde_json::to_vec_pretty(config).map_err(|error| error.to_string())?;
+    let path = dir.join(CONFIG_FILE);
+    let tmp = dir.join(format!(
+        "{CONFIG_FILE}.{}.tmp",
+        uuid::Uuid::new_v4().simple()
+    ));
+    std::fs::write(&tmp, bytes).map_err(|error| format!("cannot save {CONFIG_FILE}: {error}"))?;
+    std::fs::rename(&tmp, &path).map_err(|error| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("cannot save {CONFIG_FILE}: {error}")
+    })
+}
+
+/// What the user is told when the on/off setting cannot be written.
+pub(crate) fn save_failure_message(enabling: bool, error: &str) -> String {
+    if enabling {
+        format!("Share on network was not turned on: the setting could not be saved ({error})")
+    } else {
+        format!(
+            "Share on network is stopped, but turning it off could not be saved ({error}); it may start again the next time the app opens. Try again"
+        )
+    }
 }
 
 impl NetworkShare {
@@ -96,12 +125,7 @@ impl NetworkShare {
     }
 
     fn save(&self, config: &ShareConfig) -> Result<(), String> {
-        let bytes = serde_json::to_vec_pretty(config).map_err(|error| error.to_string())?;
-        let path = self.dir.join(CONFIG_FILE);
-        let tmp = self.dir.join(format!("{CONFIG_FILE}.tmp"));
-        std::fs::write(&tmp, bytes)
-            .map_err(|error| format!("cannot save {CONFIG_FILE}: {error}"))?;
-        std::fs::rename(&tmp, &path).map_err(|error| format!("cannot save {CONFIG_FILE}: {error}"))
+        write_config(&self.dir, config)
     }
 
     fn set_error(&self, error: Option<String>) {
@@ -195,6 +219,7 @@ impl NetworkShare {
         port: Option<u16>,
         acknowledged: bool,
     ) -> Result<Value, String> {
+        let _transition = self.transition.lock().await;
         let mut config = self.config();
         if let Some(port) = port {
             if port < 1024 {
@@ -212,6 +237,7 @@ impl NetworkShare {
             }
             config.acknowledged = true;
             self.set_error(None);
+            let was_running = self.host.lock().await.is_some();
             // Start first: a failure (port in use, a burrata-daemon owns the
             // data directory) leaves the share off and the setting unchanged.
             if let Err(error) = self.start(&config).await {
@@ -221,12 +247,27 @@ impl NetworkShare {
                 return Err(error);
             }
             config.enabled = true;
+            if let Err(error) = self.save(&config) {
+                // Never leave a listener running that the setting does not
+                // record: roll back a host this call started.
+                if !was_running {
+                    self.stop().await;
+                }
+                let message = save_failure_message(true, &error);
+                self.set_error(Some(message.clone()));
+                return Err(message);
+            }
         } else {
             self.stop().await;
             self.set_error(None);
             config.enabled = false;
+            if let Err(error) = self.save(&config) {
+                // Stopped now, but startup would reopen it: say so.
+                let message = save_failure_message(false, &error);
+                self.set_error(Some(message.clone()));
+                return Err(message);
+            }
         }
-        self.save(&config)?;
         Ok(self.status().await)
     }
 
@@ -434,4 +475,31 @@ pub async fn party_remove_queue_item(
         .party("party_remove_queue_item", arguments.unwrap_or(Value::Null))
         .await
         .map_err(|error| error.message)
+}
+
+#[cfg(test)]
+mod persistence_tests {
+    use super::*;
+
+    #[test]
+    fn a_config_that_cannot_be_written_is_an_error_with_an_honest_message() {
+        let dir = tempfile::tempdir().unwrap();
+        // The target is a directory, so the rename fails.
+        std::fs::create_dir(dir.path().join(CONFIG_FILE)).unwrap();
+        let error = write_config(dir.path(), &ShareConfig::default()).unwrap_err();
+        assert!(error.contains("cannot save"), "{error}");
+        // No temporary files are left behind.
+        let leftovers = std::fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|entry| entry.file_name().to_string_lossy().ends_with(".tmp"))
+            .count();
+        assert_eq!(leftovers, 0);
+        assert!(save_failure_message(true, &error).contains("was not turned on"));
+        let off = save_failure_message(false, &error);
+        assert!(
+            off.contains("stopped") && off.contains("start again"),
+            "{off}"
+        );
+    }
 }
