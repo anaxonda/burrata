@@ -10446,6 +10446,7 @@ pub fn run() {
             let jellyfin = subsonic::Service::new_for(store.clone(), &dir, subsonic::Protocol::Jellyfin);
             acquisition.set_app_service_once(Arc::new(acquisition_host::JellyfinService(jellyfin.clone())));
             {
+                let _ = store.register_sync_domain(Arc::new(burrata_engine::playback_history::HistorySync(history.clone())));
                 // Device sync: the same service as the headless server. Only the
                 // key/token storage (OS keyring) and the app sign-ins are app-side.
                 let credentials = burrata_providers::connections::os_credential_store();

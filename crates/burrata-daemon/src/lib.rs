@@ -409,7 +409,7 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         eprintln!("burrata-daemon: restore cleanup needs review: {error}");
     }
     let credentials = select_credential_store(&config, &data_dir);
-    let connections = Arc::new(ConnectionManager::with_keyring(store.clone(), credentials));
+    let connections = Arc::new(ConnectionManager::with_keyring(store.clone(), credentials.clone()));
     let analysis = Arc::new(AnalysisManager::new(
         events.clone(),
         store.clone(),
