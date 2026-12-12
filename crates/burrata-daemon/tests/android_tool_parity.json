@@ -896,6 +896,10 @@
       "reason": "",
       "status": "supported"
     },
+    "load_youtube_transcript": {
+      "reason": "",
+      "status": "supported"
+    },
     "load_youtube_video_description": {
       "reason": "",
       "status": "supported"
@@ -1434,6 +1438,10 @@
     },
     "set_live_bpm_enabled": {
       "reason": "",
+      "status": "supported"
+    },
+    "set_loudness_settings": {
+      "reason": "needs the playback engine (present in the app)",
       "status": "supported"
     },
     "set_network_share": {
