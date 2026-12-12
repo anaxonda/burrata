@@ -81,6 +81,16 @@ run() {
   exit "$status"
 }
 
+# Light commands (lock file checks, formatting, metadata) don't compile and use
+# little memory: run them without a build slot so they never queue behind
+# long builds.
+if [ "$(basename "${1:-}")" = cargo ]; then
+  case "${2:-}" in
+    tree|fmt|metadata|locate-project|pkgid|--version|-V)
+      nice -n 10 "$@"; exit $? ;;
+  esac
+fi
+
 waited=0
 while true; do
   for i in $(seq 1 "$slots"); do
