@@ -192,6 +192,9 @@ mod tests {
     use super::*;
     #[test]
     fn legacy_only_transfers_survive_two_boots_with_or_without_receipts() {
+        // Keep the on-disk fixture independent of the current writer.
+        const LEGACY_MARKER: &str = "burrata.staged-verification.v1";
+        assert_ne!(LEGACY_MARKER, OWNER);
         for receipt in [false, true] {
             let tmp = tempfile::tempdir().unwrap();
             let root = tmp.path().join(".burrata-staging");
@@ -199,7 +202,12 @@ mod tests {
             for name in [id.clone(), format!("verification-{id}-old")] {
                 let dir = root.join(&name);
                 std::fs::create_dir_all(&dir).unwrap();
-                std::fs::write(dir.join(MARKER),serde_json::json!({"owner":"burrata.staged-verification.v1","jobId":id,"directory":name}).to_string()).unwrap();
+                std::fs::write(
+                    dir.join(MARKER),
+                    serde_json::json!({"owner":LEGACY_MARKER,"jobId":id,"directory":name})
+                        .to_string(),
+                )
+                .unwrap();
                 std::fs::write(dir.join("source.flac"), b"only copy").unwrap();
                 if receipt {
                     std::fs::write(dir.join("source.flac.receipt"), b"weak").unwrap();

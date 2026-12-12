@@ -1729,6 +1729,8 @@ fn managed_fixture(path: &Path, track: Track) -> burrata_core::models::LocalAsse
 
 #[tokio::test(flavor = "multi_thread")]
 async fn daemon_inventories_legacy_layouts_before_retry_on_two_boots() {
+    // On disk before verified copies were introduced. Never use the current marker here.
+    const LEGACY_MARKER: &str = "burrata.staged-verification.v1";
     let mut h = Harness::start().await;
     let track = h.save_track(1, "Track One");
     let mut files = Vec::new();
@@ -1744,8 +1746,7 @@ async fn daemon_inventories_legacy_layouts_before_retry_on_two_boots() {
             std::fs::create_dir_all(&stage).unwrap();
             std::fs::write(
                 stage.join(".burrata-verification-owner.json"),
-                json!({"owner":"burrata.staged-verification.v1","jobId":id,"directory":folder})
-                    .to_string(),
+                json!({"owner":LEGACY_MARKER,"jobId":id,"directory":folder}).to_string(),
             )
             .unwrap();
             let file = stage.join("source.flac");
