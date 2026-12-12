@@ -15,15 +15,16 @@
   <header class="phone-sheet-title">
     {#if onBack}<button type="button" class="sheet-back" aria-label="Back" onclick={onBack}>‹</button>{/if}
     <h2>{title}</h2>
-    <button type="button" class="sheet-close" aria-label="Close" onclick={onClose}>×</button>
   </header>
   <div class="phone-sheet-list">{@render children()}</div>
+  <button type="button" class="sheet-cancel" onclick={onClose}>Cancel</button>
 </dialog>
 
 <style>
   .phone-sheet-title { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }
   .phone-sheet-title h2 { flex: 1; min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .phone-sheet-title button { width: 44px; margin: 0; background: transparent; border: 0; font-size: 24px; }
+  .sheet-cancel { margin-top: 6px; }
   .phone-sheet-list { display: grid; overflow-y: auto; overscroll-behavior: contain; }
   .phone-sheet-list :global(.sheet-group) { display: grid; padding: 4px 0; border-top: 1px solid var(--line); }
   .phone-sheet-list :global(.sheet-group:first-child) { border-top: 0; }

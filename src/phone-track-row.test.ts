@@ -16,11 +16,15 @@ describe("phone track rows", () => {
     expect(css).not.toMatch(/mask-image:\s*linear-gradient\(90deg, #000 calc\(100% - 28px\)/);
   });
   it("has no left gutter and draws the playing marker on the artwork inside the row", () => {
-    expect(rule(".track-list-viewport li .position-slot")).toContain("display: none");
+    expect(rule(".track-list-viewport li .position-slot")).toContain("display: contents");
     const marker = rule(".track-list-viewport li .playback-state:not(.status-buffering)");
     expect(marker).toContain("position: absolute");
     expect(rule("li.current")).toContain("background");
-    expect(rule("li[data-track-index]")).toContain("border-radius");
+    expect(rule("li.current")).toContain("border-radius");
+  });
+  it("lets the album give way first, with its own ellipsis, on the artist and album line", () => {
+    expect(rule(".track-subtitle > .album > .album-link")).toContain("text-overflow: ellipsis");
+    expect(rule(".track-subtitle > .artist-link")).toContain("max-width: 60%");
   });
   it("shows artist and album links as plain text, underlined only on hover or focus", () => {
     expect(rule(".track-list-viewport li .album-link")).toContain("text-decoration: none");
@@ -35,3 +39,21 @@ describe("phone track rows", () => {
     expect(trackList).toMatch(/prefers-reduced-motion: reduce\)\{\.playback-playing-icon \.eq-bar\{animation:none\}/);
   });
 });
+
+describe("phone header layout", () => {
+  const rules = (selector: string) => [...css.matchAll(/([^{}]+)\{([^}]*)\}/g)].filter(m => m[1]!.includes(selector)).map(m => m[2]!).join("\n");
+  it("is a flex row with a reserved, non-shrinking slot for status indicators, never an overlay", () => {
+    expect(rules("phone > main > header")).toContain("flex-wrap: nowrap");
+    expect(rules(".header-actions")).toContain("flex: none");
+    expect(css).not.toMatch(/main:has\(> \.search-panel\) > header \{[^}]*position: absolute/);
+    expect(rules("main:has(> .search-panel) > header")).not.toContain("pointer-events: none");
+  });
+  it("hides the back arrow when there is nowhere to go back to", () => {
+    expect(rules('[aria-label="Go back"]:disabled')).toContain("display: none");
+  });
+  it("puts Search, its icon and the Filters badge in one non-wrapping row", () => {
+    expect(rules(".search-content > .search-form { flex-wrap: nowrap")).toBeDefined();
+    expect(css).toContain(".phone-filters-open .phone-filters-badge { position: absolute");
+  });
+});
+

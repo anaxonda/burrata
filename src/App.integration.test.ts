@@ -13935,6 +13935,51 @@ describe("narrow phone navigation", () => {
     localStorage.removeItem("burrata.phone.tabs");
   });
 
+  async function openPinnedAndRoundTrip(tab: Record<string, unknown>, view: string) {
+    localStorage.setItem("burrata.phone.tabs", JSON.stringify([...defaultTabsForTest.slice(0, 2), tab, defaultTabsForTest[2]]));
+    await mountPhone();
+    document.querySelector<HTMLButtonElement>(`.phone-tabs [aria-label="${tab.label}"]`)!.click();
+    await settle();
+    expect(document.querySelector("main")?.dataset.view).toBe(view);
+    // The page recognises itself as pinned: its menu offers Unpin, then Pin again (the same id comes back).
+    await pageMenu("Unpin from tab bar");
+    expect(pinnedLabels()).not.toContain(tab.label);
+    await pageMenu("Pin to tab bar");
+    expect(JSON.parse(localStorage.getItem("burrata.phone.tabs")!).map((item: { id: string }) => item.id)).toContain(tab.id);
+    localStorage.removeItem("burrata.phone.tabs");
+  }
+  it("pins an artist page and reopens it from the tab bar", async () => {
+    await openPinnedAndRoundTrip({ id: "artist:musicbrainz:11111111-1111-4111-8111-111111111111", label: "Michael Kiwanuka" }, "artist");
+  });
+  it("pins a library album page and reopens it from the tab bar", async () => {
+    await openPinnedAndRoundTrip({ id: "album:album:ref:spotify:alb1", label: "Love & Hate", entity: { id: "album:ref:spotify:alb1", kind: "album", name: "Love & Hate", artist: "Michael Kiwanuka", provider: "spotify", providerId: "alb1", explicitlySaved: true, trackCount: 10, albumCount: 0 } }, "library");
+  });
+  it("pins Folders from the folder actions sheet", async () => {
+    directoryBrowserRoots = [{ id: "folder-root", name: "Music", path: "/music" }];
+    await mountPhone();
+    await openHome("Folders");
+    document.querySelector<HTMLButtonElement>(".phone-folder-more")!.click(); await tick();
+    const row = [...document.querySelectorAll<HTMLButtonElement>("dialog.phone-sheet .sheet-row")].find(item => item.textContent === "Pin to tab bar")!;
+    row.click(); await tick();
+    // The shared page-options sheet opens for the same page; confirm there.
+    document.querySelector<HTMLButtonElement>('dialog[aria-label="Page options"] .sheet-row')!.click(); await settle();
+    expect(pinnedLabels()).toContain("Folders");
+  });
+
+  it("keeps the Search header an in-flow row: no back arrow on a tab root, an icon search field row, no New playlist button", async () => {
+    await mountPhone();
+    document.querySelector<HTMLButtonElement>('.phone-tabs [aria-label="Search"]')!.click();
+    await settle();
+    const header = document.querySelector("main > header")!;
+    expect(header.querySelector<HTMLButtonElement>('[aria-label="Go back"]')!.disabled).toBe(true);
+    expect(header.querySelector('[aria-label="New playlist"]')).toBeNull();
+    const submit = document.querySelector<HTMLButtonElement>('.search-form button[type="submit"]')!;
+    expect(submit.getAttribute("aria-label")).toBe("Search");
+    expect(submit.textContent?.trim()).toBe("");
+    const filters = document.querySelector<HTMLButtonElement>(".phone-filters-open")!;
+    expect(filters.getAttribute("aria-label")).toBe("Filters");
+    expect(filters.querySelector(".phone-filters-badge")).toBeNull();
+  });
   it("keeps History reachable from the Library list and lets the user pin it without a recent strip", async () => {
     await mountPhone();
     expect(document.querySelector(".phone-recent")).toBeNull();

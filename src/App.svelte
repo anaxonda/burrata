@@ -10290,7 +10290,10 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
   let phoneMoreOpen = $state(false), phoneToolsOpen = $state(false);
   import PhoneOutput from "./PhoneOutput.svelte";
   import { dragReorder } from "./lib/phone-reorder";
-  import { edgeSwipeBack, motionKind, playPageMotion } from "./lib/phone-motion";
+  import PhoneSheet from "./PhoneSheet.svelte";
+  import MenuIcon from "./MenuIcon.svelte";
+  let playlistSelectRequest = $state(0);
+  import { edgeSwipeBack, motionKind, playPageMotion, slideOutPage } from "./lib/phone-motion";
   import { WEB_CLIENT } from "./lib/server-version";
   import { defaults, dropIndex, editTabs, fixed, isPinned, moveTab, PIN_LIMIT_MESSAGE, pinTab, readSection, readTabs, savePreference, sectionIds, sectionKey, sections, tabKey, unpinTab, type PhoneTab, type PinnedEntity, type Section } from "./lib/phone-navigation";
   type PhoneTabId = "library" | "search" | "more";
@@ -10423,7 +10426,10 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
   async function openPin(id: string) {
     const tab = phoneTabs.find(item => item.id === id);
     if (tab?.entity && (id.startsWith("album:") || id.startsWith("artist:library:"))) {
-      await browseLibraryEntity({ ...tab.entity, artworkUrl: tab.entity.artworkUrl ?? undefined });
+      // The library's own album/artist page (what tapping the card in Library > Albums opens), not an external catalog page.
+      if (view !== "library" || librarySource !== "all") await chooseLibrarySource("all");
+      navigateLibraryBrowser({ ...initialLibraryBrowserState(), tab: tab.entity.kind === "album" ? "albums" : "artists", entity: { ...tab.entity, artworkUrl: tab.entity.artworkUrl ?? undefined }, section: "albums" });
+      phoneHome = false;
     } else if (id.startsWith("artist:")) {
       const [, provider, ...rest] = id.split(":");
       await discoverArtistRef({ provider, id: rest.join(":") } as ArtistRef, "overview", [], tab?.label ?? "");
@@ -10588,6 +10594,15 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       playPageMotion(main, kind);
     });
   });
+  /** Button Back: the page slides out like the edge-swipe, then the previous page appears. */
+  async function goBackAnimated() {
+    let release = () => {};
+    if (phone) {
+      release = await slideOutPage(document.querySelector<HTMLElement>("main#main-content"));
+      swipedBack = true; setTimeout(() => { swipedBack = false; }, 800);
+    }
+    try { await travelRoute("back"); } finally { requestAnimationFrame(() => requestAnimationFrame(release)); }
+  }
   // Swipe from the left edge to go Back; the page follows the finger and returns if released early.
   $effect(() => {
     if (!phone || startupPending) return;
@@ -10712,7 +10727,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     {/if}
     {#key activeWorkspaceTab}
     <header class:compact-playlist-heading={playlistHeroVisible && !phone} class:phone-home-header={phoneHomeShown} use:touchGestures={{ accepts: () => phone && Boolean(phonePage) && !phoneHomeShown, onLongPress: requestPin }}>
-      <div class="navigation-controls"><button aria-label="Go back" disabled={restoringRoute || !backRoutes.length} onclick={() => void travelRoute("back")}>←</button><button aria-label="Go forward" disabled={restoringRoute || !forwardRoutes.length} onclick={() => void travelRoute("forward")}>→</button>
+      <div class="navigation-controls"><button aria-label="Go back" disabled={restoringRoute || !backRoutes.length} onclick={() => void goBackAnimated()}>←</button><button aria-label="Go forward" disabled={restoringRoute || !forwardRoutes.length} onclick={() => void travelRoute("forward")}>→</button>
         {#if workspaceTabs.length === 1}<button type="button" class="open-workspace-tab" aria-label="New tab" title="New tab" disabled={restoringRoute} onclick={() => void createWorkspaceTab()}>＋</button>{/if}
       </div>
       {#if phone && phoneRoot}
@@ -10727,11 +10742,11 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
         {/if}
         {#if phoneHomeShown}<button aria-label="Library settings" onclick={() => void phoneSettings()}>⚙</button>{/if}
         {#if kioskOpen && (capabilities().tauri || (capabilities().web && !capabilities().guest))}<PartyKiosk onclose={() => { location.hash = ""; }} />{/if}
-        {#if busy}<span class="busy">Working…</span>{/if}{#if view !== "directory-browser" && view !== "artist" && view !== "settings" && !searchRelease && !phoneHomeShown}<button
+        {#if busy}<span class="busy">Working…</span>{/if}{#if !phone && view !== "directory-browser" && view !== "artist" && view !== "settings" && !searchRelease && !phoneHomeShown}<button
           class="header-new-playlist" aria-label="New playlist" title="New playlist"
           onclick={() => void createNewPlaylist()}><span class="header-new-playlist-label">＋ New playlist</span><span class="header-new-playlist-compact" aria-hidden="true">♫＋</span></button
         >{/if}
-        {#if view === "library" && (!phone || (phoneRoot === "tracks" && !phoneHomeShown))}
+        {#if view === "library" && !phone}
           <details class="library-tools header-library-tools"><summary class="dropdown-trigger" aria-label="Library options" title="Library options">Library options</summary><div class="dropdown-menu"><button class="dropdown-option" onclick={openPlaylistImport}>Import charts or playlists</button>
             {#if settings.playlistMirroringEnabled === false}
               <button onclick={() => { settingsCategory = "library"; void navigate("settings"); }}>M3U mirroring is off · Settings</button>
@@ -10754,7 +10769,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       </div>
       {/if}
       {#if phone && trackTools && !showQueue && !phoneHomeShown}
-        <button type="button" class="phone-tools-open" aria-label="Sort and filter" aria-expanded={phoneToolsOpen} onclick={() => phoneToolsOpen = !phoneToolsOpen}>Filters</button>
+        <button type="button" class="phone-tools-open" aria-label="Sort and filter" aria-expanded={phoneToolsOpen} onclick={() => phoneToolsOpen = !phoneToolsOpen}><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M4 7h16M7 12h10M10 17h4" /></svg></button>
       {/if}
       {#if phone && phonePage && !showQueue && !phoneHomeShown && view !== "directory-browser"}
         <button type="button" aria-label="Page options" aria-haspopup="dialog" onclick={requestPin}>…</button>
@@ -10859,6 +10874,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     {#if autotagReviewId && currentTagJob && currentTagAsset}<section class="autotag-page"><button onclick={()=>{autotagReviewId=null;autotagReviewAsset=null;}}>← Back</button><AutotagReview job={currentTagJob} asset={currentTagAsset} onReview={(assetId,providerId)=>call<AutotagJob>("review_autotag_candidate",{assetId,providerId})} onApply={async(assetId,fieldKeys)=>{await call("apply_autotag_review",{assetId,fieldKeys});autotagReviewAsset=await call<LocalAsset|null>("get_asset_by_id",{assetId});await loadAutotagState();}} onApplyRecognition={async(assetId,fieldKeys)=>{await call("apply_recognition_review",{assetId,fieldKeys});autotagReviewAsset=await call<LocalAsset|null>("get_asset_by_id",{assetId});await loadAutotagState();}} onRepairSource={desktop()?recoverDownloadSourceTags:undefined} onRetry={async(assetId)=>{await call("retry_autotag",{assetId});await loadAutotagState();}} /></section>
     {:else if phone && phoneRoot === "playlists"}
       <section class="phone-page-list" aria-label="Playlists">
+        <button class="new-playlist-row" onclick={() => void createNewPlaylist()}>＋ New playlist</button>
         <button onclick={() => { phoneSheetMode = "playlists"; phoneMoreOpen = true; }}>Manage playlists and sources ▸</button>
         <button onclick={() => void openPlaylist("favorites")}>♥ {sidebarLayout.names?.favorites ?? "Liked Songs"}</button>
         {#each namedCollections.filter(item => item.id !== DOWNLOADS_PLAYLIST_ID && item.id !== playlistPreferences.favoritesPlaylistId) as item (item.id)}
@@ -11559,7 +11575,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
               {@render mainTrackFilters()}
             {/if}
             {#if virtualized && startRow > 0}<div class="track-list-virtual-spacer" aria-hidden="true" style={`height:${startRow * rowHeight}px`}></div>{/if}
-            <TrackList {playbackFailed} {playingFromStream} onNext={(track) => queueArtistTracks([track], "next")} onQueue={(track) => queueArtistTracks([track], "append")} onSwipeRemove={view === "collections" && collectionId ? (track) => void removePlaylistRecordingOccurrences(track) : undefined} notesPlaylistId={view === "collections" ? collectionId : null} reorderable={view === "collections" && sort === "rank" && !descending && !filter.trim() && localFilter === "all" && !durationMinimum && !durationMaximum && !notedOnly && !playlistReordering && !localPageLoading} reorderCount={view === "collections" ? playlistMoveLimit : undefined} onReorder={movePlaylistEntry} onInvertSelection={() => {if(view === "collections") selectedLocalOccurrences = invertSelection(localOccurrenceRows.map(row=>row.key),selectedLocalOccurrences); else {checked=invertSelection(sorted.map(track=>track.id),checked);mergeConfirmed=false;}}} onAlbum={(track) => void openTrackAlbum(track)} tracks={virtualized ? visibleTracks : sorted} logicalRowCount={sorted.length} fixedRowHeight={virtualized ? rowHeight : undefined} rowKeys={(virtualized ? visibleTracks : sorted).map((track,index) => `${track.id}:${(virtualized ? startRow : 0) + index}`)} focusedRowKey={view === "collections" ? focusedPlaylistRowKey : null} showLibraryStatus={view === "collections"} listLabel="Recordings" presentation="playlist" playingTrack={playingTrack} bufferingTrack={loadingPlaybackTrack} {paused} selectionMode={view === "collections" ? localPlaylistSelectionMode : batchSelectionMode} selectedTrackId={selected?.id} selectedTrackIds={view === "collections" ? selectedLocalOccurrences : checked} selectionKeys={view === "collections" ? localOccurrenceRows.slice(virtualized ? startRow : 0, virtualized ? endRow : sorted.length).map(row => row.key) : undefined} selectionLabel={(track, index) => view === "collections" ? `Select occurrence ${(virtualized ? startRow : 0) + index + 1}: ${track.title} for playlist` : `Select ${track.title}`} trackTitle={(track) => [track.title, bpmAnnotation(track), analysisAnnotation(track, "key")].filter(Boolean).join("\n")} position={(_, index) => (virtualized ? startRow : 0) + index + 1} meta={(track) => [track.bpm != null ? `${analysisAnnotation(track, "bpm") ? "≈" : ""}${String(track.bpm)} BPM` : "", track.key ? `${analysisAnnotation(track, "key") ? "≈" : ""}${track.key}` : "", !track.album && track.label ? track.label : "", track.disposition === "shortlist" ? "Shortlisted" : "", rowDownloadFeedback[track.id] ?? ""].filter(Boolean).join(" · ")} onPlay={(track, _window, index) => select(track, "click", (virtualized ? startRow : 0) + index)} onRowSelect={(track, event) => selectTrackRow(track, event)} onFavorite={favorite} onDownload={(track) => void openDownloadChooser(track, undefined, undefined, currentSavedPlaylistContext())} onArtist={(track) => void discoverArtist(track)} onContext={(track, event) => { actionTrack = track; const rect = event.type === "contextmenu" ? null : (event.currentTarget as HTMLElement).getBoundingClientRect(); actionAnchor = rect ? { x: rect.right, y: rect.bottom } : { x: event.clientX, y: event.clientY }; }} onSelect={(track, event, index) => { const checkedNow = (event.currentTarget as HTMLInputElement).checked; if (view === "collections") toggleLocalOccurrence((virtualized ? startRow : 0) + index, checkedNow); else { checked = checkedNow ? [...new Set([...checked, track.id])] : checked.filter(id => id !== track.id); mergeConfirmed = false; } }} virtualizationThreshold={100000} />
+            <TrackList hideSelectStart={phone} selectRequest={playlistSelectRequest} {playbackFailed} {playingFromStream} onNext={(track) => queueArtistTracks([track], "next")} onQueue={(track) => queueArtistTracks([track], "append")} onSwipeRemove={view === "collections" && collectionId ? (track) => void removePlaylistRecordingOccurrences(track) : undefined} notesPlaylistId={view === "collections" ? collectionId : null} reorderable={view === "collections" && sort === "rank" && !descending && !filter.trim() && localFilter === "all" && !durationMinimum && !durationMaximum && !notedOnly && !playlistReordering && !localPageLoading} reorderCount={view === "collections" ? playlistMoveLimit : undefined} onReorder={movePlaylistEntry} onInvertSelection={() => {if(view === "collections") selectedLocalOccurrences = invertSelection(localOccurrenceRows.map(row=>row.key),selectedLocalOccurrences); else {checked=invertSelection(sorted.map(track=>track.id),checked);mergeConfirmed=false;}}} onAlbum={(track) => void openTrackAlbum(track)} tracks={virtualized ? visibleTracks : sorted} logicalRowCount={sorted.length} fixedRowHeight={virtualized ? rowHeight : undefined} rowKeys={(virtualized ? visibleTracks : sorted).map((track,index) => `${track.id}:${(virtualized ? startRow : 0) + index}`)} focusedRowKey={view === "collections" ? focusedPlaylistRowKey : null} showLibraryStatus={view === "collections"} listLabel="Recordings" presentation="playlist" playingTrack={playingTrack} bufferingTrack={loadingPlaybackTrack} {paused} selectionMode={view === "collections" ? localPlaylistSelectionMode : batchSelectionMode} selectedTrackId={selected?.id} selectedTrackIds={view === "collections" ? selectedLocalOccurrences : checked} selectionKeys={view === "collections" ? localOccurrenceRows.slice(virtualized ? startRow : 0, virtualized ? endRow : sorted.length).map(row => row.key) : undefined} selectionLabel={(track, index) => view === "collections" ? `Select occurrence ${(virtualized ? startRow : 0) + index + 1}: ${track.title} for playlist` : `Select ${track.title}`} trackTitle={(track) => [track.title, bpmAnnotation(track), analysisAnnotation(track, "key")].filter(Boolean).join("\n")} position={(_, index) => (virtualized ? startRow : 0) + index + 1} meta={(track) => [track.bpm != null ? `${analysisAnnotation(track, "bpm") ? "≈" : ""}${String(track.bpm)} BPM` : "", track.key ? `${analysisAnnotation(track, "key") ? "≈" : ""}${track.key}` : "", !track.album && track.label ? track.label : "", track.disposition === "shortlist" ? "Shortlisted" : "", rowDownloadFeedback[track.id] ?? ""].filter(Boolean).join(" · ")} onPlay={(track, _window, index) => select(track, "click", (virtualized ? startRow : 0) + index)} onRowSelect={(track, event) => selectTrackRow(track, event)} onFavorite={favorite} onDownload={(track) => void openDownloadChooser(track, undefined, undefined, currentSavedPlaylistContext())} onArtist={(track) => void discoverArtist(track)} onContext={(track, event) => { actionTrack = track; const rect = event.type === "contextmenu" ? null : (event.currentTarget as HTMLElement).getBoundingClientRect(); actionAnchor = rect ? { x: rect.right, y: rect.bottom } : { x: event.clientX, y: event.clientY }; }} onSelect={(track, event, index) => { const checkedNow = (event.currentTarget as HTMLInputElement).checked; if (view === "collections") toggleLocalOccurrence((virtualized ? startRow : 0) + index, checkedNow); else { checked = checkedNow ? [...new Set([...checked, track.id])] : checked.filter(id => id !== track.id); mergeConfirmed = false; } }} virtualizationThreshold={100000} />
             {#if virtualized && endRow < sorted.length}<div class="track-list-virtual-spacer" aria-hidden="true" style={`height:${(sorted.length - endRow) * rowHeight}px`}></div>{/if}
             {#if !sorted.length}<div class="empty">
                 <span>♫</span>
@@ -12079,17 +12095,32 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
   {/if}
   {#if phoneNowPlaying && !phonePanel}<div class="phone-sheet-handle phone-np-handle" use:dragToDismiss={{ onDismiss: closePhonePlayer, sheetSelector: ".now-playing-view" }}><button type="button" aria-label="Close Now Playing" onclick={closePhonePlayer}><svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></button></div>{/if}
   {#if phone && pinPage}
-    <dialog class="phone-actions" aria-label="Page options" use:modalDialog={() => pinPage = null}>
-      <h2>{pinPage.label}</h2>
-      {#if isPinned(phoneTabs, pinPage.id)}
-        <button onclick={() => { if (pinPage) setPhoneTabs(unpinTab(phoneTabs, pinPage.id)); pinPage = null; }}>Unpin from tab bar</button>
-      {:else if phoneTabs.length >= 5}
-        <p>{PIN_LIMIT_MESSAGE}</p>
-      {:else}
-        <button onclick={() => { if (pinPage) setPhoneTabs(pinTab(phoneTabs, pinPage).tabs); pinPage = null; }}>Pin to tab bar</button>
+    {@const page = pinPage}
+    {@const libraryPage = view === "library" && phoneRoot === "tracks"}
+    {@const listPage = view === "collections" || view === "favorites" || view === "library" && (phoneRoot === "tracks" || phoneRoot === "playlists")}
+    <PhoneSheet label="Page options" title={page.label} onClose={() => pinPage = null}>
+      <div class="sheet-group">
+        {#if isPinned(phoneTabs, page.id)}
+          <button type="button" class="sheet-row" onclick={() => { setPhoneTabs(unpinTab(phoneTabs, page.id)); pinPage = null; }}><MenuIcon name="remove" /><span>Unpin from tab bar</span></button>
+        {:else if phoneTabs.length >= 5}
+          <p class="sheet-note">{PIN_LIMIT_MESSAGE}</p>
+        {:else}
+          <button type="button" class="sheet-row" onclick={() => { setPhoneTabs(pinTab(phoneTabs, page).tabs); pinPage = null; }}><MenuIcon name="info" /><span>Pin to tab bar</span></button>
+        {/if}
+      </div>
+      {#if (view === "radio" || phoneRoot === "radio") || listPage || libraryPage}
+        <div class="sheet-group">
+          {#if view === "radio" || phoneRoot === "radio"}<button type="button" class="sheet-row" onclick={() => { pinPage = null; showAddRadio = true; }}><MenuIcon name="plus" /><span>Add radio station</span></button>{/if}
+          {#if view === "collections" || view === "favorites"}<button type="button" class="sheet-row" onclick={() => { pinPage = null; playlistSelectRequest++; }}><MenuIcon name="select" /><span>Select tracks</span></button>{/if}
+          {#if view !== "directory-browser" && view !== "artist" && view !== "settings" && !searchRelease && view !== "radio" && phoneRoot !== "radio"}<button type="button" class="sheet-row" onclick={() => { pinPage = null; void createNewPlaylist(); }}><MenuIcon name="plus" /><span>New playlist</span></button>{/if}
+          {#if libraryPage}
+            <button type="button" class="sheet-row" onclick={() => { pinPage = null; openPlaylistImport(); }}><MenuIcon name="download" /><span>Import charts or playlists</span></button>
+            {#if settings.playlistMirroringEnabled !== false}<button type="button" class="sheet-row" onclick={() => { pinPage = null; void syncMirrors(); }}><MenuIcon name="refresh" /><span>Sync M3U files</span></button>{/if}
+            <button type="button" class="sheet-row" onclick={() => { pinPage = null; void run(async () => { deletedCollections = await call<Collection[]>("list_deleted_collections"); }); }}><MenuIcon name="folder-open" /><span>Deleted playlists</span></button>
+          {/if}
+        </div>
       {/if}
-      <button onclick={() => pinPage = null}>Cancel</button>
-    </dialog>
+    </PhoneSheet>
   {/if}
   {#if phone}
     <div class="phone-offer"><WebOfferBanner {phone} /></div>
