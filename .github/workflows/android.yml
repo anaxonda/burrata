@@ -60,6 +60,21 @@ jobs:
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
       - run: npm ci
       - run: npm run build
+      # Native helpers (ffmpeg/ffprobe/fpcalc and CPython) are not in git: build once, cache by recipe.
+      - name: Cache native helpers
+        id: helpers
+        uses: actions/cache@v4
+        with:
+          path: |
+            android-shell/gen/android/app/src/main/jniLibs
+            android-shell/gen/android/app/src/main/assets/pybundle.zip
+          key: android-helpers-${{ hashFiles('scripts/android/build-ffmpeg.sh', 'android-shell/scripts/prepare-python.sh', 'android-shell/scripts/pylauncher.c', 'android-shell/native/**', 'scripts/release/locked-tools.json') }}
+      - name: Build native helpers
+        if: steps.helpers.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends cmake nasm pkg-config zip
+          bash android-shell/scripts/prepare-python.sh
+          bash scripts/android/build-ffmpeg.sh
       - name: Decide signing mode
         id: sign
         run: |
