@@ -224,6 +224,28 @@ fn preload_retry_decision(remaining: Option<f64>, until_handoff: f64) -> Preload
     }
 }
 
+async fn wait_for_preload_retry(
+    handoff: tokio::time::Instant,
+    updates: &mut watch::Receiver<Value>,
+    cancel: watch::Receiver<bool>,
+    remaining: impl Fn() -> Option<Option<f64>>,
+) -> bool {
+    loop {
+        let Some(position_left) = remaining() else {return false};
+        let until = handoff.saturating_duration_since(tokio::time::Instant::now()).as_secs_f64();
+        match preload_retry_decision(position_left, until) {
+            PreloadRetry::Now => return true,
+            PreloadRetry::Skip => return false,
+            PreloadRetry::Wait => {}
+        }
+        tokio::select! {
+            biased;
+            _ = burrata_providers::playback_sources::wait_for_cancellation(cancel.clone()) => return false,
+            changed = updates.changed() => if changed.is_err() { return false },
+        }
+    }
+}
+
 fn configured_preparation_window_seconds() -> f64 {
     #[cfg(debug_assertions)]
     {
@@ -7331,35 +7353,14 @@ impl PlaybackService {
             // inside the original handoff deadline and owner.
             if let (Err(error), PreloadResolution::Scheduled { .. }) = (&resolved, preparation) {
                 if preload_failure_is_transient(error) {
-                    let mut retry = false;
-                    loop {
-                        let remaining = {
-                            let state = service.inner.state.lock().unwrap();
-                            if !preload_preparation_is_current(&state, &owner)
-                                || state.manual_fade.is_some()
-                            {
-                                break;
-                            }
-                            (state.duration.is_finite() && state.duration > 0.)
-                                .then(|| state.duration - state.position)
-                        };
-                        let until = handoff
-                            .saturating_duration_since(tokio::time::Instant::now())
-                            .as_secs_f64();
-                        match preload_retry_decision(remaining, until) {
-                            PreloadRetry::Now => {
-                                retry = true;
-                                break;
-                            }
-                            PreloadRetry::Skip => break,
-                            PreloadRetry::Wait => {}
+                    let retry = wait_for_preload_retry(handoff, &mut updates, cancel.clone(), || {
+                        let state = service.inner.state.lock().unwrap();
+                        if !preload_preparation_is_current(&state, &owner) || state.manual_fade.is_some() {
+                            return None;
                         }
-                        tokio::select! {
-                            biased;
-                            _ = burrata_providers::playback_sources::wait_for_cancellation(cancel.clone()) => break,
-                            changed = updates.changed() => { if changed.is_err() { break; } },
-                        }
-                    }
+                        Some((state.duration.is_finite() && state.duration > 0.)
+                            .then(|| state.duration - state.position))
+                    }).await;
                     if retry {
                         trace.event("next_preparation_retry", "other", json!({}));
                         resolved = burrata_providers::playback_sources::resolve_for_preload_until(
@@ -12960,6 +12961,21 @@ mod tests {
         assert!(
             finish_preload_resolution(&mut state, &owner, Ok("prepared:bbbbbbbbbbb")).is_none()
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn silent_preload_retry_releases_only_its_slot() {
+        let (mut state, owner, cancel) = preparation_fixture();
+        let (_tx, mut updates) = watch::channel(Value::Null);
+        let start = tokio::time::Instant::now();
+        let retry = wait_for_preload_retry(start + Duration::from_secs(20), &mut updates, cancel, || Some(Some(20.)));
+        assert!(!tokio::time::timeout(Duration::from_secs(18), retry).await.unwrap());
+        assert_eq!(start.elapsed(), Duration::from_secs(17));
+        finish_preload_resolution::<()>(&mut state, &owner, Err("timeout".into()));
+        assert!(state.preload_cancel.is_none());
+        let replacement = replace_preparation(&mut state);
+        finish_preload_resolution::<()>(&mut state, &owner, Err("late".into()));
+        assert!(preload_preparation_is_current(&state, &replacement));
     }
 
     #[test]

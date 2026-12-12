@@ -3283,7 +3283,7 @@ pub async fn resolve_inner(
                 let album_counterpart = match existing {
                     Some(counterpart) => Some(counterpart),
                     None if selected.is_none() => {
-                        linked_album_audio_counterpart(store, &effective_track, &settings, deadline, &trace).await
+                        linked_album_audio_counterpart(store, &effective_track, &settings, failed, deadline, &trace).await
                     }
                     None => None,
                 };
@@ -5959,6 +5959,7 @@ async fn linked_album_audio_counterpart(
     store: &Store,
     track: &Track,
     settings: &Settings,
+    _failed: &[FailedPlaybackCandidate],
     deadline: PlaybackDeadline,
     trace: &SourceTrace,
 ) -> Option<Track> {
@@ -5967,6 +5968,7 @@ async fn linked_album_audio_counterpart(
         &crate::youtube_music_album_crosswalk::YoutubeMusicAlbums(store),
         track,
         settings,
+        _failed,
         deadline,
         trace,
     )
@@ -5995,6 +5997,7 @@ async fn linked_album_audio_counterpart_with(
     source: &dyn crate::youtube_music_album_crosswalk::AlbumSource,
     track: &Track,
     settings: &Settings,
+    _failed: &[FailedPlaybackCandidate],
     deadline: PlaybackDeadline,
     trace: &SourceTrace,
 ) -> Option<Track> {
@@ -16090,10 +16093,10 @@ mod tests {
     impl crate::youtube_music_album_crosswalk::AlbumSource for CountingAlbums {
         async fn search(&self, _: &str) -> Result<Vec<crate::artists::ArtistReleaseRef>, String> {
             self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            Ok(Vec::new())
+            Ok(vec![crate::youtube_music_album_crosswalk::tests::release("Other Album", "Nipsey Hussle")])
         }
         async fn tracks(&self, _: &crate::artists::ArtistReleaseRef) -> Result<Vec<Track>, String> {
-            Ok(Vec::new())
+            Ok(crate::youtube_music_album_crosswalk::tests::rows("Nipsey Hussle", &[("First", 200.), ("Dedication", 250.)]))
         }
     }
 
@@ -16121,7 +16124,7 @@ mod tests {
         let source = CountingAlbums(Default::default());
         // Without a locator the unknown album is looked up.
         let _ = linked_album_audio_counterpart_with(
-            &store, &source, &track, &settings, deadline, &trace,
+            &store, &source, &track, &settings, &[], deadline, &trace,
         )
         .await;
         assert_eq!(source.0.load(std::sync::atomic::Ordering::SeqCst), 1);
@@ -16148,11 +16151,15 @@ mod tests {
             .unwrap();
         let source = CountingAlbums(Default::default());
         assert!(linked_album_audio_counterpart_with(
-            &store, &source, &track, &settings, deadline, &trace
+            &store, &source, &track, &settings, &[], deadline, &trace
         )
         .await
         .is_none());
         assert_eq!(source.0.load(std::sync::atomic::Ordering::SeqCst), 0);
+        let failed = [FailedPlaybackCandidate {provider:"youtube".into(), id:"youtube:dQw4w9WgXcQ".into()}];
+        let rescue = linked_album_audio_counterpart_with(&store,&source,&track,&settings,&failed,deadline,&trace).await.unwrap();
+        assert_eq!(rescue.provider_id, "vid00000001");
+        assert_eq!(source.0.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
     #[tokio::test]
@@ -16208,13 +16215,13 @@ mod tests {
         let trace = SourceTrace::new(None, None, None);
         let deadline = PlaybackDeadline::after(Duration::from_secs(5));
         let mut settings = Settings::default();
-        let linked = linked_album_audio_counterpart(&store, &track, &settings, deadline, &trace)
+        let linked = linked_album_audio_counterpart(&store, &track, &settings, &[], deadline, &trace)
             .await
             .expect("mapped album plays its album audio");
         assert_eq!(linked.provider_id, "vid00000002");
         settings.album_youtube_music_linking = false;
         assert!(
-            linked_album_audio_counterpart(&store, &track, &settings, deadline, &trace)
+            linked_album_audio_counterpart(&store, &track, &settings, &[], deadline, &trace)
                 .await
                 .is_none()
         );

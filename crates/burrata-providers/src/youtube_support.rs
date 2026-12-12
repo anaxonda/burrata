@@ -3499,10 +3499,18 @@ exit "$status"
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn a_live_helper_that_never_answers_reports_a_slow_start_within_the_deadline() {
+    async fn a_valid_ping_body_after_deadline_cannot_win() {
         let dir = tempfile::tempdir().unwrap();
-        let manager = helper_test_manager(dir.path(), "");
-        fs::write(dir.path().join("fake-node"), "#!/bin/sh\nexec sleep 60\n").unwrap();
+        let manager = helper_test_manager(dir.path(), r#"import http.server, sys, time
+class Handler(http.server.BaseHTTPRequestHandler):
+ def do_GET(self):
+  self.send_response(200)
+  self.end_headers()
+  time.sleep(1)
+  self.wfile.write(b'{"version":"2.0.2"}')
+with http.server.HTTPServer(('127.0.0.1', int(sys.argv[2])), Handler) as server:
+ server.handle_request()
+"#);
         let started = std::time::Instant::now();
         let error = manager
             .ensure_provider_with_limits(|_| std::future::ready(Ok(())), Duration::from_millis(700))
@@ -3510,7 +3518,7 @@ exit "$status"
             .unwrap_err();
         assert_eq!(error, HELPER_STILL_STARTING);
         assert!(
-            started.elapsed() < Duration::from_secs(10),
+            started.elapsed() < Duration::from_millis(950),
             "{:?}",
             started.elapsed()
         );

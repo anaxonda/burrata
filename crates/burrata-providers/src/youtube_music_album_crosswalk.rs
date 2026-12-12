@@ -436,7 +436,7 @@ pub fn counterpart(track: &Track, video_id: &str) -> Track {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::artists::{ArtistCredit, ArtistRef};
     use std::sync::Mutex;
@@ -445,7 +445,7 @@ mod tests {
         format!("vid{n:08}")
     }
 
-    fn release(title: &str, artist: &str) -> ArtistReleaseRef {
+    pub(crate) fn release(title: &str, artist: &str) -> ArtistReleaseRef {
         ArtistReleaseRef {
             release: ArtistRef {
                 provider: "youtube-music".into(),
@@ -476,7 +476,7 @@ mod tests {
         }
     }
 
-    fn rows(artist: &str, listing: &[(&str, f64)]) -> Vec<Track> {
+    pub(crate) fn rows(artist: &str, listing: &[(&str, f64)]) -> Vec<Track> {
         listing
             .iter()
             .enumerate()
@@ -698,7 +698,42 @@ mod tests {
     }
 
     #[test]
-    fn an_older_stored_mapping_is_refreshed_not_trusted() {
+    fn performer_is_independent_of_release_credit() {
+        let album = release("Hits", "Queen");
+        let mut track = request_track("Hits", "Queen", "Song", 1, 200.);
+        track.album_artist = Some("Queen".into());
+        let mut listed = rows("Queen", &[("Song", 200.)]);
+        let request = request_for(&track).unwrap();
+        let mapping = verify(&request, &album, &listed).unwrap();
+        track.artist = "Queen Latifah".into();
+        let other = request_for(&track).unwrap();
+        assert!(verify(&other, &album, &listed).is_none());
+        assert!(video_id_in(&mapping, &other).is_none());
+        listed[0].artist = track.artist.clone();
+        assert!(verify(&request, &album, &listed).is_none());
+        assert!(verify(&other, &album, &listed).is_some());
+        listed[0].provenance["inheritedArtist"] = json!(true);
+        assert!(verify(&other, &album, &listed).is_none());
+    }
+
+    #[test]
+    fn requested_live_version_requires_live_row() {
+        let album = release("Hits", "A");
+        let mut track = request_track("Hits", "A", "Song", 1, 200.);
+        let listed = rows("A", &[("Song", 200.)]);
+        let mapping = verify(&request_for(&track).unwrap(), &album, &listed).unwrap();
+        for separate in [false, true] {
+            track.title = if separate { "Song" } else { "Song (Live)" }.into();
+            track.version = separate.then(|| "Live".into());
+            let request = request_for(&track).unwrap();
+            assert!(verify(&request, &album, &listed).is_none());
+            assert!(video_id_in(&mapping, &request).is_none());
+            assert!(verify(&request, &album, &rows("A", &[("Song (Live)", 200.)])).is_some());
+        }
+    }
+
+    #[tokio::test]
+    async fn an_older_stored_mapping_is_refreshed_not_trusted() {
         let (_directory, store) = open();
         let track = request_track("Victory Lap", "Nipsey Hussle", "Dedication", 2, 250.0);
         let request = request_for(&track).unwrap();
@@ -709,5 +744,10 @@ mod tests {
             .set_provider_cache(CACHE, &album_key(&request), &old, 60)
             .unwrap();
         assert_eq!(cached(&store, &track), Cached::Unknown);
+        let source = fake("Victory Lap", "Nipsey Hussle", &[("Wrong", 200.)]);
+        for _ in 0..2 {
+            assert_eq!(ensure_mapped(&store, &source, &track).await, None);
+        }
+        assert_eq!(*source.searches.lock().unwrap(), 1);
     }
 }
