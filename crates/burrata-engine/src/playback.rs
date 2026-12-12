@@ -18413,6 +18413,7 @@ mod reliability_policy_tests {
         state.failure_attempt_generation = Some(state.generation);
         state.failure_provider_attempts.push(
             burrata_core::playback_failure::ProviderAttemptSummary {
+                probe_role: None,
                 provider: burrata_core::playback_failure::PlaybackProvider::Soundcloud,
                 phase: burrata_core::playback_failure::ProviderAttemptPhase::Search,
                 stage: burrata_core::playback_failure::FailureStage::Resolver,

@@ -769,7 +769,7 @@ pub const OPTIONAL_PLAYBACK_RESEARCH_MAX: Duration = Duration::from_secs(3);
 // Keep one slow CDN range check from consuming the foreground attempt budget;
 // the resolver can spend the remaining shared deadline on same-recording
 // recovery or an already-validated fallback.
-pub const PLAYBACK_ACCESS_PROBE_TIMEOUT: Duration = Duration::from_secs(4);
+pub const PLAYBACK_ACCESS_PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 pub const PLAYBACK_EXTRACTION_RESERVE: Duration = Duration::from_secs(8);
 pub const PREVIEW_AUDIO_CACHE_TTL: Duration = Duration::from_secs(5 * 60);
 /// A signed stream URL that states its own expiry (YouTube: ~6 h) can be
@@ -788,7 +788,9 @@ pub const INSPECTION_CACHE_TTL: Duration = Duration::from_secs(90);
 pub const INSPECTION_CACHE_MAX: usize = 128;
 
 pub fn playback_access_probe_timeout(remaining: Duration) -> Duration {
-    PLAYBACK_ACCESS_PROBE_TIMEOUT.min(remaining)
+    // Leave up to one extraction opportunity for an alternate transport.
+    let reserve = (remaining / 3).min(PLAYBACK_EXTRACTION_RESERVE);
+    PLAYBACK_ACCESS_PROBE_TIMEOUT.min(remaining - reserve)
 }
 
 #[cfg(test)]
@@ -799,10 +801,10 @@ mod playback_access_probe_timeout_tests {
     fn access_probe_uses_its_cap_without_exceeding_shared_deadline() {
         assert_eq!(
             playback_access_probe_timeout(Duration::from_secs(20)),
-            Duration::from_secs(4)
+            Duration::from_secs(10)
         );
         assert_eq!(
-            playback_access_probe_timeout(Duration::from_secs(2)),
+            playback_access_probe_timeout(Duration::from_secs(3)),
             Duration::from_secs(2)
         );
         assert_eq!(
@@ -855,6 +857,17 @@ pub fn album_evidence_access_failure_code(error: &str) -> (&'static str, Option<
         .filter(|status| (100..=599).contains(status))
     {
         return ("http_status", Some(status));
+    }
+    if let Some(probe) = crate::playback_failure::ProbeFailure::parse(error) {
+        use crate::playback_failure::ProbeFailureKind::*;
+        return (
+            match probe.kind {
+                Timeout => "timeout",
+                Network => "network_error",
+                Malformed => "access_check_failed",
+            },
+            None,
+        );
     }
     let code = match error {
         "Audio source did not honor a bounded byte-range request"
@@ -6847,7 +6860,7 @@ pub async fn verify_preview_audio_access_with_trace(
     }
     let final_url = response.url().clone();
     let body_result = tokio::select! {
-        bytes = response.chunk() => bytes.map_err(|error| ("Audio stream could not deliver audio bytes".to_owned(), preview_probe_error_class(&error))),
+        bytes = response.chunk() => bytes.map_err(|error| (probe_failure("head", &error).message().to_owned(), preview_probe_error_class(&error))),
         _ = crate::playback_util::wait_for_cancellation(cancel.clone()) => return Err("Cancelled".into()),
     };
     if let Some(trace) = &trace {
@@ -7159,7 +7172,7 @@ pub async fn send_preview_range(
                 request.send().await
             } => match response {
                 Ok(response) => (Ok(response), None),
-                Err(error) => (Err("Audio stream access check failed".to_owned()), Some(preview_probe_error_class(&error))),
+                Err(error) => (Err(probe_failure(role, &error).message().to_owned()), Some(preview_probe_error_class(&error))),
             },
             _ = crate::playback_util::wait_for_cancellation(cancel.clone()) => (Err("Cancelled".into()), None),
         };
@@ -7301,7 +7314,7 @@ pub async fn validate_preview_range(
     let mut received = 0u64;
     let body_error = loop {
         let next = tokio::select! {
-            bytes = response.chunk() => bytes.map_err(|error| ("Audio stream could not deliver audio bytes".to_owned(), preview_probe_error_class(&error))),
+            bytes = response.chunk() => bytes.map_err(|error| (probe_failure(role, &error).message().to_owned(), preview_probe_error_class(&error))),
             _ = crate::playback_util::wait_for_cancellation(cancel.clone()) => return Err("Cancelled".into()),
         };
         match next {
@@ -7339,6 +7352,25 @@ pub async fn validate_preview_range(
     body_error.map_or(Ok(()), |(message, _)| Err(message))
 }
 
+fn probe_failure(role: &str, error: &reqwest::Error) -> crate::playback_failure::ProbeFailure {
+    use crate::playback_failure::{ProbeFailure, ProbeFailureKind, ProbeRole};
+    ProbeFailure {
+        role: if role == "tail" {
+            ProbeRole::Tail
+        } else {
+            ProbeRole::Head
+        },
+        kind: if error.is_timeout() {
+            ProbeFailureKind::Timeout
+        } else if error.is_builder() {
+            ProbeFailureKind::Malformed
+        } else {
+            // reqwest also marks interrupted connections as is_request().
+            ProbeFailureKind::Network
+        },
+    }
+}
+
 /// Classify only reqwest's finite error-kind flags. Never inspect or serialize
 /// the error text, request URL, peer address, headers, or response body.
 pub fn preview_probe_error_class(error: &reqwest::Error) -> &'static str {
@@ -7346,7 +7378,9 @@ pub fn preview_probe_error_class(error: &reqwest::Error) -> &'static str {
         "timeout"
     } else if error.is_connect() {
         "connect"
-    } else if error.is_request() || error.is_builder() {
+    } else if error.is_builder() {
+        "malformed"
+    } else if error.is_request() {
         "request"
     } else if error.is_body() || error.is_decode() {
         "body"
@@ -23232,6 +23266,51 @@ echo "$result"
         .await
         .unwrap();
         assert_eq!(found.len(), 3);
+    }
+
+    #[tokio::test]
+    async fn probe_connect_and_malformed_are_distinct_from_http_denial() {
+        use crate::playback_failure::{classify, FailureCategory, FailureStage};
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let stream =
+            url::Url::parse(&format!("http://{}/fixture", closed.local_addr().unwrap())).unwrap();
+        drop(closed);
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(10))
+            .build()
+            .unwrap();
+        let (_tx, cancel) = watch::channel(false);
+        for (headers, category, retryable) in [
+            (vec![], FailureCategory::Network, true),
+            (
+                vec![("invalid name".to_owned(), "fixture".to_owned())],
+                FailureCategory::Parser,
+                false,
+            ),
+        ] {
+            let error = send_preview_range(
+                &client,
+                &stream,
+                &headers,
+                (0, 1023),
+                cancel.clone(),
+                None,
+                "youtube",
+                "head",
+            )
+            .await
+            .unwrap_err();
+            let failure = classify(&error);
+            assert_eq!(failure.category, category);
+            assert_eq!(failure.stage, FailureStage::Transport);
+            assert_eq!(failure.retryable, retryable);
+            assert!(!error.contains("fixture"));
+        }
+        assert_eq!(
+            classify("Audio source denied stream access (HTTP 403)").category,
+            FailureCategory::SourceAccess
+        );
     }
 
     #[tokio::test]
