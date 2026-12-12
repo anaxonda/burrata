@@ -481,6 +481,11 @@ pub fn error_category(message: &str) -> Option<&'static str> {
         Some("access_denied")
     } else if message.ends_with("returned HTTP 429") {
         Some("throttled")
+    } else if message.strip_prefix("AI context service returned HTTP ")
+        .and_then(|status|status.parse::<u16>().ok())
+        .is_some_and(|status| (400..500).contains(&status) && !matches!(status,408|425))
+    {
+        Some("request_rejected")
     } else if message.starts_with("Invalid context")
         || message.starts_with("Invalid or oversized")
         || message.starts_with("Private context")
@@ -797,16 +802,19 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(error, "AI context service request timed out");
+        for (status, category) in [(400,"request_rejected"),(404,"request_rejected"),(401,"access_denied"),(403,"access_denied"),(429,"throttled"),(408,"network"),(503,"network")] {
         let (transport, _) = fake(Ok(ChatCompletionHttpResponse {
-            status: 401,
+            status,
             content_length: None,
             body: b"secret api key rejected".to_vec(),
         }));
         let error = lookup_media_context_with_transport(connection(), request(), &transport)
             .await
             .unwrap_err();
-        assert_eq!(error, "AI context service returned HTTP 401");
+        assert_eq!(error, format!("AI context service returned HTTP {status}"));
+        assert_eq!(error_category(&error), Some(category));
         assert!(!error.contains("secret"));
+        }
     }
 
     #[tokio::test]
