@@ -47,7 +47,7 @@ fn unavailable(_: impl std::fmt::Display) -> CommandError {
 /// `trackId`, else (a radio song or other row the server has never stored) a
 /// transient listing built from the visible names only. It carries no ids,
 /// paths or provenance, so lookups run on artist, title and album alone.
-fn listing(
+pub(super) fn listing(
     store: &burrata_store::storage::Store,
     a: &Value,
 ) -> Result<burrata_core::models::Track, CommandError> {
@@ -107,7 +107,8 @@ fn listing(
         artist,
         album: text("album"),
         version: text("version"),
-        isrc: text("isrc").filter(|v| v.len() <= 12 && v.bytes().all(|b| b.is_ascii_alphanumeric())),
+        isrc: text("isrc")
+            .filter(|v| v.len() <= 12 && v.bytes().all(|b| b.is_ascii_alphanumeric())),
         duration_seconds: named
             .get("durationSeconds")
             .and_then(Value::as_f64)

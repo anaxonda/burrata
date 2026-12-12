@@ -830,11 +830,26 @@ pub(super) fn call<'a>(
                 )
             }
             "set_favorite" => {
-                let track: Track = parse(a.get("track").unwrap_or(&Value::Null))?;
+                let mut track: Track = parse(a.get("track").unwrap_or(&Value::Null))?;
                 let value = a
                     .get("value")
                     .and_then(Value::as_bool)
                     .ok_or_else(|| CommandError::invalid_argument("value must be a boolean"))?;
+                // A liked radio song is stored as its catalog recording so it plays on every device.
+                if value {
+                    if let crate::radio_song::Resolution::Resolved(catalog) =
+                        crate::radio_song::resolve(
+                            &ctx.store,
+                            &ctx.artists,
+                            &ctx.acquisition,
+                            &ctx.connections,
+                            &track,
+                        )
+                        .await
+                    {
+                        track = *catalog;
+                    }
+                }
                 let _guard = ctx.mutations.lock().await;
                 let store = ctx.store.clone();
                 let acquisition = ctx.acquisition.clone();

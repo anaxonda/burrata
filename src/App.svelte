@@ -2893,7 +2893,25 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       if (undo?.token === token && !notice) announceQueueUndo(undo);
     }
   }
+  // A radio-identified song has no catalog credits; the shared service step resolves it to its catalog recording
+  // before it is queued or played (cached per song, so repeated taps are instant).
+  const radioSongResolutions = new Map<string, Track>();
+  async function withCatalogRadioSongs(tracks: Track[]): Promise<Track[]> {
+    if (!tracks.some(track => track.provider === "radio_song")) return tracks;
+    return Promise.all(tracks.map(async track => {
+      if (track.provider !== "radio_song" || (track.provenance as { catalog?: { verified?: boolean } } | null)?.catalog?.verified === true) return track;
+      const cached = radioSongResolutions.get(track.id);
+      if (cached) return cached;
+      const result = await call<{ status: string; track?: Track }>("resolve_radio_song", { track }).catch(() => null);
+      if (result?.status !== "resolved" || !result.track) return track;
+      radioSongResolutions.set(track.id, result.track);
+      return result.track;
+    }));
+  }
   async function nativeCommand(command: Parameters<NativePlaybackBridge["command"]>[0]) {
+    if ((command.action === "play" || command.action === "queue") && Array.isArray((command as { tracks?: Track[] }).tracks)) {
+      command = { ...command, tracks: await withCatalogRadioSongs((command as { tracks: Track[] }).tracks) } as typeof command;
+    }
     const restoresReplacement = command.action === "restore_queue" && nativeSnapshot?.queueUndo?.token === command.token
       && Boolean(nativeSnapshot?.queueUndo?.droppedCount);
     if (["play", "select", "pause", "resume", "stop", "next", "previous", "seek", "restore"].includes(command.action)

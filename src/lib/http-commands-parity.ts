@@ -188,6 +188,9 @@ export const PARITY_COMMAND_TOOLS: Readonly<Record<string, ToolMapping>> = Objec
   // The server saves the tracks its search cached; the app sends the rows it shows.
   save_library_tracks: adapted("save_library_tracks", (a) => ({ trackIds: trackIds(a.tracks) })),
 
+  // A radio song resolves to its catalog recording; the server uses a stored id or the visible names.
+  resolve_radio_song: adapted("resolve_radio_song", (a) => listingRef(a.track)),
+
   // --- search results and library saves: the server holds the rows its searches cached, so the app sends ids ---
   enrich_search_result: adapted("enrich_search_result", (a) => ({ trackId: idOf(a.track) })),
   prepare_search_result_sources: adapted("prepare_search_result_sources", (a) => ({ trackIds: trackIds(a.tracks) }), field("scheduled")),

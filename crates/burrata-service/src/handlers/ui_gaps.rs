@@ -29,6 +29,7 @@ pub(super) const NAMES: &[&str] = &[
     "get_autotag_settings",
     "save_autotag_settings",
     "remote_playlist_connection_status",
+    "resolve_radio_song",
 ];
 
 const MAX_ROWS: usize = 200;
@@ -245,6 +246,18 @@ async fn run(ctx: &ServiceCtx, name: &str, a: Value) -> Result<Value, CommandErr
             autotag(ctx)?
                 .save_settings(enabled, fallback)
                 .map_err(failed)
+        }
+        "resolve_radio_song" => {
+            let track = super::navigation::listing(&ctx.store, &a)?;
+            let resolution = crate::radio_song::resolve(
+                &ctx.store,
+                &ctx.artists,
+                &ctx.acquisition,
+                &ctx.connections,
+                &track,
+            )
+            .await;
+            Ok(crate::radio_song::to_json(&resolution))
         }
         "remote_playlist_connection_status" => {
             let provider = str_arg(&a, "provider", 32)?;

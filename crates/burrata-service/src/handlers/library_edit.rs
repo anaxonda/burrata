@@ -229,6 +229,23 @@ pub(super) fn call<'a>(
                 for id in &ids {
                     tracks.push(required_track(&ctx.store, id)?);
                 }
+                if !dry_run_requested(&a)? {
+                    // A saved radio song is stored as its catalog recording.
+                    for track in tracks.iter_mut() {
+                        if let crate::radio_song::Resolution::Resolved(catalog) =
+                            crate::radio_song::resolve(
+                                &ctx.store,
+                                &ctx.artists,
+                                &ctx.acquisition,
+                                &ctx.connections,
+                                track,
+                            )
+                            .await
+                        {
+                            *track = *catalog;
+                        }
+                    }
+                }
                 if dry_run_requested(&a)? {
                     return Ok(planned_change(
                         "save_library_tracks",
