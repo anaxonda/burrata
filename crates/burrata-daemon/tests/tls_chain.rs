@@ -156,6 +156,31 @@ async fn a_bring_your_own_certificate_is_served_for_its_names() {
     daemon.shutdown().await;
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn the_public_setup_response_carries_no_provisioning_diagnostics() {
+    let scratch = tempfile::tempdir().unwrap();
+    let hidden = scratch.path().join("SECRETDIRMARK");
+    std::fs::create_dir_all(&hidden).unwrap();
+    let (cert, key) = (hidden.join("c.pem"), hidden.join("k.pem"));
+    std::fs::write(&cert, "not a certificate").unwrap();
+    std::fs::write(&key, "not a key").unwrap();
+    let (_dir, daemon) = daemon(|config, _| {
+        config.chain.tls_cert = Some(cert.clone());
+        config.chain.tls_key = Some(key.clone());
+    })
+    .await;
+    // The bad certificate falls back to the built-in CA.
+    let setup = setup_until(&daemon, "needsTrust").await;
+    let text = setup.to_string();
+    assert!(!text.contains("SECRETDIRMARK"), "{text}");
+    for attempt in setup["attempts"].as_array().unwrap() {
+        assert!(attempt.get("detail").is_none(), "{attempt}");
+    }
+    // The trusted local view (status file / `tls status`) keeps the detail.
+    assert!(daemon.web.setup()["attempts"][0].get("detail").is_some());
+    daemon.shutdown().await;
+}
+
 #[tokio::test]
 async fn invalid_chain_configuration_is_refused_at_start() {
     let dir = tempfile::tempdir().unwrap();
@@ -173,6 +198,10 @@ async fn plain_http_exists_only_when_opted_in_and_warns() {
     })
     .await;
     let plain = daemon.plain_http_addr.expect("opt-in listener");
+    assert!(
+        plain.ip().is_loopback(),
+        "cleartext must not listen on the LAN: {plain}"
+    );
     let setup = setup_until(&daemon, "needsTrust").await;
     assert!(setup["warnings"]
         .as_array()
@@ -183,7 +212,7 @@ async fn plain_http_exists_only_when_opted_in_and_warns() {
         .as_str()
         .unwrap()
         .starts_with("http://"));
-    // Loopback is a LAN peer: served. It is the same API with Secure-less cookies.
+    // Loopback peers are served. It is the same API with Secure-less cookies.
     let response = Client::new()
         .get(format!("http://127.0.0.1:{}/v1/web/status", plain.port()))
         .send()

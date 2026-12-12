@@ -436,3 +436,180 @@ fn the_qr_is_a_self_contained_svg() {
     assert!(svg.starts_with("<svg") && svg.ends_with("</svg>"));
     assert!(!svg.contains("<script") && !svg.contains("href"));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_embedded_listener_negotiates_the_contract_and_stamps_responses() {
+    let source_dir = tempfile::tempdir().unwrap();
+    let share_dir = tempfile::tempdir().unwrap();
+    let source = host_services(source_dir.path()).await;
+    let host = share(&source, share_dir.path()).await.unwrap();
+    let http = client(share_dir.path());
+    let token = owner_token(&host, &http).await;
+    let old = http
+        .post(format!("{}/v1/call", base(&host)))
+        .bearer_auth(&token)
+        .header("X-Burrata-Client", "app=0.0.1; build=old; contract=0")
+        .json(&json!({"name": "library_stats", "arguments": {}}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(old.status(), 426, "a contract below the minimum is refused");
+    let fine = http
+        .post(format!("{}/v1/call", base(&host)))
+        .bearer_auth(&token)
+        .json(&json!({"name": "library_stats", "arguments": {}}))
+        .send()
+        .await
+        .unwrap();
+    assert!(fine.headers().contains_key("X-Burrata-Server"));
+    host.stop().await;
+    source.shutdown().await;
+}
+
+/// An authenticated event WebSocket, opened by hand over TLS.
+async fn open_event_socket(
+    host: &EmbeddedHost,
+    share_dir: &Path,
+    token: &str,
+) -> tokio_rustls::client::TlsStream<tokio::net::TcpStream> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let pem = std::fs::read(share_dir.join("tls/cert.pem")).unwrap();
+    let der = x509_parser::pem::parse_x509_pem(&pem).unwrap().1.contents;
+    let mut roots = rustls::RootCertStore::empty();
+    roots
+        .add(rustls::pki_types::CertificateDer::from(der))
+        .unwrap();
+    let config = rustls::ClientConfig::builder_with_provider(Arc::new(
+        rustls::crypto::ring::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .unwrap()
+    .with_root_certificates(roots)
+    .with_no_client_auth();
+    let tcp = tokio::net::TcpStream::connect(host.addr()).await.unwrap();
+    let name = rustls::pki_types::ServerName::IpAddress(
+        "127.0.0.1".parse::<std::net::IpAddr>().unwrap().into(),
+    );
+    let mut tls = tokio_rustls::TlsConnector::from(Arc::new(config))
+        .connect(name, tcp)
+        .await
+        .unwrap();
+    let request = format!(
+        "GET /v1/events/ws HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\nAuthorization: Bearer {token}\r\n\r\n",
+        host.addr().port()
+    );
+    tls.write_all(request.as_bytes()).await.unwrap();
+    let mut seen = Vec::new();
+    let mut byte = [0u8; 1];
+    while !seen.ends_with(b"\r\n\r\n") {
+        tls.read_exact(&mut byte).await.unwrap();
+        seen.push(byte[0]);
+    }
+    assert!(
+        String::from_utf8_lossy(&seen).starts_with("HTTP/1.1 101"),
+        "{}",
+        String::from_utf8_lossy(&seen)
+    );
+    tls
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stopping_sharing_ends_upgraded_event_sockets() {
+    use tokio::io::AsyncReadExt;
+    let source_dir = tempfile::tempdir().unwrap();
+    let share_dir = tempfile::tempdir().unwrap();
+    let source = host_services(source_dir.path()).await;
+    let host = share(&source, share_dir.path()).await.unwrap();
+    let http = client(share_dir.path());
+    let token = owner_token(&host, &http).await;
+    let mut socket = open_event_socket(&host, share_dir.path(), &token).await;
+    let reader = tokio::spawn(async move {
+        let mut buffer = [0u8; 256];
+        // Ping frames may arrive first; the connection must then end.
+        loop {
+            match socket.read(&mut buffer).await {
+                Ok(0) | Err(_) => return,
+                Ok(_) => {}
+            }
+        }
+    });
+    host.stop().await;
+    tokio::time::timeout(Duration::from_secs(10), reader)
+        .await
+        .expect("the upgraded socket must close when sharing stops")
+        .unwrap();
+    source.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_control_device_cannot_invite_an_owner_with_manage_access() {
+    let source_dir = tempfile::tempdir().unwrap();
+    let share_dir = tempfile::tempdir().unwrap();
+    let source = host_services(source_dir.path()).await;
+    // Paired while remote management is off: the device holds Control.
+    let first = share(&source, share_dir.path()).await.unwrap();
+    let http = client(share_dir.path());
+    let token = owner_token(&first, &http).await;
+    first.stop().await;
+    // The desktop later opts into remote management; the pairing keeps Control.
+    let mut managed = config(share_dir.path());
+    managed.remote_manage = true;
+    let host = start_embedded(source.service.ctx.clone(), source.bus.clone(), managed)
+        .await
+        .unwrap();
+    let owner = call(
+        &http,
+        &host,
+        &token,
+        "create_share_invite",
+        json!({"role": "owner"}),
+    )
+    .await;
+    assert!(
+        owner.to_string().contains("cannot invite owners"),
+        "a Control device must not mint a Manage owner: {owner}"
+    );
+    let guest = call(
+        &http,
+        &host,
+        &token,
+        "create_share_invite",
+        json!({"role": "guest"}),
+    )
+    .await;
+    assert!(
+        guest["structuredContent"]["result"]["code"].is_string(),
+        "{guest}"
+    );
+    host.stop().await;
+    source.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn unchecking_code_free_guest_access_closes_it() {
+    let source_dir = tempfile::tempdir().unwrap();
+    let share_dir = tempfile::tempdir().unwrap();
+    let source = host_services(source_dir.path()).await;
+    let host = share(&source, share_dir.path()).await.unwrap();
+    let guest = |wide: bool| InviteRequest {
+        role: Role::Guest,
+        ttl: None,
+        network_wide: wide,
+    };
+    host.invite(guest(true)).unwrap();
+    assert_eq!(host.status()["guestOpen"], true);
+    host.invite(guest(false)).unwrap();
+    assert_eq!(host.status()["guestOpen"], false);
+    let http = client(share_dir.path());
+    let join = http
+        .post(format!("{}/v1/web/pair", base(&host)))
+        .header("x-burrata-request", "1")
+        .header("origin", base(&host))
+        .json(&json!({"guest": true}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(join.status(), 401, "a code-free join must fail once closed");
+    host.stop().await;
+    source.shutdown().await;
+}

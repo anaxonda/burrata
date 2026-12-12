@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from "svelte";
   import { call } from "./lib/api";
   import { partyTool, type PartyHostState } from "./lib/party";
   import { remaining, type ShareInvite } from "./lib/network-share";
@@ -39,7 +40,19 @@
   }
 
   $effect(() => {
-    void create();
+    // One invitation on open: toggling the checkbox must not re-run this.
+    untrack(() => {
+      void (async () => {
+        if (role === "guest") {
+          // Show the real server state, not an assumed "off".
+          try {
+            const status = await call<{ guestOpen?: boolean }>("get_network_share", {});
+            networkWide = status.guestOpen === true;
+          } catch { /* the invitation call reports problems */ }
+        }
+        await create();
+      })();
+    });
     const timer = setInterval(() => (now = Date.now()), 1000);
     return () => clearInterval(timer);
   });

@@ -500,7 +500,7 @@ fn apply_plain_http(status: &mut ChainStatus, config: &ChainConfig, plain: Optio
         return;
     }
     status.warnings.push(
-        "allowPlainHttp is on: the LAN listener sends pairing codes and tokens unencrypted. Use it for testing only."
+        "allowPlainHttp is on: a loopback-only listener sends pairing codes and tokens unencrypted. Use it for testing only."
             .into(),
     );
     status.plain_http_url = plain.map(|addr| {

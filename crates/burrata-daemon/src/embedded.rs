@@ -225,6 +225,27 @@ struct Inner {
 }
 
 impl Inner {
+    fn wait_for_chain(&self) -> Result<(), String> {
+        let pending = || self.web.setup()["state"] == "pending";
+        if pending()
+            && tokio::runtime::Handle::try_current()
+                .is_ok_and(|h| h.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread)
+        {
+            tokio::task::block_in_place(|| {
+                for _ in 0..100 {
+                    if !pending() {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+            });
+        }
+        if pending() {
+            return Err("HTTPS is still being prepared; try again in a moment".into());
+        }
+        Ok(())
+    }
+
     /// The address to open in a browser: the chain's own URL (Tailscale,
     /// domain, built-in CA name) once known, else the first advertised one.
     fn primary_url(&self) -> Option<String> {
@@ -267,6 +288,7 @@ impl ShareControl for Inner {
                 "warnings": setup["warnings"],
             },
             "lanOnly": self.lan_only,
+            "guestOpen": self.web.invites.guest_open(std::time::Instant::now()),
             "remoteManage": self.remote_manage,
             "uiServed": self.web.serves_ui(),
             "pairedDevices": devices.len(),
@@ -279,6 +301,27 @@ impl ShareControl for Inner {
     }
 
     fn invite(&self, request: InviteRequest) -> Result<Value, String> {
+        // A remote device may not mint an owner invitation that would confer
+        // more authority than it holds (a Control device paired before
+        // remote management was enabled must not obtain a Manage owner).
+        // Local callers (the desktop itself) have no device in scope.
+        if request.role == Role::Owner {
+            let ceiling = self.web.owner_tier();
+            if crate::party::CALLER
+                .try_with(|device| device.tier < ceiling)
+                .unwrap_or(false)
+            {
+                return Err(format!(
+                    "this device cannot invite owners with {} access",
+                    ceiling.as_str()
+                ));
+            }
+        }
+        // The browser link must name the endpoint browsers will actually
+        // trust. While the certificate chain is still being prepared the only
+        // address is the LAN IP, which serves the pinned certificate: wait a
+        // moment for the real one, and refuse rather than encode the wrong one.
+        self.wait_for_chain()?;
         let default_ttl = match request.role {
             Role::Owner => web::DEFAULT_PAIR_TTL,
             Role::Guest | Role::Party => web::DEFAULT_GUEST_TTL,
@@ -292,6 +335,10 @@ impl ShareControl for Inner {
         );
         if request.network_wide {
             self.web.invites.open_guest_access(ttl, now);
+        } else if request.role == Role::Guest {
+            // Asking for an ordinary guest link is how the host switches
+            // code-free admission off again.
+            self.web.invites.close_guest_access();
         }
         let urls = self.web.urls();
         let base = self.primary_url();
@@ -389,7 +436,9 @@ async fn serve_lan(
                     continue;
                 }
                 let acceptor = acceptor.clone();
-                let app = app.clone();
+                let app = app
+                    .clone()
+                    .layer(axum::Extension(crate::web::PeerAddr(peer.ip())));
                 connections.spawn(async move {
                     let Ok(Ok(tls)) = tokio::time::timeout(Duration::from_secs(10), acceptor.accept(tcp)).await else {
                         return;
@@ -485,12 +534,10 @@ pub async fn start_embedded(
         urls.push(format!("https://127.0.0.1:{}", bound.port()));
     }
     web.set_urls(urls);
-    let app = remote_http::router(bus, remote_state.clone()).merge(web::router(
-        web.clone(),
-        remote_state,
-        None,
-        true,
-    ));
+    let (stop_tx, stop_rx) = watch::channel(false);
+    let app = remote_http::router_with_shutdown(bus, remote_state.clone(), Some(stop_rx.clone()))
+        .merge(web::router(web.clone(), remote_state, None, true))
+        .layer(axum::middleware::from_fn(crate::version::negotiate));
 
     let dns = match (&config.chain.dns_provider, secrets::dns_token(&data_dir)) {
         (Some(name), Some(token)) => Some(dns::provider(
@@ -520,7 +567,6 @@ pub async fn start_embedded(
         Arc::new(move |status| publisher.set_setup(status)),
     ));
 
-    let (stop_tx, stop_rx) = watch::channel(false);
     let server = tokio::spawn(serve_lan(
         network,
         app,
