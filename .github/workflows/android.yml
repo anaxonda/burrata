@@ -1,0 +1,94 @@
+name: Android
+
+# Builds the Android shell (aarch64) with the NDK and uploads the APK as an artifact.
+# Debug-signed unless the release keystore secrets are present.
+on:
+  workflow_dispatch:
+    inputs:
+      release:
+        description: Build the release variant (signed only when the keystore secrets exist)
+        type: boolean
+        required: false
+        default: false
+  workflow_call:
+    inputs:
+      release:
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  apk:
+    name: APK (aarch64)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    env:
+      RUSTC_WRAPPER: sccache
+      SCCACHE_GHA_ENABLED: "true"
+      CARGO_INCREMENTAL: "0"
+      NDK_VERSION: 28.2.13676358
+      ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+      ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+      ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "24.21.0"
+          cache: npm
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: "platform-tools platforms;android-36 build-tools;36.0.0 ndk;${{ env.NDK_VERSION }}"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      - uses: mozilla-actions/sccache-action@v0.0.9
+      - name: Export SDK/NDK paths
+        run: |
+          echo "NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
+      - run: npm ci
+      - run: npm run build
+      - name: Decide signing mode
+        id: sign
+        run: |
+          if [ "${{ inputs.release }}" = "true" ] && [ -n "$ANDROID_KEYSTORE_B64" ] && [ -n "$ANDROID_KEY_PASSWORD" ] && [ -n "$ANDROID_KEY_ALIAS" ]; then
+            echo "$ANDROID_KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/burrata-release.jks"
+            echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/burrata-release.jks" >> "$GITHUB_ENV"
+            echo "mode=release" >> "$GITHUB_OUTPUT"
+          else
+            echo "mode=debug" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Build APK
+        working-directory: android-shell
+        run: |
+          if [ "${{ steps.sign.outputs.mode }}" = "release" ]; then
+            npx --no-install tauri android build --apk --target aarch64
+          else
+            npx --no-install tauri android build --debug --apk --target aarch64
+          fi
+      - name: Remove keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/burrata-release.jks"
+      - name: Collect APK
+        run: |
+          mkdir -p out
+          find src-tauri/target/android-gradle -name '*.apk' -path '*universal*' -exec cp {} out/ \;
+          ls -l out
+          test -n "$(ls out)"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: burrata-android-${{ steps.sign.outputs.mode }}-aarch64
+          path: out/*.apk
+          if-no-files-found: error
