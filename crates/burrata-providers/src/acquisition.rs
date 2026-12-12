@@ -6003,7 +6003,9 @@ pub async fn extract_preview_audio_with_prepared_alternate(
     prepared: Option<Arc<Mutex<Option<PreviewAudio>>>>,
     format_selector_override: Option<&'static str>,
 ) -> Result<PreviewAudio, String> {
-    let started = Instant::now();
+    let mut observation = (candidate.provider == "youtube").then(|| {
+        crate::youtube_extraction_estimate::Observation::start(deadline.instant(), cancel.clone())
+    });
     let result = extract_preview_audio_with_prepared_alternate_untimed(
         candidate,
         settings,
@@ -6015,8 +6017,10 @@ pub async fn extract_preview_audio_with_prepared_alternate(
         format_selector_override,
     )
     .await;
-    if result.is_ok() && candidate.provider == "youtube" {
-        crate::youtube_extraction_estimate::record_success(started.elapsed());
+    if result.is_ok() {
+        if let Some(observation) = observation.as_mut() {
+            observation.complete();
+        }
     }
     result
 }
@@ -10999,7 +11003,10 @@ impl AcquisitionManager {
         }
         let stamp = self.playback_provider_stamp(&candidate.provider)?;
         let trace = trace.with_event_provider(&candidate.provider);
-        let key = preview_audio_cache_key(candidate, settings, false);
+        let mut key = preview_audio_cache_key(candidate, settings, false);
+        if trace.alternate_youtube_client() {
+            key.push_str("\nalternate-client:true");
+        }
         self.inner
             .playback_metadata_cache
             .get_or_resolve_cancelled(

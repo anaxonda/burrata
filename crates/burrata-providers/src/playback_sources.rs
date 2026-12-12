@@ -3270,7 +3270,7 @@ pub async fn resolve_inner(
             }
             if effective_track.local_path.is_none()
                 && effective_track.duration_seconds.is_some_and(|seconds| seconds.is_finite() && seconds > 0.0)
-                && deadline.remaining() > Duration::from_secs(3)
+                && catalog_deadline(deadline, CatalogTurn::Optional).is_some()
                 && trace.can_spend_extraction_for("youtube")
                 && attempt_limit > 1
                 && trace.extraction_attempts_used() == 0
@@ -3283,17 +3283,15 @@ pub async fn resolve_inner(
                 let album_counterpart = match existing {
                     Some(counterpart) => Some(counterpart),
                     None if selected.is_none() => {
-                        linked_album_audio_counterpart(store, &effective_track, &settings, deadline, &trace).await
+                        linked_album_audio_counterpart(store, &effective_track, &settings, failed, deadline, &trace).await
                     }
                     None => None,
                 };
-                if let Some(counterpart) = album_counterpart {
+                if let (Some(counterpart), Some(opportunity)) = (album_counterpart, catalog_deadline(deadline, CatalogTurn::Optional)) {
                     let pass = AliasResolutionPass::default();
                     let mut counterpart_trace = effective_trace.clone();
                     counterpart_trace.exact_album_audio_counterpart_attempt = true;
-                    let opportunity = PlaybackDeadline::at(
-                        deadline.cap((deadline.remaining() / 3).min(Duration::from_secs(6))),
-                    );
+
                     let attempt = within_shared_deadline(opportunity, Box::pin(resolve_serial(
                         store, acquisition, &counterpart, None, cancel.clone(), settings.clone(),
                         &counterpart_trace, failed, opportunity, 1, &pass,
@@ -4448,6 +4446,7 @@ impl Drop for AbortOnDropAliasTask {
 
 #[derive(Default)]
 struct AliasResolutionPass {
+    equivalent_uploads: std::sync::Mutex<Option<Vec<Candidate>>>,
     retry: bool,
     implicit_failed: std::sync::Mutex<Vec<FailedPlaybackCandidate>>,
     rejected: std::sync::Mutex<Vec<Candidate>>,
@@ -5350,8 +5349,17 @@ async fn resolve_inner_prepared_ordinary_primary(
             (own_source && linked.provider == "youtube").then(|| linked.clone());
         let own_access_failed = std::sync::atomic::AtomicBool::new(false);
         let (branch_stop, branch_cancel) = watch::channel(false);
+        let look_ahead = own_youtube_retry.is_some()
+            && attempt_limit > 1
+            && failed_unlocked_audio_search_candidate(track, "youtube", &fallback_failed)
+            && (settings.preferred_streaming_source == "youtube"
+                || settings.streaming_fallback_enabled
+                    && settings
+                        .streaming_fallback_sources
+                        .iter()
+                        .any(|p| p == "youtube"));
         let linked_primary = async {
-            let mut result = within_shared_deadline(
+            let primary = within_shared_deadline(
                 linked_deadline,
                 Box::pin(resolve_serial(
                     store,
@@ -5366,10 +5374,38 @@ async fn resolve_inner_prepared_ordinary_primary(
                     attempt_limit,
                     alias_pass,
                 )),
-            )
-            .await;
-            // One fast retry of the explicit own source before any search,
-            // with alternate yt-dlp player clients, inside the shared deadline.
+            );
+            let (mut result, mut leads) = if look_ahead {
+                overlap_upload_search(
+                    primary,
+                    acquisition.prefetch_playback_candidates_after_audio_candidate_failure_traced(
+                        track,
+                        &[],
+                        "youtube",
+                        &settings,
+                        branch_cancel.clone(),
+                        linked_deadline,
+                        trace.clone().into(),
+                    ),
+                )
+                .await
+            } else {
+                (primary.await, vec![])
+            };
+            if result
+                .as_ref()
+                .is_err_and(|error| !implicit_link_error_is_terminal(error, deadline))
+            {
+                leads
+                    .retain(|candidate| equivalent_upload_lead(track, candidate, &fallback_failed));
+                if !leads.is_empty() {
+                    // Let ordinary provider ordering, ranking and fresh recording
+                    // proof decide. Keep the remaining slot for the other ID.
+                    *alias_pass.equivalent_uploads.lock().unwrap() = Some(leads);
+                }
+            }
+            // Try an alternate client only when no equivalent
+            // upload is ready, always under the original deadline.
             if let Some(retry_candidate) = own_youtube_retry {
                 if result.as_ref().err().is_some_and(|error| {
                     own_source_fast_retry_eligible_within(error, deadline.remaining())
@@ -5379,7 +5415,10 @@ async fn resolve_inner_prepared_ordinary_primary(
                         deadline.remaining(),
                         crate::youtube_extraction_estimate::attempt_cap(),
                     )
-                    .filter(|_| trace.can_spend_extraction_for("youtube"));
+                    .filter(|_| {
+                        trace.can_spend_extraction_for("youtube")
+                            && alias_pass.equivalent_uploads.lock().unwrap().is_none()
+                    });
                     if let Some(budget) = budget {
                         trace.event(
                             "own_source_retry_start",
@@ -5650,14 +5689,44 @@ fn own_source_first_attempt_budget(
         remaining / 2
     }
 }
-/// Budget for one catalog-fallback YouTube candidate attempt (mapped, ISRC or
-/// MusicBrainz release): the old fixed cap, grown to the learned extraction
-/// attempt cap, but never into the final extraction reserve the rest of the
-/// request still needs, and never below the old cap.
-fn catalog_attempt_budget(remaining: Duration, base: Duration, attempt_cap: Duration) -> Duration {
-    let available = remaining.saturating_sub(crate::acquisition::PLAYBACK_EXTRACTION_RESERVE);
-    base.max(attempt_cap.min(available))
+/// Optional attempts must leave discovery and output time. A verified
+/// locator or ranked discovery hit gets the final turn if two cannot fit.
+#[derive(Clone, Copy)]
+enum CatalogTurn {
+    Optional,
+    Preferred,
+    Last,
 }
+
+const OUTPUT_RESERVE: Duration = Duration::from_secs(1);
+
+fn catalog_attempt_budget(
+    remaining: Duration,
+    turn: CatalogTurn,
+    estimate: Duration,
+) -> Option<Duration> {
+    let usable = remaining.checked_sub(OUTPUT_RESERVE)?;
+    let spare = usable.saturating_sub(crate::acquisition::PLAYBACK_EXTRACTION_RESERVE);
+    let cap = crate::youtube_extraction_estimate::cap_for(estimate);
+    let budget = match turn {
+        CatalogTurn::Last => usable,
+        _ if spare >= estimate => spare.min(cap),
+        CatalogTurn::Optional => return None,
+        CatalogTurn::Preferred => usable.min(cap),
+    };
+    (!budget.is_zero()).then_some(budget)
+}
+
+fn catalog_deadline(parent: PlaybackDeadline, turn: CatalogTurn) -> Option<PlaybackDeadline> {
+    let now = tokio::time::Instant::now();
+    let budget = catalog_attempt_budget(
+        parent.instant().saturating_duration_since(now),
+        turn,
+        crate::youtube_extraction_estimate::p90(),
+    )?;
+    Some(PlaybackDeadline::at(now + budget))
+}
+
 const OWN_SOURCE_RETRY_DELAY: Duration = Duration::from_secs(1);
 /// A retry shorter than this cannot finish a typical extraction.
 const OWN_SOURCE_RETRY_MIN: Duration = Duration::from_secs(8);
@@ -5673,7 +5742,7 @@ const OWN_SOURCE_RETRY_FALLBACK_RESERVE: Duration = Duration::from_secs(6);
 /// one fast retry exists for; a parent that really expired is not.
 fn own_source_fast_retry_eligible_within(error: &str, parent_remaining: Duration) -> bool {
     if error == PLAYBACK_DEADLINE_MESSAGE {
-        return parent_remaining > OWN_SOURCE_RETRY_DELAY + Duration::from_secs(2);
+        return parent_remaining >= OWN_SOURCE_RETRY_DELAY + OWN_SOURCE_RETRY_MIN;
     }
     own_source_fast_retry_eligible(error)
 }
@@ -5699,7 +5768,7 @@ fn own_source_fast_retry_eligible(error: &str) -> bool {
 /// its minimum afterwards; otherwise the explicit known source gets the time.
 fn own_source_retry_budget(remaining: Duration, attempt_cap: Duration) -> Option<Duration> {
     let available = remaining.checked_sub(OWN_SOURCE_RETRY_DELAY)?;
-    if available < Duration::from_secs(2) {
+    if available.min(attempt_cap) < OWN_SOURCE_RETRY_MIN {
         return None;
     }
     let reserved = available.saturating_sub(OWN_SOURCE_RETRY_FALLBACK_RESERVE);
@@ -5959,6 +6028,7 @@ async fn linked_album_audio_counterpart(
     store: &Store,
     track: &Track,
     settings: &Settings,
+    failed: &[FailedPlaybackCandidate],
     deadline: PlaybackDeadline,
     trace: &SourceTrace,
 ) -> Option<Track> {
@@ -5967,6 +6037,7 @@ async fn linked_album_audio_counterpart(
         &crate::youtube_music_album_crosswalk::YoutubeMusicAlbums(store),
         track,
         settings,
+        failed,
         deadline,
         trace,
     )
@@ -5975,7 +6046,12 @@ async fn linked_album_audio_counterpart(
 
 /// A verified single-track locator for this exact request already proves a
 /// recording; an uncached album lookup must never delay it.
-fn verified_locator_present(store: &Store, track: &Track, settings: &Settings) -> bool {
+fn verified_locator_present(
+    store: &Store,
+    track: &Track,
+    settings: &Settings,
+    failed: &[FailedPlaybackCandidate],
+) -> bool {
     policy_matching::request_fingerprint_with_options(
         track,
         settings.matching_level,
@@ -5986,6 +6062,7 @@ fn verified_locator_present(store: &Store, track: &Track, settings: &Settings) -
             .verified_playback_source(&track.id, &fingerprint, "youtube")
             .ok()
             .flatten()
+            .and_then(|mapping| remembered_for_request(track, &mapping, failed))
             .is_some()
     })
 }
@@ -5995,6 +6072,7 @@ async fn linked_album_audio_counterpart_with(
     source: &dyn crate::youtube_music_album_crosswalk::AlbumSource,
     track: &Track,
     settings: &Settings,
+    failed: &[FailedPlaybackCandidate],
     deadline: PlaybackDeadline,
     trace: &SourceTrace,
 ) -> Option<Track> {
@@ -6012,7 +6090,7 @@ async fn linked_album_audio_counterpart_with(
         crosswalk::Cached::Mapped(id) => Some(id),
         crosswalk::Cached::Unmapped => None,
         // A verified locator starts without waiting on an uncached album.
-        crosswalk::Cached::Unknown if verified_locator_present(store, track, settings) => {
+        crosswalk::Cached::Unknown if verified_locator_present(store, track, settings, failed) => {
             trace.event(
                 "album_crosswalk_skipped",
                 "youtube",
@@ -6226,6 +6304,38 @@ fn should_prepare_catalog_duration(track: &Track, selected: bool, settings: &Set
             && track.asset_id.is_none()
             && track.playback_range.is_none()
             && unpinned)
+}
+
+/// Poll discovery only while a slow primary is outstanding. No detached
+/// resolver, extraction, or permission to accept a search result.
+async fn overlap_upload_search<T>(
+    primary: impl std::future::Future<Output = Result<T, String>>,
+    search: impl std::future::Future<Output = Result<Vec<Candidate>, String>>,
+) -> (Result<T, String>, Vec<Candidate>) {
+    tokio::pin!(primary);
+    tokio::select! {
+        biased;
+        result = &mut primary => (result, vec![]),
+        leads = async {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            search.await.unwrap_or_default()
+        } => (primary.await, leads),
+    }
+}
+
+fn equivalent_upload_lead(
+    track: &Track,
+    candidate: &Candidate,
+    failed: &[FailedPlaybackCandidate],
+) -> bool {
+    candidate.provider == "youtube"
+        && !candidate_failed(candidate, failed)
+        && candidate.id != track.id
+        && track
+            .duration_seconds
+            .zip(candidate.duration_seconds)
+            .is_some_and(|(a, b)| a > 0. && (a - b).abs() <= 2.)
+        && crate::source_fallback::playback_recording_matches(track, candidate)
 }
 
 fn failed_unlocked_audio_search_candidate(
@@ -8113,12 +8223,14 @@ async fn resolve_serial(
                         trace.event("mapping_resolve_start", &provider, json!({}));
                         // A dead remembered source must leave time to verify a
                         // different candidate in the same provider.
-                        let mapping_deadline = if attempt_limit > 1 {
-                            PlaybackDeadline::at(deadline.cap(catalog_attempt_budget(
-                                deadline.remaining(),
-                                Duration::from_millis(3500),
-                                crate::youtube_extraction_estimate::attempt_cap(),
-                            )))
+                        let mapping_deadline = if provider == "youtube" {
+                            let turn = if attempt_limit > 1 && trace.extraction_attempts_used() == 0
+                            {
+                                CatalogTurn::Preferred
+                            } else {
+                                CatalogTurn::Last
+                            };
+                            catalog_deadline(deadline, turn).ok_or(PLAYBACK_DEADLINE_MESSAGE)?
                         } else {
                             deadline
                         };
@@ -8293,7 +8405,7 @@ async fn resolve_serial(
             && total_candidate_attempts == 0
             && trace.extraction_attempts_used() == 0
             && trace.can_spend_extraction_for("youtube")
-            && deadline.remaining() >= Duration::from_secs(12)
+            && catalog_deadline(deadline, CatalogTurn::Optional).is_some()
         {
             if let Some((recording, fingerprint)) = trace
                 .isrc_crosswalk
@@ -8348,13 +8460,10 @@ async fn resolve_serial(
                 );
                 if let Ok(release) = release {
                     let candidate = release.candidate(track);
-                    if !candidate_failed(&candidate, failed) {
-                        let attempt_deadline =
-                            PlaybackDeadline::at(deadline.cap(catalog_attempt_budget(
-                                deadline.remaining(),
-                                Duration::from_secs(4),
-                                crate::youtube_extraction_estimate::attempt_cap(),
-                            )));
+                    if let Some(attempt_deadline) =
+                        catalog_deadline(deadline, CatalogTurn::Optional)
+                            .filter(|_| !candidate_failed(&candidate, failed))
+                    {
                         total_candidate_attempts += 1;
                         provider_attempt_count += 1;
                         alias_pass.attempted(&provider);
@@ -8422,6 +8531,9 @@ async fn resolve_serial(
             }
             let recover_failed_audio_candidate =
                 failed_unlocked_audio_search_candidate(track, &provider, failed);
+            let equivalent = (recover_failed_audio_candidate && provider == "youtube")
+                .then(|| alias_pass.equivalent_uploads.lock().unwrap().take())
+                .flatten();
             #[cfg(feature = "playback-early-candidate-experiment")]
             let early_enabled = total_candidate_attempts == 0
                 && provider_attempt_count == 0
@@ -8433,7 +8545,9 @@ async fn resolve_serial(
                     deadline,
                 );
             #[cfg(feature = "playback-early-candidate-experiment")]
-            let search_result = if let Some((_, search)) = parallel_search.as_mut() {
+            let search_result = if let Some(leads) = equivalent {
+                Ok((leads, None::<()>))
+            } else if let Some((_, search)) = parallel_search.as_mut() {
                 (&mut search.0)
                     .await
                     .unwrap_or_else(|_| Err("Parallel YouTube search stopped".into()))
@@ -8489,7 +8603,9 @@ async fn resolve_serial(
                     .map(|found| (found, None::<()>))
             };
             #[cfg(not(feature = "playback-early-candidate-experiment"))]
-            let search_result = if let Some((_, search)) = parallel_search.as_mut() {
+            let search_result = if let Some(leads) = equivalent {
+                Ok((leads, None::<()>))
+            } else if let Some((_, search)) = parallel_search.as_mut() {
                 (&mut search.0)
                     .await
                     .unwrap_or_else(|_| Err("Parallel YouTube search stopped".into()))
@@ -8827,13 +8943,10 @@ async fn resolve_serial(
                     );
                     if let Some(release) = release {
                         let candidate = release.candidate(track);
-                        if !candidate_failed(&candidate, failed) {
-                            let attempt_deadline =
-                                PlaybackDeadline::at(deadline.cap(catalog_attempt_budget(
-                                    deadline.remaining(),
-                                    Duration::from_secs(4),
-                                    crate::youtube_extraction_estimate::attempt_cap(),
-                                )));
+                        if let Some(attempt_deadline) =
+                            catalog_deadline(deadline, CatalogTurn::Last)
+                                .filter(|_| !candidate_failed(&candidate, failed))
+                        {
                             total_candidate_attempts += 1;
                             provider_attempt_count += 1;
                             alias_pass.attempted(&provider);
@@ -9136,7 +9249,22 @@ async fn resolve_serial(
                 direct_youtube_enabled(),
                 deadline,
             ) && trace.can_spend_extraction_for("youtube");
+            let discovery_deadline =
+                if !pinned && provider == "youtube" && !trace.recorded_acquisition_attempt {
+                    let more = attempt + 1 < candidate_entries.len()
+                        && total_candidate_attempts < attempt_limit
+                        && trace.extraction_attempts_used() == 0;
+                    let turn = if more {
+                        CatalogTurn::Preferred
+                    } else {
+                        CatalogTurn::Last
+                    };
+                    catalog_deadline(deadline, turn).ok_or(PLAYBACK_DEADLINE_MESSAGE)?
+                } else {
+                    deadline
+                };
             let resolved = async {
+                let deadline = discovery_deadline;
                 let split_audio = if split_eligible {
                     let split = match SpeculativeSplit::take_for(&mut speculative_split, &candidate, trace).await {
                         Some(result) => result,
@@ -9544,6 +9672,11 @@ async fn resolve_serial(
                 }
                 Err(error)
                     if candidate.provider != "bandcamp"
+                        // The outer implicit-link owner chooses between a
+                        // different upload and a different client.
+                        && !(selected_candidate_present && candidate.provider == "youtube"
+                            && track.provenance["sourceKind"] == "audioSearch"
+                            && !source_resolution_is_pinned(track, false, &settings, true))
                         && attempt_limit > 1
                         && !transient_retry_attempted
                         && candidate_attempts < attempt_limit
@@ -14470,8 +14603,10 @@ mod tests {
             // load) succeeds on the first attempt.
             assert!(first >= Duration::from_secs(7), "{deadline}: {first:?}");
             assert_eq!(first, Duration::from_secs(12));
-            // One slow attempt still leaves time for the retry.
-            assert!(own_source_retry_budget(remaining - first, cap).is_some());
+            assert_eq!(
+                own_source_retry_budget(remaining - first, cap).is_some(),
+                deadline == 30
+            );
         }
         // A 20 s startup caps the first attempt at 60% of the deadline.
         assert_eq!(
@@ -14514,12 +14649,8 @@ mod tests {
             own_source_retry_budget(Duration::from_secs(60), cap),
             Some(cap)
         );
-        // 20 s startup, first attempt took 12 s: 8 s left. Reserving fallback
-        // time would leave under the retry minimum, so the attempt gets it all.
-        assert_eq!(
-            own_source_retry_budget(Duration::from_secs(8), cap),
-            Some(Duration::from_secs(7))
-        );
+        // Eight seconds before the delay cannot fit a full retry.
+        assert_eq!(own_source_retry_budget(Duration::from_secs(8), cap), None);
         assert_eq!(
             own_source_retry_budget(Duration::from_secs(11), cap),
             Some(Duration::from_secs(10))
@@ -15405,28 +15536,53 @@ mod tests {
     }
 
     #[test]
-    fn catalog_attempts_grow_to_the_learned_cap_but_keep_the_reserve() {
-        let base = Duration::from_secs(4);
-        let cap = Duration::from_secs(12);
-        // Fixed 4 s caps starved slow extractors on a 30 s deadline.
-        assert_eq!(
-            catalog_attempt_budget(Duration::from_secs(30), base, cap),
-            cap
-        );
-        // The extraction reserve is left for later attempts.
-        assert_eq!(
-            catalog_attempt_budget(Duration::from_secs(16), base, cap),
-            Duration::from_secs(8)
-        );
-        // Never below the old cap, and a faster estimate never shrinks it.
-        assert_eq!(
-            catalog_attempt_budget(Duration::from_secs(9), base, cap),
-            base
-        );
-        assert_eq!(
-            catalog_attempt_budget(Duration::from_secs(30), base, Duration::from_secs(2)),
-            base
-        );
+    fn catalog_turns_fit_slow_extraction_without_spending_output_time() {
+        use CatalogTurn::*;
+        let seconds = Duration::from_secs;
+        for (left, optional, preferred) in [(30, Some(12), 12), (16, None, 12), (9, None, 8)] {
+            let plan = |turn| catalog_attempt_budget(seconds(left), turn, seconds(8));
+            assert_eq!(plan(Optional), optional.map(seconds));
+            assert_eq!(plan(Preferred), Some(seconds(preferred)));
+            assert_eq!(plan(Last), Some(seconds(left - 1)));
+            for budget in [plan(Optional), plan(Preferred), plan(Last)]
+                .into_iter()
+                .flatten()
+            {
+                assert!(budget >= Duration::from_millis(6500));
+                assert!(budget + OUTPUT_RESERVE <= seconds(left));
+            }
+        }
+        assert_eq!(catalog_attempt_budget(seconds(1), Last, seconds(8)), None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn slow_catalog_extractor_obeys_parent_and_does_not_start_skipped_turns() {
+        for left in [30, 16, 9] {
+            for turn in [
+                CatalogTurn::Optional,
+                CatalogTurn::Preferred,
+                CatalogTurn::Last,
+            ] {
+                let parent = PlaybackDeadline::after(Duration::from_secs(left));
+                let mut calls = 0;
+                if let Some(child) = catalog_deadline(parent, turn) {
+                    assert!(child.instant() <= parent.instant() - OUTPUT_RESERVE);
+                    within_shared_deadline(
+                        child,
+                        Box::pin(async {
+                            calls += 1;
+                            tokio::time::sleep(Duration::from_millis(6500)).await;
+                            Ok(())
+                        }),
+                    )
+                    .await
+                    .unwrap();
+                }
+                let skipped = matches!(turn, CatalogTurn::Optional) && left < 17;
+                assert_eq!(calls, if skipped { 0 } else { 1 });
+                assert!(parent.remaining() >= OUTPUT_RESERVE);
+            }
+        }
     }
 
     #[test]
@@ -15673,7 +15829,7 @@ mod tests {
                 row.provenance["albumAudioVideoId"] = json!(counterpart_id);
                 store
                     .set_provider_cache(
-                        "youtube-music.release-tracks.v1",
+                        "youtube-music.release-tracks.v2",
                         "MPREb_fixture",
                         &json!([row]),
                         60,
@@ -16090,10 +16246,16 @@ mod tests {
     impl crate::youtube_music_album_crosswalk::AlbumSource for CountingAlbums {
         async fn search(&self, _: &str) -> Result<Vec<crate::artists::ArtistReleaseRef>, String> {
             self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            Ok(Vec::new())
+            Ok(vec![crate::youtube_music_album_crosswalk::tests::release(
+                "Other Album",
+                "Nipsey Hussle",
+            )])
         }
         async fn tracks(&self, _: &crate::artists::ArtistReleaseRef) -> Result<Vec<Track>, String> {
-            Ok(Vec::new())
+            Ok(crate::youtube_music_album_crosswalk::tests::rows(
+                "Nipsey Hussle",
+                &[("First", 200.), ("Dedication", 250.)],
+            ))
         }
     }
 
@@ -16121,7 +16283,13 @@ mod tests {
         let source = CountingAlbums(Default::default());
         // Without a locator the unknown album is looked up.
         let _ = linked_album_audio_counterpart_with(
-            &store, &source, &track, &settings, deadline, &trace,
+            &store,
+            &source,
+            &track,
+            &settings,
+            &[],
+            deadline,
+            &trace,
         )
         .await;
         assert_eq!(source.0.load(std::sync::atomic::Ordering::SeqCst), 1);
@@ -16148,11 +16316,28 @@ mod tests {
             .unwrap();
         let source = CountingAlbums(Default::default());
         assert!(linked_album_audio_counterpart_with(
-            &store, &source, &track, &settings, deadline, &trace
+            &store,
+            &source,
+            &track,
+            &settings,
+            &[],
+            deadline,
+            &trace
         )
         .await
         .is_none());
         assert_eq!(source.0.load(std::sync::atomic::Ordering::SeqCst), 0);
+        let failed = [FailedPlaybackCandidate {
+            provider: "youtube".into(),
+            id: "youtube:dQw4w9WgXcQ".into(),
+        }];
+        let rescue = linked_album_audio_counterpart_with(
+            &store, &source, &track, &settings, &failed, deadline, &trace,
+        )
+        .await
+        .unwrap();
+        assert_eq!(rescue.provider_id, "vid00000001");
+        assert_eq!(source.0.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
     #[tokio::test]
@@ -16175,12 +16360,13 @@ mod tests {
         };
         let request = crosswalk::request_for(&track).unwrap();
         let mapping = crosswalk::AlbumMapping {
-            version: 2,
+            version: crosswalk::MAPPING_VERSION,
             browse_id: "MPREb_fixture1".into(),
             title: "Victory Lap".into(),
             artist: "Nipsey Hussle".into(),
             tracks: (1..=4)
                 .map(|position| crosswalk::MappedTrack {
+                    versions: vec![],
                     position,
                     title: if position == 2 {
                         "Dedication".into()
@@ -16208,13 +16394,14 @@ mod tests {
         let trace = SourceTrace::new(None, None, None);
         let deadline = PlaybackDeadline::after(Duration::from_secs(5));
         let mut settings = Settings::default();
-        let linked = linked_album_audio_counterpart(&store, &track, &settings, deadline, &trace)
-            .await
-            .expect("mapped album plays its album audio");
+        let linked =
+            linked_album_audio_counterpart(&store, &track, &settings, &[], deadline, &trace)
+                .await
+                .expect("mapped album plays its album audio");
         assert_eq!(linked.provider_id, "vid00000002");
         settings.album_youtube_music_linking = false;
         assert!(
-            linked_album_audio_counterpart(&store, &track, &settings, deadline, &trace)
+            linked_album_audio_counterpart(&store, &track, &settings, &[], deadline, &trace)
                 .await
                 .is_none()
         );
@@ -16459,6 +16646,20 @@ mod tests {
         assert!(allowed(&audio, None, "HTTP 302", false, 2, &trace, &settings).is_none());
         assert!(allowed(&audio, proof, "HTTP 403", true, 2, &trace, &settings).is_none());
         assert!(allowed(&audio, proof, "HTTP 403", false, 1, &trace, &settings).is_none());
+        assert_eq!(
+            allowed(
+                &audio,
+                proof,
+                "HTTP 403",
+                false,
+                denied_recovery_attempt_limit(1, true),
+                &trace,
+                &settings
+            )
+            .unwrap()
+            .video_id,
+            "ps9X-DXUFGY"
+        );
         assert!(allowed(
             &audio,
             proof,
@@ -21377,6 +21578,68 @@ mod tests {
             lookup.provenance = json!({"playbackMode":"lookup"});
             assert!(implicit_first_candidate(&lookup, false, &settings, &[]).is_none());
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn stalled_upload_search_is_cancelled_and_completed_leads_wait_for_failure() {
+        let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+        let search = async move {
+            let _guard = tx;
+            std::future::pending().await
+        };
+        let primary = async {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            Ok(42)
+        };
+        assert_eq!(overlap_upload_search(primary, search).await.0.unwrap(), 42);
+        assert!(rx.await.is_err());
+        let start = tokio::time::Instant::now();
+        let primary = async {
+            tokio::time::sleep(Duration::from_millis(10400)).await;
+            Err::<(), _>("timeout".into())
+        };
+        let (result, leads) =
+            overlap_upload_search(primary, async { Ok(vec![Candidate::default()]) }).await;
+        assert!(result.is_err());
+        assert_eq!(leads.len(), 1);
+        assert_eq!(start.elapsed(), Duration::from_millis(10400));
+    }
+
+    #[tokio::test]
+    async fn fast_primary_drops_unstarted_upload_lookup() {
+        let (result, leads) = overlap_upload_search(async { Ok(1) }, async {
+            panic!("fast success must not search")
+        })
+        .await;
+        assert_eq!(result.unwrap(), 1);
+        assert!(leads.is_empty());
+    }
+
+    #[test]
+    fn equivalent_upload_excludes_original_failure_and_remix() {
+        let track = Track {
+            id: "youtube:l4UkYBr1NnA".into(),
+            artist: "Marea".into(),
+            title: "Corazón de mimbre".into(),
+            duration_seconds: Some(200.),
+            ..Default::default()
+        };
+        let mut candidate = Candidate {
+            provider: "youtube".into(),
+            id: "youtube:abcdefghijk".into(),
+            title: "Marea - Corazón de mimbre".into(),
+            duration_seconds: Some(200.),
+            url: "https://www.youtube.com/watch?v=abcdefghijk".into(),
+            ..Default::default()
+        };
+        assert!(equivalent_upload_lead(&track, &candidate, &[]));
+        assert!(!equivalent_upload_lead(
+            &track,
+            &candidate,
+            &failed_with_excluded_candidate(&[], &candidate)
+        ));
+        candidate.title.push_str(" (Remix)");
+        assert!(!equivalent_upload_lead(&track, &candidate, &[]));
     }
 
     #[test]

@@ -224,6 +224,33 @@ fn preload_retry_decision(remaining: Option<f64>, until_handoff: f64) -> Preload
     }
 }
 
+async fn wait_for_preload_retry(
+    handoff: tokio::time::Instant,
+    updates: &mut watch::Receiver<Value>,
+    cancel: watch::Receiver<bool>,
+    remaining: impl Fn() -> Option<Option<f64>>,
+) -> bool {
+    loop {
+        let Some(position_left) = remaining() else {
+            return false;
+        };
+        let until = handoff
+            .saturating_duration_since(tokio::time::Instant::now())
+            .as_secs_f64();
+        match preload_retry_decision(position_left, until) {
+            PreloadRetry::Now => return true,
+            PreloadRetry::Skip => return false,
+            PreloadRetry::Wait => {}
+        }
+        tokio::select! {
+            biased;
+            _ = burrata_providers::playback_sources::wait_for_cancellation(cancel.clone()) => return false,
+            _ = tokio::time::sleep_until(handoff - Duration::from_secs_f64(PRELOAD_RETRY_MIN_SECONDS)) => return false,
+            changed = updates.changed() => if changed.is_err() { return false },
+        }
+    }
+}
+
 fn configured_preparation_window_seconds() -> f64 {
     #[cfg(debug_assertions)]
     {
@@ -4733,7 +4760,7 @@ impl PlaybackService {
                         position,
                         s.candidate.clone(),
                         ready,
-                        continuing,
+                        continuing && !s.session.is_empty(),
                         s.pending_seek_generation.filter(|g| *g == s.generation),
                         s.last_local_storage_failure.is_some(),
                     )
@@ -5118,8 +5145,7 @@ impl PlaybackService {
                     Ok((_, paused)) => {
                         // A snapshot taken at the very end of a track has
                         // nothing left to resolve; settle it like a natural end.
-                        // A paused restore onto a live radio entry must not
-                        // connect to the stream: stay stopped until played.
+                        // Defer all paused rows until the next resume command.
                         let finished = restore_needs_no_resolution(s, paused);
                         if !finished {
                             begin_operation(
@@ -7359,35 +7385,20 @@ impl PlaybackService {
             // inside the original handoff deadline and owner.
             if let (Err(error), PreloadResolution::Scheduled { .. }) = (&resolved, preparation) {
                 if preload_failure_is_transient(error) {
-                    let mut retry = false;
-                    loop {
-                        let remaining = {
+                    let retry =
+                        wait_for_preload_retry(handoff, &mut updates, cancel.clone(), || {
                             let state = service.inner.state.lock().unwrap();
                             if !preload_preparation_is_current(&state, &owner)
                                 || state.manual_fade.is_some()
                             {
-                                break;
+                                return None;
                             }
-                            (state.duration.is_finite() && state.duration > 0.)
-                                .then(|| state.duration - state.position)
-                        };
-                        let until = handoff
-                            .saturating_duration_since(tokio::time::Instant::now())
-                            .as_secs_f64();
-                        match preload_retry_decision(remaining, until) {
-                            PreloadRetry::Now => {
-                                retry = true;
-                                break;
-                            }
-                            PreloadRetry::Skip => break,
-                            PreloadRetry::Wait => {}
-                        }
-                        tokio::select! {
-                            biased;
-                            _ = burrata_providers::playback_sources::wait_for_cancellation(cancel.clone()) => break,
-                            changed = updates.changed() => { if changed.is_err() { break; } },
-                        }
-                    }
+                            Some(
+                                (state.duration.is_finite() && state.duration > 0.)
+                                    .then(|| state.duration - state.position),
+                            )
+                        })
+                        .await;
                     if retry {
                         trace.event("next_preparation_retry", "other", json!({}));
                         resolved = burrata_providers::playback_sources::resolve_for_preload_until(
@@ -9479,12 +9490,6 @@ fn queue_next(
 /// finished".
 const RESTORED_END_TOLERANCE_SECONDS: f64 = 0.5;
 
-/// Treat a restored position at the end of the current track as a natural end:
-/// the next entry starts from zero (or the queue finishes on the last entry),
-/// matching `advance(_, ended = true)`. Returns true when the queue finished
-/// and nothing should be resolved.
-/// A paused restore onto a live radio entry has nothing to preload; it waits
-/// stopped (no resolution, no network) until the user plays it.
 fn defer_paused_radio_restore(state: &mut State, paused: bool) -> bool {
     if !paused || !state.track().is_some_and(|track| track.provider == "radio") {
         return false;
@@ -9495,10 +9500,48 @@ fn defer_paused_radio_restore(state: &mut State, paused: bool) -> bool {
     true
 }
 
-/// True when a just-restored queue snapshot must not resolve anything: the
-/// track was captured at its end, or a paused restore lands on live radio.
+/// The command has cancelled the old generation. Discard its session too,
+/// so resume starts a fresh resolver at this occurrence's relative position.
 fn restore_needs_no_resolution(state: &mut State, paused: bool) -> bool {
-    settle_restored_track_end(state) || defer_paused_radio_restore(state, paused)
+    state.session.clear();
+    state.operation_id = None;
+    state.candidate = None;
+    state.explicit_source = false;
+    state.output_ready = false;
+    state.decoder_diagnostics = None;
+    state.native_decoder_diagnostic = None;
+    state.quality = json!({});
+    state.station = None;
+    state.radio_now = Value::Null;
+    state.radio_history.clear();
+    state.radio_queue_history.clear();
+    state.radio_occurrence_id = None;
+    state.radio_metadata_identity = None;
+    state.pause_when_ready = false;
+    state.natural_queue_end = false;
+    state.first_audio_ms = None;
+    state.source_ready_ms = None;
+    state.last_buffering = None;
+    state.recovery_deadline = None;
+    if settle_restored_track_end(state) {
+        return true;
+    }
+    if !paused {
+        return false;
+    }
+    let range = state.track().and_then(|track| track.playback_range.clone());
+    state.offset = range.as_ref().map_or(0., |r| r.start_time);
+    state.end = range.as_ref().map(|r| r.end_time);
+    state.duration_verified = range.is_some();
+    state.duration = range.map_or_else(
+        || state.track().and_then(|t| t.duration_seconds).unwrap_or(0.),
+        |r| r.end_time - r.start_time,
+    );
+    if !defer_paused_radio_restore(state, true) {
+        state.status = "paused".into();
+        state.message = "Paused".into();
+    }
+    true
 }
 
 fn settle_restored_track_end(state: &mut State) -> bool {
@@ -13042,6 +13085,28 @@ mod tests {
         );
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn silent_preload_retry_releases_only_its_slot() {
+        let (mut state, owner, cancel) = preparation_fixture();
+        let (_tx, mut updates) = watch::channel(Value::Null);
+        let start = tokio::time::Instant::now();
+        let retry = wait_for_preload_retry(
+            start + Duration::from_secs(20),
+            &mut updates,
+            cancel,
+            || Some(Some(20.)),
+        );
+        assert!(!tokio::time::timeout(Duration::from_secs(18), retry)
+            .await
+            .unwrap());
+        assert!((Duration::from_secs(17)..Duration::from_secs(18)).contains(&start.elapsed()));
+        finish_preload_resolution::<()>(&mut state, &owner, Err("timeout".into()));
+        assert!(state.preload_cancel.is_none());
+        let replacement = replace_preparation(&mut state);
+        finish_preload_resolution::<()>(&mut state, &owner, Err("late".into()));
+        assert!(preload_preparation_is_current(&state, &replacement));
+    }
+
     #[test]
     fn preload_completion_rechecks_cancel_and_owner_at_the_publication_boundary() {
         for success in [false, true] {
@@ -16501,7 +16566,7 @@ mod tests {
         let (_, paused) = restore_queue_snapshot_state(&mut state, &id, Some(true)).unwrap();
         assert!(restore_needs_no_resolution(&mut state, paused));
         assert_eq!(state.status, "ended");
-        // A mid-track paused restore still resolves.
+        // A paused occurrence keeps its position but cannot resume stale output.
         let mut mid = State::default();
         replace_play_queue(
             &mut mid,
@@ -16518,7 +16583,23 @@ mod tests {
             .unwrap()
             .to_owned();
         let (_, paused) = restore_queue_snapshot_state(&mut mid, &id, Some(false)).unwrap();
-        assert!(!restore_needs_no_resolution(&mut mid, paused));
+        mid.output_ready = true;
+        mid.session = "old".into();
+        mid.operation_id = Some("old".into());
+        assert!(restore_needs_no_resolution(&mut mid, paused));
+        assert_eq!(mid.status, "paused");
+        assert!(mid.session.is_empty() && mid.operation_id.is_none());
+        assert_eq!(mid.resume_target(), (30., false, true));
+        for provider in ["youtube", "deezer", "local", "radio"] {
+            mid.queue[0].provider = provider.into();
+            mid.position = 30.;
+            assert!(restore_needs_no_resolution(&mut mid, true));
+            assert_eq!(
+                mid.resume_target().0,
+                if provider == "radio" { 0. } else { 30. }
+            );
+            assert!(!restore_needs_no_resolution(&mut mid, false));
+        }
     }
 
     #[test]

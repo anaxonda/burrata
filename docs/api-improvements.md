@@ -63,3 +63,5 @@ Format: `- [area] problem → proposed fix (found by, date)`
 
 - [queue] A page snapshot cannot identify the occurrences inserted during concurrent edits → return queuedEntryIds in request order from the engine mutation (found by codex party-fixes, 2026-12-11)
 - [web] add_to_collection / append_playlist_entries / bookmarks / radio / slskd / track files / loudness / waveform / lyrics / YouTube support / membership / album note summaries mapped on the web; new tools notes_album_summaries, get_library_track_membership, append_playlist_entries (web-parity agent, 2026-12-11, commit pending)
+- [playback diagnostics] Catalog attempt events do not distinguish output reserve, fallback time and unused candidate slots → expose the planned child budget and skip reason alongside separate extraction and transport counters (found by codex playback-fix2, 2026-12-11)
+- [YouTube support] The support API cannot show when timeouts bias learned startup costs → report bounded counts of successful and censored extractions and the current p90 without media IDs or local paths (found by codex playback-fix2, 2026-12-11)
