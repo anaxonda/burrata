@@ -668,7 +668,7 @@ impl Party {
             active.code = code;
             active.code_expires_at = now + ttl.as_secs();
         }
-        let base = web.primary_url();
+        let (base, pending) = web.browser_endpoint();
         let link = base
             .as_ref()
             .map(|base| format!("{base}/#party={}", active.code));
@@ -682,7 +682,8 @@ impl Party {
             "display": crate::web::display_code(&active.code),
             "url": base,
             "link": link,
-            "links": web.urls().iter().map(|url| format!("{url}/#party={}", active.code)).collect::<Vec<_>>(),
+            "pending": pending,
+            "links": base.iter().map(|url| format!("{url}/#party={}", active.code)).collect::<Vec<_>>(),
             "qrSvg": qr,
             "expiresAt": active.code_expires_at,
         }))

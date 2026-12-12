@@ -51,7 +51,7 @@
   <p class="settings-group-hint">Lets devices on your home network or tailnet that you pair open Burrata in a browser and control this app.</p>
   <div class="setting-row">
     <label for="network-share-toggle">Share on network</label>
-    <input type="checkbox" class="setting-switch" id="network-share-toggle" aria-label="Share on network" disabled={busy} checked={status.running} onchange={(event) => toggle(event.currentTarget.checked)} />
+    <input type="checkbox" class="setting-switch" id="network-share-toggle" aria-label="Share on network" disabled={busy || status.offSavePending} checked={status.running} onchange={(event) => toggle(event.currentTarget.checked)} />
   </div>
   <div class="setting-row">
     <label for="network-share-port">Port</label>
@@ -78,6 +78,9 @@
       <dt>Fingerprint</dt><dd class="mono">{status.fingerprint}</dd>
       <dt>Status</dt><dd>{status.tls?.message ?? "Running"}</dd>
     </dl>
+  {:else if status.offSavePending}
+    {#if !error}<p class="settings-error" role="alert">Sharing is stopped but may restart when Burrata opens.</p>{/if}
+    <button type="button" disabled={busy} onclick={() => void apply(false)}>Retry saving Off</button>
   {:else if status.enabled && status.error}
     <p class="settings-error" role="alert">Could not start: {status.error}</p>
   {/if}

@@ -48,7 +48,7 @@ Browser HTTPS (see `tls status`): the daemon picks, in order, your own
 certificate (tlsCert/tlsKey), your own domain via Let's Encrypt (domain +
 dnsProvider \"cloudflare\" + `tls set-dns-token`; acmeStaging, acmeEmail),
 Tailscale, then a built-in CA that browsers trust once (/v1/web/ca.crt).
-allowPlainHttp (testing only) adds a LAN-only HTTP listener on plainHttpPort
+allowPlainHttp (testing only) adds a loopback-only HTTP listener on plainHttpPort
 (default: listen port + 1). Burrata apps keep pinning the fingerprint.
 
 DATA_DIR/daemon.json (optional): {\"listen\": \"0.0.0.0:8787\",
@@ -291,7 +291,7 @@ async fn main() -> ExitCode {
     }
     if let Some(addr) = daemon.plain_http_addr {
         eprintln!(
-            "burrata-daemon WARNING: plain HTTP is enabled on http://{addr} (LAN only, testing); tokens and pairing codes are not encrypted"
+            "burrata-daemon WARNING: plain HTTP is enabled on http://{addr} (loopback only, testing); tokens and pairing codes are not encrypted"
         );
     }
     if daemon.web.ui_dir.is_some() {

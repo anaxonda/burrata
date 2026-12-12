@@ -39,6 +39,10 @@ pub fn server_json() -> serde_json::Value {
 
 pub async fn negotiate(request: Request, next: Next) -> Response {
     let server = server_info();
+    // Exact version and build only go back to a caller that presented a
+    // credential and was not refused; everyone else sees the contract range.
+    let credentialed = request.headers().contains_key(header::AUTHORIZATION)
+        || request.headers().contains_key(header::COOKIE);
     let refusal = request
         .headers()
         .get(CLIENT_HEADER)
@@ -64,7 +68,17 @@ pub async fn negotiate(request: Request, next: Next) -> Response {
         }
         None => next.run(request).await,
     };
-    if let Ok(value) = HeaderValue::from_str(&server.header_value()) {
+    let identified = credentialed
+        && !matches!(
+            response.status(),
+            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN | StatusCode::UPGRADE_REQUIRED
+        );
+    let text = if identified {
+        server.header_value()
+    } else {
+        server.public_header_value()
+    };
+    if let Ok(value) = HeaderValue::from_str(&text) {
         response.headers_mut().insert(SERVER_HEADER, value);
     }
     response

@@ -243,6 +243,8 @@ pub const GUEST_DENIED_READ: &[&str] = &[
     "get_remote_playlist_import_job",
     "get_slskd_search",
     "get_slskd_shares",
+    // Play counts, timestamps and session ids: the owner's listening history.
+    "get_track_library_summary",
     "get_youtube_support_status",
     "inspect_backup",
     "inspect_native_output",
@@ -781,7 +783,6 @@ mod tests {
         "get_track",
         "get_track_details",
         "get_track_detections",
-        "get_track_library_summary",
         "get_tracks",
         "get_waveform_analysis",
         "get_youtube_transcript",

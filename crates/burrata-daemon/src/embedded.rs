@@ -69,7 +69,7 @@ impl EmbeddedConfig {
 pub struct InviteRequest {
     pub role: Role,
     pub ttl: Option<Duration>,
-    pub network_wide: bool,
+    pub network_wide: Option<bool>,
 }
 
 /// What the host exposes to the registry tools (`get_network_share`,
@@ -127,12 +127,14 @@ pub fn parse_invite_request(arguments: &Value) -> Result<InviteRequest, CommandE
         )),
     };
     let network_wide = match get("networkWide") {
-        None | Some(Value::Null) => false,
-        Some(value) => value
-            .as_bool()
-            .ok_or_else(|| CommandError::invalid_argument("networkWide must be a boolean"))?,
+        None | Some(Value::Null) => None,
+        Some(value) => Some(
+            value
+                .as_bool()
+                .ok_or_else(|| CommandError::invalid_argument("networkWide must be a boolean"))?,
+        ),
     };
-    if network_wide && role != Role::Guest {
+    if network_wide == Some(true) && role != Role::Guest {
         return Err(CommandError::invalid_argument(
             "networkWide applies to guest invitations only",
         ));
@@ -224,14 +226,6 @@ struct Inner {
     party: Arc<crate::party::Party>,
 }
 
-impl Inner {
-    /// The address to open in a browser: the chain's own URL (Tailscale,
-    /// domain, built-in CA name) once known, else the first advertised one.
-    fn primary_url(&self) -> Option<String> {
-        self.web.primary_url()
-    }
-}
-
 impl ShareControl for Inner {
     fn status(&self) -> Value {
         let setup = self.web.setup();
@@ -245,7 +239,8 @@ impl ShareControl for Inner {
                     "id": d.id,
                     "name": d.name,
                     "tier": d.tier.as_str(),
-                    "guest": d.expires_at.is_some(),
+                    "guest": crate::tokens::guest_name(&d.name),
+                    "expiresAt": d.expires_at.map(|at| at.timestamp()),
                     "lastUsedAt": d.last_used_at.map(|at| at.timestamp()),
                     "connected": connected,
                 })
@@ -256,7 +251,7 @@ impl ShareControl for Inner {
             "running": true,
             "port": self.port,
             "listen": self.bound.to_string(),
-            "url": self.primary_url(),
+            "url": self.web.primary_url(),
             "urls": self.web.urls(),
             "fingerprint": format!("SHA256:{}", self.fingerprint),
             "tls": {
@@ -267,6 +262,8 @@ impl ShareControl for Inner {
                 "warnings": setup["warnings"],
             },
             "lanOnly": self.lan_only,
+            "guestOpenUntil": self.web.invites.guest_expiry(),
+            "guestOpen": self.web.invites.guest_open(std::time::Instant::now()),
             "remoteManage": self.remote_manage,
             "uiServed": self.web.serves_ui(),
             "pairedDevices": devices.len(),
@@ -279,6 +276,22 @@ impl ShareControl for Inner {
     }
 
     fn invite(&self, request: InviteRequest) -> Result<Value, String> {
+        // A remote device may not mint an owner invitation that would confer
+        // more authority than it holds (a Control device paired before
+        // remote management was enabled must not obtain a Manage owner).
+        // Local callers (the desktop itself) have no device in scope.
+        if request.role == Role::Owner {
+            let ceiling = self.web.owner_tier();
+            if crate::party::CALLER
+                .try_with(|device| device.tier < ceiling)
+                .unwrap_or(false)
+            {
+                return Err(format!(
+                    "this device cannot invite owners with {} access",
+                    ceiling.as_str()
+                ));
+            }
+        }
         let default_ttl = match request.role {
             Role::Owner => web::DEFAULT_PAIR_TTL,
             Role::Guest | Role::Party => web::DEFAULT_GUEST_TTL,
@@ -290,17 +303,18 @@ impl ShareControl for Inner {
             request.role == Role::Guest,
             now,
         );
-        if request.network_wide {
-            self.web.invites.open_guest_access(ttl, now);
-        }
-        let urls = self.web.urls();
-        let base = self.primary_url();
+        let base = self.web.primary_url();
         let link = base.as_ref().map(|base| format!("{base}/#pair={code}"));
         let app_link = (request.role == Role::Owner).then(|| self.web.app_link(&code));
         // What the QR encodes: guests and browsers open the link; the Burrata
         // apps use the app link (owner only), offered as a second code.
         let qr = link.as_deref().map(qr_svg).transpose()?;
         let app_qr = app_link.as_deref().map(qr_svg).transpose()?;
+        if request.role == Role::Guest {
+            self.web
+                .invites
+                .update_guest_access(request.network_wide, ttl, now);
+        }
         Ok(json!({
             "role": request.role.as_str(),
             "code": code,
@@ -308,10 +322,11 @@ impl ShareControl for Inner {
             "expiresInSeconds": ttl.as_secs(),
             "expiresAt": now_unix() + ttl.as_secs(),
             "singleUse": request.role == Role::Owner,
-            "networkWide": request.network_wide,
+            "networkWide": self.web.invites.guest_open(now),
+            "guestOpenUntil": self.web.invites.guest_expiry(),
             "url": base,
             "link": link,
-            "links": urls.iter().map(|url| format!("{url}/#pair={code}")).collect::<Vec<_>>(),
+            "links": base.iter().map(|url| format!("{url}/#pair={code}")).collect::<Vec<_>>(),
             "appLink": app_link,
             "fingerprint": format!("SHA256:{}", self.fingerprint),
             "qrSvg": qr,
@@ -389,7 +404,11 @@ async fn serve_lan(
                     continue;
                 }
                 let acceptor = acceptor.clone();
-                let app = app.clone();
+                let Ok(local) = tcp.local_addr() else { continue };
+                let app = app
+                    .clone()
+                    .layer(axum::Extension(crate::web::LocalIp(local.ip())))
+                    .layer(axum::Extension(crate::web::PeerAddr(peer.ip())));
                 connections.spawn(async move {
                     let Ok(Ok(tls)) = tokio::time::timeout(Duration::from_secs(10), acceptor.accept(tcp)).await else {
                         return;
@@ -467,6 +486,8 @@ pub async fn start_embedded(
     let mut urls: Vec<String> = sans
         .iter()
         .filter(|san| !matches!(san.as_str(), "localhost" | "127.0.0.1" | "::1"))
+        // A bare host name ("loki") does not resolve on phones: not advertised.
+        .filter(|san| san.parse::<std::net::IpAddr>().is_ok() || san.contains('.'))
         .map(|san| {
             if san.contains(':') {
                 format!("https://[{san}]:{}", bound.port())
@@ -485,13 +506,12 @@ pub async fn start_embedded(
         urls.push(format!("https://127.0.0.1:{}", bound.port()));
     }
     web.set_urls(urls);
-    let app = remote_http::router(bus, remote_state.clone()).merge(web::router(
-        web.clone(),
-        remote_state,
-        None,
-        true,
-    ));
+    let (stop_tx, stop_rx) = watch::channel(false);
+    let app = remote_http::router_with_shutdown(bus, remote_state.clone(), Some(stop_rx.clone()))
+        .merge(web::router(web.clone(), remote_state, None, true))
+        .layer(axum::middleware::from_fn(crate::version::negotiate));
 
+    let app = web::guard_host(app, bound, Some((web.clone(), sans.clone())));
     let dns = match (&config.chain.dns_provider, secrets::dns_token(&data_dir)) {
         (Some(name), Some(token)) => Some(dns::provider(
             name,
@@ -520,7 +540,6 @@ pub async fn start_embedded(
         Arc::new(move |status| publisher.set_setup(status)),
     ));
 
-    let (stop_tx, stop_rx) = watch::channel(false);
     let server = tokio::spawn(serve_lan(
         network,
         app,

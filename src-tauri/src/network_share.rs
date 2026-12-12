@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
     path::PathBuf,
-    sync::{Arc, Mutex, OnceLock},
+    sync::{Arc, OnceLock},
     time::Duration,
 };
 use tauri::{AppHandle, Manager};
@@ -66,7 +66,8 @@ pub struct NetworkShare {
     app: AppHandle,
     dir: PathBuf,
     host: tokio::sync::Mutex<Option<EmbeddedHost>>,
-    last_error: Mutex<Option<String>>,
+    /// Serializes on/off transitions (start, save and rollback are one unit).
+    transition: tokio::sync::Mutex<Transition>,
 }
 
 static GLOBAL: OnceLock<Arc<NetworkShare>> = OnceLock::new();
@@ -81,10 +82,36 @@ pub fn install(app: &AppHandle, dir: PathBuf) -> Arc<NetworkShare> {
         app: app.clone(),
         dir,
         host: tokio::sync::Mutex::new(None),
-        last_error: Mutex::new(None),
+        transition: Default::default(),
     });
     let _ = GLOBAL.set(share.clone());
     share
+}
+
+/// Write the share configuration atomically (unique temporary file).
+pub(crate) fn write_config(dir: &std::path::Path, config: &ShareConfig) -> Result<(), String> {
+    let bytes = serde_json::to_vec_pretty(config).map_err(|error| error.to_string())?;
+    let path = dir.join(CONFIG_FILE);
+    let tmp = dir.join(format!(
+        "{CONFIG_FILE}.{}.tmp",
+        uuid::Uuid::new_v4().simple()
+    ));
+    std::fs::write(&tmp, bytes).map_err(|error| format!("cannot save {CONFIG_FILE}: {error}"))?;
+    std::fs::rename(&tmp, &path).map_err(|error| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("cannot save {CONFIG_FILE}: {error}")
+    })
+}
+
+/// What the user is told when the on/off setting cannot be written.
+pub(crate) fn save_failure_message(enabling: bool, error: &str) -> String {
+    if enabling {
+        format!("Share on network was not turned on: the setting could not be saved ({error})")
+    } else {
+        format!(
+            "Share on network is stopped, but turning it off could not be saved ({error}); it may start again the next time the app opens. Try again"
+        )
+    }
 }
 
 impl NetworkShare {
@@ -94,25 +121,22 @@ impl NetworkShare {
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .unwrap_or_default()
     }
+}
 
+trait ShareRuntime {
+    fn save(&self, config: &ShareConfig) -> Result<(), String>;
+    async fn running(&self) -> bool;
+    async fn start(&self, config: &ShareConfig) -> Result<(), String>;
+    async fn stop(&self);
+}
+
+impl ShareRuntime for NetworkShare {
     fn save(&self, config: &ShareConfig) -> Result<(), String> {
-        let bytes = serde_json::to_vec_pretty(config).map_err(|error| error.to_string())?;
-        let path = self.dir.join(CONFIG_FILE);
-        let tmp = self.dir.join(format!("{CONFIG_FILE}.tmp"));
-        std::fs::write(&tmp, bytes)
-            .map_err(|error| format!("cannot save {CONFIG_FILE}: {error}"))?;
-        std::fs::rename(&tmp, &path).map_err(|error| format!("cannot save {CONFIG_FILE}: {error}"))
+        write_config(&self.dir, config)
     }
 
-    fn set_error(&self, error: Option<String>) {
-        *self.last_error.lock().unwrap_or_else(|e| e.into_inner()) = error;
-    }
-
-    fn error(&self) -> Option<String> {
-        self.last_error
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
+    async fn running(&self) -> bool {
+        self.host.lock().await.is_some()
     }
 
     /// Start serving (no-op when running). Errors are for the user.
@@ -155,16 +179,12 @@ impl NetworkShare {
             host.stop().await;
         }
     }
+}
 
-    /// Bring the share up after startup when it was left on.
+impl NetworkShare {
     pub async fn resume(&self) {
-        let config = self.config();
-        if config.enabled {
-            if let Err(error) = self.start(&config).await {
-                eprintln!("Share on network could not start: {error}");
-                self.set_error(Some(error));
-            }
-        }
+        let mut transition = self.transition.lock().await;
+        transition.resume(self, &self.config()).await;
     }
 
     /// Stop for app exit (blocking).
@@ -173,6 +193,11 @@ impl NetworkShare {
     }
 
     pub async fn status(&self) -> Value {
+        let transition = self.transition.lock().await;
+        self.status_locked(&transition).await
+    }
+
+    async fn status_locked(&self, transition: &Transition) -> Value {
         let config = self.config();
         let slot = self.host.lock().await;
         let mut status = match slot.as_ref() {
@@ -183,7 +208,8 @@ impl NetworkShare {
         map.insert("enabled".into(), json!(config.enabled));
         map.insert("configuredPort".into(), json!(config.port));
         map.insert("acknowledged".into(), json!(config.acknowledged));
-        if let Some(error) = self.error() {
+        map.insert("offSavePending".into(), json!(transition.off_save_pending));
+        if let Some(error) = &transition.error {
             map.insert("error".into(), json!(error));
         }
         status
@@ -195,53 +221,25 @@ impl NetworkShare {
         port: Option<u16>,
         acknowledged: bool,
     ) -> Result<Value, String> {
-        let mut config = self.config();
-        if let Some(port) = port {
-            if port < 1024 {
-                return Err("Choose a port from 1024 to 65535".into());
-            }
-            if port != config.port && self.host.lock().await.is_some() {
-                // A running server keeps its port until it is restarted.
-                self.stop().await;
-            }
-            config.port = port;
-        }
-        if enabled {
-            if !config.acknowledged && !acknowledged {
-                return Err("Turning on Share on network needs your confirmation first: it lets devices on your network and tailnet that you pair control this app and read your library".into());
-            }
-            config.acknowledged = true;
-            self.set_error(None);
-            // Start first: a failure (port in use, a burrata-daemon owns the
-            // data directory) leaves the share off and the setting unchanged.
-            if let Err(error) = self.start(&config).await {
-                self.set_error(Some(error.clone()));
-                config.enabled = false;
-                let _ = self.save(&config);
-                return Err(error);
-            }
-            config.enabled = true;
-        } else {
-            self.stop().await;
-            self.set_error(None);
-            config.enabled = false;
-        }
-        self.save(&config)?;
-        Ok(self.status().await)
+        let mut transition = self.transition.lock().await;
+        transition
+            .apply(self, self.config(), enabled, port, acknowledged)
+            .await?;
+        Ok(self.status_locked(&transition).await)
     }
 
     pub async fn invite(
         &self,
         role: &str,
         ttl_seconds: Option<u64>,
-        network_wide: bool,
+        network_wide: Option<bool>,
     ) -> Result<Value, String> {
         let role = match role {
             "owner" => Role::Owner,
             "guest" => Role::Guest,
             _ => return Err("role must be owner or guest".into()),
         };
-        if network_wide && role != Role::Guest {
+        if network_wide == Some(true) && role != Role::Guest {
             return Err("networkWide applies to guest invitations only".into());
         }
         let slot = self.host.lock().await;
@@ -253,6 +251,87 @@ impl NetworkShare {
             ttl: ttl_seconds.map(Duration::from_secs),
             network_wide,
         })
+    }
+}
+
+#[derive(Default)]
+struct Transition {
+    error: Option<String>,
+    off_save_pending: bool,
+    explicit: bool,
+}
+
+impl Transition {
+    async fn resume(&mut self, runtime: &impl ShareRuntime, config: &ShareConfig) {
+        // A delayed startup task must never undo an explicit Stop, even if
+        // the old enabled file survived a failed rename.
+        if !self.explicit && config.enabled {
+            if let Err(error) = runtime.start(config).await {
+                self.error = Some(error);
+            }
+        }
+    }
+
+    async fn apply(
+        &mut self,
+        runtime: &impl ShareRuntime,
+        mut config: ShareConfig,
+        enabled: bool,
+        port: Option<u16>,
+        acknowledged: bool,
+    ) -> Result<(), String> {
+        if let Some(port) = port {
+            if port < 1024 {
+                return Err("Choose a port from 1024 to 65535".into());
+            }
+            if port != config.port && runtime.running().await {
+                // A running server keeps its port until it is restarted.
+                runtime.stop().await;
+            }
+            config.port = port;
+        }
+        if enabled {
+            if !config.acknowledged && !acknowledged {
+                return Err("Turning on Share on network needs your confirmation first: it lets devices on your network and tailnet that you pair control this app and read your library".into());
+            }
+            self.explicit = true;
+            config.acknowledged = true;
+            self.error = None;
+            let was_running = runtime.running().await;
+            // Start first: a failure (port in use, a burrata-daemon owns the
+            // data directory) leaves the share off and the setting unchanged.
+            if let Err(error) = runtime.start(&config).await {
+                self.error = Some(error.clone());
+                config.enabled = false;
+                let _ = runtime.save(&config);
+                return Err(error);
+            }
+            config.enabled = true;
+            if let Err(error) = runtime.save(&config) {
+                // Never leave a listener running that the setting does not
+                // record: roll back a host this call started.
+                if !was_running {
+                    runtime.stop().await;
+                }
+                let message = save_failure_message(true, &error);
+                self.error = Some(message.clone());
+                return Err(message);
+            }
+        } else {
+            self.explicit = true;
+            runtime.stop().await;
+            self.error = None;
+            config.enabled = false;
+            if let Err(error) = runtime.save(&config) {
+                self.off_save_pending = true;
+                // Stopped now, but startup would reopen it: say so.
+                let message = save_failure_message(false, &error);
+                self.error = Some(message.clone());
+                return Err(message);
+            }
+        }
+        self.off_save_pending = false;
+        Ok(())
     }
 }
 
@@ -365,9 +444,7 @@ pub async fn create_share_invite(
     ttl_seconds: Option<u64>,
     network_wide: Option<bool>,
 ) -> Result<Value, String> {
-    share
-        .invite(&role, ttl_seconds, network_wide.unwrap_or(false))
-        .await
+    share.invite(&role, ttl_seconds, network_wide).await
 }
 
 #[tauri::command]
@@ -434,4 +511,93 @@ pub async fn party_remove_queue_item(
         .party("party_remove_queue_item", arguments.unwrap_or(Value::Null))
         .await
         .map_err(|error| error.message)
+}
+
+#[cfg(test)]
+mod persistence_tests {
+    use super::*;
+
+    #[test]
+    fn a_config_that_cannot_be_written_is_an_error_with_an_honest_message() {
+        let dir = tempfile::tempdir().unwrap();
+        // The target is a directory, so the rename fails.
+        std::fs::create_dir(dir.path().join(CONFIG_FILE)).unwrap();
+        let error = write_config(dir.path(), &ShareConfig::default()).unwrap_err();
+        assert!(error.contains("cannot save"), "{error}");
+        // No temporary files are left behind.
+        let leftovers = std::fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|entry| entry.file_name().to_string_lossy().ends_with(".tmp"))
+            .count();
+        assert_eq!(leftovers, 0);
+        assert!(save_failure_message(true, &error).contains("was not turned on"));
+        let off = save_failure_message(false, &error);
+        assert!(
+            off.contains("stopped") && off.contains("start again"),
+            "{off}"
+        );
+    }
+
+    #[tokio::test]
+    async fn save_failure_rolls_back_enable_and_stop_can_be_retried_without_restarting() {
+        use std::cell::{Cell, RefCell};
+        #[derive(Default)]
+        struct Fake {
+            disk: RefCell<ShareConfig>,
+            starts: Cell<usize>,
+            running: Cell<bool>,
+            fail: Cell<bool>,
+        }
+        impl ShareRuntime for Fake {
+            fn save(&self, config: &ShareConfig) -> Result<(), String> {
+                if self.fail.get() {
+                    return Err("rename failed".into());
+                }
+                self.disk.replace(config.clone());
+                Ok(())
+            }
+            async fn running(&self) -> bool {
+                self.running.get()
+            }
+            async fn start(&self, _: &ShareConfig) -> Result<(), String> {
+                self.starts.set(self.starts.get() + 1);
+                self.running.set(true);
+                Ok(())
+            }
+            async fn stop(&self) {
+                self.running.set(false);
+            }
+        }
+        let runtime = Fake::default();
+        let read = || runtime.disk.borrow().clone();
+        let mut state = Transition::default();
+        runtime.fail.set(true);
+        assert!(state
+            .apply(&runtime, read(), true, None, true)
+            .await
+            .is_err());
+        assert!(!runtime.running.get() && !read().enabled);
+        runtime.fail.set(false);
+        state
+            .apply(&runtime, read(), true, None, true)
+            .await
+            .unwrap();
+        assert!(runtime.running.get() && read().enabled);
+        runtime.fail.set(true);
+        assert!(state
+            .apply(&runtime, read(), false, None, false)
+            .await
+            .is_err());
+        assert!(!runtime.running.get() && read().enabled && state.off_save_pending);
+        state.resume(&runtime, &read()).await;
+        runtime.fail.set(false);
+        state
+            .apply(&runtime, read(), false, None, false)
+            .await
+            .unwrap();
+        assert!(!read().enabled && !state.off_save_pending && state.error.is_none());
+        Transition::default().resume(&runtime, &read()).await;
+        assert_eq!(runtime.starts.get(), 2);
+    }
 }

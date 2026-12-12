@@ -627,3 +627,163 @@ async fn network_read_devices_stream_over_tls() {
     assert!(format!("{audit:?}").contains("stream"), "{audit:?}");
     daemon.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn saved_radio_plays_redirected_aac_fmp4_vod_and_refreshes_a_live_playlist() {
+    use axum::{
+        extract::Path as Route,
+        http::{header, HeaderMap, StatusCode},
+        response::{IntoResponse, Redirect},
+        routing::get,
+        Router,
+    };
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    };
+    if !ffmpeg_can_opus() {
+        return;
+    }
+    let f = fixture().await;
+    let playlist = f.dir.path().join("index.m3u8");
+    let made = Command::new("ffmpeg")
+        .current_dir(f.dir.path())
+        .args([
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=330:duration=2",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=880:duration=2",
+            "-filter_complex",
+            "[0:a][1:a]concat=n=2:v=0:a=1",
+            "-c:a",
+            "aac",
+            "-threads",
+            "1",
+            "-f",
+            "hls",
+            "-hls_segment_type",
+            "fmp4",
+            "-hls_time",
+            "1",
+            "-hls_flags",
+            "single_file",
+            "index.m3u8",
+        ])
+        .status()
+        .unwrap();
+    assert!(made.success());
+    let list = std::fs::read_to_string(playlist).unwrap();
+    let media = Arc::new(std::fs::read(f.dir.path().join("index.m4s")).unwrap());
+    let refreshes = Arc::new(AtomicUsize::new(0));
+    let count = refreshes.clone();
+    let app = Router::new()
+        .route(
+            "/station",
+            get(|| async { Redirect::temporary("/audio/vod.m3u8") }),
+        )
+        .route(
+            "/audio/index.m4s",
+            get(move |headers: HeaderMap| {
+                let media = media.clone();
+                async move {
+                    let (a, b) = headers[header::RANGE]
+                        .to_str()
+                        .unwrap()
+                        .strip_prefix("bytes=")
+                        .unwrap()
+                        .split_once('-')
+                        .unwrap();
+                    let (a, b) = (a.parse::<usize>().unwrap(), b.parse::<usize>().unwrap());
+                    (
+                        StatusCode::PARTIAL_CONTENT,
+                        [(
+                            header::CONTENT_RANGE,
+                            format!("bytes {a}-{b}/{}", media.len()),
+                        )],
+                        media[a..=b].to_vec(),
+                    )
+                }
+            }),
+        )
+        .route(
+            "/audio/{list}",
+            get(move |Route(name): Route<String>| {
+                let mut text = list.clone();
+                if name == "live.m3u8" && count.fetch_add(1, Ordering::SeqCst) == 0 {
+                    text.truncate(text.match_indices("#EXTINF").nth(2).unwrap().0);
+                }
+                async move {
+                    (
+                        [(header::CONTENT_TYPE, "application/vnd.apple.mpegurl")],
+                        text,
+                    )
+                        .into_response()
+                }
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    for (path, tail) in [
+        ("station", "/download?tags=1"),
+        ("audio/live.m3u8", "?format=opus"),
+    ] {
+        let store = &f.daemon.service.ctx.store;
+        let url = format!("{base}/{path}");
+        let stations =
+            burrata_providers::radio::add_custom_radio_station("Test".into(), url.clone(), store)
+                .await
+                .unwrap();
+        let station = stations.iter().find(|s| s.stream_url == url).unwrap();
+        let track = Track {
+            id: format!("radio:{}", station.id),
+            provider: "radio".into(),
+            provider_id: station.id.clone(),
+            title: "Test".into(),
+            source_url: url,
+            artist: "Radio".into(),
+            ..Default::default()
+        };
+        store.save_track(&track).unwrap();
+        let response = f
+            .get(&format!("/v1/stream/{}{tail}", track.id))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200);
+        let file = f.dir.path().join("out");
+        std::fs::write(&file, response.bytes().await.unwrap()).unwrap();
+        let pcm = Command::new("ffmpeg")
+            .args(["-v", "error", "-i"])
+            .arg(file)
+            .args(["-ar", "8000", "-ac", "1", "-f", "s16le", "pipe:1"])
+            .output()
+            .unwrap();
+        let samples: Vec<_> = pcm
+            .stdout
+            .chunks_exact(2)
+            .map(|p| i16::from_le_bytes([p[0], p[1]]))
+            .collect();
+        assert!(
+            (31000..33500).contains(&samples.len()),
+            "samples {}",
+            samples.len()
+        );
+        for (at, hz) in [(4000, 330), (24000, 880)] {
+            let crossings = samples[at..at + 4000]
+                .windows(2)
+                .filter(|p| p[0] <= 0 && p[1] > 0)
+                .count();
+            assert!((crossings * 2).abs_diff(hz) < 12);
+        }
+    }
+    assert!(refreshes.load(Ordering::SeqCst) >= 2);
+    server.abort();
+    f.daemon.shutdown().await;
+}

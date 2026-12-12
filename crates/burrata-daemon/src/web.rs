@@ -38,12 +38,88 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::VecDeque,
+    collections::{HashMap, VecDeque},
+    net::IpAddr,
     path::{Component, Path, PathBuf},
     sync::{Arc, Mutex, OnceLock},
     time::{Duration, Instant},
 };
 use uuid::Uuid;
+
+/// The concrete interface accepted by a wildcard TLS listener.
+#[derive(Clone, Copy)]
+pub(crate) struct LocalIp(pub IpAddr);
+
+/// Check the listener authority before dispatch, including UI assets and
+/// read-only endpoints. Never resolve a caller-provided name to decide trust.
+pub(crate) fn guard_host(
+    app: Router,
+    bound: std::net::SocketAddr,
+    tls: Option<(Arc<Web>, Vec<String>)>,
+) -> Router {
+    let allowed = move |request: &axum::extract::Request| {
+        let mut values = request.headers().get_all(header::HOST).iter();
+        let raw = values.next()?.to_str().ok()?;
+        if values.next().is_some()
+            || raw.contains('@')
+            || request
+                .uri()
+                .authority()
+                .is_some_and(|a| !a.as_str().eq_ignore_ascii_case(raw))
+        {
+            return None;
+        }
+        let authority = raw.parse::<axum::http::uri::Authority>().ok()?;
+        let host = authority.host();
+        let port = if raw.len() == host.len() {
+            if tls.is_some() {
+                443
+            } else {
+                80
+            }
+        } else {
+            authority.port_u16()?
+        };
+        if port != bound.port() {
+            return None;
+        }
+        let name = host
+            .strip_prefix('[')
+            .and_then(|h| h.strip_suffix(']'))
+            .unwrap_or(host);
+        let ip = name.parse::<IpAddr>().ok();
+        let local = request
+            .extensions()
+            .get::<LocalIp>()
+            .map_or(bound.ip(), |v| v.0);
+        if ip == Some(local) || (local.is_loopback() && name.eq_ignore_ascii_case("localhost")) {
+            return Some(());
+        }
+        let (web, sans) = tls.as_ref()?;
+        if sans.iter().any(|n| n.eq_ignore_ascii_case(name)) {
+            return Some(());
+        }
+        // The provisioner can publish a new domain after the router starts.
+        let setup = web.setup.read().ok()?;
+        setup["names"]
+            .as_array()?
+            .iter()
+            .any(|n| n.as_str().is_some_and(|n| n.eq_ignore_ascii_case(name)))
+            .then_some(())
+    };
+    app.layer(axum::middleware::from_fn(
+        move |req: axum::extract::Request, next: axum::middleware::Next| {
+            let valid = allowed(&req).is_some();
+            async move {
+                if valid {
+                    next.run(req).await
+                } else {
+                    StatusCode::MISDIRECTED_REQUEST.into_response()
+                }
+            }
+        },
+    ))
+}
 
 pub const COOKIE: &str = "burrata_session";
 pub const CSRF_HEADER: &str = "x-burrata-request";
@@ -96,12 +172,69 @@ struct Invite {
     reusable: bool,
 }
 
+/// Failed redemptions from one peer.
+#[derive(Default)]
+struct PeerFailures {
+    failures: VecDeque<Instant>,
+    locked_until: Option<Instant>,
+}
+
 #[derive(Default)]
 struct InviteState {
     invites: Vec<Invite>,
-    failures: VecDeque<Instant>,
-    locked_until: Option<Instant>,
+    /// Per-peer budgets: one device guessing codes locks only itself.
+    peers: HashMap<Option<IpAddr>, PeerFailures>,
+    /// Aggregate guessing limit across every peer.
+    global_failures: VecDeque<Instant>,
+    global_locked_until: Option<Instant>,
     open_guest_until: Option<Instant>,
+}
+
+/// Peers tracked at once (bounded state under a flood of sources).
+const MAX_TRACKED_PEERS: usize = 512;
+/// Failed redemptions allowed per window across all peers before everyone locks.
+const MAX_GLOBAL_FAILURES: usize = 64;
+
+/// The transport address of the connection a request arrived on, attached by
+/// the TLS accept loops. IPv6 peers are keyed by their /64.
+#[derive(Debug, Clone, Copy)]
+pub struct PeerAddr(pub IpAddr);
+
+/// Extractor: the peer's rate-limit key, `None` for the loopback listener.
+pub struct Peer(pub Option<IpAddr>);
+
+impl<S: Send + Sync> axum::extract::FromRequestParts<S> for Peer {
+    type Rejection = std::convert::Infallible;
+    async fn from_request_parts(
+        parts: &mut axum::http::request::Parts,
+        _: &S,
+    ) -> Result<Self, Self::Rejection> {
+        let ip = parts
+            .extensions
+            .get::<PeerAddr>()
+            .map(|peer| peer.0)
+            .or_else(|| {
+                parts
+                    .extensions
+                    .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+                    .map(|info| info.0.ip())
+            });
+        Ok(Peer(ip.map(peer_key)))
+    }
+}
+
+fn peer_key(ip: IpAddr) -> IpAddr {
+    match ip {
+        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+            Some(v4) => IpAddr::V4(v4),
+            None => {
+                let mut octets = v6.octets();
+                octets[8..].fill(0);
+                IpAddr::V6(octets.into())
+            }
+        },
+        v4 => v4,
+    }
 }
 
 /// One-time codes (in memory: a restart voids them).
@@ -109,13 +242,26 @@ struct InviteState {
 pub struct Invitations(Mutex<InviteState>);
 
 fn random_code() -> String {
+    use ring::rand::SecureRandom;
+    let rng = ring::rand::SystemRandom::new();
+    code_from_bytes(|| {
+        let mut byte = [0u8; 1];
+        // A failing system RNG must never yield a predictable code.
+        rng.fill(&mut byte).expect("system random source");
+        byte[0]
+    })
+}
+
+/// Sample a code from `next_byte` with rejection sampling: only bytes below
+/// the largest multiple of the alphabet size are used, so every symbol is
+/// equally likely and no byte carries fixed (UUID version/variant) bits.
+fn code_from_bytes(mut next_byte: impl FnMut() -> u8) -> String {
+    let limit = CODE_ALPHABET.len() * (256 / CODE_ALPHABET.len());
     let mut code = String::with_capacity(CODE_LEN);
     while code.len() < CODE_LEN {
-        for byte in Uuid::new_v4().as_bytes() {
-            // Reject the biased tail so every symbol is equally likely.
-            if (*byte as usize) < CODE_ALPHABET.len() * 8 && code.len() < CODE_LEN {
-                code.push(CODE_ALPHABET[*byte as usize % CODE_ALPHABET.len()] as char);
-            }
+        let byte = next_byte() as usize;
+        if byte < limit {
+            code.push(CODE_ALPHABET[byte % CODE_ALPHABET.len()] as char);
         }
     }
     code
@@ -180,6 +326,22 @@ impl Invitations {
         self.lock().open_guest_until = None;
     }
 
+    /// Only a deliberate toggle may renew or close the current window.
+    pub fn update_guest_access(&self, change: Option<bool>, ttl: Duration, now: Instant) {
+        match change {
+            Some(true) => self.open_guest_access(ttl, now),
+            Some(false) => self.close_guest_access(),
+            None => {}
+        }
+    }
+
+    pub fn guest_expiry(&self) -> Option<u64> {
+        self.lock()
+            .open_guest_until?
+            .checked_duration_since(Instant::now())
+            .map(|left| now_unix() + left.as_secs())
+    }
+
     pub fn guest_open(&self, now: Instant) -> bool {
         self.lock()
             .open_guest_until
@@ -191,9 +353,26 @@ impl Invitations {
     }
 
     pub fn redeem_at(&self, text: &str, now: Instant) -> Result<Role, RedeemError> {
+        self.redeem_from(None, text, now)
+    }
+
+    /// Redeem a code on behalf of `peer`. Wrong codes count against that peer
+    /// (and the aggregate limit), so one noisy source cannot lock out others.
+    pub fn redeem_from(
+        &self,
+        peer: Option<IpAddr>,
+        text: &str,
+        now: Instant,
+    ) -> Result<Role, RedeemError> {
         let code = normalize_code(text);
         let mut state = self.lock();
-        if state.locked_until.is_some_and(|until| until > now) {
+        if state.global_locked_until.is_some_and(|until| until > now)
+            || state
+                .peers
+                .get(&peer)
+                .and_then(|p| p.locked_until)
+                .is_some_and(|until| until > now)
+        {
             return Err(RedeemError::Locked);
         }
         state.invites.retain(|invite| invite.expires > now);
@@ -210,17 +389,37 @@ impl Invitations {
                 Ok(role)
             }
             None => {
-                state.failures.push_back(now);
-                while state
-                    .failures
-                    .front()
-                    .is_some_and(|at| now.duration_since(*at) > FAILURE_WINDOW)
-                {
-                    state.failures.pop_front();
+                let recent = |at: &Instant| now.duration_since(*at) <= FAILURE_WINDOW;
+                state.global_failures.retain(recent);
+                state.global_failures.push_back(now);
+                if state.global_failures.len() >= MAX_GLOBAL_FAILURES {
+                    state.global_locked_until = Some(now + LOCKOUT);
+                    state.global_failures.clear();
+                    return Err(RedeemError::Locked);
                 }
-                if state.failures.len() >= MAX_FAILURES {
-                    state.locked_until = Some(now + LOCKOUT);
-                    state.failures.clear();
+                if state.peers.len() >= MAX_TRACKED_PEERS && !state.peers.contains_key(&peer) {
+                    state.peers.retain(|_, p| {
+                        p.locked_until.is_some_and(|until| until > now)
+                            || p.failures.iter().any(recent)
+                    });
+                    if state.peers.len() >= MAX_TRACKED_PEERS {
+                        // Still full of live entries: drop the quietest one.
+                        let quietest = state
+                            .peers
+                            .iter()
+                            .min_by_key(|(_, p)| p.failures.back().copied())
+                            .map(|(key, _)| *key);
+                        if let Some(key) = quietest {
+                            state.peers.remove(&key);
+                        }
+                    }
+                }
+                let entry = state.peers.entry(peer).or_default();
+                entry.failures.retain(recent);
+                entry.failures.push_back(now);
+                if entry.failures.len() >= MAX_FAILURES {
+                    entry.locked_until = Some(now + LOCKOUT);
+                    entry.failures.clear();
                     return Err(RedeemError::Locked);
                 }
                 Err(RedeemError::Invalid)
@@ -263,6 +462,9 @@ impl Web {
         devices: Arc<TokenStore>,
         remote_manage: bool,
     ) -> Arc<Self> {
+        devices.expire_legacy_browser_sessions(chrono::Duration::seconds(
+            OWNER_SESSION.as_secs() as i64
+        ));
         let data_dir_for_key = data_dir.clone();
         let url_key = crate::secrets::url_hmac_key(&data_dir_for_key).unwrap_or_else(|_| {
             // No writable secrets directory: sign with a per-process key
@@ -325,13 +527,44 @@ impl Web {
         value
     }
 
+    /// The unauthenticated view of [`Web::setup`]: stable fields only. Attempt
+    /// details (file paths, provisioning errors, command output) and
+    /// free-form warnings stay on the trusted surfaces (`setup`).
+    pub fn public_setup(&self) -> Value {
+        let mut value = self.setup();
+        if let Some(map) = value.as_object_mut() {
+            if let Some(attempts) = map.get_mut("attempts").and_then(Value::as_array_mut) {
+                for attempt in attempts {
+                    if let Some(attempt) = attempt.as_object_mut() {
+                        attempt.remove("detail");
+                    }
+                }
+            }
+            if let Some(warnings) = map.get_mut("warnings").and_then(Value::as_array_mut) {
+                warnings.retain(|warning| {
+                    warning
+                        .as_str()
+                        .is_some_and(|text| text.starts_with("allowPlainHttp is on"))
+                });
+            }
+        }
+        value
+    }
+
     /// The address to open in a browser: the chain's own URL (Tailscale,
-    /// domain, built-in CA name) once known, else the first advertised one.
+    /// domain, built-in CA name) once known. A pinned native URL is not a browser fallback.
     pub fn primary_url(&self) -> Option<String> {
-        self.setup()["url"]
-            .as_str()
-            .map(str::to_owned)
-            .or_else(|| self.urls().into_iter().next())
+        self.browser_endpoint().0
+    }
+
+    pub(crate) fn browser_endpoint(&self) -> (Option<String>, bool) {
+        let setup = self.setup();
+        let url = match setup["state"].as_str() {
+            Some("ready" | "needsTrust") => setup["url"].as_str().map(str::to_owned),
+            Some("loopback") => self.urls().into_iter().next(),
+            _ => None,
+        };
+        (url, setup["state"] == "pending")
     }
 
     pub fn set_urls(&self, urls: Vec<String>) {
@@ -358,7 +591,7 @@ impl Web {
         )
     }
 
-    fn owner_tier(&self) -> Tier {
+    pub(crate) fn owner_tier(&self) -> Tier {
         if self.remote_manage {
             Tier::Manage
         } else {
@@ -366,19 +599,36 @@ impl Web {
         }
     }
 
+    /// Mint a durable native-app device token (no expiry; revoked from device
+    /// management). Browser sessions use [`Web::mint_session`], which expires.
+    pub fn mint_native_device(&self, label: &str) -> Result<(Device, String), String> {
+        let suffix = &Uuid::new_v4().simple().to_string()[..6];
+        let (info, token) = self
+            .devices
+            .create(&owner_name(label, suffix), self.owner_tier())?;
+        Ok((
+            Device {
+                id: info.id,
+                name: info.name,
+                tier: info.tier,
+            },
+            token,
+        ))
+    }
+
     /// Mint a browser session token for `role`; returns (token, max-age).
+    /// Every browser session carries the deadline its cookie has.
     pub fn mint_session(&self, role: Role, label: &str) -> Result<(Device, String, u64), String> {
         let suffix = &Uuid::new_v4().simple().to_string()[..6];
         match role {
             Role::Owner => {
-                let label: String = label.chars().filter(|c| !c.is_control()).take(32).collect();
-                let label = label.trim();
-                let name = if label.is_empty() {
-                    format!("Browser {suffix}")
-                } else {
-                    format!("{label} {suffix}")
-                };
-                let (info, token) = self.devices.create(&name, self.owner_tier())?;
+                let expires =
+                    Utc::now() + chrono::Duration::seconds(OWNER_SESSION.as_secs() as i64);
+                let (info, token) = self.devices.create_expiring(
+                    &owner_name(label, suffix),
+                    self.owner_tier(),
+                    Some(expires),
+                )?;
                 Ok((
                     Device {
                         id: info.id,
@@ -426,6 +676,16 @@ impl Web {
                 ))
             }
         }
+    }
+}
+
+fn owner_name(label: &str, suffix: &str) -> String {
+    let label: String = label.chars().filter(|c| !c.is_control()).take(32).collect();
+    let label = label.trim();
+    if label.is_empty() {
+        format!("Browser {suffix}")
+    } else {
+        format!("{label} {suffix}")
     }
 }
 
@@ -480,6 +740,26 @@ pub(crate) fn same_origin(headers: &HeaderMap) -> bool {
         }
         _ => false,
     }
+}
+
+/// Browser mutations: an `Origin` must be present and be exactly this server's
+/// origin (authority and, when the listener's scheme is known, scheme).
+/// Absent, `null` or opaque origins are refused.
+pub(crate) fn same_origin_strict(headers: &HeaderMap, secure: Option<bool>) -> bool {
+    let Some(origin) = headers.get(header::ORIGIN) else {
+        return false;
+    };
+    if let Some(secure) = secure {
+        let scheme = origin
+            .to_str()
+            .ok()
+            .and_then(|text| url::Url::parse(text).ok())
+            .map(|url| url.scheme().to_owned());
+        if scheme.as_deref() != Some(if secure { "https" } else { "http" }) {
+            return false;
+        }
+    }
+    same_origin(headers)
 }
 
 fn set_cookie(token: &str, secure: bool, max_age: u64) -> HeaderValue {
@@ -548,7 +828,7 @@ pub fn router(
 /// The setup screen's data: which TLS option the daemon picked and the one
 /// step (if any) the user still has to do. No secrets.
 async fn setup(State(state): State<WebState>) -> Response {
-    let mut response = json_response(StatusCode::OK, state.web.setup());
+    let mut response = json_response(StatusCode::OK, state.web.public_setup());
     response
         .headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
@@ -583,19 +863,20 @@ async fn ca_certificate(State(state): State<WebState>) -> Response {
         .expect("static response parts")
 }
 
-/// "Allow only the LAN" for the opt-in plain-HTTP listener.
-pub async fn lan_only(
+/// "Allow only this machine" for the opt-in plain-HTTP listener: a cleartext
+/// pairing code or token on a LAN is readable by anyone on it.
+pub async fn loopback_only(
     axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<std::net::SocketAddr>,
     request: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> Response {
-    if crate::chain::is_lan_peer(peer.ip()) {
+    if peer.ip().to_canonical().is_loopback() {
         next.run(request).await
     } else {
         error_response(
             StatusCode::FORBIDDEN,
-            "LAN_ONLY",
-            "plain HTTP is only served to the local network",
+            "LOOPBACK_ONLY",
+            "plain HTTP is only served to this machine; use HTTPS",
         )
     }
 }
@@ -656,7 +937,7 @@ struct PairBody {
     client: Option<String>,
 }
 
-fn browser_request_ok(headers: &HeaderMap) -> Result<(), Response> {
+fn browser_request_ok(headers: &HeaderMap, secure: bool) -> Result<(), Response> {
     if !csrf_header_present(headers) {
         return Err(error_response(
             StatusCode::FORBIDDEN,
@@ -664,7 +945,7 @@ fn browser_request_ok(headers: &HeaderMap) -> Result<(), Response> {
             "send the X-Burrata-Request: 1 header",
         ));
     }
-    if !same_origin(headers) {
+    if !same_origin_strict(headers, Some(secure)) {
         return Err(error_response(
             StatusCode::FORBIDDEN,
             "ORIGIN_MISMATCH",
@@ -676,10 +957,11 @@ fn browser_request_ok(headers: &HeaderMap) -> Result<(), Response> {
 
 async fn pair(
     State(state): State<WebState>,
+    Peer(peer): Peer,
     headers: HeaderMap,
     body: Result<Json<PairBody>, axum::extract::rejection::JsonRejection>,
 ) -> Response {
-    if let Err(refusal) = browser_request_ok(&headers) {
+    if let Err(refusal) = browser_request_ok(&headers, state.secure) {
         return refusal;
     }
     let Ok(Json(body)) = body else {
@@ -693,7 +975,7 @@ async fn pair(
     let generation = party.generation();
     let now = Instant::now();
     let role = match body.code.as_deref().filter(|code| !code.trim().is_empty()) {
-        Some(code) => match state.web.invites.redeem_at(code, now) {
+        Some(code) => match state.web.invites.redeem_from(peer, code, now) {
             Ok(role) => role,
             Err(RedeemError::Locked) => {
                 return error_response(
@@ -773,6 +1055,7 @@ struct DeviceBody {
 /// OS keyring) instead of a cookie. Guest codes are for browsers only.
 async fn pair_device(
     State(state): State<WebState>,
+    Peer(peer): Peer,
     body: Result<Json<DeviceBody>, axum::extract::rejection::JsonRejection>,
 ) -> Response {
     let Ok(Json(body)) = body else {
@@ -789,7 +1072,7 @@ async fn pair_device(
             "enter the pairing code",
         );
     };
-    match state.web.invites.redeem_at(code, Instant::now()) {
+    match state.web.invites.redeem_from(peer, code, Instant::now()) {
         Ok(Role::Owner) => {}
         Ok(Role::Guest | Role::Party) => {
             return error_response(
@@ -813,9 +1096,9 @@ async fn pair_device(
             )
         }
     }
-    let (device, token, _) = match state
+    let (device, token) = match state
         .web
-        .mint_session(Role::Owner, body.name.as_deref().unwrap_or("Burrata app"))
+        .mint_native_device(body.name.as_deref().unwrap_or("Burrata app"))
     {
         Ok(minted) => minted,
         Err(message) => {
@@ -840,16 +1123,27 @@ async fn pair_device(
 }
 
 async fn logout(State(state): State<WebState>, headers: HeaderMap) -> Response {
-    if let Err(refusal) = browser_request_ok(&headers) {
+    if let Err(refusal) = browser_request_ok(&headers, state.secure) {
         return refusal;
     }
     // Only a cookie session logs out (a bearer token is not ours to revoke).
+    let mut revoked = true;
     if !headers.contains_key(header::AUTHORIZATION) && session_cookie(&headers).is_some() {
         if let Some(device) = state.remote.device(&headers) {
-            let _ = state.web.devices.revoke(&device.id);
+            revoked = state.web.devices.revoke(&device.id).is_ok();
         }
     }
-    let mut response = json_response(StatusCode::OK, json!({"loggedOut":true}));
+    // The cookie is always cleared. A revocation that could not be written is
+    // reported (the server keeps retrying it) instead of claiming success.
+    let mut response = if revoked {
+        json_response(StatusCode::OK, json!({"loggedOut":true}))
+    } else {
+        error_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "REVOCATION_PENDING",
+            "signed out here, but the server could not save the revocation yet; it will retry",
+        )
+    };
     response
         .headers_mut()
         .insert(header::SET_COOKIE, clear_cookie(state.secure));
@@ -862,7 +1156,7 @@ struct InvitationBody {
     role: String,
     ttl_seconds: Option<u64>,
     #[serde(default)]
-    network_wide: bool,
+    network_wide: Option<bool>,
 }
 
 async fn create_invitation(
@@ -907,7 +1201,7 @@ async fn create_invitation(
             "ttlSeconds must be positive",
         );
     }
-    if body.network_wide && role != Role::Guest {
+    if body.network_wide == Some(true) && role != Role::Guest {
         return error_response(
             StatusCode::BAD_REQUEST,
             "INVALID_ARGUMENT",
@@ -919,10 +1213,13 @@ async fn create_invitation(
         .web
         .invites
         .issue_at(role, ttl, role == Role::Guest, now);
-    if body.network_wide {
-        state.web.invites.open_guest_access(ttl, now);
+    if role == Role::Guest {
+        state
+            .web
+            .invites
+            .update_guest_access(body.network_wide, ttl, now);
     }
-    let urls = state.web.urls();
+    let urls: Vec<_> = state.web.primary_url().into_iter().collect();
     json_response(
         StatusCode::OK,
         json!({
@@ -931,7 +1228,7 @@ async fn create_invitation(
             "display": display_code(&code),
             "expiresInSeconds": ttl.as_secs(),
             "singleUse": role == Role::Owner,
-            "networkWide": body.network_wide,
+            "networkWide": state.web.invites.guest_open(now),
             // Opening a URL with the fragment pairs without typing.
             "links": urls.iter().map(|url| format!("{url}/#pair={code}")).collect::<Vec<_>>(),
             "appLink": (role == Role::Owner).then(|| state.web.app_link(&code)),
@@ -979,7 +1276,7 @@ fn reader_for_post(state: &WebState, headers: &HeaderMap) -> Result<(), Response
         ));
     }
     if !headers.contains_key(header::AUTHORIZATION) && session_cookie(headers).is_some() {
-        browser_request_ok(headers)?;
+        browser_request_ok(headers, state.secure)?;
     }
     Ok(())
 }
@@ -1498,6 +1795,25 @@ mod tests {
     }
 
     #[test]
+    fn pending_browser_setup_does_not_offer_a_native_ip_as_a_browser_url() {
+        let dir = tempfile::tempdir().unwrap();
+        let devices = Arc::new(TokenStore::open(dir.path()).unwrap());
+        let web = Web::new(None, dir.path().to_owned(), devices, false);
+        web.set_urls(vec!["https://192.168.1.3:8787".into()]);
+        assert_eq!(web.browser_endpoint(), (None, true));
+        web.set_setup(crate::chain::ChainStatus {
+            state: "ready".into(),
+            url: Some("https://share.example:8787".into()),
+            ..Default::default()
+        });
+        assert_eq!(
+            web.browser_endpoint(),
+            (Some("https://share.example:8787".into()), false)
+        );
+        assert!(web.app_link("EXAMPLE").contains("192.168.1.3"));
+    }
+
+    #[test]
     fn codes_are_single_use_expire_and_lock() {
         let invites = Invitations::default();
         let now = Instant::now();
@@ -1523,6 +1839,30 @@ mod tests {
         assert_eq!(invites.redeem_at(&guest, now), Err(RedeemError::Locked));
         let after = now + LOCKOUT + Duration::from_secs(1);
         assert_eq!(invites.redeem_at(&guest, after), Ok(Role::Guest));
+    }
+
+    #[test]
+    fn code_sampling_rejects_the_biased_tail_and_uses_every_byte() {
+        // 31 symbols: bytes 0..=247 are used, 248..=255 are rejected.
+        let mut bytes = vec![255u8, 248, 247, 0, 31, 62, 1, 2, 3, 4].into_iter();
+        let code = code_from_bytes(|| bytes.next().unwrap());
+        assert_eq!(code.len(), CODE_LEN);
+        let at = |i: usize| CODE_ALPHABET[i] as char;
+        assert_eq!(
+            code,
+            [
+                at(247 % 31),
+                at(0),
+                at(0),
+                at(0),
+                at(1),
+                at(2),
+                at(3),
+                at(4)
+            ]
+            .iter()
+            .collect::<String>()
+        );
     }
 
     #[test]

@@ -19,6 +19,7 @@ pub mod embedded;
 pub mod hooks;
 pub mod hosts;
 pub mod http;
+pub mod net_policy;
 pub mod party;
 pub mod playback;
 pub mod remote;
@@ -635,6 +636,7 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         .await
         .map_err(|error| format!("cannot listen on {local_bind}: {error}"))?;
     let addr = listener.local_addr().map_err(|error| error.to_string())?;
+    let app = web::guard_host(app, addr, None);
     let (shutdown, mut stop) = watch::channel(false);
 
     let mut network_addr = None;
@@ -658,8 +660,15 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         let remote_app = remote_http::router(bus.clone(), remote_state.clone())
             .merge(web::router(web.clone(), remote_state.clone(), None, true))
             .layer(axum::middleware::from_fn(version::negotiate));
+        let remote_app = web::guard_host(
+            remote_app,
+            bound,
+            Some((web.clone(), advertised_sans.clone())),
+        );
         if config.chain.allow_plain_http {
-            let ip = config.listen.ip();
+            // Cleartext carries pairing codes and tokens: loopback only, never
+            // the network interface the HTTPS listener uses.
+            let ip = std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST);
             let explicit = config.chain.plain_http_port;
             // Unset: listen port + 1, or an ephemeral port when that is
             // impossible (ephemeral listen port, or the neighbour is taken).
@@ -682,7 +691,9 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
             let plain_app = remote_http::router(bus.clone(), remote_state.clone())
                 .merge(web::router(web.clone(), remote_state.clone(), None, false))
                 .layer(axum::middleware::from_fn(version::negotiate))
-                .layer(axum::middleware::from_fn(web::lan_only));
+                .layer(axum::middleware::from_fn(web::loopback_only));
+            let plain_app =
+                web::guard_host(plain_app, plain_http_addr.expect("bound listener"), None);
             let mut plain_stop = stop.clone();
             let plain_grace = stop.clone();
             plain_server = Some(async move {

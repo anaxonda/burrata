@@ -263,6 +263,11 @@ async fn completed_batch_file_is_confined_and_copied_into_staging() {
     let batch_id = "00000000-0000-0000-0000-000000000001";
     let transfer_id = "00000000-0000-0000-0000-000000000002";
     let search_id = "00000000-0000-0000-0000-000000000003";
+    let completed = json!({"batch":{"transfers":[{
+        "id":transfer_id,
+        "state":"Succeeded",
+        "percentComplete":100
+    }]}});
     let temporary = tempfile::tempdir().unwrap();
     let downloads = temporary.path().join("downloads");
     let staging = temporary.path().join("staging");
@@ -284,30 +289,22 @@ async fn completed_batch_file_is_confined_and_copied_into_staging() {
     audio_fixture.extend_from_slice(b"data");
     audio_fixture.extend_from_slice(&data_size.to_le_bytes());
     audio_fixture.resize(audio_fixture.len() + data_size as usize, 0);
-    let completed = batch_directory.join("Night Drive.wav");
-
-    let completed_batch = json!({"batch":{"transfers":[{
-        "id":transfer_id,
-        "state":"Succeeded",
-        "percentComplete":100
-    }]}});
     let submissions = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let app = Router::new()
         .route(
             "/api/v0/transfers/downloads/batches",
             post({
                 let submissions = submissions.clone();
-                let path = completed.clone();
+                let destination = batch_directory.join("Night Drive.wav");
                 let audio = audio_fixture.clone();
                 move || {
-                    let first = submissions.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0;
-                    let path = path.clone();
+                    submissions.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    let destination = destination.clone();
                     let audio = audio.clone();
                     async move {
-                        // A pre-existing completed file would skip the initial enqueue.
-                        if first {
-                            tokio::fs::write(path, audio).await.unwrap();
-                        }
+                        // An already completed file skips submission. Model the
+                        // first transfer arriving as a result of the POST.
+                        tokio::fs::write(destination, audio).await.unwrap();
                         Json(json!({"batch":{"transfers":[{"id":transfer_id}]}}))
                     }
                 }
@@ -315,9 +312,12 @@ async fn completed_batch_file_is_confined_and_copied_into_staging() {
         )
         .route(
             "/api/v0/transfers/downloads/batches/{id}",
-            get(move || {
-                let batch = completed_batch.clone();
-                async move { Json(batch) }
+            get({
+                let completed = completed.clone();
+                move || {
+                    let completed = completed.clone();
+                    async move { Json(completed) }
+                }
             }),
         );
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -405,9 +405,10 @@ async fn completed_batch_file_is_confined_and_copied_into_staging() {
     let store = crate::storage_open::open_store(&recovery_db).unwrap();
     let recovered = store.get_job(batch_id).unwrap();
     assert_eq!(recovered.state, "interrupted");
-    // Keep the completed slskd file as a verified recovery copy until
-    // a separate purge. Restart must reuse it without a second transfer.
-    assert_eq!(tokio::fs::read(&completed).await.unwrap(), audio_fixture);
+    // Staging is a verified copy. Recovery must reuse the committed
+    // transfer without consuming or recreating the peer's original.
+    let original = batch_directory.join("Night Drive.wav");
+    assert_eq!(tokio::fs::read(&original).await.unwrap(), audio_fixture);
     let recovered_path = wait_for_batch_file(
         &client,
         batch_id,
@@ -420,12 +421,12 @@ async fn completed_batch_file_is_confined_and_copied_into_staging() {
     )
     .await
     .unwrap();
-    assert!(recovered_path.starts_with(&staging));
-    assert_eq!(tokio::fs::read(&completed).await.unwrap(), audio_fixture);
+    assert_eq!(recovered_path, path);
     assert_eq!(
-        tokio::fs::read(recovered_path).await.unwrap(),
+        tokio::fs::read(&recovered_path).await.unwrap(),
         audio_fixture
     );
+    assert_eq!(tokio::fs::read(&original).await.unwrap(), audio_fixture);
     assert_eq!(submissions.load(std::sync::atomic::Ordering::SeqCst), 1);
 
     // Exercise the real publication and persistence path after the peer

@@ -384,7 +384,10 @@ pub fn run_web_command(data_dir: &Path, command: &str, args: &[String]) -> Resul
             "no daemon is running on this data directory; start burrata-daemon first".into(),
         );
     };
-    let mut body = json!({"role":role,"networkWide":network_wide});
+    let mut body = json!({"role":role});
+    if network_wide {
+        body["networkWide"] = json!(true);
+    }
     if let Some(ttl) = ttl {
         body["ttlSeconds"] = json!(ttl);
     }
