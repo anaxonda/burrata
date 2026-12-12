@@ -31,7 +31,9 @@ need_disk() { [ "$(free_gb)" -ge 5 ] || { echo "android-run: under 5 GB free, st
 
 cmd_build() {
   need_disk
-  ( cd "$root/android-shell" && nice -n 15 npx --no-install tauri android build --debug --apk --target aarch64 )
+  # Memory guard: wait until >= 4 GB is available; all builds go through the 2-slot heavy queue.
+  while [ "$(free -m | awk '/^Mem:/{print $7}')" -lt 4096 ]; do echo "android-run: waiting for 4 GB free memory"; sleep 20; done
+  ( cd "$root/android-shell" && CARGO_BUILD_JOBS=2 "$root/scripts/dev/heavy" nice -n 15 npx --no-install tauri android build --debug --apk --target aarch64 )
 }
 cmd_install() { adb_ install -r "$apk" | tail -1; }
 cmd_launch() {
