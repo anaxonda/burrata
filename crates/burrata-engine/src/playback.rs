@@ -231,8 +231,12 @@ async fn wait_for_preload_retry(
     remaining: impl Fn() -> Option<Option<f64>>,
 ) -> bool {
     loop {
-        let Some(position_left) = remaining() else {return false};
-        let until = handoff.saturating_duration_since(tokio::time::Instant::now()).as_secs_f64();
+        let Some(position_left) = remaining() else {
+            return false;
+        };
+        let until = handoff
+            .saturating_duration_since(tokio::time::Instant::now())
+            .as_secs_f64();
         match preload_retry_decision(position_left, until) {
             PreloadRetry::Now => return true,
             PreloadRetry::Skip => return false,
@@ -7353,14 +7357,20 @@ impl PlaybackService {
             // inside the original handoff deadline and owner.
             if let (Err(error), PreloadResolution::Scheduled { .. }) = (&resolved, preparation) {
                 if preload_failure_is_transient(error) {
-                    let retry = wait_for_preload_retry(handoff, &mut updates, cancel.clone(), || {
-                        let state = service.inner.state.lock().unwrap();
-                        if !preload_preparation_is_current(&state, &owner) || state.manual_fade.is_some() {
-                            return None;
-                        }
-                        Some((state.duration.is_finite() && state.duration > 0.)
-                            .then(|| state.duration - state.position))
-                    }).await;
+                    let retry =
+                        wait_for_preload_retry(handoff, &mut updates, cancel.clone(), || {
+                            let state = service.inner.state.lock().unwrap();
+                            if !preload_preparation_is_current(&state, &owner)
+                                || state.manual_fade.is_some()
+                            {
+                                return None;
+                            }
+                            Some(
+                                (state.duration.is_finite() && state.duration > 0.)
+                                    .then(|| state.duration - state.position),
+                            )
+                        })
+                        .await;
                     if retry {
                         trace.event("next_preparation_retry", "other", json!({}));
                         resolved = burrata_providers::playback_sources::resolve_for_preload_until(
@@ -9436,12 +9446,17 @@ fn restore_needs_no_resolution(state: &mut State, paused: bool) -> bool {
     if settle_restored_track_end(state) {
         return true;
     }
-    if !paused { return false; }
+    if !paused {
+        return false;
+    }
     let range = state.track().and_then(|track| track.playback_range.clone());
     state.offset = range.as_ref().map_or(0., |r| r.start_time);
     state.end = range.as_ref().map(|r| r.end_time);
     state.duration_verified = range.is_some();
-    state.duration = range.map_or_else(|| state.track().and_then(|t| t.duration_seconds).unwrap_or(0.), |r| r.end_time - r.start_time);
+    state.duration = range.map_or_else(
+        || state.track().and_then(|t| t.duration_seconds).unwrap_or(0.),
+        |r| r.end_time - r.start_time,
+    );
     if !defer_paused_radio_restore(state, true) {
         state.status = "paused".into();
         state.message = "Paused".into();
@@ -12995,8 +13010,15 @@ mod tests {
         let (mut state, owner, cancel) = preparation_fixture();
         let (_tx, mut updates) = watch::channel(Value::Null);
         let start = tokio::time::Instant::now();
-        let retry = wait_for_preload_retry(start + Duration::from_secs(20), &mut updates, cancel, || Some(Some(20.)));
-        assert!(!tokio::time::timeout(Duration::from_secs(18), retry).await.unwrap());
+        let retry = wait_for_preload_retry(
+            start + Duration::from_secs(20),
+            &mut updates,
+            cancel,
+            || Some(Some(20.)),
+        );
+        assert!(!tokio::time::timeout(Duration::from_secs(18), retry)
+            .await
+            .unwrap());
         assert_eq!(start.elapsed(), Duration::from_secs(17));
         finish_preload_resolution::<()>(&mut state, &owner, Err("timeout".into()));
         assert!(state.preload_cancel.is_none());
@@ -16492,7 +16514,10 @@ mod tests {
             mid.queue[0].provider = provider.into();
             mid.position = 30.;
             assert!(restore_needs_no_resolution(&mut mid, true));
-            assert_eq!(mid.resume_target().0, if provider == "radio" {0.} else {30.});
+            assert_eq!(
+                mid.resume_target().0,
+                if provider == "radio" { 0. } else { 30. }
+            );
             assert!(!restore_needs_no_resolution(&mut mid, false));
         }
     }

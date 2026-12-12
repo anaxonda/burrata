@@ -3511,7 +3511,9 @@ exit "$status"
     #[tokio::test]
     async fn a_valid_ping_body_after_deadline_cannot_win() {
         let dir = tempfile::tempdir().unwrap();
-        let manager = helper_test_manager(dir.path(), r#"import http.server, sys, time
+        let manager = helper_test_manager(
+            dir.path(),
+            r#"import http.server, sys, time
 class Handler(http.server.BaseHTTPRequestHandler):
  def do_GET(self):
   self.send_response(200)
@@ -3520,7 +3522,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
   self.wfile.write(b'{"version":"2.0.2"}')
 with http.server.HTTPServer(('127.0.0.1', int(sys.argv[2])), Handler) as server:
  server.handle_request()
-"#);
+"#,
+        );
         let started = std::time::Instant::now();
         let error = manager
             .ensure_provider_with_limits(|_| std::future::ready(Ok(())), Duration::from_millis(700))

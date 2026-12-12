@@ -157,7 +157,12 @@ fn negative_key(request: &AlbumRequest) -> String {
     format!(
         "{}|none{MAPPING_VERSION}|{}|{:?}|{:?}|{:?}|{}|{:?}|{durations}",
         album_key(request),
-        request.position, request.performer, request.title, request.versions, request.duration, request.total
+        request.position,
+        request.performer,
+        request.title,
+        request.versions,
+        request.duration,
+        request.total
     )
 }
 
@@ -181,7 +186,8 @@ fn same_title(request: &str, listed: &str) -> bool {
 fn versions(track: &Track) -> Vec<String> {
     use burrata_core::recording_identity::{canonical_version_key, parse_recording_text};
     let parsed = parse_recording_text(&track.title);
-    let mut labels: Vec<_> = parsed.semantic_versions()
+    let mut labels: Vec<_> = parsed
+        .semantic_versions()
         .chain(track.version.as_deref())
         .map(canonical_version_key)
         .filter(|key| !key.is_empty())
@@ -192,7 +198,11 @@ fn versions(track: &Track) -> Vec<String> {
 }
 
 fn row_artist(track: &Track) -> &str {
-    if track.provenance["inheritedArtist"] == true { "" } else { &track.artist }
+    if track.provenance["inheritedArtist"] == true {
+        ""
+    } else {
+        &track.artist
+    }
 }
 
 fn row_artist_agrees(request_artist: &str, row_artist: &str) -> bool {
