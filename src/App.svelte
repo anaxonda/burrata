@@ -6379,7 +6379,8 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       }
       if (!choices.length) {
         // Spotify could not resolve the artist: a single strong exact-name MusicBrainz match opens directly.
-        const sole = soleExactArtistMatch((await searchArtists(track.artist.trim(), 1).catch(() => null))?.results, track.artist);
+        const page = await searchArtists(track.artist.trim(), 1).catch(() => null);
+        const sole = page && !page.hasMore ? soleExactArtistMatch(page.results, track.artist) : null;
         if (!isCurrent()) return;
         if (sole) {
           spotifyArtistRetryTrackId = "";

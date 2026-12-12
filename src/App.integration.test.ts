@@ -5342,14 +5342,21 @@ describe("saved recording navigation", () => {
     expect(notice).toContain("Catalog lookup failed");expect(notice).not.toContain("private.invalid");expect(notice).not.toContain("secret-token");
   });
 
-  it("opens a Spotify track's exact single-artist credit at Spotify and preserves the search route", async () => {
-    const artistId = "aaaaaaaaaaaaaaaaaaaaaa";
+  it.each(["catalog", "playlist"])("opens a Spotify track's exact single-artist credit at Spotify and preserves the search route (%s)", async (origin) => {
+    const artistId = origin === "playlist" ? "05l58aTZztZhHZPKDpboWm" : "aaaaaaaaaaaaaaaaaaaaaa";
     const spotifyTrack: Track = { ...savedTrack, id: "spotify:track:cccccccccccccccccccccc", provider: "spotify", providerId: "cccccccccccccccccccccc", artist: "Exact Spotify Artist", title: "Spotify search track", sourceUrl: "https://open.spotify.com/track/cccccccccccccccccccccc", provenance: { catalog: { provider: "spotify", providerId: "cccccccccccccccccccccc", verified: true, artistCount: 1, artists: [{ provider: "spotify", id: artistId, name: "Exact Spotify Artist" }] } } };
+    if (origin === "playlist") {
+      spotifyTrack.id = `spotify:${spotifyTrack.providerId}`;
+      spotifyTrack.artist = "Maria Arnal";
+      spotifyTrack.provenance = { remotePlaylist: true, artistCredits: [
+        { name: spotifyTrack.artist, providerId: artistId, provenance: "remoteProviderStructuredCredits", role: null, joinPhrase: null },
+      ] };
+    }
     const originalCall = mocks.call.getMockImplementation()!;
     mocks.call.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
       if (command === "list_search_sources") return [{ id: "library", name: "Library", kinds: ["track"], enabled: true }, { id: "spotify", name: "Spotify", kinds: ["track", "artist"], enabled: true }];
       if (command === "search_source") return { sourceId: "spotify", complete: true, results: [{ id: spotifyTrack.id, kind: "track", sourceId: "spotify", title: spotifyTrack.title, track: spotifyTrack }] };
-      if (command === "browse_remote_artist") return { artist: { id: artistId, name: "Exact Spotify Artist", url: `https://open.spotify.com/artist/${artistId}`, genres: [] }, albums: [], totalAlbums: 0, topTracksUnavailable: "No tracks" };
+      if (command === "browse_remote_artist") return { artist: { id: artistId, name: spotifyTrack.artist, url: `https://open.spotify.com/artist/${artistId}`, genres: [] }, albums: [], totalAlbums: 0, topTracksUnavailable: "No tracks" };
       return originalCall(command, args);
     });
     const instance = mount(App, { target: document.body }); unmountApp = () => { void unmount(instance); }; await settle();
@@ -5357,6 +5364,7 @@ describe("saved recording navigation", () => {
     await searchDiscovery("Spotify search track", ["spotify"]);
     document.querySelector<HTMLButtonElement>(".compact-track .artist-link")!.click(); await settle();
     expect(mocks.call).toHaveBeenCalledWith("browse_remote_artist", expect.objectContaining({ artistId }));
+    expect(mocks.call.mock.calls.some(([command]) => command === "browse_spotify_track")).toBe(false);
     expect(document.querySelector(".artist-page")).not.toBeNull();
     expect(mocks.call.mock.calls.some(([command]) => command === "search_artists")).toBe(false);
     document.querySelector<HTMLButtonElement>('[aria-label="Go back"]')!.click(); await settle();
