@@ -14104,15 +14104,18 @@ mod tests {
         // discard the only copy.
         assert!(super::keep_staged_after_failure("Cancelled", true, true));
         assert!(!super::keep_staged_after_failure("Cancelled", false, true));
-        assert!(super::keep_staged_after_failure("peer went away", false, false));
+        assert!(super::keep_staged_after_failure(
+            "peer went away",
+            false,
+            false
+        ));
     }
 
     #[tokio::test]
     async fn shutdown_waits_for_a_registered_worker_even_after_it_left_the_active_map() {
         let directory = tempfile::tempdir().unwrap();
-        let store = Arc::new(
-            crate::test_support::open_store(&directory.path().join("w.sqlite")).unwrap(),
-        );
+        let store =
+            Arc::new(crate::test_support::open_store(&directory.path().join("w.sqlite")).unwrap());
         let connections = Arc::new(crate::connections::ConnectionManager::new(store.clone()));
         let sink = crate::test_support::RecordingEventSink::new();
         let manager = AcquisitionManager::new_for_event_test(sink, store, connections);
@@ -14128,7 +14131,10 @@ mod tests {
         let stopper = manager.clone();
         let stopping = tokio::spawn(async move { stopper.shutdown().await });
         tokio::time::sleep(Duration::from_millis(300)).await;
-        assert!(!stopping.is_finished(), "shutdown returned with a live worker");
+        assert!(
+            !stopping.is_finished(),
+            "shutdown returned with a live worker"
+        );
         release.send(()).unwrap();
         stopping.await.unwrap();
         assert!(finished.load(Ordering::SeqCst));

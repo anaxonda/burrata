@@ -266,9 +266,14 @@ impl LibraryConnector {
             None => Vec::new(),
         };
         let delete_originals = staged.is_some() && settings.lidarr.import_mode == ImportMode::Move;
-        let reconciled =
-            reconcile_originals(&self.store, &settings.lidarr, &event.paths, &held, delete_originals)
-                .await;
+        let reconciled = reconcile_originals(
+            &self.store,
+            &settings.lidarr,
+            &event.paths,
+            &held,
+            delete_originals,
+        )
+        .await;
         let note = (!reconciled.kept.is_empty()).then(|| {
             format!(
                 "Lidarr confirmed {} of {} files; the other {} stay in the download folder",
@@ -638,7 +643,10 @@ async fn publish_without_replacing(source: &Path, wanted: &Path) -> Result<PathB
                 }
             }
             Err(error) => {
-                return Err(format!("Could not write to the extras folder: {}", error.kind()))
+                return Err(format!(
+                    "Could not write to the extras folder: {}",
+                    error.kind()
+                ))
             }
         }
     }

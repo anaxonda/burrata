@@ -785,7 +785,11 @@ async fn lidarr_move_setup(held_names: &[&str]) -> MoveSetup {
     let held_dir = env.dir.join("lidarr-library");
     std::fs::create_dir_all(&held_dir).unwrap();
     for name in held_names {
-        let content: &[u8] = if *name == "01.flac" { b"track-one" } else { b"track-two" };
+        let content: &[u8] = if *name == "01.flac" {
+            b"track-one"
+        } else {
+            b"track-two"
+        };
         std::fs::write(held_dir.join(name), content).unwrap();
     }
     let held = held_names.iter().map(|n| held_dir.join(n)).collect();
@@ -806,9 +810,15 @@ async fn a_completed_lidarr_scan_that_imported_one_file_keeps_the_other_original
     event.paths = setup.originals.clone();
     let outcome = setup.env.connector().on_download_finished(event).await;
     assert_eq!(outcome.status, ImportStatus::Available, "{outcome:?}");
-    assert!(!setup.originals[0].exists(), "confirmed original is removed");
+    assert!(
+        !setup.originals[0].exists(),
+        "confirmed original is removed"
+    );
     assert!(setup.originals[1].exists(), "unimported original is kept");
-    assert!(outcome.message.as_deref().unwrap_or("").contains("1 of 2"), "{outcome:?}");
+    assert!(
+        outcome.message.as_deref().unwrap_or("").contains("1 of 2"),
+        "{outcome:?}"
+    );
     assert!(outcome.library_paths.contains(&setup.originals[1]));
     assert!(setup.held_dir.join("01.flac").exists());
 }
@@ -842,7 +852,8 @@ async fn a_confirmed_lidarr_import_moves_the_library_asset_before_the_original_g
 async fn loose_tracks_with_the_same_name_never_overwrite_each_other() {
     let env = env();
     let extras = env.dir.join("extras");
-    env.configure(None, None, extras.to_str().unwrap(), "move").await;
+    env.configure(None, None, extras.to_str().unwrap(), "move")
+        .await;
     std::fs::create_dir_all(&extras).unwrap();
     std::fs::write(extras.join("01 Intro.flac"), b"first album").unwrap();
     let source = env.dir.join("src/01 Intro.flac");
@@ -856,7 +867,10 @@ async fn loose_tracks_with_the_same_name_never_overwrite_each_other() {
     };
     let outcome = env.connector().on_download_finished(event).await;
     assert_eq!(outcome.status, ImportStatus::Available, "{outcome:?}");
-    assert_eq!(std::fs::read(extras.join("01 Intro.flac")).unwrap(), b"first album");
+    assert_eq!(
+        std::fs::read(extras.join("01 Intro.flac")).unwrap(),
+        b"first album"
+    );
     let placed = &outcome.library_paths[0];
     assert_eq!(placed, &extras.join("01 Intro (2).flac"));
     assert_eq!(std::fs::read(placed).unwrap(), b"second album");
@@ -879,7 +893,8 @@ async fn loose_tracks_with_the_same_name_never_overwrite_each_other() {
 async fn moving_a_loose_track_moves_its_library_asset_too() {
     let env = env();
     let extras = env.dir.join("extras");
-    env.configure(None, None, extras.to_str().unwrap(), "move").await;
+    env.configure(None, None, extras.to_str().unwrap(), "move")
+        .await;
     let source = env.dir.join("src/song.flac");
     std::fs::create_dir_all(source.parent().unwrap()).unwrap();
     std::fs::write(&source, b"audio").unwrap();

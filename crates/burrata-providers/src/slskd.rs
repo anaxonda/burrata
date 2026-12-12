@@ -1383,8 +1383,8 @@ pub async fn wait_for_batch_file_stoppable(
             if *cancel.borrow() {
                 if let Some(id) = transfer_id.as_deref() {
                     if !host_stopping.load(std::sync::atomic::Ordering::SeqCst) {
-                    let _ = client.cancel_download(username, id).await;
-                }
+                        let _ = client.cancel_download(username, id).await;
+                    }
                 }
                 return Err("Cancelled".into());
             }
@@ -1526,7 +1526,9 @@ async fn locate_completed_source(
         Ok(path) => path,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => {
-            return Err(format!("Cannot inspect the shared slskd batch directory: {error}"))
+            return Err(format!(
+                "Cannot inspect the shared slskd batch directory: {error}"
+            ))
         }
     };
     if !batch_root.starts_with(root) {
@@ -2110,10 +2112,12 @@ mod tests {
     async fn a_missing_batch_is_none_but_an_escaping_one_is_an_error() {
         let dir = tempfile::tempdir().unwrap();
         let root = std::fs::canonicalize(dir.path()).unwrap();
-        assert!(super::locate_completed_source(&root, "gone", "x\\01.flac", 5)
-            .await
-            .unwrap()
-            .is_none());
+        assert!(
+            super::locate_completed_source(&root, "gone", "x\\01.flac", 5)
+                .await
+                .unwrap()
+                .is_none()
+        );
         #[cfg(unix)]
         {
             let outside = tempfile::tempdir().unwrap();

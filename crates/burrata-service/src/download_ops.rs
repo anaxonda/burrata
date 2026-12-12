@@ -194,7 +194,8 @@ impl DownloadService {
     /// restored on the next start). There is no timeout: a worker is never
     /// left running detached. Call before acquisition's own shutdown.
     pub async fn shutdown(&self) {
-        self.stopping.store(true, std::sync::atomic::Ordering::SeqCst);
+        self.stopping
+            .store(true, std::sync::atomic::Ordering::SeqCst);
         let handles = match self.workers.lock() {
             Ok(mut workers) => {
                 workers.0 = true;
@@ -1289,12 +1290,12 @@ fn status_full(ctx: &ServiceCtx, op: &Arc<Operation>) -> Value {
                 let job_state_interrupted =
                     job.as_ref().is_some_and(|job| job.state == "interrupted");
                 let job = job.map(|job| {
-                        json!({
-                            "state": job.state,
-                            "progress": job.progress,
-                            "error": job.error,
-                        })
-                    });
+                    json!({
+                        "state": job.state,
+                        "progress": job.progress,
+                        "error": job.error,
+                    })
+                });
                 json!({
                     "index": index,
                     "trackId": entry.track.id,

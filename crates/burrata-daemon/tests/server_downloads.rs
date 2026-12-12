@@ -1344,7 +1344,10 @@ async fn operations_survive_a_daemon_restart_and_can_be_retried() {
         "{interrupted}"
     );
     // The job underneath is resumable, and the status says so.
-    assert_eq!(interrupted["tracks"][0]["interrupted"], true, "{interrupted}");
+    assert_eq!(
+        interrupted["tracks"][0]["interrupted"], true,
+        "{interrupted}"
+    );
     assert_eq!(interrupted["counts"]["interrupted"], 1, "{interrupted}");
     // The track says why, and is not left looking queued.
     assert_eq!(interrupted["tracks"][0]["state"], "failed", "{interrupted}");
@@ -1398,7 +1401,10 @@ async fn stopping_the_daemon_stops_its_download_workers() {
     // The worker is really polling the held transfer (not just queued).
     let until = tokio::time::Instant::now() + Duration::from_secs(20);
     while slskd.holds.load(Ordering::SeqCst) == 0 {
-        assert!(tokio::time::Instant::now() < until, "no HOLD poll was served");
+        assert!(
+            tokio::time::Instant::now() < until,
+            "no HOLD poll was served"
+        );
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
 
@@ -1416,7 +1422,11 @@ async fn stopping_the_daemon_stops_its_download_workers() {
     // A held transfer is re-polled every 5 s, so wait past one full interval.
     slskd.mode.store(OK, Ordering::SeqCst);
     tokio::time::sleep(Duration::from_millis(6500)).await;
-    assert_eq!(slskd.polls.load(Ordering::SeqCst), polls, "a worker is still polling");
+    assert_eq!(
+        slskd.polls.load(Ordering::SeqCst),
+        polls,
+        "a worker is still polling"
+    );
     let after = store.get_job(&job_id).unwrap();
     assert_eq!(after.state, "interrupted", "{after:?}");
     assert!(!dir.join("music").join("Fixture Artist").exists());
@@ -1440,7 +1450,10 @@ async fn a_user_cancel_removes_the_remote_transfer() {
     h.wait_operation(&op, &["downloading"]).await;
     let until = tokio::time::Instant::now() + Duration::from_secs(20);
     while h.slskd.holds.load(Ordering::SeqCst) == 0 {
-        assert!(tokio::time::Instant::now() < until, "no HOLD poll was served");
+        assert!(
+            tokio::time::Instant::now() < until,
+            "no HOLD poll was served"
+        );
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     h.full("cancel_download_operation", json!({"operationId": op}))
