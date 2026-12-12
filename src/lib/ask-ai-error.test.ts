@@ -13,7 +13,7 @@ it("shows a distinct message per backend failure category", () => {
 it("gives safe guidance for early and HTTP failures", () => {
   for (const [category, hint] of Object.entries({
     busy: "in progress", settings_unavailable: "settings", access_denied: "Connections",
-    throttled: "later", invalid_request: "metadata",
+    throttled: "later", request_rejected: "endpoint", invalid_request: "metadata",
   })) {
     const message = askAiErrorMessage(new Error(`[${category}] private provider response`));
     expect(message).toContain(hint);

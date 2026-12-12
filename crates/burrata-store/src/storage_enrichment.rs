@@ -139,7 +139,7 @@ impl Store {
     }
 
     /// Library YouTube rows after `after_id` that lack an artist or album and
-    /// have no enrichment record yet, in id order (a resumable cursor).
+    /// are new or due for another attempt, in id order (a resumable cursor).
     pub fn youtube_enrichment_backlog(&self, after_id: &str, limit: usize) -> Result<Vec<Track>> {
         let conn = self.lock_read_connection()?;
         let mut statement = conn
@@ -148,7 +148,9 @@ impl Store {
                  WHERE l.provider='youtube' AND l.in_library=1 AND l.id>?1
                    AND (COALESCE(json_extract(l.metadata,'$.artist'),'')=''
                         OR COALESCE(json_extract(l.metadata,'$.album'),'')='')
-                   AND NOT EXISTS(SELECT 1 FROM catalog_enrichment e WHERE e.track_id=l.id)
+                   AND NOT EXISTS(SELECT 1 FROM catalog_enrichment e WHERE e.track_id=l.id
+                       AND NOT (e.state='nomatch' AND e.attempts<3
+                           AND julianday(e.updated_at)<julianday('now','-7 days')))
                  ORDER BY l.id LIMIT ?2",
             )
             .map_err(err)?;
@@ -178,6 +180,19 @@ impl Store {
     where
         F: FnOnce(&mut serde_json::Value) -> bool,
     {
+        self.edit_listing_metadata_checked(track_id, None, edit)
+    }
+
+    /// Rehydrate under the writer lock so manual edits cannot race an automatic fill.
+    pub fn edit_listing_metadata_checked<F>(
+        &self,
+        track_id: &str,
+        expected: Option<&Track>,
+        edit: F,
+    ) -> Result<bool>
+    where
+        F: FnOnce(&mut serde_json::Value) -> bool,
+    {
         let conn = self.lock_connection()?;
         let raw: String = conn
             .query_row(
@@ -186,6 +201,12 @@ impl Store {
                 |row| row.get(0),
             )
             .map_err(err)?;
+        if let Some(expected) = expected {
+            let current = hydrate(self.hooks.as_ref(), &conn, decode(raw.clone())?)?;
+            if &current != expected {
+                return Err("Track metadata changed during catalog search".into());
+            }
+        }
         let mut metadata: serde_json::Value = decode(raw)?;
         if !edit(&mut metadata) {
             return Ok(false);
@@ -280,6 +301,46 @@ mod tests {
             next.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(),
             ["youtube:c"]
         );
+    }
+
+    #[test]
+    fn due_misses_stop_after_three_attempts_and_stale_edits_are_rejected() {
+        let (_dir, store) = store();
+        store.save_library_tracks(&[yt("a", "", None)]).unwrap();
+        let row = store.get_track("youtube:a").unwrap().unwrap();
+        store
+            .edit_listing_metadata(&row.id, |m| {
+                m["releaseDate"] = serde_json::json!("1998");
+                true
+            })
+            .unwrap();
+        assert!(store
+            .edit_listing_metadata_checked(&row.id, Some(&row), |_| panic!("stale write"))
+            .is_err());
+        for attempts in [1, 3] {
+            store
+                .put_enrichment(&EnrichmentRecord {
+                    track_id: row.id.clone(),
+                    state: "nomatch".into(),
+                    matched: Default::default(),
+                    changes: Default::default(),
+                    attempts,
+                    updated_at: String::new(),
+                })
+                .unwrap();
+            store
+                .lock_connection()
+                .unwrap()
+                .execute(
+                    "UPDATE catalog_enrichment SET updated_at='2000-01-01T00:00:00Z'",
+                    [],
+                )
+                .unwrap();
+            assert_eq!(
+                store.youtube_enrichment_backlog("", 10).unwrap().len(),
+                usize::from(attempts < 3)
+            );
+        }
     }
 
     #[test]

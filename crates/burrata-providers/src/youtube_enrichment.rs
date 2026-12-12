@@ -39,6 +39,8 @@ pub struct Subject {
     pub artist: String,
     pub album: Option<String>,
     pub recording_id: Option<String>,
+    pub release_date: Option<String>,
+    pub release_ids: Vec<String>,
     pub duration_seconds: Option<f64>,
     pub isrc: Option<String>,
     /// MusicBrainz recording ids already confirmed by a fingerprint lookup.
@@ -53,6 +55,26 @@ fn provenance_text(track: &Track, keys: &[&str]) -> Option<String> {
             .filter(|text| !text.is_empty())
             .map(str::to_owned)
     })
+}
+
+fn release_ids(track: &Track) -> Vec<String> {
+    let p = &track.provenance;
+    [
+        &p["releaseId"],
+        &p["musicbrainzReleaseId"],
+        &p["catalog"]["releaseId"],
+        &p["albumId"],
+        &p["catalog"]["albumId"],
+        &p["recordingContext"]["albumId"],
+        &p["albumBrowseId"],
+        &p["sourceMetadata"]["albumBrowseId"],
+    ]
+    .into_iter()
+    .filter_map(|v| v.as_str())
+    .map(str::trim)
+    .filter(|s| !s.is_empty())
+    .map(str::to_owned)
+    .collect()
 }
 
 impl Subject {
@@ -79,6 +101,8 @@ impl Subject {
             artist: track.artist.trim().to_owned(),
             album: track.album.clone().filter(|v| !v.trim().is_empty()),
             recording_id,
+            release_date: track.release_date.clone().filter(|v| !v.trim().is_empty()),
+            release_ids: release_ids(track),
             fingerprint_recordings: Vec::new(),
         }
     }
@@ -152,9 +176,34 @@ pub struct Match {
     pub album: Option<String>,
     pub composer: Option<String>,
     pub year: Option<String>,
+    #[serde(default)]
+    pub edition_date: Option<String>,
+    #[serde(default)]
+    pub edition_ids: Vec<String>,
     pub artwork_url: Option<String>,
     pub isrc: Option<String>,
     pub evidence: Vec<String>,
+}
+
+impl Subject {
+    pub(crate) fn accepts_edition(&self, date: Option<&str>, ids: &[String]) -> bool {
+        // Compare all saved evidence. A less precise date cannot verify a
+        // more precise saved date, nor can a caption verify an edition.
+        self.release_date.as_deref().is_none_or(|saved| {
+            let saved = saved.trim();
+            date.is_some_and(|candidate| {
+                let candidate = candidate.trim();
+                matches!(saved.len(), 4 | 7 | 10)
+                    && (candidate == saved
+                        || candidate
+                            .strip_prefix(saved)
+                            .is_some_and(|rest| rest.starts_with('-')))
+            })
+        }) && self
+            .release_ids
+            .iter()
+            .all(|saved| !ids.is_empty() && ids.iter().all(|id| id == saved))
+    }
 }
 
 /// Split a catalog credit ("A, B & C") into folded names.
@@ -362,6 +411,7 @@ pub fn evaluate(
         let other = &s.candidate.track;
         s.candidate.source == best.candidate.source
             && other.provider_id == track.provider_id
+            && release_ids(other) == release_ids(track)
             && other.album == track.album
             && other.release_date == track.release_date
             && other.artwork_url == track.artwork_url
@@ -374,15 +424,27 @@ pub fn evaluate(
     let strong = unique_proof || (unique && best.exact_ready);
     // Identifier proof can select the recording while leaving its edition
     // unknown. Only the artist and caption composer are safe in that case.
-    let withhold_release = strong && !unique;
+    let edition_ids = release_ids(track);
+    let ambiguous = scored.iter().any(|s| {
+        s.candidate.source == "musicbrainz"
+            && s.candidate.track.provenance["catalog"]["ambiguousRelease"] != false
+    });
+    let conflict = !subject.accepts_edition(track.release_date.as_deref(), &edition_ids);
+    let withhold_release = (strong && !unique) || ambiguous || conflict;
     let mut evidence = best.evidence.clone();
     if strong && !best.strong_proof {
         evidence.push("single-candidate".to_owned());
     }
-    if !unique {
+    if conflict {
+        evidence.push("release-conflict".into());
+    }
+    if !unique || ambiguous {
         evidence.push("ambiguous-release".to_owned());
     }
-    if year_of(track).is_none() && parsed.year.is_some() {
+    let caption_year = (best.candidate.source != "musicbrainz")
+        .then_some(parsed.year)
+        .flatten();
+    if !withhold_release && year_of(track).is_none() && caption_year.is_some() {
         evidence.push("caption-year".to_owned());
     }
     Some(Match {
@@ -404,8 +466,14 @@ pub fn evaluate(
             .filter(|album| !withhold_release && !album.is_empty())
             .map(str::to_owned),
         composer: parsed.composer.clone(),
+        edition_date: track.release_date.clone().filter(|_| !withhold_release),
+        edition_ids: if withhold_release {
+            vec![]
+        } else {
+            edition_ids
+        },
         year: year_of(track)
-            .or_else(|| parsed.year.map(|year| year.to_string()))
+            .or_else(|| caption_year.map(|year| year.to_string()))
             .filter(|_| !withhold_release),
         artwork_url: track
             .artwork_url
@@ -507,6 +575,7 @@ mod tests {
                 album: Some(album.into()),
                 duration_seconds: Some(secs),
                 release_date: Some("2026-03-01".into()),
+                provenance: serde_json::json!({"catalog":{"ambiguousRelease":false}}),
                 artwork_url: Some("https://img.example.com/a.jpg".into()),
                 ..Track::default()
             },

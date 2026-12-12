@@ -19,6 +19,19 @@ use tokio::sync::{mpsc, watch};
 const POLL_INTERVAL: Duration = Duration::from_secs(30);
 const HISTORY_LIMIT: usize = 100;
 
+pub(crate) fn station_report(
+    result: Result<radio::RadioMetadata, String>,
+) -> (Option<RadioTrackMetadata>, Option<u64>, bool) {
+    match result {
+        Ok(response) => (
+            response.now_playing,
+            response.seconds_remaining,
+            response.station_read_failed,
+        ),
+        Err(_) => (None, None, true),
+    }
+}
+
 pub enum RadioEvent {
     Metadata {
         generation: u64,
@@ -94,11 +107,7 @@ pub fn spawn(
                 continue;
             }
 
-            let poll_failed = result.is_err();
-            let (reported, seconds_remaining) = result
-                .ok()
-                .map(|response| (response.now_playing, response.seconds_remaining))
-                .unwrap_or_default();
+            let (reported, seconds_remaining, poll_failed) = station_report(result);
             let mut metadata =
                 radio::reconcile_played_radio_metadata(&station.id, generation, reported.clone());
             // A countdown belongs to the reported program, not to any newer

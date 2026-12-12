@@ -66,9 +66,15 @@ it("uses only complete track-bound structured playlist credits without fetching 
   expect((await resolveSpotifyTrackCredits(duo, read)).map(c => c.id)).toEqual([maria.providerId, wanted]);
   expect(read).not.toHaveBeenCalled();
   for (const invalid of [
+    { ...row, provenance: { ...provenance, manualFields: { artistCredits: true } } },
+    { ...row, provenance: { ...provenance, artistCredits: [{ ...maria, role: "Composer" }] } },
     { ...row, id: track.id + "x" }, { ...duo, artist: "Guest, Maria Arnal" }, { ...duo, provenance },
     ...[{ remotePlaylist: false }, { manualFields: { artist: true } }, { catalog: verifiedCredits },
       ...[{ providerId: "bad" }, { provenance: "unknown" }, { provider: "other" }].map(change => ({ artistCredits: [{ ...maria, ...change }] })),
     ].map(change => ({ ...row, provenance: { ...provenance, ...change } })),
-  ]) expect(await resolveSpotifyTrackCredits(invalid, read)).toEqual([]);
+  ]) {
+    read.mockClear();
+    expect(await resolveSpotifyTrackCredits(invalid, read)).toEqual([]);
+    expect(read).toHaveBeenCalledWith(invalid);
+  }
 });
