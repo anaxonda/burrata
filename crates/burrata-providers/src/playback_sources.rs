@@ -5404,8 +5404,8 @@ async fn resolve_inner_prepared_ordinary_primary(
                     *alias_pass.equivalent_uploads.lock().unwrap() = Some(leads);
                 }
             }
-            // One fast retry of the explicit own source before any search,
-            // with alternate yt-dlp player clients, inside the shared deadline.
+            // Try an alternate client only when no equivalent
+            // upload is ready, always under the original deadline.
             if let Some(retry_candidate) = own_youtube_retry {
                 if result.as_ref().err().is_some_and(|error| {
                     own_source_fast_retry_eligible_within(error, deadline.remaining())
@@ -5742,7 +5742,7 @@ const OWN_SOURCE_RETRY_FALLBACK_RESERVE: Duration = Duration::from_secs(6);
 /// one fast retry exists for; a parent that really expired is not.
 fn own_source_fast_retry_eligible_within(error: &str, parent_remaining: Duration) -> bool {
     if error == PLAYBACK_DEADLINE_MESSAGE {
-        return parent_remaining > OWN_SOURCE_RETRY_DELAY + Duration::from_secs(2);
+        return parent_remaining >= OWN_SOURCE_RETRY_DELAY + OWN_SOURCE_RETRY_MIN;
     }
     own_source_fast_retry_eligible(error)
 }
@@ -15553,6 +15553,36 @@ mod tests {
             }
         }
         assert_eq!(catalog_attempt_budget(seconds(1), Last, seconds(8)), None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn slow_catalog_extractor_obeys_parent_and_does_not_start_skipped_turns() {
+        for left in [30, 16, 9] {
+            for turn in [
+                CatalogTurn::Optional,
+                CatalogTurn::Preferred,
+                CatalogTurn::Last,
+            ] {
+                let parent = PlaybackDeadline::after(Duration::from_secs(left));
+                let mut calls = 0;
+                if let Some(child) = catalog_deadline(parent, turn) {
+                    assert!(child.instant() <= parent.instant() - OUTPUT_RESERVE);
+                    within_shared_deadline(
+                        child,
+                        Box::pin(async {
+                            calls += 1;
+                            tokio::time::sleep(Duration::from_millis(6500)).await;
+                            Ok(())
+                        }),
+                    )
+                    .await
+                    .unwrap();
+                }
+                let skipped = matches!(turn, CatalogTurn::Optional) && left < 17;
+                assert_eq!(calls, if skipped { 0 } else { 1 });
+                assert!(parent.remaining() >= OUTPUT_RESERVE);
+            }
+        }
     }
 
     #[test]

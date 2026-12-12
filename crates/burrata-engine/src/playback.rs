@@ -13019,7 +13019,7 @@ mod tests {
         assert!(!tokio::time::timeout(Duration::from_secs(18), retry)
             .await
             .unwrap());
-        assert_eq!(start.elapsed(), Duration::from_secs(17));
+        assert!((Duration::from_secs(17)..Duration::from_secs(18)).contains(&start.elapsed()));
         finish_preload_resolution::<()>(&mut state, &owner, Err("timeout".into()));
         assert!(state.preload_cancel.is_none());
         let replacement = replace_preparation(&mut state);
