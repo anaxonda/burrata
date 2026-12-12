@@ -14,7 +14,7 @@
   let until = $state<number | null>(null);
   let busy = $state(false);
   let closed = false;
-  let pendingParty = false;
+  let pending = false;
   const open = $derived(networkWide && (until === null || until * 1000 > now));
 
   const left = $derived(invite ? remaining(invite.expiresAt, now) : null);
@@ -32,20 +32,22 @@
       if (role === "party") {
         const current = await partyTool<PartyHostState>("get_party");
         if (closed) return;
-        if (pendingParty && !current.active) throw new Error("The party has ended.");
+        if (pending && !current.active) throw new Error("The party has ended.");
         const party = current.active ? current : await partyTool<PartyHostState>("party_start");
         const link = party.link;
-        pendingParty = link?.pending === true;
-        if (pendingParty) return;
+        pending = link?.pending === true;
+        if (pending) return;
         if (!link) throw new Error("The party has no link yet.");
         invite = {
           role: "guest", code: link.code, display: link.display, expiresInSeconds: 0, expiresAt: link.expiresAt,
           singleUse: false, url: link.url, link: link.link, appLink: null, fingerprint: "", qrSvg: link.qrSvg, appQrSvg: null,
         };
       } else {
-        if (initialize && role === "guest") {
+        if (initialize) {
           const status = await call<ShareStatus>("get_network_share", {});
           if (closed) return;
+          pending = status.tls?.state === "pending";
+          if (pending) return;
           networkWide = status.guestOpen === true;
           until = status.guestOpenUntil ?? null;
         }
@@ -56,7 +58,7 @@
         if (next.guestOpenUntil !== undefined || change !== undefined) until = next.guestOpenUntil ?? null;
       }
     } catch (failure) {
-      pendingParty = false;
+      pending = false;
       error = typeof failure === "string" ? failure : failure instanceof Error ? failure.message : "Could not create the invitation.";
     } finally {
       busy = false;
@@ -73,7 +75,7 @@
     untrack(() => void create(undefined, true));
     const timer = setInterval(() => {
       now = Date.now();
-      if (pendingParty) void create();
+      if (pending) void create(undefined, true);
     }, 1000);
     return () => { closed = true; clearInterval(timer); };
   });

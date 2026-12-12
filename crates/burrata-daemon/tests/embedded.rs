@@ -299,6 +299,14 @@ async fn guests_are_read_only_and_owner_codes_work_once() {
     let host = share(&source, share_dir.path()).await.unwrap();
     let http = client(share_dir.path());
 
+    // The native code is available immediately. Browser links wait for TLS.
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while host.status()["tls"]["state"] == "pending" {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
     let owner = host
         .invite(InviteRequest {
             role: Role::Owner,

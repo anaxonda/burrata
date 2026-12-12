@@ -130,7 +130,7 @@ describe("ShareIndicator", () => {
 
 describe("ShareQrView expiry", () => {
   it("marks the code expired once the link runs out", async () => {
-    handlers = { create_share_invite: () => ({ role: "owner", code: "ABCDEFGH", display: "ABCD-EFGH", expiresInSeconds: 1, expiresAt: Math.floor(Date.now() / 1000) - 5, singleUse: true, url: null, link: "https://h:1/#pair=ABCDEFGH", appLink: "burrata://pair?code=ABCDEFGH", fingerprint: "SHA256:AB", qrSvg: "<svg></svg>", appQrSvg: "<svg></svg>" }) };
+    handlers = { get_network_share: () => running, create_share_invite: () => ({ role: "owner", code: "ABCDEFGH", display: "ABCD-EFGH", expiresInSeconds: 1, expiresAt: Math.floor(Date.now() / 1000) - 5, singleUse: true, url: null, link: "https://h:1/#pair=ABCDEFGH", appLink: "burrata://pair?code=ABCDEFGH", fingerprint: "SHA256:AB", qrSvg: "<svg></svg>", appQrSvg: "<svg></svg>" }) };
     const target = render(ShareQrView, { role: "owner", onclose: () => {} });
     await settle();
     expect(target.textContent).toContain("expired");
@@ -251,6 +251,21 @@ describe("ShareQrView guest access", () => {
     finish();
     await settle();
     expect(calls.map(c => c.command)).toEqual(["get_network_share","get_network_share"]);
+  });
+  it("issues only one link after the guest certificate is ready", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      let state = "pending";
+      handlers = { get_network_share: () => ({ tls: { state } }), create_share_invite: () => invitation };
+      const target = render(ShareQrView, props);
+      await settle();
+      expect(calls.map(c => c.command)).toEqual(["get_network_share"]);
+      state = "needsTrust";
+      await vi.advanceTimersByTimeAsync(2000);
+      await settle();
+      expect(target.textContent).toContain(invitation.link);
+      expect(calls.map(c => c.command)).toEqual(["get_network_share","get_network_share","create_share_invite"]);
+    } finally { destroy?.(); destroy = undefined; vi.useRealTimers(); }
   });
   it("waits for the active party's browser certificate without starting another party", async () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });

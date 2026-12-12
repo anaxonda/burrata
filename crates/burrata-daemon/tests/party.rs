@@ -263,6 +263,14 @@ async fn a_party_runs_from_link_to_end_with_server_side_limits() {
     );
     assert_eq!(host.status()["party"], false);
 
+    // The native code is available immediately. Browser links wait for TLS.
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while host.status()["tls"]["state"] == "pending" {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
     // Start with tight limits so the test runs in seconds.
     let started = net
         .owner(

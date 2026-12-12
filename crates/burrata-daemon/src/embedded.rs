@@ -226,35 +226,6 @@ struct Inner {
     party: Arc<crate::party::Party>,
 }
 
-impl Inner {
-    fn wait_for_chain(&self) -> Result<(), String> {
-        let pending = || self.web.setup()["state"] == "pending";
-        if pending()
-            && tokio::runtime::Handle::try_current()
-                .is_ok_and(|h| h.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread)
-        {
-            tokio::task::block_in_place(|| {
-                for _ in 0..100 {
-                    if !pending() {
-                        break;
-                    }
-                    std::thread::sleep(Duration::from_millis(50));
-                }
-            });
-        }
-        if pending() {
-            return Err("HTTPS is still being prepared; try again in a moment".into());
-        }
-        Ok(())
-    }
-
-    /// The address to open in a browser: the chain's own URL (Tailscale,
-    /// domain, built-in CA name) once known.
-    fn primary_url(&self) -> Option<String> {
-        self.web.primary_url()
-    }
-}
-
 impl ShareControl for Inner {
     fn status(&self) -> Value {
         let setup = self.web.setup();
@@ -280,7 +251,7 @@ impl ShareControl for Inner {
             "running": true,
             "port": self.port,
             "listen": self.bound.to_string(),
-            "url": self.primary_url(),
+            "url": self.web.primary_url(),
             "urls": self.web.urls(),
             "fingerprint": format!("SHA256:{}", self.fingerprint),
             "tls": {
@@ -321,11 +292,6 @@ impl ShareControl for Inner {
                 ));
             }
         }
-        // The browser link must name the endpoint browsers will actually
-        // trust. While the certificate chain is still being prepared the only
-        // address is the LAN IP, which serves the pinned certificate: wait a
-        // moment for the real one, and refuse rather than encode the wrong one.
-        self.wait_for_chain()?;
         let default_ttl = match request.role {
             Role::Owner => web::DEFAULT_PAIR_TTL,
             Role::Guest | Role::Party => web::DEFAULT_GUEST_TTL,
@@ -337,7 +303,7 @@ impl ShareControl for Inner {
             request.role == Role::Guest,
             now,
         );
-        let base = self.primary_url();
+        let base = self.web.primary_url();
         let link = base.as_ref().map(|base| format!("{base}/#pair={code}"));
         let app_link = (request.role == Role::Owner).then(|| self.web.app_link(&code));
         // What the QR encodes: guests and browsers open the link; the Burrata
