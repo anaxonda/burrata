@@ -137,6 +137,8 @@ fn normalise(value: &mut Value) {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn ui_requests_reach_the_service_alike_through_http_and_in_process() {
+    // The fixture radio song must not reach the live catalog: both paths save it as given.
+    std::env::set_var("BURRATA_NO_RADIO_RESOLUTION", "1");
     let fixtures: Value = serde_json::from_str(FIXTURES).unwrap();
     let tracks = fixtures["tracks"].as_object().unwrap();
     let library: Track = serde_json::from_value(tracks["library"].clone()).unwrap();

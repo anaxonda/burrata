@@ -144,6 +144,10 @@ pub async fn resolve(
     if !needs_resolution(radio) {
         return Resolution::NotNeeded;
     }
+    // Tests and offline runs set this so a save never reaches the catalog providers.
+    if std::env::var_os("BURRATA_NO_RADIO_RESOLUTION").is_some() {
+        return Resolution::Unresolved("Radio song resolution is turned off".into());
+    }
     if radio.artist.trim().is_empty() || radio.title.trim().is_empty() {
         return Resolution::Unresolved("The station gave no artist or title".into());
     }
