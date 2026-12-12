@@ -22,11 +22,79 @@ import fcntl
 import os
 import re
 import shutil
+import stat
 import sys
 import time
 from pathlib import Path
 
 HASH_RE = re.compile(r"^(?P<pkg>.+)-(?P<hash>[0-9a-f]{16})$")
+HEX16_RE = re.compile(r"^[0-9a-f]{16}$")
+LOCK_NAMES = (".cargo-build-lock", ".cargo-lock")
+
+
+def real_dir(path):
+    """True for a directory that is not itself a symlink (never follow links)."""
+    try:
+        return stat.S_ISDIR(os.lstat(path).st_mode)
+    except OSError:
+        return False
+
+
+def real_file(path):
+    try:
+        return stat.S_ISREG(os.lstat(path).st_mode)
+    except OSError:
+        return False
+
+
+def real_subdirs(path):
+    """Immediate non-symlink subdirectories."""
+    try:
+        with os.scandir(path) as it:
+            return sorted((Path(e.path) for e in it if e.is_dir(follow_symlinks=False)), key=lambda p: p.name)
+    except OSError:
+        return []
+
+
+def remove_tree(path):
+    """Delete a real directory tree; refuses symlinks (rmtree itself never follows links inside)."""
+    if real_dir(path):
+        shutil.rmtree(path, ignore_errors=True)
+        return True
+    return False
+
+
+def has_cargo_evidence(target):
+    """A cargo target dir carries CACHEDIR.TAG or .rustc_info.json at its root."""
+    return real_file(target / "CACHEDIR.TAG") or real_file(target / ".rustc_info.json")
+
+
+def is_cargo_profile(profile):
+    return (real_dir(profile) and real_dir(profile / ".fingerprint")
+            and (real_dir(profile / "build") or real_dir(profile / "deps"))
+            and any(real_file(profile / n) for n in LOCK_NAMES))
+
+
+def acquire_locks(profile, target=None):
+    """Non-blocking exclusive flock on every cargo lock file covering this profile.
+
+    Returns a list of open files, or None when cargo (or anything) holds one."""
+    paths = [profile / n for n in LOCK_NAMES if real_file(profile / n)]
+    if target is not None and real_file(target / ".cargo-lock"):
+        paths.append(target / ".cargo-lock")
+    held = []
+    for path in paths:
+        handle = open(path, "a+")
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            handle.close()
+            for other in held:
+                other.close()
+            return None
+        held.append(handle)
+    return held
+
 
 
 def resolve_target_dir(cwd):
@@ -58,69 +126,255 @@ def tree_size(path):
 
 def kind_of(path):
     """'run' for a build-script run unit, 'compile' otherwise."""
-    return "run" if (path / "run").exists() or (path / "output").exists() else "compile"
+    return "run" if os.path.lexists(path / "run") or os.path.lexists(path / "output") else "compile"
 
 
-def plan_profile(build, now, keep_seconds):
-    """Return [(dir to remove, extra dirs to remove with it)] for one profile's build dir."""
+def plan_profile(build, now, keep_seconds, keep_newest=1):
+    """Return [(dir to remove, extra dirs to remove with it)] for one profile's build dir.
+
+    Only real (non-symlink) directories named like cargo units are candidates:
+    build/<pkg>/<16 hex> or the flat build/<pkg>-<16 hex>."""
     removals = []
     flat = {}
-    for pkg_dir in sorted(p for p in build.iterdir() if p.is_dir()):
-        if HASH_RE.match(pkg_dir.name):
-            m = HASH_RE.match(pkg_dir.name)
+    for pkg_dir in real_subdirs(build):
+        m = HASH_RE.match(pkg_dir.name)
+        if m:
             flat.setdefault((m["pkg"], kind_of(pkg_dir)), []).append(pkg_dir)
             continue
         groups = {}
-        for h in (p for p in pkg_dir.iterdir() if p.is_dir()):
-            groups.setdefault(kind_of(h), []).append(h)
+        for h in real_subdirs(pkg_dir):
+            if HEX16_RE.match(h.name):
+                groups.setdefault(kind_of(h), []).append(h)
         for members in groups.values():
-            removals += select_stale(members, now, keep_seconds, with_fingerprint=False)
+            removals += select_stale(members, now, keep_seconds, with_fingerprint=False, keep_newest=keep_newest)
     for members in flat.values():
-        removals += select_stale(members, now, keep_seconds, with_fingerprint=True)
+        removals += select_stale(members, now, keep_seconds, with_fingerprint=True, keep_newest=keep_newest)
     return removals
 
 
-def select_stale(members, now, keep_seconds, with_fingerprint):
-    members = sorted(members, key=lambda p: p.stat().st_mtime, reverse=True)
+def select_stale(members, now, keep_seconds, with_fingerprint, keep_newest=1):
+    members = sorted(members, key=lambda p: os.lstat(p).st_mtime, reverse=True)
     out = []
-    for stale in members[1:]:
-        if now - stale.stat().st_mtime < keep_seconds:
+    for stale in members[keep_newest:]:
+        if now - os.lstat(stale).st_mtime < keep_seconds:
             continue
         extra = []
         if with_fingerprint:
             fp = stale.parent.parent / ".fingerprint" / stale.name
-            if fp.is_dir():
+            if real_dir(fp):
                 extra.append(fp)
         out.append((stale, extra))
     return out
 
 
-def prune_profile(profile, now, keep_seconds, dry_run):
+def prune_profile(profile, now, keep_seconds, dry_run, keep_newest=1, use_lock=True, deps=False, target=None, require_lock=False):
+    """Prune one profile dir.  With use_lock the cargo lock files are taken non-blocking and
+    held through planning and deletion; a held lock (cargo is building) skips the profile.
+    require_lock additionally skips profiles without any lock file (exclusive access cannot
+    be proven)."""
     build = profile / "build"
-    if not build.is_dir():
+    if not real_dir(build) and not (deps and real_dir(profile / "deps")):
         return 0, 0
-    lock_path = next((profile / n for n in (".cargo-build-lock", ".cargo-lock") if (profile / n).exists()), None)
-    lock = None
-    if lock_path is not None:
-        lock = open(lock_path, "a+")
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
+    locks = []
+    if use_lock:
+        has_lock_file = any(real_file(profile / n) for n in LOCK_NAMES)
+        if require_lock and not has_lock_file:
+            print(f"prune: {profile}: no cargo lock file; cannot prove exclusive access; skipped", file=sys.stderr)
+            return 0, 0
+        locks = acquire_locks(profile, target)
+        if locks is None:
             print(f"prune: {profile.name}: cargo is using this target dir; skipped", file=sys.stderr)
-            lock.close()
             return 0, 0
     try:
         count = freed = 0
-        for stale, extra in plan_profile(build, now, keep_seconds):
+        removals = plan_profile(build, now, keep_seconds, keep_newest) if real_dir(build) else []
+        for stale, extra in removals:
             for path in [stale, *extra]:
                 freed += tree_size(path)
                 if not dry_run:
-                    shutil.rmtree(path, ignore_errors=True)
+                    remove_tree(path)
             count += 1
+        if deps:
+            n, f = prune_deps(profile, now, keep_seconds, dry_run, keep_newest)
+            count += n
+            freed += f
         return count, freed
     finally:
-        if lock:
-            lock.close()
+        for handle in locks:
+            handle.close()
+
+
+DEP_RE = re.compile(r"^(?P<stem>.+)-(?P<hash>[0-9a-f]{16})(?P<ext>\.[A-Za-z0-9.]+)?$")
+LIB_EXTS = {".rlib", ".rmeta", ".so", ".dylib", ".dll", ".a"}
+
+
+def plan_deps(deps, now, keep_seconds, keep_newest=2):
+    """Group <deps> files by compile-unit hash and return [(hash, name, [files])] to remove.
+
+    A unit is (name, kind) with kind 'lib' (has .rlib/.rmeta/.so...) or 'bin' (extensionless
+    executable, e.g. a test binary).  Per unit the newest `keep_newest` hashes are kept;
+    older ones go unless any of their files changed within keep_seconds.  Removing a
+    unit's artifacts only costs a rebuild: cargo's fingerprint notices the missing output.
+    """
+    units = {}
+    for entry in sorted(deps.iterdir()):
+        m = DEP_RE.match(entry.name)
+        if not m or not real_file(entry):
+            continue
+        h = units.setdefault(m["hash"], {"stem": m["stem"], "files": [], "kind": "other", "mtime": 0.0})
+        h["files"].append(entry)
+        h["mtime"] = max(h["mtime"], entry.lstat().st_mtime)
+        ext = m["ext"] or ""
+        if ext in LIB_EXTS:
+            h["kind"] = "lib"
+            h["stem"] = m["stem"][3:] if m["stem"].startswith("lib") else m["stem"]
+        elif not ext and h["kind"] == "other":
+            h["kind"] = "bin"
+    groups = {}
+    for hash_, info in units.items():
+        if info["kind"] == "other":
+            continue
+        groups.setdefault((info["stem"], info["kind"]), []).append((info["mtime"], hash_, info))
+    out = []
+    for members in groups.values():
+        members.sort(key=lambda t: t[0], reverse=True)
+        for mtime, hash_, info in members[keep_newest:]:
+            if now - mtime >= keep_seconds:
+                out.append((hash_, info["stem"], info["files"]))
+    return out
+
+
+def prune_deps(profile, now, keep_seconds, dry_run, keep_newest=2):
+    deps = profile / "deps"
+    if not real_dir(deps):
+        return 0, 0
+    count = freed = 0
+    fingerprint = profile / ".fingerprint"
+    for hash_, stem, files in plan_deps(deps, now, keep_seconds, keep_newest):
+        for f in files:
+            try:
+                if not real_file(f):
+                    continue
+                freed += f.lstat().st_size
+                if not dry_run:
+                    f.unlink()
+            except OSError:
+                pass
+        fp = fingerprint / f"{stem}-{hash_}"
+        if real_dir(fp):
+            freed += tree_size(fp)
+            if not dry_run:
+                remove_tree(fp)
+        count += 1
+    return count, freed
+
+
+def profile_dirs(target):
+    """Verified cargo profile dirs: <target>/<profile> or <target>/<triple>/<profile>, real
+    directories with .fingerprint, build/ or deps/ and a cargo lock file.  Linked or
+    unrelated directories are never returned."""
+    found = []
+    for first in real_subdirs(target):
+        if is_cargo_profile(first):
+            found.append(first)
+            continue
+        if "-" not in first.name:  # target triples look like x86_64-unknown-linux-gnu
+            continue
+        found += [second for second in real_subdirs(first) if is_cargo_profile(second)]
+    return found
+
+
+def sibling_targets(projects=None):
+    """Trusted sibling target dirs: <wt>/src-tauri/target as a real dir, or a link to exactly the
+    shared ~/projects/.burrata-target; never any other link destination."""
+    projects = Path(projects or os.environ.get("BURRATA_PROJECTS_DIR", Path.home() / "projects"))
+    # burrata-s6 is the Android worktree and is never pruned from here.
+    skip = {"burrata-s6"}
+    shared = projects / ".burrata-target"
+    shared_resolved = shared.resolve() if real_dir(shared) else None
+    out = []
+    for wt in sorted(projects.glob("burrata-s*")):
+        if wt.name in skip:
+            continue
+        candidate = wt / "src-tauri" / "target"
+        if real_dir(candidate):
+            resolved = candidate.resolve()
+        elif candidate.is_symlink() and shared_resolved and candidate.resolve() == shared_resolved:
+            resolved = shared_resolved
+        else:
+            continue
+        if has_cargo_evidence(resolved) and resolved not in out:
+            out.append(resolved)
+    if shared_resolved and has_cargo_evidence(shared_resolved) and shared_resolved not in out:
+        out.append(shared_resolved)
+    return out
+
+
+def cargo_uses(target):
+    """True when a running cargo/rustc/test process uses `target` (env CARGO_TARGET_DIR or cwd below its worktree)."""
+    target = Path(target).resolve()
+    worktrees = {target.parent.parent} if target.name == "target" else set()
+    projects = Path(os.environ.get("BURRATA_PROJECTS_DIR", Path.home() / "projects"))
+    for wt in projects.glob("burrata*"):  # worktrees whose src-tauri/target symlinks here
+        try:
+            if (wt / "src-tauri" / "target").resolve() == target:
+                worktrees.add(wt.resolve())
+        except OSError:
+            pass
+    for proc in Path("/proc").iterdir():
+        if not proc.name.isdigit():
+            continue
+        try:
+            comm = (proc / "comm").read_text().strip()
+            if not (comm.startswith(("cargo", "rustc", "rust-analyzer")) or "burrata" in comm):
+                continue
+            env = (proc / "environ").read_bytes().split(b"\0")
+            cwd = (proc / "cwd").resolve()
+        except OSError:
+            continue
+        for item in env:
+            if item.startswith(b"CARGO_TARGET_DIR="):
+                if Path(item.split(b"=", 1)[1].decode()).resolve() == target:
+                    return True
+        if any(cwd == wt or wt in cwd.parents for wt in worktrees):
+            return True
+    return False
+
+
+def ensure_free(target, floor_gb, siblings, now, min_age_min, keep_newest, dry_run):
+    """Prune stale outputs until `floor_gb` GiB are free.
+
+    Each verified profile is processed under a non-blocking exclusive cargo lock (skipped when
+    cargo holds it, so a concurrent build is never raced); only real hash-named entries
+    untouched for min_age_min minutes are removed.  Sibling targets are skipped while a cargo
+    process uses them.  Returns bytes freed.
+    """
+    probe = target if target.exists() else target.parent
+    target = Path(target)
+    free = lambda: shutil.disk_usage(probe).free
+    if free() >= floor_gb * 2**30:
+        return 0
+    targets = [target] + ([t for t in sibling_targets() if t != target] if siblings else [])
+    total = 0
+    for t in targets:
+        if not t.is_dir():
+            continue
+        if t != target and cargo_uses(t):
+            print(f"prune: {t}: in use by a running cargo; skipped", file=sys.stderr)
+            continue
+        freed_here = 0
+        if not has_cargo_evidence(t):
+            print(f"prune: {t}: not a cargo target dir (no CACHEDIR.TAG/.rustc_info.json); skipped", file=sys.stderr)
+            continue
+        for profile in profile_dirs(t):
+            n, f = prune_profile(profile, now, min_age_min * 60, dry_run, keep_newest, use_lock=True, deps=True,
+                                 target=t, require_lock=True)
+            freed_here += f
+        total += freed_here
+        print(f"prune: {t}: freed {freed_here / 2**30:.2f} GiB (stale > {min_age_min} min, keep newest {keep_newest})", file=sys.stderr)
+        if not dry_run and free() >= floor_gb * 2**30:
+            break
+    return total
 
 
 def main(argv=None):
@@ -128,13 +382,23 @@ def main(argv=None):
     parser.add_argument("--target-dir")
     parser.add_argument("--keep-hours", type=float, default=float(os.environ.get("BURRATA_PRUNE_KEEP_HOURS", "6")))
     parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--ensure-free", type=float, metavar="GB",
+                        help="floor mode: only when free space is below GB, prune stale build/ and deps/ outputs "
+                             "older than --min-age-minutes under a non-blocking cargo lock (profiles cargo holds are skipped); keep newest --keep-newest per unit")
+    parser.add_argument("--siblings", action="store_true",
+                        help="with --ensure-free, also prune ~/projects/burrata-s*/src-tauri/target (not s6) and .burrata-target when no cargo uses them")
+    parser.add_argument("--min-age-minutes", type=float, default=30)
+    parser.add_argument("--keep-newest", type=int, default=2)
     args = parser.parse_args(argv)
     target = Path(args.target_dir).resolve() if args.target_dir else resolve_target_dir(os.getcwd())
+    now = time.time()
+    if args.ensure_free is not None:
+        ensure_free(target, args.ensure_free, args.siblings, now, args.min_age_minutes, args.keep_newest, args.dry_run)
+        return 0
     if not target.is_dir():
         return 0
-    now = time.time()
     total_count = total_freed = 0
-    for profile in sorted(p for p in target.iterdir() if p.is_dir()):
+    for profile in real_subdirs(target):
         count, freed = prune_profile(profile, now, args.keep_hours * 3600, args.dry_run)
         total_count += count
         total_freed += freed

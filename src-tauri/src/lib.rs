@@ -10526,6 +10526,8 @@ pub fn run() {
             let plugin=resources.join("youtube-support/bgutil/plugin");
             let manager=youtube_support::YouTubeSupportManager::new(dir.join("youtube-support"),yt,node,helper.is_file().then_some(helper),plugin.is_dir().then_some(plugin));
             youtube_support::initialize_global(manager.clone()).map_err(std::io::Error::other)?;
+            let warm_manager=manager.clone();
+            tauri::async_runtime::spawn(async move{tokio::time::sleep(std::time::Duration::from_secs(8)).await;warm_manager.warm_provider().await;});
             tauri::async_runtime::spawn(async move{loop{tokio::time::sleep(std::time::Duration::from_secs(30)).await;let _=manager.stop_helper_if_idle().await;}});
 
             startup_mark("store.open.begin");
@@ -11266,6 +11268,9 @@ pub fn run() {
             if matches!(event, tauri::RunEvent::Exit) {
                 let state = app.state::<AppState>();
                 if let Some(share) = network_share::global() { share.shutdown_for_exit(); }
+                // Stop download workers so unfinished jobs are left resumable, not half-written.
+                let workers = state.automation.service_ctx();
+                if tauri::async_runtime::block_on(tokio::time::timeout(std::time::Duration::from_secs(5), workers.shutdown_workers())).is_err() { eprintln!("Download workers did not stop within 5 seconds"); }
                 state.playback.flush_checkpoint_for_exit();
                 // Stop the backfill first so it is not holding the store lock or a read snapshot.
                 state.sort_availability_backfill.stop();

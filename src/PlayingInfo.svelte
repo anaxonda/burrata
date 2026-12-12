@@ -5,7 +5,7 @@
   import { liveBpmLabel } from "./lib/live-bpm";
   import { classicalTrackDisplay, displayAlbum, trackDisplayVersion } from "./lib/track-display";
   import { metadataCount } from "./lib/provider-counts";
-  import { call } from "./lib/api";
+  import { call, supports } from "./lib/api";
   import PlaybackQuality from "./PlaybackQuality.svelte";
   import ArtistInformation from "./ArtistInformation.svelte";
   import ArtistCreditEditor, { type ArtistCreditDraft } from "./ArtistCreditEditor.svelte";
@@ -564,7 +564,7 @@ import { trackSource } from "./lib/source-link";
       {#if onOpenMpv}<button onclick={onOpenMpv}>Open in mpv</button>{/if}
       {#if onIdentifyRadio}<button disabled={identifyingRadio && !onCancelIdentifyRadio} onclick={identifyingRadio ? onCancelIdentifyRadio ?? onIdentifyRadio : onIdentifyRadio}>{identifyingRadio?onCancelIdentifyRadio?`Cancel capture · ${Math.floor(identifyProgress)} / 8 s`:"Identifying…":"Identify song"}</button>{/if}
       {#if onMoreInfo}<button onclick={onMoreInfo}>Search for more info</button>{/if}
-      {#if track.localPath}<button onclick={() => void call("open_in_file_manager", { path: track.localPath })}>Show local file</button>{/if}
+      {#if track.localPath && supports("open_in_file_manager")}<button onclick={() => void call("open_in_file_manager", { path: track.localPath })}>Show local file</button>{/if}
       <button onclick={onPlaylist}>Add to playlist</button>
       {#if onRadio}<button disabled={radioBusy} onclick={onRadio}>{radioBusy ? "Finding radio…" : "Start song radio"}</button>{/if}
       <button class="download" onclick={onDownload}>Download</button>

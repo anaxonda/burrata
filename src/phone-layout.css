@@ -4,7 +4,7 @@
  * this does, so the desktop layout is unchanged. Wider touch devices keep the desktop
  * layout by design.
  *
- *   bottom tabs (Home Search Library Radio More) > mini-player > page
+ *   bottom tabs (Search Library Playlists Radio More) > mini-player > page
  *   mini-player opens the Now Playing sheet; queue and info are sheets over it
  *   sort/filter is a bottom sheet; rows are two lines; touch targets are 48px
  */
@@ -14,7 +14,11 @@
 .phone-tools-bar,
 .phone-sheet-head,
 .phone-sheet-scrim,
-.phone-sheet-handle { display: none; }
+.phone-sheet-handle,
+.phone-filters-open,
+.phone-recent-searches,
+.phone-recent,
+.phone-swipe-hint { display: none; }
 
 .app-shell.phone {
   --phone-tabs-height: calc(56px + env(safe-area-inset-bottom, 0px));
@@ -22,7 +26,8 @@
   --sheet-radius: 18px;
   grid-template-columns: minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr) auto auto;
-  height: 100dvh;
+  /* Pinned to the visible viewport: no 100vh/100dvh mismatch can leave a blank strip under the tab bar. */
+  position: fixed; inset: 0; height: auto;
   min-width: 0;
   padding-left: env(safe-area-inset-left, 0px);
   padding-right: env(safe-area-inset-right, 0px);
@@ -75,12 +80,24 @@
 }
 .app-shell.phone .library-sidebar .drawer-heading { margin-bottom: 8px; font-size: 20px; font-weight: 700; }
 .app-shell.phone .library-sidebar .drawer-heading button { width: 48px; height: 48px; font-size: 26px; }
-.app-shell.phone .library-sidebar .phone-more-settings {
-  display: flex; align-items: center; gap: 12px; width: 100%; min-height: 52px; margin: 0 0 8px; padding: 0 12px; box-sizing: border-box;
+.app-shell.phone .library-sidebar .phone-more-groups { display: block; }
+.app-shell.phone .library-sidebar .phone-more-group { margin: 0 0 14px; }
+.app-shell.phone .library-sidebar .phone-more-group h3 { margin: 0 0 6px 4px; font-size: 12px; font-weight: 700; letter-spacing: .6px; text-transform: uppercase; color: var(--muted); }
+.app-shell.phone .library-sidebar .phone-more-row {
+  display: flex; align-items: center; gap: 12px; width: 100%; min-height: 52px; margin: 0 0 6px; padding: 0 12px; box-sizing: border-box;
   border: 1px solid var(--line); border-radius: 10px; background: var(--raised); color: var(--text); font-size: 16px; text-align: left;
 }
-.app-shell.phone .library-sidebar .phone-more-settings.active { color: var(--accent); }
-.app-shell.phone .library-sidebar .phone-more-settings .settings-badge { position: static; margin-left: auto; }
+.app-shell.phone .library-sidebar .phone-more-row > span[aria-hidden="true"] { width: 22px; text-align: center; color: var(--muted); }
+.app-shell.phone .library-sidebar .phone-more-row.active { color: var(--accent); }
+.app-shell.phone .library-sidebar .phone-more-row .settings-badge,
+.app-shell.phone .library-sidebar .phone-more-row .jobs-count { position: static; margin-left: auto; }
+/* One drawer, two sheets: Playlists shows only the playlists; More shows the grouped links, not the playlists or stations. */
+.app-shell.phone .library-sidebar.sheet-playlists .phone-more-groups,
+.app-shell.phone .library-sidebar.sheet-playlists .folder-tree,
+.app-shell.phone .library-sidebar.sheet-playlists .radio-section,
+.app-shell.phone .library-sidebar.sheet-more .sidebar-tools,
+.app-shell.phone .library-sidebar.sheet-more .radio-section,
+.app-shell.phone .library-sidebar.sheet-more .playlist-section { display: none; }
 .app-shell.phone .library-sidebar .playlist-card,
 .app-shell.phone .library-sidebar .source-heading,
 .app-shell.phone .library-sidebar .browse-source { min-height: 48px; }
@@ -134,7 +151,7 @@
 .app-shell.phone .track-list-viewport li .playback-state { left: -8px; }
 .app-shell.phone .track-list-viewport li .track-copy { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; justify-content: center; gap: 2px; }
 .app-shell.phone .track-list-viewport li .title-line { display: block; min-width: 0; }
-.app-shell.phone .track-list-viewport li .track-title { display: block; max-width: 100%; min-height: 0; padding: 0; text-align: left; }
+.app-shell.phone .track-list-viewport li .track-title { display: block; width: 100%; max-width: 100%; min-height: 0; padding: 0; text-align: left; }
 .app-shell.phone .track-list-viewport li .track-title strong { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 15px; line-height: 1.35; }
 /* The whole row is the play target: the title button stretches over it. */
 .app-shell.phone .track-list-viewport li .track-title::after { content: ""; position: absolute; inset: 0; }
@@ -159,8 +176,10 @@
 }
 .app-shell.phone .phone-tools-bar .phone-tools-open { min-height: 48px; padding: 0 18px; border-radius: 24px; }
 .app-shell.phone .phone-tools-bar .phone-tools-count { color: var(--muted); font-size: 13px; }
-.app-shell.phone .table-tools:not(.phone-sheet-open) { display: none; }
-.app-shell.phone .table-tools.phone-sheet-open {
+.app-shell.phone .table-tools:not(.phone-sheet-open),
+.app-shell.phone .search-toolbar:not(.phone-sheet-open) { display: none; }
+.app-shell.phone .table-tools.phone-sheet-open,
+.app-shell.phone .search-toolbar.phone-sheet-open {
   position: fixed; z-index: 59; left: 0; right: 0; bottom: 0; top: auto; max-height: 78dvh; box-sizing: border-box;
   display: flex; flex-direction: column; align-items: stretch; gap: 12px; overflow-y: auto; overscroll-behavior: contain;
   padding: 8px 16px calc(16px + env(safe-area-inset-bottom, 0px)); margin: 0;
@@ -168,17 +187,28 @@
   box-shadow: 0 -12px 40px #0008;
   animation: phone-sheet-up 200ms ease-out;
 }
-.app-shell.phone .table-tools.phone-sheet-open .phone-sheet-head { display: flex; align-items: center; justify-content: space-between; font-size: 17px; }
-.app-shell.phone .table-tools.phone-sheet-open > :not(.phone-sheet-head) { flex: 0 0 auto; max-width: none; width: 100%; height: auto; box-sizing: border-box; }
+.app-shell.phone .table-tools.phone-sheet-open .phone-sheet-head,
+.app-shell.phone .search-toolbar.phone-sheet-open .phone-sheet-head { display: flex; align-items: center; justify-content: space-between; font-size: 17px; }
+.app-shell.phone .table-tools.phone-sheet-open > :not(.phone-sheet-head),
+.app-shell.phone .search-toolbar.phone-sheet-open > :not(.phone-sheet-head) { flex: 0 0 auto; max-width: none; width: 100%; height: auto; box-sizing: border-box; }
 .app-shell.phone .table-tools.phone-sheet-open input:not([type="checkbox"]),
-.app-shell.phone .table-tools.phone-sheet-open select { width: 100%; max-width: none; min-height: 48px; box-sizing: border-box; }
-.app-shell.phone .table-tools.phone-sheet-open label { display: flex; flex-direction: row; text-align: left; align-items: center; justify-content: space-between; gap: 12px; min-height: 48px; }
-.app-shell.phone .table-tools.phone-sheet-open label > select { flex: 1 1 auto; width: auto; }
-.app-shell.phone .table-tools.phone-sheet-open input[type="checkbox"] { width: 22px; height: 22px; flex: none; }
-.app-shell.phone .table-tools.phone-sheet-open { overflow-x: hidden; }
-.app-shell.phone .table-tools.phone-sheet-open details { position: static; }
-.app-shell.phone .table-tools.phone-sheet-open details > .dropdown-menu { position: static; width: 100%; box-shadow: none; }
-.app-shell.phone .table-tools.phone-sheet-open > small { display: none; }
+.app-shell.phone .table-tools.phone-sheet-open select,
+.app-shell.phone .search-toolbar.phone-sheet-open input:not([type="checkbox"]),
+.app-shell.phone .search-toolbar.phone-sheet-open select { width: 100%; max-width: none; min-height: 48px; box-sizing: border-box; }
+.app-shell.phone .table-tools.phone-sheet-open label,
+.app-shell.phone .search-toolbar.phone-sheet-open label { display: flex; flex-direction: row; text-align: left; align-items: center; justify-content: space-between; gap: 12px; min-height: 48px; }
+.app-shell.phone .table-tools.phone-sheet-open label > select,
+.app-shell.phone .search-toolbar.phone-sheet-open label > select { flex: 1 1 auto; width: auto; }
+.app-shell.phone .table-tools.phone-sheet-open input[type="checkbox"],
+.app-shell.phone .search-toolbar.phone-sheet-open input[type="checkbox"] { width: 22px; height: 22px; flex: none; }
+.app-shell.phone .table-tools.phone-sheet-open,
+.app-shell.phone .search-toolbar.phone-sheet-open { overflow-x: hidden; }
+.app-shell.phone .table-tools.phone-sheet-open details,
+.app-shell.phone .search-toolbar.phone-sheet-open details { position: static; }
+.app-shell.phone .table-tools.phone-sheet-open details > .dropdown-menu,
+.app-shell.phone .search-toolbar.phone-sheet-open details > .dropdown-menu { position: static; width: 100%; box-shadow: none; }
+.app-shell.phone .table-tools.phone-sheet-open > small,
+.app-shell.phone .search-toolbar.phone-sheet-open > small { display: none; }
 .app-shell.phone .phone-sheet-scrim { display: block; position: fixed; z-index: 58; inset: 0; width: auto; height: auto; padding: 0; border: 0; border-radius: 0; background: #0009; }
 @keyframes phone-sheet-up { from { transform: translateY(100%); } to { transform: translateY(0); } }
 
@@ -302,3 +332,101 @@
 
 /* Radio station page: keep the hero readable on a narrow screen. */
 .app-shell.phone .radio-page h1 { font-size: 24px; line-height: 1.25; }
+
+/* ---- Search: one box at the top, a Filters sheet, recent searches as chips ----------------- */
+.app-shell.phone .search-panel { padding: 0; gap: 0; }
+.app-shell.phone .search-content > .search-form {
+  display: flex; flex-wrap: nowrap; gap: 8px; align-items: center; padding: 8px 12px; box-sizing: border-box;
+  position: sticky; top: 0; z-index: 4; background: var(--panel, var(--surface));
+}
+.app-shell.phone .search-content > .search-form .search-input-wrap { flex: 1 1 0; min-width: 0; }
+.app-shell.phone .search-content > .search-form input { width: 100%; min-height: 48px; box-sizing: border-box; font-size: 16px; }
+.app-shell.phone .search-content > .search-form > button { min-height: 48px; min-width: 48px; padding: 0 14px; }
+.app-shell.phone .phone-filters-open { display: inline-flex; align-items: center; gap: 6px; border-radius: 24px; }
+.app-shell.phone .phone-filters-badge {
+  display: inline-grid; place-items: center; min-width: 20px; height: 20px; padding: 0 5px; box-sizing: border-box;
+  border-radius: 10px; background: var(--accent); color: var(--on-accent, #0b120b); font-size: 12px; font-weight: 700;
+}
+.app-shell.phone .phone-recent-searches { display: block; padding: 4px 12px 12px; }
+.app-shell.phone .phone-recent-searches-head { display: flex; align-items: center; justify-content: space-between; min-height: 36px; }
+.app-shell.phone .phone-recent-searches h3 { margin: 0; font-size: 13px; font-weight: 700; letter-spacing: .5px; text-transform: uppercase; color: var(--muted); }
+.app-shell.phone .phone-recent-searches ul { display: flex; flex-wrap: wrap; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.app-shell.phone .phone-recent-chip { min-height: 44px; max-width: 100%; padding: 0 16px; border-radius: 22px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.app-shell.phone .search-toolbar.phone-sheet-open .scope-controls,
+.app-shell.phone .search-toolbar.phone-sheet-open .primary-controls-toolbar,
+.app-shell.phone .search-toolbar.phone-sheet-open .track-toolbar,
+.app-shell.phone .search-toolbar.phone-sheet-open .track-controls,
+.app-shell.phone .search-toolbar.phone-sheet-open .collection-controls { display: flex; flex-direction: column; align-items: stretch; gap: 10px; min-width: 0; border: 0; padding: 0; margin: 0; }
+.app-shell.phone .search-toolbar.phone-sheet-open .section-switcher { flex-wrap: wrap; overflow: visible; padding: 0; }
+.app-shell.phone .search-toolbar.phone-sheet-open .loaded-track-filters summary { white-space: normal; min-height: 48px; display: flex; align-items: center; }
+.app-shell.phone .search-toolbar.phone-sheet-open .loaded-track-filters .dropdown-menu { position: static; width: 100%; box-shadow: none; }
+.app-shell.phone .search-toolbar.phone-sheet-open .sources-toggle { width: 100%; }
+.app-shell.phone .search-toolbar.phone-sheet-open .source-field { display: flex; align-items: center; gap: 12px; }
+
+/* ---- Recently played (top of the phone Library) --------------------------------------- */
+.app-shell.phone .phone-recent { display: block; flex: none; padding: 2px 0 6px; border-bottom: 1px solid var(--line); }
+.app-shell.phone .phone-recent-head { display: flex; align-items: center; justify-content: space-between; padding: 0 12px; }
+.app-shell.phone .phone-recent-head h2 { margin: 0; font-size: 16px; }
+.app-shell.phone .phone-recent-all { min-height: 44px; padding: 0 12px; border: 0; background: transparent; color: var(--accent); box-shadow: none; }
+.app-shell.phone .phone-recent-row { display: flex; gap: 12px; margin: 0; padding: 0 12px; list-style: none; overflow-x: auto; scrollbar-width: none; scroll-snap-type: x proximity; scroll-padding-inline: 12px; overscroll-behavior-x: contain; }
+.app-shell.phone .phone-recent-row::-webkit-scrollbar { display: none; }
+.app-shell.phone .phone-recent-row li { flex: 0 0 auto; scroll-snap-align: start; }
+.app-shell.phone .phone-recent-card { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; width: 84px; min-height: 0; padding: 0; border: 0; background: transparent; box-shadow: none; text-align: left; }
+.app-shell.phone .phone-recent-art { display: block; width: 84px; height: 84px; border-radius: 8px; overflow: hidden; background: var(--raised); }
+.app-shell.phone .phone-recent-card strong,
+.app-shell.phone .phone-recent-card small { display: block; width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.app-shell.phone .phone-recent-card strong { margin-top: 4px; font-size: 13px; }
+.app-shell.phone .phone-recent-card small { color: var(--muted); font-size: 12px; }
+
+/* ---- Rows: long titles fade instead of wrapping or hard-cutting ----------------------- */
+.app-shell.phone .track-list-viewport li .track-title strong,
+.app-shell.phone .track-list-viewport li .track-subtitle {
+  text-overflow: clip;
+  -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 28px), transparent);
+  mask-image: linear-gradient(90deg, #000 calc(100% - 28px), transparent);
+}
+.app-shell.phone .track-list-viewport li .note-mark,
+.app-shell.phone .track-list-viewport li .source-badge,
+.app-shell.phone .track-list-viewport li .provider-badge { transform: scale(.8); transform-origin: left center; }
+
+/* ---- Mini-player: thin progress line on the top edge, big play/pause, swipe up ---------- */
+.mini-progress { display: none; }
+.app-shell.phone > footer.player { position: relative; touch-action: pan-x; }
+.app-shell.phone.phone-np > footer.player { touch-action: auto; }
+.app-shell.phone:not(.phone-np) > footer.player > .mini-progress { display: block; position: absolute; top: 0; left: 0; right: 0; height: 2px; background: color-mix(in srgb, var(--line) 80%, transparent); pointer-events: none; }
+.app-shell.phone > footer.player > .mini-progress > span { display: block; height: 100%; background: var(--accent); transition: width 250ms linear; }
+.app-shell.phone:not(.phone-np) > footer.player .player-transport .play-button { width: 52px; height: 52px; min-width: 52px; }
+.app-shell.phone .now-playing-view .artwork-stage { transform: translateX(var(--swipe-x, 0px)); touch-action: pan-y; }
+.app-shell.phone .now-playing-view .artwork-stage[data-swipe] { transition: none; }
+
+/* ---- Comfort: follow the system text size and colour scheme ---------------------------- */
+html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+.app-shell.phone .search-content > .search-form:has(.phone-cancel) > button.primary { display: none; }
+.app-shell.phone .track-list-viewport li .track-subtitle .downloaded { font-size: 11px; padding: 0 5px; line-height: 1.5; }
+/* First-use hint for the row gestures. */
+.app-shell.phone .phone-swipe-hint { display: flex; align-items: center; gap: 8px; padding: 6px 12px; font-size: 13px; color: var(--muted); border-bottom: 1px solid var(--line); }
+.app-shell.phone .phone-swipe-hint span { flex: 1 1 auto; }
+.app-shell.phone .phone-swipe-hint button { min-height: 44px; padding: 0 14px; }
+/* Before the first search the page is just the box and the recent searches. */
+.app-shell.phone .search-panel.phone-idle .source-results { display: none; }
+.app-shell.phone .phone-see-all { width: 100%; min-height: 48px; margin: 4px 0 8px; border-radius: 24px; }
+
+/* ---- Artist and album pages: large header image, sticky Play / Shuffle ----------------- */
+.app-shell.phone .artist-banner.album-hero,
+.app-shell.phone .artist-banner.artist-heading { flex-direction: column; align-items: stretch; text-align: center; }
+.app-shell.phone .artist-banner .portrait { width: min(44vw, 176px); height: auto; aspect-ratio: 1; align-self: center; }
+.app-shell.phone .artist-banner .portrait img { width: 100%; height: 100%; object-fit: cover; }
+.app-shell.phone .album-detail .phone-sticky-actions {
+  display: flex; gap: 8px; position: sticky; top: 0; z-index: 6; padding: 8px 0; margin: 0;
+  background: var(--panel, var(--surface)); border-bottom: 1px solid var(--line);
+}
+.app-shell.phone .album-detail .phone-sticky-actions > button { flex: 1 1 0; min-height: 48px; border-radius: 24px; }
+.app-shell.phone .album-hero .hero-actions > button.primary { display: none; }
+
+/* ---- Now Playing: bigger seek target, labelled secondary row -------------------------- */
+.app-shell.phone.phone-np > footer.player .player-scrubber { min-height: 48px; }
+.app-shell.phone.phone-np > footer.player .player-scrubber .seek-control,
+.app-shell.phone.phone-np > footer.player .player-scrubber .seek,
+.app-shell.phone.phone-np > footer.player .player-scrubber input[type="range"] { min-height: 44px; touch-action: none; }
+.app-shell.phone.phone-np > footer.player .player-scrubber input[type="range"]::-webkit-slider-thumb { width: 22px; height: 22px; }
+.app-shell.phone.phone-np > footer.player .player-scrubber input[type="range"]::-moz-range-thumb { width: 22px; height: 22px; }

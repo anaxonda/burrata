@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { errorText, partyTool, skipText, trackLine, type PartyHostState, type PartySettings, type SkipMode } from "./lib/party";
+  import { errorText, partyTool, skipText, type PartyHostState, type PartySettings, type SkipMode } from "./lib/party";
 
   let { party, onchange }: { party: PartyHostState; onchange: (next: PartyHostState) => void } = $props();
   let error = $state("");
@@ -21,6 +21,7 @@
 <div class="party-panel" data-testid="party-panel">
   <h4>Party settings</h4>
   <label><input type="checkbox" checked={party.settings.allowPlayNext} onchange={(e) => void setting({ allowPlayNext: e.currentTarget.checked })} /> Guests can play next</label>
+  <label><input type="checkbox" checked={party.settings.shareLibrary} onchange={(e) => void setting({ shareLibrary: e.currentTarget.checked })} /> Share library with guests <small>(off: guests search online only)</small></label>
   <label>
     Skipping
     <select value={party.settings.skipMode} onchange={(e) => void setting({ skipMode: e.currentTarget.value as SkipMode })}>
@@ -52,18 +53,8 @@
     {/each}
   </ul>
 
-  <h4>Queue{#if party.skip && party.skip.mode === "vote"} <small data-testid="party-host-votes">{skipText(party.skip)}</small>{/if}</h4>
-  <ul class="party-queue">
-    {#each party.queue ?? [] as item (item.entryId)}
-      <li>
-        <span class="line">{trackLine(item.track)}</span>
-        {#if item.addedBy}<small>by {item.addedBy}</small>{/if}
-        <button type="button" aria-label="Remove {item.track.title ?? 'track'}" onclick={() => void run("party_remove_queue_item", { entryId: item.entryId })}>Remove</button>
-      </li>
-    {:else}
-      <li class="none">The queue is empty</li>
-    {/each}
-  </ul>
+  {#if party.skip && party.skip.mode === "vote"}<p class="party-votes" data-testid="party-host-votes">{skipText(party.skip)}</p>{/if}
+  <p class="party-queue-note">The party queue is in the main Queue panel, with who added each track.</p>
   {#if error}<p class="party-error" role="alert">{error}</p>{/if}
 </div>
 
@@ -75,9 +66,9 @@
   ul { list-style: none; margin: 0; padding: 0; max-height: 8rem; overflow: auto; }
   li { display: flex; align-items: center; gap: 0.4rem; padding: 0.1rem 0; }
   li small { margin-left: auto; opacity: 0.65; }
-  .line { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .dot { width: 7px; height: 7px; border-radius: 50%; background: #666; }
   .connected .dot { background: #e879f9; }
   .none { opacity: 0.6; }
+  .party-queue-note, .party-votes { margin: 0.3rem 0 0; opacity: 0.7; }
   .party-error { color: #ff8a80; margin: 0; }
 </style>

@@ -18,6 +18,8 @@
  * `null` arguments are dropped before sending (a Tauri `Option` and an absent
  * JSON property mean the same).
  */
+import { PARITY_COMMAND_TOOLS, PARITY_EMPTY_RESULTS, PARITY_LOCAL_COMMANDS } from "./http-commands-parity";
+
 export interface ToolMapping {
   tool: string;
   /** Rewrite UI arguments into the tool's arguments (default: verbatim). */
@@ -28,7 +30,7 @@ export interface ToolMapping {
 }
 
 /** Commands the web client answers itself (never sent to the server). */
-export const WEB_LOCAL_COMMANDS: readonly string[] = ["open_external_url"];
+export const WEB_LOCAL_COMMANDS: readonly string[] = ["open_external_url", ...PARITY_LOCAL_COMMANDS];
 
 /**
  * Background refreshes the shell fires at startup that mean nothing in a
@@ -38,12 +40,12 @@ export const WEB_EMPTY_RESULTS: Readonly<Record<string, unknown>> = Object.freez
   get_diagnostics: [],
   // Desktop-only panels the shell loads on startup/Settings: a server has no local folder roots or tool checks
   // to show, and an error banner for them only confuses (seen in the remote-mode real-UI run).
-  list_directory_browser_roots: [],
   check_dependencies: [],
   get_analysis_status_for_assets: [],
   sync_playlists: { synchronized: 0, warnings: [] },
   // The server's downloads are listed by the server downloads panel (with their import status), not as local jobs.
   list_jobs: [],
+  ...PARITY_EMPTY_RESULTS,
 });
 
 /** UI commands that are also registry tools with the UI's own shapes. */
@@ -114,6 +116,11 @@ export const COMMAND_TOOLS: Readonly<Record<string, ToolMapping>> = Object.freez
   // Paged track list: the UI's filters and result fields live in `ui_list_tracks_page`;
   // `list_tracks_page` is the automation-shaped variant.
   list_tracks_page: exact("ui_list_tracks_page"),
+  // Folder roots the server has registered (the sidebar's Folders list and the folder browser). The tool returns
+  // {items:[{id,name}]} with no host path, so the UI's `path` stays empty.
+  list_directory_browser_roots: { tool: "list_directory_roots", shape: "adapted", result: (r) => ((r as { items?: { id: string; name: string }[] })?.items ?? []).map((root) => ({ ...root, path: "" })) },
+  list_directory_browser_children: exact("list_directory_children"),
+  browse_directory_browser: exact("browse_directory"),
   list_library_entities: exact("ui_list_library_entities"),
   // The notes tools take the arguments object itself; the UI wraps it as {args}.
   notes_get: { tool: "get_notes", shape: "adapted", args: (a) => (a.args ?? {}) as Record<string, unknown> },
@@ -178,6 +185,8 @@ export const COMMAND_TOOLS: Readonly<Record<string, ToolMapping>> = Object.freez
   // The tools wrap the stations in `{stations}`; the UI reads the array.
   get_radio_stations: { tool: "list_radio_stations", shape: "adapted", result: field("stations") },
   search_radio_stations: { tool: "search_radio_stations", shape: "adapted", result: field("stations") },
+  // Web player parity (item 74): kept in its own module.
+  ...PARITY_COMMAND_TOOLS,
 });
 
 /**

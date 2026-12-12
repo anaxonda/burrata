@@ -3320,3 +3320,54 @@ describe("SearchPanel", () => {
     expect(restoredAutomation.rows.map(row => row.sourceId)).toEqual(["discogs", "musicbrainz", "musicbrainz"]);
   });
 });
+
+it("pages merged results through one sentinel and waits for each provider before rotating", async () => {
+  let hit: (() => void) | undefined;
+  vi.stubGlobal("IntersectionObserver", class {
+    constructor(private callback: IntersectionObserverCallback) {}
+    observe(node: Element) {
+      if (node.matches(".search-tail")) hit = () => this.callback(
+        [{ target: node, isIntersecting: true } as IntersectionObserverEntry], this as unknown as IntersectionObserver);
+    }
+    unobserve() {}
+    disconnect() {}
+  });
+  try {
+    const pending = deferred();
+    const pages: string[] = [];
+    const searchSource = async ({ sourceIds, cursor }: { sourceIds: string[]; cursor?: string }) => {
+      const sourceId = sourceIds[0]!;
+      if (cursor) {
+        pages.push(sourceId);
+        if (pages.length === 1) await pending.promise;
+      }
+      const id = sourceId + (cursor ?? "first");
+      const track = { id, provider: sourceId, providerId: id, sourceUrl: "", title: id, artist: "Example", favorite: false, provenance: {} };
+      return { sourceId, complete: true, nextCursor: cursor ? "second" : "first-page",
+        results: [{ id, sourceId, kind: "track", title: id, track }] };
+    };
+    const ids = ["monochrome", "youtube"];
+    const target = render({ initialSources: ids, searchSource,
+      availableSources: ids.map(id => ({ id, name: id, enabled: true, kinds: ["track"] })) });
+    await settle();
+    target.querySelector<HTMLButtonElement>('[aria-label="Merged catalogs"]')!.click();
+    await settle();
+    const input = target.querySelector<HTMLInputElement>("[aria-label='Search music']")!;
+    input.value = "example";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    target.querySelector(".search-form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await settle();
+    await settle();
+    expect(target.querySelectorAll(".search-content .search-tail")).toHaveLength(1);
+    hit!();
+    await settle();
+    hit!();
+    expect(pages).toHaveLength(1);
+    pending.resolve(undefined);
+    await settle();
+    await settle();
+    hit!();
+    await settle();
+    expect(new Set(pages)).toEqual(new Set(ids));
+  } finally { vi.unstubAllGlobals(); }
+});

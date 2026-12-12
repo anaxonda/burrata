@@ -162,3 +162,92 @@ export function dragToDismiss(node: HTMLElement, options: { onDismiss: () => voi
     destroy() { node.removeEventListener("pointerdown", down); node.removeEventListener("pointermove", move); node.removeEventListener("pointerup", up); node.removeEventListener("pointercancel", cancel); },
   };
 }
+
+/**
+ * Swipe up on a bar (the phone mini-player) to open what it summarises. Touch only; the bar needs `touch-action: pan-x`
+ * so the browser leaves vertical drags to us. The tap that ends a fired swipe is swallowed.
+ */
+export function swipeUp(node: HTMLElement, options: { onSwipeUp: () => void; enabled?: boolean; distance?: number }) {
+  let current = options;
+  let pointer = -1;
+  let startX = 0;
+  let startY = 0;
+  let fired = false;
+  const down = (event: PointerEvent) => {
+    if (event.pointerType !== "touch" || pointer !== -1 || current.enabled === false) return;
+    pointer = event.pointerId; startX = event.clientX; startY = event.clientY; fired = false;
+  };
+  const move = (event: PointerEvent) => {
+    if (event.pointerId !== pointer || fired) return;
+    const dx = event.clientX - startX; const dy = event.clientY - startY;
+    if (dy <= -(current.distance ?? 36) && Math.abs(dy) > Math.abs(dx) * 1.4) { fired = true; current.onSwipeUp(); }
+  };
+  const end = (event: PointerEvent) => { if (event.pointerId === pointer) pointer = -1; };
+  const click = (event: MouseEvent) => { if (fired) { event.preventDefault(); event.stopPropagation(); fired = false; } };
+  node.addEventListener("pointerdown", down); node.addEventListener("pointermove", move);
+  node.addEventListener("pointerup", end); node.addEventListener("pointercancel", end);
+  node.addEventListener("click", click, true);
+  return {
+    update(next: typeof options) { current = next; },
+    destroy() {
+      node.removeEventListener("pointerdown", down); node.removeEventListener("pointermove", move);
+      node.removeEventListener("pointerup", end); node.removeEventListener("pointercancel", end);
+      node.removeEventListener("click", click, true);
+    },
+  };
+}
+
+/**
+ * Pull to refresh for the phone layout. Attach to a container (the page); the gesture works on whichever scrollable
+ * element the finger is on, and only when that element is scrolled to the top. Uses touch events (they keep
+ * arriving while the browser scrolls). `--pull` (px) follows the finger on the node for an indicator.
+ */
+export function pullToRefresh(node: HTMLElement, options: { onRefresh: () => void | Promise<void>; enabled?: () => boolean; distance?: number }) {
+  let current = options;
+  let startY = 0;
+  let startX = 0;
+  let active = false;
+  const scrollParent = (from: EventTarget | null): HTMLElement | null => {
+    let element = from instanceof HTMLElement ? from : null;
+    while (element && element !== node.parentElement) {
+      const overflow = getComputedStyle(element).overflowY;
+      if ((overflow === "auto" || overflow === "scroll") && element.scrollHeight > element.clientHeight) return element;
+      element = element.parentElement;
+    }
+    return null;
+  };
+  const start = (event: TouchEvent) => {
+    active = false;
+    if (current.enabled && !current.enabled()) return;
+    if (event.touches.length !== 1) return;
+    const parent = scrollParent(event.target);
+    if (parent && parent.scrollTop > 0) return;
+    startY = event.touches[0]!.clientY; startX = event.touches[0]!.clientX;
+    active = true;
+  };
+  const move = (event: TouchEvent) => {
+    if (!active) return;
+    const dy = event.touches[0]!.clientY - startY;
+    const dx = event.touches[0]!.clientX - startX;
+    if (dy < 0 || Math.abs(dx) > dy) { active = false; node.style.removeProperty("--pull"); return; }
+    node.style.setProperty("--pull", `${Math.min(dy, 120)}px`);
+  };
+  const end = (event: TouchEvent) => {
+    if (!active) return;
+    active = false;
+    const dy = (event.changedTouches[0]?.clientY ?? startY) - startY;
+    node.style.removeProperty("--pull");
+    if (dy >= (current.distance ?? 90)) void current.onRefresh();
+  };
+  node.addEventListener("touchstart", start, { passive: true });
+  node.addEventListener("touchmove", move, { passive: true });
+  node.addEventListener("touchend", end, { passive: true });
+  node.addEventListener("touchcancel", end, { passive: true });
+  return {
+    update(next: typeof options) { current = next; },
+    destroy() {
+      node.removeEventListener("touchstart", start); node.removeEventListener("touchmove", move);
+      node.removeEventListener("touchend", end); node.removeEventListener("touchcancel", end);
+    },
+  };
+}

@@ -6,16 +6,22 @@ export function seekInteraction(
   disabled: () => boolean,
   duration: () => number,
   seek: (position: number) => void,
+  onActive?: (active: boolean) => void,
 ) {
   let target = $state<number | null>(null);
   let hover = $state<number | null>(null);
-  let dragging = false;
+  let pointer: number | null = null;
+  // Native range input events have no pointerId. After invalidation wait for
+  // a matching release on the control, a fresh press or a range key.
+  let invalidated: number | null = null;
+  const id = (event: PointerEvent) => event.pointerId ?? 0;
   let owner: { identity: unknown } | null = null;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let lastIdentity = identity();
 
   function clearPending() {
     clearTimeout(timer);
+    if (owner) onActive?.(false);
     owner = null;
     target = null;
     hover = null;
@@ -28,33 +34,37 @@ export function seekInteraction(
   $effect(() => {
     const currentIdentity = identity();
     const isDisabled = disabled();
-    if (lastIdentity !== currentIdentity || isDisabled) clearPending();
+    if (lastIdentity !== currentIdentity || isDisabled) cancel();
     lastIdentity = currentIdentity;
   });
 
   function removeGlobalListeners() {
     if (typeof window === "undefined") return;
-    window.removeEventListener("pointerup", onGlobalUp, true);
-    window.removeEventListener("pointercancel", onGlobalCancel, true);
-        window.removeEventListener("blur", onGlobalUp);
+    window.removeEventListener("pointerup", pointerUp, true);
+    window.removeEventListener("pointercancel", pointerCancel, true);
+    window.removeEventListener("blur", commit);
     document.removeEventListener("visibilitychange", onVisibility);
   }
   function addGlobalListeners() {
     if (typeof window === "undefined") return;
     removeGlobalListeners();
-    window.addEventListener("pointerup", onGlobalUp, true);
-    window.addEventListener("pointercancel", onGlobalCancel, true);
-    window.addEventListener("blur", onGlobalUp);
+    window.addEventListener("pointerup", pointerUp, true);
+    window.addEventListener("pointercancel", pointerCancel, true);
+    window.addEventListener("blur", commit);
     document.addEventListener("visibilitychange", onVisibility);
   }
-  // Safety net: if the release happens off the element (pointer capture failed or lost),
-  // the gesture must still end. All handlers are idempotent via the `dragging` flag.
-  function onGlobalUp() { if (dragging) commit(); }
-  function onGlobalCancel() { if (dragging) cancel(); }
-  function onVisibility() { if (dragging && document.visibilityState === "hidden") commit(); }
+  function pointerUp(event: PointerEvent) {
+    if (id(event) === invalidated) invalidated = null;
+    if (id(event) === pointer) commit();
+  }
+  function pointerCancel(event: PointerEvent) {
+    if (id(event) === pointer) cancel();
+  }
+  function onVisibility() { if (document.visibilityState === "hidden") commit(); }
 
   function cancel() {
-    dragging = false;
+    if (pointer !== null) invalidated = pointer;
+    pointer = null;
     removeGlobalListeners();
     clearPending();
   }
@@ -63,28 +73,33 @@ export function seekInteraction(
     const position = isCurrent() && target !== null && Number.isFinite(target)
       ? Math.max(0, Math.min(duration() || 1, target))
       : null;
-    dragging = false;
+    pointer = null;
     removeGlobalListeners();
     clearPending();
     if (position !== null) seek(position);
   }
 
-  onDestroy(() => { clearTimeout(timer); removeGlobalListeners(); });
+  onDestroy(cancel);
 
   return {
     get target() { return target; },
     get preview() { return target ?? hover; },
     pointerMove(event: PointerEvent & { currentTarget: HTMLInputElement }) {
-      if (disabled() || (dragging && !isCurrent())) return;
+      if (disabled() || event.isPrimary === false || (pointer !== null && (id(event) !== pointer || !isCurrent()))) return;
       const { left, width } = event.currentTarget.getBoundingClientRect();
       hover = seekPreviewTime(event.clientX, left, width, duration());
     },
-    pointerLeave() { if (!dragging) hover = null; },
-    pointerDown(_event: PointerEvent & { currentTarget: HTMLInputElement }) {
-      if (disabled()) return;
+    pointerLeave() { if (pointer === null) hover = null; },
+    pointerDown(event: PointerEvent & { currentTarget: HTMLInputElement }) {
+      if (disabled() || event.isPrimary === false || event.button > 0 || (pointer !== null && pointer !== id(event))) {
+        event.preventDefault();
+        return;
+      }
+      invalidated = null;
       clearPending();
       owner = { identity: identity() };
-      dragging = true;
+      pointer = id(event);
+      onActive?.(true);
       addGlobalListeners();
       // Do NOT setPointerCapture here. The element is a native <input type="range">: WebKit tracks the
       // thumb drag by capturing mouse events on the shadow-DOM thumb, and DOM pointer capture on the
@@ -92,15 +107,26 @@ export function seekInteraction(
       // press position (click seeks, drag never follows). The native drag already keeps receiving
       // moves/release outside the bar; the window-level listeners above end the gesture on release.
     },
+    keyDown(event: KeyboardEvent) {
+      if (!disabled() && /^(Arrow(Left|Right|Up|Down)|Page(Up|Down)|Home|End)$/.test(event.key)) {
+        if (pointer !== null) cancel();
+        invalidated = null;
+      }
+    },
     input(event: Event & { currentTarget: HTMLInputElement }) {
-      if (!dragging && !disabled()) owner = { identity: identity() };
+      if (invalidated !== null || disabled()) return;
+      if (pointer === null) {
+        owner = { identity: identity() };
+        onActive?.(true);
+      }
       if (!isCurrent()) return;
       target = event.currentTarget.valueAsNumber;
       clearTimeout(timer);
-      if (!dragging) timer = setTimeout(commit, 150);
+      if (pointer === null) timer = setTimeout(commit, 150);
     },
     commit,
-    lostPointerCapture() { if (dragging) commit(); },
+    pointerUp,
+    pointerCancel,
     cancel,
   };
 }

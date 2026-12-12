@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { albumPlaybackProviderRank, attachEditionFallbacks, fillAlbumTrackDurations, matchingAlbumTrackIndex, isCurrentAlbumRow } from "./album-playback-edition";
+import { albumPlaybackProviderRank, attachEditionFallbacks, fillAlbumTrackDurations, matchingAlbumTrackIndex, currentAlbumIndex, type PlayingEditionView } from "./album-playback-edition";
 import type { Track } from "./types";
 
 it("fills only unambiguous medium, position, and folded title matches without replacing identity", () => {
@@ -66,7 +66,9 @@ it("attaches the sibling Bandcamp track to the matching Spotify track despite pu
   expect(attachEditionFallbacks(spotify, [{ provider: "musicbrainz", tracks: bandcamp }])).toEqual(spotify);
 });
 
-describe("isCurrentAlbumRow", () => {
+describe("currentAlbumIndex", () => {
+  const isCurrentAlbumRow = (playing: Track, rows: Track[], index: number, views: PlayingEditionView[]) =>
+    currentAlbumIndex(playing, rows, views) === index;
   const mk = (id: string, provider: string, titles: string[], prov: Record<string, unknown> = {}, album = "Album"): Track[] => titles.map((title, index) => ({
     id: `${id}-${index}`, provider, title, artist: "Maria Arnal", album, discNumber: 1, trackNumber: index + 1, favorite: false, provenance: { ...prov },
   } as Track));
@@ -87,5 +89,25 @@ describe("isCurrentAlbumRow", () => {
   it("matches by ISRC and by exact id", () => {
     expect(isCurrentAlbumRow({ ...yt[0], title: "Zzz", isrc: "ab1" } as Track, [{ ...shown[0], isrc: "AB1" } as Track], 0, [])).toBe(true);
     expect(isCurrentAlbumRow(shown[2], shown, 2, [])).toBe(true);
+  });
+  it("recognizes album audio and recording crosswalks without relying on titles", () => {
+    const recordingId = "a93d605a-63f0-4c43-9f4f-a92aeaaed130";
+    const playing = { ...yt[0], providerId: "abcdefghijk", title: "Alternate spelling" };
+    expect(currentAlbumIndex(playing, [{ ...shown[0], provenance: { albumAudioVideoId: playing.providerId } }])).toBe(0);
+    expect(currentAlbumIndex({ ...playing, provenance: { catalog: { recordingId } } },
+      [{ ...shown[0], providerId: recordingId }])).toBe(0);
+  });
+  it("abstains on duplicate recordings unless the disc resolves the tie", () => {
+    const rows = [1, 2].map(discNumber => ({ ...shown[0], discNumber, isrc: "USABC1234567" }));
+    const playing = { ...yt[0], discNumber: null, isrc: rows[0].isrc };
+    expect(currentAlbumIndex(playing, rows)).toBe(-1);
+    expect(currentAlbumIndex({ ...playing, discNumber: 2 }, rows)).toBe(1);
+    expect(currentAlbumIndex({ ...playing, isrc: "USABC1234568" }, rows, editions)).toBe(-1);
+  });
+  it("never maps a chapter to its parent or another range", () => {
+    const playbackRange = { parentTrackId: "mix", chapterId: "one", sourceUrl: "mix", startTime: 20, endTime: 40, parentTitle: "Mix" };
+    const chapter = { ...shown[0], playbackRange };
+    expect(currentAlbumIndex(chapter, [shown[0], { ...chapter, playbackRange: { ...playbackRange, startTime: 21 } }])).toBe(-1);
+    expect(currentAlbumIndex(chapter, [chapter])).toBe(0);
   });
 });

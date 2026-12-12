@@ -3,7 +3,7 @@
   import type { Collection, Track } from "./lib/types";
   import type { ImportChoice } from "./ImportHub.svelte";
   import type { BackupInspection } from "./BackupRestore.svelte";
-  import { capabilities, listen } from "./lib/api";
+  import { capabilities, listen, supports } from "./lib/api";
 
   type Call = <T = unknown>(command: string, args?: Record<string, unknown>) => Promise<T>;
   type LocalAudioFileSeal = { path: string; sizeBytes: string; modifiedNs: string | null; fileIdentity: string };
@@ -390,7 +390,7 @@
   <header><h3 id="source-import-title">{title}</h3><p>Review the detected tracks and destination before applying this import.</p></header>
   {#if local}
     {#if desktop}
-      <div class="actions"><button type="button" disabled={busy} onclick={() => void chooseAudio("files")}>Choose audio files…</button><button type="button" disabled={busy} onclick={() => void chooseAudio("folder")}>Choose a folder…</button></div>
+      <div class="actions">{#if supports("pick_import_audio_sources")}<button type="button" disabled={busy} onclick={() => void chooseAudio("files")}>Choose audio files…</button><button type="button" disabled={busy} onclick={() => void chooseAudio("folder")}>Choose a folder…</button>{/if}</div>
       {#if paths.length}<p>{paths.length} audio files selected for review.</p>{/if}
     {:else}<p>Local audio import requires the Burrata desktop app.</p>{/if}
   {:else if paste}

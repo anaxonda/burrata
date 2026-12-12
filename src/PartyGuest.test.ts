@@ -127,4 +127,34 @@ describe("PartyGuest", () => {
     await settle();
     expect(target.querySelector("[data-testid=party-skip]")).toBeNull();
   });
+
+  it("has Search, Queue and Now Playing tabs and highlights the guest's own queued tracks", async () => {
+    handlers = { get_party_state: () => base };
+    const target = render({ name: "Ann" });
+    await settle();
+    const tabs = [...target.querySelectorAll(".tabs button")].map((b) => b.textContent);
+    expect(tabs).toEqual(["Search", "Queue", "Now Playing"]);
+    target.querySelectorAll<HTMLButtonElement>(".tabs button")[1]!.click();
+    await settle();
+    expect(target.querySelector<HTMLElement>('[aria-label="Queue"]')!.hidden).toBe(false);
+    expect(target.querySelector<HTMLElement>('[aria-label="Search"]')!.hidden).toBe(true);
+    expect(target.querySelector(".queue-row.own")).not.toBeNull();
+  });
+
+  it("searches online only when the host has not shared the library", async () => {
+    handlers = {
+      get_party_state: () => ({ ...base, settings: { ...base.settings, shareLibrary: false } }),
+      search_tracks: () => ({ items: [track("o", "Online Song")] }),
+      search_library: () => { throw new Error("library must not be called"); },
+    };
+    const target = render({ name: "Ann" });
+    await settle();
+    const input = target.querySelector<HTMLInputElement>("[data-testid=party-search]")!;
+    input.value = "song"; input.dispatchEvent(new Event("input", { bubbles: true }));
+    target.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await settle();
+    expect(calls.some((c) => c.command === "search_library")).toBe(false);
+    expect(target.querySelector("[data-testid=party-results]")!.textContent).toContain("Online Song");
+    expect(target.querySelector("[data-testid=party-online-only]")).not.toBeNull();
+  });
 });

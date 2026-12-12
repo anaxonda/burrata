@@ -1274,6 +1274,35 @@ pub async fn wait_for_batch_file(
     downloads_root: &std::path::Path,
     staging: &std::path::Path,
     cancel: &mut tokio::sync::watch::Receiver<bool>,
+    progress: impl FnMut(f64, Option<String>, &str, &crate::models::SoulseekProgress),
+) -> Result<std::path::PathBuf, String> {
+    let never = std::sync::atomic::AtomicBool::new(false);
+    wait_for_batch_file_stoppable(
+        client,
+        batch_id,
+        username,
+        source,
+        downloads_root,
+        staging,
+        cancel,
+        &never,
+        progress,
+    )
+    .await
+}
+
+/// Like [`wait_for_batch_file`]. `host_stopping` marks a cancel signal that
+/// comes from the host shutting down rather than from the user: the transfer
+/// is then left in slskd (keeping its queue position) instead of removed.
+pub async fn wait_for_batch_file_stoppable(
+    client: &SlskdClient,
+    batch_id: &str,
+    username: &str,
+    source: &crate::models::CandidateSource,
+    downloads_root: &std::path::Path,
+    staging: &std::path::Path,
+    cancel: &mut tokio::sync::watch::Receiver<bool>,
+    host_stopping: &std::sync::atomic::AtomicBool,
     mut progress: impl FnMut(f64, Option<String>, &str, &crate::models::SoulseekProgress),
 ) -> Result<std::path::PathBuf, String> {
     use crate::models::CandidateSource::Soulseek;
@@ -1287,6 +1316,16 @@ pub async fn wait_for_batch_file(
         } => (filename, *size_bytes),
     };
     validate_remote_path(filename)?;
+    // A previous attempt of this job already moved the finished file into its
+    // staging (and then failed): reuse it instead of fetching it again.
+    if let Ok(extension) = audio_extension(filename) {
+        let staged = staging.join(format!("source.{}", extension.to_ascii_lowercase()));
+        if expected_size > 0
+            && staged_file_matches_receipt(&staged, batch_id, filename, expected_size).await
+        {
+            return Ok(staged);
+        }
+    }
     let root = tokio::fs::canonicalize(downloads_root)
         .await
         .map_err(|e| format!("Cannot access configured slskd downloads directory: {e}"))?;
@@ -1304,7 +1343,9 @@ pub async fn wait_for_batch_file(
     loop {
         if *cancel.borrow() {
             if let Some(id) = transfer_id.as_deref() {
-                let _ = client.cancel_download(username, id).await;
+                if !host_stopping.load(std::sync::atomic::Ordering::SeqCst) {
+                    let _ = client.cancel_download(username, id).await;
+                }
             }
             return Err("Cancelled".into());
         }
@@ -1341,7 +1382,9 @@ pub async fn wait_for_batch_file(
             }
             if *cancel.borrow() {
                 if let Some(id) = transfer_id.as_deref() {
-                    let _ = client.cancel_download(username, id).await;
+                    if !host_stopping.load(std::sync::atomic::Ordering::SeqCst) {
+                        let _ = client.cancel_download(username, id).await;
+                    }
                 }
                 return Err("Cancelled".into());
             }
@@ -1418,19 +1461,29 @@ pub async fn wait_for_batch_file(
             return Err(transfer_failure(&transfers));
         }
         if complete {
-            let batch_root = root.join(batch_id);
-            let batch_root = tokio::fs::canonicalize(&batch_root).await.map_err(|_| {
-                "slskd reports completion, but the shared batch directory is missing"
-            })?;
-            if !batch_root.starts_with(&root) {
-                return Err(
-                    "slskd batch directory is outside the configured downloads folder".into(),
-                );
-            }
-            let source_path = find_completed_file(&batch_root, filename, expected_size).await?;
             let extension = audio_extension(filename)?.to_ascii_lowercase();
             let destination = staging.join(format!("source.{extension}"));
-            take_completed_file(&source_path, &destination, &batch_root).await?;
+            match locate_completed_source(&root, batch_id, filename, expected_size).await? {
+                Some((source_path, batch_root)) => {
+                    take_completed_file(&source_path, &destination, &batch_root).await?;
+                    write_staged_receipt(&destination, batch_id, filename, expected_size).await;
+                }
+                // Only a missing source can mean "already staged": this
+                // transfer's own receipt must match, not just a same-size file.
+                None if staged_file_matches_receipt(
+                    &destination,
+                    batch_id,
+                    filename,
+                    expected_size,
+                )
+                .await => {}
+                None => {
+                    return Err(
+                        "slskd completed the transfer, but the expected file is not present in the shared batch folder"
+                            .into(),
+                    )
+                }
+            }
             return Ok(destination);
         }
         if Instant::now() >= deadline {
@@ -1449,13 +1502,84 @@ pub async fn wait_for_batch_file(
             changed = cancel.changed() => {
                 if changed.is_ok() && *cancel.borrow() {
                     if let Some(id) = transfer_id.as_deref() {
-                        let _ = client.cancel_download(username, id).await;
+                        if !host_stopping.load(std::sync::atomic::Ordering::SeqCst) {
+                    let _ = client.cancel_download(username, id).await;
+                }
                     }
                     return Err("Cancelled".into());
                 }
             }
         }
     }
+}
+
+/// The completed file and its batch folder. `Ok(None)` when the batch folder
+/// or the file is simply not there (moved earlier); any other problem, such as
+/// a batch folder outside the downloads root, is an error.
+async fn locate_completed_source(
+    root: &Path,
+    batch_id: &str,
+    filename: &str,
+    expected_size: u64,
+) -> Result<Option<(PathBuf, PathBuf)>, String> {
+    let batch_root = match tokio::fs::canonicalize(root.join(batch_id)).await {
+        Ok(path) => path,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => {
+            return Err(format!(
+                "Cannot inspect the shared slskd batch directory: {error}"
+            ))
+        }
+    };
+    if !batch_root.starts_with(root) {
+        return Err("slskd batch directory is outside the configured downloads folder".into());
+    }
+    Ok(find_completed_file(&batch_root, filename, expected_size)
+        .await?
+        .map(|source| (source, batch_root)))
+}
+
+fn staged_receipt_path(staged: &Path) -> PathBuf {
+    let mut name = staged.as_os_str().to_owned();
+    name.push(".receipt");
+    PathBuf::from(name)
+}
+
+fn staged_receipt_text(batch_id: &str, filename: &str, size: u64) -> String {
+    format!("{batch_id}\n{filename}\n{size}")
+}
+
+/// Record which transfer a staged file came from, so a later pass reuses it
+/// only for that same transfer.
+async fn write_staged_receipt(staged: &Path, batch_id: &str, filename: &str, size: u64) {
+    let _ = tokio::fs::write(
+        staged_receipt_path(staged),
+        staged_receipt_text(batch_id, filename, size),
+    )
+    .await;
+}
+
+/// A staged file counts as this transfer's only when it is a regular file
+/// (not a link) of the expected size and its receipt names this batch and file.
+async fn staged_file_matches_receipt(
+    staged: &Path,
+    batch_id: &str,
+    filename: &str,
+    expected_size: u64,
+) -> bool {
+    let Ok(meta) = tokio::fs::symlink_metadata(staged).await else {
+        return false;
+    };
+    if !meta.file_type().is_file() || meta.len() != expected_size {
+        return false;
+    }
+    let receipt = staged_receipt_path(staged);
+    match tokio::fs::symlink_metadata(&receipt).await {
+        Ok(m) if m.file_type().is_file() => {}
+        _ => return false,
+    }
+    tokio::fs::read_to_string(&receipt).await.ok().as_deref()
+        == Some(staged_receipt_text(batch_id, filename, expected_size).as_str())
 }
 
 /// Move a completed slskd file into Burrata's staging so slskd's downloads
@@ -1707,7 +1831,7 @@ async fn find_completed_file(
     directory: &std::path::Path,
     remote_filename: &str,
     expected_size: u64,
-) -> Result<std::path::PathBuf, String> {
+) -> Result<Option<std::path::PathBuf>, String> {
     use tokio::fs;
     let expected = remote_basename(remote_filename).ok_or("Invalid Soulseek filename")?;
     let mut pending = vec![directory.to_path_buf()];
@@ -1729,12 +1853,12 @@ async fn find_completed_file(
             {
                 let real = fs::canonicalize(&path).await.map_err(|e| e.to_string())?;
                 if real.starts_with(directory) {
-                    return Ok(real);
+                    return Ok(Some(real));
                 }
             }
         }
     }
-    Err("slskd completed the transfer, but the expected file is not present in the shared batch folder".into())
+    Ok(None)
 }
 
 /// Soulseek shares can report Windows-style paths even when slskd stores the
@@ -1960,6 +2084,51 @@ impl<T> Pipe for T {}
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn only_this_transfers_own_regular_staged_file_counts_as_staged() {
+        let dir = tempfile::tempdir().unwrap();
+        let staged = dir.path().join("source.flac");
+        std::fs::write(&staged, b"audio").unwrap();
+        // Same size but no receipt: not ours.
+        assert!(!super::staged_file_matches_receipt(&staged, "b1", "x\\01.flac", 5).await);
+        super::write_staged_receipt(&staged, "b1", "x\\01.flac", 5).await;
+        assert!(super::staged_file_matches_receipt(&staged, "b1", "x\\01.flac", 5).await);
+        // Another batch, another file, another size: not ours.
+        assert!(!super::staged_file_matches_receipt(&staged, "b2", "x\\01.flac", 5).await);
+        assert!(!super::staged_file_matches_receipt(&staged, "b1", "x\\02.flac", 5).await);
+        assert!(!super::staged_file_matches_receipt(&staged, "b1", "x\\01.flac", 6).await);
+        // A link in place of the file is never accepted.
+        let outside = dir.path().join("outside.flac");
+        std::fs::write(&outside, b"other").unwrap();
+        std::fs::remove_file(&staged).unwrap();
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&outside, &staged).unwrap();
+            assert!(!super::staged_file_matches_receipt(&staged, "b1", "x\\01.flac", 5).await);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_missing_batch_is_none_but_an_escaping_one_is_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        assert!(
+            super::locate_completed_source(&root, "gone", "x\\01.flac", 5)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        #[cfg(unix)]
+        {
+            let outside = tempfile::tempdir().unwrap();
+            std::os::unix::fs::symlink(outside.path(), root.join("escape")).unwrap();
+            let error = super::locate_completed_source(&root, "escape", "x\\01.flac", 5)
+                .await
+                .unwrap_err();
+            assert!(error.contains("outside"), "{error}");
+        }
+    }
+
     #[tokio::test]
     async fn completed_file_is_moved_not_copied_and_empty_batch_dirs_go() {
         let dir = tempfile::tempdir().unwrap();
