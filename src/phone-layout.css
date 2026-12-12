@@ -829,3 +829,16 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 .app-shell.phone .library-browser .entity-list .album-copy { align-content: center; row-gap: 1px; }
 .app-shell.phone .library-browser .entity-list .album-copy .album-title { min-height: 0; height: auto; line-height: 1.3; }
 .app-shell.phone .library-browser .entity-list .album-copy > .album-artist { min-height: 0; line-height: 1.3; }
+
+/* Phone queue: shared phone row look (art, title, secondary line, small plain handle, no card borders, no numbers). */
+.app-shell.phone .playback-queue-panel .queue-list article { gap: 0; padding: 0 0 0 8px; border: 0; border-radius: 0; background: transparent; min-height: 60px; }
+.app-shell.phone .playback-queue-panel .queue-list article.current { background: transparent; }
+.app-shell.phone .playback-queue-panel .queue-list article.current .track-copy strong { color: var(--accent); }
+.app-shell.phone .playback-queue-panel .queue-list article .track-select { order: 1; border: 0; background: transparent; box-shadow: none; min-height: 56px; padding: 6px 4px; gap: 12px; }
+.app-shell.phone .playback-queue-panel .queue-list article .track-copy strong { font-size: 15px; font-weight: 600; -webkit-line-clamp: 1; line-clamp: 1; line-height: 1.3; }
+.app-shell.phone .playback-queue-panel .queue-list article .track-copy small { font-size: 13px; }
+.app-shell.phone .playback-queue-panel .queue-list article .track-duration { font-size: 12px; }
+.app-shell.phone .playback-queue-panel .queue-list article .row-art { width: 48px; height: 48px; flex: none; border-radius: 6px; }
+.app-shell.phone .playback-queue-panel .queue-list article .queue-drag-select { order: 2; flex: 0 0 32px; width: 32px; min-width: 32px; min-height: 44px; padding: 0; border: 0; border-radius: 0; background: transparent; box-shadow: none; color: var(--muted); font-size: 20px; }
+.app-shell.phone .playback-queue-panel .queue-list article .queue-more { order: 3; }
+.app-shell.phone .playback-queue-panel .queue-list article .queue-more summary { border: 0; background: transparent; width: 44px; height: 44px; }
