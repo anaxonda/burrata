@@ -69,6 +69,17 @@ async fn start_embedded(app: tauri::AppHandle) -> Result<(), String> {
     let ytdlp = burrata_providers::android_ytdlp::AndroidYtdlp::new(&files, &native);
     if cfg!(debug_assertions) {
         std::env::set_var("BURRATA_ROUTE_LOG", "1");
+        // Debug builds only: `files/debug-env` (KEY=VALUE lines, BURRATA_* keys) lets a test switch a
+        // route off, e.g. BURRATA_DIRECT_YOUTUBE=0 to force the yt-dlp fallback. Never read in release.
+        if let Ok(text) = std::fs::read_to_string(files.join("debug-env")) {
+            for line in text.lines() {
+                if let Some((k, v)) = line.split_once('=') {
+                    if k.starts_with("BURRATA_") && !k.contains("TOKEN") && !k.contains("KEY") {
+                        std::env::set_var(k.trim(), v.trim());
+                    }
+                }
+            }
+        }
     }
     // One CA bundle for every child process (yt-dlp's Python and ffmpeg's OpenSSL both read it).
     match ytdlp.ensure_ca_bundle() {

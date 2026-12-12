@@ -48,11 +48,26 @@ op="$(fetch opus "$(lock "d['opus']['url']")" "$(lock "d['opus']['sha256']")")";
   touch "$prefix/.done-opus"
 fi
 ff="$(fetch ffmpeg "$(lock "d['ffmpeg']['source']['url']")" "$(lock "d['ffmpeg']['source']['sha256']")")"; unpack ffmpeg "$ff"
+# Minimal component set: what the daemon/engine/providers actually run ffmpeg for (derived from their ffmpeg
+# argument lists): decode of common local/stream audio and artwork, PCM/FLAC/MP3/Opus/AAC/Vorbis/png output,
+# lavfi test sources, file/pipe/http(s) I/O, and the loudnorm/pan/aformat/aresample/apad/asetpts/scale filters.
+# Also what libfpcalc.so (Chromaprint CLI over the same libav*) decodes with.
+FF_DECODERS="flac,mp3,mp3float,mp2,mp2float,aac,aac_latm,alac,vorbis,opus,libopus,wavpack,ape,wmav1,wmav2,wmapro,wmalossless,tta,ac3,eac3,png,mjpeg,bmp,gif,webp,pcm_s8,pcm_u8,pcm_s16le,pcm_s16be,pcm_s24le,pcm_s24be,pcm_s32le,pcm_s32be,pcm_f32le,pcm_f32be,pcm_f64le,pcm_f64be,dsd_lsbf,dsd_msbf,dsd_lsbf_planar,dsd_msbf_planar"
+FF_ENCODERS="flac,libmp3lame,libopus,aac,vorbis,png,pcm_s16le,pcm_s24le,pcm_s32le,pcm_f32le"
+FF_DEMUXERS="flac,mp3,aac,ac3,eac3,ogg,matroska,mov,wav,aiff,ape,wv,tta,asf,dsf,hls,mpegts,concat,image2,image2pipe,pcm_s16le,pcm_s24le,pcm_s32le,pcm_f32le,pcm_f64le,pcm_u8,lavfi,data,w64,caf,mjpeg,png_pipe,jpeg_pipe,gif,webp_pipe,bmp_pipe"
+FF_MUXERS="flac,mp3,ogg,opus,webm,mp4,ipod,adts,wav,s16le,s24le,s32le,f32le,null,hash,image2pipe,image2,matroska"
+FF_PARSERS="flac,mpegaudio,aac,aac_latm,opus,vorbis,ac3,png,mjpeg,gif"
+FF_PROTOCOLS="file,pipe,fd,http,https,tcp,tls,crypto,data,cache,subfile,concat"
+FF_FILTERS="abuffer,abuffersink,buffer,buffersink,aresample,aformat,anull,anullsrc,anullsink,null,nullsink,nullsrc,sine,aevalsrc,amix,amerge,concat,atrim,trim,asetpts,setpts,apad,volume,pan,channelmap,channelsplit,loudnorm,ebur128,astats,volumedetect,silencedetect,scale,format,afifo,asplit,split,aloop"
 export PKG_CONFIG_PATH="$prefix/lib/pkgconfig" PKG_CONFIG_LIBDIR="$prefix/lib/pkgconfig"
 cfg=(--prefix="$work/ffinst" --enable-cross-compile --target-os=android --arch=aarch64 --cc="$CC" --cxx="$CXX"
   --ar="$AR" --ranlib="$RANLIB" --strip="$STRIP" --pkg-config=pkg-config --pkg-config-flags=--static
   --disable-autodetect --disable-shared --enable-static --enable-version3
-  --enable-libmp3lame --enable-libopus --enable-openssl --enable-zlib --enable-encoder=png
+  --enable-libmp3lame --enable-libopus --enable-openssl --enable-zlib
+  --disable-everything --enable-network --enable-small --enable-indev=lavfi
+  --enable-decoder="$FF_DECODERS" --enable-encoder="$FF_ENCODERS" --enable-demuxer="$FF_DEMUXERS" --enable-muxer="$FF_MUXERS"
+  --enable-parser="$FF_PARSERS" --enable-protocol="$FF_PROTOCOLS" --enable-filter="$FF_FILTERS"
+  --enable-bsf=aac_adtstoasc,extract_extradata,null,opus_metadata
   --enable-pic --disable-doc --disable-ffplay --disable-debug
   --extra-cflags="-I$prefix/include" --extra-ldflags="-L$prefix/lib -pie -Wl,-z,max-page-size=16384")
 ( cd "$work/ffmpeg" && ./configure "${cfg[@]}" >"$work/ffmpeg-configure.log" 2>&1 || { tail -30 "$work/ffmpeg-configure.log"; exit 1; }
@@ -85,7 +100,7 @@ import pathlib
 d=json.load(open(str(pathlib.Path(rec).parents[2]/"scripts/release/locked-tools.json")))
 json.dump({"target":"aarch64-linux-android","api":29,"ffmpeg":{"version":d["ffmpeg"]["version"],"sourceSha256":d["ffmpeg"]["source"]["sha256"],"binarySha256":sha_ff,"bytes":int(size),"license":license or "LGPL (version3, no gpl/nonfree)"},
  "ffprobeBinarySha256":sha_fp,"dependencies":{k:{"version":d[k]["version"],"sha256":d[k]["sha256"],"license":d[k]["license"]} for k in("zlib","openssl","lame","opus")},
- "configure":"--disable-autodetect --enable-version3 --enable-libmp3lame --enable-libopus --enable-openssl --enable-zlib --enable-encoder=png (no --enable-gpl, no --enable-nonfree)"},open(rec,"w"),indent=2)
+ "configure":"--disable-everything --disable-autodetect --enable-version3 --enable-libmp3lame --enable-libopus --enable-openssl --enable-zlib plus the minimal component lists in scripts/android/build-ffmpeg.sh (no --enable-gpl, no --enable-nonfree)"},open(rec,"w"),indent=2)
 PY
 echo "built: $out/libffmpeg.so ($(stat -c %s "$out/libffmpeg.so") bytes); $license"
 [ "${1:-}" = "--keep" ] || rm -rf "$work"
