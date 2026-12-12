@@ -13733,3 +13733,35 @@ it("previews, applies, and undoes bulk folder relinking from the missing-root ba
   expect(mocks.call).toHaveBeenCalledWith("undo_relocate_assets");
   expect(document.querySelector(".relocate-undo-banner")).toBeNull();
 });
+
+it("remembers displayed missing roots across restart and partial probes but announces new losses", async () => {
+  const originalCall = mocks.call.getMockImplementation()!;
+  const folder = (root: string, missingCount: number) => ({
+    root, isConfiguredRoot: root === "/primary", rootMissing: false, sampledCount: 10,
+    missingCount, missingRatio: missingCount / 10, triggered: missingCount >= 3,
+  });
+  const primary = folder("/primary", 6);
+  let roots = [primary], budgetExhausted = false;
+  mocks.call.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+    if (command === "check_library_files") return { roots, flaggedRoot: roots.find(r => r.triggered), budgetExhausted };
+    return originalCall(command, args);
+  });
+  async function startup() {
+    const instance = mount(App, { target: document.body });
+    await settle();
+    const text = document.querySelector(".missing-root-banner")?.textContent;
+    await unmount(instance);
+    return text;
+  }
+  expect(await startup()).toContain("/primary");
+  budgetExhausted = true;
+  roots = [folder("/primary", 1)];
+  expect(await startup()).toBeUndefined();
+  budgetExhausted = false;
+  roots = [primary];
+  expect(await startup()).toBeUndefined();
+  roots.push(folder("/external", 4));
+  expect(await startup()).toContain("/external");
+  roots = [folder("/primary", 7)];
+  expect(await startup()).toContain("/primary");
+}, 30000);

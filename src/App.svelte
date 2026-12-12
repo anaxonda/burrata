@@ -6019,6 +6019,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
   type LibraryFilesCheckReport = {
     configuredMusicRoot: string | null;
     configuredRootMissing: boolean;
+    budgetExhausted: boolean;
     roots: LibraryRootCheck[];
     flaggedRoot: LibraryRootCheck | null;
   };
@@ -6045,7 +6046,15 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     movedCount: number;
     createdAt: string;
   };
-  let missingLibraryRoot = $state<LibraryRootCheck | null>(null);
+  let missingLibraryRoots = $state<LibraryRootCheck[]>([]);
+  const missingLibraryRoot = $derived(missingLibraryRoots[0] ?? null);
+  $effect(() => {
+    // Record the banner that actually rendered, even if the app exits before
+    // the user clicks Dismiss. Other eligible roots retain their own turn.
+    const root = missingLibraryRoot;
+    if (root) saveMissingRootDismissals(localStorage, recordMissingRootDismissal(
+      root.root, root, loadMissingRootDismissals(localStorage)));
+  });
   let relocatePreview = $state<RelocateAssetsPreview | null>(null);
   let relocateUndoSummary = $state<RelocateUndoSummary | null>(null);
   let relocateUndoBanner = $state<RelocateAssetsResult | null>(null);
@@ -6088,7 +6097,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       saveMissingRootDismissals(localStorage, recordMissingRootDismissal(
         flagged.root, flagged, loadMissingRootDismissals(localStorage), dontRemind));
     }
-    missingLibraryRoot = null;
+    missingLibraryRoots = missingLibraryRoots.slice(1);
   }
   async function locateMovedLibraryFolder() {
     const flagged = missingLibraryRoot;
@@ -6105,7 +6114,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       });
       relocatePreview = null;
       if (missingLibraryRoot && missingLibraryRoot.root === preview.oldRoot) {
-        missingLibraryRoot = null;
+        missingLibraryRoots = missingLibraryRoots.slice(1);
       }
       if (result.canUndo) {
         relocateUndoSummary = {
@@ -9286,15 +9295,15 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
         void call<LibraryFilesCheckReport | null>("check_library_files")
           .then(report => {
             if (disposed || !report) return;
-            const flagged = new Map((report.roots ?? []).filter(r => r.triggered)
-              .map(r => [r.root, { missingCount: r.missingCount, rootMissing: r.rootMissing }] as const));
-            if (report.flaggedRoot?.triggered) flagged.set(report.flaggedRoot.root, { missingCount: report.flaggedRoot.missingCount, rootMissing: report.flaggedRoot.rootMissing });
-            const dismissals = reconcileMissingRootDismissals(flagged, loadMissingRootDismissals(localStorage));
-            saveMissingRootDismissals(localStorage, dismissals);
-            const root = report.flaggedRoot;
-            if (root?.triggered && shouldShowMissingRootNotice(root.root, root, dismissals)) {
-              missingLibraryRoot = root;
-            }
+            const observed = new Map((report.roots ?? []).map(root => [root.root, root]));
+            if (report.flaggedRoot) observed.set(report.flaggedRoot.root, report.flaggedRoot);
+            const previous = loadMissingRootDismissals(localStorage);
+            // An exhausted budget can omit a folder or report only a prefix.
+            const dismissals = report.budgetExhausted ? previous : reconcileMissingRootDismissals(observed, previous);
+            if (!report.budgetExhausted) saveMissingRootDismissals(localStorage, dismissals);
+            missingLibraryRoots = [...observed.values()]
+              .filter(root => root.triggered && shouldShowMissingRootNotice(root.root, root, dismissals))
+              .sort((a, b) => Number(b.isConfiguredRoot) - Number(a.isConfiguredRoot) || b.missingCount - a.missingCount);
           })
           .catch(() => {});
         void call<RelocateUndoSummary | null>("get_relocate_assets_undo")
