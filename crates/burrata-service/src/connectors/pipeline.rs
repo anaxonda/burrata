@@ -166,13 +166,18 @@ impl LibraryConnector {
         self.emit_status(&id, ImportStatus::Importing, None);
 
         let mut library_paths = event.paths.clone();
+        let mut note: Option<String> = None;
         if lidarr_wanted {
             match self.import_with_lidarr(&settings, &event).await {
-                Ok(paths) => library_paths = paths.unwrap_or_else(|| event.paths.clone()),
+                Ok(imported) => {
+                    library_paths = imported.paths.unwrap_or_else(|| event.paths.clone());
+                    library_paths.extend(imported.kept);
+                    note = imported.note;
+                }
                 Err(message) => return self.fail(&id, message),
             }
         } else if extras_wanted {
-            match place_extras(&settings, &event.paths).await {
+            match place_extras(&self.store, &settings, &event.paths).await {
                 Ok(paths) => library_paths = paths,
                 Err(message) => return self.fail(&id, message),
             }
@@ -202,8 +207,8 @@ impl LibraryConnector {
         } else {
             "disabled"
         };
-        self.emit_status(&id, ImportStatus::Available, None);
-        Self::outcome(&id, ImportStatus::Available, None, library_paths, jellyfin)
+        self.emit_status(&id, ImportStatus::Available, note.as_deref());
+        Self::outcome(&id, ImportStatus::Available, note, library_paths, jellyfin)
     }
 
     fn fail(&self, id: &str, message: String) -> PostDownloadOutcome {
@@ -217,13 +222,15 @@ impl LibraryConnector {
         )
     }
 
-    /// Returns the paths Lidarr now holds for the album when they can be
-    /// resolved, otherwise `None`.
+    /// Hand the album to Lidarr. In Move mode with a hand-over copy, an
+    /// original is deleted only once Lidarr is shown to hold an identical
+    /// file and the library record points at it; anything unconfirmed stays
+    /// where it is and is reported.
     async fn import_with_lidarr(
         &self,
         settings: &ConnectorSettings,
         event: &PostDownloadEvent,
-    ) -> Result<Option<Vec<PathBuf>>, String> {
+    ) -> Result<LidarrImport, String> {
         let key = self.secret(LIDARR_CREDENTIAL).await?;
         let client = LidarrClient::new(&settings.lidarr.url, &key)?;
         let dir = common_dir(&event.paths).ok_or("The download has no folder to import")?;
@@ -241,11 +248,6 @@ impl LibraryConnector {
             if !matches!(&finished, Err(e) if e.contains("did not finish in time")) {
                 let _ = tokio::fs::remove_dir_all(&staged.job_dir).await;
             }
-            if finished.is_ok() && settings.lidarr.import_mode == ImportMode::Move {
-                for path in &event.paths {
-                    let _ = tokio::fs::remove_file(path).await;
-                }
-            }
         }
         finished?;
         // Without a release group on the track, ask Lidarr which album it
@@ -259,14 +261,27 @@ impl LibraryConnector {
             Some(group) => Some(group.to_owned()),
             None => resolve_release_group(&client, &event.album).await,
         };
-        let Some(group) = found.as_deref() else {
-            return Ok(None);
+        let held: Vec<PathBuf> = match found.as_deref() {
+            Some(group) => client.imported_paths(group).await.unwrap_or_default(),
+            None => Vec::new(),
         };
-        // Best effort: where the files landed, so Jellyfin gets exact paths.
-        match client.imported_paths(group).await {
-            Ok(paths) if !paths.is_empty() => Ok(Some(paths)),
-            _ => Ok(None),
-        }
+        let delete_originals = staged.is_some() && settings.lidarr.import_mode == ImportMode::Move;
+        let reconciled =
+            reconcile_originals(&self.store, &settings.lidarr, &event.paths, &held, delete_originals)
+                .await;
+        let note = (!reconciled.kept.is_empty()).then(|| {
+            format!(
+                "Lidarr confirmed {} of {} files; the other {} stay in the download folder",
+                event.paths.len() - reconciled.kept.len(),
+                event.paths.len(),
+                reconciled.kept.len()
+            )
+        });
+        Ok(LidarrImport {
+            paths: (!held.is_empty()).then_some(held),
+            kept: reconciled.kept,
+            note,
+        })
     }
 
     /// Queue the scan and wait for Lidarr to finish it.
@@ -342,6 +357,96 @@ pub(crate) async fn resolve_release_group(
 fn emit_status(events: &dyn EventSink, job_id: &str, status: ImportStatus, message: Option<&str>) {
     let payload: Value = json!({"jobId": job_id, "status": status, "message": message});
     let _ = burrata_core::event_sink::try_emit(events, STATUS_EVENT, payload);
+}
+
+struct LidarrImport {
+    /// Where Lidarr holds the album, when it could be resolved.
+    paths: Option<Vec<PathBuf>>,
+    /// Originals that were not confirmed as imported and were left in place.
+    kept: Vec<PathBuf>,
+    note: Option<String>,
+}
+
+struct Reconciled {
+    kept: Vec<PathBuf>,
+}
+
+async fn hash_of(path: PathBuf) -> Option<String> {
+    tokio::task::spawn_blocking(move || burrata_core::file_identity::hash_file(&path).ok())
+        .await
+        .ok()
+        .flatten()
+}
+
+/// Match each original against the files Lidarr holds by content. A match
+/// moves the library record to Lidarr's copy; when `delete_originals` the
+/// original is removed only after that. Originals without a confirmed match
+/// (and, in delete mode, every one whose record could not be moved) are
+/// returned as kept.
+async fn reconcile_originals(
+    store: &Store,
+    lidarr: &super::LidarrSettings,
+    originals: &[PathBuf],
+    held: &[PathBuf],
+    delete_originals: bool,
+) -> Reconciled {
+    let mut held_files: Vec<(PathBuf, u64, Option<String>)> = Vec::new();
+    for remote in held {
+        let local = lidarr.to_local_path(remote);
+        if let Ok(meta) = tokio::fs::metadata(&local).await {
+            if meta.is_file() {
+                held_files.push((local, meta.len(), None));
+            }
+        }
+    }
+    let mut kept = Vec::new();
+    for original in originals {
+        let asset = store
+            .get_asset_by_path(&original.to_string_lossy())
+            .ok()
+            .flatten();
+        let original_exists = tokio::fs::metadata(original).await.is_ok();
+        let hash = match &asset {
+            Some(asset) if !asset.hash.is_empty() => Some(asset.hash.clone()),
+            _ if original_exists => hash_of(original.clone()).await,
+            _ => None,
+        };
+        let size = tokio::fs::metadata(original).await.ok().map(|m| m.len());
+        let mut confirmed: Option<PathBuf> = None;
+        if let Some(hash) = &hash {
+            for (path, len, cached) in held_files.iter_mut() {
+                if size.is_some_and(|size| size != *len) {
+                    continue;
+                }
+                if cached.is_none() {
+                    *cached = Some(hash_of(path.clone()).await.unwrap_or_default());
+                }
+                if cached.as_deref() == Some(hash.as_str()) {
+                    confirmed = Some(path.clone());
+                    break;
+                }
+            }
+        }
+        let mut relocated = confirmed.is_some();
+        if let (Some(target), Some(asset)) = (&confirmed, &asset) {
+            relocated = store
+                .commit_download_move(
+                    &asset.id,
+                    &asset.hash,
+                    &original.to_string_lossy(),
+                    &target.to_string_lossy(),
+                )
+                .is_ok();
+        }
+        if delete_originals {
+            if relocated && original_exists {
+                let _ = tokio::fs::remove_file(original).await;
+            } else if !relocated && original_exists {
+                kept.push(original.clone());
+            }
+        }
+    }
+    Reconciled { kept }
 }
 
 struct StagedAlbum {
@@ -425,8 +530,12 @@ fn common_dir(paths: &[PathBuf]) -> Option<PathBuf> {
 }
 
 /// Move or copy loose tracks into the extras folder, keeping the layout
-/// relative to the staging folder when the file is under it.
+/// relative to the staging folder when the file is under it. Nothing already
+/// in the extras folder is ever replaced: a different file with the same name
+/// gets a numbered name, an identical one is reused. A source is removed only
+/// after its copy is verified and its library record points at the copy.
 async fn place_extras(
+    store: &Store,
     settings: &ConnectorSettings,
     paths: &[PathBuf],
 ) -> Result<Vec<PathBuf>, String> {
@@ -444,28 +553,96 @@ async fn place_extras(
         if relative.as_os_str().is_empty() {
             return Err("A downloaded file has no usable name".into());
         }
-        let target = extras.join(relative);
-        if let Some(parent) = target.parent() {
+        let wanted = extras.join(relative);
+        if let Some(parent) = wanted.parent() {
             tokio::fs::create_dir_all(parent)
                 .await
                 .map_err(|e| format!("Could not create the extras folder: {}", e.kind()))?;
         }
-        let moving = settings.lidarr.import_mode == ImportMode::Move;
-        let done = if moving && tokio::fs::rename(source, &target).await.is_ok() {
-            true
-        } else {
-            tokio::fs::copy(source, &target)
-                .await
-                .map_err(|e| format!("Could not write to the extras folder: {}", e.kind()))?;
-            if moving {
-                let _ = tokio::fs::remove_file(source).await;
+        let target = publish_without_replacing(source, &wanted).await?;
+        if settings.lidarr.import_mode == ImportMode::Move {
+            let moved = match store.get_asset_by_path(&source.to_string_lossy()) {
+                Ok(Some(asset)) => store
+                    .commit_download_move(
+                        &asset.id,
+                        &asset.hash,
+                        &source.to_string_lossy(),
+                        &target.to_string_lossy(),
+                    )
+                    .map_err(|error| {
+                        let (burrata_store::storage::DownloadMoveCommitError::Rejected(m)
+                        | burrata_store::storage::DownloadMoveCommitError::Uncertain(m)) = error;
+                        format!("Could not update the library record: {m}")
+                    }),
+                _ => Ok(()),
+            };
+            match moved {
+                Ok(()) => {
+                    let _ = tokio::fs::remove_file(source).await;
+                }
+                // The copy is in place but the record still names the source:
+                // keep the source so the library entry stays playable.
+                Err(message) => return Err(message),
             }
-            true
-        };
-        debug_assert!(done);
+        }
         placed.push(target);
     }
     Ok(placed)
+}
+
+/// Copy `source` to `wanted` (or `wanted` with " (2)", " (3)", ... before the
+/// extension) without replacing anything, verifying the bytes. An existing
+/// file with identical content is reused. Returns the final path.
+async fn publish_without_replacing(source: &Path, wanted: &Path) -> Result<PathBuf, String> {
+    let source_hash = hash_of(source.to_path_buf())
+        .await
+        .ok_or("Could not read the downloaded file")?;
+    let stem = wanted
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let extension = wanted
+        .extension()
+        .map(|e| format!(".{}", e.to_string_lossy()));
+    for attempt in 1..=200u32 {
+        let candidate = if attempt == 1 {
+            wanted.to_path_buf()
+        } else {
+            wanted.with_file_name(format!(
+                "{stem} ({attempt}){}",
+                extension.as_deref().unwrap_or("")
+            ))
+        };
+        // Reserve the name atomically; an existing file is never opened for
+        // writing.
+        match tokio::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+            .await
+        {
+            Ok(file) => {
+                drop(file);
+                let copied = tokio::fs::copy(source, &candidate).await;
+                let verified = copied.is_ok()
+                    && hash_of(candidate.clone()).await.as_deref() == Some(source_hash.as_str());
+                if !verified {
+                    let _ = tokio::fs::remove_file(&candidate).await;
+                    return Err("Could not write a verified copy to the extras folder".into());
+                }
+                return Ok(candidate);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                if hash_of(candidate.clone()).await.as_deref() == Some(source_hash.as_str()) {
+                    return Ok(candidate);
+                }
+            }
+            Err(error) => {
+                return Err(format!("Could not write to the extras folder: {}", error.kind()))
+            }
+        }
+    }
+    Err("Could not find a free name in the extras folder".into())
 }
 
 #[cfg(test)]

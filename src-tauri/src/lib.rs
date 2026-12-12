@@ -11266,6 +11266,9 @@ pub fn run() {
             if matches!(event, tauri::RunEvent::Exit) {
                 let state = app.state::<AppState>();
                 if let Some(share) = network_share::global() { share.shutdown_for_exit(); }
+                // Stop download workers so unfinished jobs are left resumable, not half-written.
+                let workers = state.automation.service_ctx();
+                if tauri::async_runtime::block_on(tokio::time::timeout(std::time::Duration::from_secs(5), workers.shutdown_workers())).is_err() { eprintln!("Download workers did not stop within 5 seconds"); }
                 state.playback.flush_checkpoint_for_exit();
                 // Stop the backfill first so it is not holding the store lock or a read snapshot.
                 state.sort_availability_backfill.stop();

@@ -167,7 +167,9 @@ pub struct DownloadService {
     /// Set by [`DownloadService::shutdown`]: workers stop without marking
     /// their operation cancelled, so it resumes on the next start.
     stopping: std::sync::atomic::AtomicBool,
-    workers: Mutex<Vec<tokio::task::JoinHandle<()>>>,
+    /// Worker tasks; the flag is set (under the same lock) by shutdown, after
+    /// which no worker can be registered or spawned.
+    workers: Mutex<(bool, Vec<tokio::task::JoinHandle<()>>)>,
 }
 
 impl DownloadService {
@@ -183,15 +185,23 @@ impl DownloadService {
             connector: RwLock::new(None),
             notified: Mutex::new((HashSet::new(), VecDeque::new())),
             stopping: std::sync::atomic::AtomicBool::new(false),
-            workers: Mutex::new(Vec::new()),
+            workers: Mutex::new((false, Vec::new())),
         })
     }
 
-    /// Stop every operation worker and wait for it, leaving the operations as
-    /// they are persisted (an unfinished one is restored on the next start).
-    /// Call before acquisition's own shutdown, which stops the queued jobs.
+    /// Stop every operation worker and wait until each task has finished,
+    /// leaving the operations as they are persisted (an unfinished one is
+    /// restored on the next start). There is no timeout: a worker is never
+    /// left running detached. Call before acquisition's own shutdown.
     pub async fn shutdown(&self) {
         self.stopping.store(true, std::sync::atomic::Ordering::SeqCst);
+        let handles = match self.workers.lock() {
+            Ok(mut workers) => {
+                workers.0 = true;
+                std::mem::take(&mut workers.1)
+            }
+            Err(_) => Vec::new(),
+        };
         if let Ok(operations) = self.operations.lock() {
             for op in operations.iter() {
                 if let Ok(inner) = op.inner.lock() {
@@ -201,13 +211,16 @@ impl DownloadService {
                 }
             }
         }
-        let handles = self
-            .workers
-            .lock()
-            .map(|mut workers| std::mem::take(&mut *workers))
-            .unwrap_or_default();
         for handle in handles {
-            let _ = tokio::time::timeout(Duration::from_secs(30), handle).await;
+            let _ = handle.await;
+        }
+    }
+
+    /// Test seam: register a task the way an operation worker is registered.
+    #[cfg(test)]
+    pub(crate) fn register_worker_for_test(&self, handle: tokio::task::JoinHandle<()>) {
+        if let Ok(mut workers) = self.workers.lock() {
+            workers.1.push(handle);
         }
     }
 
@@ -519,23 +532,25 @@ impl DownloadService {
     }
 
     fn spawn_worker(self: &Arc<Self>, ctx: ServiceCtx, op: Arc<Operation>, indices: Vec<usize>) {
+        // Register under the lock shutdown closes: a worker is either refused
+        // here or seen (and joined) by shutdown.
+        let Ok(mut workers) = self.workers.lock() else {
+            return;
+        };
+        if workers.0 {
+            return;
+        }
         let (tx, rx) = watch::channel(false);
         if let Ok(mut inner) = op.inner.lock() {
             inner.matching = true;
             inner.cancelled = false;
             inner.cancel = Some(tx);
         }
-        if self.stopping.load(std::sync::atomic::Ordering::SeqCst) {
-            return;
-        }
         let service = self.clone();
-        let handle = tokio::spawn(async move {
+        workers.1.retain(|handle| !handle.is_finished());
+        workers.1.push(tokio::spawn(async move {
             service.run(ctx, op, indices, rx).await;
-        });
-        if let Ok(mut workers) = self.workers.lock() {
-            workers.retain(|h| !h.is_finished());
-            workers.push(handle);
-        }
+        }));
     }
 
     async fn run(
@@ -1149,6 +1164,7 @@ fn counts(inner: &OpInner, store: &burrata_store::storage::Store) -> Value {
     let mut downloading = 0usize;
     let mut completed = 0usize;
     let mut job_failed = 0usize;
+    let mut interrupted = 0usize;
     for entry in &inner.tracks {
         *by_state.entry(entry.state).or_default() += 1;
         if let Some(job) = entry
@@ -1158,6 +1174,10 @@ fn counts(inner: &OpInner, store: &burrata_store::storage::Store) -> Value {
         {
             match job.state.as_str() {
                 "completed" => completed += 1,
+                "interrupted" => {
+                    interrupted += 1;
+                    job_failed += 1;
+                }
                 s if job_terminal(s) => job_failed += 1,
                 _ => downloading += 1,
             }
@@ -1175,6 +1195,9 @@ fn counts(inner: &OpInner, store: &burrata_store::storage::Store) -> Value {
         "downloading": downloading,
         "completed": completed,
         "jobFailed": job_failed,
+        // Jobs stopped by a restart or shutdown (also counted in `jobFailed`
+        // and shown as `failed` tracks); retrying the operation resumes them.
+        "interrupted": interrupted,
     })
 }
 
@@ -1262,8 +1285,10 @@ fn status_full(ctx: &ServiceCtx, op: &Arc<Operation>) -> Value {
                 let job = entry
                     .job_id
                     .as_deref()
-                    .and_then(|id| ctx.store.get_job_if_exists(id).ok().flatten())
-                    .map(|job| {
+                    .and_then(|id| ctx.store.get_job_if_exists(id).ok().flatten());
+                let job_state_interrupted =
+                    job.as_ref().is_some_and(|job| job.state == "interrupted");
+                let job = job.map(|job| {
                         json!({
                             "state": job.state,
                             "progress": job.progress,
@@ -1280,6 +1305,7 @@ fn status_full(ctx: &ServiceCtx, op: &Arc<Operation>) -> Value {
                     "jobId": entry.job_id,
                     "watchId": entry.watch_id,
                     "reason": entry.reason,
+                    "interrupted": job_state_interrupted,
                     "job": job,
                 })
             })
@@ -1603,5 +1629,32 @@ mod release_group_tests {
             .provenance
             .get("musicbrainzReleaseGroupId")
             .is_none());
+    }
+}
+
+#[cfg(test)]
+mod shutdown_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn shutdown_joins_a_slow_worker_instead_of_detaching_it() {
+        let service = DownloadService::new(DESTINATION_SERVER);
+        let (release, gate) = tokio::sync::oneshot::channel::<()>();
+        let finished = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let done = finished.clone();
+        service.register_worker_for_test(tokio::spawn(async move {
+            let _ = gate.await;
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            done.store(true, std::sync::atomic::Ordering::SeqCst);
+        }));
+        let stopper = service.clone();
+        let stopping = tokio::spawn(async move { stopper.shutdown().await });
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(!stopping.is_finished());
+        release.send(()).unwrap();
+        stopping.await.unwrap();
+        assert!(finished.load(std::sync::atomic::Ordering::SeqCst));
+        // Once closed, no worker is admitted.
+        assert!(service.workers.lock().unwrap().0);
     }
 }

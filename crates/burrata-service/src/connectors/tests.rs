@@ -721,3 +721,180 @@ async fn saving_warns_when_lidarr_cannot_see_a_mapped_or_staging_folder() {
     );
     assert_no_secrets(&env, &saved.to_string());
 }
+
+// ---------------------------------------------------- data-loss regressions
+
+fn asset_at(id: &str, path: &std::path::Path) -> burrata_core::models::LocalAsset {
+    let track = burrata_core::models::Track {
+        id: format!("fixture:{id}"),
+        provider: "fixture".into(),
+        provider_id: id.into(),
+        artist: "Art".into(),
+        title: id.into(),
+        provenance: json!({"publicationJobId": "job-x"}),
+        ..Default::default()
+    };
+    burrata_core::models::LocalAsset {
+        id: id.into(),
+        recording_id: track.id.clone(),
+        path: path.to_string_lossy().into_owned(),
+        hash: burrata_core::file_identity::hash_file(path).unwrap(),
+        source_codec: "flac".into(),
+        final_codec: "flac".into(),
+        source_bitrate: None,
+        final_bitrate: None,
+        sample_rate: None,
+        channels: None,
+        bit_depth: None,
+        duration_seconds: None,
+        size_bytes: None,
+        bitrate_origin: None,
+        processing: "managed".into(),
+        track,
+    }
+}
+
+/// Lidarr that reports `held` as the album's files.
+fn lidarr_holding(held: Vec<PathBuf>) -> Responder {
+    let base = lidarr(vec![("completed", None)]);
+    Arc::new(move |seen, index| {
+        if seen.path == "/api/v1/trackfile" {
+            let files: Vec<Value> = held
+                .iter()
+                .map(|p| json!({"path": p.to_string_lossy()}))
+                .collect();
+            return (200, Value::Array(files));
+        }
+        base(seen, index)
+    })
+}
+
+struct MoveSetup {
+    env: Env,
+    originals: Vec<PathBuf>,
+    held_dir: PathBuf,
+    lurl: String,
+}
+
+async fn lidarr_move_setup(held_names: &[&str]) -> MoveSetup {
+    let env = env();
+    let library = env.dir.join("library/Art/Alb");
+    std::fs::create_dir_all(&library).unwrap();
+    std::fs::write(library.join("01.flac"), b"track-one").unwrap();
+    std::fs::write(library.join("02.flac"), b"track-two").unwrap();
+    let held_dir = env.dir.join("lidarr-library");
+    std::fs::create_dir_all(&held_dir).unwrap();
+    for name in held_names {
+        let content: &[u8] = if *name == "01.flac" { b"track-one" } else { b"track-two" };
+        std::fs::write(held_dir.join(name), content).unwrap();
+    }
+    let held = held_names.iter().map(|n| held_dir.join(n)).collect();
+    let (lurl, _) = serve(lidarr_holding(held)).await;
+    env.configure(Some(&lurl), None, "", "move").await;
+    MoveSetup {
+        originals: vec![library.join("01.flac"), library.join("02.flac")],
+        env,
+        held_dir,
+        lurl,
+    }
+}
+
+#[tokio::test]
+async fn a_completed_lidarr_scan_that_imported_one_file_keeps_the_other_original() {
+    let setup = lidarr_move_setup(&["01.flac"]).await;
+    let mut event = album_event(&setup.env.dir);
+    event.paths = setup.originals.clone();
+    let outcome = setup.env.connector().on_download_finished(event).await;
+    assert_eq!(outcome.status, ImportStatus::Available, "{outcome:?}");
+    assert!(!setup.originals[0].exists(), "confirmed original is removed");
+    assert!(setup.originals[1].exists(), "unimported original is kept");
+    assert!(outcome.message.as_deref().unwrap_or("").contains("1 of 2"), "{outcome:?}");
+    assert!(outcome.library_paths.contains(&setup.originals[1]));
+    assert!(setup.held_dir.join("01.flac").exists());
+}
+
+#[tokio::test]
+async fn an_empty_lidarr_import_deletes_nothing() {
+    let setup = lidarr_move_setup(&[]).await;
+    let mut event = album_event(&setup.env.dir);
+    event.paths = setup.originals.clone();
+    let outcome = setup.env.connector().on_download_finished(event).await;
+    assert!(setup.originals.iter().all(|p| p.exists()), "{outcome:?}");
+    assert!(outcome.message.is_some());
+    let _ = &setup.lurl;
+}
+
+#[tokio::test]
+async fn a_confirmed_lidarr_import_moves_the_library_asset_before_the_original_goes() {
+    let setup = lidarr_move_setup(&["01.flac", "02.flac"]).await;
+    let asset = asset_at("one", &setup.originals[0]);
+    setup.env.store.save_asset(&asset).unwrap();
+    let mut event = album_event(&setup.env.dir);
+    event.paths = setup.originals.clone();
+    setup.env.connector().on_download_finished(event).await;
+    assert!(!setup.originals[0].exists());
+    let now = setup.env.store.get_asset_by_id("one").unwrap().unwrap();
+    assert_eq!(now.path, setup.held_dir.join("01.flac").to_string_lossy());
+    assert!(std::path::Path::new(&now.path).is_file());
+}
+
+#[tokio::test]
+async fn loose_tracks_with_the_same_name_never_overwrite_each_other() {
+    let env = env();
+    let extras = env.dir.join("extras");
+    env.configure(None, None, extras.to_str().unwrap(), "move").await;
+    std::fs::create_dir_all(&extras).unwrap();
+    std::fs::write(extras.join("01 Intro.flac"), b"first album").unwrap();
+    let source = env.dir.join("src/01 Intro.flac");
+    std::fs::create_dir_all(source.parent().unwrap()).unwrap();
+    std::fs::write(&source, b"second album").unwrap();
+    let event = PostDownloadEvent {
+        job_id: "job-3".into(),
+        paths: vec![source.clone()],
+        kind: DownloadKind::Track,
+        album: AlbumMeta::default(),
+    };
+    let outcome = env.connector().on_download_finished(event).await;
+    assert_eq!(outcome.status, ImportStatus::Available, "{outcome:?}");
+    assert_eq!(std::fs::read(extras.join("01 Intro.flac")).unwrap(), b"first album");
+    let placed = &outcome.library_paths[0];
+    assert_eq!(placed, &extras.join("01 Intro (2).flac"));
+    assert_eq!(std::fs::read(placed).unwrap(), b"second album");
+    assert!(!source.exists());
+
+    // The same bytes again are recognised, not duplicated.
+    std::fs::write(&source, b"second album").unwrap();
+    let again = PostDownloadEvent {
+        job_id: "job-4".into(),
+        paths: vec![source.clone()],
+        kind: DownloadKind::Track,
+        album: AlbumMeta::default(),
+    };
+    let outcome = env.connector().on_download_finished(again).await;
+    assert_eq!(outcome.library_paths[0], extras.join("01 Intro (2).flac"));
+    assert!(!extras.join("01 Intro (3).flac").exists());
+}
+
+#[tokio::test]
+async fn moving_a_loose_track_moves_its_library_asset_too() {
+    let env = env();
+    let extras = env.dir.join("extras");
+    env.configure(None, None, extras.to_str().unwrap(), "move").await;
+    let source = env.dir.join("src/song.flac");
+    std::fs::create_dir_all(source.parent().unwrap()).unwrap();
+    std::fs::write(&source, b"audio").unwrap();
+    env.store.save_asset(&asset_at("song", &source)).unwrap();
+    let event = PostDownloadEvent {
+        job_id: "job-5".into(),
+        paths: vec![source.clone()],
+        kind: DownloadKind::Track,
+        album: AlbumMeta::default(),
+    };
+    let outcome = env.connector().on_download_finished(event).await;
+    assert_eq!(outcome.status, ImportStatus::Available, "{outcome:?}");
+    let target = extras.join("song.flac");
+    assert!(!source.exists());
+    let asset = env.store.get_asset_by_id("song").unwrap().unwrap();
+    assert_eq!(asset.path, target.to_string_lossy());
+    assert!(target.is_file());
+}
