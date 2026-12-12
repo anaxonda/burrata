@@ -3,6 +3,7 @@ import { call, capabilities, desktop } from "./lib/api";
 
 const tauriApp = () => capabilities().tauri;
 import { fetchSession, HttpTransport } from "./lib/http-transport";
+import { partyCodeFromHash } from "./lib/party";
 import { installWebPlayer } from "./lib/web-player";
 import { webDevice } from "./lib/web-device.svelte";
 import { startRemoteDesktop, type RemoteStatus } from "./lib/remote-server";
@@ -40,26 +41,26 @@ async function startWeb(): Promise<boolean> {
   });
   setTransport(http);
   const session = await fetchSession().catch(() => null);
-  if (session?.party) {
+  if (!session || partyCodeFromHash(location.hash)) {
+    const { default: PairBrowser } = await import("./PairBrowser.svelte");
+    mount(PairBrowser, {
+      target,
+      props: { existingSession: session, onPaired: () => location.reload() },
+    });
+    return false;
+  }
+  if (session.party) {
     // A party guest sees the party view (search, queue, add, vote), not the full app.
     http.setGuest(true);
     const { default: PartyGuest } = await import("./PartyGuest.svelte");
     mount(PartyGuest, { target, props: { name: session.displayName ?? "" } });
     return false;
   }
-  if (session) {
-    http.setGuest(session.role === "guest");
-    // Audio plays in this browser; the queue is synced to the daemon (owner) or kept here (guest).
-    const player = await installWebPlayer(http, { guest: session.role === "guest" });
-    webDevice.attach(player, http, session.role === "guest");
-    return true;
-  }
-  const { default: PairBrowser } = await import("./PairBrowser.svelte");
-  mount(PairBrowser, {
-    target,
-    props: { onPaired: () => location.reload() },
-  });
-  return false;
+  http.setGuest(session.role === "guest");
+  // Audio plays in this browser; the queue is synced to the daemon (owner) or kept here (guest).
+  const player = await installWebPlayer(http, { guest: session.role === "guest" });
+  webDevice.attach(player, http, session.role === "guest");
+  return true;
 }
 
 /**

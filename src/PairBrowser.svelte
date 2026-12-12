@@ -2,7 +2,7 @@
   import { fetchStatus, logoutBrowser, pairBrowser, type WebSession } from "./lib/http-transport";
   import { markPartyJoined, partyClientId, partyCodeFromHash, savePartyName, savedPartyName, wasInParty } from "./lib/party";
 
-  let { onPaired }: { onPaired: (session: WebSession) => void } = $props();
+  let { onPaired, existingSession = null }: { existingSession?: WebSession | null; onPaired: (session: WebSession) => void } = $props();
   const hash = typeof location !== "undefined" ? location.hash : "";
   const partyCode = partyCodeFromHash(hash);
   let code = $state(
@@ -57,14 +57,22 @@
         }
       })
       .catch(() => {});
-    if (partyCode && savedPartyName()) void joinParty();
-    else if (code) void submit({ code });
+    if (partyCode) {
+      if (!existingSession && savedPartyName()) void joinParty();
+    } else if (code) void submit({ code });
   });
 </script>
 
 {#if partyCode}
   <main class="pair-browser" data-testid="party-join">
     <h1>Join the party</h1>
+    {#if existingSession}
+      <p>Joining will replace your {existingSession.role} session in this browser. You may need to pair again later.</p>
+      <button type="button" disabled={busy} onclick={() => {
+        history.replaceState(null, "", location.pathname + location.search);
+        if (existingSession) onPaired(existingSession);
+      }}>Keep current session</button>
+    {/if}
     <p>Pick a name. Everyone sees it next to the tracks you add.</p>
     <form onsubmit={(event) => { event.preventDefault(); void joinParty(); }}>
       <label>

@@ -33,3 +33,11 @@ describe("PhoneRecentlyPlayed", () => {
     expect(target.querySelector(".phone-recent")).toBeNull();
   });
 });
+
+it("resumes the paused track even before history arrives", async () => {
+  const play = vi.fn();
+  const target = render({ tracks: [], resume: { track: track("a"), at: "1:23", play }, onPlay: vi.fn(), onSeeAll: vi.fn() });
+  await tick();
+  target.querySelector<HTMLButtonElement>('[aria-label="Continue Title a at 1:23"]')!.click();
+  expect(play).toHaveBeenCalledOnce();
+});

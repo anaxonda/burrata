@@ -38,3 +38,15 @@ describe("WebOfferBanner", () => {
     expect(document.querySelector(".web-offer-banner")).toBeNull();
   });
 });
+
+it("dismisses the phone chip without accepting the session", async () => {
+  const player = attach(saved);
+  mounted = mount(WebOfferBanner, { target: document.body, props: { phone: true } });
+  await new Promise(resolve => setTimeout(resolve, 0)); flushSync();
+  expect(document.querySelector(".web-offer-banner")).toBeNull();
+  expect(document.querySelector(".continue-chip")?.textContent).toContain("Continue here");
+  document.querySelector<HTMLButtonElement>('[aria-label="Dismiss Continue here"]')!.click();
+  flushSync();
+  expect(document.querySelector(".continue-chip")).toBeNull();
+  expect(player.continueHere).not.toHaveBeenCalled();
+});

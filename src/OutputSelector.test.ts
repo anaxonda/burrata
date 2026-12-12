@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 // @ts-expect-error Match the browser runtime used by the direct import above.
 vi.mock("svelte", async () => await import("../node_modules/svelte/src/index-client.js"));
 import OutputSelector from "./OutputSelector.svelte";
+import PhoneOutput from "./PhoneOutput.svelte";
 
 function fakeOutput(status: unknown, target: "device" | "daemon" = "device") {
   const listeners = new Set<() => void>();
@@ -77,4 +78,22 @@ describe("OutputSelector", () => {
     document.querySelector<HTMLButtonElement>(".output-phone-unavailable button")!.click(); flushSync();
     expect(document.querySelector(".output-phone-reason")?.textContent).toContain("No audio device");
   });
+});
+
+it("opens the phone output sheet with only Burrata targets and sharing actions", () => {
+  const output = fakeOutput({ available: true, serverName: "Studio" });
+  const onSharing = vi.fn();
+  mounted = mount(PhoneOutput, { target: document.body, props: { output, sharing: "sharing", onSharing } });
+  flushSync();
+  const chip = document.querySelector<HTMLButtonElement>(".device-chip.sharing")!;
+  expect(chip.textContent).toContain("This device");
+  chip.click(); flushSync();
+  const select = document.querySelector("dialog select")!;
+  expect([...select.querySelectorAll("option")].map(o => o.textContent)).toEqual(["This device", "Studio speakers"]);
+  (select as HTMLSelectElement).value = "daemon";
+  select.dispatchEvent(new Event("change", { bubbles: true })); flushSync();
+  expect(chip.textContent).toContain("Studio");
+  expect(document.querySelector("dialog")?.textContent).toContain("Share on network");
+  [...document.querySelectorAll("dialog button")].find(button => button.textContent === "Start party")!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+  expect(onSharing).toHaveBeenCalled();
 });

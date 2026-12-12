@@ -25,3 +25,8 @@ export function playbarInline(tier: PlaybarTier, control: PlaybarControl): boole
 export function playbarInOverflow(tier: PlaybarTier, control: PlaybarControl): boolean {
   return !playbarInline(tier, control);
 }
+
+export function miniProgress(position: number, duration: number) {
+  if (!Number.isFinite(position) || !Number.isFinite(duration) || duration <= 0) return 0;
+  return Math.min(100, Math.max(0, position / duration * 100));
+}

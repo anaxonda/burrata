@@ -8,6 +8,8 @@ vi.mock("svelte", async () => await import("../node_modules/svelte/src/index-cli
 const pair = vi.fn(async () => ({ role: "guest", party: true, displayName: "Ann", name: "guest-party-1", tier: "read", remoteManage: false }));
 let party = true;
 vi.mock("./lib/http-transport", () => ({
+  HttpTransport: class {},
+  fetchSession: async () => ({ role: "guest", name: "Browser", tier: "read", remoteManage: false }),
   fetchStatus: async () => ({ ui: true, guestOpen: false, secure: true, party }),
   pairBrowser: (...args: unknown[]) => (pair as (...a: unknown[]) => unknown)(...args),
   logoutBrowser: async () => {},
@@ -28,10 +30,10 @@ Object.defineProperty(globalThis, "localStorage", {
 let destroy: (() => void) | undefined;
 afterEach(() => { destroy?.(); destroy = undefined; document.body.innerHTML = ""; localStorage.clear(); pair.mockClear(); location.hash = ""; party = true; });
 async function settle() { for (let i = 0; i < 8; i++) await Promise.resolve(); await new Promise((r) => setTimeout(r, 0)); await tick(); }
-function render(onPaired = vi.fn()) {
+function render(onPaired = vi.fn(), existingSession: import("./lib/http-transport").WebSession | null = null) {
   const target = document.createElement("div");
   document.body.append(target);
-  const instance = mount(PairBrowser, { target, props: { onPaired } });
+  const instance = mount(PairBrowser, { target, props: { onPaired, existingSession } });
   destroy = () => unmount(instance);
   return { target, onPaired };
 }
@@ -55,6 +57,35 @@ describe("joining a party link", () => {
     expect(body.client).toMatch(/^[0-9a-f]{24}$/);
     expect(localStorage.getItem("burrata.party.name")).toBe("Ann");
     expect(onPaired).toHaveBeenCalled();
+  });
+
+  it("opens the party prompt at browser startup before installing a paired player", async () => {
+    location.hash = "#party=ABCD1234";
+    localStorage.setItem("burrata.party.name", "Dana");
+    document.body.innerHTML = '<div id="app"></div>';
+    const installWebPlayer = vi.fn();
+    vi.doMock("./lib/web-player", () => ({ installWebPlayer }));
+    vi.doMock("./lib/web-device.svelte", () => ({ webDevice: {} }));
+    vi.doMock("./lib/remote-server", () => ({ startRemoteDesktop: vi.fn() }));
+    vi.doMock("./lib/api", () => ({ capabilities: () => ({ tauri: false }) }));
+    vi.doMock("./lib/transport", () => ({ setTransport: vi.fn() }));
+    await import("./main");
+    await vi.waitFor(() => expect(document.querySelector("[data-testid=party-join]")).not.toBeNull());
+    expect(installWebPlayer).not.toHaveBeenCalled();
+    expect(pair).not.toHaveBeenCalled();
+  });
+
+  it.each(["owner", "guest"] as const)("lets a paired %s decline even with a saved name", async (role) => {
+    localStorage.setItem("burrata.party.name", "Dana");
+    location.hash = "#party=ABCD1234";
+    const session = { role, name: "Browser", tier: "read", remoteManage: false };
+    const { target, onPaired } = render(vi.fn(), session);
+    await settle();
+    expect(target.textContent).toContain("Join the party");
+    target.querySelector<HTMLButtonElement>('button[type="button"]')!.click();
+    expect(pair).not.toHaveBeenCalled();
+    expect(location.hash).toBe("");
+    expect(onPaired).toHaveBeenCalledWith(session);
   });
 
   it("joins at once when this browser already has a name", async () => {
