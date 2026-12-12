@@ -16,7 +16,7 @@
 //! * ambient proxies are ignored.
 //!
 //! ffmpeg never receives a URL: the daemon fetches through this policy and
-//! pipes the body in (see `stream.rs`).
+//! supplies an anonymous seekable file or a live pipe (see `stream.rs`).
 
 use async_trait::async_trait;
 use std::{
@@ -105,6 +105,7 @@ fn public_v6(ip: Ipv6Addr) -> bool {
 pub struct NetPolicy {
     resolver: Arc<dyn Resolve>,
     trusted_hosts: Vec<String>,
+    station: Option<url::Origin>,
 }
 
 impl Default for NetPolicy {
@@ -126,7 +127,15 @@ impl NetPolicy {
         Self {
             resolver,
             trusted_hosts,
+            station: None,
         }
+    }
+
+    /// Scoped to one resolver-selected saved station. A different port,
+    /// scheme or host (including on redirects and HLS reads) gets no grant.
+    pub(crate) fn for_station(mut self, url: &str) -> Self {
+        self.station = url::Url::parse(url).ok().map(|u| u.origin());
+        self
     }
 
     /// Vet one URL and return the addresses a connection may use.
@@ -138,9 +147,10 @@ impl NetPolicy {
             return Err(Refusal::Credentials);
         }
         let port = url.port_or_known_default().ok_or(Refusal::Url)?;
+        let configured = self.station.as_ref() == Some(&url.origin());
         match url.host().ok_or(Refusal::Url)? {
-            url::Host::Ipv4(ip) => self.literal(IpAddr::V4(ip), port),
-            url::Host::Ipv6(ip) => self.literal(IpAddr::V6(ip), port),
+            url::Host::Ipv4(ip) => self.literal(IpAddr::V4(ip), port, configured),
+            url::Host::Ipv6(ip) => self.literal(IpAddr::V6(ip), port, configured),
             url::Host::Domain(domain) => {
                 let domain = domain.trim_end_matches('.').to_ascii_lowercase();
                 let addresses = self
@@ -151,7 +161,7 @@ impl NetPolicy {
                 if addresses.is_empty() {
                     return Err(Refusal::Dns);
                 }
-                let trusted = self.trusted_hosts.iter().any(|host| *host == domain);
+                let trusted = configured || self.trusted_hosts.iter().any(|host| *host == domain);
                 if !trusted && addresses.iter().any(|a| !is_public_address(a.ip())) {
                     return Err(Refusal::Destination);
                 }
@@ -160,8 +170,8 @@ impl NetPolicy {
         }
     }
 
-    fn literal(&self, ip: IpAddr, port: u16) -> Result<Vec<SocketAddr>, Refusal> {
-        if is_public_address(ip) {
+    fn literal(&self, ip: IpAddr, port: u16, configured: bool) -> Result<Vec<SocketAddr>, Refusal> {
+        if configured || is_public_address(ip) {
             Ok(vec![SocketAddr::new(ip, port)])
         } else {
             Err(Refusal::Destination)
@@ -182,6 +192,7 @@ impl NetPolicy {
             let addresses = self.vet(&current).await?;
             let mut builder = reqwest::Client::builder()
                 .connect_timeout(Duration::from_secs(10))
+                .read_timeout(Duration::from_secs(30))
                 .redirect(reqwest::redirect::Policy::none())
                 .no_proxy();
             if let Some(domain) = current.domain() {
@@ -350,5 +361,20 @@ mod tests {
             .unwrap();
         assert_eq!(response.status(), 200);
         assert_eq!(hits.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn saved_station_trust_is_limited_to_its_origin() {
+        let public = policy(&[("station.test", &["100.80.1.2"])], &[]);
+        for host in ["192.168.0.10", "100.80.1.2", "station.test", "[fd00::1]"] {
+            let url = url::Url::parse(&format!("http://{host}:8787/radio")).unwrap();
+            let station = public.clone().for_station(url.as_str());
+            assert!(station.vet(&url.join("next.ts").unwrap()).await.is_ok());
+            assert!(public.vet(&url).await.is_err());
+            assert!(station
+                .vet(&url.join(&format!("http://{host}:8788/")).unwrap())
+                .await
+                .is_err());
+        }
     }
 }

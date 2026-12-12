@@ -17,6 +17,7 @@ async fn daemon(
     // the wildcard so the HTTPS listener exists.
     config.listen = "0.0.0.0:0".parse().unwrap();
     config.allow_network = true;
+    config.tls_sans.push("share.example".into());
     config.chain = ChainConfig {
         disable_tailscale: true,
         ..Default::default()
@@ -221,5 +222,36 @@ async fn plain_http_exists_only_when_opted_in_and_warns() {
     assert_eq!(response.status(), 200);
     let status: Value = response.json().await.unwrap();
     assert_eq!(status["secure"], false);
+    daemon.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn listener_authorities_are_scoped_to_the_listener() {
+    let (dir, daemon) = daemon(|config, _| config.chain.allow_plain_http = true).await;
+    let client = trusting(
+        &std::fs::read(dir.path().join("tls/cert.pem")).unwrap(),
+        None,
+    );
+    for (scheme, addr) in [
+        ("http", daemon.addr),
+        ("http", daemon.plain_http_addr.unwrap()),
+        ("https", daemon.network_addr.unwrap()),
+    ] {
+        let port = addr.port();
+        let url = format!("{scheme}://127.0.0.1:{port}/v1/web/status");
+        assert_eq!(client.get(&url).send().await.unwrap().status(), 200);
+        for host in [format!("unknown.example:{port}"), "localhost:1".to_owned()] {
+            assert_eq!(
+                client
+                    .get(&url)
+                    .header("host", host)
+                    .send()
+                    .await
+                    .unwrap()
+                    .status(),
+                421
+            );
+        }
+    }
     daemon.shutdown().await;
 }

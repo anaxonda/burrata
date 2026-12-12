@@ -46,6 +46,81 @@ use std::{
 };
 use uuid::Uuid;
 
+/// The concrete interface accepted by a wildcard TLS listener.
+#[derive(Clone, Copy)]
+pub(crate) struct LocalIp(pub IpAddr);
+
+/// Check the listener authority before dispatch, including UI assets and
+/// read-only endpoints. Never resolve a caller-provided name to decide trust.
+pub(crate) fn guard_host(
+    app: Router,
+    bound: std::net::SocketAddr,
+    tls: Option<(Arc<Web>, Vec<String>)>,
+) -> Router {
+    let allowed = move |request: &axum::extract::Request| {
+        let mut values = request.headers().get_all(header::HOST).iter();
+        let raw = values.next()?.to_str().ok()?;
+        if values.next().is_some()
+            || raw.contains('@')
+            || request
+                .uri()
+                .authority()
+                .is_some_and(|a| !a.as_str().eq_ignore_ascii_case(raw))
+        {
+            return None;
+        }
+        let authority = raw.parse::<axum::http::uri::Authority>().ok()?;
+        let host = authority.host();
+        let port = if raw.len() == host.len() {
+            if tls.is_some() {
+                443
+            } else {
+                80
+            }
+        } else {
+            authority.port_u16()?
+        };
+        if port != bound.port() {
+            return None;
+        }
+        let name = host
+            .strip_prefix('[')
+            .and_then(|h| h.strip_suffix(']'))
+            .unwrap_or(host);
+        let ip = name.parse::<IpAddr>().ok();
+        let local = request
+            .extensions()
+            .get::<LocalIp>()
+            .map_or(bound.ip(), |v| v.0);
+        if ip == Some(local) || (local.is_loopback() && name.eq_ignore_ascii_case("localhost")) {
+            return Some(());
+        }
+        let (web, sans) = tls.as_ref()?;
+        if sans.iter().any(|n| n.eq_ignore_ascii_case(name)) {
+            return Some(());
+        }
+        // The provisioner can publish a new domain after the router starts.
+        let setup = web.setup.read().ok()?;
+        setup["names"]
+            .as_array()?
+            .iter()
+            .any(|n| n.as_str().is_some_and(|n| n.eq_ignore_ascii_case(name)))
+            .then_some(())
+    };
+    app.layer(axum::middleware::from_fn(
+        move |req: axum::extract::Request, next: axum::middleware::Next| {
+            let valid = allowed(&req).is_some();
+            async move {
+                if valid {
+                    next.run(req).await
+                } else {
+                    StatusCode::MISDIRECTED_REQUEST.into_response()
+                }
+            }
+        },
+    ))
+}
+
 pub const COOKIE: &str = "burrata_session";
 pub const CSRF_HEADER: &str = "x-burrata-request";
 pub const DEFAULT_PAIR_TTL: Duration = Duration::from_secs(5 * 60);
@@ -249,6 +324,22 @@ impl Invitations {
 
     pub fn close_guest_access(&self) {
         self.lock().open_guest_until = None;
+    }
+
+    /// Only a deliberate toggle may renew or close the current window.
+    pub fn update_guest_access(&self, change: Option<bool>, ttl: Duration, now: Instant) {
+        match change {
+            Some(true) => self.open_guest_access(ttl, now),
+            Some(false) => self.close_guest_access(),
+            None => {}
+        }
+    }
+
+    pub fn guest_expiry(&self) -> Option<u64> {
+        self.lock()
+            .open_guest_until?
+            .checked_duration_since(Instant::now())
+            .map(|left| now_unix() + left.as_secs())
     }
 
     pub fn guest_open(&self, now: Instant) -> bool {
@@ -461,12 +552,19 @@ impl Web {
     }
 
     /// The address to open in a browser: the chain's own URL (Tailscale,
-    /// domain, built-in CA name) once known, else the first advertised one.
+    /// domain, built-in CA name) once known. A pinned native URL is not a browser fallback.
     pub fn primary_url(&self) -> Option<String> {
-        self.setup()["url"]
-            .as_str()
-            .map(str::to_owned)
-            .or_else(|| self.urls().into_iter().next())
+        self.browser_endpoint().0
+    }
+
+    pub(crate) fn browser_endpoint(&self) -> (Option<String>, bool) {
+        let setup = self.setup();
+        let url = match setup["state"].as_str() {
+            Some("ready" | "needsTrust") => setup["url"].as_str().map(str::to_owned),
+            Some("loopback") => self.urls().into_iter().next(),
+            _ => None,
+        };
+        (url, setup["state"] == "pending")
     }
 
     pub fn set_urls(&self, urls: Vec<String>) {
@@ -1058,7 +1156,7 @@ struct InvitationBody {
     role: String,
     ttl_seconds: Option<u64>,
     #[serde(default)]
-    network_wide: bool,
+    network_wide: Option<bool>,
 }
 
 async fn create_invitation(
@@ -1103,7 +1201,7 @@ async fn create_invitation(
             "ttlSeconds must be positive",
         );
     }
-    if body.network_wide && role != Role::Guest {
+    if body.network_wide == Some(true) && role != Role::Guest {
         return error_response(
             StatusCode::BAD_REQUEST,
             "INVALID_ARGUMENT",
@@ -1115,12 +1213,13 @@ async fn create_invitation(
         .web
         .invites
         .issue_at(role, ttl, role == Role::Guest, now);
-    if body.network_wide {
-        state.web.invites.open_guest_access(ttl, now);
-    } else if role == Role::Guest {
-        state.web.invites.close_guest_access();
+    if role == Role::Guest {
+        state
+            .web
+            .invites
+            .update_guest_access(body.network_wide, ttl, now);
     }
-    let urls = state.web.urls();
+    let urls: Vec<_> = state.web.primary_url().into_iter().collect();
     json_response(
         StatusCode::OK,
         json!({
@@ -1129,7 +1228,7 @@ async fn create_invitation(
             "display": display_code(&code),
             "expiresInSeconds": ttl.as_secs(),
             "singleUse": role == Role::Owner,
-            "networkWide": body.network_wide,
+            "networkWide": state.web.invites.guest_open(now),
             // Opening a URL with the fragment pairs without typing.
             "links": urls.iter().map(|url| format!("{url}/#pair={code}")).collect::<Vec<_>>(),
             "appLink": (role == Role::Owner).then(|| state.web.app_link(&code)),
@@ -1693,6 +1792,25 @@ mod tests {
         // A same-machine daemon only has loopback addresses.
         let local = app_pairing_link(&["http://127.0.0.1:41000".to_owned()], "ABCDEFGH", None);
         assert!(local.contains("address=http%3A%2F%2F127.0.0.1%3A41000") && !local.contains("fp="));
+    }
+
+    #[test]
+    fn pending_browser_setup_does_not_offer_a_native_ip_as_a_browser_url() {
+        let dir = tempfile::tempdir().unwrap();
+        let devices = Arc::new(TokenStore::open(dir.path()).unwrap());
+        let web = Web::new(None, dir.path().to_owned(), devices, false);
+        web.set_urls(vec!["https://192.168.1.3:8787".into()]);
+        assert_eq!(web.browser_endpoint(), (None, true));
+        web.set_setup(crate::chain::ChainStatus {
+            state: "ready".into(),
+            url: Some("https://share.example:8787".into()),
+            ..Default::default()
+        });
+        assert_eq!(
+            web.browser_endpoint(),
+            (Some("https://share.example:8787".into()), false)
+        );
+        assert!(web.app_link("EXAMPLE").contains("192.168.1.3"));
     }
 
     #[test]

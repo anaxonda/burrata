@@ -2,7 +2,7 @@
   import { untrack } from "svelte";
   import { call } from "./lib/api";
   import { partyTool, type PartyHostState } from "./lib/party";
-  import { remaining, type ShareInvite } from "./lib/network-share";
+  import { remaining, type ShareInvite, type ShareStatus } from "./lib/network-share";
 
   let { role = "guest", onclose }: { role?: "owner" | "guest" | "party"; onclose: () => void } = $props();
 
@@ -11,64 +11,85 @@
   let now = $state(Date.now());
   let kind = $state<"browser" | "app">("browser");
   let networkWide = $state(false);
+  let until = $state<number | null>(null);
+  let busy = $state(false);
+  let closed = false;
+  let pendingParty = false;
+  const open = $derived(networkWide && (until === null || until * 1000 > now));
 
   const left = $derived(invite ? remaining(invite.expiresAt, now) : null);
   const expired = $derived(invite !== null && left === null);
   const svg = $derived(kind === "app" && invite?.appQrSvg ? invite.appQrSvg : invite?.qrSvg ?? null);
-  const text = $derived(kind === "app" && invite?.appLink ? invite.appLink : invite?.link ?? invite?.appLink ?? "");
+  const text = $derived(kind === "app" && invite?.appLink ? invite.appLink : invite?.link ?? "");
 
-  async function create(): Promise<void> {
+  function close() { closed = true; onclose(); }
+
+  async function create(change?: boolean, initialize = false): Promise<void> {
+    if (busy || closed) return;
+    busy = true;
     error = "";
     try {
       if (role === "party") {
-        // The party's own link (kept until the host ends the party).
         const current = await partyTool<PartyHostState>("get_party");
+        if (closed) return;
+        if (pendingParty && !current.active) throw new Error("The party has ended.");
         const party = current.active ? current : await partyTool<PartyHostState>("party_start");
         const link = party.link;
+        pendingParty = link?.pending === true;
+        if (pendingParty) return;
         if (!link) throw new Error("The party has no link yet.");
         invite = {
           role: "guest", code: link.code, display: link.display, expiresInSeconds: 0, expiresAt: link.expiresAt,
           singleUse: false, url: link.url, link: link.link, appLink: null, fingerprint: "", qrSvg: link.qrSvg, appQrSvg: null,
         };
       } else {
-        invite = await call<ShareInvite>("create_share_invite", { role, ...(networkWide ? { networkWide: true } : {}) });
+        if (initialize && role === "guest") {
+          const status = await call<ShareStatus>("get_network_share", {});
+          if (closed) return;
+          networkWide = status.guestOpen === true;
+          until = status.guestOpenUntil ?? null;
+        }
+        const next = await call<ShareInvite>("create_share_invite", { role, ...(change === undefined ? {} : { networkWide: change }) });
+        if (closed) return;
+        invite = next;
+        networkWide = next.networkWide ?? change ?? networkWide;
+        if (next.guestOpenUntil !== undefined || change !== undefined) until = next.guestOpenUntil ?? null;
       }
     } catch (failure) {
-      invite = null;
+      pendingParty = false;
       error = typeof failure === "string" ? failure : failure instanceof Error ? failure.message : "Could not create the invitation.";
+    } finally {
+      busy = false;
     }
   }
 
+  function toggle(input: HTMLInputElement) {
+    const change = input.checked;
+    input.checked = open;
+    void create(change);
+  }
+
   $effect(() => {
-    // One invitation on open: toggling the checkbox must not re-run this.
-    untrack(() => {
-      void (async () => {
-        if (role === "guest") {
-          // Show the real server state, not an assumed "off".
-          try {
-            const status = await call<{ guestOpen?: boolean }>("get_network_share", {});
-            networkWide = status.guestOpen === true;
-          } catch { /* the invitation call reports problems */ }
-        }
-        await create();
-      })();
-    });
-    const timer = setInterval(() => (now = Date.now()), 1000);
-    return () => clearInterval(timer);
+    untrack(() => void create(undefined, true));
+    const timer = setInterval(() => {
+      now = Date.now();
+      if (pendingParty) void create();
+    }, 1000);
+    return () => { closed = true; clearInterval(timer); };
   });
   $effect(() => {
-    const key = (event: KeyboardEvent) => event.key === "Escape" && onclose();
+    const key = (event: KeyboardEvent) => event.key === "Escape" && close();
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);
   });
 </script>
 
 <div class="share-qr" role="dialog" aria-modal="true" aria-labelledby="share-qr-title">
-  <button class="share-qr-close" type="button" aria-label="Close" onclick={onclose}>✕</button>
+  <button class="share-qr-close" type="button" aria-label="Close" onclick={close}>✕</button>
   <h2 id="share-qr-title">{role === "owner" ? "Pair another device" : role === "party" ? "Join the party" : "Share a guest link"}</h2>
   {#if error}
     <p class="share-qr-error" role="alert">{error}</p>
-    <button type="button" onclick={() => void create()}>Try again</button>
+    <button type="button" onclick={() => void create(undefined, true)}>Try again</button>
   {:else if invite}
     <p class="share-qr-hint">
       {role === "owner" ? "Scan with the device you want to pair. The code works once." : role === "party" ? "Scan to join: search and add tracks to the queue, within the limits you set." : "Anyone who scans this can browse and play on their own device."}
@@ -80,7 +101,7 @@
       </div>
     {/if}
     <div class="share-qr-code" class:expired>
-      {#if svg}{@html svg}{:else}<p>No address to encode yet.</p>{/if}
+      {#if svg}{@html svg}{:else}<p>Browser sharing needs a reachable DNS or .local name. Check the certificate in sharing settings.</p>{/if}
       {#if expired}<div class="share-qr-expired">Expired</div>{/if}
     </div>
     <p class="share-qr-code-text">Code <strong data-testid="share-code">{invite.display}</strong></p>
@@ -88,9 +109,9 @@
     <p class="share-qr-expiry">{expired ? "This link has expired." : `Expires in ${left}`}</p>
     <div class="share-qr-actions">
       {#if role === "guest"}
-        <label><input type="checkbox" bind:checked={networkWide} onchange={() => void create()} /> Anyone on this network can join without a code</label>
+        <label><input type="checkbox" checked={open} disabled={busy} onchange={(event) => toggle(event.currentTarget)} /> Anyone on this network can join without a code</label>
       {/if}
-      <button type="button" onclick={() => void create()}>{expired ? "Make a new link" : "New link"}</button>
+      <button type="button" disabled={busy} onclick={() => void create()}>{expired ? "Make a new link" : "New link"}</button>
     </div>
   {:else}
     <p>Creating…</p>
@@ -101,6 +122,7 @@
   .share-qr { position: fixed; inset: 0; z-index: 1000; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 0.6rem; background: var(--bg, #111); color: var(--text, #eee); padding: 1.5rem; text-align: center; }
   .share-qr-close { position: absolute; top: 1rem; right: 1rem; }
   .share-qr-code { position: relative; width: min(70vmin, 520px); aspect-ratio: 1; background: #fff; border-radius: 12px; overflow: hidden; }
+  .share-qr-code p { color: #222; padding: 1rem; }
   .share-qr-code :global(svg) { width: 100%; height: 100%; display: block; }
   .share-qr-code.expired :global(svg) { opacity: 0.08; }
   .share-qr-expired { position: absolute; inset: 0; display: grid; place-items: center; color: #222; font-size: 2rem; font-weight: 700; }

@@ -110,11 +110,15 @@ pub struct Device {
     pub tier: Tier,
 }
 
+pub(crate) fn guest_name(name: &str) -> bool {
+    name.starts_with(GUEST_PREFIX)
+}
+
 impl Device {
     /// A browser guest session: read-only and kept away from server
     /// configuration (see [`crate::remote::guest_allows`]).
     pub fn is_guest(&self) -> bool {
-        self.name.starts_with(GUEST_PREFIX)
+        guest_name(&self.name)
     }
 
     /// A guest that joined through a party link (may use the party tools).

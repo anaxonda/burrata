@@ -37,6 +37,7 @@ fn config(dir: &Path) -> EmbeddedConfig {
     let mut config = EmbeddedConfig::new(dir.to_path_buf(), 0);
     config.bind_ip = "127.0.0.1".parse().unwrap();
     config.lan_only = false;
+    config.tls_sans.push("share.example".into());
     config.chain = ChainConfig {
         disable_tailscale: true,
         ..Default::default()
@@ -81,7 +82,7 @@ async fn owner_token(host: &EmbeddedHost, http: &Client) -> String {
         InviteRequest {
             role: Role::Owner,
             ttl: None,
-            network_wide: false,
+            network_wide: None,
         },
     )
     .await;
@@ -302,7 +303,7 @@ async fn guests_are_read_only_and_owner_codes_work_once() {
         .invite(InviteRequest {
             role: Role::Owner,
             ttl: Some(Duration::from_secs(120)),
-            network_wide: false,
+            network_wide: None,
         })
         .unwrap();
     assert!(owner["qrSvg"].as_str().unwrap().starts_with("<svg"));
@@ -313,6 +314,27 @@ async fn guests_are_read_only_and_owner_codes_work_once() {
         .starts_with("burrata://pair?"));
     assert_eq!(owner["expiresInSeconds"], 120);
     assert!(owner["link"].as_str().unwrap().contains("#pair="));
+    // Open exactly the advertised URL, with test DNS and only the CA trusted.
+    let advertised = reqwest::Url::parse(owner["link"].as_str().unwrap()).unwrap();
+    let root = std::fs::read(burrata_daemon::ca::ca_cert_path(share_dir.path())).unwrap();
+    let browser = Client::builder()
+        .no_proxy()
+        .tls_built_in_root_certs(false)
+        .add_root_certificate(reqwest::Certificate::from_pem(&root).unwrap())
+        .resolve(advertised.domain().unwrap(), host.addr())
+        .build()
+        .unwrap();
+    let page = browser.get(advertised).send().await.unwrap();
+    assert!(page.text().await.unwrap().contains("embedded ui"));
+    assert_eq!(
+        http.get(base(&host))
+            .header("host", format!("unknown.example:{}", host.addr().port()))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        421
+    );
     let redeem_once = |code: String| {
         let http = http.clone();
         let url = format!("{}/v1/pair/device", base(&host));
@@ -334,7 +356,7 @@ async fn guests_are_read_only_and_owner_codes_work_once() {
         .invite(InviteRequest {
             role: Role::Guest,
             ttl: None,
-            network_wide: false,
+            network_wide: None,
         })
         .unwrap();
     assert_eq!(guest["singleUse"], false);
@@ -348,6 +370,31 @@ async fn guests_are_read_only_and_owner_codes_work_once() {
         .await
         .unwrap();
     assert_eq!(browser.status(), 200);
+    let invite = host
+        .invite(InviteRequest {
+            role: Role::Owner,
+            ttl: None,
+            network_wide: None,
+        })
+        .unwrap();
+    let paired = http
+        .post(format!("{}/v1/web/pair", base(&host)))
+        .header("x-burrata-request", "1")
+        .header("origin", base(&host))
+        .json(&json!({"code":invite["code"]}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(paired.status(), 200);
+    let status = host.status();
+    let clients = status["clients"].as_array().unwrap();
+    assert_eq!(clients.len(), 3);
+    assert_eq!(clients.iter().filter(|c| c["guest"] == true).count(), 1);
+    for expiring in [true, false] {
+        assert!(clients
+            .iter()
+            .any(|c| c["guest"] == false && c["expiresAt"].is_number() == expiring));
+    }
     let cookie = browser.headers()["set-cookie"]
         .to_str()
         .unwrap()
@@ -594,9 +641,21 @@ async fn unchecking_code_free_guest_access_closes_it() {
     let guest = |wide: bool| InviteRequest {
         role: Role::Guest,
         ttl: None,
-        network_wide: wide,
+        network_wide: Some(wide),
     };
-    host.invite(guest(true)).unwrap();
+    host.invite(InviteRequest {
+        ttl: Some(Duration::from_secs(60)),
+        ..guest(true)
+    })
+    .unwrap();
+    let expiry = host.status()["guestOpenUntil"].as_u64().unwrap();
+    let invite = host
+        .invite(InviteRequest {
+            network_wide: None,
+            ..guest(false)
+        })
+        .unwrap();
+    assert!(invite["guestOpenUntil"].as_u64().unwrap().abs_diff(expiry) <= 1);
     assert_eq!(host.status()["guestOpen"], true);
     host.invite(guest(false)).unwrap();
     assert_eq!(host.status()["guestOpen"], false);

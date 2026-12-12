@@ -11,6 +11,9 @@ export interface ShareClient {
 export interface ShareStatus {
   running: boolean;
   enabled?: boolean;
+  offSavePending?: boolean;
+  guestOpen?: boolean;
+  guestOpenUntil?: number | null;
   port?: number;
   configuredPort?: number;
   url?: string | null;
@@ -33,6 +36,8 @@ export interface ShareInvite {
   /** Unix seconds when the link stops working. */
   expiresAt: number;
   singleUse: boolean;
+  networkWide?: boolean;
+  guestOpenUntil?: number | null;
   url: string | null;
   link: string | null;
   appLink: string | null;

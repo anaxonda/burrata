@@ -55,6 +55,14 @@ pub(crate) fn monochrome_playback_service(
 
 #[async_trait]
 impl MediaServerPlayback for crate::subsonic::Service {
+    async fn open_lease(
+        &self,
+        input: &str,
+        range: Option<&str>,
+    ) -> Result<reqwest::Response, String> {
+        self.open_resolved_lease(input, range).await
+    }
+
     fn fallback_track(&self, track: &Track) -> Option<Track> {
         crate::subsonic::Service::fallback_track(self, track)
     }

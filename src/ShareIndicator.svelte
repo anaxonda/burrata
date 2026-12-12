@@ -104,11 +104,14 @@
       open = false;
     } catch (failure) {
       error = typeof failure === "string" ? failure : failure instanceof Error ? failure.message : "Could not stop sharing.";
+      await refresh();
     }
   }
 </script>
 
-{#if mode !== "off" && status}
+{#if isDesktop && status?.offSavePending}
+  <button type="button" title="Sharing is stopped but may restart when Burrata opens" onclick={() => void stop()}>Retry saving Off</button>
+{:else if mode !== "off" && status}
   <div class="share-indicator" data-state={mode}>
     <button type="button" class="share-indicator-button" aria-label={label} title={label} aria-expanded={open} onclick={() => (open = !open)}>
       <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><circle cx="8" cy="8" r="2" fill="currentColor"/><path d="M4 4a5.7 5.7 0 0 0 0 8M12 4a5.7 5.7 0 0 1 0 8M1.8 1.8a8.8 8.8 0 0 0 0 12.4M14.2 1.8a8.8 8.8 0 0 1 0 12.4" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>

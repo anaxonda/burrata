@@ -39,6 +39,7 @@ fn config(dir: &Path) -> EmbeddedConfig {
     let mut config = EmbeddedConfig::new(dir.to_path_buf(), 0);
     config.bind_ip = "127.0.0.1".parse().unwrap();
     config.lan_only = false;
+    config.tls_sans.push("share.example".into());
     config.chain = ChainConfig {
         disable_tailscale: true,
         ..Default::default()
@@ -83,7 +84,7 @@ async fn owner_token(host: &EmbeddedHost, http: &Client) -> String {
         InviteRequest {
             role: Role::Owner,
             ttl: None,
-            network_wide: false,
+            network_wide: None,
         },
     )
     .await;
@@ -296,7 +297,7 @@ async fn a_party_runs_from_link_to_end_with_server_side_limits() {
         .invite(InviteRequest {
             role: Role::Guest,
             ttl: None,
-            network_wide: false,
+            network_wide: None,
         })
         .unwrap();
     let (code_status, _, plain) = net

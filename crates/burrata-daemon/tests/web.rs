@@ -847,6 +847,8 @@ async fn the_https_listener_serves_the_ui_and_sets_secure_cookies() {
     config.start_playback = false;
     config.listen = "0.0.0.0:0".parse().unwrap();
     config.allow_network = true;
+    config.tls_sans.push("share.example".into());
+    config.chain.disable_tailscale = true;
     config.web_ui = Some(ui.path().to_path_buf());
     let daemon = start(config).await.unwrap();
     let cert = std::fs::read(dir.path().join("tls/cert.pem")).unwrap();
@@ -878,6 +880,20 @@ async fn the_https_listener_serves_the_ui_and_sets_secure_cookies() {
 
     // Invitations are loopback-only: the network listener does not mount them.
     let loopback = format!("http://{}", daemon.addr);
+    for _ in 0..100 {
+        let setup: Value = client
+            .get(format!("{loopback}/v1/web/setup"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        if setup["state"] != "pending" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
     let invitation: Value = client
         .post(format!("{loopback}/v1/web/invitations"))
         .bearer_auth(&daemon.tokens.full)

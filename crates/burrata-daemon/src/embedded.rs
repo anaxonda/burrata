@@ -69,7 +69,7 @@ impl EmbeddedConfig {
 pub struct InviteRequest {
     pub role: Role,
     pub ttl: Option<Duration>,
-    pub network_wide: bool,
+    pub network_wide: Option<bool>,
 }
 
 /// What the host exposes to the registry tools (`get_network_share`,
@@ -127,12 +127,14 @@ pub fn parse_invite_request(arguments: &Value) -> Result<InviteRequest, CommandE
         )),
     };
     let network_wide = match get("networkWide") {
-        None | Some(Value::Null) => false,
-        Some(value) => value
-            .as_bool()
-            .ok_or_else(|| CommandError::invalid_argument("networkWide must be a boolean"))?,
+        None | Some(Value::Null) => None,
+        Some(value) => Some(
+            value
+                .as_bool()
+                .ok_or_else(|| CommandError::invalid_argument("networkWide must be a boolean"))?,
+        ),
     };
-    if network_wide && role != Role::Guest {
+    if network_wide == Some(true) && role != Role::Guest {
         return Err(CommandError::invalid_argument(
             "networkWide applies to guest invitations only",
         ));
@@ -247,7 +249,7 @@ impl Inner {
     }
 
     /// The address to open in a browser: the chain's own URL (Tailscale,
-    /// domain, built-in CA name) once known, else the first advertised one.
+    /// domain, built-in CA name) once known.
     fn primary_url(&self) -> Option<String> {
         self.web.primary_url()
     }
@@ -266,7 +268,8 @@ impl ShareControl for Inner {
                     "id": d.id,
                     "name": d.name,
                     "tier": d.tier.as_str(),
-                    "guest": d.expires_at.is_some(),
+                    "guest": crate::tokens::guest_name(&d.name),
+                    "expiresAt": d.expires_at.map(|at| at.timestamp()),
                     "lastUsedAt": d.last_used_at.map(|at| at.timestamp()),
                     "connected": connected,
                 })
@@ -288,6 +291,7 @@ impl ShareControl for Inner {
                 "warnings": setup["warnings"],
             },
             "lanOnly": self.lan_only,
+            "guestOpenUntil": self.web.invites.guest_expiry(),
             "guestOpen": self.web.invites.guest_open(std::time::Instant::now()),
             "remoteManage": self.remote_manage,
             "uiServed": self.web.serves_ui(),
@@ -333,14 +337,6 @@ impl ShareControl for Inner {
             request.role == Role::Guest,
             now,
         );
-        if request.network_wide {
-            self.web.invites.open_guest_access(ttl, now);
-        } else if request.role == Role::Guest {
-            // Asking for an ordinary guest link is how the host switches
-            // code-free admission off again.
-            self.web.invites.close_guest_access();
-        }
-        let urls = self.web.urls();
         let base = self.primary_url();
         let link = base.as_ref().map(|base| format!("{base}/#pair={code}"));
         let app_link = (request.role == Role::Owner).then(|| self.web.app_link(&code));
@@ -348,6 +344,11 @@ impl ShareControl for Inner {
         // apps use the app link (owner only), offered as a second code.
         let qr = link.as_deref().map(qr_svg).transpose()?;
         let app_qr = app_link.as_deref().map(qr_svg).transpose()?;
+        if request.role == Role::Guest {
+            self.web
+                .invites
+                .update_guest_access(request.network_wide, ttl, now);
+        }
         Ok(json!({
             "role": request.role.as_str(),
             "code": code,
@@ -355,10 +356,11 @@ impl ShareControl for Inner {
             "expiresInSeconds": ttl.as_secs(),
             "expiresAt": now_unix() + ttl.as_secs(),
             "singleUse": request.role == Role::Owner,
-            "networkWide": request.network_wide,
+            "networkWide": self.web.invites.guest_open(now),
+            "guestOpenUntil": self.web.invites.guest_expiry(),
             "url": base,
             "link": link,
-            "links": urls.iter().map(|url| format!("{url}/#pair={code}")).collect::<Vec<_>>(),
+            "links": base.iter().map(|url| format!("{url}/#pair={code}")).collect::<Vec<_>>(),
             "appLink": app_link,
             "fingerprint": format!("SHA256:{}", self.fingerprint),
             "qrSvg": qr,
@@ -436,8 +438,10 @@ async fn serve_lan(
                     continue;
                 }
                 let acceptor = acceptor.clone();
+                let Ok(local) = tcp.local_addr() else { continue };
                 let app = app
                     .clone()
+                    .layer(axum::Extension(crate::web::LocalIp(local.ip())))
                     .layer(axum::Extension(crate::web::PeerAddr(peer.ip())));
                 connections.spawn(async move {
                     let Ok(Ok(tls)) = tokio::time::timeout(Duration::from_secs(10), acceptor.accept(tcp)).await else {
@@ -541,6 +545,7 @@ pub async fn start_embedded(
         .merge(web::router(web.clone(), remote_state, None, true))
         .layer(axum::middleware::from_fn(crate::version::negotiate));
 
+    let app = web::guard_host(app, bound, Some((web.clone(), sans.clone())));
     let dns = match (&config.chain.dns_provider, secrets::dns_token(&data_dir)) {
         (Some(name), Some(token)) => Some(dns::provider(
             name,

@@ -1064,7 +1064,7 @@ impl Service {
             },
         );
         Ok(ResolvedSource {
-            origin: ResolvedSourceOrigin::Existing,
+            origin: ResolvedSourceOrigin::MediaServer,
             source: AudioSource {
                 input: format!("{base}/{}/{token}", self.protocol.bridge_route()),
                 ffmpeg: crate::tools::executable(&settings.ffmpeg_path, "ffmpeg"),
@@ -1284,6 +1284,62 @@ fn empty(status: StatusCode) -> Response<Body> {
     response
 }
 
+impl Service {
+    pub(crate) async fn open_resolved_lease(
+        &self,
+        input: &str,
+        range: Option<&str>,
+    ) -> Result<reqwest::Response, String> {
+        let base = self.bridge_base.get().ok_or("Audio bridge unavailable")?;
+        let prefix = format!("{base}/{}/", self.protocol.bridge_route());
+        let token = input.strip_prefix(&prefix).ok_or("Unknown audio lease")?;
+        let range = range
+            .map(HeaderValue::from_str)
+            .transpose()
+            .map_err(|_| "Invalid audio range")?;
+        self.open_audio(token, range)
+            .await
+            .map_err(|_| "Audio lease unavailable".into())
+    }
+
+    async fn open_audio(
+        &self,
+        token: &str,
+        range: Option<HeaderValue>,
+    ) -> Result<reqwest::Response, StatusCode> {
+        let lease = self
+            .leases
+            .lock()
+            .ok()
+            .and_then(|leases| leases.get(token).cloned())
+            .filter(|lease| lease.issued.elapsed() < AUDIO_LEASE_TTL);
+        let Some(lease) = lease else {
+            return Err(StatusCode::NOT_FOUND);
+        };
+        let Ok(config) = self.account_config() else {
+            return Err(StatusCode::NOT_FOUND);
+        };
+        if config.account() != lease.account {
+            return Err(StatusCode::NOT_FOUND);
+        }
+        let Ok(client) = self.client(&config).await else {
+            return Err(StatusCode::BAD_GATEWAY);
+        };
+        let Ok(upstream) = client.stream(&lease.id, range).await else {
+            return Err(StatusCode::BAD_GATEWAY);
+        };
+        if self.check_current_account(&lease.account).is_err()
+            || !self
+                .leases
+                .lock()
+                .is_ok_and(|leases| leases.contains_key(token))
+        {
+            return Err(StatusCode::NOT_FOUND);
+        }
+        Ok(upstream)
+    }
+}
+
 async fn audio(
     State(service): State<Arc<Service>>,
     AxumPath(token): AxumPath<String>,
@@ -1296,36 +1352,13 @@ async fn audio(
     {
         return empty(StatusCode::NOT_FOUND);
     }
-    let lease = service
-        .leases
-        .lock()
-        .ok()
-        .and_then(|leases| leases.get(&token).cloned())
-        .filter(|lease| lease.issued.elapsed() < AUDIO_LEASE_TTL);
-    let Some(lease) = lease else {
-        return empty(StatusCode::NOT_FOUND);
-    };
-    let Ok(config) = service.account_config() else {
-        return empty(StatusCode::NOT_FOUND);
-    };
-    if config.account() != lease.account {
-        return empty(StatusCode::NOT_FOUND);
-    }
-    let Ok(client) = service.client(&config).await else {
-        return empty(StatusCode::BAD_GATEWAY);
-    };
-    let range = headers.get(header::RANGE).cloned();
-    let Ok(upstream) = client.stream(&lease.id, range).await else {
-        return empty(StatusCode::BAD_GATEWAY);
-    };
-    if service.check_current_account(&lease.account).is_err()
-        || !service
-            .leases
-            .lock()
-            .is_ok_and(|leases| leases.contains_key(&token))
+    let upstream = match service
+        .open_audio(&token, headers.get(header::RANGE).cloned())
+        .await
     {
-        return empty(StatusCode::NOT_FOUND);
-    }
+        Ok(response) => response,
+        Err(status) => return empty(status),
+    };
     let status = upstream.status();
     if status == StatusCode::RANGE_NOT_SATISFIABLE {
         let mut response = empty(status);
@@ -1376,6 +1409,95 @@ mod jellyfin_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn network_share_reopens_only_current_server_leases_with_ranges() {
+        use axum::{routing::post, Json};
+        use burrata_providers::playback_sources_host::MediaServerPlayback;
+        const ID: &str = "12345678123456781234567812345678";
+        async fn audio(headers: HeaderMap) -> impl axum::response::IntoResponse {
+            let probe = headers[header::RANGE] == "bytes=0-1";
+            (
+                StatusCode::PARTIAL_CONTENT,
+                [
+                    (header::CONTENT_TYPE, "audio/mpeg"),
+                    (
+                        header::CONTENT_RANGE,
+                        if probe { "bytes 0-1/4" } else { "bytes 2-3/4" },
+                    ),
+                ],
+                if probe { "ab" } else { "cd" },
+            )
+        }
+        let app = Router::new()
+            .route("/rest/ping.view", get(|| async { Json(json!({"subsonic-response":{"status":"ok"}})) }))
+            .route("/rest/getSong.view", get(|| async { Json(json!({"subsonic-response":{"status":"ok","song":{"id":ID,"title":"Title"}}})) }))
+            .route("/rest/stream.view", get(audio))
+            .route("/Users/AuthenticateByName", post(|| async { Json(json!({"User":{"Id":ID},"AccessToken":"example-test"})) }))
+            .route("/Items/{id}", get(|| async { Json(json!({"Id":ID,"Type":"Audio","Name":"Title"})) }))
+            .route("/Audio/{id}/stream", get(audio));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let dir = tempfile::tempdir().unwrap();
+        let store =
+            Arc::new(crate::storage_open::open_store(&dir.path().join("library.sqlite")).unwrap());
+        for (protocol, host) in [
+            (Protocol::Subsonic, "localhost"),
+            (Protocol::Jellyfin, "127.0.0.1"),
+        ] {
+            let endpoint = format!("http://{host}:{port}");
+            let client = ServerClient::connect(
+                protocol,
+                &endpoint,
+                "listener",
+                "example-test".into(),
+                "example",
+            )
+            .await
+            .unwrap();
+            let config = Configuration {
+                endpoint,
+                username: "listener".into(),
+                visible: true,
+                allow_fallback: false,
+                authenticated_account: match &client {
+                    ServerClient::Jellyfin(c) => Some(c.account_identity().to_owned()),
+                    _ => None,
+                },
+            };
+            store
+                .set_json_preference(protocol.preference(), &json!(config))
+                .unwrap();
+            let service = Service::new_for(store.clone(), dir.path(), protocol);
+            service.set_base_url("http://127.0.0.1:1".into());
+            let account = config.account();
+            *service.configured_client.lock().await = Some((account.clone(), client));
+            let track = server_track(
+                protocol.provider(),
+                &account,
+                &Song {
+                    id: ID.into(),
+                    title: "Title".into(),
+                    ..Default::default()
+                },
+            );
+            let lease = service
+                .resolve(&track, &store.settings().unwrap())
+                .await
+                .unwrap();
+            assert_eq!(lease.origin, ResolvedSourceOrigin::MediaServer);
+            let url = lease.source.input;
+            let response = service.open_lease(&url, Some("bytes=2-3")).await.unwrap();
+            assert_eq!(response.status(), StatusCode::PARTIAL_CONTENT);
+            assert_eq!(response.bytes().await.unwrap().as_ref(), b"cd");
+            store
+                .set_json_preference(protocol.preference(), &json!(null))
+                .unwrap();
+            assert!(service.open_lease(&url, None).await.is_err());
+        }
+        server.abort();
+    }
 
     #[tokio::test]
     async fn open_subsonic_catalog_advances_by_wire_rows_across_short_pages() {
