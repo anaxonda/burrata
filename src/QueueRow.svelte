@@ -1,10 +1,12 @@
 <script lang="ts">
-  /** One track row of a queue or result list: artwork, title, artist, who added it, and actions. Used by the party guest view. */
+  import type { Track } from "./lib/types";
+  import { displayAlbum, trackDisplayVersion } from "./lib/track-display";
   import type { Snippet } from "svelte";
   import { playable } from "./lib/api";
-  import { trackLine, type PartyTrack } from "./lib/party";
-  let { track, addedBy = null, own = false, current = false, actions, testId }: {
-    track: PartyTrack;
+  import type { PartyTrack } from "./lib/party";
+  let { track, playback, addedBy = null, own = false, current = false, actions, testId }: {
+    track: PartyTrack | Track;
+    playback?: { index: number; paused: boolean; buffering: boolean; onKey: (event: KeyboardEvent) => void; onClick: (event: MouseEvent) => void };
     addedBy?: string | null;
     /** Added by the person looking at the list: highlighted. */
     own?: boolean;
@@ -14,23 +16,49 @@
   } = $props();
 </script>
 
-<li class="queue-row" class:own class:current data-testid={testId}>
-  {#if track.artworkUrl}<img src={playable(track.artworkUrl)} alt="" width="44" height="44" />{:else}<span class="art" aria-hidden="true">♫</span>{/if}
-  <span class="copy">
-    <strong class="line" title={trackLine(track)}>{track.title ?? "Unknown track"}</strong>
-    <small class="line">{track.artist ?? ""}{#if addedBy} · <span data-testid="party-added-by" class="by">added by {addedBy}</span>{/if}</small>
+{#snippet copy()}
+  {@const version = playback && "providerId" in track ? trackDisplayVersion(track) : ""}
+  {@const album = playback && displayAlbum(track.album)}
+  <span class:track-copy={!!playback} class:copy={!playback}>
+    <strong class:line={!playback} title={playback ? undefined : [track.title ?? "Unknown", track.artist].filter(Boolean).join(" · ")}>{track.title ?? "Unknown track"}{version ? " (" + version + ")" : ""}</strong>
+    <small class:line={!playback}>{track.artist || (playback ? "Unknown artist" : "")}{album ? " · " + album : ""}{#if addedBy && !playback} · <span data-testid="party-added-by" class="by">added by {addedBy}</span>{/if}</small>
+    {#if addedBy && playback}<small class="party-added-by">added by {addedBy}</small>{/if}
   </span>
-  {#if actions}<span class="actions">{@render actions()}</span>{/if}
-</li>
+{/snippet}
+
+{#if playback}
+  <button class="track-select" class:current onkeydown={playback.onKey} onclick={playback.onClick}
+    title={[track.title, track.artist].filter(Boolean).join(" · ")}
+    aria-label={current ? `${playback.buffering ? "Buffering" : playback.paused ? "Paused" : "Playing"} ${track.title}` : "Play " + track.title}>
+    <span class="track-index">{current ? playback.buffering ? "…" : playback.paused ? "Ⅱ" : "♫" : String(playback.index + 1).padStart(2, "0")}</span>
+    {@render copy()}
+    {@render actions?.()}
+  </button>
+{:else}
+  <li class="queue-row" class:own class:current data-testid={testId}>
+    {#if track.artworkUrl}<img src={playable(track.artworkUrl)} alt="" width="44" height="44" />{:else}<span class="art" aria-hidden="true">♫</span>{/if}
+    {@render copy()}
+    {#if actions}<span class="actions">{@render actions()}</span>{/if}
+  </li>
+{/if}
 
 <style>
+  .track-select { display: flex; align-items: center; gap: 10px; flex: 1; min-width: 0; padding: 6px; background: transparent; text-align: left; }
+  .track-index { flex: 0 0 27px; color: var(--muted); font-size: 10px; font-variant-numeric: tabular-nums; text-align: center; }
+  .track-select.current .track-index { color: var(--accent); }
+  .track-copy { display: grid; flex: 1; min-width: 0; gap: 3px; }
+  .track-copy strong,.track-copy small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .track-copy strong { display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-clamp:2;white-space:normal;overflow-wrap:anywhere;line-height:1.35;color:var(--text);font-size:12px;font-weight:590; }
+  .track-select.current .track-copy strong { color: var(--accent); }
+  .track-copy small { color: var(--muted); font-size: 10px; }
+  .track-copy .party-added-by { display:block; color:#e879f9; font-size:.75em; }
   .queue-row { display: flex; align-items: center; gap: 0.6rem; min-height: 56px; padding: 6px 4px; box-sizing: border-box; border-radius: 8px; }
   .queue-row.own { background: color-mix(in srgb, #e879f9 14%, transparent); box-shadow: inset 3px 0 0 #e879f9; }
   .queue-row.current { font-weight: 600; }
   img, .art { flex: none; width: 44px; height: 44px; border-radius: 6px; object-fit: cover; display: grid; place-items: center; background: rgba(255,255,255,.08); }
   .copy { flex: 1; min-width: 0; display: grid; }
   .line { display: block; overflow: hidden; white-space: nowrap; -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 24px), transparent); mask-image: linear-gradient(90deg, #000 calc(100% - 24px), transparent); }
-  small { opacity: 0.7; }
+  .copy small { opacity: 0.7; }
   .by { color: #e879f9; }
   .actions { display: flex; gap: 0.3rem; flex: none; }
 </style>

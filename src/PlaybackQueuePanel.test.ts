@@ -716,3 +716,18 @@ describe("queue replacement notice", () => {
     expect([...target.querySelectorAll(".queue-undo-notice button")].map(button => button.textContent)).toEqual(["×"]);
   });
 });
+
+it("keeps selection separate from play on a shared row", async () => {
+  const onPlay = vi.fn();
+  const target = render({ tracks: [track, { ...track, id: "second", album: "Next Album" }], onPlay });
+  await tick();
+  const row = target.querySelector<HTMLElement>('article[data-queue-index="1"]')!;
+  const play = row.querySelector<HTMLButtonElement>(".track-select")!;
+  expect(play.textContent).toContain("Next Album");
+  play.dispatchEvent(new MouseEvent("click", { ctrlKey: true, bubbles: true }));
+  await tick();
+  expect(onPlay).not.toHaveBeenCalled();
+  expect(row.querySelector(".queue-drag-select")?.getAttribute("aria-pressed")).toBe("true");
+  play.click();
+  expect(onPlay).toHaveBeenCalledWith(1);
+});

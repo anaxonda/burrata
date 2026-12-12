@@ -56,6 +56,9 @@ export function completeSpotifyTrackCredits(track: Track, artistName = track.art
   const provenance = track.provenance as {
     catalog?: TrackCatalogProvenance;
     spotifyNavigationCredits?: TrackCatalogProvenance;
+    remotePlaylist?: boolean;
+    manualFields?: { artist?: boolean };
+    artistCredits?: unknown;
   } | undefined;
   for (const catalog of [provenance?.catalog, provenance?.spotifyNavigationCredits]) {
     if (catalog?.provider !== "spotify" || catalog.providerId !== track.providerId || !catalog.artists?.length
@@ -68,7 +71,24 @@ export function completeSpotifyTrackCredits(track: Track, artistName = track.art
       return [...new Map(credits.map(artist => [artist.id, artist])).values()];
     }
   }
-  return [];
+  // Remote playlists store BrowserArtistCredit rows, bound by the listing ID
+  // rather than by a second copy of the track ID inside each credit.
+  const rows = provenance?.artistCredits;
+  if (provenance?.remotePlaylist !== true || provenance.manualFields?.artist
+    || provenance.catalog?.artists || provenance.spotifyNavigationCredits
+    || track.id !== `spotify:${track.providerId}` || !Array.isArray(rows) || !rows.length || rows.length > 100) return [];
+  const credits: SpotifyTrackArtistRef[] = [];
+  for (const row of rows) {
+    if (row?.provenance !== "remoteProviderStructuredCredits" || (row.provider != null && row.provider !== "spotify")
+      || typeof row.providerId !== "string" || !isSpotifyTrackId(row.providerId)
+      || (row.id != null && row.id !== row.providerId)
+      || typeof row.name !== "string" || !row.name.trim()) return [];
+    credits.push({ provider: "spotify", id: row.providerId, name: row.name.trim() });
+  }
+  const displayed = credits.map(credit => credit.name).join(", ").toLowerCase();
+  if (displayed !== track.artist.trim().toLowerCase() || displayed !== artistName.trim().toLowerCase()
+    || new Set(credits.map(credit => credit.id)).size !== credits.length) return [];
+  return credits;
 }
 
 export function isSpotifyTrackId(id: string): boolean {

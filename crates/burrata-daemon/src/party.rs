@@ -400,7 +400,7 @@ struct GuestRec {
     name: String,
     client: Option<String>,
     joined_at: u64,
-    joined: Instant,
+    last_seen: Instant,
     last_add: Option<Instant>,
     adds: u32,
 }
@@ -418,6 +418,7 @@ struct Added {
     at: u64,
 }
 
+#[derive(Default)]
 struct Active {
     id: String,
     started_at: u64,
@@ -551,7 +552,10 @@ impl Party {
     }
 
     pub fn guest_count(&self) -> usize {
-        self.lock().as_ref().map_or(0, |a| a.guests.len())
+        self.lock().as_mut().map_or(0, |active| {
+            self.prune(active);
+            active.guests.len()
+        })
     }
 
     pub fn guest_name(&self, device_id: &str) -> Option<String> {
@@ -561,12 +565,42 @@ impl Party {
             .map(|g| g.name.clone())
     }
 
-    /// Before a token is minted: is there a party this guest may join?
-    pub fn admit(&self, _name: Option<&str>, client: Option<&str>) -> Result<(), CommandError> {
-        let state = self.lock();
+    // Snapshot before redeeming the link. End revokes links before releasing
+    // the state lock, so a redemption can never cross into a later generation.
+    pub(crate) fn generation(&self) -> Option<String> {
+        self.lock().as_ref().map(|active| active.id.clone())
+    }
+
+    pub(crate) fn touch(&self, id: &str) -> bool {
+        let mut state = self.lock();
+        let Some(active) = state.as_mut() else {
+            return false;
+        };
+        let Some(guest) = active.guests.get_mut(id) else {
+            return false;
+        };
+        if guest.last_seen.elapsed() >= CONNECTED_WINDOW {
+            self.prune(active);
+            return false;
+        }
+        guest.last_seen = Instant::now();
+        true
+    }
+
+    // Validate and mint under the same lock as registration. A refused join
+    // cannot leave a provisional token or evict another browser session.
+    pub(crate) fn join(
+        &self,
+        generation: Option<&str>,
+        name: Option<&str>,
+        client: Option<&str>,
+    ) -> Result<((Device, String, u64), String), CommandError> {
+        let mut state = self.lock();
         let active = state
-            .as_ref()
+            .as_mut()
+            .filter(|active| Some(active.id.as_str()) == generation)
             .ok_or_else(|| err(ErrorCode::NotFound, "The party has ended"))?;
+        self.prune(active);
         if sanitize_client(client).is_some_and(|c| active.blocked_clients.contains(&c)) {
             return Err(err(
                 ErrorCode::PermissionDenied,
@@ -576,57 +610,54 @@ impl Party {
         if active.guests.len() >= MAX_GUESTS {
             return Err(err(ErrorCode::Busy, "This party is full"));
         }
-        Ok(())
-    }
-
-    /// Register a minted party guest; returns the display name in use.
-    pub fn join(
-        &self,
-        device: &Device,
-        name: Option<&str>,
-        client: Option<&str>,
-    ) -> Result<String, CommandError> {
-        let mut state = self.lock();
-        let active = state
-            .as_mut()
-            .ok_or_else(|| err(ErrorCode::NotFound, "The party has ended"))?;
+        let session = self
+            .bound()?
+            .web
+            .mint_session(Role::Party, "")
+            .map_err(CommandError::failed)?;
         let name = name
             .and_then(sanitize_name)
             .unwrap_or_else(|| format!("Guest {}", active.guests.len() + 1));
         active.guests.insert(
-            device.id.clone(),
+            session.0.id.clone(),
             GuestRec {
                 name: name.clone(),
                 client: sanitize_client(client),
                 joined_at: now_unix(),
-                joined: Instant::now(),
+                last_seen: Instant::now(),
                 last_add: None,
                 adds: 0,
             },
         );
-        Ok(name)
+        Ok((session, name))
     }
 
-    fn connected_ids(&self, active: &Active) -> HashSet<String> {
+    // Keep attribution independent of membership. Revoked, expired and idle
+    // sessions lose their slots and votes together.
+    fn prune(&self, active: &mut Active) {
         let Some(bound) = self.bound.get() else {
-            return HashSet::new();
+            return;
         };
-        let recent = chrono::Utc::now() - chrono::Duration::from_std(CONNECTED_WINDOW).unwrap();
-        let listed = bound.devices.list().unwrap_or_default();
-        active
-            .guests
+        let Ok(listed) = bound.devices.list() else {
+            return;
+        };
+        let now = chrono::Utc::now();
+        let live: HashSet<_> = listed
             .iter()
-            .filter(|(id, guest)| {
-                listed
-                    .iter()
-                    .find(|info| &info.id == *id)
-                    .is_some_and(|info| {
-                        info.last_used_at.is_some_and(|at| at > recent)
-                            || guest.joined.elapsed() < CONNECTED_WINDOW
-                    })
-            })
-            .map(|(id, _)| id.clone())
-            .collect()
+            .filter(|info| info.expires_at.is_none_or(|at| at > now))
+            .map(|info| &info.id)
+            .collect();
+        active.guests.retain(|id, guest| {
+            if !live.contains(id) {
+                return false;
+            }
+            if guest.last_seen.elapsed() >= CONNECTED_WINDOW {
+                let _ = bound.devices.revoke(id);
+                return false;
+            }
+            true
+        });
+        active.votes.retain(|id| active.guests.contains_key(id));
     }
 
     /// Fresh link details for the active party (re-issues an expired code).
@@ -778,9 +809,13 @@ impl Party {
         arguments: &Value,
     ) -> Result<Value, CommandError> {
         match name {
-            "party_start" => self.start(ctx, arguments),
+            "party_start" => {
+                let _gate = self.gate.lock().await;
+                self.start(ctx, arguments)
+            }
             "party_end" => {
                 object(arguments, &[])?;
+                let _gate = self.gate.lock().await;
                 self.end()
             }
             "get_party" => {
@@ -825,33 +860,31 @@ impl Party {
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
         settings.apply(&direct)?;
-        {
-            let mut state = self.lock();
-            if state.is_none() {
-                let (code, ttl) = bound.web.invites.issue(Role::Party, LINK_TTL, true);
-                *state = Some(Active {
-                    id: uuid::Uuid::new_v4().simple().to_string()[..8].to_owned(),
-                    started_at: now_unix(),
-                    code,
-                    code_expires_at: now_unix() + ttl.as_secs(),
-                    guests: HashMap::new(),
-                    items: HashMap::new(),
-                    votes: HashSet::new(),
-                    vote_entry: None,
-                    blocked_clients: HashSet::new(),
-                    blocked: 0,
-                    recent: VecDeque::new(),
-                    seq: 0,
-                });
-            }
-        }
+        engine(ctx)?;
         save_settings(ctx, &settings)?;
-        self.host_view(ctx)
+        let mut state = self.lock();
+        if let Some(active) = state.as_mut() {
+            return self.active_host_view(ctx, active, settings);
+        }
+        // The first host view issues the link. Publish only once it succeeds.
+        let mut active = Active {
+            id: uuid::Uuid::new_v4().simple().to_string(),
+            started_at: now_unix(),
+            ..Active::default()
+        };
+        let result = self.active_host_view(ctx, &mut active, settings);
+        if result.is_ok() {
+            *state = Some(active);
+        } else {
+            bound.web.invites.revoke_role(Role::Party);
+        }
+        result
     }
 
     fn end(&self) -> Result<Value, CommandError> {
         let bound = self.bound()?;
-        let Some(active) = self.lock().take() else {
+        let mut state = self.lock();
+        let Some(active) = state.take() else {
             return Ok(json!({"active": false, "ended": false, "revoked": 0}));
         };
         bound.web.invites.revoke_role(Role::Party);
@@ -889,13 +922,23 @@ impl Party {
         let Some(active) = state.as_mut() else {
             return Ok(json!({"active": false, "settings": settings}));
         };
+        self.active_host_view(ctx, active, settings)
+    }
+
+    fn active_host_view(
+        &self,
+        ctx: &ServiceCtx,
+        active: &mut Active,
+        settings: PartySettings,
+    ) -> Result<Value, CommandError> {
         let bound = self.bound()?;
         let link = self.link(&bound.web, active)?;
-        let connected = self.connected_ids(active);
+        self.prune(active);
+        let connected = active.guests.len();
         let (entries, index, status) = engine(ctx)?.queue_position();
         let view = self.queue_view(ctx, active, true)?;
         Self::sync_votes(active, view["currentEntryId"].as_str(), &entries);
-        let needed = votes_needed(&settings, connected.len());
+        let needed = votes_needed(&settings, connected);
         let mut guests: Vec<Value> = active
             .guests
             .iter()
@@ -903,7 +946,7 @@ impl Party {
                 json!({
                     "id": id,
                     "name": guest.name,
-                    "connected": connected.contains(id),
+                    "connected": true,
                     "pending": Self::pending_for(active, id, &entries, index, &status),
                     "adds": guest.adds,
                     "joinedAt": guest.joined_at,
@@ -923,7 +966,7 @@ impl Party {
             "settings": settings,
             "link": link,
             "guests": guests,
-            "connected": connected.len(),
+            "connected": connected,
             "blockedCount": active.blocked,
             "nowPlaying": view["nowPlaying"],
             "queue": view["queue"],
@@ -945,13 +988,14 @@ impl Party {
         let (entries, index, status) = engine(ctx)?.queue_position();
         let view = self.queue_view(ctx, active, false)?;
         Self::sync_votes(active, view["currentEntryId"].as_str(), &entries);
-        let connected = self.connected_ids(active);
-        let needed = votes_needed(&settings, connected.len());
+        self.prune(active);
+        let connected = active.guests.len();
+        let needed = votes_needed(&settings, connected);
         let mut out = json!({
             "active": true,
             "settings": settings.guest_view(needed),
             "guests": active.guests.len(),
-            "connected": connected.len(),
+            "connected": connected,
             "status": view["status"],
             "nowPlaying": view["nowPlaying"],
             "queue": view["queue"],
@@ -1048,29 +1092,26 @@ impl Party {
             guest.name.clone()
         };
         let was_idle = before.is_empty() || status == "idle";
-        frontend
+        let receipt = frontend
             .queue_tracks(
                 vec![track_id.clone()],
                 Some(if play_next { "next" } else { "append" }.into()),
                 "userQueued",
             )
             .await?;
-        let (after, _, _) = playback.queue_position();
-        let known: HashSet<&String> = before.iter().collect();
-        let fresh: Vec<String> = after.into_iter().filter(|e| !known.contains(e)).collect();
-        let entry = fresh.first().cloned();
+        let entry = receipt["queuedEntryIds"][0]
+            .as_str()
+            .ok_or_else(|| CommandError::failed("Missing queued occurrence ID"))?;
         {
             let mut state = self.lock();
             if let Some(active) = state.as_mut() {
-                if let Some(entry) = &entry {
-                    active.items.insert(
-                        entry.clone(),
-                        Item {
-                            device_id: device.id.clone(),
-                            name: name.clone(),
-                        },
-                    );
-                }
+                active.items.insert(
+                    entry.to_owned(),
+                    Item {
+                        device_id: device.id.clone(),
+                        name: name.clone(),
+                    },
+                );
                 if let Some(guest) = active.guests.get_mut(&device.id) {
                     guest.last_add = Some(Instant::now());
                     guest.adds += 1;
@@ -1114,11 +1155,12 @@ impl Party {
             let active = state
                 .as_mut()
                 .ok_or_else(|| err(ErrorCode::NotFound, "The party has ended"))?;
+            self.prune(active);
             if !active.guests.contains_key(&device.id) {
                 return Err(err(ErrorCode::PermissionDenied, "Join the party first"));
             }
             Self::sync_votes(active, current.as_deref(), &entries);
-            let connected = self.connected_ids(active).len();
+            let connected = active.guests.len();
             let needed = votes_needed(&settings, connected);
             match settings.skip_mode {
                 SkipMode::Off => {
@@ -1214,9 +1256,9 @@ impl Party {
             .position(|e| e == entry)
             .ok_or_else(|| err(ErrorCode::NotFound, "That item is no longer in the queue"))?;
         let command = if position == index {
-            json!({"action": "next"})
+            json!({"action": "next", "expectedEntryId": entry})
         } else {
-            json!({"action": "remove_many", "indices": [position]})
+            json!({"action": "remove_many", "indices": [position], "expectedEntryId": entry})
         };
         playback
             .execute(command)
@@ -1272,6 +1314,77 @@ fn compact_track(track: &Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn fixture(dir: &std::path::Path) -> Arc<Party> {
+        let devices = Arc::new(TokenStore::open(dir).unwrap());
+        let party = Party::new();
+        party.bind(
+            Web::new(None, dir.to_owned(), devices.clone(), false),
+            devices,
+        );
+        *party.lock() = Some(Active {
+            id: "first".into(),
+            ..Active::default()
+        });
+        party
+    }
+
+    #[test]
+    fn redeemed_link_cannot_register_after_party_turnover() {
+        let dir = tempfile::tempdir().unwrap();
+        let party = fixture(dir.path());
+        let bound = party.bound().unwrap();
+        let (code, _) = bound.web.invites.issue(Role::Party, LINK_TTL, true);
+        let generation = party.generation();
+        assert!(matches!(bound.web.invites.redeem(&code), Ok(Role::Party)));
+        let ((guest, _, _), _) = party.join(generation.as_deref(), None, None).unwrap();
+        party.end().unwrap();
+        *party.lock() = Some(Active {
+            id: "second".into(),
+            ..Active::default()
+        });
+        assert!(bound.web.invites.redeem(&code).is_err());
+        assert!(!party.touch(&guest.id));
+        assert!(party.join(generation.as_deref(), None, None).is_err());
+        assert!(bound.devices.list().unwrap().is_empty());
+        assert!(party.join(Some("second"), None, None).is_ok());
+    }
+
+    #[test]
+    fn idle_and_revoked_guests_release_slots_and_votes_but_keep_attribution() {
+        let dir = tempfile::tempdir().unwrap();
+        let party = fixture(dir.path());
+        let join = || {
+            let ((device, _, _), _) = party.join(Some("first"), None, None).unwrap();
+            device
+        };
+        let idle = join();
+        let revoked = join();
+        let live = join();
+        {
+            let mut state = party.lock();
+            let active = state.as_mut().unwrap();
+            active.guests.get_mut(&idle.id).unwrap().last_seen -= CONNECTED_WINDOW;
+            active.votes.extend(active.guests.keys().cloned());
+            active.items.insert(
+                "entry".into(),
+                Item {
+                    device_id: idle.id.clone(),
+                    name: "Ann".into(),
+                },
+            );
+        }
+        let devices = &party.bound().unwrap().devices;
+        devices.revoke(&revoked.id).unwrap();
+        assert!(!party.touch(&idle.id));
+        assert!(devices.lookup(&idle.id).is_none());
+        join();
+        assert_eq!(party.guest_count(), 2);
+        let state = party.lock();
+        let active = state.as_ref().unwrap();
+        assert_eq!(active.votes, HashSet::from([live.id]));
+        assert_eq!(active.items["entry"].name, "Ann");
+    }
 
     fn settings() -> PartySettings {
         PartySettings::default()

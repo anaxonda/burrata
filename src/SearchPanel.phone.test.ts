@@ -6,7 +6,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("svelte", async () => await import("../node_modules/svelte/src/index-client.js"));
 const apiCall = vi.hoisted(() => vi.fn());
 vi.mock("./lib/api", () => ({ call: apiCall, desktop: () => true }));
-vi.mock("./lib/phone.svelte", () => ({ isPhone: () => true, PHONE_MAX_WIDTH: 700, PHONE_QUERY: "(max-width: 700px)" }));
+const layout = vi.hoisted(() => ({ phone: true }));
+vi.mock("./lib/phone.svelte", () => ({ isPhone: () => layout.phone, PHONE_MAX_WIDTH: 700, PHONE_QUERY: "(max-width: 700px)" }));
 import SearchPanel from "./SearchPanel.svelte";
 
 let destroy: (() => void) | undefined;
@@ -14,6 +15,7 @@ const storage = new Map<string, string>();
 Object.defineProperty(globalThis, "localStorage", { configurable: true, value: { getItem: (k: string) => storage.get(k) ?? null, setItem: (k: string, v: string) => storage.set(k, v), removeItem: (k: string) => storage.delete(k), clear: () => storage.clear() } });
 const realMatchMedia = window.matchMedia;
 beforeEach(() => {
+  layout.phone = true;
   globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver;
   window.matchMedia = ((query: string) => ({ matches: true, media: query, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, onchange: null, dispatchEvent: () => false })) as never;
   apiCall.mockResolvedValue({});
@@ -25,7 +27,7 @@ function render(props: Record<string, unknown> = {}) {
   const searchSource = vi.fn(async () => ({ complete: true, results: [] }));
   const instance = mount(SearchPanel, { target, props: { initialSources: ["bandcamp"], availableSources: [{ id: "bandcamp", name: "Bandcamp", kinds: ["track"] }], searchSource, ...props } as never });
   destroy = () => unmount(instance);
-  return { target, searchSource };
+  return { target, searchSource, instance };
 }
 
 describe("SearchPanel on a phone", () => {
@@ -73,4 +75,96 @@ describe("SearchPanel on a phone", () => {
     expect(chips).toContain("aurora");
     expect(target.querySelector("#search-history-menu")).toBeNull();
   });
+});
+
+it("groups providers before previewing and sorts whole sections with undated rows last", async () => {
+  const ids = ["bandcamp", "soundcloud"];
+  const { target } = render({
+    initialSources: ids,
+    availableSources: ids.map(id => ({ id, name: id, enabled: true, kinds: ["track", "album", "artist", "set"] })),
+    searchSource: async ({ sourceIds: [sourceId] }: { sourceIds: string[] }) => {
+      const dates = sourceId === ids[0] ? ["2022", null, "2019"] : ["20200503", "2024", "2021"];
+      const results = dates.map((date, index) => {
+        const id = sourceId + String(index);
+        return { id, sourceId, kind: "track", title: id,
+          track: { id, provider: sourceId, providerId: id, sourceUrl: "", title: id, artist: "Artist", favorite: false,
+            releaseDate: sourceId === ids[0] ? date : null, provenance: { sourceMetadata: { uploadDate: date } } } };
+      });
+      return { complete: true, results: [...results, ...["album", "artist", "set"].map(kind =>
+        ({ sourceId, kind, title: sourceId + kind, id: sourceId + kind, data: { releaseDate: dates[0], credits: [] } }))] };
+    },
+  });
+  await settle();
+  const input = target.querySelector<HTMLInputElement>('[aria-label="Search music"]')!;
+  input.value = "night";
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  target.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+  await settle();
+  expect([...target.querySelectorAll(".source-group h3")].map(h => h.textContent)).toEqual(["Tracks", "Albums", "Artists", "Online"]);
+  const titles = () => [...target.querySelectorAll(".track-title")].map(node => node.textContent?.trim());
+  expect(titles()).toHaveLength(5);
+  target.querySelector<HTMLButtonElement>(".phone-see-all")!.click();
+  await settle();
+  expect(titles()).toHaveLength(6);
+  expect(target.textContent).toContain("Uploaded 2020-05-03");
+  expect(target.textContent).toContain("Released 2022");
+  const sort = target.querySelector<HTMLSelectElement>('[aria-label="Sort loaded tracks"]')!;
+  sort.value = "releaseDate";
+  sort.dispatchEvent(new Event("change", { bubbles: true }));
+  await settle();
+  expect(titles()).toEqual(["bandcamp2", "soundcloud0", "soundcloud2", "bandcamp0", "soundcloud1", "bandcamp1"]);
+  target.querySelector<HTMLButtonElement>('[aria-label="Toggle loaded track sort direction"]')!.click();
+  await settle();
+  expect(titles()).toEqual(["soundcloud1", "bandcamp0", "soundcloud2", "soundcloud0", "bandcamp2", "bandcamp1"]);
+});
+
+async function searchCards(kind: string, count: number, onAlbum = vi.fn()) {
+  const results = Array.from({ length: count }, (_, index) => {
+    const id = String(index + 1);
+    return { id, sourceId: "bandcamp", kind, title: kind + id,
+      data: { release: { provider: "bandcamp", id }, sourceUrl: "https://example.test/" + id, credits: [], releaseDate: String(2025 - index) } };
+  });
+  const panel = render({
+    availableSources: [{ id: "bandcamp", name: "Bandcamp", enabled: true, kinds: ["track", "artist", "album"] }],
+    searchSource: async () => ({ complete: true, results }), onAlbum,
+  });
+  await settle();
+  const input = panel.target.querySelector<HTMLInputElement>('[aria-label="Search music"]')!;
+  input.value = "night";
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  panel.target.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+  await settle();
+  return panel;
+}
+
+it.each([true, false])("uses provider order when switching from reversed All to Artists (phone=%s)", async phone => {
+  layout.phone = phone;
+  const { target } = await searchCards("artist", 3);
+  const titles = () => [...target.querySelectorAll(".result-title strong")].map(node => node.textContent);
+  target.querySelector<HTMLButtonElement>('[aria-label="Toggle loaded track sort direction"]')!.click();
+  await settle();
+  expect(titles()).toEqual(["artist3", "artist2", "artist1"]);
+  [...target.querySelectorAll<HTMLButtonElement>(".filters button")].find(button => button.textContent === "Artists")!.click();
+  await settle();
+  expect(target.querySelector('[aria-label="Sort loaded tracks"]')).toBeNull();
+  expect(titles()).toEqual(["artist1", "artist2", "artist3"]);
+});
+
+it("restores the expanded album group on Back after opening album eight", async () => {
+  const onAlbum = vi.fn();
+  const { target, instance } = await searchCards("album", 8, onAlbum);
+  const eighth = '[aria-label="Open album: album8"]';
+  expect(target.querySelector(eighth)).toBeNull();
+  target.querySelector<HTMLButtonElement>(".phone-see-all")!.click();
+  await settle();
+  target.querySelector<HTMLButtonElement>(eighth)!.click();
+  expect(onAlbum).toHaveBeenCalledOnce();
+  const key = instance.captureNavigationSnapshot("album-eight");
+  await destroy?.();
+  target.remove();
+  const back = render({ navigationSnapshotKey: key });
+  await back.instance.restoreNavigationSnapshot(key);
+  await settle();
+  expect(back.target.querySelector(eighth)).not.toBeNull();
+  expect(back.target.querySelector(".phone-see-all")?.getAttribute("aria-expanded")).toBe("true");
 });

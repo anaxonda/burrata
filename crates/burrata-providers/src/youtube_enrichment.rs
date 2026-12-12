@@ -31,11 +31,14 @@ pub enum Strength {
 }
 
 /// What we know about the row being enriched.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Subject {
     pub track_id: String,
     pub title: String,
     pub channel: String,
+    pub artist: String,
+    pub album: Option<String>,
+    pub recording_id: Option<String>,
     pub duration_seconds: Option<f64>,
     pub isrc: Option<String>,
     /// MusicBrainz recording ids already confirmed by a fingerprint lookup.
@@ -61,23 +64,22 @@ impl Subject {
                     .map(str::to_owned)
             })
             .unwrap_or_default();
-        let fingerprint_recordings = (track.provenance["catalog"]["provider"] == "musicbrainz"
-            && track.provenance["catalog"]["verified"] == true)
-            .then(|| {
-                track.provenance["catalog"]["id"]
-                    .as_str()
-                    .map(str::to_owned)
-            })
+        let catalog = &track.provenance["catalog"];
+        let recording_id = (catalog["provider"] == "musicbrainz" && catalog["verified"] == true)
+            .then(|| catalog["recordingId"].as_str())
             .flatten()
-            .into_iter()
-            .collect();
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned);
         Self {
             track_id: track.id.clone(),
             title: track.title.clone(),
             channel,
             duration_seconds: track.duration_seconds.filter(|d| d.is_finite() && *d > 0.0),
             isrc: track.isrc.as_deref().and_then(normalize_isrc),
-            fingerprint_recordings,
+            artist: track.artist.trim().to_owned(),
+            album: track.album.clone().filter(|v| !v.trim().is_empty()),
+            recording_id,
+            fingerprint_recordings: Vec::new(),
         }
     }
 }
@@ -202,7 +204,6 @@ struct Scored<'a> {
     evidence: Vec<String>,
     exact_ready: bool,
     strong_proof: bool,
-    key: String,
 }
 
 fn year_of(track: &Track) -> Option<String> {
@@ -241,7 +242,23 @@ fn score<'a>(
         _ => return None,
     }
     // A caption that names an artist must agree with the candidate.
-    let mut artist_evidence = false;
+    let mut artist_evidence = !subject.artist.is_empty();
+    if artist_evidence {
+        if !name_in_credit(&subject.artist, &track.artist) {
+            return None;
+        }
+        evidence.push("saved-artist".to_owned());
+        score += 0.25;
+    }
+    if let Some(album) = &subject.album {
+        if track
+            .album
+            .as_deref()
+            .is_none_or(|v| search_fold(v) != search_fold(album))
+        {
+            return None;
+        }
+    }
     if let Some(artist) = &parsed.artist {
         if !name_in_credit(artist, &track.artist) {
             return None;
@@ -270,11 +287,22 @@ fn score<'a>(
             evidence.push("composer".to_owned());
         }
     }
-    let isrc = subject
-        .isrc
-        .as_deref()
-        .zip(track.isrc.as_deref().and_then(normalize_isrc))
-        .is_some_and(|(have, want)| have == want);
+    let isrc = match (
+        subject.isrc.as_ref(),
+        track.isrc.as_deref().and_then(normalize_isrc),
+    ) {
+        (Some(want), Some(have)) if want != &have => return None,
+        (Some(_), Some(_)) => true,
+        _ => false,
+    };
+    let recording = candidate.source == "musicbrainz" && subject.recording_id.is_some();
+    if recording {
+        if subject.recording_id.as_ref() != Some(&track.provider_id) {
+            return None;
+        }
+        evidence.push("recording-id".to_owned());
+        score += 0.3;
+    }
     if isrc {
         score += 0.3;
         evidence.push("isrc".to_owned());
@@ -284,11 +312,17 @@ fn score<'a>(
             .fingerprint_recordings
             .iter()
             .any(|id| *id == track.provider_id);
+    if candidate.source == "musicbrainz"
+        && !subject.fingerprint_recordings.is_empty()
+        && !fingerprint
+    {
+        return None;
+    }
     if fingerprint {
         score += 0.3;
         evidence.push("fingerprint".to_owned());
     }
-    if !(artist_evidence || isrc || fingerprint) || score < MEDIUM_THRESHOLD {
+    if !(artist_evidence || isrc || fingerprint || recording) || score < MEDIUM_THRESHOLD {
         return None;
     }
     Some(Scored {
@@ -296,12 +330,7 @@ fn score<'a>(
         score: score.min(1.0),
         evidence,
         exact_ready: artist_evidence && runtime_known,
-        strong_proof: isrc || fingerprint,
-        key: format!(
-            "{}\n{}",
-            artist_search_fold(&track.artist),
-            title_search_fold(&track.title)
-        ),
+        strong_proof: isrc || fingerprint || recording,
     })
 }
 
@@ -318,17 +347,43 @@ pub fn evaluate(
     let best = scored
         .iter()
         .enumerate()
-        // First in source order wins ties.
-        .max_by(|(ai, a), (bi, b)| a.score.total_cmp(&b.score).then(bi.cmp(ai)))?
+        // A capped score must never outrank an identifier match.
+        .max_by(|(ai, a), (bi, b)| {
+            a.strong_proof
+                .cmp(&b.strong_proof)
+                .then(a.score.total_cmp(&b.score))
+                .then(bi.cmp(ai))
+        })?
         .1;
-    let mut keys: Vec<&str> = scored.iter().map(|s| s.key.as_str()).collect();
-    keys.sort_unstable();
-    keys.dedup();
-    let strong = best.strong_proof || (best.exact_ready && keys.len() == 1);
     let track = &best.candidate.track;
+    // Repeated searches may return exactly the same listing. A recording
+    // identifier alone does not prove which release supplied its cover.
+    let same_listing = |s: &Scored<'_>| {
+        let other = &s.candidate.track;
+        s.candidate.source == best.candidate.source
+            && other.provider_id == track.provider_id
+            && other.album == track.album
+            && other.release_date == track.release_date
+            && other.artwork_url == track.artwork_url
+            && other.isrc == track.isrc
+            && artist_search_fold(&other.artist) == artist_search_fold(&track.artist)
+    };
+    let unique = scored.iter().all(&same_listing);
+    let unique_proof =
+        best.strong_proof && scored.iter().filter(|s| s.strong_proof).all(&same_listing);
+    let strong = unique_proof || (unique && best.exact_ready);
+    // Identifier proof can select the recording while leaving its edition
+    // unknown. Only the artist and caption composer are safe in that case.
+    let withhold_release = strong && !unique;
     let mut evidence = best.evidence.clone();
     if strong && !best.strong_proof {
         evidence.push("single-candidate".to_owned());
+    }
+    if !unique {
+        evidence.push("ambiguous-release".to_owned());
+    }
+    if year_of(track).is_none() && parsed.year.is_some() {
+        evidence.push("caption-year".to_owned());
     }
     Some(Match {
         strength: if strong {
@@ -346,45 +401,59 @@ pub fn evaluate(
             .album
             .as_deref()
             .map(str::trim)
-            .filter(|album| !album.is_empty())
+            .filter(|album| !withhold_release && !album.is_empty())
             .map(str::to_owned),
         composer: parsed.composer.clone(),
-        year: year_of(track).or_else(|| parsed.year.map(|year| year.to_string())),
+        year: year_of(track)
+            .or_else(|| parsed.year.map(|year| year.to_string()))
+            .filter(|_| !withhold_release),
         artwork_url: track
             .artwork_url
             .clone()
-            .filter(|url| url.starts_with("https://")),
+            .filter(|url| !withhold_release && url.starts_with("https://")),
         isrc: track.isrc.clone(),
         evidence,
     })
 }
 
 /// Parse the row, query the catalogs through `search(source, query)` and
-/// evaluate the hits. A failed search is an empty one; the caller decides
-/// whether to retry later. Returns `None` when nothing qualifies.
-pub async fn find_match<F, Fut>(subject: &Subject, search: F) -> Option<Match>
+/// evaluate all caption variants before deciding uniqueness. A partial
+/// page can supply a suggestion, never permission for an automatic edit.
+pub async fn find_match<F, Fut>(subject: &Subject, search: F) -> Result<Option<Match>, String>
 where
     F: Fn(&'static str, String) -> Fut,
-    Fut: Future<Output = Vec<Track>>,
+    Fut: Future<Output = Option<(Vec<Track>, bool)>>,
 {
     let parsed = youtube_title_parse::parse(&subject.title, &subject.channel);
     let mut candidates = Vec::new();
+    let mut complete = true;
+    let mut failed = false;
     for query in queries(&parsed) {
         for source in SOURCES {
-            for track in search(source, query.clone()).await.into_iter().take(10) {
+            let Some((tracks, whole)) = search(source, query.clone()).await else {
+                failed = true;
+                continue;
+            };
+            complete &= whole && tracks.len() <= 10;
+            for track in tracks.into_iter().take(10) {
                 candidates.push(Candidate {
                     source: source.to_owned(),
                     track,
                 });
             }
         }
-        if let Some(found) = evaluate(subject, &parsed, &candidates) {
-            if found.strength == Strength::Strong {
-                return Some(found);
-            }
-        }
     }
-    evaluate(subject, &parsed, &candidates)
+    let mut found = evaluate(subject, &parsed, &candidates);
+    if let Some(hit) = &mut found {
+        if failed || !complete {
+            hit.strength = Strength::Medium;
+            hit.evidence.retain(|e| e != "single-candidate");
+            hit.evidence.push("partial-search".into());
+        }
+    } else if failed {
+        return Err("Catalog search temporarily unavailable".into());
+    }
+    Ok(found)
 }
 
 /// Production search over `DiscoveryService`: first page of track results.
@@ -392,7 +461,7 @@ pub async fn discovery_search(
     service: &crate::discovery::DiscoveryService,
     source: &'static str,
     query: String,
-) -> Vec<Track> {
+) -> Option<(Vec<Track>, bool)> {
     let request = crate::discovery::DiscoveryRequest {
         query,
         source_ids: vec![source.to_owned()],
@@ -403,15 +472,22 @@ pub async fn discovery_search(
         exact_video_url: false,
         uploaded: None,
     };
-    match service.search_source(request, source).await {
-        Ok(page) => page
-            .results
+    let page = match service.search_source(request.clone(), source).await {
+        Ok(page) => page,
+        Err(_) => {
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            service.search_source(request, source).await.ok()?
+        }
+    };
+    let whole = page.complete && page.next_cursor.is_none() && page.warnings.is_empty();
+    Some((
+        page.results
             .into_iter()
             .filter(|result| result.kind == "track")
             .filter_map(|result| result.track)
             .collect(),
-        Err(_) => Vec::new(),
-    }
+        whole,
+    ))
 }
 
 #[cfg(test)]
@@ -450,6 +526,54 @@ mod tests {
     fn eval(subject: &Subject, candidates: &[Candidate]) -> Option<Match> {
         let parsed = youtube_title_parse::parse(&subject.title, &subject.channel);
         evaluate(subject, &parsed, candidates)
+    }
+
+    #[test]
+    fn metadata_regression_same_credit_different_releases_require_review() {
+        let mut subject = trifonov();
+        let mut first = cat(
+            "musicbrainz",
+            "m1",
+            "Daniil Trifonov",
+            "El vals de Santo Domingo",
+            215.0,
+            "First",
+        );
+        let mut second = cat(
+            "musicbrainz",
+            "m2",
+            "Daniil Trifonov",
+            "El vals de Santo Domingo",
+            215.0,
+            "Second",
+        );
+        second.track.release_date = Some("2020".into());
+        second.track.artwork_url = Some("https://img.example.com/b.jpg".into());
+        assert_eq!(
+            eval(&subject, &[first.clone(), second.clone()])
+                .unwrap()
+                .strength,
+            Strength::Medium
+        );
+        subject.isrc = Some("USABC1234567".into());
+        first.track.isrc = subject.isrc.clone();
+        second.track.isrc = subject.isrc.clone();
+        assert_eq!(
+            eval(&subject, &[first.clone(), second.clone()])
+                .unwrap()
+                .strength,
+            Strength::Medium
+        );
+        second.track.isrc = Some("USABC1234568".into());
+        assert!(eval(&subject, &[second]).is_none());
+        let saved = Subject::from_track(&Track {
+            title: subject.title,
+            artist: "Different Pianist".into(),
+            duration_seconds: Some(215.0),
+            provenance: serde_json::json!({"channelName":"Daniil Trifonov","manualFields":{"artist":true}}),
+            ..Default::default()
+        });
+        assert!(eval(&saved, &[first]).is_none());
     }
 
     #[test]
@@ -586,6 +710,7 @@ mod tests {
             (found.strength, found.source.as_str()),
             (Strength::Strong, "spotify")
         );
+        assert!(found.album.is_none() && found.year.is_none() && found.artwork_url.is_none());
         subject.isrc = None;
         subject.fingerprint_recordings = vec!["m1".into()];
         let found = eval(
@@ -657,18 +782,45 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn find_match_stops_after_a_strong_hit_and_tolerates_failed_searches() {
+    async fn find_match_checks_both_queries_and_deduplicates_repeat_listings() {
         use std::sync::atomic::{AtomicUsize, Ordering};
         let calls = AtomicUsize::new(0);
         let found = find_match(&trifonov(), |source, _query| {
             calls.fetch_add(1, Ordering::SeqCst);
             async move {
-                match source {
-                    "musicbrainz" => Vec::new(),
-                    "youtube-music" => vec![
+                Some((
+                    match source {
+                        "musicbrainz" => Vec::new(),
+                        "youtube-music" => vec![
+                            cat(
+                                "youtube-music",
+                                "x1",
+                                "Daniil Trifonov",
+                                "El vals de Santo Domingo",
+                                215.0,
+                                "A",
+                            )
+                            .track,
+                        ],
+                        _ => Vec::new(),
+                    },
+                    true,
+                ))
+            }
+        })
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(found.strength, Strength::Strong);
+        assert_eq!(calls.load(Ordering::SeqCst), 6);
+
+        let partial = find_match(&trifonov(), |source, _| async move {
+            (source == "musicbrainz").then(|| {
+                (
+                    vec![
                         cat(
-                            "youtube-music",
-                            "x1",
+                            source,
+                            "a",
                             "Daniil Trifonov",
                             "El vals de Santo Domingo",
                             215.0,
@@ -676,14 +828,17 @@ mod tests {
                         )
                         .track,
                     ],
-                    _ => Vec::new(),
-                }
-            }
+                    true,
+                )
+            })
         })
         .await
+        .unwrap()
         .unwrap();
-        assert_eq!(found.strength, Strength::Strong);
-        assert_eq!(calls.load(Ordering::SeqCst), 3);
+        assert_eq!(partial.strength, Strength::Medium);
+        assert!(find_match(&trifonov(), |_, _| async { None })
+            .await
+            .is_err());
     }
 
     #[test]

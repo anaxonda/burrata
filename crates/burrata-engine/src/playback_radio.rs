@@ -25,6 +25,7 @@ pub enum RadioEvent {
         station: RadioStation,
         metadata: Option<RadioTrackMetadata>,
         history: Vec<Value>,
+        poll_failed: bool,
     },
 }
 
@@ -93,6 +94,7 @@ pub fn spawn(
                 continue;
             }
 
+            let poll_failed = result.is_err();
             let (reported, seconds_remaining) = result
                 .ok()
                 .map(|response| (response.now_playing, response.seconds_remaining))
@@ -267,6 +269,7 @@ pub fn spawn(
                 station: station.clone(),
                 metadata,
                 history: recent_history,
+                poll_failed,
             });
 
             tokio::select! {

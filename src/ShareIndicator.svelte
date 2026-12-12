@@ -6,7 +6,7 @@
   import ShareQrView from "./ShareQrView.svelte";
 
   /** Poll period while the app is open. */
-  let { intervalMs = 15000 }: { intervalMs?: number } = $props();
+  let { intervalMs = 15000, onMode }: { intervalMs?: number; onMode?: (mode: ReturnType<typeof indicatorState>) => void } = $props();
 
   let status = $state<ShareStatus | null>(null);
   let open = $state(false);
@@ -17,6 +17,11 @@
   let lastSeq: number | null = null;
 
   const mode = $derived(indicatorState(status));
+  $effect(() => onMode?.(mode));
+  export function showSharing(start = false) {
+    open = true;
+    if (start && mode === "sharing") void startParty();
+  }
   const label = $derived(indicatorLabel(status));
   const isDesktop = $derived(capabilities().tauri);
   const canInviteOwner = $derived(capabilities().guest !== true);

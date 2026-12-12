@@ -6,6 +6,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("svelte", async () => await import("../node_modules/svelte/src/index-client.js"));
 // @ts-expect-error Match the browser runtime for reactive controlled props.
 import { writable, fromStore } from "../node_modules/svelte/src/store/index-client.js";
+import { HttpTransport } from "./lib/http-transport";
+import { setTransport, transport } from "./lib/transport";
+import * as layout from "./lib/phone.svelte";
 import DirectoryBrowser from "./DirectoryBrowser.svelte";
 import type { DirectoryBrowserSnapshot } from "./DirectoryBrowser.svelte";
 import type { DirectoryAudioFile, DirectoryBrowsePage, DirectoryBrowserRoot, DirectoryScanJob } from "./lib/directory-browser";
@@ -43,6 +46,39 @@ function renderWithSnapshots(call: (command: string, args?: Record<string, unkno
 }
 
 describe("DirectoryBrowser", () => {
+  it.each([false, true])("browses phone web roots without host commands (registered=%s)", async registered => {
+    const previous = transport();
+    const phone = vi.spyOn(layout, "isPhone").mockReturnValue(true);
+    const http = new HttpTransport();
+    setTransport(http);
+    try {
+      const second = { id: "second", name: root.name, path: "" };
+      const call = vi.fn(async (command: string, args?: Record<string, unknown>) => {
+        if (command === "list_directory_browser_roots") return registered ? [{ ...root, path: "" }, second] : [];
+        if (command === "browse_directory_browser") return browse({ rootId: String(args?.rootId) });
+        throw Error(command);
+      });
+      const { target } = render(call);
+      await settle();
+      expect(target.textContent).not.toContain("Scan folder");
+      expect(target.textContent).not.toContain("Add a folder to browse");
+      if (registered) {
+        const select = target.querySelector<HTMLSelectElement>('[aria-label="Folder root"]')!;
+        expect(select.value).toBe(root.id);
+        expect([...select.options].map(option => option.text)).toEqual(["Music (1)", "Music (2)"]);
+        select.value = second.id;
+        select.dispatchEvent(new Event("change", { bubbles: true }));
+        await settle();
+        expect(call).toHaveBeenLastCalledWith("browse_directory_browser", expect.objectContaining({ rootId: second.id, relativePath: "" }));
+        expect(select.value).toBe(second.id);
+      } else expect(target.textContent).toContain("desktop app on the host");
+      expect(call.mock.calls.every(([command]) => http.supports(command))).toBe(true);
+    } finally {
+      setTransport(previous);
+      phone.mockRestore();
+    }
+  });
+
   it("keeps sort fields enabled while summary is pending, then disables only absent values", async () => {
     const fields = [false, true, false, true, false, false, false, false, false, false] as const;
     const call=vi.fn(async(command:string)=>{

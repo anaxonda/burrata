@@ -11,8 +11,7 @@ import { LIVE_MEASUREMENT_CACHE_NAMESPACE, liveMeasurementCacheKey, type LiveMea
 import { FIXED_RESOLVER_FAILURES } from "./lib/playback-failure";
 import { filePresence } from "./lib/library-availability";
 
-const mocks = vi.hoisted(() => ({ call: vi.fn(), listen: vi.fn(), captureRadioPcm: vi.fn(), isDesktop: true, webPhone: false }));
-vi.mock("./lib/phone.svelte", async importOriginal => ({ ...await importOriginal<typeof import("./lib/phone.svelte")>(), isPhone: () => mocks.webPhone }));
+const mocks = vi.hoisted(() => ({ call: vi.fn(), listen: vi.fn(), captureRadioPcm: vi.fn(), isDesktop: true, webPhone: false, http: undefined as HttpTransport | undefined }));
 const nowPlayingImport = vi.hoisted(() => ({ wait: undefined as Promise<void> | undefined, started: false }));
 vi.mock("./NowPlayingView.svelte", async importOriginal => {
   nowPlayingImport.started = true;
@@ -23,9 +22,9 @@ vi.mock("./lib/api", () => ({
   call: mocks.call,
   listen: mocks.listen,
   desktop: () => mocks.isDesktop,
-  capabilities: () => ({ tauri: mocks.isDesktop && !mocks.webPhone, web: mocks.webPhone, webPlayback: mocks.webPhone, fileDialogs: mocks.isDesktop, fileDrop: mocks.isDesktop, assetUrls: mocks.isDesktop, uiBridge: mocks.isDesktop }),
+  capabilities: () => mocks.http?.capabilities() ?? ({ tauri: mocks.isDesktop && !mocks.webPhone, web: mocks.webPhone, webPlayback: mocks.webPhone, fileDialogs: mocks.isDesktop, fileDrop: mocks.isDesktop, assetUrls: mocks.isDesktop, uiBridge: mocks.isDesktop }),
   playable: (url: string) => url,
-  supports: () => mocks.isDesktop,
+  supports: (command: string) => mocks.http?.supports(command) ?? mocks.isDesktop,
 }));
 vi.mock("svelte", async () => {
   // @ts-expect-error Match the browser runtime used by the direct import above.
@@ -43,6 +42,11 @@ const waitFor: typeof vi.waitFor = (callback, options) =>
 vi.setConfig({ testTimeout: 20_000 });
 
 import App from "./App.svelte";
+import { HttpTransport } from "./lib/http-transport";
+import * as downloads from "./lib/server-downloads";
+// @ts-expect-error Match Svelte's browser runtime for the reactive breakpoint.
+import { writable, fromStore } from "../node_modules/svelte/src/store/index-client.js";
+import * as phoneLayout from "./lib/phone.svelte";
 import { SIDEBAR_COLLAPSED_KEY } from "./lib/backup-frontend-preferences";
 
 const nativeRadioSongHash = "a".repeat(64);
@@ -5344,14 +5348,21 @@ describe("saved recording navigation", () => {
     expect(notice).toContain("Catalog lookup failed");expect(notice).not.toContain("private.invalid");expect(notice).not.toContain("secret-token");
   });
 
-  it("opens a Spotify track's exact single-artist credit at Spotify and preserves the search route", async () => {
-    const artistId = "aaaaaaaaaaaaaaaaaaaaaa";
+  it.each(["catalog", "playlist"])("opens a Spotify track's exact single-artist credit at Spotify and preserves the search route (%s)", async (origin) => {
+    const artistId = origin === "playlist" ? "05l58aTZztZhHZPKDpboWm" : "aaaaaaaaaaaaaaaaaaaaaa";
     const spotifyTrack: Track = { ...savedTrack, id: "spotify:track:cccccccccccccccccccccc", provider: "spotify", providerId: "cccccccccccccccccccccc", artist: "Exact Spotify Artist", title: "Spotify search track", sourceUrl: "https://open.spotify.com/track/cccccccccccccccccccccc", provenance: { catalog: { provider: "spotify", providerId: "cccccccccccccccccccccc", verified: true, artistCount: 1, artists: [{ provider: "spotify", id: artistId, name: "Exact Spotify Artist" }] } } };
+    if (origin === "playlist") {
+      spotifyTrack.id = `spotify:${spotifyTrack.providerId}`;
+      spotifyTrack.artist = "Maria Arnal";
+      spotifyTrack.provenance = { remotePlaylist: true, artistCredits: [
+        { name: spotifyTrack.artist, providerId: artistId, provenance: "remoteProviderStructuredCredits", role: null, joinPhrase: null },
+      ] };
+    }
     const originalCall = mocks.call.getMockImplementation()!;
     mocks.call.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
       if (command === "list_search_sources") return [{ id: "library", name: "Library", kinds: ["track"], enabled: true }, { id: "spotify", name: "Spotify", kinds: ["track", "artist"], enabled: true }];
       if (command === "search_source") return { sourceId: "spotify", complete: true, results: [{ id: spotifyTrack.id, kind: "track", sourceId: "spotify", title: spotifyTrack.title, track: spotifyTrack }] };
-      if (command === "browse_remote_artist") return { artist: { id: artistId, name: "Exact Spotify Artist", url: `https://open.spotify.com/artist/${artistId}`, genres: [] }, albums: [], totalAlbums: 0, topTracksUnavailable: "No tracks" };
+      if (command === "browse_remote_artist") return { artist: { id: artistId, name: spotifyTrack.artist, url: `https://open.spotify.com/artist/${artistId}`, genres: [] }, albums: [], totalAlbums: 0, topTracksUnavailable: "No tracks" };
       return originalCall(command, args);
     });
     const instance = mount(App, { target: document.body }); unmountApp = () => { void unmount(instance); }; await settle();
@@ -5359,6 +5370,7 @@ describe("saved recording navigation", () => {
     await searchDiscovery("Spotify search track", ["spotify"]);
     document.querySelector<HTMLButtonElement>(".compact-track .artist-link")!.click(); await settle();
     expect(mocks.call).toHaveBeenCalledWith("browse_remote_artist", expect.objectContaining({ artistId }));
+    expect(mocks.call.mock.calls.some(([command]) => command === "browse_spotify_track")).toBe(false);
     expect(document.querySelector(".artist-page")).not.toBeNull();
     expect(mocks.call.mock.calls.some(([command]) => command === "search_artists")).toBe(false);
     document.querySelector<HTMLButtonElement>('[aria-label="Go back"]')!.click(); await settle();
@@ -12627,6 +12639,9 @@ describe("native playback frontend", () => {
 
   it.each(["row", "Now Playing"])("opens artist and album pages from the web phone %s", async (surface) => {
     mocks.webPhone = true;
+    if (surface === "row") localStorage.setItem("burrata.phone.library", "tracks");
+    vi.spyOn(phoneLayout, "isPhone").mockReturnValue(true);
+    vi.stubGlobal("innerWidth", 390);
     const { toolFor } = await import("./lib/http-commands");
     const track = { ...savedTrack, album: "Test Album" };
     savedChartTracks = [track];
@@ -13811,3 +13826,182 @@ it("remembers displayed missing roots across restart and partial probes but anno
   roots = [folder("/primary", 7)];
   expect(await startup()).toContain("/primary");
 }, 30000);
+
+describe("narrow phone navigation", () => {
+  async function mountPhone() {
+    vi.spyOn(phoneLayout, "isPhone").mockReturnValue(true);
+    vi.stubGlobal("innerWidth", 390);
+    const instance = mount(App, { target: document.body });
+    unmountApp = () => { void unmount(instance); };
+    await settle();
+  }
+  function touch(target: Element, type: string, x: number) {
+    const event = new MouseEvent(type, { bubbles: true, clientX: x, clientY: 100 });
+    target.dispatchEvent(Object.assign(event, { pointerId: 1, pointerType: "touch" }));
+  }
+  it("preserves desktop Tracks and Back to Search when the window narrows", async () => {
+    const width = writable(false);
+    const narrow = fromStore(width);
+    vi.spyOn(phoneLayout, "isPhone").mockImplementation(() => narrow.current);
+    const instance = mount(App, { target: document.body });
+    unmountApp = () => { void unmount(instance); };
+    await settle();
+    document.querySelector<HTMLButtonElement>('nav [aria-label="Search"]')!.click();
+    await settle();
+    expect(document.querySelector("main")?.dataset.view).toBe("search");
+    document.querySelector<HTMLButtonElement>('[aria-label="Library"]')!.click();
+    await settle();
+    width.set(true);
+    await settle();
+    expect(document.querySelector<HTMLSelectElement>('[aria-label="Library section"]')?.value).toBe("tracks");
+    document.querySelector<HTMLButtonElement>('[aria-label="Go back"]')!.click();
+    await settle();
+    expect(document.querySelector("main")?.dataset.view).toBe("search");
+  });
+
+  it("pins the page and Queue with keyboard activation and returns focus", async () => {
+    await mountPhone();
+    async function activate(button: HTMLButtonElement) {
+      button.focus();
+      expect(document.activeElement).toBe(button);
+      // jsdom needs the native button's Enter default action supplied explicitly.
+      if (button.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }))) button.click();
+      await tick();
+    }
+    for (const [label, tab] of [["Page options", "Playlists"], ["Queue options", "Queue"]]) {
+      if (tab === "Queue") {
+        document.querySelector<HTMLButtonElement>(".queue-toggle")!.click();
+        await settle();
+      }
+      const opener = document.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!;
+      await activate(opener);
+      await activate(document.querySelector<HTMLButtonElement>(".phone-actions button")!);
+      expect(document.activeElement).toBe(opener);
+      expect(document.querySelector(`.phone-tabs [aria-label="${tab}"]`)).not.toBeNull();
+    }
+  });
+
+  it("opens server activity and retries only failed HTTP downloads without local jobs", async () => {
+    const calls: { name: string; arguments: unknown }[] = [];
+    const http = new HttpTransport({ fetch: async (_, init) => {
+      const request = JSON.parse(String(init?.body));
+      calls.push(request);
+      const items = request.name === "download_jobs" ? ["failed", "downloading"].map(state => ({
+        id: state, state, progress: 0.5, track: savedTrack, createdAt: "2026-10-01T12:00:00Z",
+      })) : [];
+      return Response.json({ structuredContent: { result: { items } } });
+    } });
+    vi.spyOn(downloads, "serverClient").mockReturnValue(http);
+    mocks.http = http;
+    try {
+      await mountPhone();
+      const select = document.querySelector<HTMLSelectElement>('[aria-label="Library section"]')!;
+      expect(select.querySelector('[value="downloaded"]')?.textContent).toContain("1 running · 1 failed");
+      select.value = "downloaded";
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+      await settle();
+      expect(document.querySelectorAll(".download-activity .server-download")).toHaveLength(2);
+      expect(document.querySelector(".activity-empty")).toBeNull();
+      document.querySelector<HTMLButtonElement>('[aria-label="Close download activity"]')!.click();
+      await settle();
+      expect(select.value).toBe("playlists");
+      document.querySelector<HTMLButtonElement>(".phone-notice")!.click();
+      await settle();
+      expect(calls.filter(call => call.name === "retry_download")).toEqual([{ name: "retry_download", arguments: { jobId: "failed" } }]);
+      window.dispatchEvent(new Event("focus"));
+      await settle();
+      expect(mocks.call.mock.calls.map(([name]) => name)).not.toContain("check_downloads_page");
+    } finally {
+      mocks.http = undefined;
+    }
+  });
+
+  it("remembers Library choices, pins a header and opens it from the tab bar", async () => {
+    await mountPhone();
+    const selector = () => document.querySelector<HTMLSelectElement>('[aria-label="Library section"]')!;
+    expect(selector().value).toBe("playlists");
+    expect([...selector().options].map(o => o.text)).toEqual(["Playlists", "Artists", "Albums", "Tracks", "Radio stations", "Downloaded", "Notes", "Bookmarks", "History", "Folders"]);
+    selector().value = "radio";
+    selector().dispatchEvent(new Event("change", { bubbles: true }));
+    await settle();
+    expect(localStorage.getItem("burrata.phone.library")).toBe("radio");
+    const heading = document.querySelector("main > header h1")!;
+    touch(heading, "pointerdown", 100);
+    await new Promise(resolve => setTimeout(resolve, 550));
+    touch(heading, "pointercancel", 100);
+    document.querySelector<HTMLButtonElement>(".phone-actions button")!.click();
+    await tick();
+    selector().value = "tracks";
+    selector().dispatchEvent(new Event("change", { bubbles: true }));
+    await settle();
+    document.querySelector<HTMLButtonElement>('.phone-tabs [aria-label="Radio stations"]')!.click();
+    await settle();
+    expect(selector().value).toBe("radio");
+    document.querySelector<HTMLButtonElement>('.phone-tabs [aria-label="Library"]')!.click();
+    await settle();
+    expect(selector().value).toBe("tracks");
+    document.querySelector<HTMLButtonElement>('.phone-tabs [aria-label="More"]')!.click();
+    await settle();
+    const more = document.querySelector(".drawer-open .phone-more-groups")!;
+    expect(more.querySelector("h3")).toBeNull();
+    expect([...more.querySelectorAll("button")].map(b => b.children[1].textContent)).toEqual(["Settings", "Connections", "Share on network · Off", "Party", "About / updates"]);
+    more.querySelector<HTMLButtonElement>(".phone-more-settings")!.click();
+    await settle();
+    document.querySelector<HTMLButtonElement>('[aria-label="Remove Radio stations"]')!.click();
+    await tick();
+    expect(document.querySelectorAll(".phone-tab")).toHaveLength(3);
+  });
+  it("restores a device playlist pin, Queue and the update action", async () => {
+    localStorage.setItem("burrata.phone.tabs", JSON.stringify([
+      { id: "library" }, { id: "search" }, { id: "more" },
+      { id: "playlist:collection-empty", label: "Empty Collection" }, { id: "queue", label: "Queue" },
+    ]));
+    await mountPhone();
+    document.querySelector<HTMLButtonElement>('.phone-tabs [aria-label="Empty Collection"]')!.click();
+    await settle();
+    expect(document.querySelector("main > header h1")?.textContent).toBe("Empty Collection");
+    document.querySelector<HTMLButtonElement>('.phone-tabs [aria-label="Queue"]')!.click();
+    await settle();
+    expect(document.querySelector(".queue-header")).not.toBeNull();
+    document.querySelector<HTMLButtonElement>(".queue-header .close")!.click();
+    eventHandlers.get("youtube-support-state")!({ event: "youtube-support-state", id: 1, payload: { updateAvailable: true } });
+    await tick();
+    expect(document.querySelector(".phone-notice")?.textContent).toContain("Update ready");
+    expect(document.querySelector(".phone-more-about .settings-badge")).not.toBeNull();
+  });
+  it("swipes between recordings and opens the player with a heart beside the title", async () => {
+    nativePlaybackSnapshot = makeNativeSnapshot({
+      status: "paused", track: savedTrack, trackId: savedTrack.id, queue: [savedTrack], currentIndex: 0,
+    });
+    await mountPhone();
+    const footer = document.querySelector("footer.player")!;
+    expect(document.querySelector(".phone-notice")).toBeNull();
+    for (const [x, action] of [[20, "next"], [180, "previous"]] as const) {
+      touch(footer, "pointerdown", 100);
+      touch(footer, "pointermove", x);
+      touch(footer, "pointerup", x);
+      footer.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      await settle();
+      expect(mocks.call).toHaveBeenCalledWith("playback_command", { command: expect.objectContaining({ action }) });
+    }
+    footer.querySelector<HTMLButtonElement>(".now-playing-open")!.click();
+    await settle();
+    expect(footer.querySelector(".now-playing .player-heart")).not.toBeNull();
+    expect(footer.querySelector(".device-chip")).not.toBeNull();
+    expect(document.querySelector(".phone-player-tabs")).not.toBeNull();
+  });
+  it("retries only failed downloads and badges running downloads", async () => {
+    downloadJobs = (["failed", "downloading"] as const).map(state => ({
+      id: state, track: savedTrack, candidate: youtubeCandidate(savedTrack), state, progress: 0,
+      createdAt: "2026-10-01T12:00:00Z", outputProfile: "source", formatId: null,
+    }));
+    await mountPhone();
+    expect(document.querySelector('.phone-library-heading option[value="downloaded"]')?.textContent).toContain("1 running");
+    const retry = document.querySelector<HTMLButtonElement>(".phone-notice")!;
+    expect(retry.textContent).toContain("1 track failed");
+    retry.click();
+    await settle();
+    expect(mocks.call).toHaveBeenCalledWith("retry_download", { jobId: "failed" });
+    expect(mocks.call).not.toHaveBeenCalledWith("retry_download", { jobId: "downloading" });
+  });
+});

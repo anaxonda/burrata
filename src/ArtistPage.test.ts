@@ -11,6 +11,7 @@ vi.mock("svelte", async () => {
   // @ts-expect-error Match the browser runtime used by the direct import above.
   return await import("../node_modules/svelte/src/index-client.js");
 });
+import * as phoneLayout from "./lib/phone.svelte";
 import ArtistPage from "./ArtistPage.svelte";
 import { providerNavigationSnapshots } from "./lib/provider-navigation-snapshots";
 
@@ -2258,6 +2259,29 @@ describe("artist discography ordering", () => {
   });
 });
 
+ it("expands the phone biography inline without creating a nested scroller", async () => {
+   vi.spyOn(phoneLayout, "isPhone").mockReturnValue(true);
+   // jsdom has no layout. Model a four-line preview of a long biography.
+   vi.spyOn(Element.prototype, "scrollHeight", "get").mockReturnValue(640);
+   vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(96);
+   const ref = artist("phone-bio");
+   const biography = "A line of biography.\n".repeat(24);
+   const target = render({ initialArtistRef: ref.artist, getArtistProfile: async () => ({ ...profile(ref), biography }) });
+   await settle();
+   const bio = target.querySelector<HTMLElement>(".artist-biography .bio")!;
+   const toggle = target.querySelector<HTMLButtonElement>(".artist-biography button")!;
+   for (const expanded of [false, true, false]) {
+     expect(getComputedStyle(bio).overflow).toBe(expanded ? "visible" : "clip");
+     expect(getComputedStyle(bio).overflowY).not.toMatch(/auto|scroll/);
+     expect(getComputedStyle(bio).maxHeight).toBe("none");
+     expect(bio.classList.contains("preview")).toBe(!expanded);
+     expect(toggle.textContent?.trim()).toBe(expanded ? "Less" : "More");
+     expect(toggle.getAttribute("aria-expanded")).toBe(String(expanded));
+     toggle.click();
+     await tick();
+   }
+ });
+
  it("places the formatted Discogs biography above genres, aliases, and coverage", async () => {
    const ref: ArtistSearchResult = { artist: { provider: "discogs", id: "70857" }, name: "Beck", sourceUrl: "https://www.discogs.com/artist/70857", disambiguation: "American musician." };
    const target=render({initialArtistRef:ref.artist,getArtistProfile:async()=>({...profile(ref),biography:"American musician.\r\n\r\nSon of [a=David Campbell] and [a=Bibbe Hansen].",biographySource:"Discogs"})});
@@ -2374,3 +2398,22 @@ describe("artist discography ordering", () => {
     target.querySelector<HTMLButtonElement>(".rel-name")!.click();
     expect(onArtistNavigate).toHaveBeenCalled();
   });
+
+it("plays and shuffles the loaded artist tracks without changing the displayed order", async () => {
+  const ref = artist("artist-play");
+  const items = ["First", "Second"].map(title => ({ title, id: title, provider: "musicbrainz", providerId: title,
+    artist: ref.name, favorite: false, sourceUrl: "", provenance: {} }));
+  const onPlayTrack = vi.fn();
+  const target = render({ initialArtistRef: ref.artist, initialSection: "tracks", onPlayTrack,
+    getArtistTracks: async () => ({ artist: ref.artist, items, source: "MusicBrainz", warnings: [] }) });
+  await settle();
+  const buttons = target.querySelectorAll<HTMLButtonElement>('[aria-label="Play artist"] button');
+  expect(buttons).toHaveLength(2);
+  buttons[0]!.click();
+  expect(onPlayTrack).toHaveBeenLastCalledWith(items[0], items, 0);
+  vi.spyOn(Math, "random").mockReturnValue(0);
+  buttons[1]!.click();
+  expect(onPlayTrack).toHaveBeenLastCalledWith(items[1], [...items].reverse(), 0);
+  buttons[0]!.click();
+  expect(onPlayTrack).toHaveBeenLastCalledWith(items[0], items, 0);
+});

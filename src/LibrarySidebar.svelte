@@ -50,7 +50,7 @@
     drawerRequested = $bindable(false),
     /** Which phone sheet the drawer shows: the More groups, or only the playlists. */
     sheetMode = "more",
-    onLibraryTab,
+    sharing = "off", onSharing,
     onSettingsCategory,
   }: {
     inert?: boolean;
@@ -91,9 +91,9 @@
     onWidthChange?: (width: number) => void;
     drawerRequested?: boolean;
     sheetMode?: "more" | "playlists";
-    /** Open a Library tab (Notes, Bookmarks) from the phone More sheet. */
-    onLibraryTab?: (tab: "notes" | "bookmarks") => void;
-    onSettingsCategory?: (category: "connections") => void;
+    sharing?: "off" | "sharing" | "party";
+    onSharing?: () => void;
+    onSettingsCategory?: (category: "connections" | "advanced") => void;
   } = $props();
   let playlistArtwork = $state<Record<string, string[]>>({});
   let recoveredStationArtwork = $state<Record<string, string>>({});
@@ -468,23 +468,11 @@
     inert={!expanded} bind:this={sidebarContent} oncontextmenu={openSidebarMenu} onkeydown={openSidebarMenu}>
     <div class="drawer-heading"><strong>{sheetMode === "playlists" ? "Playlists" : "More"}</strong><button aria-label="Close library menu" onclick={closeDrawer}>×</button></div>
     <div class="phone-more-groups">
-      <section class="phone-more-group" aria-label="Settings">
-        <h3>Settings</h3>
-        {@render moreRow("phone-more-settings", "⚙", "Settings", () => onSettings(), view === "settings", settingsBadge ? "Update available" : "")}
-      </section>
-      <section class="phone-more-group" aria-label="Downloads">
-        <h3>Downloads</h3>
-        {@render moreRow("phone-more-downloads", "↓", "Downloads", () => onDownloads?.(), false, "", activeJobs)}
-      </section>
-      <section class="phone-more-group" aria-label="Notes and bookmarks">
-        <h3>Notes and bookmarks</h3>
-        {@render moreRow("phone-more-notes", "✎", "Notes", () => onLibraryTab?.("notes"), false)}
-        {@render moreRow("phone-more-bookmarks", "★", "Bookmarks", () => onLibraryTab?.("bookmarks"), false)}
-      </section>
-      <section class="phone-more-group" aria-label="Connections and sharing">
-        <h3>Connections and sharing</h3>
-        {@render moreRow("phone-more-connections", "⇄", "Connections and sharing", () => onSettingsCategory?.("connections"), false)}
-      </section>
+      {@render moreRow("phone-more-settings", "⚙", "Settings", onSettings, view === "settings")}
+      {@render moreRow("phone-more-connections", "⇄", "Connections", () => onSettingsCategory?.("connections"), false)}
+      {@render moreRow("phone-more-share", "◎", sharing === "off" ? "Share on network · Off" : "Share on network · On · QR", () => onSharing?.(), sharing !== "off")}
+      {@render moreRow("phone-more-party", "♫", sharing === "party" ? "Party · On" : "Party", () => onSharing?.(), sharing === "party")}
+      {@render moreRow("phone-more-about", "ⓘ", "About / updates", () => onSettingsCategory?.("advanced"), false, settingsBadge ? "Update available" : "")}
     </div>
     <div class="sidebar-tools">
       <details class="sidebar-filter-dropdown">
