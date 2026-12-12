@@ -7171,6 +7171,18 @@ impl Store {
         self.lock_connection()?.execute("INSERT INTO download_jobs(id,state,payload) VALUES(?1,?2,?3) ON CONFLICT(id) DO UPDATE SET state=excluded.state,payload=excluded.payload", params![job.id,job.state,encode(job)?]).map_err(err)?;
         Ok(())
     }
+    /// Delete a finished-without-success job record (failed, cancelled or interrupted). Never touches files.
+    pub fn delete_failed_job(&self, id: &str) -> Result<()> {
+        let removed = self.lock_connection()?.execute(
+            "DELETE FROM download_jobs WHERE id=?1 AND state IN ('failed','cancelled','interrupted')",
+            params![id],
+        ).map_err(err)?;
+        if removed == 1 {
+            Ok(())
+        } else {
+            Err("Only failed, cancelled or interrupted download jobs can be removed".into())
+        }
+    }
     pub fn get_job(&self, id: &str) -> Result<DownloadJob> {
         let raw: String = self
             .connection
@@ -9118,7 +9130,27 @@ impl Store {
         .map_err(err)?;
         tx.execute("DELETE FROM local_assets WHERE id=?1", [asset_id])
             .map_err(err)?;
+        // A local listing left with no file at all is only a dead row: forget it too when nothing else refers to it.
+        let _ = tx.execute(
+            "DELETE FROM catalog_listings WHERE id=?1 AND id LIKE 'local:%'
+             AND NOT EXISTS(SELECT 1 FROM local_assets WHERE recording_id=?2)
+             AND NOT EXISTS(SELECT 1 FROM playlist_ordered_entries WHERE listing_id=?1)",
+            params![track_id, asset.recording_id],
+        );
         tx.commit().map_err(err)
+    }
+
+    /// Forget local listings that have no file left and are in no playlist (dead rows from removed file records).
+    pub fn prune_dead_local_listings(&self) -> Result<usize> {
+        let conn = self.lock_connection()?;
+        conn.execute(
+            "DELETE FROM catalog_listings WHERE id LIKE 'local:%'
+             AND NOT EXISTS(SELECT 1 FROM local_assets a WHERE a.recording_id=catalog_listings.recording_id)
+             AND NOT EXISTS(SELECT 1 FROM playlist_ordered_entries WHERE listing_id=catalog_listings.id)
+             AND NOT EXISTS(SELECT 1 FROM collection_members m WHERE m.recording_id=catalog_listings.recording_id)",
+            [],
+        )
+        .map_err(err)
     }
 
     /// Return active named collections that actually contain this listing's recording.

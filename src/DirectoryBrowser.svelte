@@ -21,8 +21,7 @@
   const PAGE_SIZE = 200;
   type Location = DirectoryBrowserLocation;
   type LocationChangeMeta = { reason: "user" | "registry"; previousSnapshot: DirectoryBrowserSnapshot };
-  let { call, onPin, location = null, rootRegistryRevision = 0, onLocationChange = (_location: Location | null, _meta: LocationChangeMeta) => {}, onRootsChanged = () => {}, onPlayFile = (_file: DirectoryAudioFile, _track: Track) => {}, onDownload, onFavorite, onQueue, onNext, onPlaylist, onArtist, onTrackAlbum, onInfo, onContext, onAddSelectedToPlaylist, onPlayAll, onQueueAll, playingTrack = null, bufferingTrack = null, playingTrackId = "", bufferingTrackId = "", paused = false }: {
-    onPin?: () => void;
+  let { call, location = null, rootRegistryRevision = 0, onLocationChange = (_location: Location | null, _meta: LocationChangeMeta) => {}, onRootsChanged = () => {}, onPlayFile = (_file: DirectoryAudioFile, _track: Track) => {}, onDownload, onFavorite, onQueue, onNext, onPlaylist, onArtist, onTrackAlbum, onInfo, onContext, onAddSelectedToPlaylist, onPlayAll, onQueueAll, playingTrack = null, bufferingTrack = null, playingTrackId = "", bufferingTrackId = "", paused = false }: {
     location?: Location | null;
     rootRegistryRevision?: number;
     onLocationChange?: (location: Location | null, meta: LocationChangeMeta) => void;
@@ -528,7 +527,6 @@
             <button type="button" class="sheet-row" disabled={rootsLevel} onclick={() => menuAction(() => { phoneToolsOpen = !phoneToolsOpen; })}>{phoneToolsOpen ? "Hide filter and sort" : "Filter and sort…"}</button>
             {#if canPickFolder}<button type="button" class="sheet-row" disabled={rootBusy} onclick={() => menuAction(() => void chooseRoot())}>Add folder…</button>{/if}
             {#if canAddByPath}<button type="button" class="sheet-row" onclick={() => menuAction(() => { pathFormOpen = !pathFormOpen; })}>Add folder by path…</button>{/if}
-            {#if onPin}<button type="button" class="sheet-row" onclick={() => menuAction(() => onPin?.())}>Pin to tab bar</button>{/if}
           </div>
           </PhoneSheet>
         {/if}

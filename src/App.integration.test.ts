@@ -13860,102 +13860,53 @@ describe("narrow phone navigation", () => {
     expect(homeRow("History").classList.contains("last-opened")).toBe(true);
   });
   const pinnedLabels = () => [...document.querySelectorAll(".phone-tabs .phone-tab")].map(tab => tab.getAttribute("aria-label"));
-  async function pageMenu(action: string) {
-    document.querySelector<HTMLButtonElement>('[aria-label="Page options"]')!.click();
-    await tick();
-    const button = [...document.querySelectorAll<HTMLButtonElement>('dialog[aria-label="Page options"] button')].find(item => item.textContent === action);
-    expect(button, action).toBeDefined();
-    button!.click();
+  async function openPhoneSettings() {
+    document.querySelector<HTMLButtonElement>('.phone-tabs [aria-label="Settings"]')!.click();
     await settle();
   }
-  it("pins and unpins each Library list from its page menu, and keeps the pin on this device", async () => {
+  const tabBox = (label: string) => document.querySelector<HTMLInputElement>(`.phone-tab-editor input[aria-label="${label}"]`)!;
+  it("has no Pin or Unpin in page options, row menus or headers; page options keep their other actions", async () => {
     await mountPhone();
-    for (const [row, label] of [["Playlists", "Playlists"], ["Radio stations", "Radio stations"], ["Bookmarks", "Bookmarks"], ["Notes", "Notes"], ["History", "History"], ["Downloaded", "Downloaded"]] as const) {
-      localStorage.removeItem("burrata.phone.tabs");
-      document.querySelector<HTMLButtonElement>('.phone-tabs [aria-label="Library"]')!.click();
-      await settle();
-      if (!document.querySelector(".phone-library-home")) { document.querySelector<HTMLButtonElement>('.phone-tabs [aria-label="Library"]')!.click(); await settle(); }
-      await openHome(row);
-      await pageMenu("Pin to tab bar");
-      expect(pinnedLabels(), row).toContain(label);
-      expect(JSON.parse(localStorage.getItem("burrata.phone.tabs")!).map((tab: { label: string }) => tab.label)).toContain(label);
-      await pageMenu("Unpin from tab bar");
-      expect(pinnedLabels(), row).not.toContain(label);
-    }
-  });
-  it("pins the open playlist and a station from their row long-press menus, and refuses a sixth tab", async () => {
-    radioStationState = [{ id: "main", name: "Main Mix", streamUrl: "https://radio.example/main", sourceUrl: "https://radio.example", provider: "radio_paradise", isCustom: false }];
-    localStorage.removeItem("burrata.phone.tabs");
-    await mountPhone();
-    const station = () => [...document.querySelectorAll<HTMLButtonElement>(".radio-section .playlist-card, .radio-section .phone-row-main")].find(button => button.textContent?.includes("Main Mix"))!;
-    const rowMenu = async (row: HTMLElement, kind: string, name: string, action: string) => {
-      row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 200, clientY: 200 }));
-      await settle();
-      const menu = document.querySelector<HTMLDialogElement>(`dialog.playlist-menu[aria-label="Actions for ${kind} ${name}"]`)!;
-      [...menu.querySelectorAll<HTMLButtonElement>("button")].find(button => menuActionText(button) === action)!.click();
-      await settle();
-    };
-    await rowMenu(station(), "radio station", "Main Mix", "Pin to tab bar");
-    expect(pinnedLabels()).toEqual(["Library", "Search", "Main Mix", "Settings"]);
-    // A pinned station opens its page and starts nothing by itself.
-    mocks.call.mockClear();
-    document.querySelector<HTMLButtonElement>('.phone-tabs [aria-label="Main Mix"]')!.click();
-    await settle();
-    expect(document.querySelector("main")?.dataset.view).toBe("radio");
-    expect(mocks.call.mock.calls.map(([name]) => String(name)).filter(name => /^(play|start|preview|native_play)/i.test(name))).toEqual([]);
-    await rowMenu(collectionCard("Empty Collection"), "playlist", "Empty Collection", "Pin to tab bar");
-    expect(pinnedLabels()).toEqual(["Library", "Search", "Main Mix", "Empty Collection", "Settings"]);
-    // Unpin from the same menu, then pin again and open the page: its menu offers Unpin.
-    await rowMenu(collectionCard("Empty Collection"), "playlist", "Empty Collection", "Unpin from tab bar");
-    expect(pinnedLabels()).toEqual(["Library", "Search", "Main Mix", "Settings"]);
-    await rowMenu(collectionCard("Empty Collection"), "playlist", "Empty Collection", "Pin to tab bar");
-    document.querySelector<HTMLButtonElement>('.phone-tabs [aria-label="Empty Collection"]')!.click();
-    await settle();
-    document.querySelector<HTMLButtonElement>('[aria-label="Page options"]')!.click();
-    await tick();
-    expect(document.querySelector('dialog[aria-label="Page options"]')?.textContent).toContain("Unpin from tab bar");
-  });
-  it("tells the user when five tabs are already pinned", async () => {
-    localStorage.setItem("burrata.phone.tabs", JSON.stringify([...defaultTabsForTest, { id: "history", label: "History" }, { id: "queue", label: "Queue" }]));
-    await mountPhone();
-    await openHome("Notes");
+    await openHome("Playlists");
     document.querySelector<HTMLButtonElement>('[aria-label="Page options"]')!.click();
     await tick();
     const dialog = document.querySelector('dialog[aria-label="Page options"]')!;
-    expect(dialog.textContent).toContain("Five tabs pinned. Remove one in Settings → Tab bar.");
-    expect([...dialog.querySelectorAll("button")].map(button => button.textContent)).toEqual(["Cancel"]);
+    expect(dialog.textContent).not.toMatch(/pin/i);
+    expect(dialog.textContent).toContain("New playlist");
+    expect(document.querySelector('[aria-label="Queue options"]')).toBeNull();
+  });
+  it("chooses tabs from Settings, orders them, limits them to five and keeps them on the device", async () => {
+    localStorage.removeItem("burrata.phone.tabs");
+    await mountPhone();
+    await openPhoneSettings();
+    expect(document.querySelector(".phone-tab-editor")).not.toBeNull();
+    for (const fixedLabel of ["Library", "Search", "Settings"]) expect(tabBox(fixedLabel).disabled, fixedLabel).toBe(true);
+    tabBox("Queue").click(); await settle();
+    tabBox("History").click(); await settle();
+    expect(pinnedLabels()).toEqual(["Library", "Search", "Queue", "History", "Settings"]);
+    expect(JSON.parse(localStorage.getItem("burrata.phone.tabs")!).map((tab: { id: string }) => tab.id)).toEqual(["library", "search", "queue", "history", "settings"]);
+    expect(tabBox("Notes").disabled).toBe(true);
+    expect(document.querySelector(".phone-tab-editor")?.textContent).toContain("Five tabs is the limit");
+    tabBox("Queue").click(); await settle();
+    expect(pinnedLabels()).toEqual(["Library", "Search", "History", "Settings"]);
+    expect(tabBox("Notes").disabled).toBe(false);
     localStorage.removeItem("burrata.phone.tabs");
   });
-
-  async function openPinnedAndRoundTrip(tab: Record<string, unknown>, view: string) {
-    localStorage.setItem("burrata.phone.tabs", JSON.stringify([...defaultTabsForTest.slice(0, 2), tab, defaultTabsForTest[2]]));
+  it("migrates saved pins: list pins stay, item pins go", async () => {
+    localStorage.setItem("burrata.phone.tabs", JSON.stringify([...defaultTabsForTest.slice(0, 2), { id: "playlist:abc", label: "Road trip" }, { id: "history", label: "History" }, defaultTabsForTest[2]]));
     await mountPhone();
-    document.querySelector<HTMLButtonElement>(`.phone-tabs [aria-label="${tab.label}"]`)!.click();
+    expect(pinnedLabels()).toEqual(["Library", "Search", "History", "Settings"]);
+    localStorage.removeItem("burrata.phone.tabs");
+  });
+  it("opens the queue from a Queue tab as a page of phone rows", async () => {
+    localStorage.setItem("burrata.phone.tabs", JSON.stringify([...defaultTabsForTest.slice(0, 2), { id: "queue", label: "Queue" }, defaultTabsForTest[2]]));
+    await mountPhone();
+    document.querySelector<HTMLButtonElement>('.phone-tabs [aria-label="Queue"]')!.click();
     await settle();
-    expect(document.querySelector("main")?.dataset.view).toBe(view);
-    // The page recognises itself as pinned: its menu offers Unpin, then Pin again (the same id comes back).
-    await pageMenu("Unpin from tab bar");
-    expect(pinnedLabels()).not.toContain(tab.label);
-    await pageMenu("Pin to tab bar");
-    expect(JSON.parse(localStorage.getItem("burrata.phone.tabs")!).map((item: { id: string }) => item.id)).toContain(tab.id);
+    expect(document.querySelector(".playback-queue-panel")).not.toBeNull();
+    expect(document.querySelector('.phone-tabs [aria-label="Queue"]')?.getAttribute("aria-current")).toBe("page");
+    expect(document.querySelector('.phone-actions button.clear-queue, [aria-label="Queue actions and filters"]')).not.toBeNull();
     localStorage.removeItem("burrata.phone.tabs");
-  }
-  it("pins an artist page and reopens it from the tab bar", async () => {
-    await openPinnedAndRoundTrip({ id: "artist:musicbrainz:11111111-1111-4111-8111-111111111111", label: "Michael Kiwanuka" }, "artist");
-  });
-  it("pins a library album page and reopens it from the tab bar", async () => {
-    await openPinnedAndRoundTrip({ id: "album:album:ref:spotify:alb1", label: "Love & Hate", entity: { id: "album:ref:spotify:alb1", kind: "album", name: "Love & Hate", artist: "Michael Kiwanuka", provider: "spotify", providerId: "alb1", explicitlySaved: true, trackCount: 10, albumCount: 0 } }, "library");
-  });
-  it("pins Folders from the folder actions sheet", async () => {
-    directoryBrowserRoots = [{ id: "folder-root", name: "Music", path: "/music" }];
-    await mountPhone();
-    await openHome("Folders");
-    document.querySelector<HTMLButtonElement>(".phone-folder-more")!.click(); await tick();
-    const row = [...document.querySelectorAll<HTMLButtonElement>("dialog.phone-sheet .sheet-row")].find(item => item.textContent === "Pin to tab bar")!;
-    row.click(); await tick();
-    // The shared page-options sheet opens for the same page; confirm there.
-    document.querySelector<HTMLButtonElement>('dialog[aria-label="Page options"] .sheet-row')!.click(); await settle();
-    expect(pinnedLabels()).toContain("Folders");
   });
 
   it("keeps the Search header an in-flow row: no back arrow on a tab root, an icon search field row, no New playlist button", async () => {
@@ -13972,16 +13923,11 @@ describe("narrow phone navigation", () => {
     expect(filters.getAttribute("aria-label")).toBe("Filters");
     expect(filters.querySelector(".phone-filters-badge")).toBeNull();
   });
-  it("keeps History reachable from the Library list and lets the user pin it without a recent strip", async () => {
+  it("keeps History reachable from the Library list without a recent strip", async () => {
     await mountPhone();
     expect(document.querySelector(".phone-recent")).toBeNull();
     await openHome("History");
     expect(document.querySelector("main")?.dataset.view).toBe("history");
-    document.querySelector<HTMLButtonElement>('[aria-label="Page options"]')!.click();
-    await tick();
-    document.querySelector<HTMLButtonElement>(".phone-actions button")!.click();
-    await tick();
-    expect(document.querySelector('.phone-tabs [aria-label="History"]')).not.toBeNull();
   });
 
   it("opens track filters directly from the phone header", async () => {
@@ -14019,34 +13965,6 @@ describe("narrow phone navigation", () => {
     expect(document.querySelector("main")?.dataset.view).toBe("search");
   });
 
-  it("pins the page and Queue with keyboard activation and returns focus", async () => {
-    await mountPhone();
-    await openHome("Playlists");
-    async function activate(button: HTMLButtonElement) {
-      button.focus();
-      expect(document.activeElement).toBe(button);
-      // jsdom needs the native button's Enter default action supplied explicitly.
-      if (button.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }))) button.click();
-      await tick();
-    }
-    for (const [label, tab] of [["Page options", "Playlists"], ["Queue actions and filters", "Queue"]]) {
-      if (tab === "Queue") {
-        document.querySelector<HTMLButtonElement>(".queue-toggle")!.click();
-        await settle();
-      }
-      const opener = document.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!;
-      await activate(opener);
-      if (tab === "Queue") {
-        const options = [...document.querySelectorAll<HTMLButtonElement>(".phone-actions button")].find(button => button.textContent === "Queue options");
-        await activate(options!);
-        await settle();
-      }
-      await activate(document.querySelector<HTMLButtonElement>('dialog[aria-label="Page options"] button')!);
-      expect(document.activeElement).toBe(opener);
-      expect(document.querySelector(`.phone-tabs [aria-label="${tab}"]`)).not.toBeNull();
-    }
-  });
-
   it("opens server activity and retries only failed HTTP downloads without local jobs", async () => {
     const calls: { name: string; arguments: unknown }[] = [];
     const http = new HttpTransport({ fetch: async (_, init) => {
@@ -14081,17 +13999,12 @@ describe("narrow phone navigation", () => {
     }
   });
 
-  it("remembers Library choices, pins a header and opens it from the tab bar", async () => {
+  it("remembers Library choices and opens a chosen tab from the tab bar", async () => {
+    localStorage.setItem("burrata.phone.tabs", JSON.stringify([...defaultTabsForTest.slice(0, 2), { id: "radio", label: "Radio stations" }, defaultTabsForTest[2]]));
     await mountPhone();
     expect(homeRow("Playlists").classList.contains("last-opened")).toBe(true);
     await openHome("Radio stations");
     expect(localStorage.getItem("burrata.phone.library")).toBe("radio");
-    const heading = document.querySelector("main > header h1")!;
-    touch(heading, "pointerdown", 100);
-    await new Promise(resolve => setTimeout(resolve, 550));
-    touch(heading, "pointercancel", 100);
-    document.querySelector<HTMLButtonElement>(".phone-actions button")!.click();
-    await tick();
     document.querySelector<HTMLButtonElement>('.phone-tabs [aria-label="Library"]')!.click();
     await settle();
     expect(document.querySelector(".phone-library-home")).not.toBeNull();
@@ -14115,19 +14028,17 @@ describe("narrow phone navigation", () => {
     expect(document.querySelector(".settings")).toBeNull();
     document.querySelector<HTMLButtonElement>('.phone-tabs [aria-label="Settings"]')!.click();
     await settle();
-    document.querySelector<HTMLButtonElement>('[aria-label="Remove Radio stations"]')!.click();
-    await tick();
+    tabBox("Radio stations").click();
+    await settle();
     expect(document.querySelectorAll(".phone-tab")).toHaveLength(3);
   });
-  it("restores a device playlist pin, Queue and the update action", async () => {
+  it("drops an old playlist pin, keeps Queue, and shows the update action", async () => {
     localStorage.setItem("burrata.phone.tabs", JSON.stringify([
       { id: "library" }, { id: "search" }, { id: "more" },
       { id: "playlist:collection-empty", label: "Empty Collection" }, { id: "queue", label: "Queue" },
     ]));
     await mountPhone();
-    document.querySelector<HTMLButtonElement>('.phone-tabs [aria-label="Empty Collection"]')!.click();
-    await settle();
-    expect(document.querySelector("main > header h1")?.textContent).toBe("Empty Collection");
+    expect(document.querySelector('.phone-tabs [aria-label="Empty Collection"]')).toBeNull();
     document.querySelector<HTMLButtonElement>('.phone-tabs [aria-label="Queue"]')!.click();
     await settle();
     expect(document.querySelector(".queue-header")).not.toBeNull();

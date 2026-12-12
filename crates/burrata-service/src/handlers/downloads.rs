@@ -25,6 +25,7 @@ pub(super) const NAMES: &[&str] = &[
     "download_jobs",
     "retry_download",
     "cancel_download",
+    "remove_download_job",
     "analyze_library",
     "analysis_status",
     "download_candidate",
@@ -178,6 +179,13 @@ pub(super) fn call<'a>(
                     .await
                     .map_err(CommandError::failed)?;
                 json!({"job":safe_job(job)})
+            }
+            "remove_download_job" => {
+                let job_id = str_arg(&a, "jobId", 300)?;
+                ctx.store
+                    .delete_failed_job(&job_id)
+                    .map_err(CommandError::failed)?;
+                json!({"removed":true})
             }
             "cancel_download" => {
                 ctx.acquisition

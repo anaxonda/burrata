@@ -6,6 +6,7 @@
   import PairedDevices from "./PairedDevices.svelte";
   import { PORT_CHOICES, plainHttpLine, shareStatusLine, type ShareStatus } from "./lib/network-share";
   import ShareQrView from "./ShareQrView.svelte";
+  import PartySection from "./PartySection.svelte";
 
   /** Refresh period while the section is open (the certificate finishes preparing in the background). */
   let { intervalMs = 3000 }: { intervalMs?: number } = $props();
@@ -119,6 +120,7 @@
       <button type="button" data-testid="pair-button" disabled={busy || !canPair} onclick={() => (pairing = true)}>Pair</button>
     </div>
     {#if line}<p class="settings-group-hint" role="status" data-testid="share-status-line">{line}</p>{/if}
+    <PartySection running={status.running} {busy} />
   {/if}
   {#if confirming}
     <div class="network-share-confirm" role="alertdialog" aria-labelledby="network-share-confirm-title">
@@ -127,7 +129,7 @@
         <li>This app starts a secure (HTTPS) web server, reachable only from your local network and tailnet.</li>
         <li>Nothing can connect until you pair a device with a one-time code or QR. Guests you invite to a party can search and add to the queue within limits you set, nothing else.</li>
         <li>Paired devices control this app's playback and queue and can read your library. They cannot manage or delete anything unless you separately allow remote management.</li>
-        <li>You can stop sharing any time here or from the indicator in the top bar. Sharing stops when the app closes and returns when you reopen it.</li>
+        <li>You can stop sharing any time here. Sharing stops when the app closes and returns when you reopen it.</li>
       </ul>
       <button type="button" onclick={() => void apply(true, true)} disabled={busy}>Start sharing</button>
       <button type="button" onclick={() => (confirming = false)}>Cancel</button>
