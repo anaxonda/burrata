@@ -50,5 +50,5 @@ opt-level = 1
 debug = 0
 
 [profile.release]
-strip = "debuginfo"
+strip = "symbols"
 lto = "thin"
