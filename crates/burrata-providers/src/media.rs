@@ -1158,10 +1158,35 @@ pub async fn verify_lossless_fallback(path: &Path, settings: &Settings) -> Resul
     }
 }
 
+// FFmpeg streamhash v2 reports the stream type in a header and adds a byte
+// count to the data row. Older builds put the type and algorithm in the row.
+fn audio_packet_digest(text: &str) -> Option<&str> {
+    let mut rows = text.lines().filter(|line| !line.starts_with('#'));
+    let row = rows.next()?.trim();
+    if rows.next().is_some() {
+        return None;
+    }
+    let digest = if let Some(digest) = row.strip_prefix("0,a,SHA256=") {
+        digest
+    } else {
+        for required in ["#version: 2", "#hash: SHA256", "#media_type 0: audio"] {
+            if !text.lines().any(|line| line.trim() == required) {
+                return None;
+            }
+        }
+        let (size, digest) = row.strip_prefix("0,")?.split_once(',')?;
+        if size.trim().parse::<u64>().ok()? == 0 {
+            return None;
+        }
+        digest.trim()
+    };
+    (digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit())).then_some(digest)
+}
+
 /// Stream-copy hashing compares every encoded audio packet without decoding,
 /// resampling or retaining media in memory. Accept exactly one audio stream.
 pub(crate) async fn same_audio(a: &Path, b: &Path, settings: &Settings) -> Result<(), String> {
-    async fn packets(path: &Path, settings: &Settings) -> Result<Vec<u8>, String> {
+    async fn packets(path: &Path, settings: &Settings) -> Result<String, String> {
         let mut command = Command::new(crate::tools::executable(&settings.ffmpeg_path, "ffmpeg"));
         crate::tools::configure_no_console_tokio(&mut command);
         let output = tokio::time::timeout(
@@ -1187,17 +1212,12 @@ pub(crate) async fn same_audio(a: &Path, b: &Path, settings: &Settings) -> Resul
         .map_err(|_| "Audio verification timed out")?
         .map_err(|_| "Could not verify audio")?;
         let text = std::str::from_utf8(&output.stdout).map_err(|_| "Invalid audio hash")?;
-        if !output.status.success()
-            || !output.stderr.is_empty()
-            || text.lines().count() != 1
-            || !text
-                .trim()
-                .strip_prefix("0,a,SHA256=")
-                .is_some_and(|v| v.len() == 64 && v.bytes().all(|b| b.is_ascii_hexdigit()))
-        {
+        if !output.status.success() || !output.stderr.is_empty() {
             return Err("Cannot prove audio preservation".into());
         }
-        Ok(output.stdout)
+        audio_packet_digest(text)
+            .map(str::to_owned)
+            .ok_or_else(|| "Cannot prove audio preservation".into())
     }
     // A packet hash cannot account for embedded artwork, custom text,
     // lyrics or other non-audio fields. Retain the original on any loss.
@@ -6005,6 +6025,30 @@ pub async fn open_in_file_manager(path: &Path) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn streamhash_requires_one_sha256_audio_stream_in_both_formats() {
+        let digest = "ad".repeat(32);
+        let old = format!("0,a,SHA256={digest}\n");
+        let new = format!("#version: 2\n#hash: SHA256\n#media_type 0: audio\n#stream#, size, hash\n0,  8820, {digest}\n");
+        for valid in [&old, &new] {
+            assert_eq!(super::audio_packet_digest(valid), Some(digest.as_str()));
+            assert_eq!(super::audio_packet_digest(&valid.repeat(2)), None);
+            assert_eq!(
+                super::audio_packet_digest(&valid.replace("SHA256", "MD5")),
+                None
+            );
+            assert_eq!(
+                super::audio_packet_digest(&valid.replace(&digest, "ab")),
+                None
+            );
+        }
+        assert_eq!(
+            super::audio_packet_digest(&new.replace("audio", "video")),
+            None
+        );
+        assert_eq!(super::audio_packet_digest(&new.replace("8820", "0")), None);
+    }
+
     #[test]
     fn bandcamp_download_quality_requires_mp3_container_and_complete_runtime() {
         let mut info = MediaInfo {

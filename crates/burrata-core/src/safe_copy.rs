@@ -179,7 +179,11 @@ fn named_publish(
 ) -> Result<bool, String> {
     let parent = target.parent().ok_or("Missing publication directory")?;
     directory(parent, true)?;
-    let private = parent.join(format!(".burrata-{}", uuid::Uuid::new_v4()));
+    // A filesystem without anonymous files can retain a part on power loss.
+    // Reserve a single slot per target. Never adopt or sweep a prior occupant.
+    let name = target.file_name().ok_or("Missing filename")?;
+    let slot = <sha2::Sha256 as sha2::Digest>::digest(name.as_encoded_bytes());
+    let private = parent.join(format!(".burrata-copy-{slot:x}"));
     private_dir(&private)?;
     let tmp = private.join("copy.part");
     let mut file = File::create_new(&tmp).map_err(fail)?;
@@ -221,18 +225,24 @@ fn named_publish(
         Ok(())
     };
     owned()?;
-    checkpoint(seal(&tmp).ok().map(|s| s.linked_into(parent)).transpose()?)?;
+    let part = seal(&tmp).ok();
+    let result = (|| {
+        checkpoint(part.as_ref().map(|s| s.linked_into(parent)).transpose()?)?;
+        owned()?;
+        match fs::hard_link(&tmp, target) {
+            Ok(()) => Ok(true),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(false),
+            Err(e) => Err(fail(e)),
+        }
+    })();
+    if matches!(result, Ok(true)) {
+        sync_dir(parent)?;
+    }
     owned()?;
-    let published = match fs::hard_link(&tmp, target) {
-        Ok(()) => true,
-        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => false,
-        Err(e) => return Err(fail(e)),
-    };
-    sync_dir(parent)?;
-    owned()?;
-    fs::remove_file(&tmp).map_err(fail)?;
+    remove_staging_entry(&tmp, part.as_ref(), expected)?;
     fs::remove_dir(&private).map_err(fail)?;
     sync_dir(parent)?;
+    let published = result?;
     if published && digest(target)? != expected {
         return Err("Published file changed".into());
     }
@@ -594,6 +604,33 @@ mod tests {
         })
         .unwrap());
         assert_eq!(expected, Some(seal(&dst).unwrap()));
+    }
+    #[test]
+    fn named_checkpoint_error_or_interruption_never_accumulates_parts() {
+        let dir = tempfile::tempdir().unwrap();
+        let dst = dir.path().join("out");
+        let hash = format!("{:x}", <sha2::Sha256 as sha2::Digest>::digest(b"data"));
+        for _ in 0..3 {
+            assert!(named_publish(&b"data"[..], &dst, &hash, |_| Err("disk full".into())).is_err());
+            assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+        }
+        let interrupted = std::panic::catch_unwind(|| {
+            let _ = named_publish(&b"data"[..], &dst, &hash, |_| panic!("interrupted"));
+        });
+        assert!(interrupted.is_err());
+        let part = fs::read_dir(dir.path())
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path()
+            .join("copy.part");
+        fs::write(&part, b"edited").unwrap();
+        for _ in 0..3 {
+            assert!(named_publish(&b"data"[..], &dst, &hash, |_| Ok(())).is_err());
+            assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+            assert_eq!(fs::read(&part).unwrap(), b"edited");
+        }
     }
     #[test]
     fn failed_copy_never_leaves_a_partial() {
