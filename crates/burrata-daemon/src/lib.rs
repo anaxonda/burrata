@@ -841,7 +841,9 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
     // Restore only after every fallible startup step, under the host lease.
     let mut settings = service.ctx.store.settings()?;
     if let Some(default_dir) = &config.default_music_directory {
-        if settings.music_directory.trim().is_empty() {
+        // Also repair a value saved by an earlier build: the unresolved spelling of the same folder.
+        let stored = settings.music_directory.trim();
+        if stored.is_empty() || std::path::Path::new(stored) == default_dir.as_path() {
             std::fs::create_dir_all(default_dir)
                 .map_err(|e| format!("cannot create {}: {e}", default_dir.display()))?;
             // The download code refuses a path that crosses a symlink (Android's /data/user/0 is one),
