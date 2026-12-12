@@ -1,5 +1,6 @@
 //! Persisted connection preferences and OS-keyring credentials.
 use crate::storage::Store;
+#[cfg(not(target_os = "android"))]
 use keyring::Entry;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -70,8 +71,10 @@ pub fn os_credential_store() -> Arc<dyn CredentialStore> {
     Arc::new(OsCredentialStore)
 }
 
+#[cfg(not(target_os = "android"))]
 struct OsCredentialStore;
 
+#[cfg(not(target_os = "android"))]
 impl CredentialStore for OsCredentialStore {
     fn get(&self, provider: &str) -> Result<Option<String>, String> {
         let entry = Entry::new(KEYRING_SERVICE, provider).map_err(|e| e.to_string())?;
@@ -98,6 +101,27 @@ impl CredentialStore for OsCredentialStore {
     }
 }
 
+/// Android has no desktop keyring (see the impl below). Formerly a 0600 JSON file inside the
+/// app-private directory named by `BURRATA_FILES_DIR` (protected by the app
+/// sandbox). A hardware-backed Keystore store can replace this via
+/// `ConnectionManager::with_keyring` without touching callers.
+#[cfg(target_os = "android")]
+struct OsCredentialStore;
+
+/// Android has no OS keyring and no plaintext fallback: the daemon's encrypted file store is
+/// injected (`AutoCredentialStore`); a Keystore-backed store can replace it later.
+#[cfg(target_os = "android")]
+impl CredentialStore for OsCredentialStore {
+    fn get(&self, _provider: &str) -> Result<Option<String>, String> {
+        Ok(None)
+    }
+    fn set(&self, _provider: &str, _secret: &str) -> Result<(), String> {
+        Err("No OS credential store on Android; the encrypted file store is used".to_string())
+    }
+    fn delete(&self, _provider: &str) -> Result<(), String> {
+        Ok(())
+    }
+}
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct SlskdSettings {

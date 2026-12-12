@@ -86,6 +86,16 @@ const FIRST_BYTE_TIMEOUT: Duration = Duration::from_secs(30);
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(20 * 60);
 const TMP_DIR: &str = "stream-tmp";
 
+/// Let browser streams use the direct YouTube resolver (the same first route as a
+/// foreground native start). Off by default: a headless server keeps its yt-dlp-first
+/// behaviour. The Android app turns it on because it ships no standalone yt-dlp binary.
+static DIRECT_YOUTUBE_STREAMS: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_direct_youtube_streams(enabled: bool) {
+    DIRECT_YOUTUBE_STREAMS.store(enabled, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// Who is asking (rate-limit key and, for network devices, audit identity).
 #[derive(Clone)]
 pub struct Caller {
@@ -486,14 +496,28 @@ async fn plan_for(service: &Arc<DaemonService>, id: &str) -> Result<(Track, Plan
     // Kept alive for the resolver; cancelled never (the request future is
     // dropped instead when the client disconnects).
     let (_cancel_tx, cancel) = tokio::sync::watch::channel(false);
+    if std::env::var_os("BURRATA_ROUTE_LOG").is_some() {
+        // Why the direct YouTube route can or cannot be used (no URLs, no secrets).
+        eprintln!(
+            "burrata-daemon: stream {id}: route provider={} direct_enabled={} daemon_trace={}",
+            track.provider,
+            burrata_providers::playback_sources::direct_youtube_enabled(),
+            DIRECT_YOUTUBE_STREAMS.load(std::sync::atomic::Ordering::Relaxed)
+        );
+    }
     let resolved = tokio::time::timeout(
         RESOLVE_TIMEOUT,
-        burrata_providers::playback_sources::resolve(
+        burrata_providers::playback_sources::resolve_with_trace_context(
             &ctx.store,
             &ctx.acquisition,
             &track,
             None,
             cancel,
+            DIRECT_YOUTUBE_STREAMS
+                .load(std::sync::atomic::Ordering::Relaxed)
+                .then(|| format!("daemon-stream:{id}")),
+            None,
+            None,
         ),
     )
     .await
@@ -1117,6 +1141,10 @@ fn ffmpeg_args(
         Origin::File(path) => format!("file:{}", path.display()),
         Origin::Http(_) => "pipe:0".to_string(),
     };
+    if cfg!(target_os = "android") && input.starts_with("https://") {
+        // FFmpeg 8.1 does not verify TLS peers unless asked; roots come from SSL_CERT_FILE.
+        args.extend(["-tls_verify".into(), "1".into()]);
+    }
     args.extend([
         "-i".into(),
         input,

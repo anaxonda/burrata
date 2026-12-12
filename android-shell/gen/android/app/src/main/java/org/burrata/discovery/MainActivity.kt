@@ -1,0 +1,269 @@
+package org.burrata.discovery
+
+import android.os.Bundle
+import android.system.Os
+import android.view.View
+import androidx.activity.SystemBarStyle
+import androidx.activity.enableEdgeToEdge
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import java.io.File
+import java.util.zip.ZipInputStream
+
+class MainActivity : TauriActivity() {
+  private var webView: android.webkit.WebView? = null
+  private var pendingShare: String? = null
+  private val ui = android.os.Handler(android.os.Looper.getMainLooper())
+
+  // Folder picker: system tree chooser, then the all-files grant the daemon needs to read it.
+  private var pickedTreeId: String? = null
+  private val treeLauncher = registerForActivityResult(
+    androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()
+  ) { result ->
+    val uri = result.data?.data
+    if (result.resultCode != RESULT_OK || uri == null) { deliverFolder(""); return@registerForActivityResult }
+    val id = try { android.provider.DocumentsContract.getTreeDocumentId(uri) } catch (e: Exception) { null }
+    if (id == null) { deliverFolder(""); return@registerForActivityResult }
+    pickedTreeId = id
+    if (android.os.Environment.isExternalStorageManager()) deliverFolder(id) else requestAllFilesAccess()
+  }
+  private val allFilesLauncher = registerForActivityResult(
+    androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()
+  ) {
+    val id = pickedTreeId
+    pickedTreeId = null
+    deliverFolder(if (id != null && android.os.Environment.isExternalStorageManager()) id else "!all-files")
+  }
+
+  private fun requestAllFilesAccess() {
+    val intent = android.content.Intent(
+      android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+      android.net.Uri.parse("package:$packageName")
+    )
+    try { allFilesLauncher.launch(intent) } catch (e: Exception) { deliverFolder("!all-files") }
+  }
+
+  private fun deliverFolder(id: String) {
+    val quoted = org.json.JSONObject.quote(id)
+    webView?.evaluateJavascript("(function(){if(typeof window.__burrataFolderPicked==='function')window.__burrataFolderPicked($quoted);})()", null)
+  }
+
+  // Remote client mode: the WebView shows another Burrata server's own UI. The certificate is
+  // pinned (self-signed servers); a normally trusted certificate never reaches the pin check.
+  private var localUrl: String? = null
+  private var remoteOrigin: String? = null
+  private var remoteFingerprint: String? = null
+  private var pinningInstalled = false
+
+  private fun normalizeFingerprint(text: String?): String? {
+    val hex = text?.removePrefix("SHA256:")?.replace(":", "")?.uppercase() ?: return null
+    return if (hex.length == 64 && hex.all { it in '0'..'9' || it in 'A'..'F' }) hex else null
+  }
+
+  /** Delegates everything to wry's client and decides only the certificate errors of the paired server. */
+  private inner class PinningClient(private val inner: android.webkit.WebViewClient) : android.webkit.WebViewClient() {
+    override fun shouldInterceptRequest(view: android.webkit.WebView, request: android.webkit.WebResourceRequest) = inner.shouldInterceptRequest(view, request)
+    override fun shouldOverrideUrlLoading(view: android.webkit.WebView, request: android.webkit.WebResourceRequest): Boolean {
+      val target = request.url
+      val origin = remoteOrigin
+      // Inside the remote server's own pages the navigation stays; the local rules cover the rest.
+      if (origin != null && "${target.scheme}://${target.authority}" == origin) return false
+      return inner.shouldOverrideUrlLoading(view, request)
+    }
+    override fun onPageStarted(view: android.webkit.WebView, url: String, favicon: android.graphics.Bitmap?) = inner.onPageStarted(view, url, favicon)
+    override fun onPageFinished(view: android.webkit.WebView, url: String) = inner.onPageFinished(view, url)
+    override fun doUpdateVisitedHistory(view: android.webkit.WebView, url: String, isReload: Boolean) = inner.doUpdateVisitedHistory(view, url, isReload)
+    override fun onReceivedError(view: android.webkit.WebView, request: android.webkit.WebResourceRequest, error: android.webkit.WebResourceError) = inner.onReceivedError(view, request, error)
+    override fun onReceivedSslError(view: android.webkit.WebView, handler: android.webkit.SslErrorHandler, error: android.net.http.SslError) {
+      val pinned = remoteFingerprint
+      val origin = remoteOrigin
+      val uri = android.net.Uri.parse(error.url)
+      val sameOrigin = origin != null && "${uri.scheme}://${uri.authority}" == origin
+      val cert = error.certificate?.x509Certificate
+      val actual = cert?.let {
+        java.security.MessageDigest.getInstance("SHA-256").digest(it.encoded).joinToString("") { b -> "%02X".format(b) }
+      }
+      if (sameOrigin && pinned != null && actual == pinned) handler.proceed() else handler.cancel()
+    }
+  }
+
+  private fun installPinning(view: android.webkit.WebView) {
+    if (pinningInstalled) return
+    view.webViewClient = PinningClient(view.webViewClient)
+    pinningInstalled = true
+  }
+
+  /** Back from a remote server's first screen returns to this phone. */
+  private var lastBackAt = 0L
+
+  override fun onBackPressed() {
+    val view = webView
+    if (remoteOrigin != null && view != null && !view.canGoBack()) { leaveRemote(); return }
+    // The page keeps one history entry per open sheet and page step; with none left we are at a tab root,
+    // where a second Back within two seconds is needed to leave the app.
+    if (view != null && !view.canGoBack()) {
+      val now = android.os.SystemClock.elapsedRealtime()
+      if (now - lastBackAt > 2000) {
+        lastBackAt = now
+        android.widget.Toast.makeText(this, "Press Back again to exit", android.widget.Toast.LENGTH_SHORT).show()
+        return
+      }
+    }
+    super.onBackPressed()
+  }
+
+  private fun leaveRemote() {
+    java.io.File(filesDir, "remote-origin").delete()
+    remoteOrigin = null
+    remoteFingerprint = null
+    webView?.loadUrl(localUrl ?: return)
+  }
+
+  /** Exposed to the page as `BurrataAndroid`; the WebView only ever loads the daemon's own origin. */
+  inner class FolderBridge {
+    /** Link from the other Burrata's Pair action. Returns "" when the connection was started. */
+    @android.webkit.JavascriptInterface
+    fun connectRemote(link: String): String {
+      // The bridge stays attached while a remote server's page is shown: that page gets nothing.
+      if (remoteOrigin != null) return "Leave the other server first"
+      val uri = try { android.net.Uri.parse(link.trim()) } catch (e: Exception) { return "Not a link" }
+      val address: String?
+      val code: String?
+      var fp: String? = null
+      if (uri.scheme == "burrata" && uri.host == "pair") {
+        address = uri.getQueryParameters("address").firstOrNull { it.startsWith("https://") }
+        code = uri.getQueryParameter("code")
+        fp = uri.getQueryParameter("fp")
+      } else if (uri.scheme == "https") {
+        address = "https://${uri.authority}"
+        code = Regex("(?:^|&)pair=([A-Za-z0-9-]+)").find(uri.fragment ?: "")?.groupValues?.get(1)
+        fp = uri.getQueryParameter("fp")
+      } else return "Use the pairing link of the other Burrata"
+      if (address == null || code == null || code.length > 64) return "The link has no address or code"
+      val origin = android.net.Uri.parse(address).let { "${it.scheme}://${it.authority}" }
+      val pin = normalizeFingerprint(fp)
+      ui.post {
+        val view = webView ?: return@post
+        if (localUrl == null) localUrl = view.url?.substringBefore('#')
+        installPinning(view)
+        remoteOrigin = origin
+        remoteFingerprint = pin
+        // The Rust navigation guard reads this file: only this one https origin may be shown.
+        java.io.File(filesDir, "remote-origin").writeText(origin)
+        view.loadUrl("$origin/#pair=$code")
+      }
+      return ""
+    }
+    @android.webkit.JavascriptInterface
+    fun remoteInfo(): String = remoteOrigin ?: ""
+    @android.webkit.JavascriptInterface
+    fun forgetRemote() { if (remoteOrigin != null) ui.post { leaveRemote() } }
+
+    @android.webkit.JavascriptInterface
+    fun pickFolder() {
+      if (remoteOrigin != null) return
+      ui.post {
+        try {
+          treeLauncher.launch(android.content.Intent(android.content.Intent.ACTION_OPEN_DOCUMENT_TREE))
+        } catch (e: Exception) { deliverFolder("") }
+      }
+    }
+  }
+
+  override fun onWebViewCreate(webView: android.webkit.WebView) {
+    super.onWebViewCreate(webView)
+    this.webView = webView
+    webView.addJavascriptInterface(FolderBridge(), "BurrataAndroid")
+  }
+
+  override fun onNewIntent(intent: android.content.Intent) {
+    super.onNewIntent(intent)
+    handleShare(intent)
+  }
+
+  /** Shared text (cold or warm start) becomes a preview-only search; bounded and JSON-escaped. */
+  private fun handleShare(intent: android.content.Intent?) {
+    if (intent?.action != android.content.Intent.ACTION_SEND || intent.type != "text/plain") return
+    val text = intent.getStringExtra(android.content.Intent.EXTRA_TEXT)?.take(4000) ?: return
+    pendingShare = text
+    deliverShare(0)
+  }
+
+  /** The page may not be ready yet (cold start): retry until it accepts, for up to ~30 s. */
+  private fun deliverShare(attempt: Int) {
+    val text = pendingShare ?: return
+    if (attempt > 60) { pendingShare = null; return }
+    val view = webView
+    if (view == null) { ui.postDelayed({ deliverShare(attempt + 1) }, 500); return }
+    val quoted = org.json.JSONObject.quote(text)
+    view.evaluateJavascript("(function(){return typeof window.__burrataShare==='function'&&window.__burrataShare($quoted);})()") { result ->
+      if (result == "true") pendingShare = null else ui.postDelayed({ deliverShare(attempt + 1) }, 500)
+    }
+  }
+
+  override fun onResume() {
+    super.onResume()
+    // The service is not sticky and stops itself when idle: (re)start it whenever the UI is shown.
+    try {
+      startForegroundService(android.content.Intent(this, PlaybackService::class.java))
+    } catch (e: Exception) {
+      android.util.Log.w("burrata", "playback service not started: ${e.javaClass.simpleName}")
+    }
+  }
+
+  override fun onCreate(savedInstanceState: Bundle?) {
+    val bg = 0xFF101412.toInt() // Burrata background, shown behind the system bars
+    enableEdgeToEdge(SystemBarStyle.dark(bg), SystemBarStyle.dark(bg))
+    // The Rust side reads these (A1b diagnostics, later the engine data dirs).
+    Os.setenv("BURRATA_FILES_DIR", filesDir.absolutePath, true)
+    Os.setenv("BURRATA_SECRETS_DIR", noBackupFilesDir.absolutePath, true)
+    Os.setenv("BURRATA_NATIVE_LIB_DIR", applicationInfo.nativeLibraryDir, true)
+    // Android has no writable /tmp or $HOME; std::env::temp_dir() would be /data/local/tmp.
+    Os.setenv("TMPDIR", cacheDir.absolutePath, true)
+    Os.setenv("HOME", filesDir.absolutePath, true)
+    // Connector credentials: the daemon encrypts them under this Keystore-wrapped key.
+    KeystoreVault.dataKeyHex(this)?.let { Os.setenv("BURRATA_CREDENTIAL_KEY", it, true) }
+    java.io.File(filesDir, "remote-origin").delete() // a remote session never survives a restart
+    extractPythonBundle()
+    super.onCreate(savedInstanceState)
+    if (android.os.Build.VERSION.SDK_INT >= 33 &&
+      checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED
+    ) requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 1)
+    handleShare(intent)
+    window.decorView.setBackgroundColor(bg)
+    // targetSdk 36 forces edge-to-edge and the WebView does not reliably report
+    // env(safe-area-inset-*): inset the content view by the system bars, cutout and keyboard.
+    val root = findViewById<View>(android.R.id.content)
+    ViewCompat.setOnApplyWindowInsetsListener(root) { v, insets ->
+      val b = insets.getInsets(
+        WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout() or WindowInsetsCompat.Type.ime()
+      )
+      v.setPadding(b.left, b.top, b.right, b.bottom)
+      WindowInsetsCompat.CONSUMED
+    }
+  }
+
+  /** Unpack assets/pybundle.zip (trimmed CPython stdlib + extension modules) once per bundle version. */
+  private fun extractPythonBundle() {
+    val names = assets.list("") ?: return
+    if (!names.contains("pybundle.zip")) return
+    val dest = File(filesDir, "py")
+    val marker = File(filesDir, "py.version")
+    val version = packageManager.getPackageInfo(packageName, 0).lastUpdateTime.toString()
+    if (marker.exists() && marker.readText() == version && dest.isDirectory) return
+    dest.deleteRecursively()
+    dest.mkdirs()
+    ZipInputStream(assets.open("pybundle.zip")).use { zin ->
+      while (true) {
+        val e = zin.nextEntry ?: break
+        val out = File(dest, e.name)
+        if (!out.canonicalPath.startsWith(dest.canonicalPath + File.separator)) continue
+        if (e.isDirectory) out.mkdirs() else {
+          out.parentFile?.mkdirs()
+          out.outputStream().use { zin.copyTo(it) }
+        }
+      }
+    }
+    marker.writeText(version)
+  }
+}

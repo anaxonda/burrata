@@ -1,5 +1,7 @@
 <script lang="ts">
   import { call } from "./lib/api";
+  import { transport } from "./lib/transport";
+  import { inAndroidApp } from "./lib/android-app";
   import type { ShareStatus } from "./lib/network-share";
 
   let status = $state<ShareStatus>({ running: false });
@@ -22,12 +24,21 @@
   $effect(() => {
     void refresh();
   });
+  // The certificate takes a moment to settle after sharing starts; show what the server reports.
+  $effect(() => {
+    if (!status.running || (status.tls?.state && status.tls.state !== "pending")) return;
+    const timer = setInterval(() => void refresh(), 2000);
+    return () => clearInterval(timer);
+  });
 
   async function apply(enabled: boolean, acknowledged = false): Promise<void> {
     busy = true;
     error = "";
     try {
-      status = await call<ShareStatus>("set_network_share", { enabled, port, acknowledged });
+      const args = { enabled, port, acknowledged };
+      // Browsers may not switch a server's sharing; the Android app is its own owner, so it calls the tool directly.
+      const direct = inAndroidApp() ? (transport() as { callTool?: <T>(tool: string, args: Record<string, unknown>) => Promise<T> }).callTool : undefined;
+      status = direct ? await direct.call(transport(), "set_network_share", args) as ShareStatus : await call<ShareStatus>("set_network_share", args);
       confirming = false;
     } catch (failure) {
       error = message(failure, "Could not change sharing.");
@@ -89,5 +100,6 @@
 <style>
   .mono { font-family: monospace; font-size: 0.8rem; word-break: break-all; }
   .network-share-confirm { border: 1px solid var(--border, #444); border-radius: 8px; padding: 0.8rem; margin: 0.6rem 0; }
-  .network-share-details { display: grid; grid-template-columns: auto 1fr; gap: 0.2rem 0.8rem; }
+  .network-share-details { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0.2rem 0.8rem; }
+  .network-share-details dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
 </style>

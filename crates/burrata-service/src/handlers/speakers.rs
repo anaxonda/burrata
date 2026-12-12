@@ -95,6 +95,7 @@ pub(super) fn call<'a>(
                     "available": info.available,
                     "reason": info.reason,
                     "serverName": info.server_name,
+                    "ownDevice": info.own_device,
                     "owner": owner(ctx)?,
                 }))
             }

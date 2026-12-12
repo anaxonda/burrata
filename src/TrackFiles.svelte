@@ -30,7 +30,8 @@
     if (facts.sizeBytes && facts.sizeBytes > 0) parts.push(facts.sizeBytes >= 1_048_576 ? `${(facts.sizeBytes / 1_048_576).toFixed(1)} MB` : `${Math.round(facts.sizeBytes / 1024)} KB`);
     return parts.join(" · ");
   }
-  function fileName(path: string) { const parts=path.split(/[\\/]/).filter(Boolean); return parts[parts.length-1] || path; }
+  /** A remote client never receives host paths, so the name may be missing. */
+  function fileName(path: string | null | undefined) { if (!path) return "Audio file"; const parts=path.split(/[\\/]/).filter(Boolean); return parts[parts.length-1] || path; }
 </script>
 
 {#if present.length}

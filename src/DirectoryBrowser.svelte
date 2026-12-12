@@ -7,6 +7,7 @@
 
 <script lang="ts">
   import { supports } from "./lib/api";
+  import { androidFolderPickerAvailable, pickAndroidFolder } from "./lib/android-folder";
   import { isPhone } from "./lib/phone.svelte";
   import TrackDownloadFilter from "./TrackDownloadFilter.svelte";
   let downloadAvailability = $state<"all"|"downloaded"|"not-downloaded">("all");
@@ -19,7 +20,8 @@
   const PAGE_SIZE = 200;
   type Location = DirectoryBrowserLocation;
   type LocationChangeMeta = { reason: "user" | "registry"; previousSnapshot: DirectoryBrowserSnapshot };
-  let { call, location = null, rootRegistryRevision = 0, onLocationChange = (_location: Location | null, _meta: LocationChangeMeta) => {}, onRootsChanged = () => {}, onPlayFile = (_file: DirectoryAudioFile, _track: Track) => {}, onDownload, onFavorite, onQueue, onNext, onPlaylist, onArtist, onTrackAlbum, onInfo, onContext, onAddSelectedToPlaylist, onPlayAll, onQueueAll, playingTrack = null, bufferingTrack = null, playingTrackId = "", bufferingTrackId = "", paused = false }: {
+  let { call, onPin, location = null, rootRegistryRevision = 0, onLocationChange = (_location: Location | null, _meta: LocationChangeMeta) => {}, onRootsChanged = () => {}, onPlayFile = (_file: DirectoryAudioFile, _track: Track) => {}, onDownload, onFavorite, onQueue, onNext, onPlaylist, onArtist, onTrackAlbum, onInfo, onContext, onAddSelectedToPlaylist, onPlayAll, onQueueAll, playingTrack = null, bufferingTrack = null, playingTrackId = "", bufferingTrackId = "", paused = false }: {
+    onPin?: () => void;
     location?: Location | null;
     rootRegistryRevision?: number;
     onLocationChange?: (location: Location | null, meta: LocationChangeMeta) => void;
@@ -202,23 +204,65 @@
     }
   }
 
+  async function registerRoot(path: string) {
+    const root = await call<DirectoryBrowserRoot>("add_directory_browser_root", { path });
+    if (destroyed) return;
+    roots = [...roots.filter(item => item.id !== root.id), root];
+    onRootsChanged();
+    await selectLocation({rootId:root.id,relativePath:""}, true, "user");
+  }
   async function chooseRoot() {
     if (rootBusy) return;
     rootBusy = true;
     error = "";
     try {
-      const choice = await call<{ path: string } | null>("choose_directory_browser_root");
+      const choice = supports("choose_directory_browser_root")
+        ? await call<{ path: string } | null>("choose_directory_browser_root")
+        : { path: (await pickAndroidFolder()) ?? "" };
       if (destroyed || !choice?.path) return;
-      const root = await call<DirectoryBrowserRoot>("add_directory_browser_root", { path: choice.path });
-      if (destroyed) return;
-      roots = [...roots.filter(item => item.id !== root.id), root];
-      onRootsChanged();
-      await selectLocation({rootId:root.id,relativePath:""}, true, "user");
+      await registerRoot(choice.path);
     } catch (cause) {
       error = String(cause);
     } finally {
       rootBusy = false;
     }
+  }
+  let typedPath = $state("");
+  let pathFormOpen = $state(false);
+  async function addTypedRoot() {
+    const path = typedPath.trim();
+    if (rootBusy || !path) return;
+    rootBusy = true; error = "";
+    try { await registerRoot(path); typedPath = ""; } catch (cause) { error = String(cause); } finally { rootBusy = false; }
+  }
+  const canPickFolder = $derived(supports("choose_directory_browser_root") || androidFolderPickerAvailable());
+  const canAddByPath = $derived(!supports("choose_directory_browser_root") && supports("add_directory_browser_root"));
+
+  type ImportSeal = { relativePath: string; sizeBytes: string; modifiedNs: string | null; fileIdentity: string };
+  let importPreview = $state<{ rootId: string; seals: ImportSeal[]; tracks: Track[] } | null>(null);
+  let importBusy = $state(false);
+  let importMessage = $state("");
+  async function previewImport() {
+    if (importBusy || !selectedRootId) return;
+    importBusy = true; importMessage = ""; importPreview = null;
+    try {
+      const preview = await call<{ rootId: string; seals: ImportSeal[]; tracks: Track[] }>("preview_local_folder_import", { rootId: selectedRootId, relativePath: selectedRelativePath });
+      if (destroyed) return;
+      if (!preview.seals.length) importMessage = "No supported audio files were found in this folder.";
+      else importPreview = preview;
+    } catch (cause) { importMessage = String(cause); } finally { importBusy = false; }
+  }
+  async function applyImport() {
+    if (importBusy || !importPreview) return;
+    importBusy = true; importMessage = "";
+    const { rootId, seals } = importPreview;
+    try {
+      const result = await call<{ tracks: Track[] }>("apply_local_folder_import", { rootId, seals });
+      if (destroyed) return;
+      importMessage = `Imported ${result.tracks.length} ${result.tracks.length === 1 ? "track" : "tracks"} into the library.`;
+      importPreview = null;
+      void browseDirectory(selectedRelativePath, false);
+    } catch (cause) { importMessage = String(cause); } finally { importBusy = false; }
   }
 
   function clearAvailabilityTimer() { if (availabilityTimer !== null) clearTimeout(availabilityTimer); availabilityTimer = null; }
@@ -473,14 +517,17 @@
       <div class="phone-folder-menu-wrap">
         <button type="button" class="phone-folder-more" aria-label="Folder actions" aria-haspopup="menu" aria-expanded={folderMenuOpen} onclick={() => folderMenuOpen = !folderMenuOpen}>⋯</button>
         {#if folderMenuOpen}
+          <div class="phone-folder-scrim" aria-hidden="true"></div>
           <div class="phone-folder-menu" role="menu" aria-label="Folder actions">
-            <!-- Slot for "Import to library…" (claude-android-a1b) goes here, after the play actions. -->
             <button type="button" role="menuitem" disabled={!folderTracks.length || rootsLevel} onclick={() => menuAction(() => onPlayAll?.(folderTracks, false))}>Play all</button>
             <button type="button" role="menuitem" disabled={!folderTracks.length || rootsLevel} onclick={() => menuAction(() => onPlayAll?.(folderTracks, true))}>Shuffle</button>
             <button type="button" role="menuitem" disabled={!folderTracks.length || rootsLevel} onclick={() => menuAction(() => onQueueAll?.(folderTracks))}>Add to queue</button>
+            {#if supports("preview_local_folder_import")}<button type="button" role="menuitem" disabled={rootsLevel || importBusy || loadingPage} onclick={() => menuAction(() => void previewImport())}>Import to library…</button>{/if}
             {#if supports("start_directory_browser_scan")}<button type="button" role="menuitem" disabled={rootsLevel || scan?.state === "running" || loadingPage} onclick={() => menuAction(() => void startScan())}>{scan?.state === "running" ? "Scanning…" : "Scan folder"}</button>{/if}
             <button type="button" role="menuitem" disabled={rootsLevel} onclick={() => menuAction(() => { phoneToolsOpen = !phoneToolsOpen; })}>{phoneToolsOpen ? "Hide filter and sort" : "Filter and sort…"}</button>
-            {#if supports("choose_directory_browser_root")}<button type="button" role="menuitem" disabled={rootBusy} onclick={() => menuAction(() => void chooseRoot())}>Add folder…</button>{/if}
+            {#if canPickFolder}<button type="button" role="menuitem" disabled={rootBusy} onclick={() => menuAction(() => void chooseRoot())}>Add folder…</button>{/if}
+            {#if canAddByPath}<button type="button" role="menuitem" onclick={() => menuAction(() => { pathFormOpen = !pathFormOpen; })}>Add folder by path…</button>{/if}
+            {#if onPin}<button type="button" role="menuitem" onclick={() => menuAction(() => onPin?.())}>Pin to tab bar…</button>{/if}
           </div>
         {/if}
       </div>
@@ -521,9 +568,13 @@
       {#if page}<span class="directory-file-count" aria-live="polite">{page.files.length}{page.total > page.files.length ? ` of ${page.total}` : ""}{page.total === 1 ? " file" : " files"}</span>{/if}
     </div>
 {/snippet}
-<svelte:window onkeydown={event => { if (event.key === "Escape") folderMenuOpen = false; }} onpointerdown={event => { if (folderMenuOpen && !(event.target as Element | null)?.closest?.(".phone-folder-menu-wrap")) folderMenuOpen = false; }} />
+<svelte:window onkeydown={event => { if (event.key === "Escape") folderMenuOpen = false; }} onpointerdown={event => { if (folderMenuOpen && !(event.target as Element | null)?.closest?.(".phone-folder-menu")) folderMenuOpen = false; }} />
 <section class="directory-browser" class:phone aria-label="Music folders">
   {#if phone}{@render phoneBar()}{/if}
+  {#if phone && pathFormOpen && canAddByPath}<form class="directory-add-path phone-add-path" onsubmit={(event) => { event.preventDefault(); void addTypedRoot().then(() => { if (!error) pathFormOpen = false; }); }}>
+    <input aria-label="Folder path on this device" placeholder="/storage/emulated/0/Music" bind:value={typedPath} />
+    <button type="submit" disabled={rootBusy || !typedPath.trim()}>Add</button>
+  </form>{/if}
   {#if selectedRoot && !phone}<div class="directory-toolbar">
     {#if isPhone() && roots.length > 1}
       <select aria-label="Folder root" value={selectedRootId} onchange={event => void selectLocation({ rootId: event.currentTarget.value, relativePath: "" }, true)}>
@@ -540,10 +591,24 @@
         {:else}<button type="button" onclick={() => void selectLocation({rootId:selectedRootId,relativePath:crumb.relativePath},true)}>{crumb.name}</button><span aria-hidden="true">/</span>{/if}
       {/each}
     </nav>
+    {#if supports("preview_local_folder_import")}
+      <button type="button" disabled={importBusy || loadingPage} onclick={() => void previewImport()}>{importBusy && !importPreview ? "Checking…" : "Import to library…"}</button>
+    {/if}
+    {#if canPickFolder}<button type="button" disabled={rootBusy} onclick={() => void chooseRoot()}>Add folder…</button>{/if}
+    {#if canAddByPath}<details class="directory-add-path-details"><summary>Add by path</summary><form class="directory-add-path" onsubmit={(event) => { event.preventDefault(); void addTypedRoot(); }}>
+      <input aria-label="Folder path on this device" placeholder="/path/to/music" bind:value={typedPath} />
+      <button type="submit" disabled={rootBusy || !typedPath.trim()}>Add</button>
+    </form></details>{/if}
     {#if supports("start_directory_browser_scan")}
       <button type="button" disabled={scan?.state === "running" || loadingPage} onclick={() => void startScan()}>{scan?.state === "running" ? "Scanning…" : "Scan folder"}</button>
     {/if}
   </div>{/if}
+  {#if importPreview}<div class="directory-import-review" role="group" aria-label="Review import">
+    <span>{importPreview.seals.length} audio {importPreview.seals.length === 1 ? "file" : "files"} ready to import from this folder.</span>
+    <button type="button" disabled={importBusy} onclick={() => void applyImport()}>{importBusy ? "Importing…" : "Import"}</button>
+    <button type="button" disabled={importBusy} onclick={() => (importPreview = null)}>Cancel</button>
+  </div>{/if}
+  {#if importMessage}<p class="directory-scan-note" role="status">{importMessage}</p>{/if}
 
   {#if error}<p class="directory-error" role="alert">{error}</p>{/if}
   {#if scan?.state === "running"}<div class="directory-scan-status" role="status"><span>{formatScanProgress(scan)}</span><button type="button" onclick={() => void cancelScan()}>Cancel scan</button></div>{/if}
@@ -563,9 +628,16 @@
       {/if}
     {:else if !error}<p class="directory-empty">Choose a folder to browse.</p>{/if}
   {:else if !loadingRoots}<div class="directory-empty-state"><p>No folders registered yet.</p>
-    {#if supports("choose_directory_browser_root")}
+    {#if canPickFolder}
       <button type="button" disabled={rootBusy} onclick={() => void chooseRoot()}>Add a folder to browse</button>
-    {:else}
+    {/if}
+    {#if canAddByPath}
+      <form class="directory-add-path" onsubmit={(event) => { event.preventDefault(); void addTypedRoot(); }}>
+        <input aria-label="Folder path on this device" placeholder="/path/to/music" bind:value={typedPath} />
+        <button type="submit" disabled={rootBusy || !typedPath.trim()}>Add folder</button>
+      </form>
+    {/if}
+    {#if !canPickFolder && !canAddByPath}
       <p>Register a folder in the Burrata desktop app on the host to browse it here.</p>
     {/if}
   </div>{/if}
@@ -582,7 +654,8 @@
   .phone-folder-path button { flex:none; border:0; background:transparent; color:var(--accent); min-width:0; padding:0 4px; }
   .phone-folder-path [aria-current] { flex:none; font-weight:650; }
   .phone-folder-menu-wrap { position:relative; flex:none; }
-  .phone-folder-menu { position:absolute; right:0; top:100%; z-index:40; min-width:200px; max-width:calc(100vw - 16px); display:flex; flex-direction:column; padding:4px; background:var(--raised, #1c211f); border:1px solid var(--border, rgba(255,255,255,.12)); border-radius:10px; box-shadow:0 8px 24px rgba(0,0,0,.5); }
+  .phone-folder-scrim { position:fixed; inset:0; z-index:70; background:rgba(0,0,0,.5); }
+  .phone-folder-menu { position:fixed; left:0; right:0; bottom:0; z-index:71; max-height:70dvh; overflow-y:auto; display:flex; flex-direction:column; padding:8px 8px calc(8px + env(safe-area-inset-bottom, 0px)); background:var(--raised, #1c211f); border-top:1px solid var(--border, rgba(255,255,255,.12)); border-radius:16px 16px 0 0; box-shadow:0 -8px 24px rgba(0,0,0,.5); }
   .phone-folder-menu button { min-height:44px; text-align:left; border:0; background:transparent; padding:0 12px; }
   .phone-folder-scroll { flex:1 1 0; min-height:0; overflow-y:auto; overscroll-behavior:contain; }
   .phone-folder-row { display:flex; align-items:center; gap:12px; width:100%; min-height:52px; padding:0 12px; border:0; border-bottom:1px solid var(--border, rgba(255,255,255,.06)); background:transparent; color:inherit; text-align:left; border-radius:0; }
@@ -620,7 +693,14 @@
   .directory-browser :global(.playlist-selection-actions button) { box-sizing:border-box; height:34px; min-height:34px; padding:6px 8px; font-size:12px; }
   .directory-load-more { display:flex; justify-content:center; padding:8px; }
   .directory-empty,.directory-empty-state,.directory-loading,.directory-error,.directory-scan-note { margin:4px 0; color:var(--muted); }
-  .directory-empty-state { display:flex; align-items:center; justify-content:center; gap:12px; padding:28px 12px; }
+  .directory-empty-state { display:flex; flex-direction:column; align-items:center; justify-content:center; gap:12px; padding:28px 12px; text-align:center; }
+  .directory-add-path { display:flex; flex-wrap:wrap; align-items:center; justify-content:center; gap:8px; max-width:100%; }
+  .phone-add-path { padding:8px 12px; justify-content:flex-start; }
+  .directory-add-path-details summary { cursor:pointer; min-height:34px; display:inline-flex; align-items:center; }
+  .directory-add-path input { flex:1 1 200px; min-width:0; min-height:34px; }
+  .directory-import-review { display:flex; flex-wrap:wrap; align-items:center; gap:8px; padding:8px 12px; }
+  .directory-import-review span { flex:1 1 100%; }
+  .phone .directory-scan-note,.phone .directory-error,.phone .directory-scan-status { padding:4px 12px; }
   .directory-error { color:var(--danger); }.directory-scan-note { color:var(--muted); }
   .directory-scan-status { display:flex; justify-content:space-between; align-items:center; gap:10px; padding:8px 10px; background:var(--raised); border-radius:6px; font-size:.85rem; }
   @container folder-pane (max-width:600px) {

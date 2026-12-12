@@ -218,6 +218,8 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import LoudnessSettings from "./LoudnessSettings.svelte";
   import RemoteServerSettings from "./RemoteServerSettings.svelte";
   import NetworkShareSettings from "./NetworkShareSettings.svelte";
+  import AndroidRemoteConnect from "./AndroidRemoteConnect.svelte";
+  import { inAndroidApp, remoteConnectAvailable } from "./lib/android-app";
   import ShareIndicator from "./ShareIndicator.svelte";
   import PartyKiosk from "./PartyKiosk.svelte";
   import { partyTool, type PartyHostState } from "./lib/party";
@@ -10393,7 +10395,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
   function phoneSharing(startParty = false) {
     if (showFullNowPlaying) closePhonePlayer();
     if (sharing !== "off" && shareIndicator) shareIndicator.showSharing(startParty && sharing === "sharing");
-    else if (capabilities().tauri) void phoneSettings("general", "network-share-toggle");
+    else if (capabilities().tauri || inAndroidApp()) void phoneSettings("general", "network-share-toggle");
     else setNotice("Enable Share on network in Burrata on the host to share or start a party.");
   }
   async function openPin(id: string) {
@@ -10533,8 +10535,8 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
   }
   backLayer(() => phoneMoreOpen, () => { phoneMoreOpen = false; });
   backLayer(() => phoneToolsOpen, () => { phoneToolsOpen = false; });
+  // One layer for Now Playing: Back closes the panel and the player together (closePhonePlayer resets the panel).
   backLayer(() => showFullNowPlaying, closePhonePlayer);
-  backLayer(() => Boolean(phonePanel), () => selectPhonePanel(null));
   $effect(() => {
     if (!phone) return;
     installBackStack({ canGoBack: () => backRoutes.length > 0 && !restoringRoute, goBack: () => void travelRoute("back") });
@@ -10700,7 +10702,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       {#if phone && trackTools && !showQueue && !phoneHomeShown}
         <button type="button" class="phone-tools-open" aria-label="Sort and filter" aria-expanded={phoneToolsOpen} onclick={() => phoneToolsOpen = !phoneToolsOpen}>Filters</button>
       {/if}
-      {#if phone && phonePage && !showQueue && !phoneHomeShown}
+      {#if phone && phonePage && !showQueue && !phoneHomeShown && view !== "directory-browser"}
         <button type="button" aria-label="Page options" aria-haspopup="dialog" onclick={requestPin}>…</button>
       {/if}
     </header>
@@ -10722,7 +10724,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
         and access local files.
       </div>{/if}
     {#if directoryBrowserVisited}<div hidden={view !== "directory-browser"} aria-hidden={view !== "directory-browser"}>
-      <LazyView loader={loadDirectoryBrowser} label="directory browser" onInstance={(instance) => directoryBrowser = instance as typeof directoryBrowser} componentProps={{ onTrackAlbum: (track: Track) => void openTrackAlbum(track), call, location: directoryLocation, rootRegistryRevision: directoryRootsRevision, onLocationChange: (location: DirectoryBrowserLocation | null, context: { reason?: string; previousSnapshot: DirectoryBrowserSnapshot } | null) => { if (context?.reason === "user") rememberRoute({directorySnapshot:context.previousSnapshot,directoryLocation:context.previousSnapshot.location}); directoryLocation = location; }, onRootsChanged: () => directoryRootsRevision++, onPlayFile: (_file: unknown, track: Track) => void startPreview(track, false, false, [track], 0), onPlayAll: (tracks: Track[], shuffle: boolean) => { const list = shuffle ? [...tracks].sort(() => Math.random() - 0.5) : tracks; if (list.length) void startPreview(list[0], false, false, list, 0); }, onQueueAll: (tracks: Track[]) => queueArtistTracks(tracks, "append"), playingTrack, bufferingTrack: loadingPlaybackTrack, paused, onDownload: openDownloadChooser, onFavorite: favorite, onQueue: (track: Track) => queueArtistTracks([track], "append"), onNext: (track: Track) => queueArtistTracks([track], "next"), onPlaylist: addArtistTrack, onArtist: discoverArtist, onInfo: (track: Track) => openPlayerPanel("info", track), onContext: (track: Track, event: MouseEvent) => { actionTrack = track; actionAnchor = { x: event.clientX, y: event.clientY }; }, onAddSelectedToPlaylist: addTracksToPlaylist }} />
+      <LazyView loader={loadDirectoryBrowser} label="directory browser" onInstance={(instance) => directoryBrowser = instance as typeof directoryBrowser} componentProps={{ onPin: phone ? requestPin : undefined, onTrackAlbum: (track: Track) => void openTrackAlbum(track), call, location: directoryLocation, rootRegistryRevision: directoryRootsRevision, onLocationChange: (location: DirectoryBrowserLocation | null, context: { reason?: string; previousSnapshot: DirectoryBrowserSnapshot } | null) => { if (context?.reason === "user") rememberRoute({directorySnapshot:context.previousSnapshot,directoryLocation:context.previousSnapshot.location}); directoryLocation = location; }, onRootsChanged: () => directoryRootsRevision++, onPlayFile: (_file: unknown, track: Track) => void startPreview(track, false, false, [track], 0), onPlayAll: (tracks: Track[], shuffle: boolean) => { const list = shuffle ? [...tracks].sort(() => Math.random() - 0.5) : tracks; if (list.length) void startPreview(list[0], false, false, list, 0); }, onQueueAll: (tracks: Track[]) => queueArtistTracks(tracks, "append"), playingTrack, bufferingTrack: loadingPlaybackTrack, paused, onDownload: openDownloadChooser, onFavorite: favorite, onQueue: (track: Track) => queueArtistTracks([track], "append"), onNext: (track: Track) => queueArtistTracks([track], "next"), onPlaylist: addArtistTrack, onArtist: discoverArtist, onInfo: (track: Track) => openPlayerPanel("info", track), onContext: (track: Track, event: MouseEvent) => { actionTrack = track; actionAnchor = { x: event.clientX, y: event.clientY }; }, onAddSelectedToPlaylist: addTracksToPlaylist }} />
     </div>{/if}
     {#if deletedCollections}<dialog use:modalDialog={() => { deletedCollections = null; }} aria-label="Deleted playlists" class="playlist-trash"><h2>Deleted playlists</h2><p>Restore a playlist with its tracks. Audio files are kept when playlists are deleted.</p>{#each deletedCollections as item (item.id)}<div class="trash-row"><span>{item.name}<small>{item.trackCount} tracks</small></span><button aria-label={`Restore ${item.name}`} onclick={() => void undoDeletePlaylist(item)}>Restore</button></div>{:else}<p>No deleted playlists.</p>{/each}<button onclick={() => (deletedCollections = null)}>Close</button></dialog>{/if}
     {#if showImport}
@@ -10847,7 +10849,8 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
           <SettingRow label="Show play and view counts" hint="On artist pages and search results." info="Shows Spotify play counts and YouTube views where they are available."><input type="checkbox" class="setting-switch" id="provider-counts-setting" aria-label="Show play and view counts" checked={showProviderCounts} onchange={(event) => { settings.showProviderCounts = event.currentTarget.checked; void saveSettingsFields(["showProviderCounts"], "Track count preference saved."); }} /></SettingRow>
           <SettingRow label="Search suggestions" hint="Suggest artists as you type in online search."><input type="checkbox" class="setting-switch" id="search-suggestions-setting" aria-label="Search suggestions" checked={settings.searchSuggestionsEnabled !== false} onchange={(event) => { settings.searchSuggestionsEnabled = event.currentTarget.checked; void saveSettingsFields(["searchSuggestionsEnabled"], "Search suggestion preference saved."); }} /></SettingRow>
         </section>
-        {#if capabilities().tauri}<NetworkShareSettings />{/if}
+        {#if capabilities().tauri || inAndroidApp()}<NetworkShareSettings />{/if}
+        {#if inAndroidApp() && remoteConnectAvailable()}<AndroidRemoteConnect />{/if}
         {:else if settingsCategory === "playback"}
         {@const mediaResource = currentStreamMediaResource()}
         {@const mediaJob = streamMediaAnalysisJob?.resourceKey === mediaResource?.key ? streamMediaAnalysisJob : null}
@@ -12016,7 +12019,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
   {#if showFullscreenLyrics}{@render playerLyrics(false)}{/if}
   {#if phoneNowPlaying}
     <PhonePlayerTabs active={phonePanel} select={selectPhonePanel}>
-      {#if inlineLyrics}{@render playerLyrics(true)}{:else}{@render playerPanel()}{/if}
+      {#if phonePanel === "lyrics"}{@render playerLyrics(true)}{:else}{@render playerPanel()}{/if}
     </PhonePlayerTabs>
   {/if}
   {#if phoneNowPlaying && !phonePanel}<div class="phone-sheet-handle phone-np-handle" use:dragToDismiss={{ onDismiss: closePhonePlayer, sheetSelector: ".now-playing-view" }}><button type="button" aria-label="Close Now Playing" onclick={closePhonePlayer}><svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></button></div>{/if}

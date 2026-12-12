@@ -14,6 +14,10 @@ pub struct SpeakerInfo {
     /// Why the speakers cannot be used (shown in place of the option).
     pub reason: Option<String>,
     pub server_name: String,
+    /// Set when the client is looking at the device it runs on (the Android app's embedded
+    /// daemon): the label for this output, e.g. "This phone". Clients show it instead of
+    /// "<server> speakers" and need no separate "this device" choice.
+    pub own_device: Option<String>,
 }
 
 impl SpeakerInfo {
@@ -22,6 +26,7 @@ impl SpeakerInfo {
             available: false,
             reason: Some(reason.into()),
             server_name: String::new(),
+            own_device: None,
         }
     }
 }

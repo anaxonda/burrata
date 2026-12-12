@@ -1,0 +1,5 @@
+{
+  "name": "burrata-android-shell",
+  "private": true,
+  "scripts": { "tauri": "tauri" }
+}

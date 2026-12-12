@@ -120,7 +120,11 @@ export const COMMAND_TOOLS: Readonly<Record<string, ToolMapping>> = Object.freez
   // {items:[{id,name}]} with no host path, so the UI's `path` stays empty.
   list_directory_browser_roots: { tool: "list_directory_roots", shape: "adapted", result: (r) => ((r as { items?: { id: string; name: string }[] })?.items ?? []).map((root) => ({ ...root, path: "" })) },
   list_directory_browser_children: exact("list_directory_children"),
-  browse_directory_browser: exact("browse_directory"),
+  // The server never returns host paths: a file is identified by its root-relative path, which the list keys on.
+  browse_directory_browser: { tool: "browse_directory", shape: "adapted", result: (r) => {
+    const page = r as { files?: { relativePath?: string; path?: string }[] } | null;
+    return page && Array.isArray(page.files) ? { ...page, files: page.files.map((file) => ({ ...file, path: file.path ?? file.relativePath ?? "" })) } : r;
+  } },
   list_library_entities: exact("ui_list_library_entities"),
   // The notes tools take the arguments object itself; the UI wraps it as {args}.
   notes_get: { tool: "get_notes", shape: "adapted", args: (a) => (a.args ?? {}) as Record<string, unknown> },

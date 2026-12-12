@@ -1,0 +1,445 @@
+//! Managed yt-dlp for Android: the official pure-Python yt-dlp zipapp, run by a
+//! tiny CPython launcher shipped as a native library (`libpylauncher.so`; Android 10+
+//! only lets an app execute files from its native library directory).
+//!
+//! It follows the desktop managed-runtime model without an app release: the newest
+//! release zipapp is downloaded, verified against the release's `SHA2-256SUMS`, probed
+//! (it must run and report a version), then activated; the previous version is kept
+//! for rollback and the active one is re-probed at start.
+
+use crate::managed_youtube::{ManagedYoutube, ProviderInvocation, ProviderInvocationHandle};
+use crate::trace_sink::TraceHandle;
+use async_trait::async_trait;
+use sha2::{Digest, Sha256};
+use std::{
+    any::Any,
+    ffi::OsString,
+    path::{Path, PathBuf},
+    sync::{Arc, OnceLock},
+    time::Duration,
+};
+
+const RELEASE_BASE: &str = "https://github.com/yt-dlp/yt-dlp/releases/latest/download";
+const MAX_ZIPAPP_BYTES: usize = 32 * 1024 * 1024;
+
+/// How to run a Python zipapp: the launcher and the environment it needs.
+#[derive(Clone)]
+pub struct Launch {
+    pub launcher: PathBuf,
+    pub env: Vec<(String, String)>,
+}
+
+static LAUNCH: OnceLock<Launch> = OnceLock::new();
+
+/// If `program` is the managed Android zipapp, the launcher to run it with.
+pub fn wrap(program: &Path) -> Option<&'static Launch> {
+    let launch = LAUNCH.get()?;
+    (program.file_name().is_some_and(|n| n == "yt-dlp")
+        && program.extension().is_none()
+        && program
+            .components()
+            .any(|c| c.as_os_str() == "youtube-support"))
+    .then_some(launch)
+}
+
+struct NoArgs;
+impl ProviderInvocationHandle for NoArgs {
+    fn args(&self) -> &[OsString] {
+        &[]
+    }
+    fn complete(&mut self) {}
+}
+
+pub struct AndroidYtdlp {
+    root: PathBuf,
+    launch: Launch,
+}
+
+impl AndroidYtdlp {
+    /// `files_dir`: app-private files; `native_dir`: the app's nativeLibraryDir.
+    pub fn new(files_dir: &Path, native_dir: &Path) -> Arc<Self> {
+        let root = files_dir.join("youtube-support");
+        let env = vec![
+            (
+                "PYTHONHOME".into(),
+                files_dir.join("py").display().to_string(),
+            ),
+            ("LD_LIBRARY_PATH".into(), native_dir.display().to_string()),
+            ("HOME".into(), files_dir.join("home").display().to_string()),
+            (
+                "XDG_CACHE_HOME".into(),
+                root.join("cache").display().to_string(),
+            ),
+            (
+                "SSL_CERT_FILE".into(),
+                root.join("cacert.pem").display().to_string(),
+            ),
+            ("PYTHONDONTWRITEBYTECODE".into(), "0".into()),
+        ];
+        let launch = Launch {
+            launcher: native_dir.join("libpylauncher.so"),
+            env,
+        };
+        let _ = LAUNCH.set(launch.clone());
+        Arc::new(Self { root, launch })
+    }
+
+    fn active(&self) -> PathBuf {
+        self.root.join("active/yt-dlp")
+    }
+    fn previous(&self) -> PathBuf {
+        self.root.join("previous/yt-dlp")
+    }
+
+    /// Build a PEM bundle from the system trust store: OpenSSL in CPython does not read it.
+    pub fn ensure_ca_bundle(&self) -> Result<usize, String> {
+        std::fs::create_dir_all(self.root.join("cache")).map_err(|e| e.to_string())?;
+        std::fs::create_dir_all(self.root.join("tmp")).map_err(|e| e.to_string())?;
+        let out = self.root.join("cacert.pem");
+        if out.is_file() {
+            return Ok(0);
+        }
+        let dir = [
+            "/apex/com.android.conscrypt/cacerts",
+            "/system/etc/security/cacerts",
+        ]
+        .into_iter()
+        .find(|d| Path::new(d).is_dir())
+        .ok_or("no system CA directory")?;
+        let mut names: Vec<_> = std::fs::read_dir(dir)
+            .map_err(|e| e.to_string())?
+            .flatten()
+            .map(|e| e.path())
+            .collect();
+        names.sort();
+        let (mut pem, mut n) = (String::new(), 0);
+        for path in names {
+            if let Ok(text) = std::fs::read_to_string(&path) {
+                if let Some(i) = text.find("-----BEGIN CERTIFICATE-----") {
+                    pem.push_str(&text[i..]);
+                    pem.push('\n');
+                    n += 1;
+                }
+            }
+        }
+        std::fs::write(&out, pem).map_err(|e| e.to_string())?;
+        Ok(n)
+    }
+
+    /// Run the zipapp with `--version`; the output must look like a release date version.
+    pub async fn probe(&self, zipapp: &Path) -> Result<String, String> {
+        let mut cmd = tokio::process::Command::new(&self.launch.launcher);
+        // A downloaded program gets only the variables it needs (no inherited app secrets).
+        cmd.env_clear()
+            .arg(zipapp)
+            .arg("--version")
+            .envs(self.launch.env.iter().cloned());
+        cmd.stdin(std::process::Stdio::null()).kill_on_drop(true);
+        let out = tokio::time::timeout(Duration::from_secs(60), cmd.output())
+            .await
+            .map_err(|_| "yt-dlp probe timed out".to_string())?
+            .map_err(|e| format!("yt-dlp probe could not start: {e}"))?;
+        let version = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        let ok = out.status.success() && is_release_version(&version);
+        if ok {
+            Ok(version)
+        } else {
+            Err(format!("yt-dlp probe failed ({})", out.status))
+        }
+    }
+
+    /// Start-up health check: keep the active version if it runs, otherwise roll back.
+    pub async fn health_check(&self) -> Result<String, String> {
+        self.ensure_ca_bundle()?;
+        self.recover_interrupted_swap();
+        if self.active().is_file() {
+            match self.probe(&self.active()).await {
+                Ok(v) => return Ok(v),
+                Err(error) => {
+                    if self.rollback().is_ok() {
+                        return self
+                            .probe(&self.active())
+                            .await
+                            .map_err(|e| format!("{error}; after rollback: {e}"));
+                    }
+                    return Err(error);
+                }
+            }
+        }
+        Err("no yt-dlp installed yet".into())
+    }
+
+    /// An update interrupted between "active -> previous" and "staging -> active" leaves no active
+    /// slot; bring the previous version back so the app is never stranded without a working one.
+    pub fn recover_interrupted_swap(&self) {
+        if !self.active().is_file() && self.previous().is_file() {
+            let _ = std::fs::remove_dir_all(self.root.join("active"));
+            let _ = std::fs::rename(self.root.join("previous"), self.root.join("active"));
+        }
+    }
+
+    /// The stored program still has the hash recorded when it was installed.
+    fn active_matches_sidecar(&self) -> bool {
+        let Ok(bytes) = std::fs::read(self.active()) else {
+            return false;
+        };
+        let want = std::fs::read_to_string(self.root.join("active/sha256")).unwrap_or_default();
+        format!("{:x}", Sha256::digest(&bytes)) == want.trim()
+    }
+
+    /// Hashes of releases that failed their probe: never reinstalled automatically.
+    fn rejected_hashes(&self) -> Vec<String> {
+        std::fs::read_to_string(self.root.join("rejected-hashes"))
+            .map(|text| text.lines().map(str::to_owned).collect())
+            .unwrap_or_default()
+    }
+
+    fn quarantine(&self, hash: &str) {
+        let mut all = self.rejected_hashes();
+        if !all.iter().any(|h| h == hash) {
+            all.push(hash.to_owned());
+            let _ = std::fs::write(self.root.join("rejected-hashes"), all.join("\n"));
+        }
+    }
+
+    pub fn rollback(&self) -> Result<(), String> {
+        // Remember what is being rolled back so the updater does not immediately reinstall it.
+        if let Ok(hash) = std::fs::read_to_string(self.root.join("active/sha256")) {
+            self.quarantine(hash.trim());
+        }
+        if !self.previous().is_file() {
+            return Err("no previous yt-dlp to roll back to".into());
+        }
+        let bad = self.root.join("rejected");
+        let _ = std::fs::remove_dir_all(&bad);
+        std::fs::rename(self.root.join("active"), &bad).map_err(|e| e.to_string())?;
+        std::fs::rename(self.root.join("previous"), self.root.join("active"))
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    /// Download the latest release, verify it, probe it and activate it (keeping the old one).
+    /// Returns the activated version, or `None` when already current.
+    pub async fn update(&self, client: &reqwest::Client) -> Result<Option<String>, String> {
+        self.ensure_ca_bundle()?;
+        let sums = client
+            .get(format!("{RELEASE_BASE}/SHA2-256SUMS"))
+            .send()
+            .await
+            .and_then(|r| r.error_for_status())
+            .map_err(|e| format!("yt-dlp checksum list: {e}"))?
+            .text()
+            .await
+            .map_err(|e| e.to_string())?;
+        let want = parse_sums(&sums, "yt-dlp").ok_or("yt-dlp missing from SHA2-256SUMS")?;
+        let current = std::fs::read_to_string(self.root.join("active/sha256")).unwrap_or_default();
+        if current.trim() == want && self.active_matches_sidecar() {
+            return Ok(None);
+        }
+        if self.rejected_hashes().iter().any(|h| *h == want) {
+            return Ok(None); // this exact release already failed here; wait for a newer one
+        }
+        let mut response = client
+            .get(format!("{RELEASE_BASE}/yt-dlp"))
+            .send()
+            .await
+            .and_then(|r| r.error_for_status())
+            .map_err(|e| format!("yt-dlp download: {e}"))?;
+        if response
+            .content_length()
+            .is_some_and(|n| n as usize > MAX_ZIPAPP_BYTES)
+        {
+            return Err("yt-dlp download is unexpectedly large".into());
+        }
+        // Bounded while streaming: an endless or oversized body is cut off, never buffered whole.
+        let mut bytes: Vec<u8> = Vec::new();
+        while let Some(chunk) = response.chunk().await.map_err(|e| e.to_string())? {
+            if bytes.len() + chunk.len() > MAX_ZIPAPP_BYTES {
+                return Err("yt-dlp download is unexpectedly large".into());
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        let got = format!("{:x}", Sha256::digest(&bytes));
+        if got != want {
+            return Err("yt-dlp checksum mismatch".into());
+        }
+        let staging = self.root.join("staging");
+        let _ = std::fs::remove_dir_all(&staging);
+        std::fs::create_dir_all(&staging).map_err(|e| e.to_string())?;
+        std::fs::write(staging.join("yt-dlp"), &bytes).map_err(|e| e.to_string())?;
+        std::fs::write(staging.join("sha256"), &got).map_err(|e| e.to_string())?;
+        let version = match self.probe(&staging.join("yt-dlp")).await {
+            Ok(version) => version,
+            Err(error) => {
+                self.quarantine(&got);
+                let _ = std::fs::remove_dir_all(&staging);
+                return Err(error);
+            }
+        };
+        std::fs::write(staging.join("version"), &version).map_err(|e| e.to_string())?;
+        let (active, previous) = (self.root.join("active"), self.root.join("previous"));
+        let _ = std::fs::remove_dir_all(&previous);
+        if active.is_dir() {
+            std::fs::rename(&active, &previous).map_err(|e| e.to_string())?;
+        }
+        if let Err(e) = std::fs::rename(&staging, &active) {
+            let _ = std::fs::rename(&previous, &active);
+            return Err(e.to_string());
+        }
+        Ok(Some(version))
+    }
+}
+
+/// `YYYY.MM.DD` optionally followed by `.N` build parts (what yt-dlp prints), not "........".
+fn is_release_version(version: &str) -> bool {
+    let mut parts = version.split('.');
+    let year_ok = parts
+        .next()
+        .is_some_and(|y| y.len() == 4 && y.bytes().all(|b| b.is_ascii_digit()));
+    let month_ok = parts
+        .next()
+        .is_some_and(|m| m.len() == 2 && m.bytes().all(|b| b.is_ascii_digit()));
+    let day_ok = parts
+        .next()
+        .is_some_and(|d| d.len() == 2 && d.bytes().all(|b| b.is_ascii_digit()));
+    let rest_ok =
+        parts.all(|r| !r.is_empty() && r.len() <= 8 && r.bytes().all(|b| b.is_ascii_digit()));
+    year_ok && month_ok && day_ok && rest_ok
+}
+
+fn parse_sums(sums: &str, name: &str) -> Option<String> {
+    sums.lines().find_map(|line| {
+        let (hash, file) = line.split_once(char::is_whitespace)?;
+        (file.trim().trim_start_matches('*') == name).then(|| hash.to_ascii_lowercase())
+    })
+}
+
+#[async_trait]
+impl ManagedYoutube for AndroidYtdlp {
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+    fn active_executable(&self) -> PathBuf {
+        self.active()
+    }
+    fn helper_temp_root(&self) -> PathBuf {
+        self.root.join("tmp")
+    }
+    fn provider_assets_incomplete(&self) -> bool {
+        false
+    }
+    async fn provider_invocation(&self) -> Result<ProviderInvocation, String> {
+        Ok(Box::new(NoArgs))
+    }
+    async fn playback_provider_invocation(
+        &self,
+        _deadline: tokio::time::Instant,
+        _cancel: tokio::sync::watch::Receiver<bool>,
+        _trace: Option<TraceHandle>,
+    ) -> Result<ProviderInvocation, String> {
+        Ok(Box::new(NoArgs))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_interrupted_swap_is_recovered_and_a_rolled_back_release_is_quarantined() {
+        let dir = std::env::temp_dir().join(format!("burrata-ytdlp-swap-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (files, native) = (dir.join("files"), dir.join("native"));
+        std::fs::create_dir_all(&native).unwrap();
+        let manager = AndroidYtdlp::new(&files, &native);
+        // Interrupted: only `previous` exists.
+        std::fs::create_dir_all(manager.root.join("previous")).unwrap();
+        std::fs::write(manager.root.join("previous/yt-dlp"), b"old").unwrap();
+        manager.recover_interrupted_swap();
+        assert!(manager.active().is_file());
+        assert!(!manager.root.join("previous").exists());
+        // Rolling back records the rejected hash.
+        std::fs::write(manager.root.join("active/sha256"), "abc123").unwrap();
+        std::fs::create_dir_all(manager.root.join("previous")).unwrap();
+        std::fs::write(manager.root.join("previous/yt-dlp"), b"older").unwrap();
+        manager.rollback().unwrap();
+        assert_eq!(manager.rejected_hashes(), vec!["abc123".to_string()]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn version_check_rejects_dots_and_garbage() {
+        assert!(is_release_version("2026.12.06"));
+        assert!(is_release_version("2026.12.06.233141"));
+        assert!(!is_release_version("........"));
+        assert!(!is_release_version("26.12.6"));
+        assert!(!is_release_version("2026.12.06 extra"));
+    }
+
+    #[test]
+    fn parses_checksum_lines() {
+        let sums = "AA11  yt-dlp_linux\nbb22 *yt-dlp\ncc33  yt-dlp.exe\n";
+        assert_eq!(parse_sums(sums, "yt-dlp").as_deref(), Some("bb22"));
+        assert_eq!(parse_sums(sums, "missing"), None);
+    }
+
+    /// Host stand-in for the Android launcher: /bin/sh runs a script that plays the zipapp.
+    fn fixture(dir: &Path) -> Arc<AndroidYtdlp> {
+        let root = dir.join("youtube-support");
+        let launch = Launch {
+            launcher: PathBuf::from("/bin/sh"),
+            env: vec![],
+        };
+        Arc::new(AndroidYtdlp { root, launch })
+    }
+
+    fn install(manager: &AndroidYtdlp, slot: &str, body: &str) {
+        let slot = manager.root.join(slot);
+        std::fs::create_dir_all(&slot).unwrap();
+        std::fs::write(slot.join("yt-dlp"), body).unwrap();
+    }
+
+    #[tokio::test]
+    async fn health_check_keeps_a_working_version() {
+        let dir = tempfile::tempdir().unwrap();
+        let m = fixture(dir.path());
+        install(&m, "active", "echo 2026.12.06");
+        // ensure_ca_bundle needs a system store; the host has none of the Android paths.
+        std::fs::create_dir_all(m.root.join("cache")).unwrap();
+        std::fs::write(m.root.join("cacert.pem"), "").unwrap();
+        assert_eq!(m.health_check().await.unwrap(), "2026.12.06");
+    }
+
+    #[tokio::test]
+    async fn health_check_rolls_back_a_broken_active_version() {
+        let dir = tempfile::tempdir().unwrap();
+        let m = fixture(dir.path());
+        install(&m, "active", "exit 3");
+        install(&m, "previous", "echo 2026.10.26");
+        std::fs::create_dir_all(m.root.join("cache")).unwrap();
+        std::fs::write(m.root.join("cacert.pem"), "").unwrap();
+        assert_eq!(m.health_check().await.unwrap(), "2026.10.26");
+        assert!(m.active().is_file());
+        assert!(!m.previous().exists());
+    }
+
+    #[tokio::test]
+    async fn probe_rejects_non_version_output() {
+        let dir = tempfile::tempdir().unwrap();
+        let m = fixture(dir.path());
+        install(&m, "active", "echo hello");
+        assert!(m.probe(&m.active()).await.is_err());
+    }
+
+    #[test]
+    fn wrap_matches_only_the_managed_zipapp_once_registered() {
+        let launch = Launch {
+            launcher: PathBuf::from("/native/libpylauncher.so"),
+            env: vec![],
+        };
+        let _ = LAUNCH.set(launch);
+        assert!(wrap(Path::new("/files/youtube-support/active/yt-dlp")).is_some());
+        assert!(wrap(Path::new("/usr/bin/yt-dlp")).is_none());
+        assert!(wrap(Path::new("/files/youtube-support/active/yt-dlp.exe")).is_none());
+    }
+}

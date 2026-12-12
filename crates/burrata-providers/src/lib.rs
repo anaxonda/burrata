@@ -82,6 +82,7 @@ pub mod acoustid_verification;
 pub mod acquisition;
 pub mod acquisition_host;
 pub mod album_excerpt_audio;
+pub mod android_ytdlp;
 pub mod audio_recognition;
 pub mod automation_resolve;
 pub mod bandcamp_fallback;
