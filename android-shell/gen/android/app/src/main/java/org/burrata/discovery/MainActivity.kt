@@ -94,22 +94,17 @@ class MainActivity : TauriActivity() {
   }
 
   /** Back from a remote server's first screen returns to this phone. */
-  private var lastBackAt = 0L
-
-  override fun onBackPressed() {
+  /**
+   * Back. With targetSdk 36 the system's predictive Back finishes the activity unless a dispatcher callback
+   * handles it, and finishing ends the app's event loop while playback is still running. The page keeps one
+   * history entry per open sheet and page step; with none left we are at a tab root, where Back sends Burrata
+   * to the background like any music app (playback and the foreground service continue).
+   */
+  private fun handleBack() {
     val view = webView
     if (remoteOrigin != null && view != null && !view.canGoBack()) { leaveRemote(); return }
-    // The page keeps one history entry per open sheet and page step; with none left we are at a tab root,
-    // where a second Back within two seconds is needed to leave the app.
-    if (view != null && !view.canGoBack()) {
-      val now = android.os.SystemClock.elapsedRealtime()
-      if (now - lastBackAt > 2000) {
-        lastBackAt = now
-        android.widget.Toast.makeText(this, "Press Back again to exit", android.widget.Toast.LENGTH_SHORT).show()
-        return
-      }
-    }
-    super.onBackPressed()
+    if (view != null && view.canGoBack()) { view.goBack(); return }
+    moveTaskToBack(true)
   }
 
   private fun leaveRemote() {
@@ -244,6 +239,10 @@ class MainActivity : TauriActivity() {
     java.io.File(filesDir, "remote-origin").delete() // a remote session never survives a restart
     extractPythonBundle()
     super.onCreate(savedInstanceState)
+    // Added after the framework's own callbacks so it runs first.
+    onBackPressedDispatcher.addCallback(this, object : androidx.activity.OnBackPressedCallback(true) {
+      override fun handleOnBackPressed() = handleBack()
+    })
     if (android.os.Build.VERSION.SDK_INT >= 33 &&
       checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED
     ) requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 1)

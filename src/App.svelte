@@ -220,6 +220,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import NetworkShareSettings from "./NetworkShareSettings.svelte";
   import AndroidRemoteConnect from "./AndroidRemoteConnect.svelte";
   import { inAndroidApp, remoteConnectAvailable } from "./lib/android-app";
+  import SettingsIcon from "./SettingsIcon.svelte";
   import { requestBatteryExemptionIfNeeded } from "./lib/android-folder";
   import ShareIndicator from "./ShareIndicator.svelte";
   import PartyKiosk from "./PartyKiosk.svelte";
@@ -10756,14 +10757,14 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       {#if phone && phoneRoot}
         <div class="phone-library-heading">
           <h1>{phoneHomeShown ? "Library" : sections[phoneRoot]}</h1>
-          {#if phoneHomeShown}<button type="button" class="phone-home-settings" aria-label="Library settings" onclick={() => void phoneSettings()}>⚙</button>{/if}
+          {#if phoneHomeShown}<button type="button" class="phone-home-settings" aria-label="Library settings" onclick={() => void phoneSettings()}><SettingsIcon size={22} /></button>{/if}
         </div>
       {:else if playlistHeroVisible && !phone}<h1 class="playlist-heading-label">{pageHeading}</h1>
       {:else}<div><div class="eyebrow">DISCOVER · AUDITION · COLLECT</div><h1>{phone && phonePage && !showQueue ? phonePage.label : pageHeading}</h1></div>
       <div class="header-actions">
         {#if capabilities().tauri || (capabilities().web && !capabilities().guest)}<ShareIndicator bind:this={shareIndicator} onMode={mode => sharing = mode} />
         {/if}
-        {#if phoneHomeShown}<button aria-label="Library settings" onclick={() => void phoneSettings()}>⚙</button>{/if}
+        {#if phoneHomeShown}<button aria-label="Library settings" onclick={() => void phoneSettings()}><SettingsIcon size={22} /></button>{/if}
         {#if kioskOpen && (capabilities().tauri || (capabilities().web && !capabilities().guest))}<PartyKiosk onclose={() => { location.hash = ""; }} />{/if}
         {#if busy}<span class="busy">Working…</span>{/if}{#if !phone && view !== "directory-browser" && view !== "artist" && view !== "settings" && !searchRelease && !phoneHomeShown}<button
           class="header-new-playlist" aria-label="New playlist" title="New playlist"

@@ -311,13 +311,25 @@ pub fn run() {
                     let _ = std::fs::write(diag::files_dir().join("startup-error.txt"), e);
                 }
             });
-            if cfg!(debug_assertions) {
+            // Diagnostics (a tone, network probes) run only when asked for: debug builds with this marker file.
+            if cfg!(debug_assertions) && diag::files_dir().join("run-diagnostics").exists() {
                 runtime().spawn(async {
                     let _ = diag::run_all().await;
                 });
             }
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("error while running Burrata");
+        .build(tauri::generate_context!())
+        .expect("error while building Burrata")
+        .run(|_app, event| {
+            // The activity is gone (swiped away from recents or killed): the event loop is about to call
+            // `std::process::exit`, whose C++ static destructors crash (SIGSEGV on a destroyed mutex) while
+            // the audio, daemon and child-process threads are still running. End the process directly instead.
+            if matches!(event, tauri::RunEvent::Exit) {
+                #[cfg(target_os = "android")]
+                unsafe {
+                    libc::_exit(0)
+                }
+            }
+        });
 }

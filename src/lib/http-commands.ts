@@ -187,6 +187,12 @@ export const COMMAND_TOOLS: Readonly<Record<string, ToolMapping>> = Object.freez
     // The tool wraps the inspected source in `{candidate}`; the picker reads the candidate itself.
     result: (result) => (result as { candidate?: unknown } | null)?.candidate ?? result,
   },
+  poll_radio_station: { tool: "poll_radio_station", shape: "exact" },
+  identify_radio_station: {
+    tool: "identify_radio_station",
+    shape: "adapted",
+    args: (a) => ({ stationId: a.stationId }),
+  },
   cancel_download: { tool: "cancel_download", shape: "exact" },
   retry_download: { tool: "retry_download", shape: "exact" },
   // The tools wrap the stations in `{stations}`; the UI reads the array.

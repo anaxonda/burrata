@@ -1,4 +1,5 @@
 <script lang="ts">
+  import SettingsIcon from "./SettingsIcon.svelte";
   import { untrack, onMount } from "svelte";
   import PlaylistArtwork from "./PlaylistArtwork.svelte";
   import { searchFold } from "./lib/search-fold";
@@ -435,7 +436,7 @@
       <img class="brand-mark" src={burrataLogo} alt="" width="30" height="30" /><span>burrata</span>
     </div>
     <button type="button" class="header-settings" class:active={view === "settings"} title={settingsBadge ? "Settings: an update is available" : "Settings"} aria-label={settingsBadge ? "Settings, update available" : "Settings"} onclick={() => { onSettings(); closeDrawer(); }}>
-      <span aria-hidden="true">⚙</span>{#if settingsBadge}<span class="settings-badge" aria-hidden="true"></span>{/if}
+      <SettingsIcon size={18} />{#if settingsBadge}<span class="settings-badge" aria-hidden="true"></span>{/if}
     </button>
     {#if onToggleCollapsed || compact}
       <button bind:this={toggleButton} type="button" class="rail-toggle" aria-label={toggleLabel}

@@ -322,7 +322,7 @@ class PlaybackService : Service() {
       PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
     )
     val b = Notification.Builder(this, CHANNEL)
-      .setSmallIcon(android.R.drawable.ic_media_play)
+      .setSmallIcon(R.drawable.ic_stat_burrata)
       .setContentTitle(if (title.isEmpty()) "Burrata" else title)
       .setContentText(if (title.isEmpty()) (if (busy) "Sharing or downloading" else "Nothing playing") else artist)
       .setContentIntent(open)

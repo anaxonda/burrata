@@ -640,6 +640,10 @@
       "reason": "not probed here (network or host state); same shared handler as the daemon",
       "status": "supported"
     },
+    "identify_radio_station": {
+      "reason": "",
+      "status": "supported"
+    },
     "import_local_playlist": {
       "reason": "",
       "status": "supported"
@@ -921,6 +925,10 @@
       "status": "supported"
     },
     "poll_music_search": {
+      "reason": "",
+      "status": "supported"
+    },
+    "poll_radio_station": {
       "reason": "",
       "status": "supported"
     },

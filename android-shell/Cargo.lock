@@ -564,6 +564,7 @@ dependencies = [
  "burrata-providers",
  "burrata-service",
  "cpal",
+ "libc",
  "log",
  "reqwest 0.12.28",
  "serde",
