@@ -2199,7 +2199,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     artistScrollRestore = { top };
   }
   let artistSection = $state<"overview" | "releases" | "tracks" | "collaborations" | "local" | "history">("overview");
-  type Route = { phoneListing?: Section; radioStationId?: string; settingsCategory?: SettingsCategory; libraryBrowser?: LibraryBrowserState; searchReleaseSnapshotKey?:string|null; searchNavigationSnapshotKey?:string|null; nativeArtistSnapshotKey?:string|null; spotifyNavigationSnapshotKey?:string|null; directorySnapshot?: DirectoryBrowserSnapshot; directoryLocation?: {rootId:string;relativePath:string}|null; view: View; collectionId: string; provider: string; genreUrl: string; query: string; filter: string; localFilter: "all" | "local" | "not-local" | "missing"; sort: string; descending: boolean; librarySource: string; searchCategory: string; searchMode: typeof searchMode; importId?: string; artistName: string; artistRef: ArtistRef | null; linkedArtistRefs?: readonly ArtistRef[]; artistProviderOnly?: boolean; artistTrack: Track | null; artistSection: typeof artistSection; artistScroll: number; loadedTrackCount?:number; durationMinimum?:string; durationMaximum?:string; spotifyArtistId?:string; spotifyAlbumId?:string; spotifyArtistSearchFallback?: SpotifyArtistSearchFallback | null; remoteOwner?:string; remotePlaylistUrl?:string; chartId?: string; historyQuery?: string; historyProvider?: string; historyStationId?: string; historyFrom?: string; historyTo?: string; historyOrder?: string; historySortField?: TrackSortField; historySortDirection?: SortDirection; historyMinDuration?: string; historyMaxDuration?: string; historyDownloadAvailability?: "all" | "downloaded" | "not-downloaded"; historyLoadedCount?: number; historyScroll?: number; historyFocusedSessionId?: string | null; focusedPlaylistRowKey?: string | null; selected: Track | null; scroll: number };
+  type Route = { phoneHome?: boolean; phoneListing?: Section; radioStationId?: string; settingsCategory?: SettingsCategory; libraryBrowser?: LibraryBrowserState; searchReleaseSnapshotKey?:string|null; searchNavigationSnapshotKey?:string|null; nativeArtistSnapshotKey?:string|null; spotifyNavigationSnapshotKey?:string|null; directorySnapshot?: DirectoryBrowserSnapshot; directoryLocation?: {rootId:string;relativePath:string}|null; view: View; collectionId: string; provider: string; genreUrl: string; query: string; filter: string; localFilter: "all" | "local" | "not-local" | "missing"; sort: string; descending: boolean; librarySource: string; searchCategory: string; searchMode: typeof searchMode; importId?: string; artistName: string; artistRef: ArtistRef | null; linkedArtistRefs?: readonly ArtistRef[]; artistProviderOnly?: boolean; artistTrack: Track | null; artistSection: typeof artistSection; artistScroll: number; loadedTrackCount?:number; durationMinimum?:string; durationMaximum?:string; spotifyArtistId?:string; spotifyAlbumId?:string; spotifyArtistSearchFallback?: SpotifyArtistSearchFallback | null; remoteOwner?:string; remotePlaylistUrl?:string; chartId?: string; historyQuery?: string; historyProvider?: string; historyStationId?: string; historyFrom?: string; historyTo?: string; historyOrder?: string; historySortField?: TrackSortField; historySortDirection?: SortDirection; historyMinDuration?: string; historyMaxDuration?: string; historyDownloadAvailability?: "all" | "downloaded" | "not-downloaded"; historyLoadedCount?: number; historyScroll?: number; historyFocusedSessionId?: string | null; focusedPlaylistRowKey?: string | null; selected: Track | null; scroll: number };
   type WorkspaceTabState = {
     route: Route;
     back: Route[];
@@ -3722,7 +3722,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       ? `music video version · ${time(seconds)}` : undefined;
   });
   function captureRoute(): Route {
-    return { phoneListing: phone ? phoneListing : undefined, radioStationId: view === "radio" ? selectedRadioStationId : undefined, settingsCategory: view === "settings" ? settingsCategory : undefined, libraryBrowser: { ...libraryBrowser }, searchReleaseSnapshotKey:view === "search" && searchRelease ? captureSearchRelease() : null, searchNavigationSnapshotKey:view === "search" && !searchRelease ? searchComponent?.captureNavigationSnapshot(`route-search:${++navigationSnapshotSequence}`) : null, nativeArtistSnapshotKey:view === "artist" && !spotifyArtistId && !spotifyAlbumId ? nativeArtistComponent?.captureNavigationSnapshot(`route-catalog:${++navigationSnapshotSequence}`) : null, spotifyNavigationSnapshotKey:view === "artist" && (spotifyArtistId || spotifyAlbumId) ? spotifyArtistComponent?.captureNavigationSnapshot(`route-artist:${++navigationSnapshotSequence}`) : null, directorySnapshot:view === "directory-browser" ? directoryBrowser?.getSnapshot() : undefined, directoryLocation:directoryLocation ? {...directoryLocation}:null, view, collectionId, provider, genreUrl, query, filter, localFilter, sort, descending, librarySource, searchCategory, searchMode, importId: view === "charts" ? activeBrowserImport?.id : undefined, artistName: activeArtistName, artistRef: activeArtistRef, linkedArtistRefs, artistProviderOnly, artistTrack: activeArtistTrack, artistSection, artistScroll, loadedTrackCount:tracks.length,durationMinimum,durationMaximum,spotifyArtistId, spotifyAlbumId, spotifyArtistSearchFallback, remoteOwner, remotePlaylistUrl, chartId: view === "charts" ? chart?.id : undefined, historyQuery, historyProvider, historyStationId, historyFrom, historyTo, historyOrder, historySortField, historySortDirection, historyMinDuration, historyMaxDuration, historyDownloadAvailability, historyLoadedCount: view === "history" ? historyItems.length : undefined, historyScroll: view === "history" ? historyScroll : undefined, historyFocusedSessionId, focusedPlaylistRowKey, selected, scroll: table?.scrollTop ?? 0 };
+    return { phoneHome: phone ? phoneHome : undefined, phoneListing: phone ? phoneListing : undefined, radioStationId: view === "radio" ? selectedRadioStationId : undefined, settingsCategory: view === "settings" ? settingsCategory : undefined, libraryBrowser: { ...libraryBrowser }, searchReleaseSnapshotKey:view === "search" && searchRelease ? captureSearchRelease() : null, searchNavigationSnapshotKey:view === "search" && !searchRelease ? searchComponent?.captureNavigationSnapshot(`route-search:${++navigationSnapshotSequence}`) : null, nativeArtistSnapshotKey:view === "artist" && !spotifyArtistId && !spotifyAlbumId ? nativeArtistComponent?.captureNavigationSnapshot(`route-catalog:${++navigationSnapshotSequence}`) : null, spotifyNavigationSnapshotKey:view === "artist" && (spotifyArtistId || spotifyAlbumId) ? spotifyArtistComponent?.captureNavigationSnapshot(`route-artist:${++navigationSnapshotSequence}`) : null, directorySnapshot:view === "directory-browser" ? directoryBrowser?.getSnapshot() : undefined, directoryLocation:directoryLocation ? {...directoryLocation}:null, view, collectionId, provider, genreUrl, query, filter, localFilter, sort, descending, librarySource, searchCategory, searchMode, importId: view === "charts" ? activeBrowserImport?.id : undefined, artistName: activeArtistName, artistRef: activeArtistRef, linkedArtistRefs, artistProviderOnly, artistTrack: activeArtistTrack, artistSection, artistScroll, loadedTrackCount:tracks.length,durationMinimum,durationMaximum,spotifyArtistId, spotifyAlbumId, spotifyArtistSearchFallback, remoteOwner, remotePlaylistUrl, chartId: view === "charts" ? chart?.id : undefined, historyQuery, historyProvider, historyStationId, historyFrom, historyTo, historyOrder, historySortField, historySortDirection, historyMinDuration, historyMaxDuration, historyDownloadAvailability, historyLoadedCount: view === "history" ? historyItems.length : undefined, historyScroll: view === "history" ? historyScroll : undefined, historyFocusedSessionId, focusedPlaylistRowKey, selected, scroll: table?.scrollTop ?? 0 };
   }
   function rememberRoute(overrides: Partial<Route> = {}) {
     routeRestorationEpoch++; restoringRoute = false; restoringNativeArtistSnapshot = false;
@@ -3822,7 +3822,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
         activeBrowserImport = null;
         chart = null;
       }
-      if (phone) phoneListing = route.phoneListing ?? "tracks";
+      if (phone) { phoneListing = route.phoneListing ?? "tracks"; phoneHome = route.phoneHome ?? false; }
       if (route.radioStationId !== undefined) selectedRadioStationId = route.radioStationId;
       if (route.settingsCategory) settingsCategory = route.settingsCategory;
       spotifyNavigationSnapshotKey = route.spotifyNavigationSnapshotKey ?? null;
@@ -10279,6 +10279,8 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
   // Playlists and stations share the library route with Tracks. Keep the displayed
   // list in history, independently of the last choice in the dropdown.
   let phoneListing = $state<Section>("tracks");
+  /** Phone Library tab: the section list is the tab's first page; sections open above it. The section underneath stays mounted, so its scroll is kept. */
+  let phoneHome = $state(true);
   let pinPage = $state<PhoneTab | null>(null);
   let shareIndicator = $state<ReturnType<typeof ShareIndicator>>();
   let sharing = $state<"off" | "sharing" | "party">("off");
@@ -10301,6 +10303,17 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     }
     return null;
   });
+  const phoneHomeShown = $derived(phone && phoneHome && phoneRoot !== null);
+  $effect(() => { if (phone && phoneHome && phoneRoot === null && !restoringRoute) untrack(() => { phoneHome = false; }); });
+  const phoneSectionIcons: Record<Section, string> = { playlists: "☰", artists: "♪", albums: "◫", tracks: "♫", radio: "◉", downloaded: "⤓", notes: "✎", bookmarks: "⚑", history: "◷", folders: "▤" };
+  /** Open a section from the Library list; Back returns to the list. */
+  async function openHomeSection(id: Section) {
+    if (id === "downloaded" && webDownloads) { openPlayerPanel("downloads"); return; }
+    const home = captureRoute();
+    const before = backRoutes;
+    await openSection(id, true);
+    backRoutes = [...before.slice(-99), home]; forwardRoutes = [];
+  }
   const phonePage = $derived.by((): PhoneTab | null => {
     if (showQueue) return { id: "queue", label: "Queue" };
     if (phoneRoot) return { id: phoneRoot, label: sections[phoneRoot] };
@@ -10318,7 +10331,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     phoneTabs = next;
     savePreference(tabKey, JSON.stringify(next));
   }
-  function requestPin() { if (phone && phonePage) pinPage = phonePage; }
+  function requestPin() { if (phone && phonePage && !phoneHomeShown) pinPage = phonePage; }
   async function openSection(id: Section, remember = true) {
     if (id === "downloaded" && webDownloads) {
       openPlayerPanel("downloads");
@@ -10340,6 +10353,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       if (libraryBrowser.tab !== tab || libraryBrowser.entity) switchLibraryTab(tab);
       phoneListing = id;
     }
+    if (phone) phoneHome = false;
   }
   const launchedOnPhone = isPhone();
   let initializedPhone = false;
@@ -10351,7 +10365,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       if (!capabilities().guest && !webDownloads) void refreshJobs(true);
       phoneSection = readSection();
       if (launchedOnPhone && !backRoutes.length && view === "library" && !libraryBrowser.entity && libraryBrowser.tab === "tracks") {
-        void openSection(phoneSection, false).then(() => { backRoutes = []; });
+        void openSection(phoneSection, false).then(() => { backRoutes = []; phoneHome = true; });
       }
     });
   });
@@ -10412,6 +10426,8 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     }
     if (tab === leaving) {
       if (wasOpen && phoneTab === tab) return;
+      // Tapping Library inside a section returns to the section list; the section keeps its place underneath.
+      if (tab === "library" && phoneRoot !== null && !phoneHome) { backRoutes = []; forwardRoutes = []; phoneHome = true; return; }
       // Tapping the active tab scrolls it to the top; already at the top, it returns to the tab's first page.
       if (phoneTab === tab && scrollPhoneTabToTop()) return;
       if (!backRoutes.length && (tab === "search" || phoneRoot === phoneSection)) return;
@@ -10427,7 +10443,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       }
       backRoutes = []; forwardRoutes = [];
     }
-    if (tab === "library") await openSection(phoneSection, false);
+    if (tab === "library") { await openSection(phoneSection, false); phoneHome = true; }
     else if (view !== tab) await navigate(tab, false);
     // A tab's first page has nothing behind it: back never leaves for another tab.
     if (!restoringRoute) { backRoutes = []; forwardRoutes = []; }
@@ -10621,35 +10637,27 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
         onSelect={id => void switchWorkspaceTab(id)} onClose={id => void closeWorkspaceTab(id)} onNew={() => void createWorkspaceTab()} />
     {/if}
     {#key activeWorkspaceTab}
-    <header class:compact-playlist-heading={playlistHeroVisible && !phone} use:touchGestures={{ accepts: () => phone && Boolean(phonePage), onLongPress: requestPin }}>
+    <header class:compact-playlist-heading={playlistHeroVisible && !phone} class:phone-home-header={phoneHomeShown} use:touchGestures={{ accepts: () => phone && Boolean(phonePage) && !phoneHomeShown, onLongPress: requestPin }}>
       <div class="navigation-controls"><button aria-label="Go back" disabled={restoringRoute || !backRoutes.length} onclick={() => void travelRoute("back")}>←</button><button aria-label="Go forward" disabled={restoringRoute || !forwardRoutes.length} onclick={() => void travelRoute("forward")}>→</button>
         {#if workspaceTabs.length === 1}<button type="button" class="open-workspace-tab" aria-label="New tab" title="New tab" disabled={restoringRoute} onclick={() => void createWorkspaceTab()}>＋</button>{/if}
       </div>
       {#if phone && phoneRoot}
         <div class="phone-library-heading">
-          <h1>{sections[phoneRoot]} ▾</h1>
-          <select aria-label="Library section" value={phoneRoot} onchange={event => {
-            const section = event.currentTarget.value as Section;
-            if (section === "downloaded" && webDownloads) event.currentTarget.value = phoneRoot!;
-            void openSection(section);
-          }}>
-            {#each sectionIds as id}
-              <option value={id}>{sections[id]}{id === "downloaded" && runningDownloads ? " · " + runningDownloads + " running" : ""}{id === "downloaded" && failedDownloads.length ? " · " + failedDownloads.length + " failed" : ""}</option>
-            {/each}
-          </select>
+          <h1>{phoneHomeShown ? "Library" : sections[phoneRoot]}</h1>
+          {#if phoneHomeShown}<button type="button" class="phone-home-settings" aria-label="Library settings" onclick={() => void phoneSettings()}>⚙</button>{/if}
         </div>
       {:else if playlistHeroVisible && !phone}<h1 class="playlist-heading-label">{pageHeading}</h1>
       {:else}<div><div class="eyebrow">DISCOVER · AUDITION · COLLECT</div><h1>{phone && phonePage && !showQueue ? phonePage.label : pageHeading}</h1></div>
       <div class="header-actions">
         {#if capabilities().tauri || (capabilities().web && !capabilities().guest)}<ShareIndicator bind:this={shareIndicator} onMode={mode => sharing = mode} />
         {/if}
-        {#if phone && phoneRoot}<button aria-label="Library settings" onclick={() => void phoneSettings()}>⚙</button>{/if}
+        {#if phoneHomeShown}<button aria-label="Library settings" onclick={() => void phoneSettings()}>⚙</button>{/if}
         {#if kioskOpen && (capabilities().tauri || (capabilities().web && !capabilities().guest))}<PartyKiosk onclose={() => { location.hash = ""; }} />{/if}
-        {#if busy}<span class="busy">Working…</span>{/if}{#if view !== "directory-browser" && view !== "artist" && view !== "settings" && !searchRelease}<button
+        {#if busy}<span class="busy">Working…</span>{/if}{#if view !== "directory-browser" && view !== "artist" && view !== "settings" && !searchRelease && !phoneHomeShown}<button
           class="header-new-playlist" aria-label="New playlist" title="New playlist"
           onclick={() => void createNewPlaylist()}><span class="header-new-playlist-label">＋ New playlist</span><span class="header-new-playlist-compact" aria-hidden="true">♫＋</span></button
         >{/if}
-        {#if view === "library" && (!phone || phoneRoot === "tracks")}
+        {#if view === "library" && (!phone || (phoneRoot === "tracks" && !phoneHomeShown))}
           <details class="library-tools header-library-tools"><summary class="dropdown-trigger" aria-label="Library options" title="Library options">Library options</summary><div class="dropdown-menu"><button class="dropdown-option" onclick={openPlaylistImport}>Import charts or playlists</button>
             {#if settings.playlistMirroringEnabled === false}
               <button onclick={() => { settingsCategory = "library"; void navigate("settings"); }}>M3U mirroring is off · Settings</button>
@@ -10671,13 +10679,24 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
         {/if}
       </div>
       {/if}
-      {#if phone && trackTools && !showQueue}
+      {#if phone && trackTools && !showQueue && !phoneHomeShown}
         <button type="button" class="phone-tools-open" aria-label="Sort and filter" aria-expanded={phoneToolsOpen} onclick={() => phoneToolsOpen = !phoneToolsOpen}>Filters</button>
       {/if}
-      {#if phone && phonePage && !showQueue}
+      {#if phone && phonePage && !showQueue && !phoneHomeShown}
         <button type="button" aria-label="Page options" aria-haspopup="dialog" onclick={requestPin}>…</button>
       {/if}
     </header>
+    {#if phoneHomeShown}
+      <nav class="phone-library-home" aria-label="Library sections">
+        {#each sectionIds as id (id)}
+          <button type="button" class:last-opened={id === phoneSection} onclick={() => void openHomeSection(id)}>
+            <span class="phone-home-icon" aria-hidden="true">{phoneSectionIcons[id]}</span>
+            <span class="phone-home-name">{sections[id]}{#if id === "downloaded" && (runningDownloads || failedDownloads.length)}<small>{[runningDownloads ? ` · ${runningDownloads} running` : "", failedDownloads.length ? ` · ${failedDownloads.length} failed` : ""].join("")}</small>{/if}</span>
+            <span class="phone-home-chevron" aria-hidden="true">›</span>
+          </button>
+        {/each}
+      </nav>
+    {/if}
     {#if !showFullNowPlaying}{@render notifications(false)}{/if}
     {#if backupHydrationReady && soulseekConfigured}<SoulseekWishlist startupStorage={backupStartupPersistence} visible={showSavedSoulseekSearches} onClose={()=>showSavedSoulseekSearches=false} onReview={async(value)=>{showSavedSoulseekSearches=false;await navigate("search");query=value;catalogSearchSource="soulseek";catalogSearchKind="tracks";catalogSearchRequest++;}} />{/if}
     {#if !desktop()}<div class="banner">
