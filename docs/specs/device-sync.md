@@ -1,206 +1,172 @@
-# Sync with another device
+# Sync with another device ("Your devices")
 
-Status: design approved by the user; implementation in progress on branch `claude-device-sync`.
-Binding for the implementation. Anything marked *Not yet* is described but not built.
+Status: approved by the user; implemented on branch `claude-device-sync`. Sections marked
+*Not yet* are specified but not built (listed in section 11).
 
-## 1. Goals
+## 1. Model in one paragraph
 
-- Two Burrata devices of any type (desktop, Android app with embedded daemon, headless server) keep
-  their library data and, optionally, their source connections in step.
-- Only devices already paired over "Share on network" with an **owner-tier** (`admin`/`manage`
-  paired as owner) token may sync. Party guests, browser guests and read/control tokens never can.
-- Started from Settings -> Share on network -> "Sync with another device". Both users confirm.
-  Afterwards sync is continuous: whenever both devices are online, with catch-up on reconnect.
-- Turning sync off on either side stops it. Nothing is deleted on unlink.
-- Later (not now): replace the device pair with an account. The data model is therefore keyed by an
-  opaque **sync peer id** (today: the peer's device id) and every record carries an **origin id**
-  (today: the device id). An account integration only swaps what those two ids resolve to; record
-  keys, clocks and tombstones are unchanged.
+All of one owner's devices form **one sync group** ("Your devices"). A device joins from any
+member (confirmed on both devices) and thereby joins the whole group, hubs included. Any device can
+be a **hub** (in practice an always-on headless server): it holds a full replica, so devices that
+are never online together still converge through it. Replication is multi-peer and transitive
+(A <-> hub <-> B) using hybrid logical clocks and per-origin version vectors. Deletions sync and sit
+in a 30-day Trash on every device. Everything syncs by default, each category can be switched off
+per device. Connection secrets are sealed end to end for the receiving device; a hub only relays
+them unless its owner opts a specific connection in.
 
-## 2. Categories
+Only **owner-tier** paired devices take part (non-guest token of the manage tier or above, over the
+pinned HTTPS link). Party guests, browser guests, read and control tokens are refused. Plain HTTP is
+never used.
 
-A sync link has a category set chosen at start: `library`, `connections`, or both. The set is the
-intersection both sides accepted; a side may narrow but never widen what the other agreed to.
+## 2. Group, ids and the account path
 
-### 2.1 Library data (`library`)
+- `group id`: random 128-bit id, created when the first link is confirmed, adopted by every device
+  that joins. Stored in `sync_meta.group_id`; carried in `hello`, `request` and device records.
+  A device that already belongs to a different group refuses (`remove it there first`).
+- `device id`: random per-device id (`sync_meta.device_id`); it is the **origin** in every clock.
+- Later (not now): accounts. The account id replaces the group id, device ids stay origins, nothing
+  else in record keys, clocks, tombstones or sealing changes. Keep both opaque.
+- **Leaving / removing.** Turning sync off on a device (`stop_device_sync`) ends that link only;
+  nothing is deleted. *Removing a device from the group* (`removeDevice`) writes a tombstone of its
+  device record and of every secret sealed for it; this replicates, each member stops its link with
+  that device and refuses its exchanges. Its "group key" is its sync key pair: it is no longer
+  sealed to, and removal is how that key is revoked. Data already on the removed device is not
+  touched. (A device can rejoin later through a normal confirmed request.)
+- Devices relay for each other: the group is a connected graph of links, not necessarily a star. A
+  device joined through a phone receives the hub's data through the phone and vice versa; a hub only
+  makes this always-available.
 
-| Record kind | Key | Notes |
+## 3. Categories (all on by default, each toggleable per device)
+
+| Category | Records | Notes |
 |---|---|---|
-| `setting` | settings key | Only the allow-list in section 4.3. Never audio device, paths, window, tab bar, anything secret. |
-| `bookmark` | bookmark id | Name, note, position, track snapshot. |
-| `note` | `kind/target_key` | Artist, album, track, playlist notes. Playlist-entry notes use `playlist_entry` with the **entry id** in the key (section 4.2). |
-| `playlist` | playlist id | Name. Tombstone = deleted. |
-| `playlist_entry` | `playlist id / entry id` | Track snapshot + position key. |
-| `saved_entity` | entity id | Saved album or artist. |
-| `saved_track` | track id | Track snapshot (in library). |
+| `library` | playlists + entries (order, entry notes), saved albums/artists, custom radio stations, bookmarks, notes | |
+| `history` | play history | category and kind slot exist; the adapter is *not yet* built (history lives in the engine crate) |
+| `settings` | shared settings | only the allow-list `SYNCED_SETTING_KEYS`; never audio device, paths, window, tab bar, secrets |
+| `connections` | sealed connection secrets | section 7; YouTube is never included |
 
-*Not yet:* custom radio stations and play history adapters (the engine supports them as ordinary
-record kinds; they need an adapter each, see section 9).
+A link carries the **intersection** of what both owners kept on: the requester proposes, the accepting
+device may narrow (`accept` with `categories`). A device never receives categories it switched off,
+and ops of an unagreed category are dropped on receipt. Device records (public key, name, hub flag)
+travel on any link.
 
-Downloaded files are **not copied**. A synced track carries its metadata and `origin` (the device that
-owns a local file, when the track has one). The receiving device shows "on <device>" and streams from
-that device over the existing pairing link when reachable; the user can download it there one by one.
-(*Not yet:* the "on <device>" UI row and stream proxy; the record already carries `fileOn`.)
+Downloaded files are **not copied**. A synced track from a file on another device shows "on <device>"
+and streams from it over the pairing link when reachable; downloadable one by one (*Not yet*: the
+"on <device>" row and the stream proxy; sync already carries the track metadata).
 
-### 2.2 Connections (`connections`)
+## 4. Link establishment (both humans confirm)
 
-| Source | What is sent | What the receiver does |
-|---|---|---|
-| Jellyfin | server URL, user, existing token | If the user is admin, create an API key named `Burrata <device>` via `POST /Auth/Keys` and store **that new key** locally. Otherwise copy the token and show a clear note ("copied the sender's sign-in; sign in again here to get your own"). |
-| Navidrome (Subsonic) | server URL, user, token+salt | Create a new per-device sign-in from the sender's credentials by calling the server API; fall back to copy with a note. |
-| Spotify, Lidarr, slskd, Discogs, Last.fm, AcoustID | key / cookie | Copied. |
-| YouTube | nothing | **Never copied.** The receiver shows "Sign in to YouTube on this device". |
+1. A: `start_device_sync {peer, categories}`. A calls B's `device_sync_peer hello` (protocol,
+   hub flag, group id), then `request {deviceId,name,categories,nonce,groupId}`.
+2. B stores a pending request with a 6-digit code and shows "<A> wants to sync <categories>".
+   B's owner presses Accept (optionally narrowing categories). Only then does B's status show the code.
+3. A's owner types the code. A sends `confirm {proof = HMAC-SHA256(key=nonce, msg=code)}`; B checks
+   it in constant time (5 attempts, 10 minute expiry, request bound to the requesting token).
+4. Both store an `active` link; B adopts or founds the group and returns its id; A adopts it. A runs
+   the first exchange immediately.
 
-Secrets travel only inside the authenticated owner HTTPS channel (pinned certificate), inside the
-`connections` message, and are written straight to the platform secret store (desktop keyring,
-Android Keystore, headless encrypted file store) through the existing `CredentialStore`. They are
-never written to the sync log, SQLite settings, audit entries, events, tool results, CLI output or
-logs. Tool results and status report only provider names and outcomes (`created-key`, `copied`,
-`copied-with-note`, `skipped`).
+`dryRun` on the request validates peer, reachability, compatibility and reports how many records
+would be sent, creating no state. The initiator holds the connection (address, pinned
+fingerprint, owner token) in the platform store; the responder is stateless apart from the link.
 
-Connections are **one-shot per request** and are re-sent only when the user presses "Send connections
-again": credentials are not a replicated log. (Reasoning: a revoked or rotated key on one device must
-not silently overwrite a working one on another.)
+## 5. Replication
 
-## 3. Link establishment
+### 5.1 Clocks, records, conflicts
+- HLC string `"{wall_ms:013}-{counter:06}-{origin}"`; string order is the total order. Receiving
+  advances the local clock; wall clocks more than 24 h ahead are rejected.
+- Per-record last-writer-wins. State per `(kind,key)`: `{hlc, origin, deleted, fp, payload}`.
+- A *conflict resolved* is counted when an op and the local state came from different origins and
+  differ, and one overwrote the other.
+- Local changes are found by diffing the live tables against `sync_records` (`collect`); no
+  existing write path is hooked. An untouched default setting is not a local edit.
+- Playlist entries have a stable **entry id** and a **position key** (base-62 fractional index);
+  order is `(position, entry id)`. Moves rewrite one key; concurrent inserts at one spot keep both;
+  concurrent reorders of different entries both survive; same entry is LWW.
 
-Both humans confirm.
+### 5.2 Version vectors, relay, no echo
+- Each device keeps `vv[origin] = highest hlc seen`. `sync_records` *is* the replica and the log
+  (one latest record per key).
+- An exchange sends the records the peer has not seen (`hlc > peer_vv[origin]`), in hlc order,
+  <= 500 per batch, repeating until both sides are drained. The peer's vv is learned from each
+  reply. Records from a third origin are forwarded; records the peer already covers are not, so
+  nothing echoes. Re-delivery is idempotent (equal or older hlc is a no-op).
+- Per-origin delivery is in hlc order on every path, which makes "highest hlc seen" a sound
+  summary. Offline devices catch up from any peer's replica, including a hub alone.
+- The link's initiator dials; the loop runs every 30 s and on demand (`syncNow`). Offline is a status,
+  not an error.
 
-1. Initiator A calls `start_device_sync {peer, categories}` (UI: pick a paired device). A calls peer B's
-   `device_sync_peer {op:"request"}` over the owner link with: A's device id and name, categories, a
-   random 128-bit nonce.
-2. B records a **pending request** and generates a 6-digit confirmation code. B's UI shows
-   "<A> wants to sync <categories>" and the code, with Accept / Decline.
-3. B's user taps Accept (tool `start_device_sync {action:"accept"}`); B marks the request accepted.
-4. A's user types the code shown on B (`start_device_sync {action:"confirm", code}`); A sends
-   `op:"confirm"` with `HMAC-SHA256(nonce, code)`. B verifies in constant time, max 5 attempts, 10
-   minute expiry, then activates the link.
-5. Both sides now store an `active` peer row. A's loop (the side holding the connection) runs
-   exchanges; B answers them.
+### 5.3 Deletions and the 30-day Trash
+- Deleting a playlist, bookmark, note, radio station or saved item produces a tombstone that keeps
+  the **last live payload**. Tombstones sync everywhere.
+- Every device lists deletions of the last 30 days (`get_device_sync_status.trash`) and can
+  `restore` one (an ordinary newer write, so the restore syncs too). Entry and playlist restores
+  bring back the same entry ids and order.
+- **Purge:** a tombstone is dropped only when it is older than 30 days *and* every active link
+  has acknowledged it (its reported vv covers it). A device that never reconnects therefore holds
+  tombstones; removing it from the group releases them. With no active link nothing is purged.
 
-`dryRun: true` on `start_device_sync` validates the peer, tier and categories and reports what would
-be synced (record counts) without creating any state or contacting B beyond a read-only `op:"hello"`.
+## 6. Wire protocol
 
-Only the initiator holds B's connection (address, pinned fingerprint, owner token). B can still
-originate its own exchange later if it also holds a connection to A; the protocol is symmetric and
-idempotent, so both loops may run.
+Tool `device_sync_peer` over the existing owner-authenticated `POST /v1/call` (scope `control` so the
+manage gate and `remoteManage` do not block the pair link; the handler requires the network
+caller's token to be owner tier and a `link:<peer>` binding to that token's device id):
+`hello`, `request`, `confirm`, `exchange {from, vv, ops[]} -> {vv, ops[], more}`, `unlink`.
+Validation of every op: known kind, key <= 512 B, payload <= 256 KiB, parseable clock matching
+origin, setting keys re-checked against the allow-list **on apply**, category agreed.
+The local user tools (manage scope, owner only) are `start_device_sync` (`dryRun`; actions
+`request`, `confirm`, `accept`, `decline`, `syncNow`, `sendConnections`, `useConnections`,
+`removeDevice`, `restore`), `get_device_sync_status`, `stop_device_sync`.
+Status: peers (hub flag, state, categories, last sync, pending changes, conflicts), "synced via",
+group id, known devices, Trash, incoming request with code, connection outcomes. No tokens or keys.
 
-## 4. Replication
+## 7. Connections and secrets
 
-### 4.1 Clocks, records, conflicts
+- Each device has an **X25519 sync key pair**; the private half is in the platform secret store
+  (daemon: owner-only file; desktop keyring and Android Keystore via the same `SecretStore` trait,
+  *Not yet* wired in the apps). The public half is in its replicated `device` record.
+- A device that has a connection and a link with the `connections` category **seals** it for every
+  device that wants it: ephemeral X25519 -> SHA-256 KDF bound to both public keys -> ChaCha20-Poly1305,
+  AAD `sender>recipient|provider`. The result is the replicated record `sealed_secret/<provider>/<recipient>`
+  (ciphertext only). The hub, and anything else on the path, stores and forwards ciphertext and
+  cannot open it. A device that joins later gets secrets re-sealed by any online device that has them.
+- Only the recipient opens it and hands it to the platform store. Receiver rules: an existing
+  connection is kept (`kept-existing`) unless the owner presses "Send connections again"; Jellyfin
+  with an admin token -> a new API key named `Burrata <device>` via `POST /Auth/Keys` (`created-key`),
+  otherwise the token is copied with a note (`copied-with-note`); Navidrome cannot mint a second
+  credential from a token, so it is copied with the same note; Spotify, Lidarr, slskd, Discogs,
+  Last.fm, AcoustID are copied. **YouTube is never exported or imported**; the receiver shows
+  "Sign in to YouTube on this device".
+- **Hub is relay-only by default** (`connectionProviders = []` in its device record, so nobody seals
+  for it). `useConnections {providers}` on the hub opts specific connections in; the group then seals
+  those for the hub too.
+- Secrets exist in plaintext only in the sealing/opening moment inside the process. They are never in
+  `sync_records`, status, tool results, events, audit, or logs; `ConnItem` has a redacted `Debug`.
 
-- **Hybrid logical clock (HLC)** per device. Encoded `"{wall_ms:013}-{counter:06}-{origin}"`;
-  fixed-width so plain string order is the total order. On local change: `max(wall, last)`, counter
-  bumped on tie. On receiving: HLC absorbs the maximum seen, so a device with a slow clock cannot be
-  permanently overridden and a fast clock only advances ordering (clock skew beyond 24 h is rejected
-  and reported).
-- State per record `(kind,key)`: `{hlc, origin, deleted, payload}`. **Last writer wins per record**:
-  the higher HLC wins; the origin id in the HLC breaks exact ties deterministically, so every device
-  converges to the same winner.
-- **Tombstones** are records with `deleted=1` and the delete's HLC. A later re-creation (higher HLC)
-  wins over the tombstone; an older write loses. Tombstones are kept 180 days after both peers have
-  acknowledged them, then compacted (*Not yet*: compaction is specified, not built).
-- A *conflict resolved* is counted when an incoming op and the local current state came from
-  different origins, differ in payload, and one overwrote the other.
-- A local change is detected by **diffing** the live tables against the last synced state
-  (`collect`), not by hooking every mutation. This keeps all existing write paths untouched. Applying
-  a remote change then re-reading yields the same payload, so it produces no echo.
+## 8. Security notes
+- Owner tier enforced in the handler from the authenticated token (not a request field); a link is
+  bound to the token that confirmed it.
+- Hub compromise exposes library data (it is a replica) but not sealed secrets.
+- The sync code never touches the filesystem beyond the SQLite store.
+- Size, batch, attempt and clock-skew caps; constant-time proof check.
+- Known limits: LWW can overwrite a concurrent edit (counted as a conflict, recoverable only for
+  deletions via Trash); a malicious owner-tier peer can write any library record (it is the owner).
 
-### 4.2 Playlists
+## 9. API and tools
+Manage scope, owner only: `start_device_sync`, `get_device_sync_status`, `stop_device_sync`;
+internal: `device_sync_peer`. CLI: `burrata sync start|status|accept|confirm|stop|remove|restore`.
+Gaps are logged in `docs/api-improvements.md`.
 
-- A playlist is a `playlist` record (name) and one `playlist_entry` record per **entry**. An entry has
-  a stable **entry id** (the local occurrence id on the device that created it).
-- Order is not a list stored in one record. Each entry has a **position key**: a base-62 fractional
-  index string. The order is `(position key, entry id)`. Inserting between two entries generates a key
-  strictly between theirs. Moving an entry rewrites only that entry's key.
-- Consequences: two devices inserting at the same spot both keep their entries (same key, ordered by
-  entry id); one device moving entry X while another moves entry Y keeps both moves; two devices
-  moving X: LWW. Removing is an entry tombstone. No concurrent edit can lose an entry unless one side
-  deleted it.
-- Locally the occurrence ids are regenerated when a playlist is rewritten, so a per-device table
-  `sync_entry_ids(playlist, occurrence)->entry id` keeps the stable identity and entry notes follow it.
-- Entry notes sync as `note` records keyed `playlist_entry` / `<playlist id>/<entry id>`.
+## 10. Tests
+Store: HLC order, fractional keys, tombstones, delete-vs-edit, convergence, reorder/insert
+concurrency, entry notes, setting allow-list, hostile ops, version-vector no-echo, hub relay,
+compaction with the 30-day rule, Trash restore, groups. Daemon (in-process daemons over HTTPS):
+confirmation flow and owner tier, two-way sync, hub catch-up with the desktop shut down,
+concurrent edits through the hub, Trash restore through the hub, sealed secret unreadable by the hub
+(secret absent from hub files and every tool result), YouTube excluded, Jellyfin key creation and
+fallback, unlink deletes nothing, removal cuts a device off everywhere. UI: vitest.
 
-### 4.3 Settings allow-list
-
-Synced: preference keys on an explicit allow-list (theme, language, library display options, playback
-behaviour such as crossfade and gapless, lyrics options, playlist-sync options). Anything not on the
-list is device-specific or sensitive and is never read by the sync code. Excluded by rule: any key
-containing `device`, `path`, `dir`, `folder`, `window`, `tab`, `token`, `secret`, `key`, `cookie`,
-`password`, `permissions`, `sync`. The allow-list is code (`SYNCED_SETTING_KEYS`), reviewed by tests.
-
-### 4.4 Wire protocol
-
-All traffic is the existing owner-authenticated `POST /v1/call` to the tool `device_sync_peer` (scope
-manage, tier check in the handler: refuses unless the caller token is owner tier, since tool scope
-alone would admit a manage token). Messages (JSON):
-
-- `hello {deviceId, name, protocol}` -> `{deviceId, name, protocol, categories}`
-- `request`, `confirm`, `accept` (section 3)
-- `exchange {from, categories, since, ops[]}` -> `{ops[], upTo, conflicts}`
-  `since` is the highest log sequence of the *responder* the initiator has already applied; `ops` are
-  the initiator's log entries after the responder's acknowledged cursor, each
-  `{kind,key,hlc,origin,deleted,payload}`. Batches <= 500 ops / 4 MiB, repeated until both sides drain.
-- `connections {items[]}` (section 2.2), answered with per-provider outcomes only.
-- `unlink {}`.
-
-Each accepted op (local or remote) is appended to the local **oplog** with a monotonically increasing
-sequence. Peers keep two cursors: `pulled` (peer log position applied here) and `pushed` (our log
-position the peer has). Ops originating from the peer are not echoed back to it. Exchanges are
-idempotent: re-applying an op with an equal or older HLC is a no-op, so retries and reconnects are safe.
-Catch-up on reconnect is the same exchange from the stored cursors.
-
-Reachability is checked every 30 s (and on a local-change nudge debounced to 2 s). Offline is not an
-error: status shows `offline`, pending changes accumulate.
-
-### 4.5 Stopping
-
-`stop_device_sync {peer}` marks the link `stopped` locally, sends `unlink` best-effort and removes the
-peer's cursors. The peer, on `unlink` or when it next sees `stopped` in a reply, stops too. No data,
-tombstone-free: nothing is deleted. Re-linking later starts a fresh exchange from the full state (LWW
-merges it harmlessly).
-
-## 5. Tools and CLI (manage scope, owner only)
-
-- `start_device_sync {peer?, categories?, action?, code?, dryRun?}` actions `request` (default),
-  `accept`, `decline`, `confirm`.
-- `get_device_sync_status {}` -> peers, state (`pending|awaiting-code|active|offline|stopped`),
-  categories, last sync, pending changes (local ops not yet pushed), conflicts resolved, the pending
-  incoming request with its confirmation code (code is shown to the owner, not a secret), connection
-  outcomes. Never contains tokens, keys or credential values.
-- `stop_device_sync {peer}`.
-- `device_sync_peer` is internal to the pair link; it is hidden from MCP listings.
-- CLI: `burrata sync start|status|accept|confirm|stop`.
-
-## 6. Security notes
-
-- Owner tier only, enforced twice: in the tool handler (principal tier) and by only ever dialing peers
-  whose stored connection is an owner pairing. Plain HTTP is never used (party-guest only).
-- Secrets: section 2.2. A test records all log output and tool results during a connections copy and
-  asserts the secret never appears.
-- Library payloads can include private notes and history; they only travel on the pinned owner link.
-- Remote op validation: kinds allow-listed, keys <= 512 bytes, payload <= 256 KiB, settings keys
-  re-checked against the allow-list on **apply** (a malicious peer cannot write arbitrary settings),
-  ops from a category not agreed are dropped.
-- A peer cannot make the receiver delete files: sync never touches the filesystem.
-- Rate/size caps per exchange; HLC skew guard.
-
-## 7. Status model
-
-`get_device_sync_status.peers[]`: `{peerId, name, state, categories, role, lastSyncAt, pendingLocal,
-conflictsResolved, lastError?, connections?:[{provider,outcome}]}`.
-
-## 8. Tests
-
-Two in-process daemons: pair; request/confirm (wrong code refused); library both ways; concurrent
-edits converge; playlist reorder and insert concurrency; tombstones (delete wins over older edit,
-re-create beats tombstone); connections copy (secret reaches the receiver's store, absent from logs
-and tool output); YouTube excluded; unlink stops and deletes nothing; guest/non-owner refused. Store
-unit tests cover HLC ordering, fractional keys, merge convergence under random op orderings.
-
-## 9. Not built in this change
-
-- Radio-station and play-history adapters; "on <device>" streaming UI; tombstone compaction.
-- Desktop and Android hosts: registering the peer directory (keyring/Keystore) and the Jellyfin /
-  Navidrome / Spotify credential hosts that live in `src-tauri`.
-- Account-based pairing (section 1).
+## 11. Not built in this change
+Play-history adapter; "on <device>" row and cross-device stream proxy; saved single tracks; wiring
+the desktop/Android hosts (peer directory in keyring/Keystore, Jellyfin/Navidrome/Spotify
+`SignInHost`, own key store); account-based group; automatic re-link of a device to a hub it
+did not itself pair with (it syncs through the member it joined via).
