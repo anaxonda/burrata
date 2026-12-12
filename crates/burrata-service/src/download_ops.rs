@@ -1656,9 +1656,14 @@ pub struct EnqueueOptions<'a> {
     pub disposition: Option<ReplacementDisposition>,
 }
 
-async fn await_track_number(lookup:impl std::future::Future<Output=()>,mut signal:watch::Receiver<bool>)->Result<(),String>{
-    if *signal.borrow(){return Err("Cancelled".into())}
-    tokio::select!{
+async fn await_track_number(
+    lookup: impl std::future::Future<Output = ()>,
+    mut signal: watch::Receiver<bool>,
+) -> Result<(), String> {
+    if *signal.borrow() {
+        return Err("Cancelled".into());
+    }
+    tokio::select! {
         biased;
         _=signal.changed()=>Err("Cancelled".into()),
         _=lookup=>if *signal.borrow(){Err("Cancelled".into())}else{Ok(())}
@@ -1682,8 +1687,15 @@ pub async fn enqueue_job(
     track.provenance[PROVENANCE_DESTINATION] = json!(options.destination);
     if let Some(id) = options.operation_id {
         let op = ctx.downloads.find(id).ok_or("Download operation expired")?;
-        let signal=op.inner.lock().map_err(|_|"Operation unavailable")?.cancel.as_ref().ok_or("Operation has stopped")?.subscribe();
-        await_track_number(fill_track_number(&mut track,&candidate),signal).await?;
+        let signal = op
+            .inner
+            .lock()
+            .map_err(|_| "Operation unavailable")?
+            .cancel
+            .as_ref()
+            .ok_or("Operation has stopped")?
+            .subscribe();
+        await_track_number(fill_track_number(&mut track, &candidate), signal).await?;
         if op
             .inner
             .lock()
@@ -1698,8 +1710,8 @@ pub async fn enqueue_job(
         }
         track.provenance[PROVENANCE_OPERATION] = json!(id);
         track.provenance["downloadOperationKind"] = json!(op.kind);
-    }else{
-        fill_track_number(&mut track,&candidate).await;
+    } else {
+        fill_track_number(&mut track, &candidate).await;
     }
     if explicit {
         track.provenance["userSelectedSource"] = json!(true);
@@ -1777,37 +1789,52 @@ mod shutdown_tests {
     use super::*;
 
     #[tokio::test]
-    async fn cancel_during_metadata_lookup_never_reaches_admission(){
-        let (tx,rx)=watch::channel(false);
-        let (started,gate)=tokio::sync::oneshot::channel();
-        let lookup=async move{
+    async fn cancel_during_metadata_lookup_never_reaches_admission() {
+        let (tx, rx) = watch::channel(false);
+        let (started, gate) = tokio::sync::oneshot::channel();
+        let lookup = async move {
             started.send(()).unwrap();
             std::future::pending::<()>().await
         };
-        let task=tokio::spawn(await_track_number(lookup,rx));
+        let task = tokio::spawn(await_track_number(lookup, rx));
         gate.await.unwrap();
         tx.send_replace(true);
-        assert_eq!(task.await.unwrap().unwrap_err(),"Cancelled");
+        assert_eq!(task.await.unwrap().unwrap_err(), "Cancelled");
     }
 
     #[tokio::test]
-    async fn shutdown_waits_for_the_actual_post_download_hook(){
-        struct Blocked(Arc<tokio::sync::Notify>,Arc<tokio::sync::Notify>);
-        impl PostDownloadHook for Blocked{
-            fn on_download_finished<'a>(&'a self,event:PostDownloadEvent)->BoxFuture<'a,crate::connectors::PostDownloadOutcome>{
-                Box::pin(async move{
+    async fn shutdown_waits_for_the_actual_post_download_hook() {
+        struct Blocked(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>);
+        impl PostDownloadHook for Blocked {
+            fn on_download_finished<'a>(
+                &'a self,
+                event: PostDownloadEvent,
+            ) -> BoxFuture<'a, crate::connectors::PostDownloadOutcome> {
+                Box::pin(async move {
                     self.0.notify_one();
                     self.1.notified().await;
-                    crate::connectors::PostDownloadOutcome{job_id:event.job_id,status:ImportStatus::Skipped,message:None,library_paths:vec![],jellyfin:"disabled"}
+                    crate::connectors::PostDownloadOutcome {
+                        job_id: event.job_id,
+                        status: ImportStatus::Skipped,
+                        message: None,
+                        library_paths: vec![],
+                        jellyfin: "disabled",
+                    }
                 })
             }
         }
-        let service=DownloadService::new(DESTINATION_SERVER);
-        let hook=Arc::new(Blocked(Arc::default(),Arc::default()));
+        let service = DownloadService::new(DESTINATION_SERVER);
+        let hook = Arc::new(Blocked(Arc::default(), Arc::default()));
         service.add_hook(hook.clone());
-        service.run_hooks(PostDownloadEvent{job_id:"one".into(),job_ids:vec![],paths:vec![],kind:DownloadKind::Album,album:AlbumMeta::default()});
+        service.run_hooks(PostDownloadEvent {
+            job_id: "one".into(),
+            job_ids: vec![],
+            paths: vec![],
+            kind: DownloadKind::Album,
+            album: AlbumMeta::default(),
+        });
         hook.0.notified().await;
-        let worker=tokio::spawn(async move{service.shutdown().await});
+        let worker = tokio::spawn(async move { service.shutdown().await });
         tokio::task::yield_now().await;
         assert!(!worker.is_finished());
         hook.1.notify_one();

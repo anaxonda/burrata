@@ -1642,91 +1642,131 @@ async fn export_mp3_writes_a_copy_and_hides_host_paths() {
     h.finish().await;
 }
 
-#[tokio::test(flavor="multi_thread")]
-async fn occupied_port_does_not_restore_pending_downloads(){
-    let h=Harness::start().await;
-    let track=h.save_track(1,"Track One");
-    let op=uuid::Uuid::new_v4().to_string();
+#[tokio::test(flavor = "multi_thread")]
+async fn occupied_port_does_not_restore_pending_downloads() {
+    let h = Harness::start().await;
+    let track = h.save_track(1, "Track One");
+    let op = uuid::Uuid::new_v4().to_string();
     h.store().save_download_operation(&op,1,&json!({
         "id":op,"kind":"album","name":"Pending","createdAt":"2026-12-11","signature":"fixture",
         "params":{"outputProfile":"source","auto":true},"cancelled":false,
         "tracks":[{"track":track,"state":"matching"}]
     }).to_string()).unwrap();
     h.daemon.shutdown().await;
-    let held=tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let mut config=DaemonConfig::new(h.dir.path().join("data"));
-    config.listen=held.local_addr().unwrap();
-    config.start_playback=false;
-    config.credentials=Some(h.keyring.clone());
+    let held = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut config = DaemonConfig::new(h.dir.path().join("data"));
+    config.listen = held.local_addr().unwrap();
+    config.start_playback = false;
+    config.credentials = Some(h.keyring.clone());
     assert!(matches!(start(config.clone()).await,Err(e) if e.contains("cannot listen")));
     tokio::time::sleep(Duration::from_millis(750)).await;
-    assert_eq!(h.slskd.enqueued.load(Ordering::SeqCst),0);
+    assert_eq!(h.slskd.enqueued.load(Ordering::SeqCst), 0);
     drop(held);
-    let daemon=start(config).await.unwrap();
-    tokio::time::timeout(Duration::from_secs(20),async {
-        while h.slskd.enqueued.load(Ordering::SeqCst)==0{tokio::time::sleep(Duration::from_millis(50)).await;}
-    }).await.unwrap();
+    let daemon = start(config).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while h.slskd.enqueued.load(Ordering::SeqCst) == 0 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap();
     daemon.shutdown().await;
-    assert_eq!(h.slskd.enqueued.load(Ordering::SeqCst),1);
+    assert_eq!(h.slskd.enqueued.load(Ordering::SeqCst), 1);
     h.server.abort();
 }
 
-#[tokio::test(flavor="multi_thread")]
-async fn publication_after_monitor_exit_is_delivered_once_across_restarts(){
-    let h=Harness::start().await;
-    let track=h.save_track(1,"Track One");
+#[tokio::test(flavor = "multi_thread")]
+async fn publication_after_monitor_exit_is_delivered_once_across_restarts() {
+    let h = Harness::start().await;
+    let track = h.save_track(1, "Track One");
     h.daemon.service.ctx.shutdown_workers().await;
-    let src=h.dir.path().join("music/final.wav");
-    std::fs::write(&src,b"audio").unwrap();
-    let extras=h.dir.path().join("extras");
-    let mut settings=burrata_service::connectors::ConnectorSettings::default();
-    settings.extras_folder=extras.to_string_lossy().into_owned();
-    burrata_service::connectors::save_settings(h.store(),&settings).unwrap();
+    let src = h.dir.path().join("music/final.wav");
+    std::fs::write(&src, b"audio").unwrap();
+    let extras = h.dir.path().join("extras");
+    let mut settings = burrata_service::connectors::ConnectorSettings::default();
+    settings.extras_folder = extras.to_string_lossy().into_owned();
+    burrata_service::connectors::save_settings(h.store(), &settings).unwrap();
     let job=serde_json::from_value(json!({
         "id":"late","state":"completed","progress":100.0,"outputPath":src,"track":track,
         "createdAt":"2026-12-11","outputProfile":"source","candidate":burrata_core::models::Candidate::default()
     })).unwrap();
     h.store().save_job(&job).unwrap();
-    assert_eq!(h.store().pending_download_imports().unwrap(),["late"]);
-    let h=h.restart().await;
-    tokio::time::timeout(Duration::from_secs(10),async{
-        while !h.store().pending_download_imports().unwrap().is_empty(){tokio::time::sleep(Duration::from_millis(20)).await;}
-    }).await.unwrap();
-    assert_eq!(std::fs::read(extras.join("final.wav")).unwrap(),b"audio");
-    let completed=h.store().download_import("late").unwrap().unwrap();
+    assert_eq!(h.store().pending_download_imports().unwrap(), ["late"]);
+    let h = h.restart().await;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !h.store().pending_download_imports().unwrap().is_empty() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(std::fs::read(extras.join("final.wav")).unwrap(), b"audio");
+    let completed = h.store().download_import("late").unwrap().unwrap();
     assert!(completed["attempt"].is_string());
-    let h=h.restart().await;
-    assert_eq!(h.store().download_import("late").unwrap().unwrap(),completed);
+    let h = h.restart().await;
+    assert_eq!(
+        h.store().download_import("late").unwrap().unwrap(),
+        completed
+    );
     h.finish().await;
 }
 
-#[tokio::test(flavor="multi_thread")]
-async fn retry_with_held_sibling_survives_history_pressure_and_shutdown(){
-    use burrata_service::download_ops::{NewOperation,OperationParams,OperationTrack};
-    let h=Harness::start().await;
-    let tracks=h.album();
-    h.slskd.mode.store(HOLD,Ordering::SeqCst);
-    let started=h.full("download_album",json!({"trackIds":[tracks[0].id,tracks[1].id]})).await.unwrap();
-    let op=op_id(&started);
-    let status=h.wait_operation(&op,&["downloading"]).await;
-    let id=status["tracks"][0]["jobId"].as_str().unwrap();
-    let ctx=&h.daemon.service.ctx;
+#[tokio::test(flavor = "multi_thread")]
+async fn retry_with_held_sibling_survives_history_pressure_and_shutdown() {
+    use burrata_service::download_ops::{NewOperation, OperationParams, OperationTrack};
+    let h = Harness::start().await;
+    let tracks = h.album();
+    h.slskd.mode.store(HOLD, Ordering::SeqCst);
+    let started = h
+        .full(
+            "download_album",
+            json!({"trackIds":[tracks[0].id,tracks[1].id]}),
+        )
+        .await
+        .unwrap();
+    let op = op_id(&started);
+    let status = h.wait_operation(&op, &["downloading"]).await;
+    let id = status["tracks"][0]["jobId"].as_str().unwrap();
+    let ctx = &h.daemon.service.ctx;
     ctx.acquisition.cancel(id).await.unwrap();
-    h.wait_job(id,"cancelled").await;
-    h.full("retry_download_operation",json!({"operationId":op})).await.unwrap();
-    h.wait_operation(&op,&["downloading"]).await;
-    for i in 0..51{
-        let (history_id,_)=ctx.downloads.start(ctx,NewOperation{
-            id:None,kind:"playlist",name:"history".into(),signature:format!("history-{i}"),
-            params:OperationParams{output_profile:"source".into(),playlist_context:None,source_provider:None,auto:false},
-            tracks:vec![OperationTrack{track:tracks[2].clone(),pick:None}]
-        }).unwrap();
-        tokio::time::timeout(Duration::from_secs(5),async{
-            while ctx.downloads.status(ctx,&history_id).unwrap()["state"]=="matching"{
+    h.wait_job(id, "cancelled").await;
+    h.full("retry_download_operation", json!({"operationId":op}))
+        .await
+        .unwrap();
+    h.wait_operation(&op, &["downloading"]).await;
+    for i in 0..51 {
+        let (history_id, _) = ctx
+            .downloads
+            .start(
+                ctx,
+                NewOperation {
+                    id: None,
+                    kind: "playlist",
+                    name: "history".into(),
+                    signature: format!("history-{i}"),
+                    params: OperationParams {
+                        output_profile: "source".into(),
+                        playlist_context: None,
+                        source_provider: None,
+                        auto: false,
+                    },
+                    tracks: vec![OperationTrack {
+                        track: tracks[2].clone(),
+                        pick: None,
+                    }],
+                },
+            )
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while ctx.downloads.status(ctx, &history_id).unwrap()["state"] == "matching" {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
-        }).await.unwrap();
+        })
+        .await
+        .unwrap();
     }
-    assert!(ctx.downloads.status(ctx,&op).is_ok());
-    tokio::time::timeout(Duration::from_secs(15),h.finish()).await.unwrap();
+    assert!(ctx.downloads.status(ctx, &op).is_ok());
+    tokio::time::timeout(Duration::from_secs(15), h.finish())
+        .await
+        .unwrap();
 }

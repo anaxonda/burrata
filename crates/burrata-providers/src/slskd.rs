@@ -1350,7 +1350,10 @@ pub async fn wait_for_batch_file_stoppable(
     let mut transfer_id = match source {
         Soulseek { transfer_id, .. } => transfer_id.clone(),
     };
-    let mut enqueued = transfer_id.is_some() || locate_completed_source(root,batch_id,filename,expected_size).await?.is_some();
+    let mut enqueued = transfer_id.is_some()
+        || locate_completed_source(root, batch_id, filename, expected_size)
+            .await?
+            .is_some();
     let mut request_deadline = Instant::now() + Duration::from_secs(120);
     let mut next_queue_check = Instant::now();
     let mut details = crate::models::SoulseekProgress::default();
@@ -1408,8 +1411,11 @@ pub async fn wait_for_batch_file_stoppable(
         let batch = match client.download_batch(batch_id).await {
             Ok(batch) => batch,
             Err(error) if error.contains("HTTP 404") => {
-                if locate_completed_source(root,batch_id,filename,expected_size).await?.is_some(){
-                    return Err("Unconfirmed local batch retained after remote removal".into())
+                if locate_completed_source(root, batch_id, filename, expected_size)
+                    .await?
+                    .is_some()
+                {
+                    return Err("Unconfirmed local batch retained after remote removal".into());
                 }
                 enqueued = false;
                 transfer_id = None;
@@ -1425,11 +1431,13 @@ pub async fn wait_for_batch_file_stoppable(
             .cloned()
             .unwrap_or_default();
         let (complete, failed, percent, mut state) = summarize_transfers(&transfers);
-        if *cancel.borrow(){
+        if *cancel.borrow() {
             // A completed response is no longer outstanding work. Do not
             // request removal or touch the batch even on explicit cancel.
-            if complete{return Err("Cancelled".into())}
-            continue
+            if complete {
+                return Err("Cancelled".into());
+            }
+            continue;
         }
         if transfers.is_empty() {
             if let Some(error) = enqueue_failure(&batch) {
@@ -1614,7 +1622,7 @@ pub(crate) async fn recover_before_retry(
     let Some(id) = batch_id else { return Ok(false) };
     validate_guid(id)?;
     validate_remote_path(filename)?;
-    let recovered=recover_transfer(
+    let recovered = recover_transfer(
         root,
         &transfer_root(music),
         id,
@@ -1623,8 +1631,12 @@ pub(crate) async fn recover_before_retry(
         *size_bytes,
         false,
     )
-    .await?.is_some();
-    Ok(recovered || locate_completed_source(root,id,filename,*size_bytes).await?.is_some())
+    .await?
+    .is_some();
+    Ok(recovered
+        || locate_completed_source(root, id, filename, *size_bytes)
+            .await?
+            .is_some())
 }
 
 /// No destructive take. A durable intent can finish either side of the
@@ -2154,28 +2166,50 @@ impl<T> Pipe for T {}
 #[cfg(test)]
 mod tests {
     #[tokio::test]
-    async fn cancel_while_completed_batch_get_is_in_flight_leaves_audio_untouched(){
-        use axum::{routing::get,Json,Router};
-        let temp=tempfile::tempdir().unwrap();
-        let batch=Uuid::new_v4().to_string();
-        let stage=temp.path().join("stage");
-        let dir=temp.path().join(&batch);
+    async fn cancel_while_completed_batch_get_is_in_flight_leaves_audio_untouched() {
+        use axum::{routing::get, Json, Router};
+        let temp = tempfile::tempdir().unwrap();
+        let batch = Uuid::new_v4().to_string();
+        let stage = temp.path().join("stage");
+        let dir = temp.path().join(&batch);
         fs::create_dir_all(&dir).unwrap();
-        let path=dir.join("x.flac");
-        let original=path.clone();
-        let (tx,mut rx)=tokio::sync::watch::channel(false);
+        let path = dir.join("x.flac");
+        let original = path.clone();
+        let (tx, mut rx) = tokio::sync::watch::channel(false);
         let app=Router::new().route("/api/v0/transfers/downloads/batches/{id}",get(move||{
             fs::write(&path,b"audio").unwrap();
             tx.send_replace(true);
             async{Json(serde_json::json!({"batch":{"transfers":[{"state":"Completed, Succeeded","percentComplete":100.0}]}}))}
         }));
-        let listener=tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let client=SlskdClient::new(&format!("http://{}",listener.local_addr().unwrap()),"fake-example").unwrap();
-        let server=tokio::spawn(async move{axum::serve(listener,app).await.unwrap()});
-        let source=crate::models::CandidateSource::Soulseek{username:"peer".into(),filename:"x.flac".into(),size_bytes:5,bitrate_kbps:None,search_id:None,batch_id:Some(batch.clone()),transfer_id:Some(Uuid::new_v4().to_string())};
-        let result=wait_for_batch_file(&client,&batch,"peer",&source,temp.path(),&stage,&mut rx,|_,_,_,_|{}).await;
-        assert_eq!(result.unwrap_err(),"Cancelled");
-        assert_eq!(fs::read(original).unwrap(),b"audio");
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let client = SlskdClient::new(
+            &format!("http://{}", listener.local_addr().unwrap()),
+            "fake-example",
+        )
+        .unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let source = crate::models::CandidateSource::Soulseek {
+            username: "peer".into(),
+            filename: "x.flac".into(),
+            size_bytes: 5,
+            bitrate_kbps: None,
+            search_id: None,
+            batch_id: Some(batch.clone()),
+            transfer_id: Some(Uuid::new_v4().to_string()),
+        };
+        let result = wait_for_batch_file(
+            &client,
+            &batch,
+            "peer",
+            &source,
+            temp.path(),
+            &stage,
+            &mut rx,
+            |_, _, _, _| {},
+        )
+        .await;
+        assert_eq!(result.unwrap_err(), "Cancelled");
+        assert_eq!(fs::read(original).unwrap(), b"audio");
         assert!(!stage.join(batch).join("source.flac").exists());
         server.abort();
     }

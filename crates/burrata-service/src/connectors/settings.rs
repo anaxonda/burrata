@@ -61,9 +61,7 @@ impl LidarrSettings {
             .iter()
             .filter(|m| !m.remote.is_empty() && !m.local.is_empty())
             .filter_map(|m| {
-                let rest = remote
-                    .strip_prefix(&m.remote)
-                    .ok()?;
+                let rest = remote.strip_prefix(&m.remote).ok()?;
                 Some((m.remote.len(), m, rest.to_path_buf()))
             })
             .max_by_key(|(len, _, _)| *len);

@@ -7290,8 +7290,9 @@ impl Store {
                 {
                     return Err("Import no longer owns this download".into());
                 }
-                let eligible: bool = tx.query_row(
-                    "SELECT EXISTS(
+                let eligible: bool = tx
+                    .query_row(
+                        "SELECT EXISTS(
                         SELECT 1 FROM download_imports WHERE job_id=?1 AND source=?2
                         AND asset_id=?3 AND digest=?4 AND done=0 AND attempt IS NOT NULL
                     ) AND NOT EXISTS(
@@ -7300,9 +7301,10 @@ impl Store {
                         SELECT 1 FROM download_jobs WHERE id<>?1
                         AND json_extract(payload,'$.outputPath')=?2
                     )",
-                    params![owner,old_path,asset_id,hash],
-                    |r| r.get(0),
-                ).map_err(err)?;
+                        params![owner, old_path, asset_id, hash],
+                        |r| r.get(0),
+                    )
+                    .map_err(err)?;
                 if !eligible {
                     return Err("Ambiguous or unclaimed import source".into());
                 }

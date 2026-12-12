@@ -762,9 +762,9 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
     // Restore only after every fallible startup step, under the host lease.
     service.ctx.downloads.restore(&service.ctx);
     // Accept no network commands while startup can still return an error.
-    let network_server=network_server.map(tokio::spawn);
-    let plain_server=plain_server.map(tokio::spawn);
-    let chain_task=chain_task.map(tokio::spawn);
+    let network_server = network_server.map(tokio::spawn);
+    let plain_server = plain_server.map(tokio::spawn);
+    let chain_task = chain_task.map(tokio::spawn);
     let mut serve_stop = stop.clone();
     let server = tokio::spawn(async move {
         let serve = axum::serve(listener, app).with_graceful_shutdown(async move {

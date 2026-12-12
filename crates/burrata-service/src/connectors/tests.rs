@@ -937,204 +937,329 @@ async fn moving_a_loose_track_moves_its_library_asset_too() {
 }
 
 #[tokio::test]
-async fn scan_never_receives_the_original_directory_even_when_lidarr_removes_a_file_then_fails(){
-    let env=env();
-    let event=album_event(&env.dir);
-    let sentinel=event.paths[0].with_file_name("unrelated.flac");
-    std::fs::write(&sentinel,b"unrelated").unwrap();
-    let base=lidarr(vec![("failed",None)]);
-    let (url,seen)=serve(Arc::new(move|s,n|{
-        if s.method=="POST"{
-            let path=PathBuf::from(s.body["path"].as_str().unwrap());
+async fn scan_never_receives_the_original_directory_even_when_lidarr_removes_a_file_then_fails() {
+    let env = env();
+    let event = album_event(&env.dir);
+    let sentinel = event.paths[0].with_file_name("unrelated.flac");
+    std::fs::write(&sentinel, b"unrelated").unwrap();
+    let base = lidarr(vec![("failed", None)]);
+    let (url, seen) = serve(Arc::new(move |s, n| {
+        if s.method == "POST" {
+            let path = PathBuf::from(s.body["path"].as_str().unwrap());
             std::fs::remove_file(path.join("01.flac")).unwrap();
             assert!(!path.join("unrelated.flac").exists());
         }
-        base(s,n)
-    })).await;
-    env.configure(Some(&url),None,"","move").await;
-    let mut settings=load_settings(&env.store).unwrap();
+        base(s, n)
+    }))
+    .await;
+    env.configure(Some(&url), None, "", "move").await;
+    let mut settings = load_settings(&env.store).unwrap();
     settings.lidarr.staging_folder.clear();
-    save_settings(&env.store,&settings).unwrap();
-    let out=env.connector().on_download_finished(event.clone()).await;
-    assert_eq!(out.status,ImportStatus::Failed);
-    assert_eq!(seen.lock().unwrap()[0].body["importMode"],"Copy");
-    assert!(event.paths.iter().all(|p|p.is_file()));
-    assert_eq!(std::fs::read(sentinel).unwrap(),b"unrelated");
+    save_settings(&env.store, &settings).unwrap();
+    let out = env.connector().on_download_finished(event.clone()).await;
+    assert_eq!(out.status, ImportStatus::Failed);
+    assert_eq!(seen.lock().unwrap()[0].body["importMode"], "Copy");
+    assert!(event.paths.iter().all(|p| p.is_file()));
+    assert_eq!(std::fs::read(sentinel).unwrap(), b"unrelated");
 }
 
 #[tokio::test]
-async fn overlapping_and_restarted_hooks_resume_one_command_and_leave_foreign_files(){
-    let env=env();
-    let event=album_event(&env.dir);
-    register(&env,"job-1","one",&event.paths[0]);
-    register(&env,"job-x","two",&event.paths[1]);
-    let old=env.dir.join("stage/burrata-job-1/Alb");
+async fn overlapping_and_restarted_hooks_resume_one_command_and_leave_foreign_files() {
+    let env = env();
+    let event = album_event(&env.dir);
+    register(&env, "job-1", "one", &event.paths[0]);
+    register(&env, "job-x", "two", &event.paths[1]);
+    let old = env.dir.join("stage/burrata-job-1/Alb");
     std::fs::create_dir_all(&old).unwrap();
-    std::fs::write(old.join("sentinel"),b"retained").unwrap();
+    std::fs::write(old.join("sentinel"), b"retained").unwrap();
     #[cfg(unix)]
-    std::os::unix::fs::symlink(old.join("sentinel"),old.join("01.flac")).unwrap();
-    let base=lidarr(vec![("completed",None)]);
-    let (url,seen)=serve(Arc::new(move|s,n|{
-        if s.path=="/api/v1/command/7" && n<2{return (503,json!({}))}
-        base(s,n)
-    })).await;
-    env.configure(Some(&url),None,"","move").await;
-    let connector=env.connector();
-    let (a,b)=tokio::join!(connector.on_download_finished(event.clone()),connector.on_download_finished(event.clone()));
-    assert_eq!(a.status,ImportStatus::Failed);
-    assert_eq!(b.status,ImportStatus::Failed);
-    let scan=PathBuf::from(seen.lock().unwrap()[0].body["path"].as_str().unwrap());
+    std::os::unix::fs::symlink(old.join("sentinel"), old.join("01.flac")).unwrap();
+    let base = lidarr(vec![("completed", None)]);
+    let (url, seen) = serve(Arc::new(move |s, n| {
+        if s.path == "/api/v1/command/7" && n < 2 {
+            return (503, json!({}));
+        }
+        base(s, n)
+    }))
+    .await;
+    env.configure(Some(&url), None, "", "move").await;
+    let connector = env.connector();
+    let (a, b) = tokio::join!(
+        connector.on_download_finished(event.clone()),
+        connector.on_download_finished(event.clone())
+    );
+    assert_eq!(a.status, ImportStatus::Failed);
+    assert_eq!(b.status, ImportStatus::Failed);
+    let scan = PathBuf::from(seen.lock().unwrap()[0].body["path"].as_str().unwrap());
     assert!(scan.join("01.flac").is_file());
-    let queue=env.store.download_import("job-1").unwrap().unwrap();
-    let manifest:Value=serde_json::from_str(&env.store.download_handoff(queue["attempt"].as_str().unwrap()).unwrap()).unwrap();
-    assert_eq!(manifest["command"],7);
-    std::fs::write(scan.join("foreign"),b"unowned").unwrap();
+    let queue = env.store.download_import("job-1").unwrap().unwrap();
+    let manifest: Value = serde_json::from_str(
+        &env.store
+            .download_handoff(queue["attempt"].as_str().unwrap())
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(manifest["command"], 7);
+    std::fs::write(scan.join("foreign"), b"unowned").unwrap();
     env.connector().on_download_finished(event).await;
-    assert_eq!(seen.lock().unwrap().iter().filter(|s|s.method=="POST").count(),1);
-    assert_eq!(std::fs::read(scan.join("foreign")).unwrap(),b"unowned");
-    assert_eq!(std::fs::read(old.join("sentinel")).unwrap(),b"retained");
+    assert_eq!(
+        seen.lock()
+            .unwrap()
+            .iter()
+            .filter(|s| s.method == "POST")
+            .count(),
+        1
+    );
+    assert_eq!(std::fs::read(scan.join("foreign")).unwrap(), b"unowned");
+    assert_eq!(std::fs::read(old.join("sentinel")).unwrap(), b"retained");
     assert!(env.store.pending_download_imports().unwrap().is_empty());
 }
 
 #[tokio::test]
-async fn second_album_pass_excludes_the_already_imported_job(){
-    let setup=lidarr_move_setup(&["01.flac","02.flac"]).await;
-    let mut event=album_event(&setup.env.dir);
-    event.paths=vec![setup.originals[0].clone()];
-    setup.env.connector().on_download_finished(event.clone()).await;
-    let imported=setup.held_dir.join("01.flac");
+async fn second_album_pass_excludes_the_already_imported_job() {
+    let setup = lidarr_move_setup(&["01.flac", "02.flac"]).await;
+    let mut event = album_event(&setup.env.dir);
+    event.paths = vec![setup.originals[0].clone()];
+    setup
+        .env
+        .connector()
+        .on_download_finished(event.clone())
+        .await;
+    let imported = setup.held_dir.join("01.flac");
     assert!(!setup.originals[0].exists());
-    event.paths=vec![imported.clone(),setup.originals[1].clone()];
+    event.paths = vec![imported.clone(), setup.originals[1].clone()];
     setup.env.connector().on_download_finished(event).await;
-    assert_eq!(std::fs::read(imported).unwrap(),b"track-one");
+    assert_eq!(std::fs::read(imported).unwrap(), b"track-one");
     assert!(!setup.originals[1].exists());
 }
 
 #[tokio::test]
-async fn copy_never_redirects_registered_jobs_and_a_bad_mount_cannot_authorize_move(){
-    for mode in ["copy","move"]{
-        let setup=lidarr_move_setup(&["01.flac","02.flac"]).await;
-        let mut settings=load_settings(&setup.env.store).unwrap();
-        if mode=="move"{
-            settings.lidarr.path_map=vec![PathMapping{local:setup.originals[0].parent().unwrap().to_string_lossy().into_owned(),remote:setup.held_dir.to_string_lossy().into_owned()}];
-        }else{settings.lidarr.import_mode=ImportMode::Copy}
-        save_settings(&setup.env.store,&settings).unwrap();
-        let mut event=album_event(&setup.env.dir);
-        event.paths=setup.originals.clone();
-        let out=setup.env.connector().on_download_finished(event).await;
-        assert_eq!(out.status,if mode=="move"{ImportStatus::Failed}else{ImportStatus::Available});
-        assert_eq!(setup.env.store.get_asset_by_id("one").unwrap().unwrap().path,setup.originals[0].to_string_lossy());
-        assert_eq!(setup.env.store.get_job("job-1").unwrap().output_path.unwrap(),setup.originals[0].to_string_lossy());
-        assert!(setup.originals.iter().all(|p|p.is_file()));
+async fn copy_never_redirects_registered_jobs_and_a_bad_mount_cannot_authorize_move() {
+    for mode in ["copy", "move"] {
+        let setup = lidarr_move_setup(&["01.flac", "02.flac"]).await;
+        let mut settings = load_settings(&setup.env.store).unwrap();
+        if mode == "move" {
+            settings.lidarr.path_map = vec![PathMapping {
+                local: setup.originals[0]
+                    .parent()
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned(),
+                remote: setup.held_dir.to_string_lossy().into_owned(),
+            }];
+        } else {
+            settings.lidarr.import_mode = ImportMode::Copy
+        }
+        save_settings(&setup.env.store, &settings).unwrap();
+        let mut event = album_event(&setup.env.dir);
+        event.paths = setup.originals.clone();
+        let out = setup.env.connector().on_download_finished(event).await;
+        assert_eq!(
+            out.status,
+            if mode == "move" {
+                ImportStatus::Failed
+            } else {
+                ImportStatus::Available
+            }
+        );
+        assert_eq!(
+            setup
+                .env
+                .store
+                .get_asset_by_id("one")
+                .unwrap()
+                .unwrap()
+                .path,
+            setup.originals[0].to_string_lossy()
+        );
+        assert_eq!(
+            setup
+                .env
+                .store
+                .get_job("job-1")
+                .unwrap()
+                .output_path
+                .unwrap(),
+            setup.originals[0].to_string_lossy()
+        );
+        assert!(setup.originals.iter().all(|p| p.is_file()));
     }
 }
 
 #[tokio::test]
-async fn same_length_edit_during_scan_and_rejected_job_commit_retain_both_sources(){
-    let setup=lidarr_move_setup(&["01.flac","02.flac"]).await;
-    let source=setup.originals[0].clone();
-    let base=lidarr_holding(vec![setup.held_dir.join("01.flac"),setup.held_dir.join("02.flac")]);
-    let (url,_)=serve(Arc::new(move|s,i|{
-        if s.path=="/api/v1/command/7"{std::fs::write(&source,b"track-NEW").unwrap()}
-        base(s,i)
-    })).await;
-    setup.env.configure(Some(&url),None,"","move").await;
-    let mut job=setup.env.store.get_job("job-x").unwrap();
-    job.state="failed".into();
+async fn same_length_edit_during_scan_and_rejected_job_commit_retain_both_sources() {
+    let setup = lidarr_move_setup(&["01.flac", "02.flac"]).await;
+    let source = setup.originals[0].clone();
+    let base = lidarr_holding(vec![
+        setup.held_dir.join("01.flac"),
+        setup.held_dir.join("02.flac"),
+    ]);
+    let (url, _) = serve(Arc::new(move |s, i| {
+        if s.path == "/api/v1/command/7" {
+            std::fs::write(&source, b"track-NEW").unwrap()
+        }
+        base(s, i)
+    }))
+    .await;
+    setup.env.configure(Some(&url), None, "", "move").await;
+    let mut job = setup.env.store.get_job("job-x").unwrap();
+    job.state = "failed".into();
     setup.env.store.save_job(&job).unwrap();
-    let mut event=album_event(&setup.env.dir);
-    event.paths=setup.originals.clone();
-    assert_eq!(setup.env.connector().on_download_finished(event).await.status,ImportStatus::Failed);
-    assert_eq!(std::fs::read(&setup.originals[0]).unwrap(),b"track-NEW");
-    assert_eq!(std::fs::read(&setup.originals[1]).unwrap(),b"track-two");
+    let mut event = album_event(&setup.env.dir);
+    event.paths = setup.originals.clone();
+    assert_eq!(
+        setup
+            .env
+            .connector()
+            .on_download_finished(event)
+            .await
+            .status,
+        ImportStatus::Failed
+    );
+    assert_eq!(std::fs::read(&setup.originals[0]).unwrap(), b"track-NEW");
+    assert_eq!(std::fs::read(&setup.originals[1]).unwrap(), b"track-two");
 }
 
 #[tokio::test]
-async fn extras_already_in_place_and_numbered_collision_are_safe(){
-    let env=env();
-    let extras=env.dir.join("extras");
+async fn extras_already_in_place_and_numbered_collision_are_safe() {
+    let env = env();
+    let extras = env.dir.join("extras");
     std::fs::create_dir_all(&extras).unwrap();
-    env.configure(None,None,extras.to_str().unwrap(),"move").await;
-    for (name,bytes) in [("x.flac","one"),("x (2).flac","two")]{
-        let path=extras.join(name);
-        std::fs::write(&path,bytes).unwrap();
-        register(&env,name,name,&path);
-        let event=PostDownloadEvent{job_id:name.into(),job_ids:vec![],paths:vec![path.clone()],kind:DownloadKind::Track,album:AlbumMeta::default()};
+    env.configure(None, None, extras.to_str().unwrap(), "move")
+        .await;
+    for (name, bytes) in [("x.flac", "one"), ("x (2).flac", "two")] {
+        let path = extras.join(name);
+        std::fs::write(&path, bytes).unwrap();
+        register(&env, name, name, &path);
+        let event = PostDownloadEvent {
+            job_id: name.into(),
+            job_ids: vec![],
+            paths: vec![path.clone()],
+            kind: DownloadKind::Track,
+            album: AlbumMeta::default(),
+        };
         env.connector().on_download_finished(event).await;
-        assert_eq!(std::fs::read_to_string(path).unwrap(),bytes);
+        assert_eq!(std::fs::read_to_string(path).unwrap(), bytes);
     }
-    let source=env.dir.join("x.flac");
-    std::fs::write(&source,b"three").unwrap();
-    register(&env,"third","third",&source);
-    env.connector().on_download_finished(PostDownloadEvent{job_id:"third".into(),job_ids:vec![],paths:vec![source],kind:DownloadKind::Track,album:AlbumMeta::default()}).await;
-    assert_eq!(std::fs::read(extras.join("x (3).flac")).unwrap(),b"three");
-    assert_eq!(std::fs::read(extras.join("x (2).flac")).unwrap(),b"two");
+    let source = env.dir.join("x.flac");
+    std::fs::write(&source, b"three").unwrap();
+    register(&env, "third", "third", &source);
+    env.connector()
+        .on_download_finished(PostDownloadEvent {
+            job_id: "third".into(),
+            job_ids: vec![],
+            paths: vec![source],
+            kind: DownloadKind::Track,
+            album: AlbumMeta::default(),
+        })
+        .await;
+    assert_eq!(std::fs::read(extras.join("x (3).flac")).unwrap(), b"three");
+    assert_eq!(std::fs::read(extras.join("x (2).flac")).unwrap(), b"two");
 }
 
 #[tokio::test]
-async fn partial_mapped_move_preserves_both_messages_and_never_sends_host_paths(){
-    let setup=lidarr_move_setup(&["01.flac"]).await;
-    let (lidarr,_)=serve(lidarr_holding(vec![PathBuf::from("/container/album/01.flac"),PathBuf::from("/container/album/other.flac")])).await;
-    let (jelly,seen)=serve(Arc::new(|_,_|(500,json!({})))).await;
-    setup.env.configure(Some(&lidarr),Some(&jelly),"","move").await;
-    let mut settings=load_settings(&setup.env.store).unwrap();
-    settings.lidarr.path_map=vec![PathMapping{local:setup.held_dir.to_string_lossy().into_owned(),remote:"/container/album".into()}];
-    save_settings(&setup.env.store,&settings).unwrap();
-    let mut event=album_event(&setup.env.dir);
-    event.paths=setup.originals.clone();
-    let out=setup.env.connector().on_download_finished(event).await;
-    let message=out.message.unwrap();
-    assert!(message.contains("1 of 2") && message.contains("Jellyfin"),"{message}");
-    assert_eq!(out.jellyfin,"failed");
-    assert_eq!(out.library_paths.len(),2);
+async fn partial_mapped_move_preserves_both_messages_and_never_sends_host_paths() {
+    let setup = lidarr_move_setup(&["01.flac"]).await;
+    let (lidarr, _) = serve(lidarr_holding(vec![
+        PathBuf::from("/container/album/01.flac"),
+        PathBuf::from("/container/album/other.flac"),
+    ]))
+    .await;
+    let (jelly, seen) = serve(Arc::new(|_, _| (500, json!({})))).await;
+    setup
+        .env
+        .configure(Some(&lidarr), Some(&jelly), "", "move")
+        .await;
+    let mut settings = load_settings(&setup.env.store).unwrap();
+    settings.lidarr.path_map = vec![PathMapping {
+        local: setup.held_dir.to_string_lossy().into_owned(),
+        remote: "/container/album".into(),
+    }];
+    save_settings(&setup.env.store, &settings).unwrap();
+    let mut event = album_event(&setup.env.dir);
+    event.paths = setup.originals.clone();
+    let out = setup.env.connector().on_download_finished(event).await;
+    let message = out.message.unwrap();
+    assert!(
+        message.contains("1 of 2") && message.contains("Jellyfin"),
+        "{message}"
+    );
+    assert_eq!(out.jellyfin, "failed");
+    assert_eq!(out.library_paths.len(), 2);
     assert!(out.library_paths.contains(&setup.held_dir.join("01.flac")));
     assert!(out.library_paths.contains(&setup.originals[1]));
-    let calls=seen.lock().unwrap();
-    assert_eq!(calls.len(),1);
-    assert_eq!(calls[0].path,"/Library/Refresh");
+    let calls = seen.lock().unwrap();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].path, "/Library/Refresh");
     assert!(calls[0].body.is_null());
 }
 
 #[tokio::test]
-async fn corrupted_asset_payload_does_not_authorize_unlink(){
-    let setup=lidarr_move_setup(&["01.flac"]).await;
-    setup.env.store.lock_connection().unwrap().execute("UPDATE local_assets SET payload='{}' WHERE id='one'",[]).unwrap();
-    let mut event=album_event(&setup.env.dir);
-    event.paths=setup.originals.clone();
-    let out=setup.env.connector().on_download_finished(event).await;
-    assert_eq!(out.status,ImportStatus::Failed);
-    assert!(setup.originals.iter().all(|p|p.is_file()));
+async fn corrupted_asset_payload_does_not_authorize_unlink() {
+    let setup = lidarr_move_setup(&["01.flac"]).await;
+    setup
+        .env
+        .store
+        .lock_connection()
+        .unwrap()
+        .execute("UPDATE local_assets SET payload='{}' WHERE id='one'", [])
+        .unwrap();
+    let mut event = album_event(&setup.env.dir);
+    event.paths = setup.originals.clone();
+    let out = setup.env.connector().on_download_finished(event).await;
+    assert_eq!(out.status, ImportStatus::Failed);
+    assert!(setup.originals.iter().all(|p| p.is_file()));
 }
 
 #[tokio::test]
-async fn restart_after_database_commit_never_unlinks_a_reused_source_name(){
-    let env=env();
-    let extras=env.dir.join("extras");
-    env.configure(None,None,extras.to_str().unwrap(),"move").await;
-    let source=env.dir.join("song.flac");
-    std::fs::write(&source,b"audio").unwrap();
-    register(&env,"job","asset",&source);
-    let event=PostDownloadEvent{job_id:"job".into(),job_ids:vec![],paths:vec![source.clone()],kind:DownloadKind::Track,album:AlbumMeta::default()};
+async fn restart_after_database_commit_never_unlinks_a_reused_source_name() {
+    let env = env();
+    let extras = env.dir.join("extras");
+    env.configure(None, None, extras.to_str().unwrap(), "move")
+        .await;
+    let source = env.dir.join("song.flac");
+    std::fs::write(&source, b"audio").unwrap();
+    register(&env, "job", "asset", &source);
+    let event = PostDownloadEvent {
+        job_id: "job".into(),
+        job_ids: vec![],
+        paths: vec![source.clone()],
+        kind: DownloadKind::Track,
+        album: AlbumMeta::default(),
+    };
     env.connector().on_download_finished(event.clone()).await;
     // Reopen the journal as if the process stopped after the move commit,
     // before it could checkpoint cleanup. A new download occupies the name.
-    std::fs::write(&source,b"other").unwrap();
-    env.store.lock_connection().unwrap().execute("UPDATE download_imports SET done=0 WHERE job_id='job'",[]).unwrap();
-    let out=env.connector().on_download_finished(event).await;
-    assert_eq!(out.status,ImportStatus::Failed);
-    assert_eq!(std::fs::read(&source).unwrap(),b"other");
-    assert_eq!(std::fs::read(extras.join("song.flac")).unwrap(),b"audio");
-    assert_eq!(env.store.get_job("job").unwrap().output_path.unwrap(),extras.join("song.flac").to_string_lossy());
+    std::fs::write(&source, b"other").unwrap();
+    env.store
+        .lock_connection()
+        .unwrap()
+        .execute("UPDATE download_imports SET done=0 WHERE job_id='job'", [])
+        .unwrap();
+    let out = env.connector().on_download_finished(event).await;
+    assert_eq!(out.status, ImportStatus::Failed);
+    assert_eq!(std::fs::read(&source).unwrap(), b"other");
+    assert_eq!(std::fs::read(extras.join("song.flac")).unwrap(), b"audio");
+    assert_eq!(
+        env.store.get_job("job").unwrap().output_path.unwrap(),
+        extras.join("song.flac").to_string_lossy()
+    );
     assert!(env.store.pending_download_imports().unwrap().is_empty());
 }
 
 #[test]
-fn repeated_remote_roots_are_ambiguous_and_default_handoff_is_copy(){
-    let mut settings=ConnectorSettings::default();
-    assert_eq!(settings.lidarr.import_mode,ImportMode::Copy);
-    settings.lidarr.path_map=vec![
-        PathMapping{local:"/first".into(),remote:"/music/".into()},
-        PathMapping{local:"/second".into(),remote:"/music".into()},
+fn repeated_remote_roots_are_ambiguous_and_default_handoff_is_copy() {
+    let mut settings = ConnectorSettings::default();
+    assert_eq!(settings.lidarr.import_mode, ImportMode::Copy);
+    settings.lidarr.path_map = vec![
+        PathMapping {
+            local: "/first".into(),
+            remote: "/music/".into(),
+        },
+        PathMapping {
+            local: "/second".into(),
+            remote: "/music".into(),
+        },
     ];
     assert!(validate_settings(&settings).is_err());
 }

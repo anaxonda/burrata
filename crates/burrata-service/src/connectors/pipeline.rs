@@ -294,12 +294,15 @@ impl LibraryConnector {
             ))
         }
         if m.terminal() && lidarr {
-            let snapshot=m.clone();
-            if !tokio::task::spawn_blocking(move||snapshot.clean_stage()).await.unwrap_or(false){
+            let snapshot = m.clone();
+            if !tokio::task::spawn_blocking(move || snapshot.clean_stage())
+                .await
+                .unwrap_or(false)
+            {
                 notes.push("Unverified handoff files retained for review.".into());
             }
         }
-        if !m.interrupted_staging.is_empty(){
+        if !m.interrupted_staging.is_empty() {
             notes.push("Interrupted staging directories retained for review.".into());
         }
         let status = if !notes.is_empty() {
@@ -386,7 +389,7 @@ impl LibraryConnector {
             // Record the exclusive name before writing even the first byte.
             // A crash mid-copy leaves an untrusted tree. Never reuse it.
             m.plan_stage()?;
-            m.save(&self.store,false)?;
+            m.save(&self.store, false)?;
             let snapshot = m.clone();
             *m = tokio::task::spawn_blocking(move || snapshot.stage())
                 .await
@@ -399,9 +402,12 @@ impl LibraryConnector {
             if m.settings.lidarr.to_local_path(Path::new(&path)) != *dir {
                 return Err("Ambiguous scan mapping".into());
             }
-            let snapshot=m.clone();
-            if !tokio::task::spawn_blocking(move||snapshot.scan_is_exclusive()).await.unwrap_or(false){
-                return Err("Handoff changed before scan".into())
+            let snapshot = m.clone();
+            if !tokio::task::spawn_blocking(move || snapshot.scan_is_exclusive())
+                .await
+                .unwrap_or(false)
+            {
+                return Err("Handoff changed before scan".into());
             }
             if self.stopping.load(Ordering::SeqCst) {
                 return Err("Import checkpointed".into());
@@ -644,20 +650,33 @@ impl Manifest {
             Path::new(&self.settings.lidarr.staging_folder)
         };
         let private = base.join(format!("burrata-handoff-{}", uuid::Uuid::new_v4()));
-        if let Some(prior)=self.scan.take(){
+        if let Some(prior) = self.scan.take() {
             self.interrupted_staging.push(prior);
         }
-        let scan=private.join(dir.file_name().unwrap_or_else(||std::ffi::OsStr::new("album")));
-        for f in &mut self.files{
-            f.staged=Some(scan.join(f.source.strip_prefix(&dir).map_err(|_|"Invalid album path")?));
+        let scan = private.join(
+            dir.file_name()
+                .unwrap_or_else(|| std::ffi::OsStr::new("album")),
+        );
+        for f in &mut self.files {
+            f.staged = Some(
+                scan.join(
+                    f.source
+                        .strip_prefix(&dir)
+                        .map_err(|_| "Invalid album path")?,
+                ),
+            );
         }
-        self.scan=Some(scan);
+        self.scan = Some(scan);
         Ok(())
     }
     fn stage(mut self) -> Result<Self, String> {
-        let private=self.scan.as_ref().and_then(|p|p.parent()).ok_or("Missing scan plan")?;
-        let base=private.parent().ok_or("Missing staging directory")?;
-        safe_copy::directory(base,true)?;
+        let private = self
+            .scan
+            .as_ref()
+            .and_then(|p| p.parent())
+            .ok_or("Missing scan plan")?;
+        let base = private.parent().ok_or("Missing staging directory")?;
+        safe_copy::directory(base, true)?;
         let mut builder = fs::DirBuilder::new();
         #[cfg(unix)]
         {
@@ -670,7 +689,7 @@ impl Manifest {
         safe_copy::sync_dir(base)?;
         for f in &mut self.files {
             f.verify_source()?;
-            let target=f.staged.as_ref().ok_or("Missing staging target")?;
+            let target = f.staged.as_ref().ok_or("Missing staging target")?;
             if !safe_copy::copy(&f.source, target, &f.hash)? {
                 return Err("Occupied handoff path".into());
             }
@@ -679,20 +698,35 @@ impl Manifest {
         self.phase = Phase::Ready;
         Ok(self)
     }
-    fn scan_is_exclusive(&self)->bool{
-        let Some(scan)=self.scan.as_ref() else{return false};
-        if safe_copy::directory(scan,false).is_err() || !self.files.iter().all(Input::staged_ok){return false}
-        let mut pending=vec![scan.clone()];
-        while let Some(dir)=pending.pop(){
-            let Ok(entries)=fs::read_dir(dir) else{return false};
-            for entry in entries{
-                let Ok(entry)=entry else{return false};
-                let Ok(kind)=entry.file_type() else{return false};
-                let path=entry.path();
-                if kind.is_dir() && self.files.iter().any(|f|f.staged.as_ref().is_some_and(|p|p.starts_with(&path))){
+    fn scan_is_exclusive(&self) -> bool {
+        let Some(scan) = self.scan.as_ref() else {
+            return false;
+        };
+        if safe_copy::directory(scan, false).is_err() || !self.files.iter().all(Input::staged_ok) {
+            return false;
+        }
+        let mut pending = vec![scan.clone()];
+        while let Some(dir) = pending.pop() {
+            let Ok(entries) = fs::read_dir(dir) else {
+                return false;
+            };
+            for entry in entries {
+                let Ok(entry) = entry else { return false };
+                let Ok(kind) = entry.file_type() else {
+                    return false;
+                };
+                let path = entry.path();
+                if kind.is_dir()
+                    && self
+                        .files
+                        .iter()
+                        .any(|f| f.staged.as_ref().is_some_and(|p| p.starts_with(&path)))
+                {
                     pending.push(path)
-                }else if !kind.is_file() || !self.files.iter().any(|f|f.staged.as_ref()==Some(&path)){
-                    return false
+                } else if !kind.is_file()
+                    || !self.files.iter().any(|f| f.staged.as_ref() == Some(&path))
+                {
+                    return false;
                 }
             }
         }
@@ -734,10 +768,10 @@ impl Manifest {
     }
 }
 
-fn temporary_path(path:&Path)->bool{
-    path.components().any(|part|{
-        let name=part.as_os_str().to_string_lossy();
-        name.starts_with("burrata-handoff-") || name==".burrata-staging"
+fn temporary_path(path: &Path) -> bool {
+    path.components().any(|part| {
+        let name = part.as_os_str().to_string_lossy();
+        name.starts_with("burrata-handoff-") || name == ".burrata-staging"
     })
 }
 
@@ -755,7 +789,9 @@ fn extra_target(m: &Manifest, file: &Input) -> Result<PathBuf, String> {
         Path::new(file.source.file_name().ok_or("Missing track name")?)
     };
     let wanted = extras.join(relative);
-    if temporary_path(&wanted){return Err("The extras destination is temporary".into())}
+    if temporary_path(&wanted) {
+        return Err("The extras destination is temporary".into());
+    }
     safe_copy::directory(wanted.parent().ok_or("Missing extras directory")?, true)?;
     let stem = wanted
         .file_stem()
@@ -829,8 +865,8 @@ fn reconcile_file(
             return Ok(file);
         }
     }
-    file.confirmed=None;
-    file.target_id=None;
+    file.confirmed = None;
+    file.target_id = None;
     file.verify_source()?;
     let target = if extras {
         extra_target(m, &file)?
@@ -869,7 +905,10 @@ fn reconcile_file(
         return Ok(file);
     };
     if !file.queued
-        || file.source.components().any(|c|matches!(c,Component::ParentDir))
+        || file
+            .source
+            .components()
+            .any(|c| matches!(c, Component::ParentDir))
         || !registered(store, &file, &file.source)?
         || !verified_pair(&file, &target)
         || m.files
@@ -936,28 +975,28 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn checked_pair_rejects_same_content_replacement_and_links(){
-        let dir=std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+    fn checked_pair_rejects_same_content_replacement_and_links() {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
         fs::create_dir(&dir).unwrap();
-        let src=dir.join("source");
-        let dst=dir.join("target");
-        fs::write(&src,b"audio").unwrap();
-        fs::write(&dst,b"audio").unwrap();
-        let mut input=Input::new("job",&src,&Value::Null);
+        let src = dir.join("source");
+        let dst = dir.join("target");
+        fs::write(&src, b"audio").unwrap();
+        fs::write(&dst, b"audio").unwrap();
+        let mut input = Input::new("job", &src, &Value::Null);
         input.verify_source().unwrap();
-        input.target_id=identity(&dst);
-        assert!(verified_pair(&input,&dst));
-        fs::rename(&dst,dir.join("old")).unwrap();
-        fs::write(&dst,b"audio").unwrap();
-        assert!(!verified_pair(&input,&dst));
+        input.target_id = identity(&dst);
+        assert!(verified_pair(&input, &dst));
+        fs::rename(&dst, dir.join("old")).unwrap();
+        fs::write(&dst, b"audio").unwrap();
+        assert!(!verified_pair(&input, &dst));
         fs::remove_file(&dst).unwrap();
-        fs::hard_link(&src,&dst).unwrap();
-        input.target_id=identity(&dst);
-        assert!(!verified_pair(&input,&dst));
+        fs::hard_link(&src, &dst).unwrap();
+        input.target_id = identity(&dst);
+        assert!(!verified_pair(&input, &dst));
         fs::remove_file(&dst).unwrap();
-        std::os::unix::fs::symlink(&src,&dst).unwrap();
-        assert!(!verified_pair(&input,&dst));
-        assert_eq!(fs::read(src).unwrap(),b"audio");
+        std::os::unix::fs::symlink(&src, &dst).unwrap();
+        assert!(!verified_pair(&input, &dst));
+        assert_eq!(fs::read(src).unwrap(), b"audio");
     }
 
     #[test]

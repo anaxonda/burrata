@@ -14321,16 +14321,24 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn closed_worker_registry_cannot_leave_a_refused_queued_row(){
-        let directory=tempfile::tempdir().unwrap();
-        let store=Arc::new(crate::test_support::open_store(&directory.path().join("admission.sqlite")).unwrap());
-        let manager=AcquisitionManager::new_for_playback_test(store.clone(),Arc::new(ConnectionManager::new(store.clone())));
-        manager.inner.workers.lock().unwrap().0=true;
+    async fn closed_worker_registry_cannot_leave_a_refused_queued_row() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Arc::new(
+            crate::test_support::open_store(&directory.path().join("admission.sqlite")).unwrap(),
+        );
+        let manager = AcquisitionManager::new_for_playback_test(
+            store.clone(),
+            Arc::new(ConnectionManager::new(store.clone())),
+        );
+        manager.inner.workers.lock().unwrap().0 = true;
         let job:DownloadJob=serde_json::from_value(serde_json::json!({
             "id":"refused","track":Track{id:"fixture:refused".into(),..Track::default()},
             "candidate":Candidate::default(),"state":"queued","progress":0.0,"createdAt":"2026-12-11","outputProfile":"source"
         })).unwrap();
-        assert!(manager.start(job,Settings::default(),store.try_library_write().unwrap()).await.is_err());
+        assert!(manager
+            .start(job, Settings::default(), store.try_library_write().unwrap())
+            .await
+            .is_err());
         assert!(store.list_jobs().unwrap().is_empty());
     }
 
