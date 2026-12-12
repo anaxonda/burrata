@@ -37,11 +37,12 @@ pub async fn resolve_station_artwork(
         return Ok(cached["dataUrl"].as_str().map(str::to_owned));
     }
     static LIMIT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+    // Wait for a turn before the time budget starts: a lookup that queued behind others must not time out
+    // (and cache a failure) without ever having tried.
+    let Ok(_permit) = LIMIT.acquire().await else {
+        return Ok(None);
+    };
     let work = async {
-        let _permit = LIMIT
-            .acquire()
-            .await
-            .map_err(|_| "Station artwork recovery stopped")?;
         let homepage = station
             .homepage_url
             .as_deref()
@@ -118,11 +119,10 @@ pub async fn resolve_station_artwork_large(
         return Ok(cached["dataUrl"].as_str().map(str::to_owned));
     }
     static LIMIT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+    let Ok(_permit) = LIMIT.acquire().await else {
+        return Ok(None);
+    };
     let work = async {
-        let _permit = LIMIT
-            .acquire()
-            .await
-            .map_err(|_| "Station artwork recovery stopped")?;
         let mut candidates = Vec::new();
         // Station directories often list an http:// or stale deep-link homepage.
         // Try it over HTTPS first, then the site root, which carries the same icons.
