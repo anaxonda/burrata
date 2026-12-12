@@ -471,15 +471,26 @@ fn is_ip(name: &str) -> bool {
     name.parse::<IpAddr>().is_ok()
 }
 
-/// The best name to put in a URL: a real host name over an IP address.
+/// The best name to put in a URL. A fully qualified name (a domain, a
+/// tailnet name) when there is one; otherwise the LAN IP address, which every
+/// phone can reach. A bare host name (`loki`) is never chosen: phones do not
+/// resolve it ("address not found"). `<host>.local` is a last resort.
 fn preferred_host(names: &[String]) -> Option<String> {
+    let routable_ip = |n: &&String| is_ip(n) && !n.starts_with("127.") && *n != "::1";
     names
         .iter()
-        .find(|n| !is_ip(n) && n.as_str() != "localhost" && !n.starts_with("*."))
+        .find(|n| {
+            !is_ip(n)
+                && n.contains('.')
+                && !n.ends_with(".local")
+                && !n.starts_with("*.")
+                && n.as_str() != "localhost"
+        })
+        .or_else(|| names.iter().find(routable_ip))
         .or_else(|| {
             names
                 .iter()
-                .find(|n| is_ip(n) && !n.starts_with("127.") && *n != "::1")
+                .find(|n| n.ends_with(".local") && !n.starts_with("*."))
         })
         .cloned()
 }
@@ -1091,5 +1102,38 @@ mod tests {
         assert!(sans.contains(&"192.168.1.9".to_owned()));
         assert!(sans.contains(&"nas.local".to_owned()));
         assert!(!sans.contains(&"localhost.local".to_owned()));
+    }
+
+    #[test]
+    fn the_primary_address_is_the_lan_ip_never_a_bare_host_name() {
+        let names: Vec<String> = [
+            "localhost",
+            "127.0.0.1",
+            "::1",
+            "loki",
+            "loki.local",
+            "192.168.0.239",
+        ]
+        .map(String::from)
+        .to_vec();
+        assert_eq!(preferred_host(&names).as_deref(), Some("192.168.0.239"));
+        assert_eq!(
+            base_url("192.168.0.239", 8787),
+            "https://192.168.0.239:8787"
+        );
+        // A real domain or tailnet name still wins: its certificate is trusted.
+        let mut with_domain = names.clone();
+        with_domain.push("box.tailnet.ts.net".into());
+        assert_eq!(
+            preferred_host(&with_domain).as_deref(),
+            Some("box.tailnet.ts.net")
+        );
+        // Without a LAN IP, `.local` is the fallback; a bare name never is.
+        let no_ip: Vec<String> = ["localhost", "loki", "loki.local"]
+            .map(String::from)
+            .to_vec();
+        assert_eq!(preferred_host(&no_ip).as_deref(), Some("loki.local"));
+        let only_bare: Vec<String> = ["localhost", "loki"].map(String::from).to_vec();
+        assert_eq!(preferred_host(&only_bare), None);
     }
 }

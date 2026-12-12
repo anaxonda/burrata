@@ -516,6 +516,8 @@ pub async fn start_embedded(
     let mut urls: Vec<String> = sans
         .iter()
         .filter(|san| !matches!(san.as_str(), "localhost" | "127.0.0.1" | "::1"))
+        // A bare host name ("loki") does not resolve on phones: not advertised.
+        .filter(|san| san.parse::<std::net::IpAddr>().is_ok() || san.contains('.'))
         .map(|san| {
             if san.contains(':') {
                 format!("https://[{san}]:{}", bound.port())
