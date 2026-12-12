@@ -199,14 +199,10 @@ pub async fn resolve(
     Resolution::Unresolved(last)
 }
 
-/// Resolve every saved radio song (library and favorites) and merge it into its catalog recording, keeping
-/// favorites, playlists and shortlist state. Returns (migrated, still unresolved titles).
-pub async fn migrate_saved(
-    store: &Arc<Store>,
-    artists: &Arc<ArtistService>,
-    acquisition: &Arc<AcquisitionManager>,
-    connections: &Arc<ConnectionManager>,
-) -> (usize, Vec<String>) {
+const MIGRATION_LOG: &str = "radio_song_migrations.v1";
+
+/// Saved radio songs that still lack a confident catalog recording (library and favorites).
+pub fn saved_unresolved(store: &Store) -> Vec<Track> {
     let mut seen = std::collections::HashSet::new();
     let mut saved = Vec::new();
     for view in ["library", "favorites"] {
@@ -216,20 +212,97 @@ pub async fn migrate_saved(
             }
         }
     }
-    let (mut migrated, mut unresolved) = (0, Vec::new());
-    for radio in saved {
-        match resolve(store, artists, acquisition, connections, &radio).await {
-            Resolution::Resolved(catalog)
-                if store
-                    .merge_recordings(&catalog.id, std::slice::from_ref(&radio.id))
-                    .is_ok() =>
-            {
-                migrated += 1
+    saved
+}
+
+/// Migrate saved radio songs with `resolver`. One transaction per song; a log entry (old id, new id,
+/// what the merge changed) is written before the merge so `undo_migration` can reverse it, and a rerun
+/// skips songs that are already merged. `dry_run` reports without changing the library.
+pub async fn migrate_with<F, Fut>(store: &Store, dry_run: bool, resolver: F) -> Value
+where
+    F: Fn(Track) -> Fut,
+    Fut: std::future::Future<Output = Resolution>,
+{
+    let (mut migrated, mut would, mut needs_source) = (Vec::new(), Vec::new(), Vec::new());
+    for radio in saved_unresolved(store) {
+        let label = format!("{} - {}", radio.artist, radio.title);
+        let Resolution::Resolved(catalog) = resolver(radio.clone()).await else {
+            needs_source.push(json!({"trackId": radio.id, "title": label}));
+            continue;
+        };
+        let snapshot = match store.recording_merge_snapshot(&catalog.id, &radio.id) {
+            Ok(snapshot) => snapshot,
+            Err(_) => {
+                needs_source.push(json!({"trackId": radio.id, "title": label}));
+                continue;
             }
-            _ => unresolved.push(format!("{} - {}", radio.artist, radio.title)),
+        };
+        if dry_run {
+            would.push(json!({"from": radio.id, "to": catalog.id, "title": label, "playlists": snapshot["other"]["members"], "favorite": snapshot["other"]["favorite"]}));
+            continue;
+        }
+        let mut log = store
+            .get_json_preference(MIGRATION_LOG)
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| json!([]));
+        log.as_array_mut().map(|rows| rows.push(json!({"from": radio.id, "to": catalog.id, "state": "pending", "snapshot": snapshot})));
+        if store.set_json_preference(MIGRATION_LOG, &log).is_err() {
+            continue;
+        }
+        let done = store
+            .merge_recordings(&catalog.id, std::slice::from_ref(&radio.id))
+            .is_ok();
+        if let Some(row) = log.as_array_mut().and_then(|rows| rows.last_mut()) {
+            row["state"] = json!(if done { "merged" } else { "failed" });
+        }
+        let _ = store.set_json_preference(MIGRATION_LOG, &log);
+        if done {
+            migrated.push(json!({"from": radio.id, "to": catalog.id, "title": label}));
+        } else {
+            needs_source.push(json!({"trackId": radio.id, "title": label}));
         }
     }
-    (migrated, unresolved)
+    json!({"dryRun": dry_run, "migrated": migrated, "wouldMigrate": would, "needsSource": needs_source})
+}
+
+/// Reverse every logged merge (newest first). The original radio records were never deleted.
+pub fn undo_migration(store: &Store) -> Result<usize, String> {
+    let mut log = store
+        .get_json_preference(MIGRATION_LOG)?
+        .unwrap_or_else(|| json!([]));
+    let mut undone = 0;
+    if let Some(rows) = log.as_array_mut() {
+        for row in rows.iter_mut().rev() {
+            if row["state"] == "merged" {
+                store.undo_recording_merge(&row["snapshot"])?;
+                row["state"] = json!("undone");
+                undone += 1;
+            }
+        }
+    }
+    store.set_json_preference(MIGRATION_LOG, &log)?;
+    Ok(undone)
+}
+
+/// Migrate saved radio songs through the catalog lookup (MusicBrainz, then Deezer).
+pub async fn migrate_saved(
+    store: &Arc<Store>,
+    artists: &Arc<ArtistService>,
+    acquisition: &Arc<AcquisitionManager>,
+    connections: &Arc<ConnectionManager>,
+    dry_run: bool,
+) -> Value {
+    migrate_with(store, dry_run, |track| {
+        let (store, artists, acquisition, connections) = (
+            store.clone(),
+            artists.clone(),
+            acquisition.clone(),
+            connections.clone(),
+        );
+        async move { resolve(&store, &artists, &acquisition, &connections, &track).await }
+    })
+    .await
 }
 
 /// The JSON a tool returns for a resolution.
@@ -367,5 +440,121 @@ mod tests {
     fn only_unverified_radio_songs_need_resolution() {
         assert!(needs_resolution(&radio()));
         assert!(!needs_resolution(&recording("r1", "T", "A", "B", 1.0)));
+    }
+
+    fn saved_radio(title: &str, artist: &str) -> Track {
+        Track {
+            id: format!("radio_song:{title}"),
+            provider: "radio_song".into(),
+            provider_id: title.into(),
+            source_url: format!("radio://{title}"),
+            title: title.into(),
+            artist: artist.into(),
+            album: Some("Ophelia".into()),
+            provenance: json!({"catalog":{"verified":false}}),
+            ..Default::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn migration_keeps_likes_and_playlist_order_is_undoable_and_leaves_unresolved_songs() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = burrata_engine::storage_open::open_store(&dir.path().join("l.sqlite")).unwrap();
+        let other = Track {
+            id: "test:other".into(),
+            provider: "test".into(),
+            provider_id: "other".into(),
+            source_url: "https://example.test/o".into(),
+            title: "Other".into(),
+            artist: "Someone".into(),
+            ..Default::default()
+        };
+        let (liked, unresolved) = (
+            saved_radio("Thick As Thieves", "Natalie Merchant"),
+            saved_radio("Unknown Thing", "Nobody"),
+        );
+        for track in [&liked, &unresolved, &other] {
+            store.save_track(track).unwrap();
+        }
+        store.set_favorite(&liked, true).unwrap();
+        let (a, b) = (
+            store.create_collection("A").unwrap(),
+            store.create_collection("B").unwrap(),
+        );
+        store
+            .add_to_collection(&a.id, &[other.clone(), liked.clone(), unresolved.clone()])
+            .unwrap();
+        store.add_to_collection(&b.id, &[liked.clone()]).unwrap();
+        let catalog = recording(
+            "r1",
+            "Thick As Thieves",
+            "Natalie Merchant",
+            "Ophelia",
+            250.0,
+        );
+        let resolver = |track: Track| {
+            let catalog = catalog.clone();
+            async move {
+                if track.title == "Thick As Thieves" {
+                    Resolution::Resolved(Box::new(link_back(&track, catalog)))
+                } else {
+                    Resolution::Unresolved("No catalog recording matches this song".into())
+                }
+            }
+        };
+        let ids = |view: &str, collection: Option<&str>| {
+            store
+                .list_tracks(view, collection)
+                .unwrap()
+                .into_iter()
+                .map(|t| t.id)
+                .collect::<Vec<_>>()
+        };
+        store.cache_track(&catalog).unwrap();
+        let before = (
+            ids("collection", Some(&a.id)),
+            ids("collection", Some(&b.id)),
+            ids("favorites", None),
+        );
+
+        let dry = migrate_with(&store, true, &resolver).await;
+        assert_eq!(dry["wouldMigrate"].as_array().unwrap().len(), 1);
+        assert_eq!(dry["needsSource"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            (
+                ids("collection", Some(&a.id)),
+                ids("collection", Some(&b.id)),
+                ids("favorites", None)
+            ),
+            before
+        );
+
+        let done = migrate_with(&store, false, &resolver).await;
+        assert_eq!(done["migrated"].as_array().unwrap().len(), 1);
+        let after_a = ids("collection", Some(&a.id));
+        assert_eq!(after_a.len(), 3);
+        assert!(after_a.contains(&"musicbrainz:r1".to_string()) && !after_a.contains(&liked.id));
+        assert!(after_a.contains(&unresolved.id));
+        assert_eq!(ids("collection", Some(&b.id)), ["musicbrainz:r1"]);
+        assert_eq!(ids("favorites", None), ["musicbrainz:r1"]);
+        // Order is kept: the migrated song still sits between the two other rows.
+        assert_eq!(
+            after_a.iter().position(|id| id == "musicbrainz:r1"),
+            before.0.iter().position(|id| *id == liked.id)
+        );
+
+        let again = migrate_with(&store, false, &resolver).await;
+        assert!(again["migrated"].as_array().unwrap().is_empty());
+
+        assert_eq!(undo_migration(&store).unwrap(), 1);
+        assert_eq!(
+            (
+                ids("collection", Some(&a.id)),
+                ids("collection", Some(&b.id)),
+                ids("favorites", None)
+            ),
+            before
+        );
+        assert_eq!(undo_migration(&store).unwrap(), 0);
     }
 }

@@ -250,17 +250,29 @@ async fn run(ctx: &ServiceCtx, name: &str, a: Value) -> Result<Value, CommandErr
         }
         "migrate_radio_songs" => {
             let _guard = ctx.mutations.lock().await;
-            let (migrated, unresolved) = crate::radio_song::migrate_saved(
+            if a.get("undo").and_then(Value::as_bool) == Some(true) {
+                let undone =
+                    crate::radio_song::undo_migration(&ctx.store).map_err(CommandError::failed)?;
+                ctx.notify_library();
+                return Ok(json!({"undone": undone}));
+            }
+            let dry_run = a.get("dryRun").and_then(Value::as_bool) == Some(true);
+            let result = crate::radio_song::migrate_saved(
                 &ctx.store,
                 &ctx.artists,
                 &ctx.acquisition,
                 &ctx.connections,
+                dry_run,
             )
             .await;
-            if migrated > 0 {
+            if !dry_run
+                && result["migrated"]
+                    .as_array()
+                    .is_some_and(|rows| !rows.is_empty())
+            {
                 ctx.notify_library();
             }
-            Ok(json!({"migrated": migrated, "needsSource": unresolved}))
+            Ok(result)
         }
         "resolve_radio_song" => {
             let track = super::navigation::listing(&ctx.store, &a)?;

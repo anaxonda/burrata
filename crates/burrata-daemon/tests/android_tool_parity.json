@@ -301,7 +301,11 @@
       "status": "supported"
     },
     "enrich_search_result": {
+<<<<<<< HEAD
       "reason": "",
+=======
+      "reason": "not probed: reaches the network or host state; review",
+>>>>>>> claude-web-gaps
       "status": "supported"
     },
     "enrich_youtube_track": {
@@ -877,7 +881,11 @@
       "status": "supported"
     },
     "migrate_radio_songs": {
+<<<<<<< HEAD
       "reason": "",
+=======
+      "reason": "not probed: reaches the network or host state; review",
+>>>>>>> claude-web-gaps
       "status": "supported"
     },
     "move_playlist_entry": {
@@ -1165,7 +1173,11 @@
       "status": "supported"
     },
     "resolve_radio_song": {
+<<<<<<< HEAD
       "reason": "",
+=======
+      "reason": "not probed: reaches the network or host state; review",
+>>>>>>> claude-web-gaps
       "status": "supported"
     },
     "resolve_radio_station_artwork": {

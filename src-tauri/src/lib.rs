@@ -4118,15 +4118,23 @@ async fn poll_search_source(
 }
 /// Migrate saved radio songs to their catalog recordings (the shared service step).
 #[tauri::command]
-async fn migrate_radio_songs(state: State<'_, AppState>) -> Result<serde_json::Value> {
-    let (migrated, unresolved) = burrata_service::radio_song::migrate_saved(
+async fn migrate_radio_songs(
+    state: State<'_, AppState>,
+    dry_run: Option<bool>,
+    undo: Option<bool>,
+) -> Result<serde_json::Value> {
+    if undo == Some(true) {
+        let undone = burrata_service::radio_song::undo_migration(&state.store)?;
+        return Ok(serde_json::json!({"undone": undone}));
+    }
+    Ok(burrata_service::radio_song::migrate_saved(
         &state.store,
         &state.artists,
         &state.acquisition,
         &state.connections,
+        dry_run == Some(true),
     )
-    .await;
-    Ok(serde_json::json!({"migrated": migrated, "needsSource": unresolved}))
+    .await)
 }
 /// Resolve a radio-identified song to its catalog recording (the shared service step the server tool uses).
 #[tauri::command]
