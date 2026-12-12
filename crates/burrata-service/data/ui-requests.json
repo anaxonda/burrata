@@ -245,6 +245,19 @@
         "track": "$track",
         "libraryArtistCredits": null
       }
+    },
+    "enqueue_download": {
+      "tool": "enqueue_download",
+      "perTrack": true,
+      "network": true,
+      "args": {
+        "request": {
+          "track": "$track",
+          "candidate": "$candidate",
+          "formatId": null,
+          "outputProfile": "source"
+        }
+      }
     }
   },
   "kinds": {

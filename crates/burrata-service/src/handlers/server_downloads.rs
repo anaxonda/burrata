@@ -289,7 +289,20 @@ pub(super) fn call<'a>(
                 }))
             }
             "enqueue_download" => {
-                let track = required_track(&ctx.store, &str_arg(&a, "trackId", 300)?)?;
+                // The app sends `{request: {track, candidate, ...}}` with the track as the
+                // user edited it; a client may also name a saved track by `trackId`.
+                let mut a = a;
+                if let Some(Value::Object(request)) = a.get("request").cloned() {
+                    if let Some(outer) = a.as_object_mut() {
+                        outer.remove("request");
+                        for (key, value) in request {
+                            if !value.is_null() {
+                                outer.entry(key).or_insert(value);
+                            }
+                        }
+                    }
+                }
+                let track = crate::tracks::track_arg(&ctx.store, &a)?;
                 let destination = ctx
                     .downloads
                     .check_destination(optional_str_arg(&a, "destination", 16)?.as_deref())?;
@@ -310,10 +323,12 @@ pub(super) fn call<'a>(
                 let format_id = optional_str_arg(&a, "formatId", 300)?;
                 let chapter_ids = a
                     .get("chapterIds")
+                    .filter(|v| !v.is_null())
                     .map(|_| string_array(&a, "chapterIds", 500))
                     .transpose()?;
                 let disposition = a
                     .get("disposition")
+                    .filter(|v| !v.is_null())
                     .map(|v| {
                         serde_json::from_value(v.clone()).map_err(|e| {
                             CommandError::invalid_argument(format!("Invalid file disposition: {e}"))
