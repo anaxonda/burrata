@@ -50,5 +50,9 @@ Format: `- [area] problem → proposed fix (found by, date)`
 - [playback/restore] `restore_queue_snapshot` with `resume:false` still resolves non-radio rows (only live radio is deferred) → add an explicit `loadOnPlay` option or defer all explicit-paused restores in the command and CLI (found by claude playback-fixes, 2026-12-11)
 - [youtube support] No MCP/CLI call to warm or inspect the BgUtils helper (state, last readiness failure category) → add a `youtube_support_status`/`warm` tool (found by claude playback-fixes, 2026-12-11)
 
+- [catalog enrichment] undo_enrichment restores a whole change set by track ID → accept selected fields and an expected revision and return restored and skipped fields (found by codex metadata-fixes, 2026-12-11)
+- [catalog enrichment] set_enrichment_backfill controls only the sweep → expose independent review-only policy and worker availability (found by codex metadata-fixes, 2026-12-11)
+- [artist identity] catalog_artist_crosswalk conflates temporary failure, ambiguity and absence → return a detailed outcome with evidence and retry guidance (found by codex metadata-fixes, 2026-12-11)
+
 ## Done
 - [web] add_to_collection / append_playlist_entries / bookmarks / radio / slskd / track files / loudness / waveform / lyrics / YouTube support / membership / album note summaries mapped on the web; new tools notes_album_summaries, get_library_track_membership, append_playlist_entries (web-parity agent, 2026-12-11, commit pending)
