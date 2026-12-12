@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-redownload-legacy-chapters"
+description = "Enables the redownload_legacy_chapters command without any pre-configured scope."
+commands.allow = ["redownload_legacy_chapters"]
+
+[[permission]]
+identifier = "deny-redownload-legacy-chapters"
+description = "Denies the redownload_legacy_chapters command without any pre-configured scope."
+commands.deny = ["redownload_legacy_chapters"]

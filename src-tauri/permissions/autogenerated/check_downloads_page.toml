@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-check-downloads-page"
+description = "Enables the check_downloads_page command without any pre-configured scope."
+commands.allow = ["check_downloads_page"]
+
+[[permission]]
+identifier = "deny-check-downloads-page"
+description = "Denies the check_downloads_page command without any pre-configured scope."
+commands.deny = ["check_downloads_page"]
