@@ -1,0 +1,40 @@
+<script lang="ts">
+  /**
+   * Phone bottom sheet: a plain list of actions (icon + label rows, 48px), grouped, with an optional second step
+   * (`onBack`) shown in the same sheet. Nothing expands inline on the page. Styling: `.phone-actions` in phone-layout.css.
+   */
+  import type { Snippet } from "svelte";
+  import { modalDialog } from "./lib/modal-dialog";
+  let { label, title, onClose, onBack, children }: {
+    label: string; title: string; onClose: () => void; onBack?: () => void; children: Snippet;
+  } = $props();
+</script>
+
+<dialog class="phone-actions phone-sheet" aria-label={label} use:modalDialog={onClose}
+  onclick={event => { if (event.target === event.currentTarget) onClose(); }}>
+  <header class="phone-sheet-title">
+    {#if onBack}<button type="button" class="sheet-back" aria-label="Back" onclick={onBack}>‹</button>{/if}
+    <h2>{title}</h2>
+    <button type="button" class="sheet-close" aria-label="Close" onclick={onClose}>×</button>
+  </header>
+  <div class="phone-sheet-list">{@render children()}</div>
+</dialog>
+
+<style>
+  .phone-sheet-title { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }
+  .phone-sheet-title h2 { flex: 1; min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .phone-sheet-title button { width: 44px; margin: 0; background: transparent; border: 0; font-size: 24px; }
+  .phone-sheet-list { display: grid; overflow-y: auto; overscroll-behavior: contain; }
+  .phone-sheet-list :global(.sheet-group) { display: grid; padding: 4px 0; border-top: 1px solid var(--line); }
+  .phone-sheet-list :global(.sheet-group:first-child) { border-top: 0; }
+  .phone-sheet-list :global(.sheet-row) {
+    display: flex; align-items: center; gap: 14px; width: 100%; min-height: 48px; margin: 0; padding: 0 4px; box-sizing: border-box;
+    background: transparent; border: 0; border-radius: 10px; box-shadow: none; color: var(--text); font: inherit; text-align: left; text-decoration: none;
+  }
+  .phone-sheet-list :global(.sheet-row:active) { background: color-mix(in srgb, var(--text) 10%, transparent); }
+  .phone-sheet-list :global(.sheet-row:disabled) { opacity: .5; }
+  .phone-sheet-list :global(.sheet-row > svg) { flex: none; color: var(--muted); }
+  .phone-sheet-list :global(.sheet-row > .sheet-chevron) { margin-inline-start: auto; color: var(--muted); }
+  .phone-sheet-list :global(label.sheet-row) { justify-content: space-between; }
+  .phone-sheet-list :global(.sheet-note) { margin: 0; padding: 4px; color: var(--muted); font-size: 13px; }
+</style>
