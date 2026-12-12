@@ -105,7 +105,8 @@ fn public_v6(ip: Ipv6Addr) -> bool {
 pub struct NetPolicy {
     resolver: Arc<dyn Resolve>,
     trusted_hosts: Vec<String>,
-    station: Option<url::Origin>,
+    /// Host (any port, any scheme) of the owner's saved station.
+    station: Option<String>,
 }
 
 impl Default for NetPolicy {
@@ -122,6 +123,10 @@ impl Default for NetPolicy {
     }
 }
 
+fn host_key(host: &str) -> String {
+    host.trim_end_matches('.').to_ascii_lowercase()
+}
+
 impl NetPolicy {
     pub fn new(resolver: Arc<dyn Resolve>, trusted_hosts: Vec<String>) -> Self {
         Self {
@@ -131,10 +136,14 @@ impl NetPolicy {
         }
     }
 
-    /// Scoped to one resolver-selected saved station. A different port,
-    /// scheme or host (including on redirects and HLS reads) gets no grant.
+    /// Scoped to the host of one resolver-selected saved station, so an owner's
+    /// LAN or tailnet station works with its other ports (an HLS origin next
+    /// to the Icecast port) and its redirects within that host. Another host
+    /// (including from a redirect or an HLS playlist) gets no grant.
     pub(crate) fn for_station(mut self, url: &str) -> Self {
-        self.station = url::Url::parse(url).ok().map(|u| u.origin());
+        self.station = url::Url::parse(url)
+            .ok()
+            .and_then(|u| u.host_str().map(host_key));
         self
     }
 
@@ -147,7 +156,7 @@ impl NetPolicy {
             return Err(Refusal::Credentials);
         }
         let port = url.port_or_known_default().ok_or(Refusal::Url)?;
-        let configured = self.station.as_ref() == Some(&url.origin());
+        let configured = url.host_str().map(host_key).as_ref() == self.station.as_ref();
         match url.host().ok_or(Refusal::Url)? {
             url::Host::Ipv4(ip) => self.literal(IpAddr::V4(ip), port, configured),
             url::Host::Ipv6(ip) => self.literal(IpAddr::V6(ip), port, configured),
@@ -364,17 +373,21 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn saved_station_trust_is_limited_to_its_origin() {
+    async fn saved_station_trust_is_limited_to_its_host() {
         let public = policy(&[("station.test", &["100.80.1.2"])], &[]);
         for host in ["192.168.0.10", "100.80.1.2", "station.test", "[fd00::1]"] {
             let url = url::Url::parse(&format!("http://{host}:8787/radio")).unwrap();
             let station = public.clone().for_station(url.as_str());
             assert!(station.vet(&url.join("next.ts").unwrap()).await.is_ok());
             assert!(public.vet(&url).await.is_err());
+            // The same host's other port (an HLS origin) is the owner's too.
             assert!(station
                 .vet(&url.join(&format!("http://{host}:8788/")).unwrap())
                 .await
-                .is_err());
+                .is_ok());
+            // No other host gets the grant.
+            let other = url::Url::parse("http://192.168.0.99:8787/").unwrap();
+            assert!(station.vet(&other).await.is_err());
         }
     }
 }

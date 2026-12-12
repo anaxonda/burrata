@@ -22,6 +22,12 @@
   $effect(() => {
     void refresh();
   });
+  // The certificate order can take a while: keep the address and status current.
+  $effect(() => {
+    if (!status.running || status.tls?.state !== "pending") return;
+    const timer = setInterval(() => void refresh(), 2000);
+    return () => clearInterval(timer);
+  });
 
   async function apply(enabled: boolean, acknowledged = false): Promise<void> {
     busy = true;

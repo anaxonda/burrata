@@ -21,9 +21,10 @@
 //!   on an Opus source: they are streamed as they are (`Accept-Ranges:
 //!   bytes`, whole file, `start` ignored), not re-encoded. Only a source in
 //!   another codec family is transcoded, and only that response has
-//!   `Accept-Ranges: none` and honours `start`. A tagged download
-//!   (`download=1&tags=1`) writes a temp file first and then serves it with
-//!   ranges.
+//!   `Accept-Ranges: none` and honours `start`. A converted or
+//!   tagged download writes a size-capped temp file first and then serves it
+//!   whole (`Accept-Ranges: none`: each conversion differs byte for byte, so
+//!   ranges of separate requests would not describe one file).
 //! * Chapters: a track with a playback range is served as that range only
 //!   (ffmpeg `-ss`/`-t`), unless the resolved source is already a saved
 //!   excerpt file of exactly that chapter.
@@ -84,6 +85,11 @@ const CHUNK: usize = 64 * 1024;
 const RESOLVE_TIMEOUT: Duration = Duration::from_secs(45);
 const FIRST_BYTE_TIMEOUT: Duration = Duration::from_secs(30);
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(20 * 60);
+/// One converted download may write this much; all of them together are held
+/// to [`DOWNLOAD_BUDGET`] from the moment ffmpeg starts until the response
+/// body (and with it the temp file) is dropped.
+const DOWNLOAD_OUTPUT_CAP: u64 = 512 * 1024 * 1024;
+const DOWNLOAD_BUDGET: u64 = 1024 * 1024 * 1024;
 const TMP_DIR: &str = "stream-tmp";
 
 /// Who is asking (rate-limit key and, for network devices, audit identity).
@@ -105,6 +111,10 @@ pub struct StreamLimits {
     policy: crate::net_policy::NetPolicy,
     first_byte_timeout: Duration,
     download_timeout: Duration,
+    /// Disk budget for converted downloads, in KiB permits: a download holds
+    /// `output_cap` of it until its response body is dropped.
+    output: Arc<Semaphore>,
+    output_cap: u64,
 }
 
 impl StreamLimits {
@@ -123,7 +133,17 @@ impl StreamLimits {
             policy: crate::net_policy::NetPolicy::default(),
             first_byte_timeout: FIRST_BYTE_TIMEOUT,
             download_timeout: DOWNLOAD_TIMEOUT,
+            output: Arc::new(Semaphore::new((DOWNLOAD_BUDGET / 1024) as usize)),
+            output_cap: DOWNLOAD_OUTPUT_CAP,
         }
+    }
+
+    /// Tests: total bytes of converted downloads on disk, and the most one
+    /// download may write.
+    pub fn with_output_budget(mut self, total: u64, each: u64) -> Self {
+        self.output = Arc::new(Semaphore::new((total / 1024) as usize));
+        self.output_cap = each;
+        self
     }
 
     /// Replace the destination policy (tests inject a fake resolver).
@@ -900,6 +920,7 @@ async fn serve_direct(
                 head_only,
                 meta,
                 None,
+                true,
             )
             .await
         }
@@ -990,8 +1011,14 @@ fn parse_range(header: Option<&str>, len: u64) -> ByteRange {
 /// Keeps a temp file alive for as long as the response body.
 struct Guarded<S> {
     inner: S,
-    _guard: Option<tempfile::TempPath>,
+    _guard: Option<Held>,
 }
+
+/// A converted download: the file and its share of the disk budget go together.
+struct Held(
+    #[allow(dead_code)] tempfile::TempPath,
+    #[allow(dead_code)] OwnedSemaphorePermit,
+);
 
 impl<S: Stream + Unpin> Stream for Guarded<S> {
     type Item = S::Item;
@@ -1007,8 +1034,10 @@ async fn serve_file(
     range: Option<&str>,
     head_only: bool,
     meta: Meta,
-    guard: Option<tempfile::TempPath>,
+    guard: Option<Held>,
+    ranges: bool,
 ) -> Response<Body> {
+    let range = range.filter(|_| ranges);
     let Ok(mut file) = tokio::fs::File::open(path).await else {
         return error(
             StatusCode::NOT_FOUND,
@@ -1038,7 +1067,7 @@ async fn serve_file(
     let mut builder = base_headers(Response::builder())
         .status(status)
         .header(header::CONTENT_TYPE, content_type)
-        .header(header::ACCEPT_RANGES, "bytes")
+        .header(header::ACCEPT_RANGES, if ranges { "bytes" } else { "none" })
         .header(header::CONTENT_LENGTH, count);
     if let Some(content_range) = content_range {
         builder = builder.header(header::CONTENT_RANGE, content_range);
@@ -1143,7 +1172,16 @@ fn ffmpeg_args(
         match (target, live) {
             (Target::Opus, true) => args.extend(
                 [
-                    "-c:a", "libopus", "-b:a", "128k", "-ar", "48000", "-f", "webm",
+                    "-c:a",
+                    "libopus",
+                    "-b:a",
+                    "128k",
+                    "-ar",
+                    "48000",
+                    "-flush_packets",
+                    "1",
+                    "-f",
+                    "webm",
                 ]
                 .map(String::from),
             ),
@@ -1163,6 +1201,12 @@ fn ffmpeg_args(
                     "mp4",
                     "-movflags",
                     "frag_keyframe+empty_moov+default_base_moof",
+                    // Audio has no video keyframes to cut on: without a
+                    // duration an endless station never emits a fragment.
+                    "-frag_duration",
+                    "1000000",
+                    "-flush_packets",
+                    "1",
                 ]
                 .map(String::from),
             ),
@@ -1175,41 +1219,65 @@ fn ffmpeg_args(
     args
 }
 
+/// Move `-ss`/`-t` behind the input: on a pipe FFmpeg cannot seek, so it must
+/// decode and discard up to the offset (which is why live seeks are refused).
+fn output_side_seek(args: &mut Vec<String>) {
+    let Some(input) = args.iter().position(|a| a == "-i") else {
+        return;
+    };
+    let mut moved = Vec::new();
+    for flag in ["-t", "-ss"] {
+        if let Some(at) = args[..input].iter().position(|a| a == flag) {
+            moved.extend(args.drain(at..at + 2));
+        }
+    }
+    let after = args.iter().position(|a| a == "-i").unwrap_or(0) + 2;
+    for (n, item) in moved.into_iter().enumerate() {
+        args.insert(after + n, item);
+    }
+}
+
 async fn start_ffmpeg(
-    limits: &StreamLimits,
     plan: &Plan,
     mut args: Vec<String>,
     pipe: bool,
-) -> Result<(Child, PumpGuard), ()> {
+    download: bool,
+) -> Result<(Child, PumpGuard), input::Refused> {
     let input = match &plan.origin {
         Origin::File(_) => input::Prepared::Local,
         Origin::Http(remote) => {
             remote
-                .prepare(
-                    &limits.tmp_dir,
-                    plan.range.is_some() || args.iter().any(|a| a == "-ss"),
-                )
+                .prepare(download || plan.range.is_some() || args.iter().any(|a| a == "-ss"))
                 .await?
         }
     };
     let stdin = match &input {
-        input::Prepared::Local => Stdio::null(),
-        input::Prepared::Live(_) => Stdio::piped(),
-        input::Prepared::Seekable(file) => {
-            // fd: preserves seeking on a regular file without permitting the
-            // demuxer to open a path or URL named by remote bytes.
+        input::Prepared::Live(_) => {
+            output_side_seek(&mut args);
+            Stdio::piped()
+        }
+        input::Prepared::Loopback(loopback) => {
+            // Plain HTTP to our own listener: in every FFmpeg build, seekable
+            // (Range) and unable to reach anything but this one object.
             let option = args
                 .iter()
                 .position(|a| a == "-protocol_whitelist")
                 .ok_or(())?;
-            args[option + 1] = "fd".into();
+            args[option + 1] = "http,tcp".into();
             let option = args.iter().position(|a| a == "-i").ok_or(())?;
-            args[option + 1] = "fd:".into();
-            Stdio::from(file.try_clone().map_err(|_| ())?)
+            args[option + 1] = loopback.url().to_owned();
+            Stdio::null()
         }
+        input::Prepared::Local => Stdio::null(),
     };
     let mut child = Command::new(&plan.ffmpeg)
         .args(args)
+        // The loopback URL must never go through a proxy from the environment.
+        .env_remove("http_proxy")
+        .env_remove("HTTP_PROXY")
+        .env_remove("all_proxy")
+        .env_remove("ALL_PROXY")
+        .env("no_proxy", "127.0.0.1")
         .stdin(stdin)
         .stderr(Stdio::null())
         .stdout(if pipe { Stdio::piped() } else { Stdio::null() })
@@ -1218,7 +1286,8 @@ async fn start_ffmpeg(
         .map_err(|_| ())?;
     let pump = match input {
         input::Prepared::Live(feed) => PumpGuard::start(feed, child.stdin.take().ok_or(())?),
-        _ => PumpGuard::default(),
+        input::Prepared::Loopback(loopback) => PumpGuard::serving(loopback),
+        input::Prepared::Local => PumpGuard::default(),
     };
     Ok((child, pump))
 }
@@ -1252,10 +1321,8 @@ async fn transcode(
         let builder = base_headers(Response::builder())
             .status(StatusCode::OK)
             .header(header::CONTENT_TYPE, content_type)
-            .header(
-                header::ACCEPT_RANGES,
-                if download { "bytes" } else { "none" },
-            );
+            // Converted output is regenerated on every request: no ranges.
+            .header(header::ACCEPT_RANGES, "none");
         return apply_meta(builder, &meta, extension)
             .body(Body::empty())
             .expect("head");
@@ -1279,15 +1346,11 @@ async fn transcode(
         };
     if !download {
         let args = ffmpeg_args(&plan, target, meta.start, &[], false, "pipe:1", None, true);
-        let (mut child, pump) = match tokio::time::timeout_at(
-            deadline,
-            start_ffmpeg(limits, &plan, args, true),
-        )
-        .await
-        {
-            Ok(Ok(started)) => started,
-            _ => return bad_gateway(),
-        };
+        let (mut child, pump) =
+            match tokio::time::timeout_at(deadline, start_ffmpeg(&plan, args, true, false)).await {
+                Ok(Ok(started)) => started,
+                _ => return bad_gateway(),
+            };
         let Some(stdout) = child.stdout.take() else {
             return bad_gateway();
         };
@@ -1325,7 +1388,25 @@ async fn transcode(
             .expect("transcode response");
     }
 
-    // Download: write a tagged file, then serve it with ranges.
+    // Download: write a tagged file, then serve it whole. The bytes are
+    // regenerated per request (fresh Ogg serial, timestamps), so two ranges
+    // of separate conversions would not be one file: no Range support.
+    let Ok(budget) = limits
+        .output
+        .clone()
+        .try_acquire_many_owned((limits.output_cap / 1024).max(1) as u32)
+    else {
+        drop(permit);
+        let mut response = error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "BUSY",
+            "Too many downloads are being delivered; try again shortly",
+        );
+        response
+            .headers_mut()
+            .insert(header::RETRY_AFTER, HeaderValue::from_static("5"));
+        return response;
+    };
     let _ = tokio::fs::create_dir_all(&limits.tmp_dir).await;
     let temp = match tempfile::Builder::new()
         .prefix("dl-")
@@ -1360,7 +1441,7 @@ async fn transcode(
         }
     }
     let output = temp.to_string_lossy().into_owned();
-    let args = ffmpeg_args(
+    let mut args = ffmpeg_args(
         &plan,
         target,
         meta.start,
@@ -1370,17 +1451,30 @@ async fn transcode(
         direct,
         false,
     );
+    // Hard cap on the bytes written; reaching it is a failure, not a file.
+    let at = args.len() - 1;
+    args.splice(at..at, ["-fs".to_string(), limits.output_cap.to_string()]);
     let finished = tokio::time::timeout_at(deadline, async {
-        let (mut child, mut pump) = start_ffmpeg(limits, &plan, args, false).await?;
+        let (mut child, mut pump) = start_ffmpeg(&plan, args, false, true).await?;
         if !child.wait().await.map_err(|_| ())?.success() {
-            return Err(());
+            return Err(input::Refused::Failed);
         }
-        pump.finish().await
+        pump.finish().await?;
+        Ok(())
     })
     .await;
     drop(permit);
-    if !matches!(finished, Ok(Ok(()))) {
-        return bad_gateway();
+    let written = std::fs::metadata(&temp).map_or(u64::MAX, |m| m.len());
+    match finished {
+        Ok(Ok(())) if written < limits.output_cap => {}
+        Ok(Err(input::Refused::Indefinite)) => {
+            return error(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "LIVE_SOURCE",
+                "A live stream has no end and cannot be downloaded",
+            )
+        }
+        _ => return bad_gateway(),
     }
     // The file is complete: the offset and duration describe the whole file.
     meta.start = 0.0;
@@ -1396,7 +1490,8 @@ async fn transcode(
         range,
         false,
         meta,
-        Some(temp),
+        Some(Held(temp, budget)),
+        false,
     )
     .await
 }

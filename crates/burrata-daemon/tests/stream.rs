@@ -787,3 +787,292 @@ async fn saved_radio_plays_redirected_aac_fmp4_vod_and_refreshes_a_live_playlist
     server.abort();
     f.daemon.shutdown().await;
 }
+
+// ------------------------------------------------------------- live stations
+
+/// Saves `url` as a station and returns the id of a playable radio track.
+async fn radio_track(f: &Fixture, url: &str) -> String {
+    let store = &f.daemon.service.ctx.store;
+    let stations =
+        burrata_providers::radio::add_custom_radio_station("Live".into(), url.into(), store)
+            .await
+            .unwrap();
+    let station = stations.iter().find(|s| s.stream_url == url).unwrap();
+    let track = Track {
+        id: format!("radio:{}", station.id),
+        provider: "radio".into(),
+        provider_id: station.id.clone(),
+        title: "Live".into(),
+        source_url: url.into(),
+        artist: "Radio".into(),
+        ..Default::default()
+    };
+    store.save_track(&track).unwrap();
+    track.id
+}
+
+fn make_tone(dir: &Path, name: &str, hz: u32, args: &[&str]) -> Option<Vec<u8>> {
+    let path = dir.join(name);
+    let made = Command::new("ffmpeg")
+        .args(["-v", "error", "-y", "-f", "lavfi", "-i"])
+        .arg(format!("sine=frequency={hz}:duration=1"))
+        .args(["-c:a", "aac", "-threads", "1"])
+        .args(args)
+        .arg(&path)
+        .status()
+        .ok()?;
+    made.success().then(|| std::fs::read(path).unwrap())
+}
+
+fn pcm(dir: &Path, bytes: &[u8]) -> Vec<i16> {
+    let file = dir.join("live-out");
+    std::fs::write(&file, bytes).unwrap();
+    let out = Command::new("ffmpeg")
+        .args(["-v", "error", "-i"])
+        .arg(file)
+        .args(["-ar", "8000", "-ac", "1", "-f", "s16le", "pipe:1"])
+        .output()
+        .unwrap();
+    out.stdout
+        .chunks_exact(2)
+        .map(|p| i16::from_le_bytes([p[0], p[1]]))
+        .collect()
+}
+
+fn hertz(samples: &[i16]) -> usize {
+    samples.windows(2).filter(|p| p[0] <= 0 && p[1] > 0).count() * 8000 / samples.len()
+}
+
+/// An ADTS AAC station that never ends and stays slightly slower than real
+/// time, like an Icecast relay.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_endless_aac_station_keeps_producing_mp4_fragments_for_safari() {
+    use axum::{body::Body, http::header, response::Response, routing::get, Router};
+    if !ffmpeg_can_opus() {
+        return;
+    }
+    let f = fixture().await;
+    let Some(adts) = make_tone(f.dir.path(), "station.aac", 440, &["-f", "adts"]) else {
+        return;
+    };
+    let adts = std::sync::Arc::new(adts);
+    let connections = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let seen = connections.clone();
+    let app = Router::new().route(
+        "/station",
+        get(move || {
+            let adts = adts.clone();
+            seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            async move {
+                let endless = futures_util::stream::unfold(0usize, move |at| {
+                    let adts = adts.clone();
+                    async move {
+                        tokio::time::sleep(Duration::from_millis(40)).await;
+                        let end = (at + 1024).min(adts.len());
+                        let chunk = bytes::Bytes::copy_from_slice(&adts[at..end]);
+                        Some((
+                            Ok::<_, std::io::Error>(chunk),
+                            if end == adts.len() { 0 } else { end },
+                        ))
+                    }
+                });
+                Response::builder()
+                    .header(header::CONTENT_TYPE, "audio/aac")
+                    .body(Body::from_stream(endless))
+                    .unwrap()
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/station", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let id = radio_track(&f, &url).await;
+    for (format, marker, wanted) in [
+        ("aac", &b"moof"[..], 4),
+        ("opus", &[0x1F, 0x43, 0xB6, 0x75][..], 2),
+    ] {
+        let mut response = f
+            .get(&format!("/v1/stream/{id}?format={format}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200, "{format}");
+        let mut body = Vec::new();
+        let count = |body: &[u8]| body.windows(marker.len()).filter(|w| *w == marker).count();
+        let began = std::time::Instant::now();
+        // Fragments (or clusters) must keep arriving long after the header.
+        while count(&body) < wanted {
+            let chunk = tokio::time::timeout(Duration::from_secs(15), response.chunk())
+                .await
+                .unwrap_or_else(|_| panic!("{format} stalled after {} bytes", body.len()))
+                .unwrap()
+                .unwrap_or_else(|| panic!("{format} ended"));
+            body.extend_from_slice(&chunk);
+            assert!(
+                began.elapsed() < Duration::from_secs(40),
+                "{format} too slow"
+            );
+        }
+        if format == "aac" {
+            assert_eq!(&body[4..8], b"ftyp");
+            // Decode up to the last complete fragment: real audio, not just a header.
+            let cut = body.windows(4).rposition(|w| w == b"moof").unwrap() - 4;
+            let samples = pcm(f.dir.path(), &body[..cut]);
+            assert!(
+                samples.len() > 8000 * 2,
+                "decoded {} samples",
+                samples.len()
+            );
+            assert!(
+                hertz(&samples[4000..]).abs_diff(440) < 15,
+                "{}",
+                hertz(&samples[4000..])
+            );
+        }
+        drop(response);
+    }
+    assert!(connections.load(std::sync::atomic::Ordering::SeqCst) >= 2);
+    server.abort();
+    f.daemon.shutdown().await;
+}
+
+/// Live HLS whose window slides, repeats, then jumps past the segment the
+/// listener expected, and finally ends. Also: seeking an endless one is refused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn live_hls_follows_a_window_that_jumps_ahead_and_refuses_live_seeks() {
+    use axum::{
+        extract::Path as Route,
+        http::{header, StatusCode},
+        response::IntoResponse,
+        routing::get,
+        Router,
+    };
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    };
+    if !ffmpeg_can_opus() {
+        return;
+    }
+    let f = fixture().await;
+    let mut segments = Vec::new();
+    for n in 0..10u32 {
+        let offset = n.to_string();
+        let Some(ts) = make_tone(
+            f.dir.path(),
+            &format!("seg{n}.ts"),
+            300 + 50 * n,
+            &["-output_ts_offset", &offset, "-f", "mpegts"],
+        ) else {
+            return;
+        };
+        segments.push(ts);
+    }
+    let segments = Arc::new(segments);
+    let polls = Arc::new(AtomicUsize::new(0));
+    let count = polls.clone();
+    let listing = |start: usize, last: usize, end: bool| {
+        let mut text = format!(
+            "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:1\n#EXT-X-MEDIA-SEQUENCE:{start}\n"
+        );
+        for n in start..=last {
+            text.push_str(&format!("#EXTINF:1.0,\nseg/{n}.ts\n"));
+        }
+        if end {
+            text.push_str("#EXT-X-ENDLIST\n");
+        }
+        text
+    };
+    let app = Router::new()
+        .route(
+            "/live/index.m3u8",
+            get(move || {
+                // Window start, last segment, ended: slides, repeats, jumps, ends.
+                let plan = [
+                    (0, 2, false),
+                    (1, 3, false),
+                    (5, 7, false),
+                    (5, 7, false),
+                    (6, 8, false),
+                    (7, 9, true),
+                ];
+                let n = count.fetch_add(1, Ordering::SeqCst).min(plan.len() - 1);
+                let (a, b, end) = plan[n];
+                let text = listing(a, b, end);
+                async move {
+                    (
+                        [(header::CONTENT_TYPE, "application/vnd.apple.mpegurl")],
+                        text,
+                    )
+                }
+            }),
+        )
+        .route(
+            "/live/forever.m3u8",
+            get(move || {
+                let text = listing(0, 2, false);
+                async move {
+                    (
+                        [(header::CONTENT_TYPE, "application/vnd.apple.mpegurl")],
+                        text,
+                    )
+                }
+            }),
+        )
+        .route(
+            "/live/seg/{name}",
+            get(move |Route(name): Route<String>| {
+                let n: usize = name.trim_end_matches(".ts").parse().unwrap();
+                let data = segments.get(n % 10).cloned();
+                async move {
+                    match data {
+                        Some(data) => {
+                            ([(header::CONTENT_TYPE, "video/mp2t")], data).into_response()
+                        }
+                        None => StatusCode::NOT_FOUND.into_response(),
+                    }
+                }
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    let id = radio_track(&f, &format!("{base}/live/index.m3u8")).await;
+    let response = f
+        .get(&format!("/v1/stream/{id}?format=opus"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let bytes = response.bytes().await.unwrap();
+    let samples = pcm(f.dir.path(), &bytes);
+    // Segments 0-3 and 5-9 were played; the jump past 4 did not end the feed.
+    assert!(
+        (7 * 8000..11 * 8000).contains(&samples.len()),
+        "samples {}",
+        samples.len()
+    );
+    // Every half second of every delivered segment, in order: 300..450 Hz
+    // before the jump and 550..750 Hz (the last segment) after it.
+    let profile: Vec<usize> = samples.chunks_exact(4000).map(hertz).collect();
+    for wanted in [300, 400, 450, 550, 650, 750] {
+        assert!(
+            profile.iter().any(|hz| hz.abs_diff(wanted) < 25),
+            "no {wanted} Hz in {profile:?}"
+        );
+    }
+    assert!(polls.load(Ordering::SeqCst) >= 6);
+
+    let endless = radio_track(&f, &format!("{base}/live/forever.m3u8")).await;
+    let began = std::time::Instant::now();
+    let seeked = f
+        .get(&format!("/v1/stream/{endless}?start=20"))
+        .send()
+        .await
+        .unwrap();
+    assert_ne!(seeked.status(), 200, "an endless playlist cannot be seeked");
+    assert!(began.elapsed() < Duration::from_secs(15));
+    server.abort();
+    f.daemon.shutdown().await;
+}

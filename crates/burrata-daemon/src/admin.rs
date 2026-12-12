@@ -305,7 +305,7 @@ fn url_segment(text: &str) -> String {
 
 pub const PAIR_HELP: &str = "USAGE:
     burrata-daemon [--data-dir DIR] pair [--ttl SECONDS] [--name LABEL]
-    burrata-daemon [--data-dir DIR] guest create [--ttl SECONDS] [--network-wide]
+    burrata-daemon [--data-dir DIR] guest create [--ttl SECONDS] [--network-wide | --close-network-wide]
 
 pair          print a QR code and a short code (single use, 5 minutes by default)
               that pairs a browser as the owner. Open the printed address and
@@ -314,7 +314,8 @@ guest create  print a share code/link for guests (reusable until it expires,
               1 hour by default). Guests browse and play the shared library;
               they cannot change anything on the server. --network-wide also
               lets anyone who can reach the daemon join as a guest, without a
-              code, for the same period.
+              code, for the same period. --close-network-wide closes that open
+              window now (a plain create leaves it as it is).
 ";
 
 /// Render `text` as a terminal QR code (two rows per text line).
@@ -361,7 +362,8 @@ pub fn run_web_command(data_dir: &Path, command: &str, args: &[String]) -> Resul
         }
     }
     let mut ttl: Option<u64> = None;
-    let mut network_wide = false;
+    // None leaves an open guest window as it is; Some(false) closes it.
+    let mut network_wide: Option<bool> = None;
     let mut name = None;
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -373,7 +375,12 @@ pub fn run_web_command(data_dir: &Path, command: &str, args: &[String]) -> Resul
                         .map_err(|_| "--ttl must be a number of seconds")?,
                 )
             }
-            "--network-wide" if role == "guest" => network_wide = true,
+            "--network-wide" if role == "guest" && network_wide != Some(false) => {
+                network_wide = Some(true)
+            }
+            "--close-network-wide" if role == "guest" && network_wide != Some(true) => {
+                network_wide = Some(false)
+            }
             "--name" if role == "owner" => name = args.next().cloned(),
             other => return Err(format!("unknown option {other:?}\n{PAIR_HELP}")),
         }
@@ -385,8 +392,8 @@ pub fn run_web_command(data_dir: &Path, command: &str, args: &[String]) -> Resul
         );
     };
     let mut body = json!({"role":role});
-    if network_wide {
-        body["networkWide"] = json!(true);
+    if let Some(wide) = network_wide {
+        body["networkWide"] = json!(wide);
     }
     if let Some(ttl) = ttl {
         body["ttlSeconds"] = json!(ttl);
@@ -422,8 +429,16 @@ pub fn run_web_command(data_dir: &Path, command: &str, args: &[String]) -> Resul
         "Valid for {minutes} min{}.\n",
         if role == "owner" { ", single use" } else { "" }
     ));
-    if network_wide {
-        text.push_str("Anyone on this network may join as a guest while this is open.\n");
+    // The confirmed state of the network-wide window comes from the daemon,
+    // with its own deadline: it is independent of this link's expiry.
+    if role == "guest" {
+        match reply["networkWideExpiresInSeconds"].as_u64() {
+            Some(left) if reply["networkWide"].as_bool() == Some(true) => text.push_str(&format!(
+                "Network-wide guest access is OPEN for another {} min: anyone on this network may join as a guest without a code.\n",
+                left.div_ceil(60)
+            )),
+            _ => text.push_str("Network-wide guest access is closed.\n"),
+        }
     }
     // The Burrata apps pin the certificate, so their payload carries the
     // fingerprint along with the addresses and the same one-time code.

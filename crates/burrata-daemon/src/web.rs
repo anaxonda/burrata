@@ -342,6 +342,13 @@ impl Invitations {
             .map(|left| now_unix() + left.as_secs())
     }
 
+    pub fn guest_open_remaining(&self, now: Instant) -> Option<Duration> {
+        self.lock()
+            .open_guest_until
+            .and_then(|until| until.checked_duration_since(now))
+            .filter(|left| !left.is_zero())
+    }
+
     pub fn guest_open(&self, now: Instant) -> bool {
         self.lock()
             .open_guest_until
@@ -1229,6 +1236,7 @@ async fn create_invitation(
             "expiresInSeconds": ttl.as_secs(),
             "singleUse": role == Role::Owner,
             "networkWide": state.web.invites.guest_open(now),
+            "networkWideExpiresInSeconds": state.web.invites.guest_open_remaining(now).map(|d| d.as_secs()),
             // Opening a URL with the fragment pairs without typing.
             "links": urls.iter().map(|url| format!("{url}/#pair={code}")).collect::<Vec<_>>(),
             "appLink": (role == Role::Owner).then(|| state.web.app_link(&code)),

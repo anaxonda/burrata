@@ -14,13 +14,20 @@
   let until = $state<number | null>(null);
   let busy = $state(false);
   let closed = false;
+  // Guest and party links are browser-only, so they wait for the certificate.
   let pending = false;
+  // An owner can pair the native app at once; only the browser link waits.
+  let browserPending = $state(false);
+  let shareUrl = $state<string | null>(null);
   const open = $derived(networkWide && (until === null || until * 1000 > now));
 
   const left = $derived(invite ? remaining(invite.expiresAt, now) : null);
   const expired = $derived(invite !== null && left === null);
-  const svg = $derived(kind === "app" && invite?.appQrSvg ? invite.appQrSvg : invite?.qrSvg ?? null);
-  const text = $derived(kind === "app" && invite?.appLink ? invite.appLink : invite?.link ?? "");
+  // The browser link is the same invitation: the daemon's address plus its code.
+  const browserLink = $derived(invite?.link ?? (invite && shareUrl && !browserPending ? `${shareUrl}/#pair=${invite.code}` : null));
+  const shownKind = $derived(invite?.appLink && (kind === "app" || (browserPending && !invite.qrSvg)) ? "app" : "browser");
+  const svg = $derived(shownKind === "app" ? invite?.appQrSvg ?? null : invite?.qrSvg ?? null);
+  const text = $derived(shownKind === "app" ? invite?.appLink ?? "" : browserLink ?? "");
 
   function close() { closed = true; onclose(); }
 
@@ -46,8 +53,13 @@
         if (initialize) {
           const status = await call<ShareStatus>("get_network_share", {});
           if (closed) return;
-          pending = status.tls?.state === "pending";
-          if (pending) return;
+          const tlsPending = status.tls?.state === "pending";
+          shareUrl = status.url ?? null;
+          if (role === "owner") browserPending = tlsPending;
+          else {
+            pending = tlsPending;
+            if (pending) return;
+          }
           networkWide = status.guestOpen === true;
           until = status.guestOpenUntil ?? null;
         }
@@ -71,11 +83,23 @@
     void create(change);
   }
 
+  async function watchBrowser(): Promise<void> {
+    try {
+      const status = await call<ShareStatus>("get_network_share", {});
+      if (closed) return;
+      shareUrl = status.url ?? shareUrl;
+      browserPending = status.tls?.state === "pending";
+    } catch {
+      /* keep waiting; the native code is unaffected */
+    }
+  }
+
   $effect(() => {
     untrack(() => void create(undefined, true));
     const timer = setInterval(() => {
       now = Date.now();
       if (pending) void create(undefined, true);
+      else if (browserPending && invite) void watchBrowser();
     }, 1000);
     return () => { closed = true; clearInterval(timer); };
   });
@@ -98,12 +122,12 @@
     </p>
     {#if role === "owner" && invite.appLink}
       <div class="share-qr-kind" role="group" aria-label="Link type">
-        <button type="button" aria-pressed={kind === "browser"} onclick={() => (kind = "browser")}>Browser</button>
-        <button type="button" aria-pressed={kind === "app"} onclick={() => (kind = "app")}>Burrata app</button>
+        <button type="button" aria-pressed={shownKind === "browser"} disabled={browserPending && !invite.qrSvg} onclick={() => (kind = "browser")}>Browser</button>
+        <button type="button" aria-pressed={shownKind === "app"} onclick={() => (kind = "app")}>Burrata app</button>
       </div>
     {/if}
     <div class="share-qr-code" class:expired>
-      {#if svg}{@html svg}{:else}<p>Browser sharing needs a reachable DNS or .local name. Check the certificate in sharing settings.</p>{/if}
+      {#if svg}{@html svg}{:else if browserPending}<p>Preparing the browser certificate. The Burrata app code works now.</p>{:else}<p>Browser sharing needs a reachable DNS or .local name. Check the certificate in sharing settings.</p>{/if}
       {#if expired}<div class="share-qr-expired">Expired</div>{/if}
     </div>
     <p class="share-qr-code-text">Code <strong data-testid="share-code">{invite.display}</strong></p>

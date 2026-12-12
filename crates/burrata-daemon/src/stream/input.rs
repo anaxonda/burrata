@@ -1,13 +1,42 @@
-//! All remote reads stay here. FFmpeg gets either a seekable, anonymous
-//! regular file or a live stream of media bytes, never a playlist URL.
+//! All remote reads stay here; FFmpeg never gets an upstream URL, a playlist
+//! URL or a credential. It reads one of two things, both available in every
+//! stock FFmpeg build (4.4 and later) because neither needs an optional
+//! protocol:
+//!
+//! * `pipe:0` for sequential media (HLS, live radio): the pump feeds bytes
+//!   as they arrive, so output starts at once, memory is one chunk and no
+//!   disk is used.
+//! * A one-conversion loopback HTTP server on `127.0.0.1` for finite files.
+//!   FFmpeg reads sequentially from byte 0 (so the first audio does not wait
+//!   for the download) and issues a `Range` request only when it seeks (a
+//!   `-ss`, a chapter, an MP4 whose index is at the end). Every request is
+//!   forwarded through the destination policy as an upstream `Range` request
+//!   and stitched across servers that cap each response. No spool file, so
+//!   there is no size cap to hit and nothing to clean up.
+//!
+//! Separate upstream ranges must describe one object: length, `ETag` and
+//! `Last-Modified` must all match the first response, otherwise the response
+//! fails. A source that does not answer `Range` with a 206 is served
+//! sequentially (`Accept-Ranges: none`).
 use crate::net_policy::NetPolicy;
+use axum::{
+    extract::{Path as Route, State},
+    http::HeaderMap,
+    routing::get,
+    Router,
+};
 use burrata_providers::playback_sources_host::MediaServerPlayback;
 use reqwest::{header, Response, StatusCode};
-use std::{path::Path, sync::Arc, time::Duration};
-use tokio::io::{AsyncSeekExt, AsyncWrite, AsyncWriteExt};
+use std::{
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
+    time::Duration,
+};
+use tokio::io::{AsyncWrite, AsyncWriteExt};
 use url::Url;
 
-const MAX_FILE: u64 = 512 * 1024 * 1024;
 const MAX_LIST: usize = 2 * 1024 * 1024;
 const IDLE: Duration = Duration::from_secs(30);
 
@@ -28,14 +57,30 @@ pub(super) enum Remote {
 
 pub(super) enum Prepared {
     Local,
-    Seekable(std::fs::File),
     Live(Feed),
+    Loopback(Loopback),
+}
+
+/// Why no input could be prepared.
+pub(super) enum Refused {
+    /// A live station cannot be saved or seeked.
+    Indefinite,
+    Failed,
+}
+
+impl From<()> for Refused {
+    fn from(_: ()) -> Self {
+        Self::Failed
+    }
 }
 
 pub(super) struct Feed {
     source: Remote,
     response: Response,
     playlist: bool,
+    /// The whole input is wanted (a seek or a download): a live playlist is
+    /// refused and a gap in a finite one is an error.
+    finite: bool,
 }
 
 pub(super) fn playlist_mime(mime: &str) -> bool {
@@ -81,7 +126,9 @@ impl Remote {
         Ok(response)
     }
 
-    pub(super) async fn prepare(&self, dir: &Path, seek: bool) -> Result<Prepared, ()> {
+    /// `finite`: the caller needs the whole object (download, seek, chapter)
+    /// rather than live playback from now.
+    pub(super) async fn prepare(&self, finite: bool) -> Result<Prepared, Refused> {
         let radio = matches!(self, Self::Web { radio: true, .. });
         let manifest = matches!(self, Self::Web { hls: true, .. });
         let response = self
@@ -91,7 +138,7 @@ impl Remote {
             response.status(),
             StatusCode::OK | StatusCode::PARTIAL_CONTENT
         ) {
-            return Err(());
+            return Err(Refused::Failed);
         }
         let mime = response
             .headers()
@@ -106,22 +153,18 @@ impl Remote {
                 .to_ascii_lowercase()
                 .ends_with(".m3u8");
         let continuous = radio && response.content_length().is_none();
-        let feed = Feed {
-            source: self.clone(),
-            response,
-            playlist,
-        };
-        if !seek && (playlist || continuous) {
-            return Ok(Prepared::Live(feed));
+        if continuous && finite {
+            return Err(Refused::Indefinite);
         }
-
-        tokio::fs::create_dir_all(dir).await.map_err(|_| ())?;
-        let file = tempfile::tempfile_in(dir).map_err(|_| ())?;
-        let mut file = tokio::fs::File::from_std(file);
-        feed.write(&mut file, Some(MAX_FILE)).await?;
-        file.flush().await.map_err(|_| ())?;
-        file.rewind().await.map_err(|_| ())?;
-        Ok(Prepared::Seekable(file.into_std().await))
+        if playlist || continuous {
+            return Ok(Prepared::Live(Feed {
+                source: self.clone(),
+                response,
+                playlist,
+                finite,
+            }));
+        }
+        Ok(Prepared::Loopback(serve(self.clone(), response).await?))
     }
 }
 
@@ -132,17 +175,10 @@ async fn chunk(response: &mut Response) -> Result<Option<bytes::Bytes>, ()> {
         .map_err(|_| ())
 }
 
-async fn copy(
-    response: &mut Response,
-    out: &mut (impl AsyncWrite + Unpin),
-    budget: &mut Option<u64>,
-) -> Result<u64, ()> {
+async fn copy(response: &mut Response, out: &mut (impl AsyncWrite + Unpin)) -> Result<u64, ()> {
     let mut count = 0u64;
     while let Some(bytes) = chunk(response).await? {
         let len = bytes.len() as u64;
-        if let Some(left) = budget {
-            *left = left.checked_sub(len).ok_or(())?;
-        }
         count = count.checked_add(len).ok_or(())?;
         out.write_all(&bytes).await.map_err(|_| ())?;
     }
@@ -173,50 +209,15 @@ fn bounds(response: &Response) -> Result<(u64, u64, u64), ()> {
 }
 
 impl Feed {
-    async fn write(
-        mut self,
-        out: &mut (impl AsyncWrite + Unpin),
-        mut budget: Option<u64>,
-    ) -> Result<(), ()> {
+    async fn write(mut self, out: &mut (impl AsyncWrite + Unpin)) -> Result<(), ()> {
         if self.playlist {
-            return self.hls(out, &mut budget).await;
+            return self.hls(out).await;
         }
-        if self.response.status() == StatusCode::OK {
-            return copy(&mut self.response, out, &mut budget).await.map(|_| ());
-        }
-        // Some media servers cap each open-ended Range. Require a complete,
-        // contiguous object, even when FFmpeg could decode a prefix.
-        let mut offset = 0;
-        let total = bounds(&self.response)?.2;
-        if budget.is_some_and(|left| total > left) {
-            return Err(());
-        }
-        for _ in 0..1024 {
-            let (first, last, size) = bounds(&self.response)?;
-            if first != offset
-                || size != total
-                || self.response.status() != StatusCode::PARTIAL_CONTENT
-            {
-                return Err(());
-            }
-            offset += copy(&mut self.response, out, &mut budget).await?;
-            if offset != last + 1 {
-                return Err(());
-            }
-            if offset == total {
-                return Ok(());
-            }
-            self.response = self.source.get(Some(&format!("bytes={offset}-"))).await?;
-        }
-        Err(())
+        copy(&mut self.response, out).await.map(|_| ())
     }
 
-    async fn hls(
-        mut self,
-        out: &mut (impl AsyncWrite + Unpin),
-        budget: &mut Option<u64>,
-    ) -> Result<(), ()> {
-        let mut next = None;
+    async fn hls(mut self, out: &mut (impl AsyncWrite + Unpin)) -> Result<(), ()> {
+        let mut next: Option<u64> = None;
         let mut init = None;
         let mut depth = 0;
         let mut progress = tokio::time::Instant::now();
@@ -255,8 +256,15 @@ impl Feed {
                     .await?;
                 continue;
             }
+            // No ENDLIST: an endless playlist can be neither saved nor seeked.
+            // Refuse before a single segment is written, so the caller sees
+            // a failure instead of a header and silence.
+            if self.finite && !text.lines().any(|l| l.trim() == "#EXT-X-ENDLIST") {
+                return Err(());
+            }
             let mut sequence = 0u64;
             let mut poll = Duration::from_secs(2);
+            let mut stall = IDLE;
             let mut range = None;
             let mut previous = None;
             let mut map = None;
@@ -265,8 +273,11 @@ impl Feed {
                 if let Some(v) = line.strip_prefix("#EXT-X-MEDIA-SEQUENCE:") {
                     sequence = v.parse().map_err(|_| ())?;
                 } else if let Some(v) = line.strip_prefix("#EXT-X-TARGETDURATION:") {
-                    poll =
-                        Duration::from_millis(v.parse::<u64>().map_err(|_| ())?.clamp(1, 20) * 500);
+                    let target = v.parse::<u64>().map_err(|_| ())?.clamp(1, 60);
+                    poll = Duration::from_millis(target.min(20) * 500);
+                    // A station may legitimately repeat a playlist for a few
+                    // target durations before the next segment exists.
+                    stall = stall.max(Duration::from_secs(target * 3));
                 } else if let Some(v) = line.strip_prefix("#EXT-X-MAP:") {
                     map = Some(Part::new(
                         &base,
@@ -283,16 +294,19 @@ impl Feed {
                 } else if !line.is_empty() && !line.starts_with('#') {
                     let part = Part::new(&base, line, range.take(), previous.as_ref())?;
                     if next.is_none_or(|wanted| sequence >= wanted) {
-                        if next.is_some_and(|wanted| sequence != wanted) {
+                        // The station advanced past the segment we expected.
+                        // A live listener resynchronises at the oldest segment
+                        // still published; a complete file cannot have a gap.
+                        if self.finite && next.is_some_and(|wanted| sequence != wanted) {
                             return Err(());
                         }
                         if map != init {
                             if let Some(header) = &map {
-                                header.write(&self.source, out, budget).await?;
+                                header.write(&self.source, out).await?;
                             }
                             init = map.clone();
                         }
-                        part.write(&self.source, out, budget).await?;
+                        part.write(&self.source, out).await?;
                         progress = tokio::time::Instant::now();
                         next = Some(sequence.checked_add(1).ok_or(())?);
                     }
@@ -303,7 +317,7 @@ impl Feed {
             if ended {
                 return next.map(|_| ()).ok_or(());
             }
-            if progress.elapsed() > IDLE {
+            if progress.elapsed() > stall {
                 return Err(());
             }
             tokio::time::sleep(poll).await;
@@ -354,12 +368,7 @@ impl Part {
         Ok(Self { url, span })
     }
 
-    async fn write(
-        &self,
-        source: &Remote,
-        out: &mut (impl AsyncWrite + Unpin),
-        budget: &mut Option<u64>,
-    ) -> Result<(), ()> {
+    async fn write(&self, source: &Remote, out: &mut (impl AsyncWrite + Unpin)) -> Result<(), ()> {
         let range = self.span.map(|(a, b)| format!("bytes={a}-{}", b - 1));
         let mut response = source.related(&self.url, range.as_deref()).await?;
         if let Some((start, end)) = self.span {
@@ -368,7 +377,7 @@ impl Part {
                 return Err(());
             }
         }
-        let count = copy(&mut response, out, budget).await?;
+        let count = copy(&mut response, out).await?;
         if self.span.is_some_and(|(a, b)| count != b - a) {
             return Err(());
         }
@@ -376,28 +385,321 @@ impl Part {
     }
 }
 
+/// Owns whatever feeds FFmpeg; dropping it stops the pump and the loopback.
 #[derive(Default)]
-pub(super) struct PumpGuard(Option<tokio::task::JoinHandle<Result<(), ()>>>);
+pub(super) struct PumpGuard {
+    pump: Option<tokio::task::JoinHandle<Result<(), ()>>>,
+    loopback: Option<Loopback>,
+}
 
 impl PumpGuard {
     pub(super) fn start(feed: Feed, mut stdin: tokio::process::ChildStdin) -> Self {
-        Self(Some(tokio::spawn(async move {
-            feed.write(&mut stdin, None).await
-        })))
+        Self {
+            pump: Some(tokio::spawn(async move { feed.write(&mut stdin).await })),
+            loopback: None,
+        }
     }
 
+    pub(super) fn serving(loopback: Loopback) -> Self {
+        Self {
+            pump: None,
+            loopback: Some(loopback),
+        }
+    }
+
+    /// FFmpeg has exited: did every byte it was given arrive intact?
     pub(super) async fn finish(&mut self) -> Result<(), ()> {
-        if let Some(task) = &mut self.0 {
+        if let Some(task) = &mut self.pump {
             task.await.map_err(|_| ())??;
         }
-        Ok(())
+        match &self.loopback {
+            Some(l) if l.failed.load(Ordering::SeqCst) => Err(()),
+            _ => Ok(()),
+        }
     }
 }
 
 impl Drop for PumpGuard {
     fn drop(&mut self) {
-        if let Some(task) = self.0.take() {
+        if let Some(task) = self.pump.take() {
             task.abort();
+        }
+    }
+}
+
+// ----------------------------------------------------------------- loopback
+
+pub(super) struct Loopback {
+    url: String,
+    failed: Arc<AtomicBool>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Loopback {
+    pub(super) fn url(&self) -> &str {
+        &self.url
+    }
+}
+
+impl Drop for Loopback {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+/// What must stay equal across the separate upstream requests of one object.
+#[derive(PartialEq, Clone, Debug)]
+struct Identity {
+    total: Option<u64>,
+    etag: Option<String>,
+    modified: Option<String>,
+}
+
+impl Identity {
+    fn of(response: &Response, total: Option<u64>) -> Self {
+        let text = |name| {
+            response
+                .headers()
+                .get(name)
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_owned)
+        };
+        Self {
+            total,
+            etag: text(header::ETAG),
+            modified: text(header::LAST_MODIFIED),
+        }
+    }
+}
+
+struct Shared {
+    source: Remote,
+    token: String,
+    first: Mutex<Option<Response>>,
+    /// The upstream answered the first `Range` with a 206: later ranges can be
+    /// requested and checked against `identity`.
+    ranges: bool,
+    identity: Identity,
+    failed: Arc<AtomicBool>,
+}
+
+async fn serve(source: Remote, first: Response) -> Result<Loopback, ()> {
+    let (ranges, total) = if first.status() == StatusCode::PARTIAL_CONTENT {
+        let (from, _, total) = bounds(&first)?;
+        if from != 0 {
+            return Err(());
+        }
+        (true, Some(total))
+    } else {
+        (false, first.content_length())
+    };
+    let token = uuid::Uuid::new_v4().simple().to_string();
+    let failed = Arc::new(AtomicBool::new(false));
+    let shared = Arc::new(Shared {
+        source,
+        token: token.clone(),
+        identity: Identity::of(&first, total),
+        first: Mutex::new(Some(first)),
+        ranges,
+        failed: failed.clone(),
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .map_err(|_| ())?;
+    let url = format!("http://{}/{token}", listener.local_addr().map_err(|_| ())?);
+    let app = Router::new()
+        .route("/{token}", get(handle))
+        .with_state(shared);
+    let task = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    Ok(Loopback { url, failed, task })
+}
+
+fn empty(status: StatusCode) -> axum::response::Response {
+    axum::response::Response::builder()
+        .status(status)
+        .body(axum::body::Body::empty())
+        .expect("empty response")
+}
+
+async fn handle(
+    State(shared): State<Arc<Shared>>,
+    Route(token): Route<String>,
+    headers: HeaderMap,
+) -> axum::response::Response {
+    if token != shared.token {
+        return empty(StatusCode::NOT_FOUND);
+    }
+    let asked = headers.get(header::RANGE).and_then(|v| v.to_str().ok());
+    let total = shared.identity.total;
+    let (from, to, partial) = if shared.ranges {
+        let len = total.unwrap_or(0);
+        match super::parse_range(asked, len) {
+            super::ByteRange::Whole => (0, len - 1, false),
+            super::ByteRange::Part(a, b) => (a, b, true),
+            super::ByteRange::Unsatisfiable => return empty(StatusCode::RANGE_NOT_SATISFIABLE),
+        }
+    } else {
+        // One sequential pass: no seeking back, and `bytes=0-` is plain 200.
+        let start = asked
+            .and_then(|v| v.strip_prefix("bytes="))
+            .and_then(|v| v.split_once('-'))
+            .map_or(Some(0), |(a, _)| a.parse::<u64>().ok());
+        if start != Some(0) {
+            return empty(StatusCode::RANGE_NOT_SATISFIABLE);
+        }
+        (0, total.map_or(u64::MAX, |t| t.saturating_sub(1)), false)
+    };
+    let current = if from == 0 {
+        shared.first.lock().unwrap().take()
+    } else {
+        None
+    };
+    if current.is_none() && !shared.ranges {
+        return empty(StatusCode::RANGE_NOT_SATISFIABLE);
+    }
+    let mut builder = axum::response::Response::builder()
+        .status(if partial {
+            StatusCode::PARTIAL_CONTENT
+        } else {
+            StatusCode::OK
+        })
+        .header(
+            header::ACCEPT_RANGES,
+            if shared.ranges { "bytes" } else { "none" },
+        )
+        .header(header::CONTENT_TYPE, "application/octet-stream");
+    if let Some(total) = total {
+        builder = builder.header(header::CONTENT_LENGTH, to - from + 1);
+        if partial {
+            builder = builder.header(header::CONTENT_RANGE, format!("bytes {from}-{to}/{total}"));
+        }
+    }
+    let state = Body {
+        shared,
+        offset: from,
+        end: to,
+        current,
+        got: 0,
+        head: (from == 0).then(Vec::new),
+        done: false,
+    };
+    let stream = futures_util::stream::unfold(state, |mut state| async move {
+        if state.done {
+            return None;
+        }
+        match state.next().await {
+            Ok(Some(bytes)) => Some((Ok::<_, std::io::Error>(bytes), state)),
+            Ok(None) => None,
+            Err(()) => {
+                state.shared.failed.store(true, Ordering::SeqCst);
+                state.done = true;
+                Some((Err(std::io::Error::other("upstream read failed")), state))
+            }
+        }
+    });
+    builder
+        .body(axum::body::Body::from_stream(stream))
+        .expect("loopback response")
+}
+
+/// A text playlist or manifest that FFmpeg would follow to other URLs. Real
+/// media always has binary bytes in its first 512.
+fn textual(head: &[u8]) -> bool {
+    head.iter().all(|b| matches!(b, 9 | 10 | 13 | 0x20..=0x7e))
+}
+
+struct Body {
+    shared: Arc<Shared>,
+    offset: u64,
+    /// Last byte to deliver; `u64::MAX` when the length is unknown.
+    end: u64,
+    current: Option<Response>,
+    /// Bytes taken from `current`; zero at its end means no progress.
+    got: u64,
+    /// Held back until 512 bytes can be classified.
+    head: Option<Vec<u8>>,
+    done: bool,
+}
+
+impl Body {
+    async fn open(&self) -> Result<Response, ()> {
+        let range = if self.end == u64::MAX {
+            format!("bytes={}-", self.offset)
+        } else {
+            format!("bytes={}-{}", self.offset, self.end)
+        };
+        let response = self.shared.source.get(Some(&range)).await?;
+        if response.status() != StatusCode::PARTIAL_CONTENT {
+            return Err(());
+        }
+        let (first, _, total) = bounds(&response)?;
+        let same = Identity::of(&response, Some(total)) == self.shared.identity;
+        if first != self.offset || !same {
+            return Err(());
+        }
+        Ok(response)
+    }
+
+    fn release(&mut self, bytes: bytes::Bytes, last: bool) -> Result<Option<bytes::Bytes>, ()> {
+        let Some(head) = &mut self.head else {
+            return Ok(Some(bytes));
+        };
+        head.extend_from_slice(&bytes);
+        if head.len() < 512 && !last {
+            return Ok(Some(bytes::Bytes::new()));
+        }
+        if textual(head) {
+            return Err(());
+        }
+        Ok(self.head.take().map(bytes::Bytes::from))
+    }
+
+    async fn next(&mut self) -> Result<Option<bytes::Bytes>, ()> {
+        loop {
+            if self.done || self.offset > self.end {
+                self.done = true;
+                if self.head.as_ref().is_some_and(|h| !h.is_empty()) {
+                    return self.release(bytes::Bytes::new(), true);
+                }
+                return Ok(None);
+            }
+            if self.current.is_none() {
+                self.current = Some(self.open().await?);
+                self.got = 0;
+            }
+            let response = self.current.as_mut().ok_or(())?;
+            match chunk(response).await? {
+                Some(mut bytes) => {
+                    let room = self.end - self.offset;
+                    if bytes.len() as u64 > room {
+                        bytes.truncate(room as usize + 1);
+                    }
+                    self.offset += bytes.len() as u64;
+                    self.got += bytes.len() as u64;
+                    let last = self.offset > self.end;
+                    match self.release(bytes, last)? {
+                        Some(out) if out.is_empty() => {}
+                        out => return Ok(out),
+                    }
+                }
+                None => {
+                    self.current = None;
+                    if self.shared.ranges {
+                        // A server may cap every response: continue from the
+                        // exact byte reached, but only if it made progress.
+                        if self.got == 0 {
+                            return Err(());
+                        }
+                    } else if self.end == u64::MAX && self.offset > 0 {
+                        self.done = true;
+                    } else {
+                        // Sequential with a declared length that was not met.
+                        return Err(());
+                    }
+                }
+            }
         }
     }
 }
