@@ -252,6 +252,7 @@ pub const GUEST_DENIED_READ: &[&str] = &[
     "list_backups",
     "list_browser_imports",
     "list_directory_children",
+    "preview_local_folder_import",
     "list_directory_roots",
     "list_download_operations",
     "list_download_watches",

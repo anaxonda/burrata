@@ -625,7 +625,8 @@ mod tests {
                 "factory_reset",
                 "set_playlist_shortcut",
                 "set_playlist_shortcut_binding",
-                "set_favorites_playlist"
+                "set_favorites_playlist",
+                "apply_local_folder_import"
             ]
         );
         let mock = Mock::default();

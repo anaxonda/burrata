@@ -18,6 +18,8 @@ const ENGINE_REASONS: &[&str] = &[
     "Lyrics follow native playback, which is not running on this host",
     "The server speakers are not available",
     "The server speakers are turned off",
+    "Native playback is unavailable on this host",
+    "Playback is unavailable on this host",
 ];
 
 fn probe_unsafe(spec: &burrata_service::CommandSpec) -> bool {

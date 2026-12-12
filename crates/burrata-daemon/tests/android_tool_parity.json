@@ -1,1 +1,1400 @@
-{"tools":{}}
+{
+  "tools": {
+    "accept_enrichment_suggestion": {
+      "reason": "",
+      "status": "supported"
+    },
+    "add_custom_radio_station": {
+      "reason": "",
+      "status": "supported"
+    },
+    "add_directory_root": {
+      "reason": "",
+      "status": "supported"
+    },
+    "add_managed_slskd_share": {
+      "reason": "",
+      "status": "supported"
+    },
+    "add_radio_station": {
+      "reason": "",
+      "status": "supported"
+    },
+    "add_tracks_to_playlist": {
+      "reason": "",
+      "status": "supported"
+    },
+    "analysis_status": {
+      "reason": "",
+      "status": "supported"
+    },
+    "analyze_library": {
+      "reason": "",
+      "status": "supported"
+    },
+    "append_playlist_entries": {
+      "reason": "",
+      "status": "supported"
+    },
+    "apply_autotag_review": {
+      "reason": "",
+      "status": "supported"
+    },
+    "apply_collection_import": {
+      "reason": "",
+      "status": "supported"
+    },
+    "apply_local_folder_import": {
+      "reason": "",
+      "status": "supported"
+    },
+    "apply_playlist_sync_preview": {
+      "reason": "",
+      "status": "supported"
+    },
+    "apply_portable_playlist_import": {
+      "reason": "",
+      "status": "supported"
+    },
+    "apply_selected_analysis": {
+      "reason": "",
+      "status": "supported"
+    },
+    "apply_verification_playlist_intent": {
+      "reason": "",
+      "status": "supported"
+    },
+    "assess_download_source": {
+      "reason": "",
+      "status": "supported"
+    },
+    "browse_directory": {
+      "reason": "",
+      "status": "supported"
+    },
+    "browse_remote_artist_tracks": {
+      "reason": "",
+      "status": "supported"
+    },
+    "browse_soulseek_directory": {
+      "reason": "",
+      "status": "supported"
+    },
+    "browse_youtube_channel_videos": {
+      "reason": "",
+      "status": "supported"
+    },
+    "cancel_backup_job": {
+      "reason": "",
+      "status": "supported"
+    },
+    "cancel_directory_scan": {
+      "reason": "",
+      "status": "supported"
+    },
+    "cancel_download": {
+      "reason": "",
+      "status": "supported"
+    },
+    "cancel_download_operation": {
+      "reason": "",
+      "status": "supported"
+    },
+    "cancel_loudness_analysis": {
+      "reason": "",
+      "status": "supported"
+    },
+    "cancel_organize_downloads": {
+      "reason": "",
+      "status": "supported"
+    },
+    "cancel_playback_operation": {
+      "reason": "",
+      "status": "supported"
+    },
+    "cancel_playing_track_identification": {
+      "reason": "The UI bridge is unavailable on this host",
+      "status": "unsupported"
+    },
+    "cancel_public_spotify_duration_repair": {
+      "reason": "",
+      "status": "supported"
+    },
+    "cancel_remote_playlist_import": {
+      "reason": "",
+      "status": "supported"
+    },
+    "cancel_selected_analysis": {
+      "reason": "",
+      "status": "supported"
+    },
+    "cancel_slskd_search": {
+      "reason": "",
+      "status": "supported"
+    },
+    "cancel_waveform_analysis": {
+      "reason": "",
+      "status": "supported"
+    },
+    "capture_main_ui": {
+      "reason": "capture_main_ui (it drives the desktop window) is not available in the headless daemon",
+      "status": "unsupported"
+    },
+    "check_dependencies": {
+      "reason": "",
+      "status": "supported"
+    },
+    "check_library_files": {
+      "reason": "",
+      "status": "supported"
+    },
+    "check_youtube_support_update": {
+      "status": "supported",
+      "reason": "not probed here (network or host state); same shared handler as the daemon"
+    },
+    "choose_play_anyway_source": {
+      "reason": "",
+      "status": "supported"
+    },
+    "clear_playback_diagnostics": {
+      "status": "supported",
+      "reason": "not probed here (network or host state); same shared handler as the daemon"
+    },
+    "clear_playback_history": {
+      "status": "supported",
+      "reason": "not probed here (network or host state); same shared handler as the daemon"
+    },
+    "clear_user_chosen_playback_source": {
+      "reason": "",
+      "status": "supported"
+    },
+    "confirm_managed_provider_account": {
+      "reason": "",
+      "status": "supported"
+    },
+    "control_download_watch": {
+      "reason": "",
+      "status": "supported"
+    },
+    "count_assets": {
+      "reason": "",
+      "status": "supported"
+    },
+    "create_backup": {
+      "status": "supported",
+      "reason": "not probed here (network or host state); same shared handler as the daemon"
+    },
+    "create_collection": {
+      "reason": "",
+      "status": "supported"
+    },
+    "create_playlist": {
+      "reason": "",
+      "status": "supported"
+    },
+    "create_share_invite": {
+      "reason": "",
+      "status": "supported"
+    },
+    "create_track_bookmark": {
+      "reason": "",
+      "status": "supported"
+    },
+    "create_verification_playlist": {
+      "reason": "",
+      "status": "supported"
+    },
+    "delete_collection": {
+      "reason": "",
+      "status": "supported"
+    },
+    "delete_note": {
+      "reason": "",
+      "status": "supported"
+    },
+    "delete_track_bookmark": {
+      "reason": "",
+      "status": "supported"
+    },
+    "diagnose_youtube_support": {
+      "status": "supported",
+      "reason": "not probed here (network or host state); same shared handler as the daemon"
+    },
+    "discover_music": {
+      "reason": "",
+      "status": "supported"
+    },
+    "dismiss_enrichment_suggestion": {
+      "reason": "",
+      "status": "supported"
+    },
+    "download_album": {
+      "reason": "",
+      "status": "supported"
+    },
+    "download_candidate": {
+      "reason": "",
+      "status": "supported"
+    },
+    "download_jobs": {
+      "reason": "",
+      "status": "supported"
+    },
+    "download_loaded_catalog_release_album": {
+      "reason": "download_loaded_catalog_release_album (it drives the desktop window) is not available in the headless daemon",
+      "status": "unsupported"
+    },
+    "download_loaded_local_playlist": {
+      "reason": "download_loaded_local_playlist (it drives the desktop window) is not available in the headless daemon",
+      "status": "unsupported"
+    },
+    "download_playlist": {
+      "reason": "",
+      "status": "supported"
+    },
+    "edit_radio_station_url": {
+      "reason": "",
+      "status": "supported"
+    },
+    "enqueue_download": {
+      "reason": "",
+      "status": "supported"
+    },
+    "enrich_import_track": {
+      "reason": "",
+      "status": "supported"
+    },
+    "enrich_youtube_track": {
+      "reason": "",
+      "status": "supported"
+    },
+    "estimate_backup": {
+      "reason": "",
+      "status": "supported"
+    },
+    "explain_playback_failure": {
+      "reason": "",
+      "status": "supported"
+    },
+    "export_lyrics": {
+      "status": "supported",
+      "reason": "not probed here (network or host state); same shared handler as the daemon"
+    },
+    "export_mixxx_playlist": {
+      "reason": "",
+      "status": "supported"
+    },
+    "export_mp3": {
+      "reason": "",
+      "status": "supported"
+    },
+    "factory_reset": {
+      "status": "supported",
+      "reason": "not probed here (network or host state); same shared handler as the daemon"
+    },
+    "find_download_candidates": {
+      "reason": "",
+      "status": "supported"
+    },
+    "get_acquisition_preferences": {
+      "reason": "",
+      "status": "supported"
+    },
+    "get_app_status": {
+      "reason": "",
+      "status": "supported"
+    },
+    "get_artist_artwork": {
+      "reason": "",
+      "status": "supported"
+    },
+    "get_artist_collaborations": {
+      "reason": "",
+      "status": "supported"
+    },
+    "get_artist_discography": {
+      "reason": "",
+      "status": "supported"
+    },
+    "get_artist_overrides": {
+      "reason": "",
+      "status": "supported"
+    },
+    "get_artist_profile": {
+      "reason": "",
+      "status": "supported"
+    },
+    "get_artist_releases": {
+      "reason": "",
+      "status": "supported"
+    },
+    "get_artist_top_tracks": {
+      "reason": "",
+      "status": "supported"
+    },
+    "get_artist_tracks": {
+      "reason": "",
+      "status": "supported"
+    },
+    "get_asset_by_id": {
+      "reason": "",
+      "status": "supported"
+    },
+    "get_automation_audit": {
+      "reason": "",
+      "status": "supported"
+    },
+    "get_autotag_status": {
+      "reason": "",
+      "status": "supported"
+    },
+    "get_backup_job": {
+      "reason": "",
+      "status": "supported"
+    },
+    "get_backup_schedule": {
+      "reason": "",
+      "status": "supported"
+    },
+    "get_capabilities": {
+      "reason": "",
+      "status": "supported"
+    },
+    "get_catalog_release_download_status": {
+      "reason": "Release downloads is unavailable on this host",
+      "status": "unsupported"
+    },
+    "get_changes": {
+      "reason": "",
+      "status": "supported"
+    },
+    "get_chart_memberships": {
+      "reason": "",
+      "status": "supported"
+    },
+    "get_connections": {
+      "reason": "",
+      "status": "supported"
+    },
+    "get_directory_scan": {
+      "reason": "",
+      "status": "supported"
+    },
+    "get_download_operation": {
+      "reason": "",
+      "status": "supported"
+    },
+    "get_history_mirror_options": {
+      "reason": "",
+      "status": "supported"
+    },
+    "get_library_entity": {
+      "reason": "",
+      "status": "supported"
+    },
+    "get_library_track_membership": {
+      "reason": "",
+      "status": "supported"
+    },
+    "get_lidarr_status": {
+      "status": "supported",
+      "reason": "not probed here (network or host state); same shared handler as the daemon"
+    },
+    "get_live_bpm": {
+      "reason": "",
+      "status": "supported"
+    },
+    "get_live_playback_estimates": {
+      "status": "supported",
+      "reason": "needs the playback engine (present in the app)"
+    },
+    "get_local_playlist_download_status": {
+      "reason": "Release downloads is unavailable on this host",
+      "status": "unsupported"
+    },
+    "get_loudness_analysis_status": {
+      "reason": "",
+      "status": "supported"
+    },
+    "get_loudness_settings": {
+      "status": "supported",
+      "reason": "needs the playback engine (present in the app)"
+    },
+    "get_lyrics": {
+      "status": "supported",
+      "reason": "not probed here (network or host state); same shared handler as the daemon"
+    },
+    "get_managed_provider_session_status": {
+      "reason": "",
+      "status": "supported"
+    },
+    "get_managed_slskd_download_settings": {
+      "reason": "",
+      "status": "supported"
+    },
+    "get_network_share": {
+      "reason": "",
+      "status": "supported"
+    },
+    "get_notes": {
+      "reason": "",
+      "status": "supported"
+    },
+    "get_organize_downloads": {
+      "reason": "",
+      "status": "supported"
+    },
+    "get_party": {
+      "reason": "",
+      "status": "supported"
+    },
+    "get_party_state": {
+      "reason": "",
+      "status": "supported"
+    },
+    "get_playback_diagnostics_report": {
+      "reason": "",
+      "status": "supported"
+    },
+    "get_playback_diagnostics_status": {
+      "reason": "",
+      "status": "supported"
+    },
+    "get_playback_history_entry": {
+      "reason": "",
+      "status": "supported"
+    },
+    "get_playback_operation": {
+      "reason": "",
+      "status": "supported"
+    },
+    "get_playback_snapshot": {
+      "status": "supported",
+      "reason": "needs the playback engine (present in the app)"
+    },
+    "get_playlist": {
+      "reason": "",
+      "status": "supported"
+    },
+    "get_playlist_artwork": {
+      "reason": "",
+      "status": "supported"
+    },
+    "get_playlist_enrichment_status": {
+      "reason": "Playlist enrichment is unavailable on this host",
+      "status": "unsupported"
+    },
+    "get_playlist_hierarchy": {
+      "reason": "",
+      "status": "supported"
+    },
+    "get_playlist_mirror_options": {
+      "reason": "",
+      "status": "supported"
+    },
+    "get_playlist_preferences": {
+      "reason": "",
+      "status": "supported"
+    },
+    "get_playlist_sync_preview": {
+      "reason": "",
+      "status": "supported"
+    },
+    "get_radio_playlist_option": {
+      "reason": "",
+      "status": "supported"
+    },
+    "get_radio_song_track": {
+      "reason": "",
+      "status": "supported"
+    },
+    "get_release_editions": {
+      "reason": "",
+      "status": "supported"
+    },
+    "get_release_tracks": {
+      "reason": "",
+      "status": "supported"
+    },
+    "get_relocate_assets_undo": {
+      "reason": "",
+      "status": "supported"
+    },
+    "get_remote_album_tracks": {
+      "reason": "",
+      "status": "supported"
+    },
+    "get_remote_artist": {
+      "reason": "",
+      "status": "supported"
+    },
+    "get_remote_playlist": {
+      "reason": "",
+      "status": "supported"
+    },
+    "get_remote_playlist_import_job": {
+      "reason": "",
+      "status": "supported"
+    },
+    "get_remote_track": {
+      "reason": "",
+      "status": "supported"
+    },
+    "get_selected_analysis": {
+      "reason": "",
+      "status": "supported"
+    },
+    "get_settings": {
+      "reason": "",
+      "status": "supported"
+    },
+    "get_sidebar_layout": {
+      "reason": "",
+      "status": "supported"
+    },
+    "get_slskd_search": {
+      "reason": "",
+      "status": "supported"
+    },
+    "get_slskd_shares": {
+      "status": "supported",
+      "reason": "not probed here (network or host state); same shared handler as the daemon"
+    },
+    "get_song_radio": {
+      "reason": "",
+      "status": "supported"
+    },
+    "get_station_details": {
+      "reason": "",
+      "status": "supported"
+    },
+    "get_track": {
+      "reason": "",
+      "status": "supported"
+    },
+    "get_track_details": {
+      "reason": "",
+      "status": "supported"
+    },
+    "get_track_detections": {
+      "reason": "",
+      "status": "supported"
+    },
+    "get_track_library_summary": {
+      "reason": "",
+      "status": "supported"
+    },
+    "get_tracks": {
+      "reason": "",
+      "status": "supported"
+    },
+    "get_waveform_analysis": {
+      "reason": "",
+      "status": "supported"
+    },
+    "get_youtube_support_status": {
+      "reason": "",
+      "status": "supported"
+    },
+    "get_youtube_transcript": {
+      "reason": "",
+      "status": "supported"
+    },
+    "identify_playing_track": {
+      "status": "supported",
+      "reason": "not probed here (network or host state); same shared handler as the daemon"
+    },
+    "import_local_playlist": {
+      "reason": "",
+      "status": "supported"
+    },
+    "import_remote_playlists": {
+      "reason": "",
+      "status": "supported"
+    },
+    "inspect_audio_source": {
+      "reason": "",
+      "status": "supported"
+    },
+    "inspect_backup": {
+      "reason": "",
+      "status": "supported"
+    },
+    "inspect_native_output": {
+      "reason": "",
+      "status": "supported"
+    },
+    "inspect_playback_layout": {
+      "reason": "inspect_playback_layout (it drives the desktop window) is not available in the headless daemon",
+      "status": "unsupported"
+    },
+    "inspect_search_cards": {
+      "reason": "inspect_search_cards (it drives the desktop window) is not available in the headless daemon",
+      "status": "unsupported"
+    },
+    "inspect_search_ui": {
+      "reason": "inspect_search_ui (it drives the desktop window) is not available in the headless daemon",
+      "status": "unsupported"
+    },
+    "inspect_source_chapters": {
+      "reason": "",
+      "status": "supported"
+    },
+    "inspect_spotify_artist_page": {
+      "reason": "",
+      "status": "supported"
+    },
+    "inspect_spotify_profile_page": {
+      "reason": "",
+      "status": "supported"
+    },
+    "inspect_youtube_library_page": {
+      "status": "supported",
+      "reason": "not probed here (network or host state); same shared handler as the daemon"
+    },
+    "inspect_youtube_playlist_page": {
+      "reason": "",
+      "status": "supported"
+    },
+    "interact_queue_ui": {
+      "reason": "interact_queue_ui (it drives the desktop window) is not available in the headless daemon",
+      "status": "unsupported"
+    },
+    "library_stats": {
+      "reason": "",
+      "status": "supported"
+    },
+    "lidarr_album_status": {
+      "status": "supported",
+      "reason": "not probed here (network or host state); same shared handler as the daemon"
+    },
+    "list_assets": {
+      "reason": "",
+      "status": "supported"
+    },
+    "list_assets_by_ids": {
+      "reason": "",
+      "status": "supported"
+    },
+    "list_backups": {
+      "reason": "",
+      "status": "supported"
+    },
+    "list_browser_imports": {
+      "reason": "",
+      "status": "supported"
+    },
+    "list_collections": {
+      "reason": "",
+      "status": "supported"
+    },
+    "list_deleted_collections": {
+      "reason": "",
+      "status": "supported"
+    },
+    "list_directory_children": {
+      "reason": "",
+      "status": "supported"
+    },
+    "list_directory_roots": {
+      "reason": "",
+      "status": "supported"
+    },
+    "list_download_operations": {
+      "reason": "",
+      "status": "supported"
+    },
+    "list_download_watches": {
+      "reason": "",
+      "status": "supported"
+    },
+    "list_enrichment_suggestions": {
+      "reason": "",
+      "status": "supported"
+    },
+    "list_favorite_track_ids": {
+      "reason": "",
+      "status": "supported"
+    },
+    "list_genres": {
+      "reason": "",
+      "status": "supported"
+    },
+    "list_library_albums_for_track": {
+      "reason": "",
+      "status": "supported"
+    },
+    "list_library_entities": {
+      "reason": "",
+      "status": "supported"
+    },
+    "list_library_entity_tracks": {
+      "reason": "",
+      "status": "supported"
+    },
+    "list_notes": {
+      "reason": "",
+      "status": "supported"
+    },
+    "list_playback_history": {
+      "reason": "",
+      "status": "supported"
+    },
+    "list_playlists": {
+      "reason": "",
+      "status": "supported"
+    },
+    "list_radio_playlist_targets": {
+      "reason": "",
+      "status": "supported"
+    },
+    "list_radio_stations": {
+      "reason": "",
+      "status": "supported"
+    },
+    "list_recent_failures": {
+      "reason": "",
+      "status": "supported"
+    },
+    "list_remote_playlist_bindings": {
+      "reason": "",
+      "status": "supported"
+    },
+    "list_remote_playlists": {
+      "reason": "",
+      "status": "supported"
+    },
+    "list_search_sources": {
+      "status": "supported",
+      "reason": "not probed here (network or host state); same shared handler as the daemon"
+    },
+    "list_track_bookmarks": {
+      "reason": "",
+      "status": "supported"
+    },
+    "list_track_files": {
+      "reason": "",
+      "status": "supported"
+    },
+    "list_track_files_for_recordings": {
+      "reason": "",
+      "status": "supported"
+    },
+    "list_track_info_files": {
+      "reason": "",
+      "status": "supported"
+    },
+    "list_tracks": {
+      "reason": "",
+      "status": "supported"
+    },
+    "list_tracks_page": {
+      "reason": "",
+      "status": "supported"
+    },
+    "locate_missing_track_file": {
+      "reason": "",
+      "status": "supported"
+    },
+    "move_playlist_entry": {
+      "reason": "",
+      "status": "supported"
+    },
+    "navigate_ui": {
+      "reason": "navigate_ui (it drives the desktop window) is not available in the headless daemon",
+      "status": "unsupported"
+    },
+    "notes_album_summaries": {
+      "reason": "",
+      "status": "supported"
+    },
+    "notes_markers": {
+      "reason": "",
+      "status": "supported"
+    },
+    "open_search_card": {
+      "reason": "open_search_card (it drives the desktop window) is not available in the headless daemon",
+      "status": "unsupported"
+    },
+    "party_add_to_queue": {
+      "reason": "",
+      "status": "supported"
+    },
+    "party_block_guest": {
+      "reason": "",
+      "status": "supported"
+    },
+    "party_end": {
+      "status": "supported",
+      "reason": "not probed here (network or host state); same shared handler as the daemon"
+    },
+    "party_remove_queue_item": {
+      "reason": "",
+      "status": "supported"
+    },
+    "party_start": {
+      "status": "supported",
+      "reason": "not probed here (network or host state); same shared handler as the daemon"
+    },
+    "party_vote_skip": {
+      "status": "supported",
+      "reason": "not probed here (network or host state); same shared handler as the daemon"
+    },
+    "pause_playback": {
+      "status": "supported",
+      "reason": "not probed here (network or host state); same shared handler as the daemon"
+    },
+    "place_imported_playlist_items": {
+      "reason": "",
+      "status": "supported"
+    },
+    "play_chapter": {
+      "reason": "",
+      "status": "supported"
+    },
+    "play_radio_station": {
+      "reason": "",
+      "status": "supported"
+    },
+    "play_search_result": {
+      "reason": "play_search_result (it drives the desktop window) is not available in the headless daemon",
+      "status": "unsupported"
+    },
+    "play_tracks": {
+      "reason": "",
+      "status": "supported"
+    },
+    "play_tracks_queued": {
+      "reason": "",
+      "status": "supported"
+    },
+    "playback_command": {
+      "reason": "",
+      "status": "supported"
+    },
+    "playback_state": {
+      "reason": "",
+      "status": "supported"
+    },
+    "poll_music_search": {
+      "reason": "",
+      "status": "supported"
+    },
+    "poll_search_source": {
+      "reason": "",
+      "status": "supported"
+    },
+    "prepare_bandcamp_playback_source": {
+      "reason": "",
+      "status": "supported"
+    },
+    "prepare_download_match_identity": {
+      "reason": "",
+      "status": "supported"
+    },
+    "prepare_playback_catalog_identity": {
+      "reason": "",
+      "status": "supported"
+    },
+    "prepare_spotify_recording_crosswalk": {
+      "reason": "",
+      "status": "supported"
+    },
+    "preview_artist_links": {
+      "reason": "",
+      "status": "supported"
+    },
+    "preview_backup_restore": {
+      "reason": "",
+      "status": "supported"
+    },
+    "preview_browser_snapshot": {
+      "reason": "",
+      "status": "supported"
+    },
+    "preview_collection_import": {
+      "reason": "",
+      "status": "supported"
+    },
+    "preview_history_playlist_export": {
+      "reason": "",
+      "status": "supported"
+    },
+    "preview_local_folder_import": {
+      "reason": "",
+      "status": "supported"
+    },
+    "preview_organize_downloads": {
+      "reason": "",
+      "status": "supported"
+    },
+    "preview_portable_playlist_export": {
+      "reason": "",
+      "status": "supported"
+    },
+    "preview_portable_playlist_import": {
+      "reason": "",
+      "status": "supported"
+    },
+    "preview_relocate_assets": {
+      "reason": "",
+      "status": "supported"
+    },
+    "preview_verification_playlist_intent": {
+      "reason": "",
+      "status": "supported"
+    },
+    "public_spotify_duration_repair_running": {
+      "reason": "",
+      "status": "supported"
+    },
+    "query_tracks": {
+      "reason": "",
+      "status": "supported"
+    },
+    "queue_download_watch": {
+      "reason": "",
+      "status": "supported"
+    },
+    "queue_tracks": {
+      "reason": "",
+      "status": "supported"
+    },
+    "refresh_remote_playlist": {
+      "reason": "",
+      "status": "supported"
+    },
+    "register_backup_restore_root": {
+      "reason": "",
+      "status": "supported"
+    },
+    "relocate_assets": {
+      "reason": "",
+      "status": "supported"
+    },
+    "remove_directory_root": {
+      "reason": "",
+      "status": "supported"
+    },
+    "remove_from_collection": {
+      "reason": "",
+      "status": "supported"
+    },
+    "remove_managed_slskd_share": {
+      "reason": "",
+      "status": "supported"
+    },
+    "remove_missing_downloads": {
+      "status": "supported",
+      "reason": "not probed here (network or host state); same shared handler as the daemon"
+    },
+    "remove_missing_track_file_record": {
+      "reason": "",
+      "status": "supported"
+    },
+    "remove_playlist_entries": {
+      "reason": "",
+      "status": "supported"
+    },
+    "remove_radio_station": {
+      "reason": "",
+      "status": "supported"
+    },
+    "rename_collection": {
+      "reason": "",
+      "status": "supported"
+    },
+    "rename_radio_station": {
+      "reason": "",
+      "status": "supported"
+    },
+    "render_history_playlist_export": {
+      "reason": "",
+      "status": "supported"
+    },
+    "render_portable_playlist_export": {
+      "reason": "",
+      "status": "supported"
+    },
+    "repair_download_source_tags": {
+      "reason": "",
+      "status": "supported"
+    },
+    "repair_soulseek_metadata": {
+      "status": "supported",
+      "reason": "not probed here (network or host state); same shared handler as the daemon"
+    },
+    "repair_spotify_durations_public": {
+      "status": "supported",
+      "reason": "not probed here (network or host state); same shared handler as the daemon"
+    },
+    "request_browser_import": {
+      "reason": "",
+      "status": "supported"
+    },
+    "rescan_slskd_shares": {
+      "status": "supported",
+      "reason": "not probed here (network or host state); same shared handler as the daemon"
+    },
+    "reset_application_settings": {
+      "status": "supported",
+      "reason": "not probed here (network or host state); same shared handler as the daemon"
+    },
+    "resize_app_window": {
+      "reason": "resize_app_window (it drives the desktop window) is not available in the headless daemon",
+      "status": "unsupported"
+    },
+    "resolve_any": {
+      "status": "supported",
+      "reason": "not probed here (network or host state); same shared handler as the daemon"
+    },
+    "resolve_portable_playback_candidate": {
+      "reason": "",
+      "status": "supported"
+    },
+    "restore_backup": {
+      "reason": "",
+      "status": "supported"
+    },
+    "restore_collection": {
+      "reason": "",
+      "status": "supported"
+    },
+    "restore_queue": {
+      "reason": "",
+      "status": "supported"
+    },
+    "restore_queue_snapshot": {
+      "reason": "",
+      "status": "supported"
+    },
+    "resume_playback": {
+      "status": "supported",
+      "reason": "not probed here (network or host state); same shared handler as the daemon"
+    },
+    "resume_playlist_mirror": {
+      "reason": "",
+      "status": "supported"
+    },
+    "retry_autotag": {
+      "reason": "",
+      "status": "supported"
+    },
+    "retry_download": {
+      "reason": "",
+      "status": "supported"
+    },
+    "retry_download_operation": {
+      "reason": "",
+      "status": "supported"
+    },
+    "retry_import_failures": {
+      "reason": "",
+      "status": "supported"
+    },
+    "return_youtube_login_to_music": {
+      "reason": "return_youtube_login_to_music (it drives the desktop window) is not available in the headless daemon",
+      "status": "unsupported"
+    },
+    "review_autotag_candidate": {
+      "reason": "",
+      "status": "supported"
+    },
+    "review_recognition": {
+      "reason": "",
+      "status": "supported"
+    },
+    "rollback_youtube_support": {
+      "status": "supported",
+      "reason": "not probed here (network or host state); same shared handler as the daemon"
+    },
+    "save_connections": {
+      "status": "supported",
+      "reason": "not probed here (network or host state); same shared handler as the daemon"
+    },
+    "save_library_connectors": {
+      "status": "supported",
+      "reason": "not probed here (network or host state); same shared handler as the daemon"
+    },
+    "save_library_tracks": {
+      "reason": "",
+      "status": "supported"
+    },
+    "save_managed_slskd_download_settings": {
+      "reason": "",
+      "status": "supported"
+    },
+    "save_playlist_hierarchy": {
+      "reason": "",
+      "status": "supported"
+    },
+    "save_sidebar_layout": {
+      "reason": "",
+      "status": "supported"
+    },
+    "scan_local_playlists": {
+      "reason": "",
+      "status": "supported"
+    },
+    "search_albums": {
+      "reason": "",
+      "status": "supported"
+    },
+    "search_artists": {
+      "reason": "",
+      "status": "supported"
+    },
+    "search_audio_sources": {
+      "reason": "",
+      "status": "supported"
+    },
+    "search_library": {
+      "reason": "",
+      "status": "supported"
+    },
+    "search_lyric_candidates": {
+      "status": "supported",
+      "reason": "not probed here (network or host state); same shared handler as the daemon"
+    },
+    "search_playback_history": {
+      "reason": "",
+      "status": "supported"
+    },
+    "search_radio_stations": {
+      "status": "supported",
+      "reason": "not probed here (network or host state); same shared handler as the daemon"
+    },
+    "search_remote_playlist_writeback_candidates": {
+      "reason": "",
+      "status": "supported"
+    },
+    "search_source": {
+      "reason": "",
+      "status": "supported"
+    },
+    "search_tracks": {
+      "reason": "",
+      "status": "supported"
+    },
+    "search_ui": {
+      "reason": "search_ui (it drives the desktop window) is not available in the headless daemon",
+      "status": "unsupported"
+    },
+    "seek_playback": {
+      "reason": "",
+      "status": "supported"
+    },
+    "select_lyric_candidate": {
+      "reason": "",
+      "status": "supported"
+    },
+    "session_get": {
+      "reason": "",
+      "status": "supported"
+    },
+    "session_save": {
+      "reason": "",
+      "status": "supported"
+    },
+    "set_artist_override": {
+      "reason": "",
+      "status": "supported"
+    },
+    "set_backup_schedule": {
+      "status": "supported",
+      "reason": "not probed here (network or host state); same shared handler as the daemon"
+    },
+    "set_download_layout": {
+      "reason": "",
+      "status": "supported"
+    },
+    "set_enrichment_backfill": {
+      "reason": "",
+      "status": "supported"
+    },
+    "set_favorite": {
+      "reason": "",
+      "status": "supported"
+    },
+    "set_favorites_playlist": {
+      "reason": "",
+      "status": "supported"
+    },
+    "set_history_mirror_options": {
+      "reason": "",
+      "status": "supported"
+    },
+    "set_import_playback_mode": {
+      "reason": "",
+      "status": "supported"
+    },
+    "set_live_bpm_enabled": {
+      "reason": "",
+      "status": "supported"
+    },
+    "set_network_share": {
+      "reason": "",
+      "status": "supported"
+    },
+    "set_note": {
+      "reason": "",
+      "status": "supported"
+    },
+    "set_party_settings": {
+      "status": "supported",
+      "reason": "not probed here (network or host state); same shared handler as the daemon"
+    },
+    "set_playback_diagnostics_enabled": {
+      "reason": "",
+      "status": "supported"
+    },
+    "set_player_panel": {
+      "reason": "set_player_panel (it drives the desktop window) is not available in the headless daemon",
+      "status": "unsupported"
+    },
+    "set_playlist_enrichment_enabled": {
+      "reason": "",
+      "status": "supported"
+    },
+    "set_playlist_mirror_options": {
+      "reason": "",
+      "status": "supported"
+    },
+    "set_playlist_shortcut": {
+      "reason": "",
+      "status": "supported"
+    },
+    "set_playlist_shortcut_binding": {
+      "reason": "",
+      "status": "supported"
+    },
+    "set_preferred_track_file": {
+      "reason": "",
+      "status": "supported"
+    },
+    "set_radio_playlist_option": {
+      "reason": "",
+      "status": "supported"
+    },
+    "set_remote_playlist_write_sync_enabled": {
+      "reason": "",
+      "status": "supported"
+    },
+    "set_search_continuation": {
+      "reason": "set_search_continuation (it drives the desktop window) is not available in the headless daemon",
+      "status": "unsupported"
+    },
+    "set_track_detection_enabled": {
+      "reason": "",
+      "status": "supported"
+    },
+    "set_volume": {
+      "reason": "",
+      "status": "supported"
+    },
+    "set_youtube_support_auto_update": {
+      "reason": "",
+      "status": "supported"
+    },
+    "snapshot_queue": {
+      "reason": "needs the playback engine (present in the app)",
+      "status": "supported"
+    },
+    "speakers_release": {
+      "reason": "needs the playback engine (present in the app)",
+      "status": "supported"
+    },
+    "speakers_status": {
+      "reason": "",
+      "status": "supported"
+    },
+    "speakers_take": {
+      "reason": "needs the playback engine (present in the app)",
+      "status": "supported"
+    },
+    "start_directory_scan": {
+      "reason": "",
+      "status": "supported"
+    },
+    "start_loudness_analysis": {
+      "reason": "",
+      "status": "supported"
+    },
+    "start_managed_provider_background": {
+      "status": "supported",
+      "reason": "not probed here (network or host state); same shared handler as the daemon"
+    },
+    "start_managed_provider_login": {
+      "reason": "start_managed_provider_login (it drives the desktop window) is not available in the headless daemon",
+      "status": "unsupported"
+    },
+    "start_organize_downloads": {
+      "status": "supported",
+      "reason": "not probed here (network or host state); same shared handler as the daemon"
+    },
+    "start_selected_analysis": {
+      "reason": "",
+      "status": "supported"
+    },
+    "start_slskd_search": {
+      "reason": "",
+      "status": "supported"
+    },
+    "start_waveform_analysis": {
+      "reason": "",
+      "status": "supported"
+    },
+    "stop_managed_provider_session": {
+      "status": "supported",
+      "reason": "not probed here (network or host state); same shared handler as the daemon"
+    },
+    "sync_playlists": {
+      "status": "supported",
+      "reason": "not probed here (network or host state); same shared handler as the daemon"
+    },
+    "test_connections": {
+      "status": "supported",
+      "reason": "not probed here (network or host state); same shared handler as the daemon"
+    },
+    "translate_lyrics": {
+      "reason": "",
+      "status": "supported"
+    },
+    "ui_list_library_entities": {
+      "reason": "",
+      "status": "supported"
+    },
+    "ui_list_tracks_page": {
+      "reason": "",
+      "status": "supported"
+    },
+    "undo_enrichment": {
+      "reason": "",
+      "status": "supported"
+    },
+    "undo_relocate_assets": {
+      "reason": "",
+      "status": "supported"
+    },
+    "update_settings": {
+      "reason": "",
+      "status": "supported"
+    },
+    "update_track": {
+      "reason": "",
+      "status": "supported"
+    },
+    "update_track_bookmark": {
+      "reason": "",
+      "status": "supported"
+    },
+    "update_youtube_support": {
+      "status": "supported",
+      "reason": "not probed here (network or host state); same shared handler as the daemon"
+    },
+    "wait_for": {
+      "reason": "",
+      "status": "supported"
+    }
+  }
+}
