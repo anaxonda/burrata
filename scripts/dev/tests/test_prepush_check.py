@@ -1,5 +1,6 @@
 import importlib.machinery
 import importlib.util
+import json
 import textwrap
 import unittest
 from pathlib import Path
@@ -386,6 +387,44 @@ class SharedCrateRelated(unittest.TestCase):
         self.assertEqual([s["failure_kind"] for s in data["steps"]], [None, "hung-test", "exit"])
         self.assertFalse(data["passed"])
         self.assertEqual(data["disk_free_before_bytes"], 10)
+
+
+class CiMirror(unittest.TestCase):
+    def test_changed_playback_race_test_selects_playback_and_innertube_suites(self):
+        names = [n for n, _ in pc.ci_script_checks(["scripts/performance/ui_playback_races.test.cjs"])]
+        self.assertIn("ci: playback measurement tests", names)
+        self.assertIn("ci: innertube core/token fixtures", names)
+        self.assertIn("ci: innertube driver fixtures (python)", names)
+        unrelated = [n for n, _ in pc.ci_script_checks(["docs/x.md"])]
+        self.assertNotIn("ci: playback measurement tests", unrelated)
+
+    def test_node_commands_match_ci_workflow(self):
+        workflow = (Path(__file__).resolve().parents[3] / ".github/workflows/ci.yml").read_text()
+        for name, args, _t, _s in pc.CI_SCRIPT_CHECKS:
+            if args[0] == "node" and args[1] == "--test":
+                self.assertIn(" ".join(args), workflow, name)
+
+
+class SummaryFiles(unittest.TestCase):
+    def test_two_summaries_at_one_sha_do_not_overwrite_each_other(self):
+        import os
+        import tempfile
+        import time
+        root = Path(__file__).resolve().parents[3]
+        with tempfile.TemporaryDirectory() as tmp:
+            os.environ["BURRATA_DEVLOOP_DIR"] = tmp
+            try:
+                quick, full = pc.Report(), pc.Report()
+                full.add("fmt", "FAIL", 2.0, "exit 1")
+                quick.add("fmt", "ok", 1.0)
+                pc.write_summary(root, "b" * 40, full, "", 100, time.time() - 5, False)
+                pc.write_summary(root, "b" * 40, quick, "", 100, time.time() - 1, True)  # same sha, same pid
+                files = sorted(Path(tmp).glob("prepush-*.json"))
+                self.assertEqual(len(files), 2)
+                self.assertEqual([json.loads(f.read_text())["passed"] for f in files].count(False), 1)
+                self.assertEqual(list(Path(tmp).glob("*.tmp")), [])
+            finally:
+                del os.environ["BURRATA_DEVLOOP_DIR"]
 
 
 if __name__ == "__main__":

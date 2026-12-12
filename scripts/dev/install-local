@@ -3,34 +3,48 @@
 
     scripts/dev/install-local <verified AppImage> [--now]
 
-Requires the <AppImage>.verified marker written by scripts/dev/fetch-installer (and re-hashes
-the file against it).  Then:
-  1. waits until Burrata is not playing/loading/buffering for two `burrata-cli --read-only
-     --format json status` checks 60 s apart (--now skips the wait),
-  2. stops the running app gracefully (SIGTERM; refuses to continue if it will not exit),
-  3. copies the AppImage to ~/.local/opt/burrata/Burrata_<ver>_amd64-<sha8>.AppImage and
-     swaps the ~/.local/bin/burrata symlink to it,
-  4. starts it with `setsid -f`, and after 30 s confirms the process is alive and the CLI
-     reports running,
-  5. otherwise rolls back: stops the new process, restores the previous symlink target and
-     restarts that.
-Test overrides (env): BURRATA_CLI, BURRATA_PKILL, BURRATA_PGREP, BURRATA_INSTALL_BIN,
-BURRATA_INSTALL_OPT, BURRATA_MOUNT_PATTERN, BURRATA_POLL_SECONDS (60), BURRATA_CONFIRM_SECONDS (30),
-BURRATA_STOP_WAIT_SECONDS (30).
+Requires the <AppImage>.verified marker written by scripts/dev/fetch-installer from a CI run
+(marker source "ci"; a local-checksum-only marker is refused) and re-hashes the file against
+it.  Then:
+  1. refuses to touch a launcher that is not a symlink (an unmanaged regular file), and takes
+     an installer lock so two installs cannot interleave,
+  2. copies the image to ~/.local/opt/burrata/Burrata_<ver>_amd64-<sha8>.AppImage through a
+     private exclusive temp file; an existing image with other bytes is never overwritten
+     (the new copy gets a digest-qualified name instead),
+  3. waits until the running instance reports an explicitly safe status (idle, paused, ended,
+     failed, stopped) on two `burrata-cli --read-only --format json status` checks 60 s apart;
+     an unreachable or invalid CLI, "resolving", "playing", "buffering" or anything unknown is
+     NOT safe while the app is running (--now skips the wait),
+  4. re-checks immediately before stopping, then stops only the intended instance (matched by
+     launcher path / APPIMAGE and the same HOME and XDG dirs) with SIGTERM and refuses to go
+     on if any process survives,
+  5. swaps the ~/.local/bin/burrata symlink, starts with `setsid -f`, and after 30 s confirms
+     a new process for the launcher exists and the CLI reports running with a known status,
+  6. on any failure (including CLI timeouts) rolls back: stops the new instance, restores the
+     previous symlink target and restarts it, unless a failed instance survives, in which case
+     nothing is restarted over it.
+Test overrides (env): BURRATA_CLI, BURRATA_INSTALL_BIN, BURRATA_INSTALL_OPT,
+BURRATA_ALLOW_LOCAL_MARKER=1, BURRATA_POLL_SECONDS (60), BURRATA_CONFIRM_SECONDS (30),
+BURRATA_STOP_WAIT_SECONDS (30), BURRATA_CLI_TIMEOUT_SECONDS (20).
 """
 
 import argparse
+import fcntl
 import hashlib
 import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
-BUSY = {"playing", "loading", "buffering"}
+SAFE = {"idle", "paused", "ended", "failed", "stopped"}
+KNOWN = SAFE | {"resolving", "playing", "buffering"}
+PROFILE_ENV = ("HOME", "XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME")
 
 
 def log(message):
@@ -44,10 +58,6 @@ def fail(message, code=1):
 
 def env_path(name, default):
     return Path(os.environ.get(name) or default).expanduser()
-
-
-def env_cmd(name, default):
-    return os.environ.get(name, default).split()
 
 
 def sha256_file(path):
@@ -66,71 +76,143 @@ def load_marker(image):
         data = json.loads(marker.read_text())
     except ValueError:
         fail(f"{marker} is not valid JSON")
-    if data.get("file") != image.name or not re.fullmatch(r"[0-9a-f]{64}", data.get("sha256", "")):
+    if data.get("file") != image.name or not re.fullmatch(r"[0-9a-f]{64}", str(data.get("sha256", ""))) \
+            or not re.fullmatch(r"[0-9a-f]{40}", str(data.get("commit", ""))):
         fail(f"{marker} does not describe {image.name}")
+    if data.get("source") != "ci" and os.environ.get("BURRATA_ALLOW_LOCAL_MARKER") != "1":
+        fail(f"{marker} has no CI provenance (source={data.get('source')!r}); refusing to install")
     if image.stat().st_size != data.get("size") or sha256_file(image) != data["sha256"]:
         fail(f"{image} does not match its verified SHA256 (modified or truncated after verification)")
     return data
 
 
-def status():
-    """Burrata's status string, or None when the app is not running / the CLI fails."""
-    result = subprocess.run(env_cmd("BURRATA_CLI", "burrata-cli") + ["--read-only", "--format", "json", "status"],
-                            capture_output=True, text=True, timeout=30)
-    if result.returncode:
-        return None
+# ------------------------------------------------------------ instance discovery
+
+def read_proc(pid, name):
     try:
-        return json.loads(result.stdout)
+        return (Path("/proc") / str(pid) / name).read_bytes()
+    except OSError:
+        return b""
+
+
+def proc_env(pid):
+    out = {}
+    for item in read_proc(pid, "environ").split(b"\0"):
+        key, sep, value = item.partition(b"=")
+        if sep:
+            out[key.decode(errors="replace")] = value.decode(errors="replace")
+    return out
+
+
+def same_profile(env):
+    return all(env.get(k) == os.environ.get(k) for k in PROFILE_ENV)
+
+
+def instances(launcher, images=()):
+    """PIDs of Burrata instances of this user and profile.
+
+    Matches (a) processes whose argv contains the launcher path (the AppImage runtime) and
+    (b) processes whose APPIMAGE env names one of `images` (the mounted app binary), and only
+    when HOME and the XDG dirs equal ours, so another profile's instance is never selected."""
+    launcher = str(launcher)
+    wanted = {os.path.realpath(i) for i in images}
+    found = []
+    uid = os.getuid()
+    for entry in Path("/proc").iterdir():
+        if not entry.name.isdigit() or int(entry.name) == os.getpid():
+            continue
+        try:
+            if entry.stat().st_uid != uid:
+                continue
+        except OSError:
+            continue
+        argv = [a.decode(errors="replace") for a in read_proc(entry.name, "cmdline").split(b"\0") if a]
+        if not argv:
+            continue
+        env = None
+        hit = argv[0] == launcher or (os.path.basename(argv[0]) in ("sh", "bash", "dash") and len(argv) > 1 and argv[1] == launcher)
+        if not hit and wanted:
+            env = proc_env(entry.name)
+            hit = os.path.realpath(env.get("APPIMAGE", "/nonexistent")) in wanted
+        if hit:
+            env = env or proc_env(entry.name)
+            if same_profile(env):
+                found.append(int(entry.name))
+    return found
+
+
+def stop(pids, wait):
+    """SIGTERM the given pids; returns the survivors after `wait` seconds."""
+    for pid in pids:
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+    deadline = time.time() + wait
+    alive = list(pids)
+    while alive and time.time() < deadline:
+        alive = [p for p in alive if Path(f"/proc/{p}").exists() and not zombie(p)]
+        if alive:
+            time.sleep(0.2)
+    return alive
+
+
+def zombie(pid):
+    return read_proc(pid, "stat").rsplit(b")", 1)[-1].split()[:1] == [b"Z"]
+
+
+# ------------------------------------------------------------------- status
+
+def status(timeout=None):
+    """('ok', dict) with a JSON object, or ('error', reason).  Never raises."""
+    timeout = timeout or float(os.environ.get("BURRATA_CLI_TIMEOUT_SECONDS", 20))
+    cmd = os.environ.get("BURRATA_CLI", "burrata-cli").split() + ["--read-only", "--format", "json", "status"]
+    try:
+        result = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return "error", "burrata-cli timed out"
+    except OSError as error:
+        return "error", f"burrata-cli unavailable: {error}"
+    if result.returncode:
+        return "error", f"burrata-cli exit {result.returncode}"
+    try:
+        info = json.loads(result.stdout)
     except ValueError:
-        return None
+        return "error", "burrata-cli returned invalid JSON"
+    return ("ok", info) if isinstance(info, dict) else ("error", "burrata-cli returned a non-object")
 
 
-def is_busy():
-    info = status()
-    return bool(info) and str(info.get("status", "")).lower() in BUSY
+def safe_to_stop(pids):
+    """(safe, reason).  No instance process at all is safe; a running instance needs an explicit safe status."""
+    if not pids:
+        return True, "no running instance"
+    kind, info = status()
+    if kind != "ok":
+        return False, info
+    value = str(info.get("status", "")).lower()
+    if info.get("running") is not True:
+        return False, f"CLI reports running={info.get('running')!r} while an instance process exists"
+    if value in SAFE:
+        return True, value
+    return False, f"status {value or 'missing'!r} is not a safe status"
 
 
-def wait_until_idle(poll):
+def wait_until_safe(find, poll):
     quiet = 0
     while quiet < 2:
-        if is_busy():
-            if quiet:
-                log("playback resumed; restarting the idle wait")
-            else:
-                log("Burrata is playing/loading/buffering; waiting")
-            quiet = 0
-        else:
+        safe, reason = safe_to_stop(find())
+        if safe:
             quiet += 1
-            log(f"idle check {quiet}/2")
+            log(f"safe check {quiet}/2 ({reason})")
             if quiet == 2:
-                break
+                return
+        else:
+            log(f"not safe to stop yet ({reason}); waiting")
+            quiet = 0
         time.sleep(poll)
 
 
-def patterns(link):
-    """pgrep -f regexes for the app: the AppImage runtime (argv is the launch path, here the
-    bin symlink) and the mounted app binary (/tmp/.mount_burrat*/usr/bin/burrata)."""
-    mount = os.environ.get("BURRATA_MOUNT_PATTERN", r"^/tmp/\.mount_burrat[^/]*/usr/bin/burrata( |$)")
-    found = [rf"^(/bin/sh )?{re.escape(str(link))}( |$)"]
-    return found + ([mount] if mount else [])
-
-
-def running(pats):
-    return any(subprocess.run(env_cmd("BURRATA_PGREP", "pgrep") + ["-f", p], capture_output=True).returncode == 0 for p in pats)
-
-
-def stop(pats, wait):
-    if not running(pats):
-        return
-    for p in pats:
-        subprocess.run(env_cmd("BURRATA_PKILL", "pkill") + ["-TERM", "-f", p], capture_output=True)
-    deadline = time.time() + wait
-    while time.time() < deadline:
-        if not running(pats):
-            return
-        time.sleep(0.5)
-    fail(f"Burrata did not exit within {wait:.0f}s of SIGTERM; not forcing it", 4)
-
+# -------------------------------------------------------------------- files
 
 def start(link):
     subprocess.run(["setsid", "-f", str(link)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
@@ -138,11 +220,43 @@ def start(link):
 
 
 def swap_symlink(link, target):
-    tmp = link.with_name(link.name + ".new")
-    if tmp.is_symlink() or tmp.exists():
-        tmp.unlink()
-    tmp.symlink_to(target)
-    os.replace(tmp, link)
+    tmp = Path(tempfile.mktemp(prefix=link.name + ".new.", dir=link.parent))  # unique, never reused
+    try:
+        os.symlink(target, tmp)
+        os.replace(tmp, link)
+    finally:
+        if tmp.is_symlink():
+            tmp.unlink()
+
+
+def install_image(image, opt_dir, name, digest):
+    """Copy to opt_dir through a private exclusive temp file; never overwrite other bytes."""
+    dest = opt_dir / name
+    if dest.exists() or dest.is_symlink():
+        if dest.is_file() and not dest.is_symlink() and sha256_file(dest) == digest:
+            return dest
+        dest = opt_dir / name.replace(".AppImage", f"-{digest[:8]}.AppImage")
+        if dest.exists() or dest.is_symlink():
+            if dest.is_file() and not dest.is_symlink() and sha256_file(dest) == digest:
+                return dest
+            fail(f"{dest} already exists with different content; refusing to overwrite", 7)
+        log(f"existing image with other bytes kept; installing as {dest.name}")
+    fd, tmp = tempfile.mkstemp(prefix=".part-", suffix=".AppImage", dir=opt_dir)  # O_EXCL, mode 0600
+    try:
+        with os.fdopen(fd, "wb") as out, open(image, "rb") as src:
+            shutil.copyfileobj(src, out, 1 << 20)
+        if sha256_file(tmp) != digest:
+            fail("copy to the install directory does not match the verified SHA256 (disk full?)")
+        os.chmod(tmp, 0o755)
+        os.link(tmp, dest)  # fails if dest appeared meanwhile: never replaces
+    except FileExistsError:
+        fail(f"{dest} appeared during install; refusing to overwrite", 7)
+    finally:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+    return dest
 
 
 def main(argv=None):
@@ -163,43 +277,70 @@ def main(argv=None):
     poll = float(os.environ.get("BURRATA_POLL_SECONDS", 60))
     confirm = float(os.environ.get("BURRATA_CONFIRM_SECONDS", 30))
     stop_wait = float(os.environ.get("BURRATA_STOP_WAIT_SECONDS", 30))
-    previous = Path(os.readlink(bin_link)) if bin_link.is_symlink() else None
 
-    if not args.now:
-        wait_until_idle(poll)
+    if bin_link.exists() or bin_link.is_symlink():
+        if not bin_link.is_symlink():
+            fail(f"{bin_link} is a regular file, not a symlink managed by install-local; refusing to replace it "
+                 f"(no rollback target). Move it aside yourself first.", 8)
+        previous = Path(os.readlink(bin_link))
+    else:
+        previous = None
     opt_dir.mkdir(parents=True, exist_ok=True)
-    dest = opt_dir / dest_name
+    bin_link.parent.mkdir(parents=True, exist_ok=True)
+    lock = open(opt_dir / ".install.lock", "a+")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        fail("another install-local is running", 9)
     if shutil.disk_usage(opt_dir).free < image.stat().st_size * 2:
         fail(f"not enough free space under {opt_dir}")
-    if not dest.exists() or sha256_file(dest) != marker["sha256"]:
-        partial = dest.with_name(dest.name + ".part")
-        shutil.copyfile(image, partial)
-        if sha256_file(partial) != marker["sha256"]:
-            partial.unlink()
-            fail("copy to the install directory does not match the verified SHA256 (disk full?)")
-        partial.chmod(0o755)
-        os.replace(partial, dest)
+    dest = install_image(image, opt_dir, dest_name, marker["sha256"])  # long copy happens before the wait
 
-    pats = patterns(bin_link)
-    stop(pats, stop_wait)
+    old_images = [str(previous if previous.is_absolute() else bin_link.parent / previous)] if previous else []
+    find_old = lambda: instances(bin_link, old_images)
+    if not args.now:
+        wait_until_safe(find_old, poll)
+        safe, reason = safe_to_stop(find_old())  # immediately before stopping
+        if not safe:
+            fail(f"playback or status changed just before stopping ({reason}); aborting without changes", 6)
+    survivors = stop(find_old(), stop_wait)
+    if survivors:
+        fail(f"instance(s) {survivors} did not exit within {stop_wait:.0f}s of SIGTERM; not forcing, nothing changed", 4)
+
     swap_symlink(bin_link, dest)
     log(f"{bin_link} -> {dest}; starting")
-    start(bin_link)
-    time.sleep(confirm)
-    info = status()
-    if running(pats[:1]) and info and info.get("running", True):
-        log(f"confirmed running ({dest_name}, status {info.get('status')})")
+    ok = False
+    reason = ""
+    try:
+        start(bin_link)
+        time.sleep(confirm)
+        new_pids = instances(bin_link, [dest])
+        kind, info = status()
+        if not new_pids:
+            reason = "no running process for the new launcher"
+        elif kind != "ok" or info.get("running") is not True or str(info.get("status", "")).lower() not in KNOWN:
+            reason = f"CLI does not confirm the new instance ({info if kind != 'ok' else info.get('status')})"
+        else:
+            ok = True
+            log(f"confirmed running ({dest.name}, status {info.get('status')})")
+    except Exception as error:  # includes CLI problems and launch failures: always roll back
+        reason = f"{type(error).__name__}: {error}"
+    if ok:
         return 0
 
-    log("new version is not running after the confirmation wait; rolling back")
-    try:
-        stop(pats, stop_wait)
-    except SystemExit:
-        log("could not stop the new process; leaving it for manual cleanup")
+    log(f"new version is not confirmed ({reason}); rolling back")
+    survivors = stop(instances(bin_link, [dest]), stop_wait)
+    if survivors:
+        log(f"failed instance(s) {survivors} still running; NOT starting the previous version over them. "
+            f"The launcher still points at {dest}.")
+        return 6
     if previous is not None:
         swap_symlink(bin_link, previous)
         start(bin_link)
         log(f"restored {bin_link} -> {previous} and restarted it")
+    else:
+        bin_link.unlink()
+        log(f"no previous install; removed {bin_link}")
     return 5
 
 

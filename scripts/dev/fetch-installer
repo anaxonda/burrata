@@ -3,13 +3,21 @@
 
     scripts/dev/fetch-installer <run-id|sha> [--dir DIR]
 
-Downloads the `burrata-linux-<sha>` artifact of a CI run (a run id, or a commit sha /
-prefix, in which case the newest successful CI run of that commit) into
-~/projects/burrata/.cache/installers/<sha12>/ (never /tmp: the scratchpad quota truncated
-an AppImage once), verifies every file against SHA256SUMS.txt, writes
-<AppImage>.verified (the marker scripts/dev/install-local requires) and prints the verified
-AppImage path on stdout.  Any mismatch, missing file or low disk space exits non-zero
-with a message on stderr, and no marker is written.
+Resolves a CI run (a run id, or a commit sha/prefix, in which case the newest successful run
+of that commit), and accepts it only when ALL of these hold: the run belongs to this
+repository (BURRATA_REPO, default derived from `git remote get-url origin`), its workflow is
+"CI", it completed with conclusion success, its event is push/workflow_dispatch/schedule
+(never pull_request), its head commit equals the requested sha (when one was given) and
+exists in the local git object store.  The `burrata-linux-<sha>` artifact is downloaded into
+a fresh private directory under ~/projects/burrata/.cache/installers/ (never /tmp), checked
+against SHA256SUMS.txt, and only then published atomically as
+installers/<sha12>-<run id>/ (an existing directory is moved aside, never deleted).  The
+`<AppImage>.verified` marker records source "ci" plus run id, repo and workflow; it is what
+scripts/dev/install-local requires.  Prints the verified AppImage path on stdout; any
+problem exits non-zero with a message on stderr.
+
+`--verify-only DIR` only checks files already on disk against SHA256SUMS.txt and writes a
+marker with source "local-checksum" that install-local refuses.
 """
 
 import argparse
@@ -20,9 +28,14 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
+import time
 from pathlib import Path
 
 MIN_FREE_BYTES = 2 * 2**30
+WORKFLOW = "CI"
+ALLOWED_EVENTS = {"push", "workflow_dispatch", "schedule"}
+RUN_FIELDS = "databaseId,headSha,conclusion,status,workflowName,event,url"
 
 
 def fail(message):
@@ -31,29 +44,64 @@ def fail(message):
 
 
 def gh(*args):
-    result = subprocess.run(["gh", *args], capture_output=True, text=True)
+    cmd = os.environ.get("BURRATA_GH", "gh").split() + list(args)
+    result = subprocess.run(cmd, capture_output=True, text=True)
     if result.returncode:
         fail(f"gh {' '.join(args[:3])} failed: {result.stderr.strip() or result.stdout.strip()}")
     return result.stdout
 
 
-def resolve_run(ref):
-    """(run id, head sha) for a run id or a commit sha/prefix."""
-    if ref.isdigit() and len(ref) >= 9:  # run ids are long; short hex-looking digit strings are shas
-        info = json.loads(gh("run", "view", ref, "--json", "headSha,conclusion,status"))
-        return ref, info["headSha"]
-    sha = ref
-    if not re.fullmatch(r"[0-9a-f]{7,40}", sha):
+def repo_name():
+    if os.environ.get("BURRATA_REPO"):
+        return os.environ["BURRATA_REPO"]
+    result = subprocess.run(["git", "remote", "get-url", "origin"], capture_output=True, text=True,
+                            cwd=Path(__file__).resolve().parent)
+    m = re.search(r"github\.com[:/]([^/\s]+/[^/\s]+?)(?:\.git)?$", result.stdout.strip())
+    if not m:
+        fail("cannot determine the GitHub repository (set BURRATA_REPO=owner/name)")
+    return m.group(1)
+
+
+def validate_run(run, repo, expected_sha=None):
+    """Raise SystemExit unless `run` (gh run JSON) is an acceptable installer source."""
+    if run.get("workflowName") != WORKFLOW:
+        fail(f"run {run.get('databaseId')} is workflow {run.get('workflowName')!r}, expected {WORKFLOW!r}")
+    if run.get("status") != "completed" or run.get("conclusion") != "success":
+        fail(f"run {run.get('databaseId')} is {run.get('status')}/{run.get('conclusion')}, not a successful completed run")
+    if run.get("event") not in ALLOWED_EVENTS:
+        fail(f"run {run.get('databaseId')} was triggered by {run.get('event')!r}; only {sorted(ALLOWED_EVENTS)} are trusted")
+    if f"github.com/{repo}/actions/runs/" not in str(run.get("url", "")):
+        fail(f"run {run.get('databaseId')} does not belong to {repo} ({run.get('url')})")
+    sha = str(run.get("headSha", ""))
+    if not re.fullmatch(r"[0-9a-f]{40}", sha):
+        fail(f"run has no valid head sha: {sha!r}")
+    if expected_sha and not sha.startswith(expected_sha):
+        fail(f"run head {sha} does not match the requested {expected_sha}")
+    known = subprocess.run(["git", "cat-file", "-e", sha + "^{commit}"], capture_output=True,
+                           cwd=Path(__file__).resolve().parent)
+    if known.returncode != 0:
+        fail(f"commit {sha} is not in the local repository; `git fetch` it first so the revision can be trusted")
+    return sha
+
+
+def resolve_run(ref, repo):
+    """(run id, head sha) after full validation."""
+    is_commit = subprocess.run(["git", "rev-parse", "--verify", "-q", ref + "^{commit}"], capture_output=True,
+                               cwd=Path(__file__).resolve().parent).returncode == 0
+    if re.fullmatch(r"\d{6,}", ref) and not is_commit:
+        run = json.loads(gh("run", "view", ref, "--repo", repo, "--json", RUN_FIELDS))
+        return str(run["databaseId"]), validate_run(run, repo)
+    if not re.fullmatch(r"[0-9a-f]{7,40}", ref):
         fail(f"not a run id or sha: {ref}")
-    full = subprocess.run(["git", "rev-parse", "--verify", sha + "^{commit}"], capture_output=True, text=True)
-    if full.returncode == 0:
-        sha = full.stdout.strip()
-    runs = json.loads(gh("run", "list", "--workflow", "ci.yml", "--commit", sha, "--limit", "20",
-                         "--json", "databaseId,conclusion,headSha,event"))
-    runs = [r for r in runs if r["conclusion"] == "success"]
-    if not runs:
+    full = subprocess.run(["git", "rev-parse", "--verify", ref + "^{commit}"], capture_output=True, text=True,
+                          cwd=Path(__file__).resolve().parent)
+    sha = full.stdout.strip() if full.returncode == 0 else ref
+    runs = json.loads(gh("run", "list", "--repo", repo, "--workflow", "ci.yml", "--commit", sha, "--limit", "20", "--json", RUN_FIELDS))
+    good = [r for r in runs if r.get("conclusion") == "success" and r.get("status") == "completed"]
+    if not good:
         fail(f"no successful CI run found for commit {sha}")
-    return str(runs[0]["databaseId"]), runs[0]["headSha"]
+    run = good[0]
+    return str(run["databaseId"]), validate_run(run, repo, sha)
 
 
 def sha256_file(path):
@@ -82,7 +130,7 @@ def verify_sums(directory):
         fail("SHA256SUMS.txt is empty")
     for name, digest in entries.items():
         path = directory / name
-        if not path.is_file():
+        if not path.is_file() or path.is_symlink():
             fail(f"{name} is listed in SHA256SUMS.txt but missing (truncated or incomplete download)")
         actual = sha256_file(path)
         if actual != digest:
@@ -90,37 +138,55 @@ def verify_sums(directory):
     return entries
 
 
+def write_marker(directory, entries, commit, source, extra=None):
+    images = sorted(n for n in entries if n.endswith(".AppImage"))
+    if len(images) != 1:
+        fail(f"expected exactly one AppImage in SHA256SUMS.txt, found {images}")
+    image = directory / images[0]
+    image.chmod(image.stat().st_mode | 0o111)
+    marker = {"sha256": entries[images[0]], "commit": commit, "file": images[0], "size": image.stat().st_size,
+              "source": source, **(extra or {})}
+    Path(str(image) + ".verified").write_text(json.dumps(marker) + "\n")
+    return images[0]
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("ref", help="CI run id or commit sha")
     parser.add_argument("--dir", default=os.environ.get("BURRATA_INSTALLERS_DIR", str(Path.home() / "projects/burrata/.cache/installers")))
-    parser.add_argument("--verify-only", metavar="DIR", help="verify an already downloaded directory (used by tests)")
+    parser.add_argument("--verify-only", metavar="DIR", help="checksum-verify a local directory (marker source local-checksum)")
     args = parser.parse_args(argv)
     if args.verify_only:
         target = Path(args.verify_only)
-        sha = args.ref
-    else:
-        run_id, sha = resolve_run(args.ref)
-        base = Path(args.dir)
-        base.mkdir(parents=True, exist_ok=True)
-        if shutil.disk_usage(base).free < MIN_FREE_BYTES:
-            fail(f"less than {MIN_FREE_BYTES // 2**30} GiB free under {base}")
-        target = base / sha[:12]
-        if target.exists():
-            shutil.rmtree(target)
-        target.mkdir()
-        print(f"fetch-installer: downloading burrata-linux-{sha} from run {run_id} into {target}", file=sys.stderr)
-        gh("run", "download", run_id, "-n", f"burrata-linux-{sha}", "-D", str(target))
-    entries = verify_sums(target)
-    images = sorted(n for n in entries if n.endswith(".AppImage"))
-    if len(images) != 1:
-        fail(f"expected exactly one AppImage in SHA256SUMS.txt, found {images}")
-    image = target / images[0]
-    image.chmod(image.stat().st_mode | 0o111)
-    marker = {"sha256": entries[images[0]], "commit": sha, "file": images[0], "size": image.stat().st_size}
-    Path(str(image) + ".verified").write_text(json.dumps(marker) + "\n")
+        entries = verify_sums(target)
+        name = write_marker(target, entries, args.ref.ljust(40, "0")[:40], "local-checksum")
+        print(target / name)
+        return 0
+
+    repo = repo_name()
+    run_id, sha = resolve_run(args.ref, repo)
+    base = Path(args.dir)
+    base.mkdir(parents=True, exist_ok=True)
+    if shutil.disk_usage(base).free < MIN_FREE_BYTES:
+        fail(f"less than {MIN_FREE_BYTES // 2**30} GiB free under {base}")
+    final = base / f"{sha[:12]}-{run_id}"
+    scratch = Path(tempfile.mkdtemp(prefix=".fetch-", dir=base))  # private (0700), unique, ours alone
+    try:
+        print(f"fetch-installer: downloading burrata-linux-{sha} from run {run_id} ({repo})", file=sys.stderr)
+        gh("run", "download", run_id, "--repo", repo, "-n", f"burrata-linux-{sha}", "-D", str(scratch))
+        entries = verify_sums(scratch)
+        name = write_marker(scratch, entries, sha, "ci", {"run_id": run_id, "repo": repo, "workflow": WORKFLOW})
+        if final.exists() or final.is_symlink():
+            aside = base / f"{final.name}.old-{int(time.time())}-{os.getpid()}"
+            os.rename(final, aside)  # never delete a previous fetch
+            print(f"fetch-installer: previous {final.name} kept as {aside.name}", file=sys.stderr)
+        os.rename(scratch, final)  # atomic publish of fully verified content
+        scratch = None
+    finally:
+        if scratch is not None:
+            shutil.rmtree(scratch, ignore_errors=True)
     print(f"fetch-installer: verified {len(entries)} file(s) against SHA256SUMS.txt", file=sys.stderr)
-    print(image)
+    print(final / name)
     return 0
 
 

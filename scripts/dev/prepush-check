@@ -15,7 +15,7 @@ Static scans fail the check with actionable findings:
 
 --quick runs only the static scans, fmt and the changed-crate tests.
 --summary-json [PATH] writes per-step timings, failure kinds and disk free before/after to
-~/projects/burrata/.cache/devloop/prepush-<sha>.json (see scripts/dev/bottleneck-report).
+~/projects/burrata/.cache/devloop/prepush-<sha>-<UTC start>-<pid>.json, one file per run (see scripts/dev/bottleneck-report).
 
 Mirrors of ci.yml "Checks": audit-secrets (+test_audit_secrets), nested Cargo.lock --locked
 resolution, cargo fmt, check_contracts, the cheap script suites (CI_SCRIPT_CHECKS below:
@@ -46,6 +46,7 @@ import queue
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from dataclasses import dataclass
@@ -738,6 +739,11 @@ CI_SCRIPT_CHECKS = [
     ("ci: automation-ready", ["bash", "scripts/dev/tests/automation-ready.test.sh"], None, False),
     ("ci: frontend readiness fixtures", ["node", "--test", "--test-timeout=30000", "scripts/dev/tests/verify-frontend-modules.test.mjs"], None, False),
     ("ci: provider worker fixtures", ["node", "--test", "scripts/provider-session-worker.test.mjs", "scripts/youtube-session-worker.test.mjs", "scripts/provider-session-auth-cache.test.mjs"], ("scripts/", "mcp/"), False),
+    ("ci: playback measurement tests", ["node", "--test", "scripts/performance/playback_progress.test.mjs", "scripts/performance/imported_playback_case.test.mjs", "scripts/performance/sustained_playback.test.mjs", "scripts/performance/sasa_qualification_manifest.test.mjs", "scripts/performance/tests/library_page_matrix_boundaries.test.mjs", "scripts/performance/playback_entrypoint_audit.test.mjs", "scripts/performance/ui_playback_races.test.cjs"], ("scripts/performance/", "src/", "src-tauri/src/player/"), True),
+    ("ci: innertube client fixtures", ["node", "--test", "--test-timeout=30000", "scripts/performance/innertube/client_factory.test.mjs", "scripts/performance/innertube/visionos_probe.test.mjs"], ("scripts/performance/",), True),
+    ("ci: innertube core/token fixtures", ["node", "--test", "--test-timeout=30000", "scripts/performance/innertube/core.test.mjs", "scripts/performance/innertube/token.test.mjs"], ("scripts/performance/",), True),
+    ("ci: innertube driver fixtures (node)", ["node", "--test", "--test-timeout=30000", "scripts/performance/next_preparation_observer.test.mjs"], ("scripts/performance/",), True),
+    ("ci: innertube driver fixtures (python)", ["env", "PYTHONPATH=scripts/performance/innertube", "python3", "-m", "unittest", "test_player_cache_reuse", "test_seek_durability", "test_cold_player_overlap", "test_visionos_driver"], ("scripts/performance/",), True),
     ("ci: dev script tests", ["python3", "-m", "pytest", "scripts/dev/tests", "-q"], ("scripts/dev/",), False),
 ]
 
@@ -908,13 +914,18 @@ def devloop_dir():
 
 
 def write_summary(root, base, report, path, disk_before, started, quick):
+    """One file per invocation: prepush-<sha>-<UTC start>-<pid>.json, written via a private temp file."""
     sha = git_ok(root, "rev-parse", "--short=12", "HEAD") or "unknown"
-    target = Path(path) if path else devloop_dir() / f"prepush-{sha}.json"
+    run_id = f"{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime(started))}-{os.getpid()}"
+    target = Path(path) if path else devloop_dir() / f"prepush-{sha}-{run_id}.json"
     target.parent.mkdir(parents=True, exist_ok=True)
     data = report.to_json(sha, base[:12], disk_before, shutil.disk_usage(Path.home()).free, time.time() - started, quick)
-    tmp = target.with_suffix(".tmp")
-    tmp.write_text(json.dumps(data, indent=2) + "\n")
-    tmp.replace(target)
+    data["run_id"] = run_id
+    data["started"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(started))
+    fd, tmp = tempfile.mkstemp(prefix=target.name + ".", suffix=".tmp", dir=target.parent)
+    with os.fdopen(fd, "w") as handle:
+        handle.write(json.dumps(data, indent=2) + "\n")
+    os.replace(tmp, target)
     print(f"prepush-check: summary written to {target}")
 
 
@@ -924,7 +935,7 @@ def main(argv=None):
     parser.add_argument("--quick", action="store_true", help="static scans, fmt and changed-crate tests only")
     parser.add_argument("--full", action="store_true", help="run the whole src-tauri lib test suite, not just affected modules")
     parser.add_argument("--summary-json", nargs="?", const="", default=None, metavar="PATH",
-                        help="write step timings to PATH (default ~/projects/burrata/.cache/devloop/prepush-<sha>.json)")
+                        help="write step timings to PATH (default ~/projects/burrata/.cache/devloop/prepush-<sha>-<run id>.json)")
     parser.add_argument("--step-timeout", type=int, default=int(os.environ.get("BURRATA_STEP_TIMEOUT", DEFAULT_STEP_TIMEOUT)),
                         help="per-step wall-clock limit in seconds (default 3600)")
     parser.add_argument("--test-timeout", type=int, default=int(os.environ.get("BURRATA_TEST_TIMEOUT", DEFAULT_TEST_TIMEOUT)),

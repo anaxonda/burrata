@@ -8785,6 +8785,12 @@ mod tests {
         let store =
             Arc::new(crate::test_support::open_store(&temp.path().join("lidarr.sqlite")).unwrap());
         let mut service = ArtistService::new(store).unwrap();
+        // The production client times out after 20 s; the fixture's own timeout must exceed
+        // the deadlock guard below so a long scheduling stall cannot fail it spuriously.
+        service.client = Client::builder()
+            .timeout(Duration::from_secs(300))
+            .build()
+            .unwrap();
         service.endpoints.lidarr = format!("http://{address}/lidarr/");
         service.endpoints.discogs = format!("http://{address}");
         let cold = service.lidarr_release_group(GROUP).await.unwrap();
