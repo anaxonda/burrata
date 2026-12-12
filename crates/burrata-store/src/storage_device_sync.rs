@@ -18,6 +18,12 @@ pub const KIND_PLAYLIST: &str = "playlist";
 pub const KIND_ENTRY: &str = "playlist_entry";
 pub const KIND_SAVED_ENTITY: &str = "saved_entity";
 pub const KIND_RADIO: &str = "radio_station";
+/// A device's public record: name, sync public key, hub flag, whether it wants connections.
+pub const KIND_DEVICE: &str = "device";
+/// A connection secret sealed to one recipient device (ciphertext only).
+pub const KIND_SEALED: &str = "sealed_secret";
+pub const CATEGORY_LIBRARY: &str = "library";
+pub const CATEGORY_CONNECTIONS: &str = "connections";
 pub const LIBRARY_KINDS: [&str; 7] = [
     KIND_SETTING,
     KIND_BOOKMARK,
@@ -83,8 +89,8 @@ pub struct SyncPeer {
     pub state: String,
     /// `initiator` (holds the connection) or `responder`.
     pub role: String,
-    pub pulled: i64,
-    pub pushed: i64,
+    /// The peer's version vector as it last reported it.
+    pub vv: BTreeMap<String, String>,
     pub last_sync_at: Option<String>,
     pub conflicts_resolved: i64,
     pub last_error: Option<String>,
@@ -97,12 +103,11 @@ pub(super) fn initialize(conn: &Connection) -> Result<()> {
             kind TEXT NOT NULL,key TEXT NOT NULL,hlc TEXT NOT NULL,origin TEXT NOT NULL,
             deleted INTEGER NOT NULL DEFAULT 0,fp TEXT NOT NULL DEFAULT '',payload TEXT NOT NULL DEFAULT 'null',
             PRIMARY KEY(kind,key));
-         CREATE TABLE IF NOT EXISTS sync_log(
-            seq INTEGER PRIMARY KEY AUTOINCREMENT,kind TEXT NOT NULL,key TEXT NOT NULL,hlc TEXT NOT NULL,
-            origin TEXT NOT NULL,deleted INTEGER NOT NULL,payload TEXT NOT NULL);
+         CREATE INDEX IF NOT EXISTS sync_records_hlc ON sync_records(hlc);
+         CREATE TABLE IF NOT EXISTS sync_vv(origin TEXT PRIMARY KEY,hlc TEXT NOT NULL);
          CREATE TABLE IF NOT EXISTS sync_peers(
             peer_id TEXT PRIMARY KEY,name TEXT NOT NULL,categories TEXT NOT NULL,state TEXT NOT NULL,
-            role TEXT NOT NULL,pulled INTEGER NOT NULL DEFAULT 0,pushed INTEGER NOT NULL DEFAULT 0,
+            role TEXT NOT NULL,vv TEXT NOT NULL DEFAULT '{}',
             last_sync_at TEXT,conflicts_resolved INTEGER NOT NULL DEFAULT 0,last_error TEXT);
          CREATE TABLE IF NOT EXISTS sync_entry_ids(
             playlist_id TEXT NOT NULL,occurrence_id TEXT NOT NULL,entry_id TEXT NOT NULL,
@@ -229,7 +234,18 @@ fn fingerprint(kind: &str, payload: &Value) -> String {
 }
 
 fn valid_kind(kind: &str) -> bool {
-    LIBRARY_KINDS.contains(&kind)
+    LIBRARY_KINDS.contains(&kind) || kind == KIND_DEVICE || kind == KIND_SEALED
+}
+
+/// The category a link must include for this kind to travel. Device records
+/// travel on any link (they carry public keys only).
+pub fn kind_allowed(kind: &str, categories: &[String]) -> bool {
+    let has = |c: &str| categories.iter().any(|x| x == c);
+    match kind {
+        KIND_DEVICE => !categories.is_empty(),
+        KIND_SEALED => has(CATEGORY_CONNECTIONS),
+        _ => has(CATEGORY_LIBRARY),
+    }
 }
 
 /// Validation applied to every incoming op before it touches anything.
@@ -360,77 +376,156 @@ impl Store {
         Ok(changed)
     }
 
-    /// Ops after `after_seq` in log order, skipping those that came from
-    /// `exclude_origin` (never echo a peer's own changes back).
-    pub fn sync_ops_after(
+    /// This device's version vector: per origin, the highest clock seen.
+    pub fn sync_vv(&self) -> Result<BTreeMap<String, String>> {
+        let conn = self.lock_connection()?;
+        vv_in(&conn)
+    }
+
+    /// Records the peer has not seen, in clock order (so a version vector
+    /// advanced by a partial batch never skips an older record). `more` is
+    /// true when the batch was cut at `limit`.
+    pub fn sync_ops_for(
         &self,
-        after_seq: i64,
-        exclude_origin: &str,
+        peer_vv: &BTreeMap<String, String>,
+        categories: &[String],
         limit: usize,
-    ) -> Result<(Vec<SyncOp>, i64)> {
+    ) -> Result<(Vec<SyncOp>, bool)> {
         let conn = self.lock_connection()?;
-        let mut stmt = conn
-            .prepare("SELECT seq,kind,key,hlc,origin,deleted,payload FROM sync_log WHERE seq>?1 ORDER BY seq LIMIT ?2")
-            .map_err(err)?;
-        let rows = stmt
-            .query_map(params![after_seq, limit as i64], |r| {
-                Ok((
-                    r.get::<_, i64>(0)?,
-                    SyncOp {
-                        kind: r.get(1)?,
-                        key: r.get(2)?,
-                        hlc: r.get(3)?,
-                        origin: r.get(4)?,
-                        deleted: r.get::<_, i64>(5)? != 0,
-                        payload: serde_json::from_str(&r.get::<_, String>(6)?)
-                            .unwrap_or(Value::Null),
-                    },
-                ))
-            })
-            .map_err(err)?;
-        let mut ops = Vec::new();
-        let mut upto = after_seq;
-        for row in rows {
-            let (seq, op) = row.map_err(err)?;
-            upto = seq;
-            if op.origin != exclude_origin {
-                ops.push(op);
-            }
-        }
-        Ok((ops, upto))
+        ops_for_in(&conn, peer_vv, categories, Some(limit))
     }
 
-    pub fn sync_log_head(&self) -> Result<i64> {
-        let conn = self.lock_connection()?;
-        conn.query_row("SELECT COALESCE(MAX(seq),0) FROM sync_log", [], |r| {
-            r.get(0)
-        })
-        .map_err(err)
-    }
-
-    /// Ops not yet pushed to this peer (the "pending changes" count).
+    /// Records not yet seen by this peer (the "pending changes" count).
     pub fn sync_pending_for(&self, peer_id: &str) -> Result<i64> {
+        let Some(peer) = self.sync_peer(peer_id)? else {
+            return Ok(0);
+        };
         let conn = self.lock_connection()?;
-        let pushed: i64 = conn
+        Ok(ops_for_in(&conn, &peer.vv, &peer.categories, None)?.0.len() as i64)
+    }
+
+    /// Insert or change a record that is not mirrored from a live table
+    /// (device records, sealed secrets). Returns true when a new op was made.
+    pub fn sync_put_local(&self, kind: &str, key: &str, payload: &Value) -> Result<bool> {
+        if kind != KIND_DEVICE && kind != KIND_SEALED {
+            return Err("only device and sealed-secret records are written directly".into());
+        }
+        let mut conn = self.lock_connection()?;
+        let device = sync_device_id_in(&conn)?;
+        let tx = conn.transaction().map_err(err)?;
+        let fp = fingerprint(kind, payload);
+        let same: bool = tx
             .query_row(
-                "SELECT pushed FROM sync_peers WHERE peer_id=?1",
-                [peer_id],
+                "SELECT fp=?3 AND deleted=0 FROM sync_records WHERE kind=?1 AND key=?2",
+                params![kind, key, fp],
                 |r| r.get(0),
             )
             .optional()
             .map_err(err)?
-            .unwrap_or(0);
-        conn.query_row(
-            "SELECT COUNT(*) FROM sync_log WHERE seq>?1 AND origin!=?2",
-            params![pushed, peer_id],
-            |r| r.get(0),
-        )
-        .map_err(err)
+            .unwrap_or(false);
+        if same {
+            return Ok(false);
+        }
+        let hlc = Self::next_hlc(&tx, &device)?;
+        write_record(&tx, kind, key, &hlc, &device, false, &fp, payload)?;
+        tx.commit().map_err(err)?;
+        Ok(true)
+    }
+
+    pub fn sync_record(&self, kind: &str, key: &str) -> Result<Option<(String, Value)>> {
+        let conn = self.lock_connection()?;
+        let row: Option<(i64, String, String)> = conn
+            .query_row(
+                "SELECT deleted,hlc,payload FROM sync_records WHERE kind=?1 AND key=?2",
+                params![kind, key],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()
+            .map_err(err)?;
+        Ok(row.filter(|r| r.0 == 0).map(|(_, hlc, payload)| {
+            (
+                hlc,
+                serde_json::from_str(&payload).unwrap_or(Value::Null),
+            )
+        }))
+    }
+
+    pub fn sync_records_of_kind(&self, kind: &str) -> Result<Vec<(String, String, Value)>> {
+        let conn = self.lock_connection()?;
+        let mut stmt = conn
+            .prepare("SELECT key,hlc,payload FROM sync_records WHERE kind=?1 AND deleted=0 ORDER BY key")
+            .map_err(err)?;
+        let rows = stmt
+            .query_map([kind], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    serde_json::from_str(&r.get::<_, String>(2)?).unwrap_or(Value::Null),
+                ))
+            })
+            .map_err(err)?;
+        rows.collect::<std::result::Result<Vec<_>, _>>().map_err(err)
+    }
+
+    pub fn sync_meta(&self, key: &str) -> Result<Option<String>> {
+        let conn = self.lock_connection()?;
+        meta_get(&conn, key)
+    }
+
+    pub fn sync_set_meta(&self, key: &str, value: &str) -> Result<()> {
+        let conn = self.lock_connection()?;
+        meta_set(&conn, key, value)
+    }
+
+    /// Drop tombstones every active peer has acknowledged (its version vector
+    /// covers them). With no active peer nothing is dropped. Live records are
+    /// never touched, so convergence is unaffected.
+    pub fn sync_compact(&self) -> Result<usize> {
+        let peers: Vec<SyncPeer> = self
+            .sync_peers()?
+            .into_iter()
+            .filter(|p| p.state == "active")
+            .collect();
+        if peers.is_empty() {
+            return Ok(0);
+        }
+        let conn = self.lock_connection()?;
+        let mut stmt = conn
+            .prepare("SELECT kind,key,hlc,origin FROM sync_records WHERE deleted=1")
+            .map_err(err)?;
+        let dead = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                ))
+            })
+            .map_err(err)?
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(err)?;
+        drop(stmt);
+        let mut removed = 0;
+        for (kind, key, hlc, origin) in dead {
+            let acked = peers
+                .iter()
+                .all(|p| p.vv.get(&origin).is_some_and(|seen| *seen >= hlc));
+            if acked {
+                removed += conn
+                    .execute(
+                        "DELETE FROM sync_records WHERE kind=?1 AND key=?2 AND deleted=1 AND hlc=?3",
+                        params![kind, key, hlc],
+                    )
+                    .map_err(err)?;
+            }
+        }
+        Ok(removed)
     }
 
     /// Merge remote ops (last writer wins), then write the winners into the
     /// live tables. Ops that fail validation are counted as rejected.
-    pub fn sync_apply(&self, ops: &[SyncOp]) -> Result<ApplyOutcome> {
+    pub fn sync_apply(&self, ops: &[SyncOp], categories: &[String]) -> Result<ApplyOutcome> {
         // Fold in local edits first so they take part in the merge.
         self.sync_collect()?;
         let mut outcome = ApplyOutcome::default();
@@ -441,7 +536,7 @@ impl Store {
             let tx = conn.transaction().map_err(err)?;
             let now = chrono::Utc::now().timestamp_millis();
             for op in ops {
-                if validate_op(op).is_err() {
+                if validate_op(op).is_err() || !kind_allowed(&op.kind, categories) {
                     outcome.rejected += 1;
                     continue;
                 }
@@ -451,6 +546,7 @@ impl Store {
                     continue;
                 }
                 Self::observe_hlc(&tx, &op.hlc)?;
+                vv_bump(&tx, &op.origin, &op.hlc)?;
                 let fp = if op.deleted {
                     String::new()
                 } else {
@@ -511,7 +607,7 @@ impl Store {
     pub fn sync_peers(&self) -> Result<Vec<SyncPeer>> {
         let conn = self.lock_connection()?;
         let mut stmt = conn
-            .prepare("SELECT peer_id,name,categories,state,role,pulled,pushed,last_sync_at,conflicts_resolved,last_error FROM sync_peers ORDER BY name")
+            .prepare("SELECT peer_id,name,categories,state,role,vv,last_sync_at,conflicts_resolved,last_error FROM sync_peers ORDER BY name")
             .map_err(err)?;
         let rows = stmt
             .query_map([], |r| {
@@ -521,11 +617,10 @@ impl Store {
                     categories: serde_json::from_str(&r.get::<_, String>(2)?).unwrap_or_default(),
                     state: r.get(3)?,
                     role: r.get(4)?,
-                    pulled: r.get(5)?,
-                    pushed: r.get(6)?,
-                    last_sync_at: r.get(7)?,
-                    conflicts_resolved: r.get(8)?,
-                    last_error: r.get(9)?,
+                    vv: serde_json::from_str(&r.get::<_, String>(5)?).unwrap_or_default(),
+                    last_sync_at: r.get(6)?,
+                    conflicts_resolved: r.get(7)?,
+                    last_error: r.get(8)?,
                 })
             })
             .map_err(err)?;
@@ -544,8 +639,8 @@ impl Store {
     ) -> Result<()> {
         self.lock_connection()?
             .execute(
-                "INSERT INTO sync_peers(peer_id,name,categories,state,role,pulled,pushed) VALUES(?1,?2,?3,'active',?4,0,0)
-                 ON CONFLICT(peer_id) DO UPDATE SET name=?2,categories=?3,state='active',role=?4,pulled=0,pushed=0,last_error=NULL",
+                "INSERT INTO sync_peers(peer_id,name,categories,state,role,vv) VALUES(?1,?2,?3,'active',?4,'{}')
+                 ON CONFLICT(peer_id) DO UPDATE SET name=?2,categories=?3,state='active',role=?4,vv='{}',last_error=NULL",
                 params![peer_id, name, serde_json::to_string(categories).map_err(err)?, role],
             )
             .map_err(err)?;
@@ -566,21 +661,89 @@ impl Store {
     pub fn sync_peer_progress(
         &self,
         peer_id: &str,
-        pulled: i64,
-        pushed: i64,
+        peer_vv: Option<&BTreeMap<String, String>>,
         conflicts: i64,
         error: Option<&str>,
     ) -> Result<()> {
         let at = chrono::Utc::now().to_rfc3339();
-        self.lock_connection()?
-            .execute(
-                "UPDATE sync_peers SET pulled=MAX(pulled,?2),pushed=MAX(pushed,?3),conflicts_resolved=conflicts_resolved+?4,
-                 last_sync_at=CASE WHEN ?5 IS NULL THEN ?6 ELSE last_sync_at END,last_error=?5 WHERE peer_id=?1",
-                params![peer_id, pulled, pushed, conflicts, error, at],
+        let conn = self.lock_connection()?;
+        if let Some(vv) = peer_vv {
+            conn.execute(
+                "UPDATE sync_peers SET vv=?2 WHERE peer_id=?1",
+                params![peer_id, serde_json::to_string(vv).map_err(err)?],
             )
             .map_err(err)?;
+        }
+        conn.execute(
+            "UPDATE sync_peers SET conflicts_resolved=conflicts_resolved+?2,
+             last_sync_at=CASE WHEN ?3 IS NULL THEN ?4 ELSE last_sync_at END,last_error=?3 WHERE peer_id=?1",
+            params![peer_id, conflicts, error, at],
+        )
+        .map_err(err)?;
         Ok(())
     }
+}
+
+fn vv_in(conn: &Connection) -> Result<BTreeMap<String, String>> {
+    let mut stmt = conn.prepare("SELECT origin,hlc FROM sync_vv").map_err(err)?;
+    let rows = stmt
+        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+        .map_err(err)?;
+    rows.collect::<std::result::Result<_, _>>().map_err(err)
+}
+
+fn vv_bump(conn: &Connection, origin: &str, hlc: &str) -> Result<()> {
+    conn.execute(
+        "INSERT INTO sync_vv(origin,hlc) VALUES(?1,?2) ON CONFLICT(origin) DO UPDATE SET hlc=?2 WHERE hlc<?2",
+        params![origin, hlc],
+    )
+    .map_err(err)?;
+    Ok(())
+}
+
+fn ops_for_in(
+    conn: &Connection,
+    peer_vv: &BTreeMap<String, String>,
+    categories: &[String],
+    limit: Option<usize>,
+) -> Result<(Vec<SyncOp>, bool)> {
+    // A record can be older than the peer's oldest vv entry only for an origin
+    // it has never heard of; if it misses any origin we hold, scan everything.
+    let ours = vv_in(conn)?;
+    let floor = if ours.keys().all(|o| peer_vv.contains_key(o)) {
+        peer_vv.values().min().cloned().unwrap_or_default()
+    } else {
+        String::new()
+    };
+    let mut stmt = conn
+        .prepare("SELECT kind,key,hlc,origin,deleted,payload FROM sync_records WHERE hlc>?1 ORDER BY hlc")
+        .map_err(err)?;
+    let rows = stmt
+        .query_map([floor], |r| {
+            Ok(SyncOp {
+                kind: r.get(0)?,
+                key: r.get(1)?,
+                hlc: r.get(2)?,
+                origin: r.get(3)?,
+                deleted: r.get::<_, i64>(4)? != 0,
+                payload: serde_json::from_str(&r.get::<_, String>(5)?).unwrap_or(Value::Null),
+            })
+        })
+        .map_err(err)?;
+    let mut ops = Vec::new();
+    for row in rows {
+        let op = row.map_err(err)?;
+        if peer_vv.get(&op.origin).is_some_and(|seen| *seen >= op.hlc)
+            || !kind_allowed(&op.kind, categories)
+        {
+            continue;
+        }
+        if limit.is_some_and(|l| ops.len() >= l) {
+            return Ok((ops, true));
+        }
+        ops.push(op);
+    }
+    Ok((ops, false))
 }
 
 fn meta_get(conn: &Connection, key: &str) -> Result<Option<String>> {
@@ -631,11 +794,7 @@ fn write_record(
         params![kind, key, hlc, origin, deleted as i64, fp, body],
     )
     .map_err(err)?;
-    conn.execute(
-        "INSERT INTO sync_log(kind,key,hlc,origin,deleted,payload) VALUES(?1,?2,?3,?4,?5,?6)",
-        params![kind, key, hlc, origin, deleted as i64, body],
-    )
-    .map_err(err)?;
+    vv_bump(conn, origin, hlc)?;
     Ok(())
 }
 
@@ -1242,12 +1401,16 @@ mod tests {
     }
 
     /// One-directional transfer of everything `from` has to `to`.
+    fn all() -> Vec<String> {
+        vec![CATEGORY_LIBRARY.into(), CATEGORY_CONNECTIONS.into()]
+    }
+
     fn push(from: &Store, to: &Store) -> ApplyOutcome {
         from.sync_collect().unwrap();
         let (ops, _) = from
-            .sync_ops_after(0, &to.sync_device_id().unwrap(), 100_000)
+            .sync_ops_for(&to.sync_vv().unwrap(), &all(), 100_000)
             .unwrap();
-        to.sync_apply(&ops).unwrap()
+        to.sync_apply(&ops, &all()).unwrap()
     }
 
     fn settle(a: &Store, b: &Store) {
@@ -1371,6 +1534,10 @@ mod tests {
             .create_track_bookmark("src:1", None, &track("1"), 1.0, Some("one"))
             .unwrap();
         settle(&a, &b);
+        let old_ops = a
+            .sync_ops_for(&BTreeMap::new(), &all(), 1000)
+            .unwrap()
+            .0;
         a.delete_track_bookmark(&bm.id).unwrap();
         a.sync_collect().unwrap();
         std::thread::sleep(std::time::Duration::from_millis(5));
@@ -1388,13 +1555,12 @@ mod tests {
         assert!(a.get_track_bookmark(&bm.id).unwrap().is_none());
         assert!(b.get_track_bookmark(&bm.id).unwrap().is_none());
         // Replaying the old create is stale.
-        let (old_ops, _) = a.sync_ops_after(0, "none", 1000).unwrap();
         let first = old_ops
             .iter()
             .find(|o| !o.deleted && o.kind == KIND_BOOKMARK)
             .unwrap()
             .clone();
-        assert_eq!(b.sync_apply(&[first]).unwrap().applied, 0);
+        assert_eq!(b.sync_apply(&[first], &all()).unwrap().applied, 0);
     }
 
     fn playlist_with(store: &Store, ids: &[&str]) -> String {
@@ -1540,7 +1706,7 @@ mod tests {
             deleted: false,
             payload: json!("/etc"),
         };
-        assert_eq!(b.sync_apply(&[bad]).unwrap().rejected, 1);
+        assert_eq!(b.sync_apply(&[bad], &all()).unwrap().rejected, 1);
     }
 
     #[test]
@@ -1562,7 +1728,7 @@ mod tests {
             kind: "secrets".into(),
             ..future.clone()
         };
-        let out = a.sync_apply(&[future, unknown]).unwrap();
+        let out = a.sync_apply(&[future, unknown], &all()).unwrap();
         assert_eq!(out.rejected, 2);
         assert_eq!(out.applied, 0);
     }
@@ -1576,12 +1742,127 @@ mod tests {
         a.sync_collect().unwrap();
         let pending = a.sync_pending_for("peer1").unwrap();
         assert!(pending >= 1);
-        let head = a.sync_log_head().unwrap();
-        a.sync_peer_progress("peer1", 0, head, 2, None).unwrap();
+        let vv = a.sync_vv().unwrap();
+        a.sync_peer_progress("peer1", Some(&vv), 2, None).unwrap();
         assert_eq!(a.sync_pending_for("peer1").unwrap(), 0);
         let p = a.sync_peer("peer1").unwrap().unwrap();
         assert_eq!((p.conflicts_resolved, p.state.as_str()), (2, "active"));
         assert!(a.sync_peer_stop("peer1").unwrap());
         assert_eq!(a.sync_peer("peer1").unwrap().unwrap().state, "stopped");
+    }
+
+    /// Hub topology: `x` and `y` only ever talk to `hub`.
+    fn via_hub(x: &Store, hub: &Store) {
+        push(x, hub);
+        push(hub, x);
+    }
+
+    #[test]
+    fn changes_reach_an_offline_device_through_the_hub_alone() {
+        let (_dd, desktop) = open();
+        let (_dp, phone) = open();
+        let (_dh, hub) = open();
+        let pid = playlist_with(&desktop, &["1", "2"]);
+        desktop
+            .set_note("artist", "name:x", "X", "from desktop", None)
+            .unwrap();
+        via_hub(&desktop, &hub);
+        // Desktop is now gone; the phone catches up from the hub only.
+        via_hub(&phone, &hub);
+        assert_eq!(entry_titles(&phone, &pid), ["fixture:1", "fixture:2"]);
+        assert_eq!(
+            phone.get_note("artist", "name:x").unwrap().unwrap().body,
+            "from desktop"
+        );
+        // No echo: a second round moves nothing.
+        assert_eq!(push(&phone, &hub).applied + push(&hub, &phone).applied, 0);
+        assert_eq!(push(&hub, &desktop).applied, 0);
+    }
+
+    #[test]
+    fn concurrent_edits_on_two_devices_converge_through_the_hub() {
+        let (_dd, desktop) = open();
+        let (_dp, phone) = open();
+        let (_dh, hub) = open();
+        let pid = playlist_with(&desktop, &["1", "2", "3"]);
+        via_hub(&desktop, &hub);
+        via_hub(&phone, &hub);
+        desktop
+            .replace_playlist_entries(&pid, &[track("3"), track("1"), track("2")])
+            .unwrap();
+        desktop.set_note("artist", "name:y", "Y", "d", None).unwrap();
+        phone
+            .replace_playlist_entries(&pid, &[track("1"), track("2"), track("3"), track("4")])
+            .unwrap();
+        phone.set_note("artist", "name:y", "Y", "p", None).unwrap();
+        for _ in 0..3 {
+            via_hub(&desktop, &hub);
+            via_hub(&phone, &hub);
+        }
+        for store in [&desktop, &phone, &hub] {
+            assert_eq!(entry_titles(store, &pid), entry_titles(&hub, &pid));
+        }
+        assert_eq!(entry_titles(&hub, &pid).len(), 4, "no entry lost");
+        let note = |s: &Store| s.get_note("artist", "name:y").unwrap().unwrap().body;
+        assert_eq!(note(&desktop), note(&phone));
+        assert_eq!(note(&phone), note(&hub));
+    }
+
+    #[test]
+    fn compaction_drops_acknowledged_tombstones_and_keeps_convergence() {
+        let (_dd, desktop) = open();
+        let (_dp, phone) = open();
+        let (_dh, hub) = open();
+        let bm = desktop
+            .create_track_bookmark("src:1", None, &track("1"), 1.0, Some("one"))
+            .unwrap();
+        via_hub(&desktop, &hub);
+        via_hub(&phone, &hub);
+        hub.sync_peer_activate("desktop", "Desktop", &all(), "responder")
+            .unwrap();
+        hub.sync_peer_activate("phone", "Phone", &all(), "responder")
+            .unwrap();
+        desktop.delete_track_bookmark(&bm.id).unwrap();
+        via_hub(&desktop, &hub);
+        // The phone has not seen the deletion: the hub must keep the tombstone.
+        let report = |peer: &str, other: &Store| {
+            hub.sync_peer_progress(peer, Some(&other.sync_vv().unwrap()), 0, None)
+                .unwrap()
+        };
+        report("desktop", &desktop);
+        report("phone", &phone);
+        assert_eq!(hub.sync_compact().unwrap(), 0);
+        via_hub(&phone, &hub);
+        assert!(phone.get_track_bookmark(&bm.id).unwrap().is_none());
+        report("desktop", &desktop);
+        report("phone", &phone);
+        assert_eq!(hub.sync_compact().unwrap(), 1);
+        // Everyone still agrees, and a later edit still flows.
+        desktop.set_note("artist", "name:z", "Z", "after", None).unwrap();
+        via_hub(&desktop, &hub);
+        via_hub(&phone, &hub);
+        assert_eq!(phone.get_note("artist", "name:z").unwrap().unwrap().body, "after");
+        assert!(hub.get_track_bookmark(&bm.id).unwrap().is_none());
+    }
+
+    #[test]
+    fn device_records_and_sealed_secrets_travel_but_only_with_their_category() {
+        let (_da, a) = open();
+        let (_db, b) = open();
+        assert!(a
+            .sync_put_local(KIND_DEVICE, "dev-a", &json!({"name":"A","pubkey":"00"}))
+            .unwrap());
+        assert!(a
+            .sync_put_local(KIND_SEALED, "slskd/dev-b", &json!({"ct":"zz"}))
+            .unwrap());
+        a.sync_collect().unwrap();
+        let library = vec![CATEGORY_LIBRARY.to_string()];
+        let (ops, _) = a.sync_ops_for(&BTreeMap::new(), &library, 100).unwrap();
+        assert!(ops.iter().any(|o| o.kind == KIND_DEVICE));
+        assert!(!ops.iter().any(|o| o.kind == KIND_SEALED));
+        let (all_ops, _) = a.sync_ops_for(&BTreeMap::new(), &all(), 100).unwrap();
+        assert_eq!(b.sync_apply(&all_ops, &library).unwrap().rejected, 1);
+        assert!(b.sync_record(KIND_DEVICE, "dev-a").unwrap().is_some());
+        assert!(b.sync_record(KIND_SEALED, "slskd/dev-b").unwrap().is_none());
     }
 }

@@ -23,6 +23,9 @@ futures-util = "0.3"
 chrono.workspace = true
 uuid = { version = "1" }
 sha2 = "0.10"
+x25519-dalek = { version = "2", features = ["static_secrets"] }
+ring = "0.17"
+burrata-remote.workspace = true
 async-trait = "0.1"
 reqwest = { version = "0.12", features = ["json", "rustls-tls"], default-features = false }
 
