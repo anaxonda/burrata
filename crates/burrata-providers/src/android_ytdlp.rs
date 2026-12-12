@@ -34,8 +34,11 @@ static LAUNCH: OnceLock<Launch> = OnceLock::new();
 /// If `program` is the managed Android zipapp, the launcher to run it with.
 pub fn wrap(program: &Path) -> Option<&'static Launch> {
     let launch = LAUNCH.get()?;
-    (program.file_name().is_some_and(|n| n == "yt-dlp") && program.extension().is_none()
-        && program.components().any(|c| c.as_os_str() == "youtube-support"))
+    (program.file_name().is_some_and(|n| n == "yt-dlp")
+        && program.extension().is_none()
+        && program
+            .components()
+            .any(|c| c.as_os_str() == "youtube-support"))
     .then_some(launch)
 }
 
@@ -57,14 +60,26 @@ impl AndroidYtdlp {
     pub fn new(files_dir: &Path, native_dir: &Path) -> Arc<Self> {
         let root = files_dir.join("youtube-support");
         let env = vec![
-            ("PYTHONHOME".into(), files_dir.join("py").display().to_string()),
+            (
+                "PYTHONHOME".into(),
+                files_dir.join("py").display().to_string(),
+            ),
             ("LD_LIBRARY_PATH".into(), native_dir.display().to_string()),
             ("HOME".into(), files_dir.join("home").display().to_string()),
-            ("XDG_CACHE_HOME".into(), root.join("cache").display().to_string()),
-            ("SSL_CERT_FILE".into(), root.join("cacert.pem").display().to_string()),
+            (
+                "XDG_CACHE_HOME".into(),
+                root.join("cache").display().to_string(),
+            ),
+            (
+                "SSL_CERT_FILE".into(),
+                root.join("cacert.pem").display().to_string(),
+            ),
             ("PYTHONDONTWRITEBYTECODE".into(), "0".into()),
         ];
-        let launch = Launch { launcher: native_dir.join("libpylauncher.so"), env };
+        let launch = Launch {
+            launcher: native_dir.join("libpylauncher.so"),
+            env,
+        };
         let _ = LAUNCH.set(launch.clone());
         Arc::new(Self { root, launch })
     }
@@ -84,10 +99,13 @@ impl AndroidYtdlp {
         if out.is_file() {
             return Ok(0);
         }
-        let dir = ["/apex/com.android.conscrypt/cacerts", "/system/etc/security/cacerts"]
-            .into_iter()
-            .find(|d| Path::new(d).is_dir())
-            .ok_or("no system CA directory")?;
+        let dir = [
+            "/apex/com.android.conscrypt/cacerts",
+            "/system/etc/security/cacerts",
+        ]
+        .into_iter()
+        .find(|d| Path::new(d).is_dir())
+        .ok_or("no system CA directory")?;
         let mut names: Vec<_> = std::fs::read_dir(dir)
             .map_err(|e| e.to_string())?
             .flatten()
@@ -111,7 +129,9 @@ impl AndroidYtdlp {
     /// Run the zipapp with `--version`; the output must look like a release date version.
     pub async fn probe(&self, zipapp: &Path) -> Result<String, String> {
         let mut cmd = tokio::process::Command::new(&self.launch.launcher);
-        cmd.arg(zipapp).arg("--version").envs(self.launch.env.iter().cloned());
+        cmd.arg(zipapp)
+            .arg("--version")
+            .envs(self.launch.env.iter().cloned());
         cmd.stdin(std::process::Stdio::null()).kill_on_drop(true);
         let out = tokio::time::timeout(Duration::from_secs(60), cmd.output())
             .await
@@ -121,7 +141,11 @@ impl AndroidYtdlp {
         let ok = out.status.success()
             && version.len() >= 8
             && version.chars().all(|c| c.is_ascii_digit() || c == '.');
-        if ok { Ok(version) } else { Err(format!("yt-dlp probe failed ({})", out.status)) }
+        if ok {
+            Ok(version)
+        } else {
+            Err(format!("yt-dlp probe failed ({})", out.status))
+        }
     }
 
     /// Start-up health check: keep the active version if it runs, otherwise roll back.
@@ -132,7 +156,10 @@ impl AndroidYtdlp {
                 Ok(v) => return Ok(v),
                 Err(error) => {
                     if self.rollback().is_ok() {
-                        return self.probe(&self.active()).await.map_err(|e| format!("{error}; after rollback: {e}"));
+                        return self
+                            .probe(&self.active())
+                            .await
+                            .map_err(|e| format!("{error}; after rollback: {e}"));
                     }
                     return Err(error);
                 }
@@ -148,7 +175,8 @@ impl AndroidYtdlp {
         let bad = self.root.join("rejected");
         let _ = std::fs::remove_dir_all(&bad);
         std::fs::rename(self.root.join("active"), &bad).map_err(|e| e.to_string())?;
-        std::fs::rename(self.root.join("previous"), self.root.join("active")).map_err(|e| e.to_string())?;
+        std::fs::rename(self.root.join("previous"), self.root.join("active"))
+            .map_err(|e| e.to_string())?;
         Ok(())
     }
 
@@ -254,7 +282,10 @@ mod tests {
     /// Host stand-in for the Android launcher: /bin/sh runs a script that plays the zipapp.
     fn fixture(dir: &Path) -> Arc<AndroidYtdlp> {
         let root = dir.join("youtube-support");
-        let launch = Launch { launcher: PathBuf::from("/bin/sh"), env: vec![] };
+        let launch = Launch {
+            launcher: PathBuf::from("/bin/sh"),
+            env: vec![],
+        };
         Arc::new(AndroidYtdlp { root, launch })
     }
 
@@ -298,7 +329,10 @@ mod tests {
 
     #[test]
     fn wrap_matches_only_the_managed_zipapp_once_registered() {
-        let launch = Launch { launcher: PathBuf::from("/native/libpylauncher.so"), env: vec![] };
+        let launch = Launch {
+            launcher: PathBuf::from("/native/libpylauncher.so"),
+            env: vec![],
+        };
         let _ = LAUNCH.set(launch);
         assert!(wrap(Path::new("/files/youtube-support/active/yt-dlp")).is_some());
         assert!(wrap(Path::new("/usr/bin/yt-dlp")).is_none());

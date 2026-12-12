@@ -85,7 +85,8 @@ const TMP_DIR: &str = "stream-tmp";
 /// Let browser streams use the direct YouTube resolver (the same first route as a
 /// foreground native start). Off by default: a headless server keeps its yt-dlp-first
 /// behaviour. The Android app turns it on because it ships no standalone yt-dlp binary.
-static DIRECT_YOUTUBE_STREAMS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static DIRECT_YOUTUBE_STREAMS: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 
 pub fn set_direct_youtube_streams(enabled: bool) {
     DIRECT_YOUTUBE_STREAMS.store(enabled, std::sync::atomic::Ordering::Relaxed);

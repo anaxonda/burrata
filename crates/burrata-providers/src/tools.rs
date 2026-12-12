@@ -166,9 +166,16 @@ mod tests {
         for name in ["libffmpeg.so", "libevil.so"] {
             std::fs::write(dir.join(name), b"\x7fELF").unwrap();
         }
-        assert_eq!(android_native_executable("ffmpeg", &dir), Some(dir.join("libffmpeg.so")));
+        assert_eq!(
+            android_native_executable("ffmpeg", &dir),
+            Some(dir.join("libffmpeg.so"))
+        );
         assert_eq!(android_native_executable("evil", &dir), None);
-        assert_eq!(android_native_executable("ffprobe", &dir), None, "approved name but not shipped");
+        assert_eq!(
+            android_native_executable("ffprobe", &dir),
+            None,
+            "approved name but not shipped"
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
     #[test]

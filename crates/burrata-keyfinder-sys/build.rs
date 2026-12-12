@@ -11,18 +11,26 @@ fn main() {
     let mut config = cmake::Config::new(&source);
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("android") {
         // cmake-rs does not know the NDK toolchain file; hand it over explicitly.
-        let ndk = ["ANDROID_NDK_HOME", "NDK_HOME", "ANDROID_NDK_ROOT", "ANDROID_NDK"]
-            .iter()
-            .find_map(|name| std::env::var_os(name))
-            .map(PathBuf::from)
-            .expect("set NDK_HOME (or ANDROID_NDK_HOME) to build for Android");
+        let ndk = [
+            "ANDROID_NDK_HOME",
+            "NDK_HOME",
+            "ANDROID_NDK_ROOT",
+            "ANDROID_NDK",
+        ]
+        .iter()
+        .find_map(|name| std::env::var_os(name))
+        .map(PathBuf::from)
+        .expect("set NDK_HOME (or ANDROID_NDK_HOME) to build for Android");
         let abi = match std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() {
             Ok("aarch64") => "arm64-v8a",
             Ok("x86_64") => "x86_64",
             other => panic!("unsupported Android arch {other:?}"),
         };
         config
-            .define("CMAKE_TOOLCHAIN_FILE", ndk.join("build/cmake/android.toolchain.cmake"))
+            .define(
+                "CMAKE_TOOLCHAIN_FILE",
+                ndk.join("build/cmake/android.toolchain.cmake"),
+            )
             .define("ANDROID_ABI", abi)
             .define("ANDROID_PLATFORM", "android-29");
     }
