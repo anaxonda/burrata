@@ -53,6 +53,26 @@ pub struct PathMapping {
 }
 
 impl LidarrSettings {
+    /// The daemon's own path for a path Lidarr reports (the reverse of
+    /// [`Self::to_lidarr_path`]); unmapped paths pass through unchanged.
+    pub fn to_local_path(&self, remote: &std::path::Path) -> std::path::PathBuf {
+        let best = self
+            .path_map
+            .iter()
+            .filter(|m| !m.remote.is_empty() && !m.local.is_empty())
+            .filter_map(|m| {
+                let rest = remote
+                    .strip_prefix(m.remote.trim_end_matches(['/', '\\']))
+                    .ok()?;
+                Some((m.remote.len(), m, rest.to_path_buf()))
+            })
+            .max_by_key(|(len, _, _)| *len);
+        match best {
+            Some((_, mapping, rest)) => std::path::Path::new(&mapping.local).join(rest),
+            None => remote.to_path_buf(),
+        }
+    }
+
     /// The path Lidarr must be given for a path the daemon wrote. A path
     /// under no mapping is passed through unchanged.
     pub fn to_lidarr_path(&self, path: &std::path::Path) -> String {

@@ -3949,6 +3949,32 @@ async fn remove_job_staging(music_directory: &str, job_id: &str) {
     let _ = tokio::fs::remove_dir_all(staging).await;
 }
 
+/// Whether a failed job keeps its staged Soulseek file: always, except when
+/// the user explicitly cancelled (a host stop is not a user cancel).
+fn keep_staged_after_failure(error: &str, host_stopping: bool, cancel_signalled: bool) -> bool {
+    host_stopping || !(cancel_signalled || error == "Cancelled")
+}
+
+/// Whether `.burrata-staging/<job id>` holds a staged `source.*` file.
+async fn staged_slskd_file_exists(music_directory: &str, job_id: &str) -> bool {
+    if music_directory.trim().is_empty() || job_id.is_empty() {
+        return false;
+    }
+    let staging = Path::new(music_directory)
+        .join(".burrata-staging")
+        .join(job_id);
+    let Ok(mut entries) = tokio::fs::read_dir(staging).await else {
+        return false;
+    };
+    while let Ok(Some(entry)) = entries.next_entry().await {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with("source.") && !name.ends_with(".receipt") {
+            return true;
+        }
+    }
+    false
+}
+
 pub fn safe_audio_extension(path: &Path) -> String {
     path.extension()
         .and_then(|extension| extension.to_str())
@@ -8795,6 +8821,13 @@ pub struct Inner {
     slskd_searches: Mutex<HashMap<String, SlskdSearchSession>>,
     slskd_completed: Mutex<HashMap<String, (Instant, SlskdSearchPoll)>>,
     active: Mutex<HashMap<String, watch::Sender<bool>>>,
+    /// Set by [`AcquisitionManager::shutdown`]: jobs that stop afterwards are
+    /// left `interrupted` (resumable), never `cancelled` or `failed`.
+    shutting_down: AtomicBool,
+    /// Every spawned job worker, kept until it has finished its final
+    /// persistence and cleanup. `closed` is set (under this lock) by shutdown,
+    /// after which no worker can be registered or spawned.
+    workers: Mutex<(bool, Vec<tokio::task::JoinHandle<()>>)>,
     watch_gate: tokio::sync::Mutex<()>,
     watch_notify: tokio::sync::Notify,
     watch_scheduler_started: AtomicBool,
@@ -9053,6 +9086,8 @@ impl AcquisitionManager {
                 slskd_searches: Mutex::new(HashMap::new()),
                 slskd_completed: Mutex::new(HashMap::new()),
                 active: Mutex::new(HashMap::new()),
+                shutting_down: AtomicBool::new(false),
+                workers: Mutex::new((false, Vec::new())),
                 watch_gate: tokio::sync::Mutex::new(()),
                 watch_notify: tokio::sync::Notify::new(),
                 watch_scheduler_started: AtomicBool::new(false),
@@ -9070,6 +9105,35 @@ impl AcquisitionManager {
                 soulseek_slots: Semaphore::new(SOULSEEK_PENDING_LIMIT),
             }),
         }
+    }
+    /// Stop every in-flight job and wait until each worker task has finished
+    /// (final job update and cleanup included), so nothing keeps acting on a
+    /// job once the host stops. Jobs that did not finish are left
+    /// `interrupted`, the same resumable state a crash leaves, and remote
+    /// transfers are not cancelled. New jobs are refused afterwards. There is
+    /// no timeout: a worker is never left running detached.
+    pub async fn shutdown(&self) {
+        self.inner.shutting_down.store(true, Ordering::SeqCst);
+        let handles = match self.inner.workers.lock() {
+            Ok(mut workers) => {
+                workers.0 = true;
+                std::mem::take(&mut workers.1)
+            }
+            Err(_) => Vec::new(),
+        };
+        if let Ok(active) = self.inner.active.lock() {
+            for tx in active.values() {
+                tx.send_replace(true);
+            }
+        }
+        for handle in handles {
+            let _ = handle.await;
+        }
+    }
+    /// Test seam: register a task the way a job worker is registered.
+    #[cfg(test)]
+    fn register_worker_for_test(&self, handle: tokio::task::JoinHandle<()>) {
+        self.inner.workers.lock().unwrap().1.push(handle);
     }
     pub async fn resume_interrupted_soulseek(&self, settings: Settings) -> Result<usize, String> {
         let _library_write = self.inner.store.try_library_write()?;
@@ -11621,6 +11685,9 @@ impl AcquisitionManager {
                 .active
                 .lock()
                 .map_err(|_| "Queue lock poisoned")?;
+            if self.inner.shutting_down.load(Ordering::SeqCst) {
+                return Err("Downloads are stopping".into());
+            }
             if active.contains_key(&job.id) {
                 return Err("Job is already active".into());
             }
@@ -11643,9 +11710,25 @@ impl AcquisitionManager {
         }
         let manager = self.clone();
         let work = job.clone();
-        tokio::spawn(async move {
+        // Register under the same lock shutdown closes, so a worker is either
+        // refused here or seen (and joined) by shutdown.
+        let mut workers = self
+            .inner
+            .workers
+            .lock()
+            .map_err(|_| "Queue lock poisoned")?;
+        if workers.0 {
+            drop(workers);
+            if let Ok(mut active) = self.inner.active.lock() {
+                active.remove(&job.id);
+            }
+            return Err("Downloads are stopping".into());
+        }
+        workers.1.retain(|handle| !handle.is_finished());
+        workers.1.push(tokio::spawn(async move {
             manager.work(work, settings, rx, library_write).await;
-        });
+        }));
+        drop(workers);
         Ok(job)
     }
     pub async fn cancel(&self, job_id: &str) -> Result<(), String> {
@@ -11748,7 +11831,18 @@ impl AcquisitionManager {
             .and_then(|asset| self.commit_download_result(&job, &asset));
         // The job's staging directory only holds transfer leftovers once the
         // job has published or ended; a job waiting for Soulseek keeps it.
-        if !matches!(&result, Err(e) if e == "Waiting for Soulseek") {
+        // A Soulseek file already moved out of slskd's folder into this job's
+        // staging may be the only copy: decide before any cleanup.
+        let stopping = self.inner.shutting_down.load(Ordering::SeqCst);
+        let keep_staged = match &result {
+            Err(e) => {
+                keep_staged_after_failure(e, stopping, *rx.borrow())
+                    && job.candidate.provider == "slskd"
+                    && staged_slskd_file_exists(&settings.music_directory, &job.id).await
+            }
+            Ok(_) => false,
+        };
+        if !matches!(&result, Err(e) if e == "Waiting for Soulseek") && !keep_staged {
             remove_job_staging(&settings.music_directory, &job.id).await;
         }
         match result {
@@ -11827,13 +11921,23 @@ impl AcquisitionManager {
             Err(e) => {
                 job.state = if e == "Waiting for Soulseek" {
                     "waiting_for_source"
+                } else if self.inner.shutting_down.load(Ordering::SeqCst) {
+                    // The host is stopping: leave the job resumable, with the
+                    // same state and message a crash would leave.
+                    job.error = Some(
+                        "Application stopped; the existing Soulseek transfer will be reconciled on startup."
+                            .into(),
+                    );
+                    "interrupted"
                 } else if *rx.borrow() || e == "Cancelled" {
                     "cancelled"
                 } else {
                     "failed"
                 }
                 .into();
-                job.error = Some(e);
+                if job.state != "interrupted" {
+                    job.error = Some(e);
+                }
             }
         }
         let _ = self.update(&job);
@@ -12428,7 +12532,7 @@ impl AcquisitionManager {
                 ),
             };
             let client = crate::slskd::SlskdClient::new(&connection.base_url, &connection.api_key)?;
-            crate::slskd::wait_for_batch_file(
+            crate::slskd::wait_for_batch_file_stoppable(
                 &client,
                 &batch_id,
                 &username,
@@ -12436,6 +12540,7 @@ impl AcquisitionManager {
                 Path::new(&connection.downloads_path),
                 &staging,
                 &mut rx,
+                &self.inner.shutting_down,
                 |progress, transfer_id, transfer_state, details| {
                     job.soulseek = Some(details.clone());
                     if let Some(transfer_id) = transfer_id {
@@ -13993,6 +14098,61 @@ pub async fn download_direct(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_host_stop_keeps_the_staged_file_but_a_user_cancel_does_not() {
+        // Stop after staging, before processing: the cancel error must not
+        // discard the only copy.
+        assert!(super::keep_staged_after_failure("Cancelled", true, true));
+        assert!(!super::keep_staged_after_failure("Cancelled", false, true));
+        assert!(super::keep_staged_after_failure(
+            "peer went away",
+            false,
+            false
+        ));
+    }
+
+    #[tokio::test]
+    async fn shutdown_waits_for_a_registered_worker_even_after_it_left_the_active_map() {
+        let directory = tempfile::tempdir().unwrap();
+        let store =
+            Arc::new(crate::test_support::open_store(&directory.path().join("w.sqlite")).unwrap());
+        let connections = Arc::new(crate::connections::ConnectionManager::new(store.clone()));
+        let sink = crate::test_support::RecordingEventSink::new();
+        let manager = AcquisitionManager::new_for_event_test(sink, store, connections);
+        let (release, gate) = tokio::sync::oneshot::channel::<()>();
+        let finished = Arc::new(AtomicBool::new(false));
+        let done = finished.clone();
+        // A worker that has already removed itself from `active` (it is
+        // publishing) but is still writing.
+        manager.register_worker_for_test(tokio::spawn(async move {
+            let _ = gate.await;
+            done.store(true, Ordering::SeqCst);
+        }));
+        let stopper = manager.clone();
+        let stopping = tokio::spawn(async move { stopper.shutdown().await });
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(
+            !stopping.is_finished(),
+            "shutdown returned with a live worker"
+        );
+        release.send(()).unwrap();
+        stopping.await.unwrap();
+        assert!(finished.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn a_staged_soulseek_file_is_seen_so_a_failed_job_keeps_it() {
+        let music = tempfile::tempdir().unwrap();
+        let dir = music.path().join(".burrata-staging").join("job-1");
+        let music_dir = music.path().to_str().unwrap();
+        assert!(!super::staged_slskd_file_exists(music_dir, "job-1").await);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("partial.tmp"), b"x").unwrap();
+        assert!(!super::staged_slskd_file_exists(music_dir, "job-1").await);
+        std::fs::write(dir.join("source.flac"), b"audio").unwrap();
+        assert!(super::staged_slskd_file_exists(music_dir, "job-1").await);
+    }
+
     #[tokio::test]
     async fn provider_searches_run_concurrently_and_keep_provider_order() {
         let started = std::time::Instant::now();

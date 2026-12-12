@@ -48,6 +48,12 @@ struct SlskdState {
     files: Vec<(String, Vec<u8>)>,
     mode: AtomicU8,
     enqueued: AtomicUsize,
+    /// Batch status polls served (a live worker keeps this growing).
+    polls: AtomicUsize,
+    /// Batch status polls answered while the transfer was held.
+    holds: AtomicUsize,
+    /// Remote transfer removals requested (a user cancel, never a host stop).
+    deletes: AtomicUsize,
     batches: Mutex<HashMap<String, String>>,
 }
 
@@ -96,6 +102,9 @@ async fn fake_slskd(
         files,
         mode: AtomicU8::new(OK),
         enqueued: AtomicUsize::new(0),
+        polls: AtomicUsize::new(0),
+        holds: AtomicUsize::new(0),
+        deletes: AtomicUsize::new(0),
         batches: Mutex::new(HashMap::new()),
     });
     fn responses(state: &SlskdState) -> Value {
@@ -144,14 +153,18 @@ async fn fake_slskd(
             "/api/v0/transfers/downloads/batches/{id}",
             get(
                 |State(s): State<Arc<SlskdState>>, AxPath(id): AxPath<String>| async move {
+                    s.polls.fetch_add(1, Ordering::SeqCst);
                     let filename = s.batches.lock().unwrap().get(&id).cloned();
                     let Some(filename) = filename else {
                         return Err(axum::http::StatusCode::NOT_FOUND);
                     };
                     let tid = "00000000-0000-0000-0000-000000000001";
                     match s.mode.load(Ordering::SeqCst) {
-                        HOLD => Ok(Json(json!({"batch": {"transfers": [
-                            {"id": tid, "state": "Queued, Remotely", "percentComplete": 0.0}]}}))),
+                        HOLD => {
+                            s.holds.fetch_add(1, Ordering::SeqCst);
+                            Ok(Json(json!({"batch": {"transfers": [
+                            {"id": tid, "state": "Queued, Remotely", "percentComplete": 0.0}]}})))
+                        }
                         FAIL => Ok(Json(json!({"batch": {"transfers": [
                             {"id": tid, "state": "Completed, Errored", "exception": "peer went away"}]}}))),
                         _ => {
@@ -175,7 +188,10 @@ async fn fake_slskd(
         )
         .route(
             "/api/v0/transfers/downloads/{user}/{id}",
-            delete(|| async { axum::http::StatusCode::NO_CONTENT }),
+            delete(|State(s): State<Arc<SlskdState>>| async move {
+                s.deletes.fetch_add(1, Ordering::SeqCst);
+                axum::http::StatusCode::NO_CONTENT
+            }),
         )
         .route(
             "/api/v0/transfers/downloads/{user}/{id}/position",
@@ -1318,23 +1334,21 @@ async fn operations_survive_a_daemon_restart_and_can_be_retried() {
     assert_eq!(finished["counts"]["completed"], 2);
 
     // The interrupted download shows as not finished and retries to completion.
-    // (The stopped daemon's worker can touch the shared job row for a moment
-    // after shutdown, so give the interrupted state a few seconds to settle.)
-    let settle = tokio::time::Instant::now() + Duration::from_secs(15);
-    let interrupted = loop {
-        let status = h
-            .read_only("get_download_operation", json!({"operationId": held_id}))
-            .await
-            .unwrap();
-        if status["tracks"][0]["state"] == "failed" || tokio::time::Instant::now() >= settle {
-            break status;
-        }
-        tokio::time::sleep(Duration::from_millis(250)).await;
-    };
+    // Shutdown stopped the old worker, so the track is already settled.
+    let interrupted = h
+        .read_only("get_download_operation", json!({"operationId": held_id}))
+        .await
+        .unwrap();
     assert!(
         ["failed", "partial"].contains(&interrupted["state"].as_str().unwrap()),
         "{interrupted}"
     );
+    // The job underneath is resumable, and the status says so.
+    assert_eq!(
+        interrupted["tracks"][0]["interrupted"], true,
+        "{interrupted}"
+    );
+    assert_eq!(interrupted["counts"]["interrupted"], 1, "{interrupted}");
     // The track says why, and is not left looking queued.
     assert_eq!(interrupted["tracks"][0]["state"], "failed", "{interrupted}");
     assert!(
@@ -1361,6 +1375,95 @@ async fn operations_survive_a_daemon_restart_and_can_be_retried() {
         .await
         .unwrap();
     assert_eq!(again["reused"], true);
+    h.finish().await;
+}
+
+/// Stopping the daemon stops its download workers: a transfer that finishes
+/// afterwards is not touched by the stopped daemon (no staging move, no job
+/// rewrite), and the job is left resumable.
+#[tokio::test(flavor = "multi_thread")]
+async fn stopping_the_daemon_stops_its_download_workers() {
+    let h = Harness::start().await;
+    let tracks = h.album();
+    h.slskd.mode.store(HOLD, Ordering::SeqCst);
+    let started = h
+        .full(
+            "download_album",
+            json!({"trackIds": [tracks[0].id], "name": "Held"}),
+        )
+        .await
+        .unwrap();
+    let op = op_id(&started);
+    let status = h.wait_operation(&op, &["downloading"]).await;
+    let job_id = status["tracks"][0]["jobId"].as_str().unwrap().to_owned();
+    let store = h.daemon.service.ctx.store.clone();
+    let slskd = h.slskd.clone();
+    // The worker is really polling the held transfer (not just queued).
+    let until = tokio::time::Instant::now() + Duration::from_secs(20);
+    while slskd.holds.load(Ordering::SeqCst) == 0 {
+        assert!(
+            tokio::time::Instant::now() < until,
+            "no HOLD poll was served"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    let dir = h.dir.path().to_path_buf();
+    let server = h.server;
+    h.daemon.shutdown().await;
+    // Workers are gone by the time shutdown returns.
+    let job = store.get_job(&job_id).unwrap();
+    assert_eq!(job.state, "interrupted", "{job:?}");
+    // A host stop leaves the transfer (and its queue position) in slskd.
+    assert_eq!(slskd.deletes.load(Ordering::SeqCst), 0);
+    let polls = slskd.polls.load(Ordering::SeqCst);
+
+    // The transfer would now complete; the stopped daemon must not notice.
+    // A held transfer is re-polled every 5 s, so wait past one full interval.
+    slskd.mode.store(OK, Ordering::SeqCst);
+    tokio::time::sleep(Duration::from_millis(6500)).await;
+    assert_eq!(
+        slskd.polls.load(Ordering::SeqCst),
+        polls,
+        "a worker is still polling"
+    );
+    let after = store.get_job(&job_id).unwrap();
+    assert_eq!(after.state, "interrupted", "{after:?}");
+    assert!(!dir.join("music").join("Fixture Artist").exists());
+    server.abort();
+}
+
+/// The user cancelling, unlike a host stop, removes the remote transfer.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_user_cancel_removes_the_remote_transfer() {
+    let h = Harness::start().await;
+    let tracks = h.album();
+    h.slskd.mode.store(HOLD, Ordering::SeqCst);
+    let started = h
+        .full(
+            "download_album",
+            json!({"trackIds": [tracks[0].id], "name": "Held"}),
+        )
+        .await
+        .unwrap();
+    let op = op_id(&started);
+    h.wait_operation(&op, &["downloading"]).await;
+    let until = tokio::time::Instant::now() + Duration::from_secs(20);
+    while h.slskd.holds.load(Ordering::SeqCst) == 0 {
+        assert!(
+            tokio::time::Instant::now() < until,
+            "no HOLD poll was served"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    h.full("cancel_download_operation", json!({"operationId": op}))
+        .await
+        .unwrap();
+    let until = tokio::time::Instant::now() + Duration::from_secs(20);
+    while h.slskd.deletes.load(Ordering::SeqCst) == 0 {
+        assert!(tokio::time::Instant::now() < until, "no remote removal");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
     h.finish().await;
 }
 

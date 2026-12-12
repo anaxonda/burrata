@@ -268,6 +268,10 @@ impl RunningDaemon {
         if let Some(task) = self.chain_task {
             task.abort();
         }
+        // Stop the download workers (and wait for them) before the data-dir
+        // lock is released, so a successor never races a ghost worker that
+        // still moves staged files or rewrites job rows.
+        self.service.ctx.shutdown_workers().await;
         // Persist the queue and position (writes are otherwise coalesced).
         if let Some(playback) = &self.service.ctx.playback {
             let playback = playback.clone();

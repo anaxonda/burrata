@@ -58,6 +58,15 @@ pub struct ServiceCtx {
 }
 
 impl ServiceCtx {
+    /// Stop every background worker the service layer owns (download
+    /// operations, then acquisition jobs) and wait for them, leaving unfinished
+    /// jobs `interrupted`. Hosts call this once on exit or when handing the
+    /// store to another host, before releasing the data directory.
+    pub async fn shutdown_workers(&self) {
+        self.downloads.shutdown().await;
+        self.acquisition.shutdown().await;
+    }
+
     /// Deliver a UI event through the sink.
     pub fn emit_event<T: serde::Serialize>(&self, event: &str, payload: T) -> Result<(), String> {
         burrata_core::event_sink::try_emit(self.events.as_ref(), event, payload)
