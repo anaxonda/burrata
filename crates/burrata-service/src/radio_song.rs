@@ -437,6 +437,35 @@ mod tests {
     }
 
     #[test]
+    fn a_remix_never_resolves_to_the_original_recording_or_the_reverse() {
+        let mut remix = radio();
+        remix.title = "Walking on a Dream (Kaskade Remix)".into();
+        remix.artist = "Empire of the Sun".into();
+        let original = recording(
+            "o1",
+            "Walking on a Dream",
+            "Empire of the Sun",
+            "Walking on a Dream",
+            198.0,
+        );
+        assert!(pick(&remix, std::slice::from_ref(&original)).is_err());
+        let mut plain = remix.clone();
+        plain.title = "Walking on a Dream".into();
+        let kaskade = recording(
+            "k1",
+            "Walking on a Dream (Kaskade Remix)",
+            "Empire of the Sun",
+            "Remixes",
+            250.0,
+        );
+        assert!(pick(&plain, std::slice::from_ref(&kaskade)).is_err());
+        assert_eq!(
+            pick(&remix, &[original, kaskade]).unwrap().provider_id,
+            "k1"
+        );
+    }
+
+    #[test]
     fn only_unverified_radio_songs_need_resolution() {
         assert!(needs_resolution(&radio()));
         assert!(!needs_resolution(&recording("r1", "T", "A", "B", 1.0)));

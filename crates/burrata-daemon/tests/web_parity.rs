@@ -455,3 +455,86 @@ async fn radio_song_album_lookup_uses_the_visible_names() {
     );
     h.daemon.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn chart_snapshots_analysis_cache_and_track_prefix_answer_over_the_service() {
+    let h = Harness::start().await;
+    let (provider, url) = ("beatport", "https://www.beatport.com/top-100");
+    assert_eq!(
+        h.read_only("list_snapshots", json!({"providerId":provider,"url":url}))
+            .await
+            .unwrap(),
+        json!([])
+    );
+    assert!(h
+        .read_only("load_snapshot", json!({"id":"missing"}))
+        .await
+        .is_err());
+    // A read-only token cannot write the cache; the full token round-trips a record.
+    let record = json!({"namespace":"loudness","key":"a".repeat(64),"payload":{"ok":true}});
+    assert_eq!(
+        h.read_only("write_analysis_cache_record", record.clone())
+            .await
+            .unwrap_err(),
+        "FORBIDDEN"
+    );
+    h.full("write_analysis_cache_record", record).await.unwrap();
+    let read = h
+        .read_only(
+            "read_analysis_cache_record",
+            json!({"namespace":"loudness","key":"a".repeat(64)}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(read["ok"], json!(true), "{read}");
+    h.save_track("pre");
+    let prefix = h
+        .read_only("list_track_prefix", json!({"view":"all","limit":5}))
+        .await
+        .unwrap();
+    assert!(prefix["total"].as_u64().is_some(), "{prefix}");
+    assert!(!prefix.to_string().contains("localPath"), "{prefix}");
+    h.daemon.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn radio_recognition_settings_round_trip_for_every_client() {
+    let h = Harness::start().await;
+    let setup = h.read_only("get_release_setup", json!({})).await.unwrap();
+    assert_eq!(setup["radioRecognition"], json!(true), "{setup}");
+    assert!(setup["recognizerAvailable"].is_boolean(), "{setup}");
+    assert!(
+        !setup.to_string().contains("musicDirectory") && setup.get("toolPaths").is_none(),
+        "no host paths: {setup}"
+    );
+    h.full("set_radio_recognition", json!({"enabled": false}))
+        .await
+        .unwrap();
+    assert_eq!(
+        h.read_only("get_release_setup", json!({})).await.unwrap()["radioRecognition"],
+        json!(false)
+    );
+    assert_eq!(
+        h.read_only("set_radio_recognition", json!({"enabled": true}))
+            .await
+            .unwrap_err(),
+        "FORBIDDEN"
+    );
+    h.full("set_radio_history_setting", json!({"enabled": false}))
+        .await
+        .unwrap();
+    assert_eq!(
+        h.read_only("get_radio_history_setting", json!({}))
+            .await
+            .unwrap(),
+        json!(false)
+    );
+    assert!(h
+        .read_only(
+            "poll_radio_station",
+            json!({"stationId": "no-such-station"})
+        )
+        .await
+        .is_err());
+    h.daemon.shutdown().await;
+}

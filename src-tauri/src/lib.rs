@@ -296,32 +296,23 @@ fn release_setup_snapshot(app: &tauri::AppHandle, store: &Store) -> Result<serde
                 "burrata-mcp"
             }),
     );
-    Ok(serde_json::json!({
-        "minimumProfileReader": store.minimum_profile_reader()?,
-        "setupComplete": store.get_json_preference("releaseSetupComplete.v1")?.unwrap_or(serde_json::json!(false)),
-        "musicDirectory": settings.music_directory,
-        "radioRecognition": store.get_json_preference("radioRecognitionEnabled.v1")?.unwrap_or(serde_json::json!(true)),
-        "mcpCommand": [mcp],
-        "browser": install_integration::status(),
-        "toolPaths": paths,
-        "usesManagedYtDlp": acquisition::uses_managed_ytdlp(&settings.yt_dlp_path),
-    }))
+    // The shared facts (setup flag, radio recognition, recognizer availability) come from the service.
+    let mut snapshot = burrata_service::ui_gaps::release_setup_base(store)?;
+    snapshot["musicDirectory"] = serde_json::json!(settings.music_directory);
+    snapshot["mcpCommand"] = serde_json::json!([mcp]);
+    snapshot["browser"] = serde_json::json!(install_integration::status());
+    snapshot["toolPaths"] = serde_json::json!(paths);
+    snapshot["usesManagedYtDlp"] =
+        serde_json::json!(acquisition::uses_managed_ytdlp(&settings.yt_dlp_path));
+    Ok(snapshot)
 }
 #[tauri::command]
 fn complete_release_setup(state: State<'_, AppState>, radio_recognition: bool) -> Result<()> {
-    state.store.set_json_preference(
-        "radioRecognitionEnabled.v1",
-        &serde_json::json!(radio_recognition),
-    )?;
-    state
-        .store
-        .set_json_preference("releaseSetupComplete.v1", &serde_json::json!(true))
+    burrata_service::ui_gaps::complete_release_setup(&state.store, radio_recognition)
 }
 #[tauri::command]
 fn set_radio_recognition(state: State<'_, AppState>, enabled: bool) -> Result<()> {
-    state
-        .store
-        .set_json_preference("radioRecognitionEnabled.v1", &serde_json::json!(enabled))
+    burrata_service::ui_gaps::set_radio_recognition(&state.store, enabled)
 }
 #[tauri::command]
 async fn check_library_files(
@@ -5045,29 +5036,7 @@ async fn get_chart(
     url: String,
     refresh: bool,
 ) -> Result<Chart> {
-    let adapter = providers::provider(&provider_id)?;
-    let cached = state.store.latest_snapshot(&provider_id, &url)?;
-    if !refresh {
-        if let Some(c) = &cached {
-            if chrono::DateTime::parse_from_rfc3339(&c.fetched_at)
-                .is_ok_and(|t| chrono::Utc::now().signed_duration_since(t).num_hours() < 6)
-            {
-                return state.store.load_snapshot(&c.id);
-            }
-        }
-    }
-    match adapter.get_chart(&url).await {
-        Ok(chart) => state.store.save_chart(&chart),
-        Err(e) => match cached {
-            Some(c) => {
-                let mut c = state.store.load_snapshot(&c.id)?;
-                c.stale = true;
-                c.warning = Some(format!("Showing cached chart: {e}"));
-                Ok(c)
-            }
-            None => Err(e),
-        },
-    }
+    burrata_service::ui_gaps::get_chart(&state.store, &provider_id, &url, refresh).await
 }
 #[tauri::command]
 async fn list_snapshots(
