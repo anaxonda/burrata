@@ -72,7 +72,8 @@ pub(super) fn call<'a>(
                     "pairPeer" => {
                         let mut addresses = Vec::new();
                         if let Some(list) = a.get("addresses").and_then(Value::as_array) {
-                            addresses.extend(list.iter().filter_map(Value::as_str).map(str::to_owned));
+                            addresses
+                                .extend(list.iter().filter_map(Value::as_str).map(str::to_owned));
                         }
                         if let Some(one) = optional_str_arg(&a, "address", 256)? {
                             addresses.push(one);

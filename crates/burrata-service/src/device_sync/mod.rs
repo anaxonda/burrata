@@ -409,7 +409,12 @@ impl DeviceSyncService {
         if self.store.sync_device_removed(id).map_err(fail)? {
             return Err(denied("that device was removed from this group"));
         }
-        let name: String = a["name"].as_str().unwrap_or("Device").chars().take(60).collect();
+        let name: String = a["name"]
+            .as_str()
+            .unwrap_or("Device")
+            .chars()
+            .take(60)
+            .collect();
         let (token_id, token) = minter.mint_owner(&format!("Sync: {name}")).map_err(fail)?;
         let expires = chrono::Utc::now().timestamp() + 600;
         self.store
@@ -442,14 +447,12 @@ impl DeviceSyncService {
             else {
                 continue;
             };
-            grants.push(json!({"hubId": hub, "hubName": name, "address": conn.address,
-                "fingerprint": conn.fingerprint.map(|f| f.to_string()), "token": reply["token"]}));
+            grants.push(
+                json!({"hubId": hub, "hubName": name, "address": conn.address,
+                "fingerprint": conn.fingerprint.map(|f| f.to_string()), "token": reply["token"]}),
+            );
         }
-        let mine: Vec<String> = self
-            .hub_links()?
-            .into_iter()
-            .map(|(id, _, _)| id)
-            .collect();
+        let mine: Vec<String> = self.hub_links()?.into_iter().map(|(id, _, _)| id).collect();
         Ok(json!({"grants": grants, "have": mine}))
     }
 
@@ -489,7 +492,10 @@ impl DeviceSyncService {
             grant["address"].as_str().unwrap_or_default(),
         )
         .map_err(fail)?;
-        let token = grant["token"].as_str().filter(|t| !t.is_empty()).ok_or_else(|| fail("bad grant"))?;
+        let token = grant["token"]
+            .as_str()
+            .filter(|t| !t.is_empty())
+            .ok_or_else(|| fail("bad grant"))?;
         let hub_name = grant["hubName"].as_str().unwrap_or("Hub").to_owned();
         let dir_id = self
             .peers
@@ -500,7 +506,10 @@ impl DeviceSyncService {
             .call_tool("device_sync_peer", json!({"op":"hello"}))
             .await
             .map_err(remote_error)?;
-        let hub_id = hello["deviceId"].as_str().ok_or_else(|| fail("bad reply"))?.to_owned();
+        let hub_id = hello["deviceId"]
+            .as_str()
+            .ok_or_else(|| fail("bad reply"))?
+            .to_owned();
         if grant["hubId"].as_str().is_some_and(|g| g != hub_id) {
             return Err(fail("the hub is not the device that was offered"));
         }
@@ -521,8 +530,8 @@ impl DeviceSyncService {
             )
             .await
             .map_err(remote_error)?;
-        let agreed: Vec<String> =
-            serde_json::from_value(reply["categories"].clone()).unwrap_or_else(|_| categories.to_vec());
+        let agreed: Vec<String> = serde_json::from_value(reply["categories"].clone())
+            .unwrap_or_else(|_| categories.to_vec());
         self.store
             .sync_peer_activate(&hub_id, &hub_name, &agreed, "initiator")
             .map_err(fail)?;
@@ -804,8 +813,7 @@ impl DeviceSyncService {
         let mut last = "Enter the other device's address.".to_owned();
         for address in addresses {
             let address = burrata_remote::pairing::normalize_address(address)?;
-            match burrata_remote::RemoteClient::pair(&address, fingerprint, &code, &self.name)
-                .await
+            match burrata_remote::RemoteClient::pair(&address, fingerprint, &code, &self.name).await
             {
                 Ok(device) => {
                     let id = self.peers.add(

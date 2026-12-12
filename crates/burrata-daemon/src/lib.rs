@@ -409,7 +409,10 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         eprintln!("burrata-daemon: restore cleanup needs review: {error}");
     }
     let credentials = select_credential_store(&config, &data_dir);
-    let connections = Arc::new(ConnectionManager::with_keyring(store.clone(), credentials.clone()));
+    let connections = Arc::new(ConnectionManager::with_keyring(
+        store.clone(),
+        credentials.clone(),
+    ));
     let analysis = Arc::new(AnalysisManager::new(
         events.clone(),
         store.clone(),
@@ -598,7 +601,9 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         }),
         config.sync_hub.unwrap_or(!config.share_toggle),
     );
-    let _ = store.register_sync_domain(Arc::new(burrata_engine::playback_history::HistorySync(history.clone())));
+    let _ = store.register_sync_domain(Arc::new(burrata_engine::playback_history::HistorySync(
+        history.clone(),
+    )));
     let sync_task = device_sync.spawn();
     let ctx = ServiceCtx {
         store,

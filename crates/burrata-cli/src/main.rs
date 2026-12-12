@@ -3040,7 +3040,9 @@ fn parse_sync(rest: &[String]) -> Result<Action, String> {
         Some("pair") => {
             let o = parse_opts(tail, &["--fingerprint"], &[])?;
             let (Some(address), Some(code)) = (o.pos.first(), o.pos.get(1)) else {
-                return Err("sync pair needs the other device's address and its pairing code".into());
+                return Err(
+                    "sync pair needs the other device's address and its pairing code".into(),
+                );
             };
             let mut extra = json!({"address": address, "code": code});
             if let Some(fp) = o.val("--fingerprint") {

@@ -3,11 +3,14 @@
 //! keyring on the desktop, the Keystore-encrypted store on Android, the
 //! encrypted file on a headless server); the address list holds no secret.
 //! Nothing here is printed or logged, and no secret is a plaintext file.
+use burrata_providers::connections::CredentialStore;
 use burrata_remote::{Connection, Fingerprint};
 use burrata_service::device_sync::{DirPeer, PeerDirectory, SecretStore};
 use serde::{Deserialize, Serialize};
-use burrata_providers::connections::CredentialStore;
-use std::{path::PathBuf, sync::{Arc, Mutex}};
+use std::{
+    path::PathBuf,
+    sync::{Arc, Mutex},
+};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Entry {

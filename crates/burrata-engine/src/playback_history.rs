@@ -277,15 +277,24 @@ impl PlaybackHistory {
                 ))
             })
             .map_err(|e| e.to_string())?;
-        rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())
     }
 
     /// Insert or remove one synced play. Existing sessions are left as they are.
-    pub fn sync_apply(&self, session_id: &str, deleted: bool, payload: &Value) -> Result<(), String> {
+    pub fn sync_apply(
+        &self,
+        session_id: &str,
+        deleted: bool,
+        payload: &Value,
+    ) -> Result<(), String> {
         let connection = self.lock_connection()?;
         if deleted {
             connection
-                .execute("DELETE FROM playback_history WHERE session_id = ?1", [session_id])
+                .execute(
+                    "DELETE FROM playback_history WHERE session_id = ?1",
+                    [session_id],
+                )
                 .map_err(|e| e.to_string())?;
             return Ok(());
         }

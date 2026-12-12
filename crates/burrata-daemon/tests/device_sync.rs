@@ -674,7 +674,11 @@ async fn a_member_that_joined_through_another_member_still_reaches_the_hub() {
         .unwrap();
     phone.sync().sync_now(None).await.unwrap();
     assert_eq!(
-        hub.store().get_note("artist", "name:z").unwrap().unwrap().body,
+        hub.store()
+            .get_note("artist", "name:z")
+            .unwrap()
+            .unwrap()
+            .body,
         "via the hub"
     );
 }

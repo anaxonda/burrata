@@ -269,7 +269,10 @@ fn valid_kind(kind: &str) -> bool {
     if kind == KIND_HISTORY {
         return true;
     }
-    LIBRARY_KINDS.contains(&kind) || kind == KIND_DEVICE || kind == KIND_SEALED || kind == KIND_GRANT
+    LIBRARY_KINDS.contains(&kind)
+        || kind == KIND_DEVICE
+        || kind == KIND_SEALED
+        || kind == KIND_GRANT
 }
 
 /// A record kind owned by a crate above the store (play history).
@@ -1115,7 +1118,8 @@ impl Store {
                 .prepare("SELECT id FROM catalog_listings WHERE in_library=1 AND id=recording_id AND provider!='local' ORDER BY id")
                 .map_err(err)?;
             let rows = stmt.query_map([], |r| r.get::<_, String>(0)).map_err(err)?;
-            rows.collect::<std::result::Result<Vec<_>, _>>().map_err(err)?
+            rows.collect::<std::result::Result<Vec<_>, _>>()
+                .map_err(err)?
         };
         for id in saved_ids {
             if let Some(track) = self.get_track(&id)? {
@@ -2228,14 +2232,19 @@ mod tests {
         let (_db, b) = open();
         a.save_library_tracks(&[track("s1"), track("s2")]).unwrap();
         settle(&a, &b);
-        let has = |s: &Store, id: &str| s.recording_is_in_library(&format!("fixture:{id}")).unwrap();
+        let has =
+            |s: &Store, id: &str| s.recording_is_in_library(&format!("fixture:{id}")).unwrap();
         assert!(has(&b, "s1") && has(&b, "s2"));
         // b puts s2 in a playlist; a un-saves both: only s1 goes away on b.
         let pid = b.create_collection("Keep").unwrap().id;
         b.replace_playlist_entries(&pid, &[track("s2")]).unwrap();
         {
             let conn = a.lock_connection().unwrap();
-            conn.execute("UPDATE catalog_listings SET in_library=0 WHERE id IN ('fixture:s1','fixture:s2')", []).unwrap();
+            conn.execute(
+                "UPDATE catalog_listings SET in_library=0 WHERE id IN ('fixture:s1','fixture:s2')",
+                [],
+            )
+            .unwrap();
         }
         settle(&a, &b);
         assert!(!has(&b, "s1"));
@@ -2251,9 +2260,20 @@ mod tests {
             CATEGORY_HISTORY
         }
         fn snapshot(&self) -> std::result::Result<Vec<(String, Value)>, String> {
-            Ok(self.0.lock().unwrap().iter().map(|(k, v)| (k.clone(), v.clone())).collect())
+            Ok(self
+                .0
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect())
         }
-        fn apply(&self, key: &str, deleted: bool, payload: &Value) -> std::result::Result<(), String> {
+        fn apply(
+            &self,
+            key: &str,
+            deleted: bool,
+            payload: &Value,
+        ) -> std::result::Result<(), String> {
             let mut map = self.0.lock().unwrap();
             if deleted {
                 map.remove(key);
@@ -2272,13 +2292,19 @@ mod tests {
         let db = Arc::new(Words(Default::default()));
         a.register_sync_domain(da.clone()).unwrap();
         b.register_sync_domain(db.clone()).unwrap();
-        da.0.lock().unwrap().insert("e1".into(), json!({"playedAt":"x"}));
-        db.0.lock().unwrap().insert("e2".into(), json!({"playedAt":"y"}));
+        da.0.lock()
+            .unwrap()
+            .insert("e1".into(), json!({"playedAt":"x"}));
+        db.0.lock()
+            .unwrap()
+            .insert("e2".into(), json!({"playedAt":"y"}));
         settle(&a, &b);
         assert!(da.0.lock().unwrap().contains_key("e2") && db.0.lock().unwrap().contains_key("e1"));
         // A link without the history category carries none of it.
         let library_only = vec![CATEGORY_LIBRARY.to_string()];
-        let (ops, _) = a.sync_ops_for(&BTreeMap::new(), &library_only, 100).unwrap();
+        let (ops, _) = a
+            .sync_ops_for(&BTreeMap::new(), &library_only, 100)
+            .unwrap();
         assert!(!ops.iter().any(|o| o.kind == KIND_HISTORY));
     }
 }

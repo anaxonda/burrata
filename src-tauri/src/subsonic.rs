@@ -600,7 +600,9 @@ impl Service {
 
     /// The saved sign-in for device sync: server, user and password, read from
     /// the system keyring. The password is never logged or shown.
-    pub(crate) fn sync_export(&self) -> Option<burrata_service::device_sync::connections::ConnItem> {
+    pub(crate) fn sync_export(
+        &self,
+    ) -> Option<burrata_service::device_sync::connections::ConnItem> {
         let config = self.configuration().ok()??;
         let password = keyring::Entry::new(
             self.protocol.keyring_service(),
