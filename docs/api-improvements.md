@@ -9,6 +9,9 @@ Format: `- [area] problem → proposed fix (found by, date)`
 
 ## Open
 
+- [radio] Station history can mask a failed now-playing read in the API → expose a typed station read status alongside history so clients can distinguish failure from an empty tag (found by codex metadata-fixes, 2026-12-11)
+- [enrichment] A recorded miss does not say which catalogs were disconnected or failed → return per-source availability and the next eligible retry time (found by codex metadata-fixes, 2026-12-11)
+
 - [party] Inactive party status gives no indication that playback is disabled → expose availability and a reason so clients can explain why Start is unavailable (found by codex party-fixes, 2026-12-11)
 
 - [web] 68 UI commands still unmapped with a reason (docs/web-player-parity.md "Not done"): update_track (tool takes a field patch, app sends a whole track), save_connections (settings and write-only credentials split differently), set_import_playback_mode / retry_autotag / review_autotag_candidate (tool results are wrappers the UI does not read), get/set_backup_schedule (host folder), apply/preview portable playlist import (needs text input), apply_selected_*_analysis → give the tools the app's argument and result shapes, or add adapters with tests (found by web-parity agent, 2026-12-11)
