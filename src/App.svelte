@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { directStationLogo, radioCover } from "./lib/radio-station-art";
   let { startupWarning = "", startupBackupReads }: {
     startupWarning?: string;
     startupBackupReads?: BackupStartupReads;
@@ -8625,7 +8626,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     const station = playingRadioStation;
     // Resolved whenever a station plays: full screen uses it as the cover and the
     // mini player falls back to it when the listed favicon fails.
-    if (!station || !desktop()) return;
+    if (!station) return;
     if (untrack(() => radioLargeArtwork?.stationId === station.id)) return;
     const stationId = station.id;
     radioLargeArtwork = { stationId, url: null };
@@ -8635,7 +8636,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
   });
   const radioStationCover = $derived(playingRadioStation && radioLargeArtwork?.stationId === playingRadioStation.id && !currentRadioSong?.artworkUrl && !activeDetectedArtwork
     && !((playingTrack?.provenance as { radioMetadata?: { artworkUrl?: string | null } } | undefined)?.radioMetadata?.artworkUrl)
-    ? radioLargeArtwork.url : null);
+    ? radioCover({ stationLogo: radioLargeArtwork.url }) : null);
   const playingRadioStationName = $derived.by(() => {
     if (!liveRadioPlayback) return "";
     const provenance = playingTrack?.provenance as {radioStationName?:string} | undefined;
@@ -8648,7 +8649,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       providerId: station.id,
       title: station.name,
       artist: station.provider === "radio_paradise" ? "Radio Paradise" : "Internet radio",
-      artworkUrl: station.faviconUrl ?? undefined,
+      artworkUrl: directStationLogo(station.faviconUrl) || undefined,
       sourceUrl: station.homepageUrl ?? station.sourceUrl,
       favorite: false,
       provenance: { stationId: station.id, radioStreamUrl: station.streamUrl, sourceKind: "radio" },

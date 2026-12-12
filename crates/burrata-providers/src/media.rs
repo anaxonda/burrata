@@ -4773,10 +4773,14 @@ pub fn recover_publications(settings: &Settings) -> Result<Vec<(String, LocalAss
                 && burrata_core::safe_copy::seal(staged).ok() == journal.seal
                 && burrata_core::safe_copy::digest(staged)? == journal.asset.hash
             {
+                let mut moved = false;
                 if burrata_core::safe_copy::regular(target)?.is_none() {
-                    fs::hard_link(staged, target).map_err(|e| e.to_string())?;
+                    moved = link_into_library(staged, target).map_err(|e| e.to_string())?;
                 }
-                if same_file::is_same_file(staged, target).unwrap_or(false) {
+                if moved {
+                    // Renamed into place (Android): the staged name is already gone.
+                    burrata_core::safe_copy::durable(target, &journal.asset.hash)?;
+                } else if same_file::is_same_file(staged, target).unwrap_or(false) {
                     burrata_core::safe_copy::durable(target, &journal.asset.hash)?;
                     burrata_core::safe_copy::remove_staging_entry(
                         staged,
