@@ -73,8 +73,14 @@ export function pushLayer(close: () => void): () => void {
   return () => {
     const at = stack.indexOf(layer);
     if (at < 0) return; // already closed by the back gesture
-    if (at === stack.length - 1 && layer.index === current) { stack.pop(); stepBackSilently(); }
-    else layer.dead = true; // buried: its entry is skipped when back reaches it
+    if (at === stack.length - 1 && layer.index === current) {
+      stack.pop();
+      // Layers released earlier while buried left dead entries just below: unwind them in the same traversal.
+      let steps = 1;
+      while (stack.length && stack[stack.length - 1]!.dead && stack[stack.length - 1]!.index === layer.index - steps) { stack.pop(); steps += 1; }
+      suppress += 1;
+      history.go(-steps);
+    } else layer.dead = true; // buried: its entry is skipped when back reaches it
   };
 }
 

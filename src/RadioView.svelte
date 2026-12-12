@@ -12,6 +12,9 @@
   import type { Track } from "./lib/types";
   import TrackList from "./TrackList.svelte";
   import StationArtwork from "./StationArtwork.svelte";
+  import PhoneListRow from "./PhoneListRow.svelte";
+  import { isPhone } from "./lib/phone.svelte";
+  import { radioSecondary } from "./lib/phone-list";
   import ActionMenu from "./ActionMenu.svelte";
   import { identifiedAgoLabel, showLastIdentification } from "./lib/radio-identification-age";
   import { filterTracks, parseDurationBound, sortTracks, type SortDirection, type TrackSortField } from "./lib/track-sort";
@@ -621,9 +624,15 @@
   {#if loadingStations && !stations.length}<p role="status">Loading stations…</p>{/if}
   {#if stations.length && !requestedStationId}<nav class="stations" aria-label="Radio stations">
     {#each stations as station (station.id)}
+      {#if isPhone()}
+      <PhoneListRow title={station.name} subtitle={radioSecondary(station)} device={(station as { device?: string | null }).device ?? ""} active={selectedStationId === station.id} onclick={() => void chooseStation(station)}>
+        {#snippet art()}{#if station.faviconUrl || station.favicon}<img src={station.faviconUrl || station.favicon || ""} alt="" loading="lazy" />{:else}♫{/if}{/snippet}
+      </PhoneListRow>
+      {:else}
       <button class="station-card" class:active={selectedStationId === station.id} aria-pressed={selectedStationId === station.id} onclick={() => void chooseStation(station)}>
         <span class="station-mark" aria-hidden="true">♫</span><span class="station-copy"><strong>{station.name}</strong><small>{[station.country, station.codec, (station.bitrateKbps ?? station.bitrate) ? `${station.bitrateKbps ?? station.bitrate} kbps` : ""].filter(Boolean).join(" · ") || (playingStationId === station.id ? "Playing" : "Live stream")}</small></span><span class="play-icon" aria-hidden="true">{playingStationId === station.id ? "♫" : playOnStationClick ? "▶" : "›"}</span>
       </button>
+      {/if}
       {#if removable(station)}<button class="danger" aria-label={`Remove ${station.name}`} onclick={() => void removeStation(station)}>Remove</button>{/if}
     {/each}
   </nav>{/if}

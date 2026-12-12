@@ -368,7 +368,7 @@ function observeDownloadActivity(visible: (index: number) => boolean = () => tru
 }
 function lastCallOf(command: string) { const calls = mocks.call.mock.calls.filter(([name]) => name === command); return calls[calls.length - 1]; }
 function collectionCard(name = "Saved Collection"): HTMLButtonElement {
-  return [...document.querySelectorAll<HTMLButtonElement>(".collection-card")]
+  return [...document.querySelectorAll<HTMLButtonElement>(".collection-card, .source-playlists .phone-row-main, .playlist-list .phone-row-main")]
     .find((item) => item.textContent?.includes(name))!;
 }
 function sourceGroup(provider: string): HTMLDetailsElement {
@@ -3540,7 +3540,7 @@ describe("saved recording navigation", () => {
     const instance=mount(App,{target:document.body});
     unmountApp=()=>{void unmount(instance);};
     await settle();
-    const station=[...document.querySelectorAll<HTMLButtonElement>(".radio-section .playlist-card")].find(button=>button.textContent?.includes("Main Mix"))!;
+    const station=[...document.querySelectorAll<HTMLButtonElement>(".radio-section .playlist-card, .radio-section .phone-row-main")].find(button=>button.textContent?.includes("Main Mix"))!;
     station.dispatchEvent(new MouseEvent("contextmenu",{bubbles:true,cancelable:true,clientX:320,clientY:190}));
     await settle();
     const menu=document.querySelector<HTMLDialogElement>('dialog.playlist-menu[aria-label="Actions for radio station Main Mix"]')!;
@@ -3558,7 +3558,7 @@ describe("saved recording navigation", () => {
     const instance = mount(App, { target: document.body });
     unmountApp = () => { void unmount(instance); };
     await settle();
-    const station = [...document.querySelectorAll<HTMLButtonElement>(".radio-section .playlist-card")].find((button) => button.textContent?.includes("Night Drive"))!;
+    const station = [...document.querySelectorAll<HTMLButtonElement>(".radio-section .playlist-card, .radio-section .phone-row-main")].find((button) => button.textContent?.includes("Night Drive"))!;
     station.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 320, clientY: 190 }));
     await settle();
     const menu = document.querySelector<HTMLDialogElement>('dialog.playlist-menu[aria-label="Actions for radio station Night Drive"]')!;
@@ -3567,7 +3567,7 @@ describe("saved recording navigation", () => {
     await saveSidebarRename("After Hours");
     expect(mocks.call).toHaveBeenCalledWith("rename_radio_station", { stationId: "custom:night", name: "After Hours" });
     expect(radioStationState[0]?.name).toBe("After Hours");
-    expect([...document.querySelectorAll(".radio-section .playlist-card")].some((button) => button.textContent?.includes("After Hours"))).toBe(true);
+    expect([...document.querySelectorAll(".radio-section .playlist-card, .radio-section .phone-row-main")].some((button) => button.textContent?.includes("After Hours"))).toBe(true);
   });
 
   it("opens radio details silently and queues a live station from the sidebar menu", async () => {
@@ -7119,7 +7119,7 @@ describe("saved recording navigation", () => {
     const instance = mount(App, { target: document.body });
     unmountApp = () => { void unmount(instance); };
     await settle();
-    [...document.querySelectorAll<HTMLButtonElement>(".radio-section .playlist-card")].find((button) => button.textContent?.includes("Main Mix"))!.click();
+    [...document.querySelectorAll<HTMLButtonElement>(".radio-section .playlist-card, .radio-section .phone-row-main")].find((button) => button.textContent?.includes("Main Mix"))!.click();
     await settle();
     document.querySelector<HTMLButtonElement>(".full-history")!.click();
     await settle();
@@ -9165,7 +9165,7 @@ describe("saved recording navigation", () => {
     const instance = mount(App, { target: document.body });
     unmountApp = () => { void unmount(instance); };
     await settle();
-    [...document.querySelectorAll<HTMLButtonElement>(".radio-section .playlist-card")].find(button => button.textContent?.includes("Main Mix"))!.click();
+    [...document.querySelectorAll<HTMLButtonElement>(".radio-section .playlist-card, .radio-section .phone-row-main")].find(button => button.textContent?.includes("Main Mix"))!.click();
     await settle(); await settle();
     const row = [...document.querySelectorAll<HTMLElement>(".radio-page .track-list-viewport li")].find(item => item.textContent?.includes("Zoblazo"))!;
     row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 300, clientY: 200 }));
@@ -9468,7 +9468,7 @@ describe("saved recording navigation", () => {
     const play = vi.spyOn(HTMLMediaElement.prototype, "play").mockImplementation(() => Promise.resolve());
     const pause = vi.spyOn(HTMLMediaElement.prototype,"pause").mockImplementation(()=>{});
     const instance=mount(App,{target:document.body});unmountApp=()=>{void unmount(instance);};await settle();
-    [...document.querySelectorAll<HTMLButtonElement>(".radio-section .playlist-card")].find(button=>button.textContent?.includes("Main Mix"))!.click();await settle();
+    [...document.querySelectorAll<HTMLButtonElement>(".radio-section .playlist-card, .radio-section .phone-row-main")].find(button=>button.textContent?.includes("Main Mix"))!.click();await settle();
     const advance = async (milliseconds:number) => {clock+=milliseconds;await vi.advanceTimersByTimeAsync(milliseconds);await settle();};
     return {play,pause,advance,setClock:(value:number)=>{clock=value;}};
   }
@@ -13895,7 +13895,7 @@ describe("narrow phone navigation", () => {
     radioStationState = [{ id: "main", name: "Main Mix", streamUrl: "https://radio.example/main", sourceUrl: "https://radio.example", provider: "radio_paradise", isCustom: false }];
     localStorage.removeItem("burrata.phone.tabs");
     await mountPhone();
-    const station = () => [...document.querySelectorAll<HTMLButtonElement>(".radio-section .playlist-card")].find(button => button.textContent?.includes("Main Mix"))!;
+    const station = () => [...document.querySelectorAll<HTMLButtonElement>(".radio-section .playlist-card, .radio-section .phone-row-main")].find(button => button.textContent?.includes("Main Mix"))!;
     const rowMenu = async (row: HTMLElement, kind: string, name: string, action: string) => {
       row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 200, clientY: 200 }));
       await settle();
