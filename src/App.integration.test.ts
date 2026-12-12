@@ -8532,8 +8532,8 @@ describe("saved recording navigation", () => {
     const instance=mount(App,{target:document.body});unmountApp=()=>{void unmount(instance);};await settle();
     document.querySelector<HTMLButtonElement>('.library-sidebar [aria-label="Settings"]')!.dispatchEvent(new MouseEvent("click",{bubbles:true}));await settle();
     [...document.querySelectorAll<HTMLButtonElement>('.settings-nav button')].find(item=>item.textContent?.trim()==="Downloads")!.click();await settle();
-    const folder=document.querySelector('input[placeholder="/home/you/Music/DJ"]') as HTMLInputElement;
-    folder.value="/unsaved/music";folder.dispatchEvent(new Event("input",{bubbles:true}));
+    // The music folder is chosen with the native picker: there is no typed draft to leak into other saves.
+    expect(document.querySelector('input[placeholder="/home/you/Music/DJ"]')).toBeNull();
     [...document.querySelectorAll<HTMLButtonElement>('.settings-nav button')].find(item=>item.textContent?.trim()==="Playback")!.click();await settle();
     expect(document.querySelector('input[type="number"][max="5000"]')).toBeNull();
     const autoPreview=document.querySelector('#auto-preview-setting') as HTMLInputElement;
@@ -8541,7 +8541,6 @@ describe("saved recording navigation", () => {
     autoPreview.click();await settle();
     const save=mocks.call.mock.calls.filter(([command])=>command==="save_settings").slice(-1)[0]!;
     expect((save[1] as {settings:Settings}).settings).toMatchObject({musicDirectory:"/saved/music",autoPreview:!autoPreviewBefore});
-    expect(folder.value).toBe("/unsaved/music");
   });
 
   it("serializes rapid individual preference saves without losing changes or a folder draft", async () => {
@@ -8562,8 +8561,6 @@ describe("saved recording navigation", () => {
     const instance = mount(App, { target: document.body }); unmountApp = () => { void unmount(instance); }; await settle();
     document.querySelector<HTMLButtonElement>('.library-sidebar [aria-label="Settings"]')!.click(); await settle();
     [...document.querySelectorAll<HTMLButtonElement>(".settings-nav button")].find(button => button.textContent?.trim() === "Downloads")!.click(); await settle();
-    const folder = document.querySelector<HTMLInputElement>('input[placeholder="/home/you/Music/DJ"]')!;
-    folder.value = "/unsaved/music"; folder.dispatchEvent(new Event("input", { bubbles: true }));
     [...document.querySelectorAll<HTMLButtonElement>(".settings-nav button")].find(button => button.textContent?.trim() === "General")!.click(); await settle();
     const theme = [...document.querySelectorAll<HTMLLabelElement>("label")].find(label => label.textContent?.trim().startsWith("Theme"))!.querySelector("select")!;
     theme.value = "light"; theme.dispatchEvent(new Event("change", { bubbles: true })); await settle();
@@ -8572,7 +8569,6 @@ describe("saved recording navigation", () => {
     expect(mocks.call.mock.calls.filter(([command]) => command === "save_settings")).toHaveLength(1);
     releaseFirst?.(); await settle(); await settle();
     expect(persisted).toMatchObject({ theme: "light", compactPlaybackBar: true, musicDirectory: "/saved/music" });
-    expect(folder.value).toBe("/unsaved/music");
   });
 
   it("opens the AcoustID connection from download settings", async () => {
@@ -8603,9 +8599,6 @@ describe("saved recording navigation", () => {
     await settle();
     [...document.querySelectorAll<HTMLButtonElement>('.settings-nav button')].find((item) => item.textContent?.trim()==="Downloads")!.click();
     await settle();
-    const folder = document.querySelector('input[placeholder="/home/you/Music/DJ"]') as HTMLInputElement;
-    folder.value = "/unsaved/music";
-    folder.dispatchEvent(new Event("input", { bubbles: true }));
     const soundcloud = document.querySelector('[aria-label="Use SoundCloud for downloads"]') as HTMLInputElement;
     soundcloud.checked = true;
     soundcloud.dispatchEvent(new Event("change", { bubbles: true }));
@@ -8615,7 +8608,6 @@ describe("saved recording navigation", () => {
     const saves = mocks.call.mock.calls.filter(([command]) => command === "save_settings");
     expect(saves.every(([, args]) => (args as { settings: Settings }).settings.musicDirectory === "/saved/music")).toBe(true);
     expect((saves.slice(-1)[0]![1] as { settings: Settings }).settings).toMatchObject({ musicDirectory: "/saved/music", preferredDownloadSource: "soundcloud", downloadFallbackEnabled: true, downloadFallbackSources: ["youtube"] });
-    expect(folder.value).toBe("/unsaved/music");
     expect(document.body.textContent).toContain("Preferred download source saved: SoundCloud.");
   });
 

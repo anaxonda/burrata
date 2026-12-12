@@ -549,6 +549,7 @@
 {#if menu}
   {@const selected = menu}
   <TrackMenu track={selected.track} anchor={selected.anchor} onClose={() => menu = null}
+    onPlay={onPlay ? () => void onPlay(selected.track, tracks, selected.index) : undefined}
     onNext={onNext ? () => onNext(selected.track) : undefined} onQueue={onQueue ? () => onQueue(selected.track) : undefined}
     onPlaylist={onPlaylist ? () => onPlaylist(selected.track) : undefined} onFavorite={onFavorite ? () => onFavorite(selected.track) : undefined}
     onDownload={onDownload ? () => onDownload(selected.track) : undefined} onDetails={onInfo ? () => onInfo(selected.track) : undefined}

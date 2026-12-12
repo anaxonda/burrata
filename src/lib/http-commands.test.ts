@@ -97,6 +97,7 @@ const UI_REQUESTS: Record<string, Record<string, unknown>> = {
   count_assets: {},
   create_share_invite: { role: "guest" },
   revoke_paired_device: { deviceId: "d1" },
+  remove_download_job: { jobId: "j1" },
   get_network_share: {},
   create_collection: { name: "Mix" },
   delete_collection: { collectionId: "c1" },
