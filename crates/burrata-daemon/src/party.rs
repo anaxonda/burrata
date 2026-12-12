@@ -1146,10 +1146,10 @@ impl Party {
         let settings = load_settings(ctx)?;
         let playback = engine(ctx)?;
         let (entries, index, status) = playback.queue_position();
-        if entries.is_empty() || status == "idle" {
-            return Err(err(ErrorCode::NotFound, "Nothing is playing"));
-        }
-        let current = entries.get(index).cloned();
+        let current = entries
+            .get(index)
+            .filter(|_| status != "idle")
+            .ok_or_else(|| err(ErrorCode::NotFound, "Nothing is playing"))?;
         let (skip, votes, needed) = {
             let mut state = self.lock();
             let active = state
@@ -1159,7 +1159,7 @@ impl Party {
             if !active.guests.contains_key(&device.id) {
                 return Err(err(ErrorCode::PermissionDenied, "Join the party first"));
             }
-            Self::sync_votes(active, current.as_deref(), &entries);
+            Self::sync_votes(active, Some(current), &entries);
             let connected = active.guests.len();
             let needed = votes_needed(&settings, connected);
             match settings.skip_mode {
@@ -1187,7 +1187,7 @@ impl Party {
             #[cfg(test)]
             tokio::task::yield_now().await;
             playback
-                .execute(json!({"action": "next"}))
+                .execute(json!({"action": "next", "expectedEntryId": current}))
                 .await
                 .map_err(CommandError::failed)?;
             if let Some(active) = self.lock().as_mut() {
@@ -1196,6 +1196,17 @@ impl Party {
             }
         }
         Ok(json!({"skipped": skip, "votes": votes, "needed": needed}))
+    }
+
+    // Playback survives party turnover. A moderator waiting behind an end/start
+    // must never apply the previous party's request to the surviving queue.
+    async fn moderation_gate(&self) -> Result<tokio::sync::MutexGuard<'_, ()>, CommandError> {
+        let generation = self.generation().ok_or_else(no_party)?;
+        let gate = self.gate.lock().await;
+        if self.generation().as_ref() != Some(&generation) {
+            return Err(no_party());
+        }
+        Ok(gate)
     }
 
     async fn block(&self, ctx: &ServiceCtx, arguments: &Value) -> Result<Value, CommandError> {
@@ -1217,7 +1228,7 @@ impl Party {
             }
         };
         let bound = self.bound()?;
-        let _gate = self.gate.lock().await;
+        let _gate = self.moderation_gate().await?;
         let (name, entries) = {
             let mut state = self.lock();
             let active = state.as_mut().ok_or_else(no_party)?;
@@ -1253,12 +1264,12 @@ impl Party {
     /// Take one occurrence out of the queue (the playing one is skipped).
     async fn remove_entry(&self, ctx: &ServiceCtx, entry: &str) -> Result<(), CommandError> {
         let playback = engine(ctx)?;
-        let (entries, index, _) = playback.queue_position();
+        let (entries, index, status) = playback.queue_position();
         let position = entries
             .iter()
             .position(|e| e == entry)
             .ok_or_else(|| err(ErrorCode::NotFound, "That item is no longer in the queue"))?;
-        let command = if position == index {
+        let command = if position == index && status != "idle" {
             json!({"action": "next", "expectedEntryId": entry})
         } else {
             json!({"action": "remove_many", "indices": [position], "expectedEntryId": entry})
@@ -1285,10 +1296,7 @@ impl Party {
             .filter(|e| !e.is_empty() && e.len() <= 100)
             .ok_or_else(|| CommandError::invalid_argument("entryId must be a queue entry id"))?
             .to_owned();
-        if !self.is_active() {
-            return Err(no_party());
-        }
-        let _gate = self.gate.lock().await;
+        let _gate = self.moderation_gate().await?;
         self.remove_entry(ctx, &entry).await?;
         Ok(json!({"removed": true, "entryId": entry}))
     }

@@ -9,6 +9,8 @@ Format: `- [area] problem → proposed fix (found by, date)`
 
 ## Open
 
+- [party] A delayed party_vote_skip request cannot identify the queue occurrence the guest saw → accept an optional expectedEntryId and reject a vote if playback changed before the request reached the host (found by codex party-fixes, 2026-12-11)
+
 - [party] Inactive party status gives no indication that playback is disabled → expose availability and a reason so clients can explain why Start is unavailable (found by codex party-fixes, 2026-12-11)
 
 - [web] 68 UI commands still unmapped with a reason (docs/web-player-parity.md "Not done"): update_track (tool takes a field patch, app sends a whole track), save_connections (settings and write-only credentials split differently), set_import_playback_mode / retry_autotag / review_autotag_candidate (tool results are wrappers the UI does not read), get/set_backup_schedule (host folder), apply/preview portable playlist import (needs text input), apply_selected_*_analysis → give the tools the app's argument and result shapes, or add adapters with tests (found by web-parity agent, 2026-12-11)
