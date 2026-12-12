@@ -107,6 +107,7 @@ fn listing(
         artist,
         album: text("album"),
         version: text("version"),
+        isrc: text("isrc").filter(|v| v.len() <= 12 && v.bytes().all(|b| b.is_ascii_alphanumeric())),
         duration_seconds: named
             .get("durationSeconds")
             .and_then(Value::as_f64)

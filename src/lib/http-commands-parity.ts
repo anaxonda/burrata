@@ -37,7 +37,7 @@ const SEARCHABLE_TRACK_SOURCES = ["library", "musicbrainz", "youtube", "soundclo
  * A listing the server may not have stored (a radio song): its id plus the visible names, so the server resolves a
  * stored listing by id and otherwise looks the album up by artist, title and album.
  */
-const LISTING_NAME_KEYS = ["provider", "title", "artist", "album", "version", "durationSeconds"] as const;
+const LISTING_NAME_KEYS = ["provider", "title", "artist", "album", "version", "durationSeconds", "isrc"] as const;
 const listingRef = (track: unknown): Args => ({ trackId: idOf(track), track: pickKeys(track, LISTING_NAME_KEYS) });
 
 /** The tool's page size limit (`MAX_PAGE`). */
