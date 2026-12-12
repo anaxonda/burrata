@@ -213,7 +213,7 @@ pub fn qr_svg(text: &str) -> Result<String, String> {
     ))
 }
 
-struct Inner {
+pub(crate) struct Inner {
     web: Arc<Web>,
     devices: Arc<tokens::TokenStore>,
     port: u16,
@@ -370,7 +370,7 @@ impl EmbeddedHost {
 }
 
 /// Peers allowed to connect: loopback, LAN, link-local, tailnet.
-async fn serve_lan(
+pub(crate) async fn serve_lan(
     listener: TcpListener,
     app: axum::Router,
     acceptor: tokio_rustls::TlsAcceptor,
@@ -547,4 +547,265 @@ pub async fn start_embedded(
         chain_task,
         _lock: lock,
     })
+}
+
+/// Persisted choice of the daemon's own "Share on network" (key in the store).
+const SHARE_PREFERENCE: &str = "networkShare.v1";
+
+struct ActiveShare {
+    stop: watch::Sender<bool>,
+    server: JoinHandle<()>,
+    chain_task: JoinHandle<()>,
+}
+
+/// "Share on network" for a daemon that serves its own UI on loopback (the Android app):
+/// the same `Web`, device tokens and router, plus a LAN-only HTTPS listener that can be
+/// switched on and off while the daemon runs. Pairing, invites and QR codes are the
+/// desktop's ([`Inner`]); nothing is shared until the owner turns it on.
+pub struct ShareManager {
+    web: Arc<Web>,
+    devices: Arc<tokens::TokenStore>,
+    remote_state: RemoteState,
+    bus: Arc<EventBus>,
+    store: Arc<burrata_store::storage::Store>,
+    data_dir: PathBuf,
+    remote_manage: bool,
+    tls_sans: Vec<String>,
+    party: Arc<crate::party::Party>,
+    loopback_urls: Vec<String>,
+    active: tokio::sync::Mutex<Option<ActiveShare>>,
+    current: std::sync::RwLock<Option<Arc<Inner>>>,
+}
+
+#[allow(clippy::too_many_arguments)]
+impl ShareManager {
+    pub(crate) fn new(
+        web: Arc<Web>,
+        devices: Arc<tokens::TokenStore>,
+        remote_state: RemoteState,
+        bus: Arc<EventBus>,
+        store: Arc<burrata_store::storage::Store>,
+        data_dir: PathBuf,
+        remote_manage: bool,
+        tls_sans: Vec<String>,
+        party: Arc<crate::party::Party>,
+    ) -> Arc<Self> {
+        let loopback_urls = web.urls();
+        Arc::new(Self {
+            web,
+            devices,
+            remote_state,
+            bus,
+            store,
+            data_dir,
+            remote_manage,
+            tls_sans,
+            party,
+            loopback_urls,
+            active: tokio::sync::Mutex::new(None),
+            current: std::sync::RwLock::new(None),
+        })
+    }
+
+    fn saved(&self) -> Value {
+        self.store
+            .get_json_preference(SHARE_PREFERENCE)
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| json!({}))
+    }
+
+    fn save(&self, enabled: bool, port: u16, acknowledged: bool) {
+        let _ = self.store.set_json_preference(
+            SHARE_PREFERENCE,
+            &json!({"enabled": enabled, "port": port, "acknowledged": acknowledged}),
+        );
+    }
+
+    /// Turn sharing back on at startup when the owner left it on.
+    pub async fn restore(&self) {
+        let saved = self.saved();
+        if saved["enabled"] == true && saved["acknowledged"] == true {
+            let port = saved["port"]
+                .as_u64()
+                .and_then(|p| u16::try_from(p).ok())
+                .unwrap_or(DEFAULT_SHARE_PORT);
+            if let Err(error) = self.enable(port).await {
+                eprintln!("burrata-daemon: could not restore network sharing: {error}");
+            }
+        }
+    }
+
+    pub async fn enable(&self, port: u16) -> Result<Value, String> {
+        let mut active = self.active.lock().await;
+        if active.is_some() {
+            return Ok(self.status());
+        }
+        let listen = SocketAddr::new(IpAddr::from([0, 0, 0, 0]), port);
+        let network = TcpListener::bind(listen).await.map_err(|error| {
+            if error.kind() == std::io::ErrorKind::AddrInUse {
+                format!("port {port} is already in use; choose another port")
+            } else {
+                format!("cannot listen on {listen}: {error}")
+            }
+        })?;
+        let bound = network.local_addr().map_err(|error| error.to_string())?;
+        let sans = chain::lan_sans(listen, &self.tls_sans, chain::primary_lan_ip());
+        let identity = Arc::new(tls::load_or_create(&self.data_dir, sans.clone())?);
+        self.web.set_fingerprint(identity.fingerprint.clone());
+        let mut urls: Vec<String> = sans
+            .iter()
+            .filter(|san| !matches!(san.as_str(), "localhost" | "127.0.0.1" | "::1"))
+            .map(|san| {
+                if san.contains(':') {
+                    format!("https://[{san}]:{}", bound.port())
+                } else {
+                    format!("https://{san}:{}", bound.port())
+                }
+            })
+            .collect();
+        if let Some(ip) = chain::primary_lan_ip() {
+            let preferred = format!("https://{ip}:{}", bound.port());
+            urls.retain(|url| *url != preferred);
+            urls.insert(0, preferred);
+        }
+        if urls.is_empty() {
+            urls.push(format!("https://127.0.0.1:{}", bound.port()));
+        }
+        self.web.set_urls(urls);
+        let app = remote_http::router(self.bus.clone(), self.remote_state.clone()).merge(
+            web::router(self.web.clone(), self.remote_state.clone(), None, true),
+        );
+        let env = Arc::new(chain::Env {
+            data_dir: self.data_dir.clone(),
+            tailscale: Arc::new(tailscale::TailscaleCli),
+            acme: Arc::new(crate::acme::InstantAcme),
+            dns: None,
+            sans,
+            propagation: Duration::from_secs(15),
+        });
+        let config = chain::ChainConfig::default();
+        self.web.set_setup(chain::pending_status(&config));
+        let publisher = self.web.clone();
+        let chain_task = tokio::spawn(chain::run(
+            env,
+            config,
+            identity.clone(),
+            bound.port(),
+            None,
+            Arc::new(move |status| publisher.set_setup(status)),
+        ));
+        let (stop_tx, stop_rx) = watch::channel(false);
+        let server = tokio::spawn(serve_lan(network, app, identity.acceptor(), stop_rx, true));
+        let inner = Arc::new(Inner {
+            web: self.web.clone(),
+            devices: self.devices.clone(),
+            port: bound.port(),
+            bound,
+            fingerprint: identity.fingerprint.clone(),
+            remote_manage: self.remote_manage,
+            lan_only: true,
+            party: self.party.clone(),
+        });
+        *self.current.write().unwrap() = Some(inner);
+        *active = Some(ActiveShare {
+            stop: stop_tx,
+            server,
+            chain_task,
+        });
+        drop(active);
+        Ok(self.status())
+    }
+
+    /// Stop listening on the network; the loopback listener and paired devices stay.
+    pub async fn disable(&self) {
+        let taken = self.active.lock().await.take();
+        if let Some(share) = taken {
+            let _ = share.stop.send(true);
+            let _ = share.server.await;
+            share.chain_task.abort();
+            self.devices.flush();
+        }
+        *self.current.write().unwrap() = None;
+        self.web.set_urls(self.loopback_urls.clone());
+    }
+
+    /// `set_network_share`: turning it on needs `acknowledged` once.
+    pub async fn set(&self, arguments: &Value) -> Result<Value, CommandError> {
+        let object = arguments
+            .as_object()
+            .ok_or_else(|| CommandError::invalid_argument("arguments must be an object"))?;
+        if let Some(key) = object
+            .keys()
+            .find(|k| !matches!(k.as_str(), "enabled" | "port" | "acknowledged"))
+        {
+            return Err(CommandError::invalid_argument(format!(
+                "unknown argument {key:?}"
+            )));
+        }
+        let enabled = object
+            .get("enabled")
+            .and_then(Value::as_bool)
+            .ok_or_else(|| CommandError::invalid_argument("enabled must be a boolean"))?;
+        let saved = self.saved();
+        let port = match object.get("port") {
+            None | Some(Value::Null) => saved["port"]
+                .as_u64()
+                .and_then(|p| u16::try_from(p).ok())
+                .unwrap_or(DEFAULT_SHARE_PORT),
+            Some(value) => value
+                .as_u64()
+                .and_then(|p| u16::try_from(p).ok())
+                .filter(|p| *p >= 1024)
+                .ok_or_else(|| CommandError::invalid_argument("port must be 1024-65535"))?,
+        };
+        let acknowledged = saved["acknowledged"] == true
+            || object.get("acknowledged").and_then(Value::as_bool) == Some(true);
+        if enabled {
+            if !acknowledged {
+                return Err(CommandError::invalid_argument(
+                    "Turning on Share on network needs acknowledged=true once",
+                ));
+            }
+            let status = self.enable(port).await.map_err(CommandError::failed)?;
+            self.save(true, port, true);
+            Ok(status)
+        } else {
+            self.disable().await;
+            self.save(false, port, acknowledged);
+            Ok(self.status())
+        }
+    }
+}
+
+impl ShareControl for ShareManager {
+    fn status(&self) -> Value {
+        let saved = self.saved();
+        let port = saved["port"].as_u64().unwrap_or(DEFAULT_SHARE_PORT as u64);
+        let mut status = match self.current.read().unwrap().as_ref() {
+            Some(inner) => inner.status(),
+            None => json!({
+                "running": false,
+                "port": port,
+                "urls": [],
+                "lanOnly": true,
+                "remoteManage": self.remote_manage,
+                "pairedDevices": self.devices.list().map(|d| d.len()).unwrap_or(0),
+                "connected": 0,
+                "clients": [],
+                "party": self.party.is_active(),
+                "partyGuests": self.party.guest_count(),
+            }),
+        };
+        status["acknowledged"] = json!(saved["acknowledged"] == true);
+        status["configuredPort"] = json!(port);
+        status
+    }
+
+    fn invite(&self, request: InviteRequest) -> Result<Value, String> {
+        match self.current.read().unwrap().as_ref() {
+            Some(inner) => inner.invite(request),
+            None => Err("Share on network is off; turn it on first".into()),
+        }
+    }
 }

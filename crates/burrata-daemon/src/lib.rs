@@ -79,6 +79,9 @@ pub struct DaemonConfig {
     pub direct_youtube_streams: bool,
     /// The label for this host when the UI runs on the same device (Android: "This phone").
     pub own_device_label: Option<String>,
+    /// Let the owner switch the LAN listener on and off at runtime (`set_network_share`),
+    /// as the Android app does. Off by default; `listen`/`allow_network` stay the static route.
+    pub share_toggle: bool,
     /// Offer this machine's speakers to clients as an output target
     /// (`--no-speakers`, config `speakers: false` turn it off). Needs
     /// `start_playback` and an audio output device. Turning it off also
@@ -120,6 +123,7 @@ impl DaemonConfig {
             start_playback: true,
             direct_youtube_streams: false,
             own_device_label: None,
+            share_toggle: false,
             speakers: true,
             web_ui: None,
             chain: chain::ChainConfig::default(),
@@ -257,6 +261,7 @@ pub struct RunningDaemon {
     pub plain_http_addr: Option<SocketAddr>,
     plain_server: Option<JoinHandle<()>>,
     chain_task: Option<JoinHandle<()>>,
+    share_manager: Option<Arc<embedded::ShareManager>>,
     _lock: File,
 }
 
@@ -265,6 +270,9 @@ impl RunningDaemon {
     /// discovery files this process wrote.
     pub async fn shutdown(self) {
         let _ = self.shutdown.send(true);
+        if let Some(share) = &self.share_manager {
+            share.disable().await;
+        }
         let _ = self.server.await;
         if let Some(network) = self.network_server {
             let _ = network.await;
@@ -617,6 +625,32 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         },
         web.signer(),
     );
+    let share_manager = config.share_toggle.then(|| {
+        // Devices paired over the network never manage this host (only its loopback owner
+        // does), whatever `remote_manage` says for the loopback listener.
+        let network_state = remote_http::RemoteState::new(
+            service.clone(),
+            devices.clone(),
+            remote::RemotePolicy {
+                remote_manage: false,
+            },
+            web.signer(),
+        );
+        let manager = embedded::ShareManager::new(
+            web.clone(),
+            devices.clone(),
+            network_state,
+            bus.clone(),
+            service.ctx.store.clone(),
+            data_dir.clone(),
+            false,
+            config.tls_sans.clone(),
+            service.party.clone(),
+        );
+        let _ = service.share.set(manager.clone());
+        let _ = service.share_manager.set(manager.clone());
+        manager
+    });
     let loopback_tokens = Arc::new(tokens.clone());
     let app = http::router(
         service.clone(),
@@ -768,6 +802,10 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
     }
     web.set_urls(urls);
     discovery::write(&data_dir, addr, &tokens)?;
+    if let Some(manager) = share_manager.clone() {
+        // Back on after a restart when the owner left it on (needs the earlier acknowledgement).
+        tokio::spawn(async move { manager.restore().await });
+    }
 
     // Restore only after every fallible startup step, under the host lease.
     service.ctx.downloads.restore(&service.ctx);
@@ -812,6 +850,7 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         plain_http_addr,
         plain_server,
         chain_task,
+        share_manager,
         _lock: lock,
     })
 }

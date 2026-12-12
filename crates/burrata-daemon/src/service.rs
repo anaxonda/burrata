@@ -34,6 +34,8 @@ pub struct DaemonService {
     bus: Arc<EventBus>,
     /// "Share on network" control, set by the desktop's embedded host only.
     pub share: std::sync::OnceLock<Arc<dyn crate::embedded::ShareControl>>,
+    /// Runtime on/off for the daemon's own network listener (the Android app).
+    pub share_manager: std::sync::OnceLock<Arc<crate::embedded::ShareManager>>,
     /// Party mode (item 73c): state and tools of the shared party.
     pub party: Arc<crate::party::Party>,
 }
@@ -56,6 +58,7 @@ impl DaemonService {
             started: Instant::now(),
             bus,
             share: std::sync::OnceLock::new(),
+            share_manager: std::sync::OnceLock::new(),
             party: crate::party::Party::new(),
         })
     }
@@ -214,6 +217,9 @@ impl Handler for DaemonService {
                 "get_app_status" => self.app_status(&arguments),
                 name if crate::party::TOOLS.contains(&name) => {
                     self.party.tool(&self.ctx, name, &arguments).await
+                }
+                "set_network_share" if self.share_manager.get().is_some() => {
+                    self.share_manager.get().unwrap().set(&arguments).await
                 }
                 "get_network_share" | "create_share_invite" | "set_network_share" => {
                     crate::embedded::share_tool(self.share.get(), &spec.name, &arguments)

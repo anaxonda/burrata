@@ -1,5 +1,7 @@
 <script lang="ts">
   import { call } from "./lib/api";
+  import { transport } from "./lib/transport";
+  import { inAndroidApp } from "./lib/android-app";
   import type { ShareStatus } from "./lib/network-share";
 
   let status = $state<ShareStatus>({ running: false });
@@ -27,7 +29,10 @@
     busy = true;
     error = "";
     try {
-      status = await call<ShareStatus>("set_network_share", { enabled, port, acknowledged });
+      const args = { enabled, port, acknowledged };
+      // Browsers may not switch a server's sharing; the Android app is its own owner, so it calls the tool directly.
+      const direct = inAndroidApp() ? (transport() as { callTool?: <T>(tool: string, args: Record<string, unknown>) => Promise<T> }).callTool : undefined;
+      status = direct ? await direct.call(transport(), "set_network_share", args) as ShareStatus : await call<ShareStatus>("set_network_share", args);
       confirming = false;
     } catch (failure) {
       error = message(failure, "Could not change sharing.");

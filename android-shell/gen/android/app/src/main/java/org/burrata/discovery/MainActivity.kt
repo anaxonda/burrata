@@ -48,10 +48,105 @@ class MainActivity : TauriActivity() {
     webView?.evaluateJavascript("(function(){if(typeof window.__burrataFolderPicked==='function')window.__burrataFolderPicked($quoted);})()", null)
   }
 
+  // Remote client mode: the WebView shows another Burrata server's own UI. The certificate is
+  // pinned (self-signed servers); a normally trusted certificate never reaches the pin check.
+  private var localUrl: String? = null
+  private var remoteOrigin: String? = null
+  private var remoteFingerprint: String? = null
+  private var pinningInstalled = false
+
+  private fun normalizeFingerprint(text: String?): String? {
+    val hex = text?.removePrefix("SHA256:")?.replace(":", "")?.uppercase() ?: return null
+    return if (hex.length == 64 && hex.all { it in '0'..'9' || it in 'A'..'F' }) hex else null
+  }
+
+  /** Delegates everything to wry's client and decides only the certificate errors of the paired server. */
+  private inner class PinningClient(private val inner: android.webkit.WebViewClient) : android.webkit.WebViewClient() {
+    override fun shouldInterceptRequest(view: android.webkit.WebView, request: android.webkit.WebResourceRequest) = inner.shouldInterceptRequest(view, request)
+    override fun shouldOverrideUrlLoading(view: android.webkit.WebView, request: android.webkit.WebResourceRequest): Boolean {
+      val target = request.url
+      val origin = remoteOrigin
+      // Inside the remote server's own pages the navigation stays; the local rules cover the rest.
+      if (origin != null && "${target.scheme}://${target.authority}" == origin) return false
+      return inner.shouldOverrideUrlLoading(view, request)
+    }
+    override fun onPageStarted(view: android.webkit.WebView, url: String, favicon: android.graphics.Bitmap?) = inner.onPageStarted(view, url, favicon)
+    override fun onPageFinished(view: android.webkit.WebView, url: String) = inner.onPageFinished(view, url)
+    override fun doUpdateVisitedHistory(view: android.webkit.WebView, url: String, isReload: Boolean) = inner.doUpdateVisitedHistory(view, url, isReload)
+    override fun onReceivedError(view: android.webkit.WebView, request: android.webkit.WebResourceRequest, error: android.webkit.WebResourceError) = inner.onReceivedError(view, request, error)
+    override fun onReceivedSslError(view: android.webkit.WebView, handler: android.webkit.SslErrorHandler, error: android.net.http.SslError) {
+      val pinned = remoteFingerprint
+      val origin = remoteOrigin
+      val uri = android.net.Uri.parse(error.url)
+      val sameOrigin = origin != null && "${uri.scheme}://${uri.authority}" == origin
+      val cert = error.certificate?.x509Certificate
+      val actual = cert?.let {
+        java.security.MessageDigest.getInstance("SHA-256").digest(it.encoded).joinToString("") { b -> "%02X".format(b) }
+      }
+      if (sameOrigin && pinned != null && actual == pinned) handler.proceed() else handler.cancel()
+    }
+  }
+
+  private fun installPinning(view: android.webkit.WebView) {
+    if (pinningInstalled) return
+    view.webViewClient = PinningClient(view.webViewClient)
+    pinningInstalled = true
+  }
+
+  /** Back from a remote server's first screen returns to this phone. */
+  override fun onBackPressed() {
+    val view = webView
+    if (remoteOrigin != null && view != null && !view.canGoBack()) { leaveRemote(); return }
+    super.onBackPressed()
+  }
+
+  private fun leaveRemote() {
+    remoteOrigin = null
+    remoteFingerprint = null
+    webView?.loadUrl(localUrl ?: return)
+  }
+
   /** Exposed to the page as `BurrataAndroid`; the WebView only ever loads the daemon's own origin. */
   inner class FolderBridge {
+    /** Link from the other Burrata's Pair action. Returns "" when the connection was started. */
+    @android.webkit.JavascriptInterface
+    fun connectRemote(link: String): String {
+      // The bridge stays attached while a remote server's page is shown: that page gets nothing.
+      if (remoteOrigin != null) return "Leave the other server first"
+      val uri = try { android.net.Uri.parse(link.trim()) } catch (e: Exception) { return "Not a link" }
+      val address: String?
+      val code: String?
+      var fp: String? = null
+      if (uri.scheme == "burrata" && uri.host == "pair") {
+        address = uri.getQueryParameters("address").firstOrNull { it.startsWith("https://") }
+        code = uri.getQueryParameter("code")
+        fp = uri.getQueryParameter("fp")
+      } else if (uri.scheme == "https") {
+        address = "https://${uri.authority}"
+        code = Regex("(?:^|&)pair=([A-Za-z0-9-]+)").find(uri.fragment ?: "")?.groupValues?.get(1)
+        fp = uri.getQueryParameter("fp")
+      } else return "Use the pairing link of the other Burrata"
+      if (address == null || code == null || code.length > 64) return "The link has no address or code"
+      val origin = android.net.Uri.parse(address).let { "${it.scheme}://${it.authority}" }
+      val pin = normalizeFingerprint(fp)
+      ui.post {
+        val view = webView ?: return@post
+        if (localUrl == null) localUrl = view.url?.substringBefore('#')
+        installPinning(view)
+        remoteOrigin = origin
+        remoteFingerprint = pin
+        view.loadUrl("$origin/#pair=$code")
+      }
+      return ""
+    }
+    @android.webkit.JavascriptInterface
+    fun remoteInfo(): String = remoteOrigin ?: ""
+    @android.webkit.JavascriptInterface
+    fun forgetRemote() { if (remoteOrigin != null) ui.post { leaveRemote() } }
+
     @android.webkit.JavascriptInterface
     fun pickFolder() {
+      if (remoteOrigin != null) return
       ui.post {
         try {
           treeLauncher.launch(android.content.Intent(android.content.Intent.ACTION_OPEN_DOCUMENT_TREE))
@@ -106,6 +201,7 @@ class MainActivity : TauriActivity() {
     enableEdgeToEdge(SystemBarStyle.dark(bg), SystemBarStyle.dark(bg))
     // The Rust side reads these (A1b diagnostics, later the engine data dirs).
     Os.setenv("BURRATA_FILES_DIR", filesDir.absolutePath, true)
+    Os.setenv("BURRATA_SECRETS_DIR", noBackupFilesDir.absolutePath, true)
     Os.setenv("BURRATA_NATIVE_LIB_DIR", applicationInfo.nativeLibraryDir, true)
     // Android has no writable /tmp or $HOME; std::env::temp_dir() would be /data/local/tmp.
     Os.setenv("TMPDIR", cacheDir.absolutePath, true)

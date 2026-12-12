@@ -34,9 +34,23 @@ object KeystoreVault {
     return gen.generateKey()
   }
 
+  /** The first builds kept the wrapped key in filesDir: copy it, then remove the old file (repeatable). */
+  private fun moveLegacy(old: File, target: File) {
+    if (!old.isFile) return
+    if (!target.isFile) {
+      val tmp = File(target.parentFile, "${target.name}.moving")
+      old.copyTo(tmp, overwrite = true)
+      if (!tmp.renameTo(target)) throw java.io.IOException("cannot move the wrapped key")
+    }
+    if (target.length() == old.length()) old.delete()
+  }
+
   /** The data key as 64 hex characters; created on first use. Null if the Keystore is unusable. */
   fun dataKeyHex(context: Context): String? = try {
-    val file = File(context.filesDir, FILE)
+    // Secrets live in the no-backup directory (excluded from cloud backup and device transfer).
+    val dir = context.noBackupFilesDir
+    val file = File(dir, FILE)
+    moveLegacy(File(context.filesDir, FILE), file)
     val wrap = wrapKey()
     val key: ByteArray = if (file.isFile) {
       val blob = file.readBytes()
@@ -47,7 +61,7 @@ object KeystoreVault {
       val fresh = ByteArray(32).also { SecureRandom().nextBytes(it) }
       val c = Cipher.getInstance("AES/GCM/NoPadding")
       c.init(Cipher.ENCRYPT_MODE, wrap)
-      val tmp = File(context.filesDir, "$FILE.tmp")
+      val tmp = File(dir, "$FILE.tmp")
       tmp.writeBytes(c.iv + c.doFinal(fresh))
       if (!tmp.renameTo(file)) throw java.io.IOException("cannot store the wrapped key")
       fresh

@@ -5,7 +5,7 @@ use burrata_core::{
     file_identity::{hash_file, is_supported_import_audio},
     models::{LocalAsset, Track},
 };
-use burrata_store::Store;
+use burrata_store::storage::Store;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 

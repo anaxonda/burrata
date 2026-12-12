@@ -1,0 +1,29 @@
+import { describe, expect, it, vi } from "vitest";
+import { connectRemote, inAndroidApp, parseRemoteLink, remoteConnectAvailable } from "./android-app";
+
+describe("android app helpers", () => {
+  it("detects the app by the shell flag", () => {
+    expect(inAndroidApp({})).toBe(false);
+    expect(inAndroidApp({ __BURRATA_NATIVE_OUTPUT__: true })).toBe(true);
+  });
+  it("parses an app pairing link and a browser link", () => {
+    expect(parseRemoteLink("burrata://pair?address=https%3A%2F%2F192.168.1.5%3A8787&code=ABCD2345&fp=SHA256%3AAA%3ABB"))
+      .toEqual({ address: "https://192.168.1.5:8787", code: "ABCD2345", fingerprint: "SHA256:AA:BB" });
+    expect(parseRemoteLink("https://host.local:8787/#pair=ABCD2345")).toEqual({ address: "https://host.local:8787", code: "ABCD2345", fingerprint: null });
+  });
+  it("refuses links that are not https or carry no code", () => {
+    expect(parseRemoteLink("http://192.168.1.5:8787/#pair=ABCD")).toBeNull();
+    expect(parseRemoteLink("https://host/")).toBeNull();
+    expect(parseRemoteLink("burrata://pair?address=http%3A%2F%2Fx&code=A")).toBeNull();
+    expect(parseRemoteLink("not a link")).toBeNull();
+  });
+  it("only calls the native bridge with a valid link", () => {
+    const connect = vi.fn(() => "");
+    expect(remoteConnectAvailable({ connectRemote: connect })).toBe(true);
+    expect(connectRemote("junk", { connectRemote: connect })).not.toBe("");
+    expect(connect).not.toHaveBeenCalled();
+    expect(connectRemote("https://h:8787/#pair=ABCD", { connectRemote: connect })).toBe("");
+    expect(connect).toHaveBeenCalledOnce();
+    expect(connectRemote("https://h:8787/#pair=ABCD", {})).toMatch(/not available/);
+  });
+});

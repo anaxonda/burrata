@@ -99,6 +99,9 @@ async fn start_embedded(app: tauri::AppHandle) -> Result<(), String> {
     config.credentials = Some(burrata_daemon::credential_keystore::ExternalKeyCredentialStore::new(
         &files,
         &files.join("data"),
+        &std::path::PathBuf::from(
+            std::env::var("BURRATA_SECRETS_DIR").unwrap_or_else(|_| files.join("no_backup").to_string_lossy().into_owned()),
+        ),
         std::env::var("BURRATA_CREDENTIAL_KEY").ok().as_deref(),
     ));
     // The key must not outlive its use: child processes (yt-dlp, ffmpeg) never see it.
@@ -106,8 +109,9 @@ async fn start_embedded(app: tauri::AppHandle) -> Result<(), String> {
     config.direct_youtube_streams = true;
     config.own_device_label = Some("This phone".into());
     // The only web owner is this app (loopback listener, in-process pairing): it manages its own
-    // device. When network sharing is added it needs a separate policy for remote owners.
+    // device. Devices paired over the network never manage it (the share listener has its own policy).
     config.remote_manage = true;
+    config.share_toggle = true;
     if cfg!(debug_assertions) {
         // Fixed port so `scripts/dev/android-run forward` / `dev` can reach it over adb.
         config.listen = "127.0.0.1:7438".parse().expect("listen address");
