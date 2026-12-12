@@ -30,7 +30,7 @@
   <button class="track-select" class:current onkeydown={playback.onKey} onclick={playback.onClick}
     title={[track.title, track.artist].filter(Boolean).join(" · ")}
     aria-label={current ? `${playback.buffering ? "Buffering" : playback.paused ? "Paused" : "Playing"} ${track.title}` : "Play " + track.title}>
-    <span class="track-index">{current ? playback.buffering ? "…" : playback.paused ? "Ⅱ" : "♫" : String(playback.index + 1).padStart(2, "0")}</span>
+    <span class="track-index">{current ? playback.buffering ? "…" : playback.paused ? "♪" : "♫" : String(playback.index + 1).padStart(2, "0")}</span>
     {@render copy()}
     {@render actions?.()}
   </button>

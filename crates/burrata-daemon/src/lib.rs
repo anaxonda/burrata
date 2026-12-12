@@ -844,7 +844,11 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         if settings.music_directory.trim().is_empty() {
             std::fs::create_dir_all(default_dir)
                 .map_err(|e| format!("cannot create {}: {e}", default_dir.display()))?;
-            settings.music_directory = default_dir.to_string_lossy().into_owned();
+            // The download code refuses a path that crosses a symlink (Android's /data/user/0 is one),
+            // so keep the resolved location.
+            let resolved = std::fs::canonicalize(default_dir)
+                .map_err(|e| format!("cannot resolve {}: {e}", default_dir.display()))?;
+            settings.music_directory = resolved.to_string_lossy().into_owned();
             service
                 .ctx
                 .store

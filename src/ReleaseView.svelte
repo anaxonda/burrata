@@ -128,7 +128,7 @@
     sourceLabel: release.primaryType ?? release.format ?? "Release",
     sourceUrl: release.sourceUrl,
     scopeLabel: release.label || release.country ? [release.label, release.country ? territoryLabel(release.country) : ""].filter(Boolean).join(" · ") : null,
-    trackCountLabel: release.trackCount != null && albumTracks.length < release.trackCount ? `${albumTracks.length} loaded of ${release.trackCount} tracks` : `${albumTracks.length} tracks loaded`,
+    trackCountLabel: release.trackCount != null && albumTracks.length < release.trackCount ? `${albumTracks.length} of ${release.trackCount} tracks` : `${albumTracks.length} tracks`,
   });
   const sortOptions = $derived([
     { value: "sourceOrder", label: "Track number" },

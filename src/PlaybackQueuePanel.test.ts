@@ -530,7 +530,7 @@ describe("PlaybackQueuePanel", () => {
     const rows = [...target.querySelectorAll<HTMLElement>(".queue-list article")];
     expect(rows.map(row => row.classList.contains("paused"))).toEqual([false, true]);
     expect(rows.map(row => row.classList.contains("current"))).toEqual([false, true]);
-    expect(rows.map(row => row.querySelector(".track-index")?.textContent)).toEqual(["01", "Ⅱ"]);
+    expect(rows.map(row => row.querySelector(".track-index")?.textContent)).toEqual(["01", "♪"]);
     expect(rows[1].querySelector(".track-select")?.getAttribute("aria-label")).toBe("Paused Queued Track");
   });
 

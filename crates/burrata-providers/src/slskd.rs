@@ -207,8 +207,8 @@ impl SlskdClient {
         {
             return Err("slskd URL must be an HTTP(S) origin without credentials or query".into());
         }
-        if parsed.scheme() != "https" && !is_loopback_host(parsed.host_str().unwrap_or_default()) {
-            return Err("Use HTTPS for a remote slskd server".into());
+        if parsed.scheme() != "https" && !is_private_host(&parsed) {
+            return Err("Use HTTPS for a slskd server outside your home network or tailnet".into());
         }
         if api_key.trim().is_empty() {
             return Err("slskd API key is not configured".into());
@@ -2561,6 +2561,46 @@ fn hex_digest(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// Plain HTTP is fine for a server the owner runs at home: loopback, a LAN,
+/// CGNAT (Tailscale) or ULA address, or a name only a private network
+/// resolves (.local, .lan, .home.arpa, .internal, .ts.net, a bare hostname).
+/// Anything else (a public address or domain) needs HTTPS for the API key.
+fn is_private_host(url: &url::Url) -> bool {
+    match url.host() {
+        Some(url::Host::Ipv4(ip)) => private_ip(std::net::IpAddr::V4(ip)),
+        Some(url::Host::Ipv6(ip)) => private_ip(std::net::IpAddr::V6(ip)),
+        Some(url::Host::Domain(host)) => {
+            let host = host.trim_end_matches('.').to_ascii_lowercase();
+            is_loopback_host(&host)
+                || !host.contains('.')
+                || [".local", ".lan", ".home.arpa", ".internal", ".ts.net"]
+                    .iter()
+                    .any(|suffix| host.ends_with(suffix))
+        }
+        None => false,
+    }
+}
+
+fn private_ip(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(ip) => {
+            let [first, second, ..] = ip.octets();
+            ip.is_private()
+                || ip.is_loopback()
+                || ip.is_link_local()
+                || (first == 100 && (64..128).contains(&second))
+        }
+        std::net::IpAddr::V6(ip) => {
+            if let Some(mapped) = ip.to_ipv4_mapped() {
+                return private_ip(mapped.into());
+            }
+            ip.is_loopback()
+                || ip.octets()[0] & 0xfe == 0xfc
+                || (ip.segments()[0] & 0xffc0) == 0xfe80
+        }
+    }
+}
+
 fn is_loopback_host(host: &str) -> bool {
     host.eq_ignore_ascii_case("localhost")
         || host.ends_with(".localhost")
@@ -3555,10 +3595,29 @@ mod tests {
     }
 
     #[test]
-    fn daemon_url_requires_https_off_loopback() {
-        assert!(SlskdClient::new("http://localhost:5030", "test-key").is_ok());
-        assert!(SlskdClient::new("http://192.168.1.4:5030", "test-key").is_err());
-        assert!(SlskdClient::new("https://slskd.example:5030", "test-key").is_ok());
+    fn daemon_url_needs_no_setup_on_a_home_network_but_https_elsewhere() {
+        for ok in [
+            "http://localhost:5030",
+            "http://192.168.1.4:5030",
+            "http://10.0.0.2:5030",
+            "http://172.20.1.1:5030",
+            "http://100.101.102.103:5030",
+            "http://[fd7a:115c:a1e0::1]:5030",
+            "http://nas:5030",
+            "http://nas.local:5030",
+            "http://box.tail1234.ts.net:5030",
+            "https://slskd.example:5030",
+        ] {
+            assert!(SlskdClient::new(ok, "test-key").is_ok(), "{ok}");
+        }
+        for bad in [
+            "http://8.8.8.8:5030",
+            "http://slskd.example:5030",
+            "http://100.128.0.1:5030",
+            "http://[2001:db8::1]:5030",
+        ] {
+            assert!(SlskdClient::new(bad, "test-key").is_err(), "{bad}");
+        }
     }
 
     #[test]

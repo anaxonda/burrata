@@ -11,12 +11,15 @@ use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 
 use std::future::Future;
-use std::net::IpAddr;
 use std::time::Duration;
 
 #[path = "radio_artwork.rs"]
 mod radio_artwork;
 pub use radio_artwork::{resolve_station_artwork, resolve_station_artwork_large};
+
+#[path = "radio_capture.rs"]
+mod radio_capture;
+pub use radio_capture::{open_station_capture, StationCapture, StationTrust};
 
 #[path = "radio_metadata.rs"]
 mod radio_metadata;
@@ -760,6 +763,9 @@ fn validate_saved_station(mut station: RadioStation, custom: bool) -> Result<Rad
         station.provider = Some("custom".into());
     } else if !station.id.starts_with("rb:") || !is_uuid(&station.id[3..]) {
         return Err("Radio Browser station UUID is invalid".into());
+    } else {
+        // Custom-ness is server-derived; a client-supplied flag never survives.
+        station.is_custom = false;
     }
     station.homepage_url = station.homepage_url.as_deref().and_then(safe_http_url);
     station.favicon_url = station.favicon_url.as_deref().and_then(safe_http_url);
@@ -1068,27 +1074,9 @@ async fn resolve_playlist_url(url: &str) -> Result<Option<url::Url>, String> {
     if !matches!(extension.as_str(), "m3u" | "pls") {
         return Ok(None);
     }
-    // Avoid turning playlist resolution into a local-network probing endpoint.
-    if let Some(host) = parsed.host_str() {
-        if host.eq_ignore_ascii_case("localhost") || host.ends_with(".local") {
-            return Err("Playlist URLs on local hosts cannot be resolved".into());
-        }
-        if let Ok(ip) = host.parse::<IpAddr>() {
-            if match ip {
-                IpAddr::V4(v4) => {
-                    v4.is_private() || v4.is_loopback() || v4.is_link_local() || v4.is_unspecified()
-                }
-                IpAddr::V6(v6) => {
-                    v6.is_loopback()
-                        || v6.is_unique_local()
-                        || v6.is_unicast_link_local()
-                        || v6.is_unspecified()
-                }
-            } {
-                return Err("Playlist URLs on private hosts cannot be resolved".into());
-            }
-        }
-    }
+    // Only the owner adds or edits a station, so a playlist on their own LAN,
+    // tailnet or .local host resolves like any other. The fetch does not
+    // follow redirects and its body is only read for one stream URL.
     let response = radio_http_client(Duration::from_secs(6))?
         .get(parsed)
         .send()
@@ -1634,6 +1622,19 @@ mod tests {
     }
 
     #[test]
+    fn a_forged_is_custom_flag_on_a_catalog_station_is_cleared() {
+        let (_directory, store) = test_store();
+        let station: RadioStation = serde_json::from_value(json!({
+            "id":"rb:550e8400-e29b-41d4-a716-446655440001", "name":"Forged",
+            "streamUrl":"https://stream.example/forged", "sourceUrl":"https://www.radio-browser.info/",
+            "provider":"radio_browser", "isCustom":true
+        })).unwrap();
+        let saved = add_radio_station(station, &store).unwrap();
+        let forged = saved.iter().find(|s| s.name == "Forged").unwrap();
+        assert!(!forged.is_custom);
+    }
+
+    #[test]
     fn radio_search_matches_tokens_in_any_order_and_ignores_diacritics() {
         let exact = station_for_search("France Inter");
         let unrelated = station_for_search("France Culture");
@@ -2128,6 +2129,46 @@ mod secure_radio_transport_tests {
             .unwrap_err();
         assert!(error.contains("nonpublic"), "{error}");
     }
+    #[tokio::test]
+    async fn a_playlist_on_the_owners_own_network_resolves_without_setup() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            for _ in 0..2 {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut buf = [0u8; 1024];
+                let _ = socket.read(&mut buf).await.unwrap();
+                let body = format!("[playlist]\nFile1=http://192.168.1.20:8000/live\n");
+                let reply = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                );
+                socket.write_all(reply.as_bytes()).await.unwrap();
+            }
+        });
+        let directory = tempfile::tempdir().unwrap();
+        let store =
+            crate::test_support::open_store(&directory.path().join("radio.sqlite")).unwrap();
+        let url = format!("http://127.0.0.1:{port}/home.pls");
+        let stations = add_custom_radio_station("Home".into(), url, &store)
+            .await
+            .unwrap();
+        let station = stations.iter().find(|s| s.name == "Home").unwrap();
+        assert_eq!(station.stream_url, "http://192.168.1.20:8000/live");
+        let edited = edit_radio_station_url(
+            station.id.clone(),
+            format!("http://127.0.0.1:{port}/other.m3u"),
+            &store,
+        )
+        .await
+        .unwrap();
+        assert!(edited
+            .iter()
+            .any(|s| s.stream_url == "http://192.168.1.20:8000/live"));
+        server.await.unwrap();
+    }
+
     #[test]
     fn successful_html_and_playlist_pages_are_not_audio_transport_proof() {
         assert!(radio_audio_content_type("audio/mpeg"));
