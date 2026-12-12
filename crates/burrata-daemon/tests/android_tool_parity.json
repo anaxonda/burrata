@@ -1180,6 +1180,10 @@
       "reason": "",
       "status": "supported"
     },
+    "revoke_paired_device": {
+      "reason": "",
+      "status": "supported"
+    },
     "rollback_youtube_support": {
       "reason": "not probed here (network or host state); same shared handler as the daemon",
       "status": "supported"

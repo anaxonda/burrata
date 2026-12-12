@@ -4,6 +4,7 @@
   import { inAndroidApp } from "./lib/android-app";
   import { requestBatteryExemptionIfNeeded } from "./lib/android-folder";
   import type { ShareStatus } from "./lib/network-share";
+  import PairedDevices from "./PairedDevices.svelte";
 
   let status = $state<ShareStatus>({ running: false });
   let port = $state(8787);
@@ -48,6 +49,19 @@
       await refresh();
     } finally {
       busy = false;
+    }
+  }
+
+  async function revoke(deviceId: string): Promise<void> {
+    busy = true;
+    error = "";
+    try {
+      await call("revoke_paired_device", { deviceId });
+    } catch (failure) {
+      error = message(failure, "Could not revoke the device.");
+    } finally {
+      busy = false;
+      await refresh();
     }
   }
 
@@ -96,6 +110,9 @@
     <button type="button" disabled={busy} onclick={() => void apply(false)}>Retry saving Off</button>
   {:else if status.enabled && status.error}
     <p class="settings-error" role="alert">Could not start: {status.error}</p>
+  {/if}
+  {#if status.clients}
+    <PairedDevices clients={status.clients} {busy} onRevoke={revoke} />
   {/if}
 </section>
 

@@ -65,6 +65,7 @@ export const EXACT_TOOLS = [
   "get_library_entity",
   "get_live_playback_estimates",
   "create_share_invite",
+  "revoke_paired_device",
   "get_loudness_settings",
   "get_network_share",
   "get_playback_snapshot",
