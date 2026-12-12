@@ -14,11 +14,12 @@ REQUIRED = [
     "libffmpeg.so",
     "libffprobe.so",
     "libpylauncher.so",
+    "libburrata-recognize.so",
     "libpython3.14.so",
     "libssl_python.so",
     "libcrypto_python.so",
 ]
-APPROVED_EXECUTABLES = {"libffmpeg.so", "libffprobe.so", "libpylauncher.so", "libfpcalc.so"}
+APPROVED_EXECUTABLES = {"libffmpeg.so", "libffprobe.so", "libpylauncher.so", "libfpcalc.so", "libburrata-recognize.so"}
 
 
 def main(apk: str) -> int:

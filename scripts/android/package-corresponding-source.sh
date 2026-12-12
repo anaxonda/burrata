@@ -26,5 +26,16 @@ notices += ["", "FFmpeg is built LGPL v3 or later (no --enable-gpl, no --enable-
             "after replacing the tarball in the download directory and re-run the Android build."]
 (out / "NOTICES.txt").write_text("\n".join(notices) + "\n")
 PY
+# libburrata-recognize.so: Burrata's own recognizer (GPL-3.0-or-later) with the vendored SongRec fingerprint
+# algorithm (GPL-3.0, see src-tauri/recognizer/vendor/songrec/SOURCES.md). Its complete source and the lockfile
+# that pins every crates.io dependency go beside the APK.
+tar -C "$here/src-tauri" --exclude=target -czf "$out/sources/burrata-recognizer-source.tar.gz" recognizer
+cp "$here/scripts/android/build-recognizer.sh" "$out/"
+cat >> "$out/NOTICES.txt" <<'TXT'
+
+libburrata-recognize.so is Burrata's song recognizer, licensed GPL-3.0-or-later, containing the SongRec
+fingerprint algorithm (GPL-3.0). Its complete source, with Cargo.lock pinning every dependency, is
+sources/burrata-recognizer-source.tar.gz. To rebuild: scripts/android/build-recognizer.sh.
+TXT
 cp "$here/scripts/android/build-ffmpeg.sh" "$here/android-shell/native/ffmpeg-android.json" "$here/scripts/release/locked-tools.json" "$out/"
 echo "corresponding source written to $out"
