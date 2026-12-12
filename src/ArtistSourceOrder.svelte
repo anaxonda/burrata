@@ -22,4 +22,5 @@
 </ol>
 <style>
   ol{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:.25rem}li{display:flex;gap:.4rem;align-items:center}li span{min-width:15rem}button{background:var(--raised);color:var(--text);border:1px solid var(--line);border-radius:6px;padding:.1rem .5rem;cursor:pointer}button:disabled{opacity:.4;cursor:default}
+  @media (max-width:699px){ li span{min-width:0;flex:1 1 0;overflow-wrap:anywhere} li button{min-width:44px;min-height:44px} ol{max-width:100%} }
 </style>

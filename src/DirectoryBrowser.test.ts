@@ -63,14 +63,12 @@ describe("DirectoryBrowser", () => {
       expect(target.textContent).not.toContain("Scan folder");
       expect(target.textContent).not.toContain("Add a folder to browse");
       if (registered) {
-        const select = target.querySelector<HTMLSelectElement>('[aria-label="Folder root"]')!;
-        expect(select.value).toBe(root.id);
-        expect([...select.options].map(option => option.text)).toEqual(["Music (1)", "Music (2)"]);
-        select.value = second.id;
-        select.dispatchEvent(new Event("change", { bubbles: true }));
+        const rows = [...target.querySelectorAll<HTMLButtonElement>(".phone-folder-row")];
+        expect(rows.map(row => row.textContent!.replace(/[^A-Za-z0-9() ]/g, "").trim())).toEqual(["Music (1)", "Music (2)"]);
+        expect(target.querySelector('[aria-label="Folder root"]')).toBeNull();
+        rows[1].click();
         await settle();
         expect(call).toHaveBeenLastCalledWith("browse_directory_browser", expect.objectContaining({ rootId: second.id, relativePath: "" }));
-        expect(select.value).toBe(second.id);
       } else expect(target.textContent).toContain("desktop app on the host");
       expect(call.mock.calls.every(([command]) => http.supports(command))).toBe(true);
     } finally {
@@ -486,5 +484,92 @@ describe("DirectoryBrowser", () => {
     expect(target.textContent).not.toContain("Directory scan canceled.");
     await vi.advanceTimersByTimeAsync(500); await settle();
     expect(target.textContent).toContain("Directory scan canceled. Any files already indexed remain available.");
+  });
+
+  describe("phone folder navigation", () => {
+    const sub = (name: string, relativePath: string) => ({ name, relativePath });
+    function phoneCall(roots: DirectoryBrowserRoot[]) {
+      return vi.fn(async (command: string, args?: Record<string, unknown>) => {
+        if (command === "list_directory_browser_roots") return roots;
+        if (command === "browse_directory_browser") {
+          const rel = String(args?.relativePath ?? "");
+          const parts = rel ? rel.split("/") : [];
+          const breadcrumbs = [{ name: roots[0].name, relativePath: "" }, ...parts.map((name, i) => ({ name, relativePath: parts.slice(0, i + 1).join("/") }))];
+          return browse({ rootId: String(args?.rootId), relativePath: rel, breadcrumbs, directories: parts.length ? [] : [sub("Jazz", "Jazz"), sub("Rock", "Rock")], files: parts.length ? [file] : [], total: parts.length ? 1 : 0 });
+        }
+        throw Error(command);
+      });
+    }
+    const buttons = (target: HTMLElement) => [...target.querySelectorAll<HTMLButtonElement>("button")];
+    it("opens a single root directly, lists folders first, enters a folder and goes up", async () => {
+      const phone = vi.spyOn(layout, "isPhone").mockReturnValue(true);
+      try {
+        const call = phoneCall([root]);
+        const { target } = render(call);
+        await settle();
+        expect(target.querySelector('select')).toBeNull();
+        expect([...target.querySelectorAll(".phone-folder-name")].map(n => n.textContent)).toEqual(["Jazz", "Rock"]);
+        expect(target.querySelector<HTMLButtonElement>(".phone-folder-up")!.disabled).toBe(true);
+        target.querySelectorAll<HTMLButtonElement>(".phone-folder-row")[0].click();
+        await settle();
+        expect(call).toHaveBeenCalledWith("browse_directory_browser", expect.objectContaining({ relativePath: "Jazz" }));
+        expect(target.querySelector("[aria-current=location]")!.textContent).toBe("Jazz");
+        expect(target.querySelector(".shared-track-list")).not.toBeNull();
+        target.querySelector<HTMLButtonElement>(".phone-folder-up")!.click();
+        await settle();
+        expect(call.mock.calls.filter(([c, a]) => c === "browse_directory_browser" && (a as {relativePath:string}).relativePath === "").length).toBe(2);
+      } finally { phone.mockRestore(); }
+    });
+    it("navigates with breadcrumb taps", async () => {
+      const phone = vi.spyOn(layout, "isPhone").mockReturnValue(true);
+      try {
+        const call = phoneCall([root]);
+        const { target } = render(call);
+        await settle();
+        target.querySelectorAll<HTMLButtonElement>(".phone-folder-row")[1].click();
+        await settle();
+        const crumb = [...target.querySelectorAll<HTMLButtonElement>(".phone-folder-path button")].find(b => b.textContent === root.name)!;
+        crumb.click();
+        await settle();
+        expect(target.querySelectorAll(".phone-folder-row").length).toBe(2);
+      } finally { phone.mockRestore(); }
+    });
+    it("lists several roots first, then up from a root returns to the roots list", async () => {
+      const phone = vi.spyOn(layout, "isPhone").mockReturnValue(true);
+      try {
+        const second = { id: "second", name: "Audiobooks", path: "/b" };
+        const { target } = render(phoneCall([root, second]));
+        await settle();
+        expect([...target.querySelectorAll(".phone-folder-name")].map(n => n.textContent)).toEqual(["Music", "Audiobooks"]);
+        target.querySelectorAll<HTMLButtonElement>(".phone-folder-row")[0].click();
+        await settle();
+        expect(target.querySelector(".phone-folder-up")!.hasAttribute("disabled")).toBe(false);
+        target.querySelector<HTMLButtonElement>(".phone-folder-up")!.click();
+        await settle();
+        expect([...target.querySelectorAll(".phone-folder-name")].map(n => n.textContent)).toEqual(["Music", "Audiobooks"]);
+      } finally { phone.mockRestore(); }
+    });
+    it("keeps only Up, the path and one actions menu visible; the rest lives in the menu", async () => {
+      const phone = vi.spyOn(layout, "isPhone").mockReturnValue(true);
+      try {
+        const onPlayAll = vi.fn(), onQueueAll = vi.fn();
+        const { target } = render(phoneCall([root]), vi.fn(), { onPlayAll, onQueueAll });
+        await settle();
+        target.querySelectorAll<HTMLButtonElement>(".phone-folder-row")[0].click();
+        await settle();
+        expect(target.querySelector(".directory-view-tools")).toBeNull();
+        expect(target.querySelector(".start-selection")).toBeNull() ;
+        const bar = [...target.querySelectorAll(".phone-folder-bar > button, .phone-folder-bar .phone-folder-more")];
+        expect(bar.length).toBe(2);
+        target.querySelector<HTMLButtonElement>(".phone-folder-more")!.click();
+        await settle();
+        const items = [...target.querySelectorAll<HTMLButtonElement>('[role=menuitem]')];
+        expect(items.map(i => i.textContent!.trim()).slice(0, 3)).toEqual(["Play all", "Shuffle", "Add to queue"]);
+        items[1].click();
+        await settle();
+        expect(onPlayAll).toHaveBeenCalledWith([track], true);
+        expect(target.querySelector('[role=menu]')).toBeNull();
+      } finally { phone.mockRestore(); }
+    });
   });
 });
