@@ -123,7 +123,7 @@ describe("ArtistPage", () => {
       initialArtistRef: ref.artist, linkedArtistRefs: [spotify], initialSection: "releases",
       getArtistProfile: async () => profile(ref, emptyReleasePage(ref.artist.id, [mb])),
       getArtistReleases: async (source: ArtistRef) => ({ ...emptyReleasePage(source.id, [remote]), artist: source }),
-      getReleaseTracks, onPlayTrack, onQueueTracks, onDownloadAlbum,
+      getReleaseTracks, onPlayTrack, onQueueTracks, onDownloadAlbum, playingTrack: spotifyTracks[1],
     });
     await settle();
     const card = target.querySelector(".release-card")!;
@@ -146,6 +146,12 @@ describe("ArtistPage", () => {
     card.querySelector<HTMLButtonElement>('.expanded-tracks button[aria-label="Play Física cuántica"]')!.click();
     await settle();
     expect(onPlayTrack).toHaveBeenLastCalledWith(spotifyTracks[1], spotifyTracks, 1);
+    const filter = card.querySelector<HTMLInputElement>('[aria-label="Filter loaded release tracks"]')!;
+    filter.value = "Física";
+    filter.dispatchEvent(new Event("input", { bubbles: true }));
+    await settle();
+    expect(card.querySelectorAll("li.current")).toHaveLength(1);
+    expect(card.querySelector("li.current")?.textContent).toContain("Física cuántica");
   });
 
   it("honors a Bandcamp preference ahead of an equally complete Spotify album", async () => {
