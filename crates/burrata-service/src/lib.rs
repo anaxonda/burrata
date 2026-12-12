@@ -37,6 +37,7 @@ pub mod shared;
 mod spec;
 pub mod support;
 pub mod tracks;
+pub mod ui_gaps;
 pub mod wait;
 pub mod youtube_host;
 

@@ -620,9 +620,19 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     rowDownloadFeedback = $state<Record<string, string>>({}),
     downloadRequest = 0;
   type NoticeExpiry = "transient" | "persistent";
-  type NoticeOwner = "playbackSkip" | "albumLookup" | "artistLookup" | "queueUndo" | null;
+  type NoticeOwner = "playbackSkip" | "albumMissing" | "albumLookup" | "artistLookup" | "queueUndo" | null;
   let noticeState = $state<{message: string; expiry: NoticeExpiry; owner: NoticeOwner}>({message: "", expiry: "transient", owner: null});
   const notice = $derived(noticeState.message);
+  let albumMissingSearch = $state("");
+  async function searchInsteadOfAlbum() {
+    const text = albumMissingSearch;
+    albumMissingSearch = "";
+    setNotice("");
+    if (!text) return;
+    rememberRoute();
+    query = text; searchRelease = null; automationSearch = null; catalogSearchRequest++;
+    await navigate("search", false);
+  }
   function setNotice(message: string, expiry: NoticeExpiry = "transient", owner: NoticeOwner = null) {
     noticeState = {message, expiry, owner};
   }
@@ -1547,9 +1557,13 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
         await call("open_external_url", { url: resolved.sourceAlbumUrl });
         return;
       }
-      setNotice(spotifyLookupError || resolved.reason || "No verified album was found for this track.");
+      const albumName = (target.album || track.album || "").trim(), artistName = albumLookupArtist(track).trim();
+      if (albumName && artistName) {
+        albumMissingSearch = `${artistName} ${albumName}`;
+        setNotice(`Couldn't find "${albumName}" by ${artistName}${spotifyLookupError ? `. ${spotifyLookupError}` : ""}`, "persistent", "albumMissing");
+      } else setNotice(`Couldn't find this album.${spotifyLookupError || resolved.reason ? ` ${spotifyLookupError || resolved.reason}` : ""}`);
     } catch (failure) {
-      if (stillOnSourceRoute()) setNotice(safePreviewError(failure));
+      if (stillOnSourceRoute()) setNotice(`Couldn't find this album. ${safePreviewError(failure)}`);
     } finally {
       if (request === trackAlbumLookupRequest) {
         activeAlbumRead = null;
@@ -10677,6 +10691,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
           <span>{notice}</span>
           {#if noticeState.owner === "playbackSkip" && skipNoticeNeedsYtDlp}<button type="button" disabled={ytUpdateBusy} onclick={() => void updateYoutubeSupportAndRetry(retrySkippedTrack)}>{ytUpdateLabel}</button>{/if}
           {#if noticeState.owner === "playbackSkip" && skippedFailureYouTubeQuery}<button type="button" onclick={() => void openRegularYouTubeSearch(skippedFailureYouTubeQuery)}>Choose a source</button>{/if}
+          {#if noticeState.owner === "albumMissing" && albumMissingSearch}<button type="button" onclick={() => void searchInsteadOfAlbum()}>Search instead</button>{/if}
           {#if noticeState.owner === "queueUndo" && queueUndoToken}<button type="button" onclick={() => void undoQueueReplacement()}>Undo</button>{/if}
           {#if noticeState.owner === "playbackSkip" && skippedFailureAnotherSource && !skippedFailureYouTubeQuery}<button type="button" class="choose-another-source" onclick={() => void openRegularYouTubeSearch(skippedFailureAnotherSource)}>Choose another source</button>{/if}
           {#if noticeState.owner === "playbackSkip" && skipNoticePlayAnyway}{@const choice = skipNoticePlayAnyway}<button type="button" disabled={playAnywayBusy} title={playAnywayDescription(choice.offer)} onclick={() => void playAnyway(choice.trackId, choice.offer, true)}>Play anyway</button>{/if}

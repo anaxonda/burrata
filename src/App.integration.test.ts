@@ -9180,6 +9180,83 @@ describe("saved recording navigation", () => {
     expect(mocks.call.mock.calls.some(([command]) => command === "get_release_tracks")).toBe(false);
   });
 
+  it("opens album and artist from a name-only radio song in web mode and says when the album is not found", async () => {
+    mocks.webPhone = true;
+    mocks.http = new HttpTransport({ fetch: async () => Response.json({ structuredContent: { result: {} } }) });
+    const { toolFor } = await import("./lib/http-commands");
+    radioStationState = [{ id: "main", name: "Main Mix", streamUrl: "https://radio.example/live", sourceUrl: "https://radio.example", provider: "radio_paradise", isCustom: false }];
+    const metadata = { stationId: "main", artist: "Natalie Merchant", title: "Thick As Thieves", album: "Ophelia", sourceUrl: "https://radio.example/live", metadataConfidence: "station-reported metadata" };
+    const originalCall = mocks.call.getMockImplementation()!;
+    const sent: Record<string, unknown>[] = [];
+    mocks.call.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+      if (command === "get_station_details") return { stationId: "main", history: [metadata], historyAvailable: true, note: "" };
+      if (command === "resolve_track_album") {
+        sent.push(toolFor(command)!.args!(args ?? {}));
+        return { status: "unavailable", reason: "" };
+      }
+      return originalCall(command, args);
+    });
+    try {
+      const instance = mount(App, { target: document.body });
+      unmountApp = () => { void unmount(instance); };
+      await settle();
+      [...document.querySelectorAll<HTMLButtonElement>(".radio-section .playlist-card")].find(button => button.textContent?.includes("Main Mix"))!.click();
+      await settle(); await settle();
+      const openMenu = async () => {
+        const row = [...document.querySelectorAll<HTMLElement>(".radio-page .track-list-viewport li")].find(item => item.textContent?.includes("Thick As Thieves"))!;
+        row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 300, clientY: 200 }));
+        await settle(); await settle();
+      };
+      await openMenu();
+      [...document.querySelectorAll<HTMLButtonElement>("dialog.track-menu button")].find(button => button.textContent?.trim() === "Find album")!.click();
+      await settle();
+      expect(sent[0]).toMatchObject({ track: { title: "Thick As Thieves", artist: "Natalie Merchant", album: "Ophelia" } });
+      expect(document.querySelector(".banner.notice")?.textContent).toContain('Couldn\'t find "Ophelia" by Natalie Merchant');
+      expect([...document.querySelectorAll<HTMLButtonElement>(".banner.notice button")].some(b => b.textContent?.trim() === "Search instead")).toBe(true);
+      await openMenu();
+      [...document.querySelectorAll<HTMLButtonElement>("dialog.track-menu button")].find(button => button.textContent?.includes("Open artist"))!.click();
+      await settle(); await settle();
+      expect(mocks.call.mock.calls.some(([command, args]) => command === "search_artists" && JSON.stringify(args).includes("Natalie Merchant"))).toBe(true);
+    } finally {
+      mocks.http = undefined;
+    }
+  });
+
+  it("opens the album from Track info in web mode through mapped tools only", async () => {
+    mocks.webPhone = true;
+    const http = new HttpTransport({ fetch: async () => Response.json({ structuredContent: { result: {} } }) });
+    mocks.http = http;
+    radioStationState = [{ id: "main", name: "Main Mix", streamUrl: "https://radio.example/live", sourceUrl: "https://radio.example", provider: "radio_paradise", isCustom: false }];
+    const metadata = { stationId: "main", artist: "Stromae", title: "Formidable", album: "Racine carrée", sourceUrl: "https://radio.example/live", metadataConfidence: "station-reported metadata" };
+    const originalCall = mocks.call.getMockImplementation()!;
+    mocks.call.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+      if (command === "get_station_details") return { stationId: "main", history: [metadata], historyAvailable: true, note: "" };
+      if (command === "resolve_track_album") return { status: "unavailable", reason: "" };
+      return originalCall(command, args);
+    });
+    try {
+      const instance = mount(App, { target: document.body });
+      unmountApp = () => { void unmount(instance); };
+      await settle();
+      [...document.querySelectorAll<HTMLButtonElement>(".radio-section .playlist-card")].find(button => button.textContent?.includes("Main Mix"))!.click();
+      await settle(); await settle();
+      const row = [...document.querySelectorAll<HTMLElement>(".radio-page .track-list-viewport li")].find(item => item.textContent?.includes("Formidable"))!;
+      row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 300, clientY: 200 }));
+      await settle(); await settle();
+      [...document.querySelectorAll<HTMLButtonElement>("dialog.track-menu button")].find(button => menuActionText(button) === "Track information")!.click();
+      await settle();
+      mocks.call.mockClear();
+      document.querySelector<HTMLButtonElement>(".playing-info .album-link")!.click();
+      await settle(); await settle();
+      const called = [...new Set(mocks.call.mock.calls.map(([name]) => String(name)))];
+      expect(called).toContain("resolve_track_album");
+      expect(called.filter(name => !http.supports(name))).toEqual([]);
+      expect(document.querySelector(".banner.notice")?.textContent).toContain('Couldn\'t find "Racine carrée" by Stromae');
+    } finally {
+      mocks.http = undefined;
+    }
+  });
+
   it("offers mpv only when available and uses local files before remote candidates", async () => {
     mpvStatusAvailable = true;
     const localTrack: Track = { ...savedTrack, localPath: "/music/saved.flac", localAvailability: "available" };
@@ -12654,7 +12731,7 @@ describe("native playback frontend", () => {
       if (command === "get_cached_track_album") return null;
       if (command === "resolve_track_album") {
         const mapping = toolFor(command)!;
-        expect(mapping.args!(args)).toEqual({ trackId: track.id, requestId: expect.any(String) });
+        expect(mapping.args!(args)).toMatchObject({ trackId: track.id, requestId: expect.any(String) });
         return { status: "resolved", destination: { release, artist } };
       }
       return original(command, args);

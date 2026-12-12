@@ -2566,33 +2566,7 @@ async fn catalog_search_verified_playback_links(
 ) -> Result<Vec<Option<String>>> {
     let store = state.store.clone();
     tokio::task::spawn_blocking(move || {
-        let settings = store
-            .playback_settings()
-            .map_err(|error| error.to_string())?;
-        let mut links = Vec::new();
-        for requested in tracks.into_iter().take(64) {
-            let link = (|| {
-                let video = playback_sources::exact_search_mapping(&store, &requested, &settings)?;
-                let saved = store.get_track(&requested.id).ok()??;
-                let level = settings.matching_level;
-                let requested_key =
-                    playback_sources::recognition_request_fingerprint(&requested, level)?;
-                if Some(requested_key)
-                    != playback_sources::recognition_request_fingerprint(&saved, level)
-                {
-                    return None;
-                }
-                if saved.local_path.is_some() || saved.asset_id.is_some() {
-                    return None;
-                }
-                store
-                    .playback_source_is_unambiguous(&saved.id, &video)
-                    .unwrap_or(false)
-                    .then_some(video)
-            })();
-            links.push(link);
-        }
-        Ok(links)
+        burrata_service::ui_gaps::verified_playback_links(&store, tracks)
     })
     .await
     .map_err(|error| error.to_string())?
@@ -2974,33 +2948,7 @@ async fn save_library_artist(
     state: State<'_, AppState>,
     entry: storage::library::LibraryEntity,
 ) -> Result<storage::library::LibraryEntity> {
-    if entry.provider.as_deref() == Some("spotify") {
-        if let Some(id) = entry.provider_id.as_deref() {
-            if let Some(mbid) =
-                artist_alias_discovery::cached_spotify_musicbrainz_artist(&state.store, id)
-            {
-                let _ = state.store.link_library_entities(
-                    "artist",
-                    "spotify",
-                    id,
-                    "musicbrainz",
-                    &mbid,
-                );
-            }
-            let _ = tokio::time::timeout(
-                std::time::Duration::from_secs(8),
-                state.artists.resolve_library_spotify_link("artist", id),
-            )
-            .await;
-        }
-    }
-    let store = state.store.clone();
-    tokio::task::spawn_blocking(move || {
-        let _permit = store.try_library_write()?;
-        store.save_library_artist(entry)
-    })
-    .await
-    .map_err(|e| e.to_string())?
+    burrata_service::ui_gaps::save_library_artist(&state.store, &state.artists, entry).await
 }
 
 #[tauri::command]
@@ -3021,23 +2969,15 @@ async fn save_library_album(
     tracks: Vec<Track>,
     expected_count: usize,
 ) -> Result<storage::library::LibraryEntity> {
-    if entry.provider.as_deref() == Some("spotify") {
-        if let Some(id) = entry.provider_id.as_deref() {
-            let _ = tokio::time::timeout(
-                std::time::Duration::from_secs(8),
-                state.artists.resolve_library_spotify_link("album", id),
-            )
-            .await;
-        }
-    }
-    let store = state.store.clone();
     let to_prepare = tracks.clone();
-    let saved = tokio::task::spawn_blocking(move || {
-        let _permit = store.try_library_write()?;
-        store.save_library_album(entry, tracks, expected_count)
-    })
-    .await
-    .map_err(|e| e.to_string())??;
+    let saved = burrata_service::ui_gaps::save_library_album(
+        &state.store,
+        &state.artists,
+        entry,
+        tracks,
+        expected_count,
+    )
+    .await?;
     source_preparation::schedule(state.acquisition.clone(), to_prepare);
     Ok(saved)
 }
@@ -4145,110 +4085,11 @@ async fn poll_search_source(
 }
 #[tauri::command]
 async fn inspect_youtube_source(state: State<'_, AppState>, url: String) -> Result<Candidate> {
-    let settings = state.store.settings()?;
-    let provider = if url::Url::parse(&url)
-        .ok()
-        .and_then(|u| u.host_str().map(str::to_owned))
-        .is_some_and(|h| h == "soundcloud.com" || h.ends_with(".soundcloud.com"))
-    {
-        "soundcloud"
-    } else {
-        "youtube"
-    };
-    acquisition::validate_source_url(&url, provider)?;
-    let source = youtube_music::inspect_url_with_runtime(
-        &url,
-        &settings.yt_dlp_path,
-        &settings.js_runtime_path,
-    )
-    .await?;
-    let chapters = source
-        .chapters
-        .iter()
-        .enumerate()
-        .filter_map(|(index, c)| {
-            let start = c["start_time"].as_f64()?;
-            let end = c["end_time"].as_f64()?;
-            let title = c["title"].as_str()?.trim();
-            if !start.is_finite()
-                || !end.is_finite()
-                || start < 0.0
-                || end <= start
-                || title.is_empty()
-                || source.duration_seconds.is_some_and(|d| end > d)
-            {
-                return None;
-            }
-            Some(Chapter {
-                id: format!("chapter-{index}-{}", start.to_bits()),
-                title: title.into(),
-                start_seconds: start,
-                end_seconds: end,
-                confidence: "source_metadata_unverified".into(),
-                suggested_track: None,
-                suggestion_confidence: None,
-            })
-        })
-        .collect::<Vec<_>>();
-    let mut inspected = Candidate {
-        id: format!("{provider}:{}", source.id),
-        provider: provider.into(),
-        url: url.clone(),
-        title: source.title.clone(),
-        uploader: source.channel.clone(),
-        artwork_url: source.thumbnail_url.clone(),
-        chapters: Some(chapters),
-        duration_seconds: source.duration_seconds,
-        permission: "unknown".into(),
-        confidence: "review".into(),
-        ..Candidate::default()
-    };
-    inspected.source_metadata = Some(serde_json::to_value(source).map_err(|e| e.to_string())?);
-    Ok(inspected)
+    burrata_service::ui_gaps::inspect_source(&state.store, &url).await
 }
 #[tauri::command]
-async fn enrich_search_result(state: State<'_, AppState>, mut track: Track) -> Result<Track> {
-    if !matches!(track.provider.as_str(), "youtube" | "soundcloud") {
-        return Ok(track);
-    }
-    let candidate = inspect_youtube_source(state.clone(), track.source_url.clone()).await?;
-    let source = candidate
-        .source_metadata
-        .as_ref()
-        .unwrap_or(&serde_json::Value::Null)
-        .clone();
-    if !track.provenance.is_object() {
-        track.provenance = serde_json::json!({});
-    }
-    let inferred = matches!(
-        track.provenance["artistSource"].as_str(),
-        Some("unknown" | "inferred_from_title")
-    );
-    if (track.artist.is_empty() || inferred)
-        && source["artist"].as_str().is_some_and(|s| !s.is_empty())
-    {
-        track.artist = source["artist"].as_str().unwrap().into();
-        track.provenance["artistSource"] = serde_json::json!("source_metadata");
-    }
-    if let Some(song) = source["song"].as_str().filter(|s| !s.is_empty()) {
-        track.title = song.into();
-    }
-    if track.album.is_none() {
-        track.album = source["album"].as_str().map(str::to_owned);
-    }
-    if track.genre.is_none() {
-        track.genre = source["sourceGenres"]
-            .as_array()
-            .and_then(|a| a.first())
-            .and_then(|v| v.as_str())
-            .map(str::to_owned);
-    }
-    track.duration_seconds = candidate.duration_seconds.or(track.duration_seconds);
-    track.artwork_url = candidate.artwork_url.clone().or(track.artwork_url);
-    track.provenance["sourceMetadata"] = source;
-    track.provenance["audioCandidate"] =
-        serde_json::to_value(candidate).map_err(|e| e.to_string())?;
-    state.store.cache_track(&track)
+async fn enrich_search_result(state: State<'_, AppState>, track: Track) -> Result<Track> {
+    burrata_service::ui_gaps::enrich_search_result(&state.store, track).await
 }
 #[tauri::command]
 async fn get_autotag_jobs(state: State<'_, AppState>) -> Result<Vec<autotag::AutoTagJob>> {

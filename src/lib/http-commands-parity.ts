@@ -33,6 +33,13 @@ const idOf = (track: unknown): string | undefined => (track as { id?: string } |
 /** The track sources `search_tracks` accepts (the app also names chart providers, which only the desktop searches). */
 const SEARCHABLE_TRACK_SOURCES = ["library", "musicbrainz", "youtube", "soundcloud", "bandcamp", "soulseek", "monochrome"];
 
+/**
+ * A listing the server may not have stored (a radio song): its id plus the visible names, so the server resolves a
+ * stored listing by id and otherwise looks the album up by artist, title and album.
+ */
+const LISTING_NAME_KEYS = ["provider", "title", "artist", "album", "version", "durationSeconds"] as const;
+const listingRef = (track: unknown): Args => ({ trackId: idOf(track), track: pickKeys(track, LISTING_NAME_KEYS) });
+
 /** The tool's page size limit (`MAX_PAGE`). */
 const MAX_PAGE = 100;
 
@@ -167,12 +174,12 @@ export const PARITY_COMMAND_TOOLS: Readonly<Record<string, ToolMapping>> = Objec
   ...Object.fromEntries(PARITY_EXACT_TOOLS.map(same)),
 
   // Send listing identities only. The server hydrates provenance and artist evidence.
-  get_cached_track_album: adapted("get_cached_track_album", (a) => ({ trackId: idOf(a.track) })),
-  get_lastfm_top_track_artwork: adapted("get_lastfm_top_track_artwork", (a) => ({ trackId: idOf(a.track) })),
-  remember_track_album_choice: adapted("remember_track_album_choice", (a) => ({ trackId: idOf(a.track), ...pickKeys(a, ["release"]) })),
-  resolve_recording_metadata: adapted("resolve_recording_metadata", (a) => ({ trackId: idOf(a.track), ...pickKeys(a, ["releaseRef", "recordingRef"]) })),
-  resolve_track_album: adapted("resolve_track_album", (a) => ({ trackId: idOf(a.track), ...pickKeys(a, ["requestId", "spotifyOnly"]) })),
-  verify_spotify_album_membership: adapted("verify_spotify_album_membership", (a) => ({ trackId: idOf(a.track), ...pickKeys(a, ["albumId", "requestId"]) })),
+  get_cached_track_album: adapted("get_cached_track_album", (a) => listingRef(a.track)),
+  get_lastfm_top_track_artwork: adapted("get_lastfm_top_track_artwork", (a) => ({ ...listingRef(a.track) })),
+  remember_track_album_choice: adapted("remember_track_album_choice", (a) => ({ ...listingRef(a.track), ...pickKeys(a, ["release"]) })),
+  resolve_recording_metadata: adapted("resolve_recording_metadata", (a) => ({ ...listingRef(a.track), ...pickKeys(a, ["releaseRef", "recordingRef"]) })),
+  resolve_track_album: adapted("resolve_track_album", (a) => ({ ...listingRef(a.track), ...pickKeys(a, ["requestId", "spotifyOnly"]) })),
+  verify_spotify_album_membership: adapted("verify_spotify_album_membership", (a) => ({ ...listingRef(a.track), ...pickKeys(a, ["albumId", "requestId"]) })),
   catalog_artist_corroborate: adapted("catalog_artist_corroborate", (a) => ({ ...pickKeys(a, ["provider", "requestId"]), seed: pickKeys(a.seed, ["artist"]) })),
   lookup_media_context: adapted("lookup_media_context", (a) => ({ request: a.request, confirmed: true })),
 

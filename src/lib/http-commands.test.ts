@@ -305,9 +305,20 @@ describe("web parity: every UI command is supported on the web or explicitly des
 describe("web parity adapters", () => {
   it("sends only server identities for album resolution and artist corroboration", () => {
     const track = { id: "listing", localPath: "/private", provenance: { albumBrowseId: "forged" } };
-    expect(toolFor("resolve_track_album")!.args!({ track, spotifyOnly: true })).toEqual({ trackId: "listing", spotifyOnly: true });
+    expect(toolFor("resolve_track_album")!.args!({ track, spotifyOnly: true })).toEqual({ trackId: "listing", track: {}, spotifyOnly: true });
     const seed = { artist, catalog: { externalUrls: ["https://example.test/forged"] } };
     expect(toolFor("catalog_artist_corroborate")!.args!({ seed, provider: "discogs" })).toEqual({ seed: { artist }, provider: "discogs" });
+  });
+
+  it("sends a radio song's visible names so the server can look its album up without a stored id", () => {
+    const radio = { id: "radio-1", provider: "radio_song", title: "Thick As Thieves", artist: "Natalie Merchant", album: "Ophelia", localPath: "/private", provenance: { x: 1 } };
+    const sent = toolFor("resolve_track_album")!.args!({ track: radio, requestId: "r" });
+    expect(sent).toEqual({ trackId: "radio-1", track: { provider: "radio_song", title: "Thick As Thieves", artist: "Natalie Merchant", album: "Ophelia" }, requestId: "r" });
+    expect(toolFor("get_cached_track_album")!.args!({ track: radio })).toMatchObject({ track: { album: "Ophelia" } });
+    expect(JSON.stringify(sent)).not.toContain("private");
+    // Name-only artist opening goes through the mapped catalog search tools.
+    expect(supportsOnWeb("search_artists")).toBe(true);
+    expect(supportsOnWeb("search_source")).toBe(true);
   });
 
   it("names the shown track for the lyrics tools and drops the app's file path and detection claim", () => {
