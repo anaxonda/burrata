@@ -1,7 +1,7 @@
 //! Album navigation resolves recording membership separately from display text.
 pub use burrata_core::album_membership::recording_member;
 use burrata_core::album_membership::{
-    album_artist, credit_names_match, joined_credit_parts, key, unstructured_credit_parts,
+    album_artist, credit_names_match, key, unstructured_credit_parts,
 };
 use burrata_core::models::Track;
 use burrata_providers::artists::{ArtistRef, ArtistReleasePage, ArtistReleaseRef};

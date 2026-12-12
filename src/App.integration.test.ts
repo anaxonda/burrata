@@ -23,7 +23,7 @@ vi.mock("./lib/api", () => ({
   call: mocks.call,
   listen: mocks.listen,
   desktop: () => mocks.isDesktop,
-  capabilities: () => ({ tauri: mocks.isDesktop && !mocks.webPhone, web: mocks.webPhone, fileDialogs: mocks.isDesktop, fileDrop: mocks.isDesktop, assetUrls: mocks.isDesktop, uiBridge: mocks.isDesktop }),
+  capabilities: () => ({ tauri: mocks.isDesktop && !mocks.webPhone, web: mocks.webPhone, webPlayback: mocks.webPhone, fileDialogs: mocks.isDesktop, fileDrop: mocks.isDesktop, assetUrls: mocks.isDesktop, uiBridge: mocks.isDesktop }),
   playable: (url: string) => url,
   supports: () => mocks.isDesktop,
 }));
