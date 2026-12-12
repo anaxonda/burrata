@@ -1560,7 +1560,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       const albumName = (target.album || track.album || "").trim(), artistName = albumLookupArtist(track).trim();
       if (albumName && artistName) {
         albumMissingSearch = `${artistName} ${albumName}`;
-        setNotice(`Couldn't find "${albumName}" by ${artistName}${spotifyLookupError ? `. ${spotifyLookupError}` : ""}`, "persistent", "albumMissing");
+        setNotice(`Couldn't find "${albumName}" by ${artistName}${spotifyLookupError || resolved.reason ? `. ${spotifyLookupError || resolved.reason}` : ""}`, "persistent", "albumMissing");
       } else setNotice(`Couldn't find this album.${spotifyLookupError || resolved.reason ? ` ${spotifyLookupError || resolved.reason}` : ""}`);
     } catch (failure) {
       if (stillOnSourceRoute()) setNotice(`Couldn't find this album. ${safePreviewError(failure)}`);

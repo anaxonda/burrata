@@ -345,26 +345,44 @@ async fn search_result_tools_resolve_server_ids_and_need_control() {
     let track = h.save_track("gap");
     // A read-only token cannot change dispositions or start preparation.
     for (tool, args) in [
-        ("set_disposition", json!({"trackId":track.id,"value":"shortlist"})),
-        ("prepare_search_result_sources", json!({"trackIds":[track.id]})),
+        (
+            "set_disposition",
+            json!({"trackId":track.id,"value":"shortlist"}),
+        ),
+        (
+            "prepare_search_result_sources",
+            json!({"trackIds":[track.id]}),
+        ),
         ("remove_library_entity_save", json!({"id":"artist:x"})),
     ] {
-        assert_eq!(h.read_only(tool, args).await.unwrap_err(), "TOKEN_SCOPE_DENIED", "{tool}");
+        assert_eq!(
+            h.read_only(tool, args).await.unwrap_err(),
+            "TOKEN_SCOPE_DENIED",
+            "{tool}"
+        );
     }
-    h.full("set_disposition", json!({"trackId":track.id,"value":"shortlist"}))
-        .await
-        .unwrap();
+    h.full(
+        "set_disposition",
+        json!({"trackId":track.id,"value":"shortlist"}),
+    )
+    .await
+    .unwrap();
     h.full("set_disposition", json!({"trackId":track.id}))
         .await
         .unwrap();
     assert_eq!(
-        h.full("set_disposition", json!({"trackId":"missing"})).await.unwrap_err(),
+        h.full("set_disposition", json!({"trackId":"missing"}))
+            .await
+            .unwrap_err(),
         "NOT_FOUND"
     );
     assert_eq!(
-        h.full("prepare_search_result_sources", json!({"trackIds":["missing"]}))
-            .await
-            .unwrap_err(),
+        h.full(
+            "prepare_search_result_sources",
+            json!({"trackIds":["missing"]})
+        )
+        .await
+        .unwrap_err(),
         "NOT_FOUND"
     );
     let none = h
@@ -379,10 +397,15 @@ async fn search_result_tools_resolve_server_ids_and_need_control() {
 async fn library_artist_save_round_trips_and_album_save_needs_saved_tracks() {
     let h = Harness::start().await;
     let entry = json!({"id":"","kind":"artist","name":"Gap Band","provider":"musicbrainz","providerId":"5b11f4ce-a62d-471e-81fc-a69a8278c7da"});
-    let saved = h.full("save_library_artist", json!({"entry":entry})).await.unwrap();
+    let saved = h
+        .full("save_library_artist", json!({"entry":entry}))
+        .await
+        .unwrap();
     let id = saved["id"].as_str().unwrap().to_owned();
     assert_eq!(saved["name"], json!("Gap Band"));
-    h.full("remove_library_entity_save", json!({"id":id})).await.unwrap();
+    h.full("remove_library_entity_save", json!({"id":id}))
+        .await
+        .unwrap();
     assert_eq!(
         h.full(
             "save_library_album",
@@ -402,6 +425,8 @@ async fn radio_song_album_lookup_uses_the_visible_names() {
     let stored = Track {
         id: "radio_song:stromae-formidable".into(),
         provider: "radio_song".into(),
+        provider_id: "stromae-formidable".into(),
+        source_url: "https://radio.example/live".into(),
         title: "Formidable".into(),
         artist: "Stromae".into(),
         ..Default::default()
@@ -420,9 +445,12 @@ async fn radio_song_album_lookup_uses_the_visible_names() {
         }
     }
     assert_eq!(
-        h.read_only("resolve_track_album", json!({"trackId":"radio_song:unknown"}))
-            .await
-            .unwrap_err(),
+        h.read_only(
+            "resolve_track_album",
+            json!({"trackId":"radio_song:unknown"})
+        )
+        .await
+        .unwrap_err(),
         "NOT_FOUND"
     );
     h.daemon.shutdown().await;

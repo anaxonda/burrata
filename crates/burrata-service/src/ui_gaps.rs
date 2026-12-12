@@ -23,9 +23,12 @@ pub async fn inspect_source(store: &Store, url: &str) -> Result<Candidate, Strin
         "youtube"
     };
     burrata_core::source_url::validate_source_url(url, provider)?;
-    let source =
-        youtube_music::inspect_url_with_runtime(url, &settings.yt_dlp_path, &settings.js_runtime_path)
-            .await?;
+    let source = youtube_music::inspect_url_with_runtime(
+        url,
+        &settings.yt_dlp_path,
+        &settings.js_runtime_path,
+    )
+    .await?;
     let chapters = source
         .chapters
         .iter()
@@ -122,14 +125,17 @@ pub fn verified_playback_links(
     store: &Store,
     tracks: Vec<Track>,
 ) -> Result<Vec<Option<String>>, String> {
-    let settings = store.playback_settings().map_err(|error| error.to_string())?;
+    let settings = store
+        .playback_settings()
+        .map_err(|error| error.to_string())?;
     let mut links = Vec::new();
     for requested in tracks.into_iter().take(64) {
         let link = (|| {
             let video = playback_sources::exact_search_mapping(store, &requested, &settings)?;
             let saved = store.get_track(&requested.id).ok()??;
             let level = settings.matching_level;
-            let requested_key = playback_sources::recognition_request_fingerprint(&requested, level)?;
+            let requested_key =
+                playback_sources::recognition_request_fingerprint(&requested, level)?;
             if Some(requested_key)
                 != playback_sources::recognition_request_fingerprint(&saved, level)
             {

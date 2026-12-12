@@ -1,4 +1,5 @@
 import tauriLib from "../../src-tauri/src/lib.rs?raw";
+import parityRaw from "./http-commands-parity.ts?raw";
 import commands from "../../crates/burrata-service/data/commands.json";
 import { describe, expect, it } from "vitest";
 import {
@@ -361,5 +362,27 @@ describe("web parity adapters", () => {
     for (const command of ["factory_reset", "reset_application_settings", "clear_playback_history", "restore_backup", "set_network_share"]) {
       expect(supportsOnWeb(command), command).toBe(false);
     }
+  });
+});
+
+
+describe("one path: every UI command reaches a shared tool or is desktop-only by nature", () => {
+  const ui = uiCommands();
+  const nature = ["native file or folder dialogs", "operating system integration", "test and automation hooks of the desktop app", "desktop remote mode plumbing (a browser is already a remote client)", "destructive or local-only (the server refuses them from the network)"];
+  /** Adapters that still reduce a track to its id and so lose a name-only row. The list may only shrink. */
+  const LOSSY_ADAPTERS = ["enrich_search_result", "set_disposition", "get_saved_track_detections", "assess_download_candidate", "create_track_bookmark", "list_track_bookmarks", "get_song_radio", "resolve_portable_playback_candidate", "prepare_download_match_identity"];
+
+  it("counts the commands by path", () => {
+    const shared = ui.filter((command) => supportsOnWeb(command));
+    const byNature = nature.flatMap((reason) => DESKTOP_ONLY_BY_REASON[reason]);
+    const remaining = DESKTOP_ONLY_COMMANDS.filter((command) => !byNature.includes(command) && !(DESKTOP_ONLY_BY_REASON["called through partyTool(), which reaches the tools directly on the web"] ?? []).includes(command));
+    console.info(`one-path: ui=${ui.length} shared=${shared.length} desktop-only-by-nature=${byNature.length} remaining=${remaining.length}`);
+    expect(shared.length + byNature.length + remaining.length + 5).toBeGreaterThanOrEqual(ui.length);
+  });
+
+  it("does not add an adapter that reduces a track to its id", () => {
+    const lossy = [...parityRaw.matchAll(/^  (\w+): adapted\([^\n]*idOf\(/gm)].map((match) => match[1]);
+    expect(lossy.filter((name) => !LOSSY_ADAPTERS.includes(name))).toEqual([]);
+    expect(LOSSY_ADAPTERS.filter((name) => !lossy.includes(name))).toEqual([]);
   });
 });

@@ -57,7 +57,9 @@ async fn blocking<T: Send + 'static>(
 }
 
 fn saved_tracks(ctx: &ServiceCtx, ids: &[String]) -> Result<Vec<Track>, CommandError> {
-    ids.iter().map(|id| required_track(&ctx.store, id)).collect()
+    ids.iter()
+        .map(|id| required_track(&ctx.store, id))
+        .collect()
 }
 
 pub(super) fn call<'a>(
@@ -78,7 +80,8 @@ async fn run(ctx: &ServiceCtx, name: &str, a: Value) -> Result<Value, CommandErr
             let names = string_array(&a, "artistNames", MAX_ROWS)?;
             let tracks: Vec<Track> = decode(&a, "sourceTracks")?;
             let store = ctx.store.clone();
-            let matches = blocking(move || store.match_artist_playback_sources(&names, &tracks)).await?;
+            let matches =
+                blocking(move || store.match_artist_playback_sources(&names, &tracks)).await?;
             Ok(json!(matches))
         }
         "list_artist_local_assets_page" => {
@@ -106,7 +109,9 @@ async fn run(ctx: &ServiceCtx, name: &str, a: Value) -> Result<Value, CommandErr
                 )
             })
             .await?;
-            Ok(json!({"items": items, "total": total, "limit": limit.clamp(1, 200), "offset": offset, "sortAvailability": sort_availability}))
+            Ok(
+                json!({"items": items, "total": total, "limit": limit.clamp(1, 200), "offset": offset, "sortAvailability": sort_availability}),
+            )
         }
         "list_release_owned_tracks" => {
             let provider = str_arg(&a, "provider", 64)?;
@@ -114,7 +119,8 @@ async fn run(ctx: &ServiceCtx, name: &str, a: Value) -> Result<Value, CommandErr
             let listings = string_array(&a, "listingIds", 1000)?;
             let store = ctx.store.clone();
             let owned =
-                blocking(move || store.release_owned_listings(&provider, &release, &listings)).await?;
+                blocking(move || store.release_owned_listings(&provider, &release, &listings))
+                    .await?;
             Ok(json!(owned))
         }
         "catalog_search_verified_playback_links" => {
@@ -123,11 +129,15 @@ async fn run(ctx: &ServiceCtx, name: &str, a: Value) -> Result<Value, CommandErr
                 return Err(invalid("At most 64 tracks"));
             }
             let store = ctx.store.clone();
-            Ok(json!(blocking(move || ui_gaps::verified_playback_links(&store, tracks)).await?))
+            Ok(json!(
+                blocking(move || ui_gaps::verified_playback_links(&store, tracks)).await?
+            ))
         }
         "inspect_youtube_source" => {
             let url = str_arg(&a, "url", 2048)?;
-            Ok(json!(ui_gaps::inspect_source(&ctx.store, &url).await.map_err(failed)?))
+            Ok(json!(ui_gaps::inspect_source(&ctx.store, &url)
+                .await
+                .map_err(failed)?))
         }
         "load_youtube_video_description" => {
             let video_id = str_arg(&a, "videoId", 32)?;
@@ -144,37 +154,50 @@ async fn run(ctx: &ServiceCtx, name: &str, a: Value) -> Result<Value, CommandErr
                     (None, receiver)
                 }
             };
-            let description =
-                burrata_providers::acquisition::read_youtube_video_description(&video_id, &settings, receiver)
-                    .await;
+            let description = burrata_providers::acquisition::read_youtube_video_description(
+                &video_id, &settings, receiver,
+            )
+            .await;
             drop(guard);
             Ok(json!(description))
         }
         "enrich_search_result" => {
             let track = required_track(&ctx.store, &str_arg(&a, "trackId", 512)?)?;
-            Ok(json!(ui_gaps::enrich_search_result(&ctx.store, track).await.map_err(failed)?))
+            Ok(json!(ui_gaps::enrich_search_result(&ctx.store, track)
+                .await
+                .map_err(failed)?))
         }
         "prepare_search_result_sources" => {
             let ids = string_array(&a, "trackIds", MAX_ROWS)?;
             let tracks = saved_tracks(ctx, &ids)?;
-            let queued = burrata_providers::search_result_preparation::schedule(ctx.acquisition.clone(), tracks);
+            let queued = burrata_providers::search_result_preparation::schedule(
+                ctx.acquisition.clone(),
+                tracks,
+            );
             Ok(json!({"scheduled": queued}))
         }
         "set_disposition" => {
             let track = required_track(&ctx.store, &str_arg(&a, "trackId", 512)?)?;
             let value = optional_str_arg(&a, "value", 16)?;
-            if value.as_deref().is_some_and(|v| !matches!(v, "shortlist" | "reject")) {
+            if value
+                .as_deref()
+                .is_some_and(|v| !matches!(v, "shortlist" | "reject"))
+            {
                 return Err(invalid("value must be shortlist, reject or null"));
             }
             let _guard = ctx.mutations.lock().await;
-            ctx.store.set_disposition(&track, value.as_deref()).map_err(failed)?;
+            ctx.store
+                .set_disposition(&track, value.as_deref())
+                .map_err(failed)?;
             ctx.notify_library();
             Ok(json!({"trackId": track.id, "value": value}))
         }
         "save_library_artist" => {
             let entry: LibraryEntity = decode(&a, "entry")?;
             let _guard = ctx.mutations.lock().await;
-            let saved = ui_gaps::save_library_artist(&ctx.store, &ctx.artists, entry).await.map_err(failed)?;
+            let saved = ui_gaps::save_library_artist(&ctx.store, &ctx.artists, entry)
+                .await
+                .map_err(failed)?;
             ctx.notify_library();
             Ok(json!(saved))
         }
@@ -184,10 +207,15 @@ async fn run(ctx: &ServiceCtx, name: &str, a: Value) -> Result<Value, CommandErr
             let expected = usize_arg(&a, "expectedCount", 1000)?.unwrap_or(ids.len());
             let tracks = saved_tracks(ctx, &ids)?;
             let _guard = ctx.mutations.lock().await;
-            let saved =
-                ui_gaps::save_library_album(&ctx.store, &ctx.artists, entry, tracks.clone(), expected)
-                    .await
-                    .map_err(failed)?;
+            let saved = ui_gaps::save_library_album(
+                &ctx.store,
+                &ctx.artists,
+                entry,
+                tracks.clone(),
+                expected,
+            )
+            .await
+            .map_err(failed)?;
             burrata_providers::source_preparation::schedule(ctx.acquisition.clone(), tracks);
             ctx.notify_library();
             Ok(json!(saved))
@@ -206,9 +234,17 @@ async fn run(ctx: &ServiceCtx, name: &str, a: Value) -> Result<Value, CommandErr
         }
         "get_autotag_settings" => autotag(ctx)?.settings().map_err(failed),
         "save_autotag_settings" => {
-            let enabled = a.get("enabled").and_then(Value::as_bool).ok_or_else(|| invalid("enabled must be a boolean"))?;
-            let fallback = a.get("shazamFallback").and_then(Value::as_bool).ok_or_else(|| invalid("shazamFallback must be a boolean"))?;
-            autotag(ctx)?.save_settings(enabled, fallback).map_err(failed)
+            let enabled = a
+                .get("enabled")
+                .and_then(Value::as_bool)
+                .ok_or_else(|| invalid("enabled must be a boolean"))?;
+            let fallback = a
+                .get("shazamFallback")
+                .and_then(Value::as_bool)
+                .ok_or_else(|| invalid("shazamFallback must be a boolean"))?;
+            autotag(ctx)?
+                .save_settings(enabled, fallback)
+                .map_err(failed)
         }
         "remote_playlist_connection_status" => {
             let provider = str_arg(&a, "provider", 32)?;
@@ -219,7 +255,10 @@ async fn run(ctx: &ServiceCtx, name: &str, a: Value) -> Result<Value, CommandErr
             let status = service.connection_status(&provider).await.map_err(failed)?;
             serde_json::to_value(status).map_err(failed)
         }
-        _ => Err(CommandError::new(ErrorCode::UnknownTool, format!("Unknown tool: {name}"))),
+        _ => Err(CommandError::new(
+            ErrorCode::UnknownTool,
+            format!("Unknown tool: {name}"),
+        )),
     }
 }
 
@@ -228,4 +267,3 @@ fn autotag(ctx: &ServiceCtx) -> Result<Arc<dyn crate::AutoTagHost>, CommandError
         .clone()
         .ok_or_else(|| CommandError::failed("Autotag manager is not configured"))
 }
-

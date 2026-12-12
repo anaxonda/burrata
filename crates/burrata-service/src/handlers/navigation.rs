@@ -51,12 +51,19 @@ fn listing(
     store: &burrata_store::storage::Store,
     a: &Value,
 ) -> Result<burrata_core::models::Track, CommandError> {
-    let id = a.get("trackId").and_then(Value::as_str).filter(|id| !id.is_empty());
+    let id = a
+        .get("trackId")
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty());
     if let Some(id) = id {
         match required_track(store, id) {
             Ok(mut track) => {
                 // A radio song is stored from the station feed, which may lack the album the client shows.
-                if track.album.as_deref().is_none_or(|album| album.trim().is_empty()) {
+                if track
+                    .album
+                    .as_deref()
+                    .is_none_or(|album| album.trim().is_empty())
+                {
                     track.album = a
                         .pointer("/track/album")
                         .and_then(Value::as_str)
@@ -81,7 +88,9 @@ fn listing(
             .filter(|v| !v.is_empty())
     };
     let (Some(title), Some(artist)) = (text("title"), text("artist")) else {
-        return Err(CommandError::invalid_argument("track needs a title and an artist"));
+        return Err(CommandError::invalid_argument(
+            "track needs a title and an artist",
+        ));
     };
     let provider = if named.get("provider").and_then(Value::as_str) == Some("radio_song") {
         "radio_song"
@@ -89,13 +98,19 @@ fn listing(
         "unknown"
     };
     Ok(burrata_core::models::Track {
-        id: format!("transient:{}", burrata_core::matching::normalize(&format!("{artist} {title}")).replace(' ', "-")),
+        id: format!(
+            "transient:{}",
+            burrata_core::matching::normalize(&format!("{artist} {title}")).replace(' ', "-")
+        ),
         provider: provider.into(),
         title,
         artist,
         album: text("album"),
         version: text("version"),
-        duration_seconds: named.get("durationSeconds").and_then(Value::as_f64).filter(|d| d.is_finite() && *d > 0.0),
+        duration_seconds: named
+            .get("durationSeconds")
+            .and_then(Value::as_f64)
+            .filter(|d| d.is_finite() && *d > 0.0),
         ..Default::default()
     })
 }
