@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-migrate-radio-songs"
+description = "Enables the migrate_radio_songs command without any pre-configured scope."
+commands.allow = ["migrate_radio_songs"]
+
+[[permission]]
+identifier = "deny-migrate-radio-songs"
+description = "Denies the migrate_radio_songs command without any pre-configured scope."
+commands.deny = ["migrate_radio_songs"]
