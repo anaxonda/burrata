@@ -206,9 +206,9 @@ export const PARITY_COMMAND_TOOLS: Readonly<Record<string, ToolMapping>> = Objec
   // --- autotag and analysis reads: the tools page their lists at 100 and wrap them in `{items}` ---
   get_autotag_jobs: adapted("get_autotag_status", () => ({ limit: MAX_PAGE }), field("items")),
   get_analysis_status: adapted("analysis_status", () => ({ limit: MAX_PAGE }), field("items")),
-  review_autotag_candidate: adapted("review_autotag_candidate", (a) => pickKeys(a, ["assetId", "providerId"]), field("job")),
-  apply_autotag_review: adapted("apply_autotag_review", (a) => ({ assetId: a.assetId, fieldKeys: a.fieldKeys ?? [] })),
-  apply_recognition_review: adapted("review_recognition", (a) => ({ assetId: a.assetId, fieldKeys: a.fieldKeys ?? [] })),
+  review_autotag_candidate: resultOnly("review_autotag_candidate", field("job")),
+  apply_autotag_review: exact("apply_autotag_review"),
+  apply_recognition_review: exact("review_recognition"),
 
   // --- imports, playlist sync and download assessment ---
   request_browser_import: resultOnly("request_browser_import", field("requestId")),
@@ -286,13 +286,14 @@ export const PARITY_COMMAND_TOOLS: Readonly<Record<string, ToolMapping>> = Objec
   // --- YouTube support (owner) ---
   youtube_support_status: exact("get_youtube_support_status"),
   youtube_support_check: exact("check_youtube_support_update"),
-  youtube_support_update: adapted("update_youtube_support", (a) => pickKeys(a, ["channel"])),
+  youtube_support_update: exact("update_youtube_support"),
   youtube_support_rollback: exact("rollback_youtube_support"),
   youtube_support_set_auto_update: exact("set_youtube_support_auto_update"),
   youtube_support_diagnose: exact("diagnose_youtube_support"),
 
   // --- music folders: the owner registers, scans and imports by root id (host paths never come back) ---
-  add_directory_browser_root: adapted("add_directory_root", (a) => pickKeys(a, ["path"]), (r) => ({ ...((r as { root?: object })?.root ?? {}), path: "" })),
+  // The server does not echo host paths back; the row carries an empty one.
+  add_directory_browser_root: resultOnly("add_directory_root", (r) => ({ ...((r as { root?: object })?.root ?? {}), path: "" })),
   remove_directory_browser_root: exact("remove_directory_root"),
   start_directory_browser_scan: exact("start_directory_scan"),
   get_directory_browser_scan: exact("get_directory_scan"),
