@@ -308,7 +308,7 @@ fn prune_orphan_entry_notes(conn: &Connection) -> Result<usize> {
 
 pub(super) fn like_pattern(query: &str) -> String {
     let mut pattern = String::from("%");
-    for c in query.to_lowercase().chars() {
+    for c in burrata_core::text_fold::search_fold(query).chars() {
         if matches!(c, '%' | '_' | '\\') {
             pattern.push('\\');
         }
@@ -542,7 +542,7 @@ impl Store {
         let conn = self.lock_connection()?;
         prune_orphan_entry_notes(&conn)?;
         let filter =
-            "(?1 IS NULL OR target_kind=?1) AND (?2 IS NULL OR lower(body) LIKE ?2 ESCAPE '\\' OR lower(target_label) LIKE ?2 ESCAPE '\\')";
+            "(?1 IS NULL OR target_kind=?1) AND (?2 IS NULL OR search_fold(body) LIKE ?2 ESCAPE '\\' OR search_fold(target_label) LIKE ?2 ESCAPE '\\')";
         let total: i64 = conn
             .query_row(
                 &format!("SELECT COUNT(*) FROM notes WHERE {filter}"),
@@ -739,6 +739,31 @@ mod tests {
         let long = "x".repeat(MAX_NOTE_BODY_CHARS + 50);
         let clipped = store.set_note("track", "long", "", &long, None).unwrap();
         assert_eq!(clipped.body.chars().count(), MAX_NOTE_BODY_CHARS);
+    }
+
+    #[test]
+    fn note_text_filter_folds_accents_both_ways() {
+        let (_dir, store) = store();
+        store
+            .set_note("artist", "a", "Rosalía", "Loved Beyoncé live", None)
+            .unwrap();
+        for query in ["beyonce", "Beyoncé", "BEYONCE", "rosalia"] {
+            assert_eq!(
+                store.list_notes(None, Some(query), 50, 0).unwrap().total,
+                1,
+                "{query}"
+            );
+        }
+        store
+            .set_note("artist", "b", "", "plain beyonce note", None)
+            .unwrap();
+        assert_eq!(
+            store
+                .list_notes(None, Some("beyoncé"), 50, 0)
+                .unwrap()
+                .total,
+            2
+        );
     }
 
     #[test]

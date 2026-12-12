@@ -89,6 +89,11 @@ Format: `- [area] problem → proposed fix (found by, date)`
 - [android] Remote client mode loads the other server's own UI in the WebView with a pinned certificate → a first-class `remote_servers` registry (name, address, fingerprint) readable by the UI instead of a native bridge (found by claude android-a2, 2026-12-11)
 - [tools] There was no list of which tools a host supports → `crates/burrata-daemon/tests/android_tool_parity.json` is the ledger for the Android daemon; expose it as `get_capabilities.tools` (found by claude android-a2, 2026-12-11)
 
+- [discovery] Aggregate search has only a fixed 60 s per-source deadline and no per-source typed outcome beyond warning text (status inferred from "timed out") → return typed per-source outcomes (ok|timeout|error) from the provider layer instead of parsing warnings (found by claude search-fixes, 2026-12-11)
+- [search] `search_source` (web/desktop) accepts `uploaded` but `search_tracks` does not; `discover_music`/CLI `search --uploaded` now do → add `uploaded` to `search_tracks` and an ID-only `youtube_upload_dates` read tool so clients can fetch exact dates after first paint (found by claude search-fixes, 2026-12-11)
+- [playlists] `move_playlist_entry` replay safety needs a client-held digest (`expectedDigest`); `get_playlist` does not return `orderDigest` → return `orderDigest` from `get_playlist` and have the CLI auto-fill `--expect-digest` from a preceding read (found by claude search-fixes, 2026-12-11)
+- [notes] Note/bookmark text filters were accent-sensitive; no tool reports which fold revision a filter used → expose the search fold revision in `get_library_stats` (found by claude search-fixes, 2026-12-11)
+
 ## Done
 
 - [queue] A page snapshot cannot identify the occurrences inserted during concurrent edits → return queuedEntryIds in request order from the engine mutation (found by codex party-fixes, 2026-12-11)

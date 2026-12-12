@@ -134,6 +134,7 @@ struct AudioPageCursor {
 
 fn is_single_youtube_video_search(request: &DiscoveryRequest, source_id: &str) -> bool {
     request.exact_video_url
+        && !youtube_upload_filter_active(request)
         && source_id == "youtube"
         && request.source_ids.as_slice() == ["youtube"]
         && request.cursor.is_none()
@@ -145,6 +146,30 @@ fn is_single_youtube_video_search(request: &DiscoveryRequest, source_id: &str) -
             .all(|kind| matches!(kind.as_str(), "video" | "set"))
 }
 
+/// True when the request carries a recognised YouTube "uploaded since" window.
+/// Only the raw YouTube search honours it server-side; the YouTube Music lane
+/// cannot, so an active window routes track intent through the raw lane.
+fn youtube_upload_filter_active(request: &DiscoveryRequest) -> bool {
+    request
+        .uploaded
+        .as_deref()
+        .is_some_and(|value| crate::youtube_upload_date::upload_filter_param(value).is_some())
+}
+
+/// Kind of a raw YouTube search row: a windowed Tracks-only request maps the
+/// server-filtered uploads to playable track rows; everything else stays video.
+fn youtube_raw_row_kind(
+    upload_filtered: bool,
+    wants_track: bool,
+    wants_video: bool,
+) -> &'static str {
+    if upload_filtered && wants_track && !wants_video {
+        "track"
+    } else {
+        "video"
+    }
+}
+
 fn should_search_youtube_music(
     source_id: &str,
     wants_track: bool,
@@ -152,9 +177,11 @@ fn should_search_youtube_music(
     audio_offset: Option<usize>,
     music_continuation: Option<&crate::youtube_music::YouTubeMusicContinuation>,
     music_searched: bool,
+    upload_filtered: bool,
 ) -> bool {
     source_id == "youtube"
         && wants_track
+        && !upload_filtered
         && !remote_page_continuation
         && (audio_offset.is_none() || music_continuation.is_some())
         && (!music_searched || music_continuation.is_some())
@@ -1454,6 +1481,9 @@ impl DiscoveryService {
                 // a single, confirmed URL row ahead of ordinary search.
                 // The exact lookup shares the existing cancellable provider
                 // read future, and all misses fall through to current search.
+                let upload_filtered = youtube_upload_filter_active(&request);
+                // The exact-URL shortcut cannot honour an upload window, so an
+                // active window always takes the filtered search path.
                 if is_single_youtube_video_search(&request, source_id) {
                     if let Some(track) = self
                         .acquisition
@@ -1472,8 +1502,9 @@ impl DiscoveryService {
                     .cursor
                     .as_deref()
                     .is_some_and(|cursor| cursor.starts_with("rp1:"));
-                let should_search_raw =
-                    (source_id == "youtube" && wants_video) || source_id == "soundcloud";
+                let should_search_raw = (source_id == "youtube"
+                    && (wants_video || (wants_track && upload_filtered)))
+                    || source_id == "soundcloud";
                 let audio_page_offset = audio_offset.unwrap_or(0);
                 let audio_page_limit = limit
                     .min(30)
@@ -1507,6 +1538,7 @@ impl DiscoveryService {
                     audio_offset,
                     music_continuation.as_ref(),
                     music_searched,
+                    upload_filtered,
                 );
                 let music_search = async {
                     if should_search_music {
@@ -1550,7 +1582,10 @@ impl DiscoveryService {
                 for t in rows {
                     let mut row = track_result(source_id, t);
                     if source_id == "youtube" {
-                        row.kind = "video".into();
+                        // A windowed Tracks-only request maps the
+                        // server-filtered uploads to playable track rows.
+                        row.kind =
+                            youtube_raw_row_kind(upload_filtered, wants_track, wants_video).into();
                     } else if kind_ok(&request, "video") && !kind_ok(&request, "track") {
                         row.kind = "video".into();
                     }
@@ -1804,6 +1839,18 @@ impl DiscoveryService {
     /// MCP-facing aggregate API; each source is isolated so a failing provider
     /// produces its own warning page while other configured sources complete.
     pub async fn async_shared_search(&self, request: DiscoveryRequest) -> Vec<DiscoveryPage> {
+        self.async_shared_search_with_deadline(request, SHARED_SEARCH_SOURCE_DEADLINE)
+            .await
+    }
+
+    /// As `async_shared_search`, with each source bounded by `deadline`. A source
+    /// that errors or stalls yields a page that is marked incomplete, so a failed
+    /// source never reads as an empty-but-complete one.
+    pub async fn async_shared_search_with_deadline(
+        &self,
+        request: DiscoveryRequest,
+        deadline: std::time::Duration,
+    ) -> Vec<DiscoveryPage> {
         let remote = self.remote_service();
         let sources = if request.source_ids.is_empty() {
             source_registry_with_remote(&self.connections, remote.as_deref())
@@ -1821,11 +1868,17 @@ impl DiscoveryService {
         } else {
             request.source_ids.clone()
         };
-        let pages = futures_util::future::join_all(
-            sources
-                .iter()
-                .map(|source| self.search_source(request.clone(), source)),
-        )
+        let request_ref = &request;
+        let pages = futures_util::future::join_all(sources.iter().map(|source| async move {
+            tokio::time::timeout(deadline, self.search_source(request_ref.clone(), source))
+                .await
+                .unwrap_or_else(|_| {
+                    Err(format!(
+                        "{source} search timed out after {} seconds",
+                        deadline.as_secs().max(1)
+                    ))
+                })
+        }))
         .await;
         pages
             .into_iter()
@@ -1835,14 +1888,17 @@ impl DiscoveryService {
                     source_id: source,
                     results: vec![],
                     next_cursor: None,
-                    complete: true,
-                    progress: None,
+                    complete: false,
+                    progress: Some("Partial results: this source failed".into()),
                     warnings: vec![error],
                 })
             })
             .collect()
     }
 }
+/// Upper bound for one source inside the aggregate (MCP/CLI) search.
+const SHARED_SEARCH_SOURCE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(60);
+
 fn kind_ok(req: &DiscoveryRequest, k: &str) -> bool {
     req.kinds.is_empty() || req.kinds.iter().any(|x| x == k)
 }
@@ -2305,6 +2361,64 @@ mod tests {
             .progress
             .as_deref()
             .is_some_and(|progress| progress.contains("limited set of matches")));
+    }
+
+    #[tokio::test]
+    async fn shared_search_marks_failed_and_stalled_sources_incomplete() {
+        use axum::{routing::get, Router};
+        async fn stall() -> axum::Json<serde_json::Value> {
+            tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+            axum::Json(json!({"items": []}))
+        }
+        let app = Router::new().route("/search/tracks", get(stall));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let store =
+            Arc::new(crate::test_support::open_store(std::path::Path::new(":memory:")).unwrap());
+        let connections = Arc::new(ConnectionManager::new(store.clone()));
+        let acquisition = Arc::new(
+            crate::acquisition::AcquisitionManager::new_for_playback_test(
+                store.clone(),
+                connections.clone(),
+            ),
+        );
+        let service = DiscoveryService::new(
+            Arc::new(ArtistService::new(store.clone()).unwrap()),
+            acquisition,
+            store.clone(),
+            connections,
+        );
+        *service.monochrome_test_base.write().unwrap() = Some(base);
+        let started = std::time::Instant::now();
+        let pages = service
+            .async_shared_search_with_deadline(
+                DiscoveryRequest {
+                    query: "Fixture Song".into(),
+                    source_ids: vec!["monochrome".into(), "not-a-source".into()],
+                    kinds: vec!["track".into()],
+                    cursor: None,
+                    limit: Some(10),
+                    isrc: None,
+                    exact_video_url: false,
+                    uploaded: None,
+                },
+                std::time::Duration::from_millis(300),
+            )
+            .await;
+        server.abort();
+        assert!(started.elapsed() < std::time::Duration::from_secs(10));
+        assert_eq!(pages.len(), 2);
+        for page in &pages {
+            assert!(
+                !page.complete,
+                "{}: failed source must be incomplete",
+                page.source_id
+            );
+            assert!(page.results.is_empty());
+            assert_eq!(page.warnings.len(), 1);
+        }
+        assert!(pages[0].warnings[0].contains("timed out"));
     }
 
     #[tokio::test]
@@ -3713,11 +3827,55 @@ mod tests {
             false,
             Some(state.offset),
             state.music_continuation.as_ref(),
-            state.music_searched
+            state.music_searched,
+            false
         ));
         assert_eq!(state.query, "Daft Punk");
         assert_eq!(state.offset, 30);
         assert!(!state.complete);
+    }
+
+    #[test]
+    fn youtube_upload_window_routes_tracks_through_the_filtered_raw_lane() {
+        let request = |uploaded: Option<&str>, kinds: &[&str]| DiscoveryRequest {
+            query: "https://youtu.be/UT4KozFa7KY".into(),
+            source_ids: vec!["youtube".into()],
+            kinds: kinds.iter().map(|k| (*k).to_owned()).collect(),
+            cursor: None,
+            limit: Some(30),
+            isrc: None,
+            exact_video_url: true,
+            uploaded: uploaded.map(str::to_owned),
+        };
+        for window in ["hour", "today", "week", "month", "year"] {
+            assert!(youtube_upload_filter_active(&request(
+                Some(window),
+                &["track"]
+            )));
+            // Exact-URL shortcut would return an old video: bypass it.
+            assert!(!is_single_youtube_video_search(
+                &request(Some(window), &["video", "set"]),
+                "youtube"
+            ));
+        }
+        for window in [None, Some("any"), Some(""), Some("decade")] {
+            assert!(!youtube_upload_filter_active(&request(window, &["track"])));
+        }
+        assert!(is_single_youtube_video_search(
+            &request(None, &["video", "set"]),
+            "youtube"
+        ));
+        // Unfiltered Tracks keep the Music lane; a window suppresses it.
+        assert!(should_search_youtube_music(
+            "youtube", true, false, None, None, false, false
+        ));
+        assert!(!should_search_youtube_music(
+            "youtube", true, false, None, None, false, true
+        ));
+        assert_eq!(youtube_raw_row_kind(true, true, false), "track");
+        assert_eq!(youtube_raw_row_kind(true, true, true), "video");
+        assert_eq!(youtube_raw_row_kind(false, true, false), "video");
+        assert_eq!(youtube_raw_row_kind(true, false, true), "video");
     }
 
     #[test]

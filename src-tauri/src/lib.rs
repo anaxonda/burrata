@@ -9837,6 +9837,7 @@ fn move_playlist_entry(
         from,
         to,
         None,
+        None,
         false,
         playlist_sync::ensure_editable_collection,
     )

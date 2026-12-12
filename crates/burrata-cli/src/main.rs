@@ -1147,6 +1147,9 @@ fn parse_playlist_move(id: &str, o: &Opts) -> Result<Action, String> {
     if o.has("--dry-run") {
         args["dryRun"] = json!(true);
     }
+    if let Some(digest) = o.val("--expect-digest") {
+        args["expectedDigest"] = json!(digest);
+    }
     Ok(mutating("move_playlist_entry", args))
 }
 
@@ -2806,7 +2809,7 @@ fn parse_command(cmd: &str, rest: &[String], g: &Globals) -> Result<Action, Stri
             )
         }
         "playlist" => {
-            let o = parse_opts(rest, &["--snapshot"], &["--dry-run"])?;
+            let o = parse_opts(rest, &["--snapshot", "--expect-digest"], &["--dry-run"])?;
             let id = o.pos.first().ok_or("playlist needs a playlist id")?;
             match o.pos.get(1).map(String::as_str) {
                 Some("move") => return Ok(parse_playlist_move(id, &o)?),
@@ -2884,7 +2887,11 @@ fn parse_command(cmd: &str, rest: &[String], g: &Globals) -> Result<Action, Stri
         }
         "settings" => parse_settings(rest)?,
         "search" => {
-            let o = parse_opts(rest, &["--source", "--kind", "--cursor", "--page"], &[])?;
+            let o = parse_opts(
+                rest,
+                &["--source", "--kind", "--cursor", "--page", "--uploaded"],
+                &[],
+            )?;
             let q = o.pos_text().ok_or("search needs a query")?;
             let sources: Vec<String> = o
                 .val("--source")
@@ -2935,6 +2942,7 @@ fn parse_command(cmd: &str, rest: &[String], g: &Globals) -> Result<Action, Stri
                     json!(g.limit.unwrap_or(DEFAULT_LIMIT).clamp(1, 100)),
                 );
                 insert_opt(&mut m, "cursor", o.val("--cursor"));
+                insert_opt(&mut m, "uploaded", o.val("--uploaded"));
                 query("discover_music", m, Shape::Discover, true, None)
             }
         }
@@ -5443,6 +5451,32 @@ mod tests {
         assert_eq!(extract_items(Shape::Tracks, &q).len(), 1);
         let m = extract_meta(&q);
         assert_eq!((m.total, m.has_more, m.offset), (Some(30), true, 3));
+    }
+
+    #[test]
+    fn playlist_move_and_discover_pass_their_guards() {
+        let mv = call_of(&[
+            "playlist",
+            "p1",
+            "move",
+            "5",
+            "2",
+            "--expect-digest",
+            "9:abc",
+        ]);
+        assert_eq!(mv.args["expectedDigest"], "9:abc");
+        let d = call_of(&[
+            "search",
+            "x",
+            "--source",
+            "youtube",
+            "--kind",
+            "track",
+            "--uploaded",
+            "week",
+        ]);
+        assert_eq!(d.tool, "discover_music");
+        assert_eq!(d.args["uploaded"], "week");
     }
 
     #[test]

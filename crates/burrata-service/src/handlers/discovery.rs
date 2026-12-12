@@ -41,6 +41,7 @@ pub(super) fn call<'a>(
                         "kinds contains an unsupported result kind",
                     ));
                 }
+                let uploaded = uploaded_arg(&a)?;
                 let request = DiscoveryRequest {
                     query,
                     source_ids,
@@ -49,7 +50,7 @@ pub(super) fn call<'a>(
                     limit: usize_arg(&a, "limit", 100)?.or(Some(25)),
                     isrc: a.get("isrc").and_then(Value::as_str).map(str::to_owned),
                     exact_video_url: false,
-                    uploaded: None,
+                    uploaded,
                 };
                 let discovery = DiscoveryService::new(
                     ctx.artists.clone(),
@@ -168,7 +169,8 @@ pub(super) fn call<'a>(
 const ALBUM_RELEVANCE_MIN: f64 = 0.5;
 
 fn words(value: &str) -> Vec<String> {
-    burrata_core::matching::normalize(value)
+    // Fold accents first (retrieval only): "Déjà Vu" must match "deja vu".
+    burrata_core::matching::normalize(&burrata_core::text_fold::search_fold(value))
         .split_whitespace()
         .map(str::to_owned)
         .collect()
@@ -187,7 +189,18 @@ fn album_relevance(query_words: &[String], title: &str, artist: Option<&str>) ->
         .iter()
         .filter(|word| candidate.iter().any(|c| c == *word))
         .count();
-    hits as f64 / query_words.len() as f64
+    let coverage = hits as f64 / query_words.len() as f64;
+    // An exact artist/title pair (every query word found and no extra title
+    // words, so no "Deluxe"/"Tribute" padding) outranks looser coverage.
+    let title_words = words(title);
+    let exact = hits == query_words.len()
+        && !title_words.is_empty()
+        && title_words.iter().all(|word| query_words.contains(word));
+    if exact {
+        coverage + 1.0
+    } else {
+        coverage
+    }
 }
 
 /// A query reads like "artist album" when it has at least three words or an
@@ -283,6 +296,21 @@ fn source_statuses(pages: &[DiscoveryPage], dropped: &[(String, usize)]) -> Vec<
         .collect()
 }
 
+/// Validated YouTube "uploaded since" window; `any` and absent mean no filter.
+fn uploaded_arg(a: &Value) -> Result<Option<String>, CommandError> {
+    match a.get("uploaded").and_then(Value::as_str) {
+        None | Some("any") | Some("") => Ok(None),
+        Some(window)
+            if burrata_providers::youtube_upload_date::upload_filter_param(window).is_some() =>
+        {
+            Ok(Some(window.to_owned()))
+        }
+        Some(_) => Err(CommandError::invalid_argument(
+            "uploaded must be any, hour, today, week, month or year",
+        )),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -316,6 +344,51 @@ mod tests {
     }
     fn kinds() -> Vec<String> {
         vec!["album".into()]
+    }
+
+    #[test]
+    fn accented_exact_album_outranks_deluxe_and_survives_unaccented_query() {
+        let mut pages = vec![page(
+            "spotify",
+            vec![
+                album("spotify", "Deja Vu Deluxe Tribute", "Cover Band"),
+                album("spotify", "Greatest Hits", "Beyonce Tribute"),
+                album("spotify", "Déjà Vu", "Beyoncé"),
+            ],
+            &[],
+        )];
+        refine_album_pages("Beyonce - Deja Vu", &kinds(), &mut pages);
+        assert_eq!(titles(&pages[0])[0], "Déjà Vu");
+        let mut reversed = pages.clone();
+        reversed[0].results.reverse();
+        refine_album_pages("Deja Vu by Beyonce", &kinds(), &mut reversed);
+        assert_eq!(titles(&reversed[0])[0], "Déjà Vu");
+        let mut pages = vec![page(
+            "spotify",
+            vec![
+                album("spotify", "Unrelated", "Other Person"),
+                album("spotify", "MOTOMAMI", "Rosalía"),
+            ],
+            &[],
+        )];
+        refine_album_pages("Rosalia - Motomami", &kinds(), &mut pages);
+        assert_eq!(titles(&pages[0]), ["MOTOMAMI"]);
+    }
+
+    #[test]
+    fn uploaded_window_is_validated_at_request_entry() {
+        for window in ["hour", "today", "week", "month", "year"] {
+            assert_eq!(
+                uploaded_arg(&json!({"uploaded": window}))
+                    .unwrap()
+                    .as_deref(),
+                Some(window)
+            );
+        }
+        for none in [json!({}), json!({"uploaded":"any"}), json!({"uploaded":""})] {
+            assert_eq!(uploaded_arg(&none).unwrap(), None);
+        }
+        assert!(uploaded_arg(&json!({"uploaded":"decade"})).is_err());
     }
 
     #[test]

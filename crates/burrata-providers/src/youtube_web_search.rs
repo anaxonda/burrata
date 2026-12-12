@@ -387,9 +387,13 @@ fn parse_player_publish_date(root: &Value, id: &str) -> Option<String> {
             4 | 7 => *b == b'-',
             _ => b.is_ascii_digit(),
         });
+    if !well_formed {
+        return None;
+    }
+    // Every byte is ASCII from here, so slicing cannot split a character.
     let month: u32 = date[5..7].parse().ok()?;
     let day: u32 = date[8..10].parse().ok()?;
-    (well_formed && (1..=12).contains(&month) && (1..=31).contains(&day)).then(|| date.to_owned())
+    ((1..=12).contains(&month) && (1..=31).contains(&day)).then(|| date.to_owned())
 }
 
 const MAX_AGE_PAGES: usize = 8;
@@ -810,7 +814,16 @@ mod tests {
             parse_player_publish_date(&bare, "aaaaaaaaaaa").as_deref(),
             Some("2021-02-03")
         );
-        for bad in ["", "soon", "2024-13-01", "20240728", "2024-07-xx"] {
+        // Multibyte text inside the first ten bytes must not panic on slicing.
+        for bad in [
+            "",
+            "soon",
+            "2024-13-01",
+            "20240728",
+            "2024-07-xx",
+            "2024-0é-01",
+            "日本語日本語日本語日",
+        ] {
             let root = serde_json::json!({
                 "videoDetails": {"videoId": "aaaaaaaaaaa"},
                 "microformat": {"playerMicroformatRenderer": {"publishDate": bad}}

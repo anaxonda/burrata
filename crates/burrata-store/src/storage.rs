@@ -1868,6 +1868,9 @@ impl Store {
                         reader
                             .execute_batch("PRAGMA query_only=ON; PRAGMA busy_timeout=5000;")
                             .ok()?;
+                        // Pure scalar helpers (search_fold, ...) so keyword
+                        // search can scan on a reader instead of the writer.
+                        crate::track_sort_text::register_sqlite(&reader).ok()?;
                         Some(Mutex::new(reader))
                     })
                     .collect()
@@ -5827,8 +5830,31 @@ impl Store {
         limit: usize,
         offset: usize,
     ) -> Result<(Vec<Track>, usize)> {
+        // Scanning, ranking and paging run on a WAL reader so a long keyword
+        // search never holds the writer mutex; only hydrating the returned
+        // page takes it (the guard is dropped first, which also matters when
+        // the pool is empty and the reader is the primary connection).
+        let (tracks, total) = {
+            let conn = self.lock_read_connection()?;
+            self.search_library_page_rows(&conn, terms, limit, offset)?
+        };
+        if tracks.is_empty() {
+            return Ok((tracks, total));
+        }
         let conn = self.lock_connection()?;
-        let membership = if server_library::has_visible_catalog(&conn)? {
+        Ok((
+            hydrate_page_tracks(self.hooks.as_ref(), &conn, tracks)?,
+            total,
+        ))
+    }
+    fn search_library_page_rows(
+        &self,
+        conn: &Connection,
+        terms: &[String],
+        limit: usize,
+        offset: usize,
+    ) -> Result<(Vec<Track>, usize)> {
+        let membership = if server_library::has_visible_catalog(conn)? {
             format!("(l.in_library=1 OR {})", server_library::VISIBLE_TRACK)
         } else {
             "l.in_library=1".into()
@@ -5903,7 +5929,7 @@ impl Store {
         if !terms.is_empty() {
             let note_filter = terms
                 .iter()
-                .map(|_| "lower(n.body) LIKE ? ESCAPE '\\'")
+                .map(|_| "search_fold(n.body) LIKE ? ESCAPE '\\'")
                 .collect::<Vec<_>>()
                 .join(" AND ");
             let note_sql = format!(
@@ -5923,8 +5949,12 @@ impl Store {
                 .map_err(err)?
                 .collect::<rusqlite::Result<Vec<_>>>()
                 .map_err(err)?;
+            let known = ranked
+                .iter()
+                .map(|(_, existing)| *existing)
+                .collect::<std::collections::HashSet<_>>();
             for rowid in rowids {
-                if !ranked.iter().any(|(_, existing)| *existing == rowid) {
+                if !known.contains(&rowid) {
                     ranked.push((0, rowid));
                 }
             }
@@ -5961,10 +5991,7 @@ impl Store {
             .filter_map(|rowid| by_rowid.remove(rowid))
             .map(decode::<Track>)
             .collect::<Result<Vec<_>>>()?;
-        Ok((
-            hydrate_page_tracks(self.hooks.as_ref(), &conn, tracks)?,
-            total,
-        ))
+        Ok((tracks, total))
     }
     pub fn set_favorite(&self, track: &Track, value: bool) -> Result<()> {
         let mut conn = self.lock_connection()?;
@@ -12718,6 +12745,55 @@ mod tests {
             .search_library_tracks(&["remixer".into(), "0".into()], 30, 0)
             .unwrap();
         assert_eq!((total, rows[0].id.as_str()), (1, "fixture:seed-0"));
+    }
+
+    #[test]
+    fn library_keyword_scan_runs_on_a_reader_while_the_writer_is_held() {
+        let (_dir, store) = seed_library_search_store(40);
+        let store = std::sync::Arc::new(store);
+        assert!(
+            !store.read_connections.is_empty(),
+            "file-backed test store must have a reader pool"
+        );
+        // Hold the primary (writer) mutex like an unrelated long write would.
+        let writer = store.connection.lock().unwrap();
+        let (send, receive) = std::sync::mpsc::channel();
+        let worker = {
+            let store = store.clone();
+            std::thread::spawn(move || {
+                let reader = store.lock_read_connection().unwrap();
+                let result = store.search_library_page_rows(&reader, &["bach".into()], 30, 0);
+                send.send(result.map(|(rows, total)| (rows.len(), total)))
+                    .ok();
+            })
+        };
+        let outcome = receive
+            .recv_timeout(std::time::Duration::from_secs(20))
+            .expect("keyword scan must not wait for the writer mutex");
+        drop(writer);
+        worker.join().unwrap();
+        assert_eq!(outcome.unwrap(), (3, 3));
+    }
+
+    #[test]
+    fn library_search_matches_accented_note_text_with_plain_terms() {
+        let (_dir, store) = seed_library_search_store(3);
+        store
+            .set_note(
+                "track",
+                "fixture:bach-air",
+                "",
+                "Heard it with Beyoncé once",
+                None,
+            )
+            .unwrap();
+        for term in ["beyonce", "Beyoncé", "BEYONCE"] {
+            let (rows, total) = store
+                .search_library_tracks(&[term.to_owned()], 30, 0)
+                .unwrap();
+            assert_eq!(total, 1, "{term}");
+            assert_eq!(rows[0].id, "fixture:bach-air", "{term}");
+        }
     }
 
     /// Seeded timing of library search; prints the elapsed time per query:
