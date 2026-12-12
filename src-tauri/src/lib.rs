@@ -888,31 +888,29 @@ async fn edit_radio_station_url(
 }
 #[tauri::command]
 async fn list_radio_playlist_targets(state: State<'_, AppState>) -> Result<Vec<Collection>> {
-    // Store reads run on the blocking pool so lock waits never freeze the main thread.
-    let store = state.store.clone();
-    tokio::task::spawn_blocking(move || radio::list_radio_playlist_targets(&store))
+    shared_tool::<Vec<Collection>>(&state, "list_radio_playlist_targets", serde_json::json!({}))
         .await
-        .map_err(|error| error.to_string())?
 }
 #[tauri::command]
 async fn get_radio_playlist_option(
     state: State<'_, AppState>,
     station_id: String,
 ) -> Result<radio::RadioPlaylistOption> {
-    // Store reads run on the blocking pool so lock waits never freeze the main thread.
-    let store = state.store.clone();
-    tokio::task::spawn_blocking(move || radio::get_radio_playlist_option(&store, &station_id))
-        .await
-        .map_err(|error| error.to_string())?
+    shared_tool::<radio::RadioPlaylistOption>(
+        &state,
+        "get_radio_playlist_option",
+        serde_json::json!({"stationId": station_id}),
+    )
+    .await
 }
 #[tauri::command]
-fn set_radio_playlist_option(
+async fn set_radio_playlist_option(
     state: State<'_, AppState>,
     station_id: String,
     enabled: bool,
     collection_id: Option<String>,
 ) -> Result<radio::RadioPlaylistOption> {
-    radio::set_radio_playlist_option(&state.store, &station_id, enabled, collection_id.as_deref())
+    shared_tool::<radio::RadioPlaylistOption>(&state, "set_radio_playlist_option", serde_json::json!({"stationId": station_id, "enabled": enabled, "collectionId": collection_id})).await
 }
 #[tauri::command]
 fn remove_radio_station(
@@ -934,14 +932,24 @@ async fn resolve_radio_station_artwork(
     state: State<'_, AppState>,
     station_id: String,
 ) -> Result<Option<String>> {
-    radio::resolve_station_artwork(station_id, &state.store).await
+    shared_tool::<Option<String>>(
+        &state,
+        "resolve_radio_station_artwork",
+        serde_json::json!({"stationId": station_id}),
+    )
+    .await
 }
 #[tauri::command]
 async fn resolve_radio_station_artwork_large(
     state: State<'_, AppState>,
     station_id: String,
 ) -> Result<Option<String>> {
-    radio::resolve_station_artwork_large(station_id, &state.store).await
+    shared_tool::<Option<String>>(
+        &state,
+        "resolve_radio_station_artwork_large",
+        serde_json::json!({"stationId": station_id}),
+    )
+    .await
 }
 
 #[tauri::command]
@@ -949,7 +957,12 @@ async fn get_station_details(
     state: State<'_, AppState>,
     station_id: String,
 ) -> Result<radio::RadioStationDetails> {
-    radio::get_station_details(station_id, &state.store).await
+    shared_tool::<radio::RadioStationDetails>(
+        &state,
+        "get_station_details",
+        serde_json::json!({"stationId": station_id}),
+    )
+    .await
 }
 #[tauri::command]
 async fn poll_radio_station(
@@ -1954,15 +1967,16 @@ async fn get_radio_song_track(
 }
 #[tauri::command]
 async fn get_radio_history_setting(state: State<'_, AppState>) -> Result<bool> {
-    // Store reads run on the blocking pool so lock waits never freeze the main thread.
-    let store = state.store.clone();
-    tokio::task::spawn_blocking(move || playback_history::include_radio_songs_in_history(&store))
-        .await
-        .map_err(|error| error.to_string())?
+    shared_tool::<bool>(&state, "get_radio_history_setting", serde_json::json!({})).await
 }
 #[tauri::command]
-fn set_radio_history_setting(state: State<'_, AppState>, enabled: bool) -> Result<()> {
-    playback_history::set_include_radio_songs_in_history(&state.store, enabled)
+async fn set_radio_history_setting(state: State<'_, AppState>, enabled: bool) -> Result<()> {
+    shared_tool::<()>(
+        &state,
+        "set_radio_history_setting",
+        serde_json::json!({"enabled": enabled}),
+    )
+    .await
 }
 #[tauri::command]
 fn record_radio_history(
@@ -2324,12 +2338,21 @@ async fn get_slskd_search(
     state: State<'_, AppState>,
     search_id: String,
 ) -> Result<acquisition::SlskdSearchPoll> {
-    state.acquisition.poll_slskd_search(&search_id).await
+    shared_tool::<acquisition::SlskdSearchPoll>(
+        &state,
+        "get_slskd_search",
+        serde_json::json!({"searchId": search_id}),
+    )
+    .await
 }
 #[tauri::command]
 async fn cancel_slskd_search(state: State<'_, AppState>, search_id: String) -> Result<()> {
-    let id = discovery::soulseek_cancellation_id(&search_id)?;
-    state.acquisition.cancel_slskd_search(&id).await
+    shared_tool::<()>(
+        &state,
+        "cancel_slskd_search",
+        serde_json::json!({"searchId": search_id}),
+    )
+    .await
 }
 
 #[tauri::command]
@@ -2449,10 +2472,12 @@ async fn lookup_recording_artwork(
     artist: String,
     title: String,
 ) -> Result<Option<String>> {
-    Ok(
-        burrata_providers::song_artwork::lookup_recording_artwork(&state.store, &artist, &title)
-            .await,
+    shared_tool::<Option<String>>(
+        &state,
+        "lookup_recording_artwork",
+        serde_json::json!({"artist": artist, "title": title}),
     )
+    .await
 }
 
 #[tauri::command]
@@ -2512,13 +2537,12 @@ async fn catalog_artist_suggestions(
     query: String,
     request_id: Option<String>,
 ) -> Result<Vec<catalog_artist_navigation::Suggestion>> {
-    let ctx = state.automation.service_ctx();
-    state
-        .provider_reads
-        .run(request_id, || {
-            catalog_artist_navigation::suggestions(&ctx, &provider, &query)
-        })
-        .await
+    shared_tool::<Vec<catalog_artist_navigation::Suggestion>>(
+        &state,
+        "catalog_artist_suggestions",
+        serde_json::json!({"provider": provider, "query": query, "requestId": request_id}),
+    )
+    .await
 }
 
 #[tauri::command]
@@ -2526,7 +2550,12 @@ async fn get_artist_overrides(
     state: State<'_, AppState>,
     artist: artists::ArtistRef,
 ) -> Result<storage::artist_links::Overrides> {
-    state.store.artist_overrides(&artist)
+    shared_tool::<storage::artist_links::Overrides>(
+        &state,
+        "get_artist_overrides",
+        serde_json::json!({"artist": artist}),
+    )
+    .await
 }
 
 #[tauri::command]
@@ -2536,10 +2565,12 @@ async fn set_artist_override(
     target: artists::ArtistRef,
     decision: storage::artist_links::Decision,
 ) -> Result<storage::artist_links::Overrides> {
-    state
-        .store
-        .set_artist_override(&artist, &target, decision)?;
-    state.store.artist_overrides(&artist)
+    shared_tool::<storage::artist_links::Overrides>(
+        &state,
+        "set_artist_override",
+        serde_json::json!({"artist": artist, "target": target, "decision": decision}),
+    )
+    .await
 }
 
 #[tauri::command]
@@ -2564,7 +2595,12 @@ async fn catalog_artist_crosswalk(
     artist: artists::ArtistRef,
     name: String,
 ) -> Result<Vec<artists::ArtistRef>> {
-    catalog_artist_navigation::crosswalk(&state.automation.service_ctx(), artist, name).await
+    shared_tool::<Vec<artists::ArtistRef>>(
+        &state,
+        "catalog_artist_crosswalk",
+        serde_json::json!({"artist": artist, "name": name}),
+    )
+    .await
 }
 
 #[tauri::command]
@@ -2586,7 +2622,12 @@ async fn catalog_search_identity_links(
     artists: Vec<artists::ArtistRef>,
     expand_youtube: Option<bool>,
 ) -> Result<std::collections::BTreeMap<String, Vec<String>>> {
-    burrata_providers::catalog_links::identity_links(&state.artists, artists, expand_youtube).await
+    shared_tool::<std::collections::BTreeMap<String, Vec<String>>>(
+        &state,
+        "catalog_search_identity_links",
+        serde_json::json!({"artists": artists, "expandYoutube": expand_youtube}),
+    )
+    .await
 }
 use burrata_providers::catalog_links::CatalogReleaseLinkRequest;
 #[tauri::command]
@@ -2595,12 +2636,12 @@ async fn catalog_search_release_links(
     releases: Vec<CatalogReleaseLinkRequest>,
     request_id: Option<String>,
 ) -> Result<std::collections::BTreeMap<String, Vec<String>>> {
-    state
-        .provider_reads
-        .run(request_id, || async {
-            burrata_providers::catalog_links::release_links(&state.artists, releases).await
-        })
-        .await
+    shared_tool::<std::collections::BTreeMap<String, Vec<String>>>(
+        &state,
+        "catalog_search_release_links",
+        serde_json::json!({"releases": releases, "requestId": request_id}),
+    )
+    .await
 }
 
 #[tauri::command]
@@ -2609,12 +2650,12 @@ async fn resolve_bandcamp_artist_alias(
     url: String,
     request_id: Option<String>,
 ) -> Result<artists::ArtistRef> {
-    state
-        .provider_reads
-        .run(request_id, || {
-            bandcamp_artist_catalog::resolve_search_alias(&state.store, &url)
-        })
-        .await
+    shared_tool::<artists::ArtistRef>(
+        &state,
+        "resolve_bandcamp_artist_alias",
+        serde_json::json!({"url": url, "requestId": request_id}),
+    )
+    .await
 }
 
 #[derive(serde::Serialize)]
@@ -2691,14 +2732,12 @@ async fn get_artist_releases(
     artist: artists::ArtistRef,
     cursor: Option<String>,
 ) -> Result<artists::ArtistReleasePage> {
-    state
-        .artists
-        .get_artist_releases(
-            &artist,
-            cursor.as_deref(),
-            &artist_catalog_credentials(&state, &artist.provider).await?,
-        )
-        .await
+    shared_tool::<artists::ArtistReleasePage>(
+        &state,
+        "get_artist_releases",
+        serde_json::json!({"artist": artist, "cursor": cursor}),
+    )
+    .await
 }
 #[tauri::command]
 async fn get_artist_discography(
@@ -3057,24 +3096,24 @@ async fn get_artist_collaborations(
     artist: artists::ArtistRef,
     cursor: Option<String>,
 ) -> Result<artists::ArtistCollaborationPage> {
-    state
-        .artists
-        .get_artist_collaborations(
-            &artist,
-            cursor.as_deref(),
-            &artist_catalog_credentials(&state, &artist.provider).await?,
-        )
-        .await
+    shared_tool::<artists::ArtistCollaborationPage>(
+        &state,
+        "get_artist_collaborations",
+        serde_json::json!({"artist": artist, "cursor": cursor}),
+    )
+    .await
 }
 #[tauri::command]
 async fn get_musicbrainz_recording_credits(
     state: State<'_, AppState>,
     recording_id: String,
 ) -> Result<serde_json::Value> {
-    state
-        .artists
-        .musicbrainz_recording_credits(&recording_id)
-        .await
+    shared_tool::<serde_json::Value>(
+        &state,
+        "get_musicbrainz_recording_credits",
+        serde_json::json!({"recordingId": recording_id}),
+    )
+    .await
 }
 #[tauri::command]
 async fn resolve_classical_work_composer(
@@ -3083,10 +3122,12 @@ async fn resolve_classical_work_composer(
     title: String,
     catalogue: Option<String>,
 ) -> Result<Option<String>> {
-    state
-        .artists
-        .resolve_classical_work_composer(&composer, &title, catalogue.as_deref())
-        .await
+    shared_tool::<Option<String>>(
+        &state,
+        "resolve_classical_work_composer",
+        serde_json::json!({"composer": composer, "title": title, "catalogue": catalogue}),
+    )
+    .await
 }
 #[tauri::command]
 async fn resolve_recording_metadata(
@@ -4023,7 +4064,12 @@ async fn search_source(
 async fn list_search_sources(
     state: State<'_, AppState>,
 ) -> Result<Vec<discovery::SourceCapability>> {
-    discovery::source_registry_with_remote(&state.connections, Some(&state.remote_playlists)).await
+    shared_tool::<Vec<discovery::SourceCapability>>(
+        &state,
+        "list_search_sources",
+        serde_json::json!({}),
+    )
+    .await
 }
 #[tauri::command]
 async fn register_chapter_track(state: State<'_, AppState>, mut track: Track) -> Result<Track> {
@@ -4085,7 +4131,12 @@ async fn poll_search_source(
     search_id: String,
     source_id: String,
 ) -> Result<discovery::DiscoveryPage> {
-    discovery::poll_search_source(&state.discovery, &search_id, &source_id).await
+    shared_tool::<discovery::DiscoveryPage>(
+        &state,
+        "poll_search_source",
+        serde_json::json!({"searchId": search_id, "sourceId": source_id}),
+    )
+    .await
 }
 /// Migrate saved radio songs to their catalog recordings (the shared service step).
 #[tauri::command]
@@ -7759,6 +7810,20 @@ async fn service_tool(
         .map_err(|error| error.message)
 }
 
+/// A desktop command that is the shared tool: null arguments are dropped as on the HTTP path and the
+/// result is read back as the command's own type.
+async fn shared_tool<T: serde::de::DeserializeOwned>(
+    state: &AppState,
+    tool: &str,
+    mut args: serde_json::Value,
+) -> Result<T> {
+    if let Some(map) = args.as_object_mut() {
+        map.retain(|_, value| !value.is_null());
+    }
+    let value = service_tool(state, tool, args).await?;
+    serde_json::from_value(value).map_err(|error| error.to_string())
+}
+
 #[tauri::command]
 async fn find_candidates(
     state: State<'_, AppState>,
@@ -8313,12 +8378,12 @@ async fn load_youtube_video_description(
     video_id: String,
     request_id: String,
 ) -> Result<acquisition::YoutubeVideoDescription> {
-    let guard = state.provider_reads.begin(request_id)?;
-    let settings = state.store.settings()?;
-    Ok(
-        acquisition::read_youtube_video_description(&video_id, &settings, guard.cancellation())
-            .await,
+    shared_tool::<acquisition::YoutubeVideoDescription>(
+        &state,
+        "load_youtube_video_description",
+        serde_json::json!({"videoId": video_id, "requestId": request_id}),
     )
+    .await
 }
 
 #[tauri::command]
@@ -8841,7 +8906,12 @@ async fn get_settings(state: State<'_, AppState>) -> Result<Settings> {
 async fn get_live_playback_estimates(
     state: State<'_, AppState>,
 ) -> Result<Option<playback::LivePlaybackEstimates>> {
-    state.playback.live_playback_estimates().await
+    shared_tool::<Option<playback::LivePlaybackEstimates>>(
+        &state,
+        "get_live_playback_estimates",
+        serde_json::json!({}),
+    )
+    .await
 }
 
 #[tauri::command]
@@ -9168,13 +9238,7 @@ async fn browse_spotify_track(
     listing_id: Option<String>,
     artist_name: Option<String>,
 ) -> Result<Track> {
-    album_navigation::browse_spotify_track(
-        &state.automation.service_ctx(),
-        track_id,
-        listing_id,
-        artist_name,
-    )
-    .await
+    shared_tool::<Track>(&state, "browse_spotify_track", serde_json::json!({"trackId": track_id, "listingId": listing_id, "artistName": artist_name})).await
 }
 #[tauri::command]
 async fn browse_remote_album_tracks(
@@ -9555,11 +9619,12 @@ async fn get_analysis_status_for_assets(
 async fn get_loudness_settings(
     state: State<'_, AppState>,
 ) -> Result<loudness_manager::LoudnessSettings> {
-    // Store reads run on the blocking pool so lock waits never freeze the main thread.
-    let playback = state.playback.clone();
-    tokio::task::spawn_blocking(move || playback.loudness_settings())
-        .await
-        .map_err(|error| error.to_string())?
+    shared_tool::<loudness_manager::LoudnessSettings>(
+        &state,
+        "get_loudness_settings",
+        serde_json::json!({}),
+    )
+    .await
 }
 
 #[tauri::command]
@@ -9607,16 +9672,26 @@ fn start_loudness_analysis(
 }
 
 #[tauri::command]
-fn get_loudness_analysis_status(
+async fn get_loudness_analysis_status(
     state: State<'_, AppState>,
     job_id: String,
 ) -> Result<loudness_manager::LoudnessAnalysisJobStatus> {
-    state.loudness_analysis_jobs.status(&job_id)
+    shared_tool::<loudness_manager::LoudnessAnalysisJobStatus>(
+        &state,
+        "get_loudness_analysis_status",
+        serde_json::json!({"jobId": job_id}),
+    )
+    .await
 }
 
 #[tauri::command]
-fn cancel_loudness_analysis(state: State<'_, AppState>, job_id: String) -> Result<()> {
-    state.loudness_analysis_jobs.cancel(&job_id)
+async fn cancel_loudness_analysis(state: State<'_, AppState>, job_id: String) -> Result<()> {
+    shared_tool::<()>(
+        &state,
+        "cancel_loudness_analysis",
+        serde_json::json!({"jobId": job_id}),
+    )
+    .await
 }
 #[tauri::command]
 fn start_local_waveform_analysis(
