@@ -104,6 +104,11 @@ fn desktop_args(args: &Value) -> Value {
     if let Some(track) = args.get_mut("track") {
         let typed: Track = serde_json::from_value(track.clone()).expect("fixture track parses");
         *track = serde_json::to_value(typed).unwrap();
+        // The fixture leaves optional fields out; the typed round trip must not turn
+        // those into explicit nulls, which `update_track` reads as "clear the field".
+        if let Some(fields) = track.as_object_mut() {
+            fields.retain(|_, v| !v.is_null());
+        }
     }
     args
 }
