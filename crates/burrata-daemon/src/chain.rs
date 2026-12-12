@@ -471,15 +471,22 @@ fn is_ip(name: &str) -> bool {
     name.parse::<IpAddr>().is_ok()
 }
 
-/// The best name to put in a URL: a real host name over an IP address.
+/// Browsers need SNI to select the browser certificate. Numeric addresses
+/// remain available separately to native clients pinning the default cert.
 fn preferred_host(names: &[String]) -> Option<String> {
     names
         .iter()
-        .find(|n| !is_ip(n) && n.as_str() != "localhost" && !n.starts_with("*."))
+        .find(|n| {
+            !is_ip(n)
+                && n.contains('.')
+                && !n.ends_with(".local")
+                && !n.starts_with("*.")
+                && n.as_str() != "localhost"
+        })
         .or_else(|| {
             names
                 .iter()
-                .find(|n| is_ip(n) && !n.starts_with("127.") && *n != "::1")
+                .find(|n| n.ends_with(".local") && !n.starts_with("*."))
         })
         .cloned()
 }
@@ -500,7 +507,7 @@ fn apply_plain_http(status: &mut ChainStatus, config: &ChainConfig, plain: Optio
         return;
     }
     status.warnings.push(
-        "allowPlainHttp is on: the LAN listener sends pairing codes and tokens unencrypted. Use it for testing only."
+        "allowPlainHttp is on: a loopback-only listener sends pairing codes and tokens unencrypted. Use it for testing only."
             .into(),
     );
     status.plain_http_url = plain.map(|addr| {
@@ -532,7 +539,10 @@ pub fn build_status(
             status.not_after = Some(done.not_after);
             let host = preferred_host(&done.names);
             status.url = host.as_deref().map(|host| base_url(host, port));
-            if done.kind == Kind::BuiltInCa {
+            if host.is_none() {
+                status.state = "unavailable".into();
+                status.message = "For browser sharing, configure a resolvable DNS name or enable .local name discovery. Burrata apps can still pair by IP.".into();
+            } else if done.kind == Kind::BuiltInCa {
                 status.state = "needsTrust".into();
                 let url = status.url.clone().unwrap_or_default();
                 let ca_url = format!("{url}/v1/web/ca.crt");
@@ -702,6 +712,32 @@ pub async fn run(
         let mut wait = RECHECK;
         let mut status = build_status(&config, result.as_ref(), attempts, skipped, port, plain);
         if let Some(done) = &result {
+            // Adding a .local SAN does not publish an mDNS record. Only offer
+            // that automatic fallback if it resolves back to this host.
+            if done.kind == Kind::BuiltInCa {
+                if let Some(name) = preferred_host(&done.names).filter(|n| n.ends_with(".local")) {
+                    let reachable = tokio::time::timeout(
+                        Duration::from_secs(2),
+                        tokio::net::lookup_host((name.as_str(), port)),
+                    )
+                    .await
+                    .is_ok_and(|result| {
+                        result.is_ok_and(|mut addresses| {
+                            addresses.any(|a| {
+                                !a.ip().is_loopback() && done.names.contains(&a.ip().to_string())
+                            })
+                        })
+                    });
+                    if !reachable {
+                        status.url = None;
+                        status.ca_url = None;
+                        status.trust_steps.clear();
+                        status.state = "unavailable".into();
+                        status.message = "The .local name could not be resolved. Enable local name discovery or configure a DNS name for browser sharing. Burrata apps can pair by IP.".into();
+                        wait = RETRY;
+                    }
+                }
+            }
             match identity.install_chain(done.names.clone(), &done.chain_pem, &done.key_pem) {
                 Ok(()) => {}
                 Err(error) => {
@@ -1091,5 +1127,40 @@ mod tests {
         assert!(sans.contains(&"192.168.1.9".to_owned()));
         assert!(sans.contains(&"nas.local".to_owned()));
         assert!(!sans.contains(&"localhost.local".to_owned()));
+    }
+
+    #[test]
+    fn browser_urls_require_a_certificate_name_even_with_a_lan_ip() {
+        let names: Vec<String> = [
+            "localhost",
+            "127.0.0.1",
+            "::1",
+            "loki",
+            "loki.local",
+            "192.168.0.239",
+        ]
+        .map(String::from)
+        .to_vec();
+        assert_eq!(preferred_host(&names).as_deref(), Some("loki.local"));
+        assert_eq!(
+            base_url("192.168.0.239", 8787),
+            "https://192.168.0.239:8787"
+        );
+        // A real domain or tailnet name still wins: its certificate is trusted.
+        let mut with_domain = names.clone();
+        with_domain.push("box.tailnet.ts.net".into());
+        assert_eq!(
+            preferred_host(&with_domain).as_deref(),
+            Some("box.tailnet.ts.net")
+        );
+        // Without a LAN IP, `.local` is the fallback; a bare name never is.
+        let no_ip: Vec<String> = ["localhost", "loki", "loki.local"]
+            .map(String::from)
+            .to_vec();
+        assert_eq!(preferred_host(&no_ip).as_deref(), Some("loki.local"));
+        let only_bare: Vec<String> = ["localhost", "loki", "192.168.0.239"]
+            .map(String::from)
+            .to_vec();
+        assert_eq!(preferred_host(&only_bare), None);
     }
 }

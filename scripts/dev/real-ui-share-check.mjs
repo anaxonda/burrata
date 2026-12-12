@@ -11,6 +11,7 @@
 // (BURRATA_WEB_UI_DIR defaults to it: a debug app serves its UI from Vite and has no embedded assets),
 // ffmpeg, Chrome/Chromium, ImageMagick `import`, and the daemon example `seed_local_tracks` in target/debug.
 import { spawn, execFileSync } from "node:child_process";
+import https from "node:https";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -48,6 +49,15 @@ const auto = async (name, args = {}) => {
   const j = await r.json();
   return j.structuredContent?.result ?? j.structuredContent ?? j;
 };
+// Probe a self-signed endpoint: resolves to an HTTP status, or rejects with the transport error code.
+const probe = (url, method = "POST", body = "{}") => new Promise((resolve, reject) => {
+  const req = https.request(url, { method, rejectUnauthorized: false, headers: { "content-type": "application/json" }, timeout: 8000 }, (res) => { res.resume(); res.on("end", () => resolve(res.statusCode)); });
+  req.on("timeout", () => req.destroy(Object.assign(new Error("timeout"), { code: "ETIMEDOUT" })));
+  req.on("error", reject);
+  req.end(method === "GET" ? undefined : body);
+});
+// Invitations stay valid until they expire: never print a code, and blank the QR, code and link before any capture.
+const maskInvite = (page) => page.eval(`(()=>{const q=document.querySelector('.share-qr');if(!q)return false;q.querySelectorAll('svg').forEach(e=>e.style.visibility='hidden');q.querySelectorAll('[data-testid="share-code"],[data-testid="share-link"]').forEach(e=>{e.textContent='[hidden]'});return true})()`);
 const desktopShot = (name) => { execFileSync("import", ["-window", "root", path.join(SHOTS, name + ".png")]); say("shot " + name); };
 
 function chromePath() {
@@ -91,13 +101,14 @@ try {
   check("status shows address, fingerprint and tls state", /^https:\/\/.+:\d+$/.test(st.url || "") && /^SHA256:/.test(st.fingerprint || "") && !!st.tls?.state, `${st.url} ${st.tls?.state}`);
   const base = st.url.replace(/\/$/, "");
   const lan = base.replace(/^https:\/\/[^:]+/, "https://127.0.0.1");
-  const anon = await fetch(`${lan}/v1/call`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name: "playback_state", arguments: {} }) }).catch((e) => ({ status: "ERR " + e }));
-  // Node rejects the self-signed cert unless told otherwise; the browser path below is the real client.
-  check("the server is reachable and refuses unauthenticated calls", anon.status === 401 || String(anon.status).startsWith("ERR"), String(anon.status));
+  let anon;
+  try { anon = await probe(`${lan}/v1/call`, "POST", JSON.stringify({ name: "playback_state", arguments: {} })); } catch (e) { anon = "transport " + (e.code || e.message); }
+  // A transport failure is not proof of anything: the endpoint must answer 401.
+  check("the server is reachable and refuses unauthenticated calls", anon === 401, String(anon));
 
   // 2. Owner pairing through the tool, then a headless browser on the embedded server.
   const owner = await auto("create_share_invite", { role: "owner" });
-  check("owner invite has code, link, app link and QR svgs", !!owner.code && /#pair=/.test(owner.link || "") && /^burrata:\/\/pair\?/.test(owner.appLink || "") && owner.qrSvg?.startsWith("<svg") && owner.expiresInSeconds === 300, owner.display);
+  check("owner invite has code, link, app link and QR svgs", !!owner.code && /#pair=/.test(owner.link || "") && /^burrata:\/\/pair\?/.test(owner.appLink || "") && owner.qrSvg?.startsWith("<svg") && owner.expiresInSeconds === 300);
   const A = await browser("owner");
   await A.goto(`${lan}/#pair=${owner.code}`);
   await A.waitFor("!!window.__burrataWebPlayer", "web UI paired and loaded from the desktop app");
@@ -113,9 +124,10 @@ try {
   check("the panel shows address, fingerprint, connected devices (no stop button on the web)", /Address/.test(panel) && /Fingerprint/.test(panel) && /Connected/.test(panel) && !/Stop sharing/.test(panel), panel.replace(/\n/g, " | ").slice(0, 160));
   await A.click(byText("button", "/^Show QR$/"));
   await A.waitFor("!!document.querySelector('.share-qr svg')", "QR view");
-  await A.shot("web-owner-show-qr-guest");
   const qrText = await A.eval("document.querySelector('.share-qr').innerText");
-  check("full-screen QR shows the link and code as text with an expiry", /#pair=/.test(qrText) && /[A-Z0-9]{4}-[A-Z0-9]{4}/.test(qrText) && /Expires in/.test(qrText), qrText.replace(/\n/g, " | ").slice(0, 140));
+  await maskInvite(A);
+  await A.shot("web-owner-show-qr-guest");
+  check("full-screen QR shows the link and code as text with an expiry", /#pair=/.test(qrText) && /[A-Z0-9]{4}-[A-Z0-9]{4}/.test(qrText) && /Expires in/.test(qrText), "text, code and link read (not printed)");
   await A.click("document.querySelector('.share-qr-close')");
 
   // 3. A web client drives the desktop's own playback and queue.
@@ -160,8 +172,9 @@ try {
   const off = await auto("set_network_share", { enabled: false });
   check("stop sharing from the tool stops the server", off.running === false);
   await sleep(500);
-  const gone = await fetch(`${lan}/v1/web/status`).then(() => "up").catch(() => "down");
-  check("the port no longer answers", gone === "down", gone);
+  let gone;
+  try { gone = "HTTP " + await probe(`${lan}/v1/web/status`, "GET"); } catch (e) { gone = e.code || e.message; }
+  check("the port refuses connections after stop", gone === "ECONNREFUSED", gone);
   const on = await auto("set_network_share", { enabled: true, port: PORT, acknowledged: true });
   check("it starts again on the same port", on.running === true && on.port === PORT);
 } catch (e) {

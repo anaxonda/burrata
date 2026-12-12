@@ -65,10 +65,11 @@ pub fn router(
             if credential_scope(&watch_tokens, headers).is_some() {
                 return None;
             }
-            let device = cookie_session(&watch_remote, headers)?;
-            let devices = devices.clone();
-            Some(Box::pin(
-                async move { devices.wait_revoked(&device.id).await },
+            // A cookie that no longer resolves was revoked after the
+            // middleware accepted it: end the connection, don't keep it.
+            Some(crate::remote_http::watch_device(
+                &devices,
+                cookie_session(&watch_remote, headers),
             ))
         })
     };

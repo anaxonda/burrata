@@ -130,6 +130,66 @@ pub struct SlskdSettings {
     pub base_url: String,
     #[serde(default)]
     pub downloads_path: String,
+    #[serde(default)]
+    pub download_subfolder: DownloadSubfolder,
+}
+
+/// Portable relative path sent to slskd, independent of the local mount.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String")]
+pub struct DownloadSubfolder(String);
+
+impl TryFrom<String> for DownloadSubfolder {
+    type Error = String;
+
+    fn try_from(value: String) -> Result<Self, String> {
+        let invalid = "Use a relative slskd download subfolder without parent directories";
+        if value.chars().any(char::is_control) || value.contains(':') {
+            return Err(invalid.into());
+        }
+        let path = value.trim().replace('\\', "/");
+        if path.starts_with('/') {
+            return Err(invalid.into());
+        }
+        let mut parts = Vec::new();
+        for part in path.split('/') {
+            match part {
+                "" | "." => continue,
+                ".." => return Err(invalid.into()),
+                _ if part.trim() != part || part.ends_with('.') => return Err(invalid.into()),
+                _ => parts.push(part),
+            }
+        }
+        Ok(Self(parts.join("/")))
+    }
+}
+
+impl DownloadSubfolder {
+    pub(crate) fn destination(&self, batch: &str) -> String {
+        if self.0.is_empty() {
+            batch.into()
+        } else {
+            format!("{}/{batch}", self.0)
+        }
+    }
+
+    pub(crate) fn local_root(&self, root: &std::path::Path) -> Result<std::path::PathBuf, String> {
+        burrata_core::safe_copy::directory(root, false)?;
+        // slskd may own a read-only mount here. Validate every existing
+        // component, but leave creation of a new subfolder to slskd.
+        let mut path = root.to_owned();
+        for component in self.0.split('/').filter(|s| !s.is_empty()) {
+            path.push(component);
+            match path.symlink_metadata() {
+                Ok(metadata) if metadata.is_dir() => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    return Ok(root.join(&self.0))
+                }
+                _ => return Err("Linked or invalid slskd download subfolder".into()),
+            }
+        }
+        Ok(path)
+    }
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, Default, PartialEq, Eq)]
@@ -195,6 +255,7 @@ pub struct SlskdConnection {
     pub base_url: String,
     pub api_key: String,
     pub downloads_path: String,
+    pub download_subfolder: DownloadSubfolder,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -562,6 +623,7 @@ impl ConnectionManager {
             base_url: settings.base_url.trim().trim_end_matches('/').into(),
             api_key,
             downloads_path: settings.downloads_path,
+            download_subfolder: settings.download_subfolder,
         }))
     }
 
@@ -939,6 +1001,43 @@ mod tests {
             .is_empty());
         assert_eq!(keyring.get("discogs").unwrap(), None);
         assert_eq!(keyring.get("unrelated").unwrap().as_deref(), Some("keep"));
+    }
+
+    #[test]
+    fn download_subfolder_is_portable_and_relative() {
+        for bad in [
+            "/root",
+            r"\root",
+            r"\\host\share",
+            "C:/tmp",
+            "C:tmp",
+            "..",
+            "a/../b",
+            r"a\..\b",
+            "a/.. /b",
+            "a\0b",
+        ] {
+            assert!(
+                DownloadSubfolder::try_from(bad.to_owned()).is_err(),
+                "{bad:?}"
+            );
+        }
+        let legacy: SlskdSettings = serde_json::from_str(r#"{"enabled":false}"#).unwrap();
+        assert_eq!(legacy.download_subfolder.destination("id"), "id");
+        let folder = DownloadSubfolder::try_from(r"test\\./albums//".to_owned()).unwrap();
+        assert_eq!(folder.destination("id"), "test/albums/id");
+        let root = tempfile::tempdir().unwrap();
+        assert_eq!(
+            folder.local_root(root.path()).unwrap(),
+            root.path().join("test/albums")
+        );
+        assert!(!root.path().join("test").exists());
+        #[cfg(unix)]
+        {
+            let outside = tempfile::tempdir().unwrap();
+            std::os::unix::fs::symlink(outside.path(), root.path().join("test")).unwrap();
+            assert!(folder.local_root(root.path()).is_err());
+        }
     }
 
     #[test]

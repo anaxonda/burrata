@@ -3,6 +3,14 @@ use crate::env::ProviderEnv;
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
+// Only the standalone daemon owns the lifetime of the entire process.
+/// Bind spawned tools to daemon exit even if shutdown cannot run.
+pub fn bind_tools_to_daemon() {
+    DAEMON.store(true, std::sync::atomic::Ordering::Release);
+}
+
+static DAEMON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// Hide console-subsystem helper processes when launched by the Windows GUI.
 /// Keep this scoped to Burrata-owned child processes; the optional external
 /// player is configured separately because its visibility is user-facing.
@@ -12,18 +20,67 @@ pub fn configure_no_console(command: &mut std::process::Command) {
         use std::os::windows::process::CommandExt;
         command.creation_flags(0x08000000); // CREATE_NO_WINDOW
     }
-    #[cfg(not(windows))]
-    let _ = command;
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+        #[cfg(target_os = "linux")]
+        if DAEMON.load(std::sync::atomic::Ordering::Acquire) {
+            let parent = std::process::id();
+            // SAFETY: only async-signal-safe syscalls between fork and exec.
+            // Check for death in the gap between fork and prctl as well.
+            unsafe {
+                command.pre_exec(move || {
+                    if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    if libc::getppid() as u32 != parent {
+                        libc::_exit(1);
+                    }
+                    Ok(())
+                });
+            }
+        }
+    }
 }
 
 pub fn configure_no_console_tokio(command: &mut tokio::process::Command) {
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.as_std_mut().creation_flags(0x08000000); // CREATE_NO_WINDOW
+    configure_no_console(command.as_std_mut());
+    command.kill_on_drop(true);
+}
+
+/// Kill descendants before dropping or reaping the group leader. Only call
+/// on children started in their own group, while we still own the child.
+pub(crate) fn kill_group(child: &tokio::process::Child) {
+    #[cfg(unix)]
+    if let Some(pid) = child.id() {
+        // SAFETY: the unreaped child pins this process group ID.
+        unsafe {
+            libc::killpg(pid as libc::pid_t, libc::SIGKILL);
+        }
     }
-    #[cfg(not(windows))]
-    let _ = command;
+    #[cfg(not(unix))]
+    let _ = child;
+}
+
+/// Keeps ownership of a helper group until its leader has been reaped.
+pub struct ToolChild(tokio::process::Child);
+
+impl ToolChild {
+    pub fn spawn(command: &mut tokio::process::Command) -> std::io::Result<Self> {
+        configure_no_console_tokio(command);
+        command.spawn().map(Self)
+    }
+
+    pub fn child(&mut self) -> &mut tokio::process::Child {
+        &mut self.0
+    }
+}
+
+impl Drop for ToolChild {
+    fn drop(&mut self) {
+        kill_group(&self.0);
+    }
 }
 
 static PROVIDER_ENV: OnceLock<ProviderEnv> = OnceLock::new();

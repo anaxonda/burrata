@@ -57,6 +57,7 @@ impl Drop for HelperUse {
                     let mut uses = manager.uses.lock().unwrap_or_else(|e| e.into_inner());
                     if uses.count == 0 && uses.abandoned {
                         if let Some(child) = helper.as_mut() {
+                            crate::tools::kill_group(child);
                             let _ = child.start_kill();
                         }
                         *helper = None;

@@ -94,6 +94,19 @@ curl --cacert cert.pem -H "Authorization: Bearer $(cat tv.token)" https://nas.la
 
 (`cert.pem` is `DATA_DIR/tls/cert.pem` copied to the client after you verified its fingerprint.)
 
+## Soulseek batch folders
+
+In Connections → Soulseek / slskd → Advanced download settings, an owner can set a relative download subfolder. The same setting is available through the connection tools with the usual manage permission.
+
+```sh
+burrata-cli call save_connections --json '{"settings":{"slskd":{"downloadSubfolder":"burrata/albums"}}}'
+burrata-cli call get_connections
+```
+
+This sends `burrata/albums/<batch-id>` as the destination for each batch. Keep `downloadsPath` pointed at the local mount of slskd’s completed downloads root. Use an empty subfolder for the original `<batch-id>` layout. Absolute paths and parent components are rejected. Finish active transfers before changing this setting so retries can find their files. The setting leaves slskd’s incomplete directory unchanged.
+
 ## Streaming formats
+
+When resolution fails, the full local caller and authenticated owners with control access receive `error.diagnostics` alongside `SOURCE_UNAVAILABLE`. It includes a classified `reason`, the matching or last attempted `provider` (null if no attempt was recorded), and bounded `attempts`. Guest, read-only and signed-link requests receive the generic error.
 
 `GET /v1/stream/<trackId>` serves browser-playable sources (MP3, FLAC, Opus, AAC/MP4) as they are, with byte ranges (`Accept-Ranges: bytes`); `start=` is ignored there (`X-Burrata-Start: 0`) and clients seek with `Range`. Other sources are transcoded live to Opus in WebM, or with `format=aac` to fragmented MP4 (for Safari): a transcode has no byte ranges (`Accept-Ranges: none`) and honours `start=<seconds>`. `format=aac` on a source that already is AAC (and `format=opus` on Opus) passes the file through unchanged rather than re-encoding it, so it answers like any pass-through source. `download=1&tags=1` writes a tagged temp file first and serves it with ranges.

@@ -427,10 +427,7 @@ async fn decode_bytes(
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .kill_on_drop(true);
-        #[cfg(unix)]
-        command.process_group(0);
-        #[cfg(target_os = "windows")]
-        command.creation_flags(0x08000000);
+        crate::tools::configure_no_console_tokio(&mut command);
         let mut child = command.spawn().map_err(|_| AlbumExcerptAudioError::Decode)?;
         let mut process = DecodeChild {
             child: Some(child),

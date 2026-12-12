@@ -217,6 +217,7 @@ impl DownloadService {
                 }
             }
         }
+        self.organize.shutdown().await;
         for handle in handles {
             let _ = handle.await;
         }
@@ -750,7 +751,7 @@ impl DownloadService {
                 Err(Outcome::Waiting) => {
                     let watch = ctx
                         .acquisition
-                        .queue_download_watch(
+                        .subscribe_download_watch(
                             DownloadWatchRequest {
                                 track: track.clone(),
                                 output_profile: op.params.output_profile.clone(),
@@ -758,6 +759,7 @@ impl DownloadService {
                                 requires_lossless: false,
                             },
                             &settings,
+                            &op.id,
                         )
                         .await;
                     match watch {
@@ -797,7 +799,10 @@ impl DownloadService {
                     let _ = ctx.acquisition.cancel(&id).await;
                 }
                 if let Some(id) = result.4 {
-                    let _ = ctx.acquisition.control_download_watch(&id, "cancel").await;
+                    let _ = ctx
+                        .acquisition
+                        .unsubscribe_download_watch(&id, &op.id)
+                        .await;
                 }
                 break;
             }
@@ -959,7 +964,7 @@ impl DownloadService {
         for watch_id in watches {
             let _ = ctx
                 .acquisition
-                .control_download_watch(&watch_id, "cancel")
+                .unsubscribe_download_watch(&watch_id, &op.id)
                 .await;
         }
         if let Ok(mut inner) = op.inner.lock() {

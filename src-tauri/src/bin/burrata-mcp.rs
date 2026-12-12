@@ -5,7 +5,13 @@ use std::{
 };
 
 fn resources_from(executable: &std::path::Path) -> Result<PathBuf, String> {
-    for ancestor in executable.ancestors() {
+    find_resources(executable.ancestors())
+}
+
+fn find_resources<'a>(
+    ancestors: impl Iterator<Item = &'a std::path::Path>,
+) -> Result<PathBuf, String> {
+    for ancestor in ancestors {
         if ancestor.join("mcp/server.cjs").is_file() {
             return Ok(ancestor.to_path_buf());
         }
@@ -115,6 +121,13 @@ mod tests {
     #[test]
     fn console_mcp_rejects_missing_packaged_bridge() {
         let directory = tempfile::tempdir().unwrap();
-        assert!(resources_from(&directory.path().join("usr/bin/burrata-mcp")).is_err());
+        // TMPDIR can be inside the checkout, with a real bridge above the
+        // simulated installation. Search only the fixture's directory tree.
+        let executable = directory.path().join("usr/bin/burrata-mcp");
+        std::fs::create_dir_all(executable.parent().unwrap()).unwrap();
+        let parents = executable
+            .ancestors()
+            .take_while(|p| p.starts_with(directory.path()));
+        assert!(find_resources(parents).is_err());
     }
 }

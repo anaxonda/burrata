@@ -39,6 +39,7 @@ fn config(dir: &Path) -> EmbeddedConfig {
     let mut config = EmbeddedConfig::new(dir.to_path_buf(), 0);
     config.bind_ip = "127.0.0.1".parse().unwrap();
     config.lan_only = false;
+    config.tls_sans.push("share.example".into());
     config.chain = ChainConfig {
         disable_tailscale: true,
         ..Default::default()
@@ -83,7 +84,7 @@ async fn owner_token(host: &EmbeddedHost, http: &Client) -> String {
         InviteRequest {
             role: Role::Owner,
             ttl: None,
-            network_wide: false,
+            network_wide: None,
         },
     )
     .await;
@@ -262,6 +263,14 @@ async fn a_party_runs_from_link_to_end_with_server_side_limits() {
     );
     assert_eq!(host.status()["party"], false);
 
+    // The native code is available immediately. Browser links wait for TLS.
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while host.status()["tls"]["state"] == "pending" {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
     // Start with tight limits so the test runs in seconds.
     let started = net
         .owner(
@@ -296,7 +305,7 @@ async fn a_party_runs_from_link_to_end_with_server_side_limits() {
         .invite(InviteRequest {
             role: Role::Guest,
             ttl: None,
-            network_wide: false,
+            network_wide: None,
         })
         .unwrap();
     let (code_status, _, plain) = net

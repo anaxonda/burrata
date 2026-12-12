@@ -277,12 +277,16 @@ pub async fn serve(
     loop {
         tokio::select! {
             accepted = listener.accept() => {
-                let Ok((tcp, _)) = accepted else {
+                let Ok((tcp, peer)) = accepted else {
                     tokio::time::sleep(Duration::from_millis(50)).await;
                     continue;
                 };
                 let acceptor = acceptor.clone();
-                let app = app.clone();
+                let Ok(local) = tcp.local_addr() else { continue };
+                let app = app
+                    .clone()
+                    .layer(axum::Extension(crate::web::LocalIp(local.ip())))
+                    .layer(axum::Extension(crate::web::PeerAddr(peer.ip())));
                 connections.spawn(async move {
                     let Ok(Ok(tls)) = tokio::time::timeout(HANDSHAKE_TIMEOUT, acceptor.accept(tcp)).await else {
                         return;

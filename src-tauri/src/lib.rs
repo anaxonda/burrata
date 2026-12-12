@@ -10323,22 +10323,8 @@ pub fn run() {
                 Ok(errors) => diagnostics.extend(errors.into_iter().map(|error| format!("Download move needs review: {error}"))),
                 Err(error) => diagnostics.push(format!("Download move recovery needs review: {error}")),
             }
-            match media::recover_publications(&settings) {
-                Ok(recovered)=>for (job_id,asset) in recovered {
-                    let commit: Result<()>=(||{
-                        store.save_asset(&asset)?;
-                        if let Ok(mut job)=store.get_job(&job_id) {
-                            job.output_path=Some(asset.path.clone());job.progress=100.0;
-                            if job.output_profile=="mp3" && asset.final_codec!="mp3" {
-                                job.state="failed".into();job.error=Some("Source publication recovered. Create an MP3 compatibility export from Library.".into());
-                            }else{job.state="completed".into();job.error=None;}
-                            store.save_job(&job)?;
-                        }
-                        media::acknowledge_publication(&settings,&job_id)
-                    })();
-                    if let Err(e)=commit{diagnostics.push(format!("Publication recovery needs review: {e}"));}
-                },
-                Err(e)=>diagnostics.push(format!("Publication recovery needs review: {e}")),
+            if let Err(error)=media::recover_download_publications(&store,&settings){
+                diagnostics.push(format!("Publication recovery needs review: {error}"));
             }
             match media::recover_retag_journals(&settings) {
                 Ok(recovered) => for (id, asset) in recovered {

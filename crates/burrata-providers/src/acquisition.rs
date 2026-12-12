@@ -1811,15 +1811,7 @@ pub async fn run_owned_tool<F: FnMut(&str)>(
             std::process::Stdio::piped()
         })
         .kill_on_drop(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        command.as_std_mut().process_group(0);
-    }
-    #[cfg(windows)]
-    {
-        command.creation_flags(0x08000000);
-    }
+    crate::tools::configure_no_console_tokio(&mut command);
     if tokio::time::Instant::now() >= deadline {
         return Err(TOOL_DEADLINE.into());
     }
@@ -8772,10 +8764,7 @@ pub async fn check_dependencies(settings: &Settings) -> Vec<Dependency> {
             .stdin(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .kill_on_drop(true);
-        #[cfg(windows)]
-        {
-            command.creation_flags(0x08000000);
-        }
+        crate::tools::configure_no_console_tokio(&mut command);
         let dependency = match tokio::time::timeout(Duration::from_secs(5), command.output()).await
         {
             Ok(Ok(out)) if out.status.success() => Dependency {
@@ -8866,6 +8855,7 @@ pub struct Inner {
     /// persistence and cleanup. `closed` is set (under this lock) by shutdown,
     /// after which no worker can be registered or spawned.
     workers: Mutex<(bool, Vec<tokio::task::JoinHandle<()>>)>,
+    retrying: Mutex<std::collections::HashSet<String>>,
     watch_gate: tokio::sync::Mutex<()>,
     watch_notify: tokio::sync::Notify,
     watch_scheduler_started: AtomicBool,
@@ -9126,6 +9116,7 @@ impl AcquisitionManager {
                 active: Mutex::new(HashMap::new()),
                 shutting_down: AtomicBool::new(false),
                 workers: Mutex::new((false, Vec::new())),
+                retrying: Default::default(),
                 watch_gate: tokio::sync::Mutex::new(()),
                 watch_notify: tokio::sync::Notify::new(),
                 watch_scheduler_started: AtomicBool::new(false),
@@ -9152,6 +9143,7 @@ impl AcquisitionManager {
     /// no timeout: a worker is never left running detached.
     pub async fn shutdown(&self) {
         self.inner.shutting_down.store(true, Ordering::SeqCst);
+        self.inner.watch_notify.notify_one();
         let handles = match self.inner.workers.lock() {
             Ok(mut workers) => {
                 workers.0 = true;
@@ -9188,10 +9180,14 @@ impl AcquisitionManager {
                     .into_iter()
                     .filter(|job| !active.contains_key(&job.id))
                     .collect::<Vec<_>>();
+                crate::verification_staging::inventory_interrupted(&inner.store, &music, &jobs)?;
                 crate::verification_staging::cleanup_interrupted(&music, &jobs)
             })
             .await
             .map_err(|_| "Verification staging cleanup failed")??;
+        }
+        if let Err(error) = crate::slskd::resume_purges(&self.inner.store, &settings, None).await {
+            eprintln!("Download cleanup needs review: {error}");
         }
         if settings.music_directory.trim().is_empty() || self.inner.connections.slskd()?.is_none() {
             return Ok(0);
@@ -10255,10 +10251,13 @@ impl AcquisitionManager {
     }
     fn update(&self, job: &DownloadJob) -> Result<(), String> {
         self.inner.store.save_job(job)?;
+        self.emit_progress(job);
+        Ok(())
+    }
+    fn emit_progress(&self, job: &DownloadJob) {
         if let Some(events) = &self.inner.events {
             burrata_core::event_sink::emit(events.as_ref(), "download-progress", job);
         }
-        Ok(())
     }
     async fn cached_preview_candidates(
         &self,
@@ -11719,6 +11718,15 @@ impl AcquisitionManager {
         settings: Settings,
         library_write: LibraryWritePermit,
     ) -> Result<DownloadJob, String> {
+        self.start_checked(job, settings, library_write, None).await
+    }
+    async fn start_checked(
+        &self,
+        job: DownloadJob,
+        settings: Settings,
+        library_write: LibraryWritePermit,
+        prior: Option<DownloadJob>,
+    ) -> Result<DownloadJob, String> {
         let (tx, rx) = idle_cancel();
         let host = Arc::new(AtomicBool::new(false));
         // Save and spawn under the same admission lock. No queued row on refusal.
@@ -11756,7 +11764,12 @@ impl AcquisitionManager {
                     return Err("This source already has an active acquisition job".into());
                 }
             }
-            self.update(&job)?;
+            if let Some(prior) = prior {
+                self.inner.store.admit_retry(&prior, &job)?;
+                self.emit_progress(&job);
+            } else {
+                self.update(&job)?;
+            }
             active.insert(
                 job.id.clone(),
                 JobStop {
@@ -11775,12 +11788,18 @@ impl AcquisitionManager {
         Ok(job)
     }
     pub async fn cancel(&self, job_id: &str) -> Result<(), String> {
+        let active = self
+            .inner
+            .active
+            .lock()
+            .map_err(|_| "Queue lock poisoned")?;
         let job = self.inner.store.get_job(job_id)?;
         if [
             "validating",
             "tagging",
             "publishing",
             "finalizing",
+            "waiting_for_source",
             "completed",
         ]
         .contains(&job.state.as_str())
@@ -11790,17 +11809,58 @@ impl AcquisitionManager {
                     .into(),
             );
         }
-        self.inner
-            .active
-            .lock()
-            .map_err(|_| "Queue lock poisoned")?
-            .get(job_id)
-            .ok_or("Job is not active")?
-            .stop(false)
+        active.get(job_id).ok_or("Job is not active")?.stop(false)
     }
     pub async fn retry(&self, job_id: &str, settings: Settings) -> Result<DownloadJob, String> {
+        // Register before the first await, including local receipt reconstruction.
+        // A dropped HTTP request cannot detach a file writer from shutdown.
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        {
+            let mut workers = self
+                .inner
+                .workers
+                .lock()
+                .map_err(|_| "Queue lock poisoned")?;
+            if workers.0 || self.inner.shutting_down.load(Ordering::SeqCst) {
+                return Err("Downloads are stopping".into());
+            }
+            if !self
+                .inner
+                .retrying
+                .lock()
+                .map_err(|_| "Queue lock poisoned")?
+                .insert(job_id.to_owned())
+            {
+                return Err("Job retry already in progress".into());
+            }
+            let manager = self.clone();
+            let id = job_id.to_owned();
+            workers.1.retain(|h| !h.is_finished());
+            workers.1.push(tokio::spawn(async move {
+                let result = manager.prepare_retry(&id, settings).await;
+                manager
+                    .inner
+                    .retrying
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .remove(&id);
+                let _ = tx.send(result);
+            }));
+        }
+        rx.await.map_err(|_| "Retry worker stopped")?
+    }
+    async fn prepare_retry(&self, job_id: &str, settings: Settings) -> Result<DownloadJob, String> {
         let library_write = self.inner.store.try_library_write()?;
         let mut job = self.inner.store.get_job(job_id)?;
+        let prior = job.clone();
+        if !crate::verification_staging::legacy_inventory(
+            Path::new(&settings.music_directory),
+            job_id,
+        )?
+        .is_empty()
+        {
+            return Err("Unverified local transfer requires review before retry".into());
+        }
         if !can_retry(&job.state) {
             return Err("Only failed, cancelled or interrupted jobs can be retried".into());
         }
@@ -11825,7 +11885,9 @@ impl AcquisitionManager {
             let client = crate::slskd::SlskdClient::new(&connection.base_url, &connection.api_key)?;
             if let Some(source) = job.candidate.source.as_mut() {
                 if !crate::slskd::recover_before_retry(
-                    Path::new(&connection.downloads_path),
+                    &connection
+                        .download_subfolder
+                        .local_root(Path::new(&connection.downloads_path))?,
                     &settings.music_directory,
                     source,
                 )
@@ -11866,7 +11928,8 @@ impl AcquisitionManager {
         job.progress = 0.0;
         job.error = None;
         job.output_path = None;
-        self.start(job, settings, library_write).await
+        self.start_checked(job, settings, library_write, Some(prior))
+            .await
     }
     async fn work(
         &self,
@@ -11878,80 +11941,93 @@ impl AcquisitionManager {
     ) {
         let result = self
             .acquire_with_fallback(&mut job, &settings, rx.clone())
-            .await
-            .and_then(|asset| self.commit_download_result(&job, &asset));
+            .await;
+        let _guard = match &result {
+            Ok(asset) => Some(
+                media::lock_asset_retag(match &job.disposition {
+                    crate::models::ReplacementDisposition::Replace {
+                        target_asset_id, ..
+                    } => target_asset_id,
+                    _ => &asset.id,
+                })
+                .await,
+            ),
+            Err(_) => None,
+        };
+        let result = result.and_then(|mut asset| {
+            let _ = self
+                .inner
+                .host
+                .stamp_registered_asset_fingerprint(&self.inner.store, &mut asset);
+            job.output_path = Some(asset.path.clone());
+            job.state = "completed".into();
+            job.progress = 100.0;
+            job.error = None;
+            self.commit_download_result(&job, &asset)
+                .map_err(|e| format!("Published file retained. Completion requires recovery: {e}"))
+        });
+        let completed = result.is_ok();
         match result {
-            Ok(mut asset) => {
-                let _ = self
-                    .inner
-                    .host
-                    .stamp_registered_asset_fingerprint(&self.inner.store, &mut asset);
-                job.output_path = Some(asset.path.clone());
-                match self.inner.store.save_asset(&asset) {
-                    Ok(()) => {
-                        // Recompute the final fresh candidate assessment; only the
-                        // backend-owned retained record can later produce a notice.
-                        if job.chapter_ids.as_ref().is_none_or(|ids| ids.is_empty()) {
-                            let assessment = crate::recording_match_context::assess_with_context(
+            Ok(asset) => {
+                if job.candidate.provider == "slskd" || asset.track.provider == "slskd" {
+                    let _ = self
+                        .inner
+                        .store
+                        .merge_missing_listing_metadata(&asset.track);
+                }
+                // Recompute the final fresh candidate assessment; only the
+                // backend-owned retained record can later produce a notice.
+                if job.chapter_ids.as_ref().is_none_or(|ids| ids.is_empty()) {
+                    let assessment = crate::recording_match_context::assess_with_context(
                                 &self.inner.store, &job.track, &job.candidate,
                                 download_matching_level(&job.track), crate::recording_match::MatchStage::Resolved,
                                 &mut crate::recording_match_context::AssessmentContext::with_flexible_options(job.flexible_matching),
                             );
-                            if assessment.action == crate::recording_match::MatchAction::Accept
-                                && assessment.relationship
-                                    == crate::recording_match::MatchRelationship::Alternative
-                            {
-                                let meta = job
-                                    .candidate
-                                    .source_metadata
-                                    .as_ref()
-                                    .unwrap_or(&Value::Null);
-                                let title = meta["catalogTitle"]
-                                    .as_str()
-                                    .or(meta["track"].as_str())
-                                    .unwrap_or(&job.candidate.title);
-                                let _ = self.inner.store.save_local_alternative_notice(
-                                    &asset,
-                                    &job.track,
-                                    title,
-                                    &assessment,
-                                );
-                            }
-                        }
-                        let _ = self
-                            .inner
-                            .store
-                            .set_preferred_track_file(&asset.track.id, &asset.id);
-                        if let Err(e) = self.inner.store.add_asset_to_downloads(&asset) {
-                            job.state = "failed".into();
-                            job.error = Some(format!(
-                                "File and library record were saved at {}, but Downloads membership failed: {e}",
-                                asset.path
-                            ));
-                        } else {
-                            self.autotag_download(&asset);
-                            // Use the same automatic-work/restore gate, hash/version reuse and
-                            // pending-job deduplication as startup and chapter downloads.
-                            self.inner.host.queue_analysis(vec![asset.id.clone()]);
-                            if let Some(publication_id) =
-                                asset.track.provenance["publicationJobId"].as_str()
-                            {
-                                let _ = media::acknowledge_publication(&settings, publication_id);
-                            }
-                            job.state = "completed".into();
-                            job.progress = 100.0;
-                            self.remember_lossless_upgrade(&job, &asset, &settings)
-                                .await;
-                        }
-                    }
-                    Err(e) => {
-                        job.state = "failed".into();
-                        job.error = Some(format!(
-                            "File published at {} but library record failed: {e}",
-                            asset.path
-                        ));
+                    if assessment.action == crate::recording_match::MatchAction::Accept
+                        && assessment.relationship
+                            == crate::recording_match::MatchRelationship::Alternative
+                    {
+                        let meta = job
+                            .candidate
+                            .source_metadata
+                            .as_ref()
+                            .unwrap_or(&Value::Null);
+                        let title = meta["catalogTitle"]
+                            .as_str()
+                            .or(meta["track"].as_str())
+                            .unwrap_or(&job.candidate.title);
+                        let _ = self.inner.store.save_local_alternative_notice(
+                            &asset,
+                            &job.track,
+                            title,
+                            &assessment,
+                        );
                     }
                 }
+                let _ = self
+                    .inner
+                    .store
+                    .set_preferred_track_file(&asset.track.id, &asset.id);
+                if let Err(error) =
+                    crate::slskd::resume_purges(&self.inner.store, &settings, Some(&job.id)).await
+                {
+                    eprintln!("Download cleanup retained for review: {error}");
+                }
+                if let Err(error) = media::acknowledge_publication(&settings, &job.id) {
+                    eprintln!("Publication acknowledgment pending: {error}");
+                }
+                if asset.track.provenance["exportJobId"] == job.id {
+                    if let Some(id) = asset.track.provenance["publicationJobId"].as_str() {
+                        if let Err(error) = media::acknowledge_publication(&settings, id) {
+                            eprintln!("Export acknowledgment pending: {error}");
+                        }
+                    }
+                }
+                self.emit_progress(&job);
+                self.autotag_download(&asset);
+                self.inner.host.queue_analysis(vec![asset.id.clone()]);
+                self.remember_lossless_upgrade(&job, &asset, &settings)
+                    .await;
             }
             Err(e) => {
                 job.state = if e == "Waiting for Soulseek" {
@@ -11975,7 +12051,11 @@ impl AcquisitionManager {
                 }
             }
         }
-        let _ = self.update(&job);
+        if !completed {
+            if let Err(error) = self.update(&job) {
+                eprintln!("Download checkpoint failed; journal retained: {error}");
+            }
+        }
         self.inner.watch_notify.notify_one();
         if let Ok(mut active) = self.inner.active.lock() {
             active.remove(&job.id);
@@ -12241,6 +12321,18 @@ impl AcquisitionManager {
             admission
                 .begin_processing(&self.inner.slots, &mut rx)
                 .await?;
+            // Pin the snapshot until the job references it. The Move
+            // transaction will see that reference before it can retire it.
+            let _reuse = media::lock_asset_retag(&existing.id).await;
+            let latest = self
+                .inner
+                .store
+                .get_asset_by_id(&existing.id)?
+                .ok_or("Existing asset was removed")?;
+            if latest.hash != existing.hash {
+                return Err("Existing asset changed".into());
+            }
+            let existing = latest;
             media::verify_asset(&existing).await?;
             if existing.recording_id != requested_recording_id {
                 if !matches!(job.disposition, crate::models::ReplacementDisposition::Keep) {
@@ -12294,7 +12386,7 @@ impl AcquisitionManager {
                 )?;
                 job.candidate = candidate.clone();
                 {
-                    let mut active = self
+                    let _active = self
                         .inner
                         .active
                         .lock()
@@ -12302,7 +12394,6 @@ impl AcquisitionManager {
                     if *rx.borrow() {
                         return Err("Cancelled".into());
                     }
-                    active.remove(&job.id);
                     job.state = "validating".into();
                     job.progress = 92.0;
                     self.update(job)?;
@@ -12324,13 +12415,14 @@ impl AcquisitionManager {
                     .inner
                     .host
                     .stamp_registered_asset_fingerprint(&self.inner.store, &mut source);
-                self.inner.store.save_asset(&source).map_err(|error| {
-                    format!(
-                        "Verified copy was published at {} but library record failed: {error}",
-                        source.path
-                    )
-                })?;
-                self.inner
+                if job.output_profile == "mp3" {
+                    self.inner.store.save_asset(&source).map_err(|error| {
+                        format!(
+                            "Verified copy was published at {} but library record failed: {error}",
+                            source.path
+                        )
+                    })?;
+                    self.inner
                     .store
                     .add_asset_to_downloads(&source)
                     .map_err(|error| {
@@ -12339,18 +12431,19 @@ impl AcquisitionManager {
                             source.path
                         )
                     })?;
+                }
                 job.output_path = Some(source.path.clone());
                 job.track = source.track.clone();
-                media::acknowledge_publication(settings, &job.id)?;
                 if job.output_profile == "mp3" {
                     job.state = "publishing".into();
                     job.progress = 96.0;
                     self.update(job)?;
-                    return media::export_mp3_with_layout(
+                    return media::export_for_download(
                         &source,
                         settings,
                         job.download_layout,
                         job.playlist_context.as_ref(),
+                        Some(&job.id),
                     )
                     .await
                     .map_err(|error| {
@@ -12368,7 +12461,7 @@ impl AcquisitionManager {
             self.inner.store.add_asset_to_downloads(&existing)?;
             job.output_path = Some(existing.path.clone());
             {
-                let mut active = self
+                let _active = self
                     .inner
                     .active
                     .lock()
@@ -12376,16 +12469,16 @@ impl AcquisitionManager {
                 if *rx.borrow() {
                     return Err("Cancelled".into());
                 }
-                active.remove(&job.id);
                 job.state = "publishing".into();
                 self.update(job)?;
             }
             return if job.output_profile == "mp3" {
-                media::export_mp3_with_layout(
+                media::export_for_download(
                     &existing,
                     settings,
                     job.download_layout,
                     job.playlist_context.as_ref(),
+                    Some(&job.id),
                 )
                 .await
             } else {
@@ -12486,11 +12579,16 @@ impl AcquisitionManager {
         job.track.provenance = Value::Object(provenance);
         let staging_parent = PathBuf::from(&settings.music_directory).join(".burrata-staging");
         burrata_core::safe_copy::directory(&staging_parent, true)?;
-        let scratch = if needs_verification {
+        let mut scratch = if needs_verification {
             crate::verification_staging::create(&staging_parent, &job.id)?
         } else {
             attempt_directory(&staging_parent)?
         };
+        // The peer copy has its own durable ticket. Never let TempDir
+        // recursively remove an edited file or a foreign sibling.
+        if job.candidate.provider == "slskd" && cfg!(target_os = "linux") {
+            scratch.disable_cleanup(true);
+        }
         let owned_verification_staging = needs_verification.then_some(&scratch);
         let staging = scratch.path().to_owned();
         let chapter_source_key = if job.chapter_ids.as_ref().is_some_and(|ids| !ids.is_empty())
@@ -12544,7 +12642,8 @@ impl AcquisitionManager {
                     batch_id.clone().unwrap_or_else(|| job.id.clone()),
                 ),
             };
-            let client = crate::slskd::SlskdClient::new(&connection.base_url, &connection.api_key)?;
+            let client = crate::slskd::SlskdClient::new(&connection.base_url, &connection.api_key)?
+                .with_subfolder(connection.download_subfolder);
             let host = self
                 .inner
                 .active
@@ -12553,6 +12652,21 @@ impl AcquisitionManager {
                 .get(&job.id)
                 .map(|s| s.host.clone())
                 .unwrap_or_default();
+            let root = Path::new(&connection.downloads_path);
+            let music = Path::new(&settings.music_directory);
+            let CandidateSource::Soulseek {
+                filename,
+                size_bytes,
+                ..
+            } = &source;
+            let submission=serde_json::json!({"job":job.id,"batch":batch_id,"peer":username,"filename":filename,"size":size_bytes,
+              "root":root,"rootId":burrata_core::safe_copy::dir_id(root).ok(),"music":music,"musicId":burrata_core::safe_copy::dir_id(music).ok(),
+              "profile":job.output_profile,"disposition":job.disposition}).to_string();
+            let empty = matches!(std::fs::symlink_metadata(root.join(&batch_id)),Err(e) if e.kind()==std::io::ErrorKind::NotFound);
+            let owned = self
+                .inner
+                .store
+                .begin_transfer(&job.id, &batch_id, &submission, empty)?;
             let retained = crate::slskd::wait_for_batch_file_stoppable(
                 &client,
                 &batch_id,
@@ -12588,17 +12702,15 @@ impl AcquisitionManager {
             if *rx.borrow() {
                 return Err("Cancelled".into());
             }
-            let path = staging.join(retained.file_name().ok_or("Missing transfer name")?);
+            let path = staging.join(retained.path.file_name().ok_or("Missing transfer name")?);
+            if owned && cfg!(target_os = "linux") {
+                retained.bind(&self.inner.store, &job.id, root)?;
+            }
             let target = path.clone();
-            tokio::task::spawn_blocking(move || {
-                use burrata_core::safe_copy;
-                if !safe_copy::copy(&retained, &target, &safe_copy::digest(&retained)?)? {
-                    return Err("Processing file already exists".to_string());
-                }
-                Ok(())
-            })
-            .await
-            .map_err(|_| "Processing copy worker stopped")??;
+            let ledger = (owned && cfg!(target_os = "linux")).then(|| self.inner.store.clone());
+            tokio::task::spawn_blocking(move || retained.process(&target, ledger.as_deref()))
+                .await
+                .map_err(|_| "Processing copy worker stopped")??;
             path
         } else if let Some(resolved) = bandcamp_audio {
             let (path, bitrate) = transfer_verified_bandcamp_download(
@@ -12873,9 +12985,9 @@ impl AcquisitionManager {
                 serde_json::json!("audio_verified_staged");
         }
         // Make the cancellation boundary atomic with cancel(): after publication starts,
-        // removing the signal prevents a racing request from reporting false cancellation.
+        // cancel rechecks durable state under this same lock. Keep the reservation until commit.
         {
-            let mut active = self
+            let _active = self
                 .inner
                 .active
                 .lock()
@@ -12883,11 +12995,11 @@ impl AcquisitionManager {
             if *rx.borrow() {
                 return Err("Cancelled".into());
             }
-            active.remove(&job.id);
             job.state = "validating".into();
             job.progress = 92.0;
             self.update(job)?;
         }
+        self.inner.store.pin_download_policy(&job.id)?;
         if let Some(selected) = selected_chapters {
             let mut assets = Vec::new();
             for (position, (chapter, segment, existing)) in selected.into_iter().enumerate() {
@@ -12997,11 +13109,12 @@ impl AcquisitionManager {
                     })?;
                 media::acknowledge_publication(settings, &publication_id)?;
                 let result_asset = if job.output_profile == "mp3" {
-                    let mut exported = media::export_mp3_with_layout(
+                    let mut exported = media::export_for_download(
                         &asset,
                         settings,
                         job.download_layout,
                         job.playlist_context.as_ref(),
+                        Some(&job.id),
                     )
                     .await?;
                     let _ = self
@@ -13023,6 +13136,7 @@ impl AcquisitionManager {
                                 exported.path
                             )
                         })?;
+                    media::acknowledge_publication(settings, &exported.id)?;
                     exported
                 } else {
                     asset
@@ -13067,7 +13181,7 @@ impl AcquisitionManager {
             &self.inner.host.key_analyzer(),
         )
         .await?;
-        if matches!(job.disposition, crate::models::ReplacementDisposition::Keep) {
+        if job.output_profile == "mp3" {
             let _ = self
                 .inner
                 .host
@@ -13096,16 +13210,16 @@ impl AcquisitionManager {
         }
         job.output_path = Some(source.path.clone());
         job.track = source.track.clone();
-        media::acknowledge_publication(settings, &job.id)?;
         if job.output_profile == "mp3" {
             job.state = "publishing".into();
             job.progress = 96.0;
             self.update(job)?;
-            media::export_mp3_with_layout(
+            media::export_for_download(
                 &source,
                 settings,
                 job.download_layout,
                 job.playlist_context.as_ref(),
+                Some(&job.id),
             )
             .await
             .map_err(|e| format!("Source retained at {}; MP3 export failed: {e}", source.path))

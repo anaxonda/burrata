@@ -78,6 +78,15 @@ impl ServerInfo {
         )
     }
 
+    /// What an unauthenticated caller may learn: the contract range needed to
+    /// decide compatibility, not the exact app version or build.
+    pub fn public_header_value(&self) -> String {
+        format!(
+            "app=unknown; contract={}; min-client={}",
+            self.contract_version, self.min_client_contract
+        )
+    }
+
     pub fn parse(text: &str) -> Option<Self> {
         let (mut app, mut build, mut contract, mut min) = (None, None, None, None);
         for (key, value) in fields(text) {

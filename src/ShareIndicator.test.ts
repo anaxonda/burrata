@@ -17,6 +17,7 @@ vi.mock("./lib/api", () => ({
     return handler(args);
   },
 }));
+import NetworkShareSettings from "./NetworkShareSettings.svelte";
 import ShareIndicator from "./ShareIndicator.svelte";
 import ShareQrView from "./ShareQrView.svelte";
 import { indicatorLabel, indicatorState, remaining } from "./lib/network-share";
@@ -129,7 +130,7 @@ describe("ShareIndicator", () => {
 
 describe("ShareQrView expiry", () => {
   it("marks the code expired once the link runs out", async () => {
-    handlers = { create_share_invite: () => ({ role: "owner", code: "ABCDEFGH", display: "ABCD-EFGH", expiresInSeconds: 1, expiresAt: Math.floor(Date.now() / 1000) - 5, singleUse: true, url: null, link: "https://h:1/#pair=ABCDEFGH", appLink: "burrata://pair?code=ABCDEFGH", fingerprint: "SHA256:AB", qrSvg: "<svg></svg>", appQrSvg: "<svg></svg>" }) };
+    handlers = { get_network_share: () => running, create_share_invite: () => ({ role: "owner", code: "ABCDEFGH", display: "ABCD-EFGH", expiresInSeconds: 1, expiresAt: Math.floor(Date.now() / 1000) - 5, singleUse: true, url: null, link: "https://h:1/#pair=ABCDEFGH", appLink: "burrata://pair?code=ABCDEFGH", fingerprint: "SHA256:AB", qrSvg: "<svg></svg>", appQrSvg: "<svg></svg>" }) };
     const target = render(ShareQrView, { role: "owner", onclose: () => {} });
     await settle();
     expect(target.textContent).toContain("expired");
@@ -203,5 +204,134 @@ describe("ShareIndicator party mode", () => {
     expect(calls.some((c) => c.command === "party_start")).toBe(true);
     expect(document.body.querySelector("#share-qr-title")!.textContent).toBe("Join the party");
     expect(document.body.querySelector("[data-testid=share-link]")!.textContent).toContain("#party=");
+  });
+});
+
+describe("ShareQrView guest access", () => {
+  const invitation = { display: "ABCD-EFGH", link: "https://share.example/#pair=ABCDEFGH", expiresAt: Math.floor(Date.now() / 1000) + 3600 };
+  const props = { role: "guest", onclose: () => {} };
+  it("preserves a near-expiry window and serializes confirmed toggles in both directions", async () => {
+    let confirm!: () => void;
+    handlers = {
+      get_network_share: () => ({ guestOpen: true, guestOpenUntil: Math.floor(Date.now()/1000) + 60 }),
+      create_share_invite: (args) => args?.networkWide === false
+        ? new Promise(resolve => { confirm = () => resolve({ ...invitation, networkWide: false }); })
+        : { ...invitation, networkWide: true },
+    };
+    const target = render(ShareQrView, props);
+    await settle();
+    const box = target.querySelector<HTMLInputElement>("input")!;
+    expect(box.checked).toBe(true);
+    box.click();
+    await settle();
+    expect(box.checked).toBe(true);
+    expect(box.disabled).toBe(true);
+    box.click();
+    confirm();
+    await settle();
+    expect(box.checked).toBe(false);
+    box.click();
+    await settle();
+    expect(box.checked).toBe(true);
+    expect(calls.filter(c => c.command === "create_share_invite").map(c => c.args)).toEqual([
+      { role: "guest" }, { role: "guest", networkWide: false }, { role: "guest", networkWide: true },
+    ]);
+  });
+  it("does not issue on failed initialization or after a delayed read outlives the dialog", async () => {
+    handlers = { get_network_share: () => { throw new Error("Unavailable"); } };
+    const target = render(ShareQrView, props);
+    await settle();
+    expect(target.querySelector("[role=alert]")?.textContent).toContain("Unavailable");
+    let finish!: () => void;
+    handlers.get_network_share = () => new Promise(resolve => { finish = () => resolve({ guestOpen: true }); });
+    target.querySelector<HTMLButtonElement>(".share-qr-error + button")!.click();
+    await settle();
+    destroy?.();
+    destroy = undefined;
+    finish();
+    await settle();
+    expect(calls.map(c => c.command)).toEqual(["get_network_share","get_network_share"]);
+  });
+  it("issues only one link after the guest certificate is ready", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      let state = "pending";
+      handlers = { get_network_share: () => ({ tls: { state } }), create_share_invite: () => invitation };
+      const target = render(ShareQrView, props);
+      await settle();
+      expect(calls.map(c => c.command)).toEqual(["get_network_share"]);
+      state = "needsTrust";
+      await vi.advanceTimersByTimeAsync(2000);
+      await settle();
+      expect(target.textContent).toContain(invitation.link);
+      expect(calls.map(c => c.command)).toEqual(["get_network_share","get_network_share","create_share_invite"]);
+    } finally { destroy?.(); destroy = undefined; vi.useRealTimers(); }
+  });
+  it("waits for the active party's browser certificate without starting another party", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      let ready = false;
+      handlers = { get_party: () => ({ active: true, link: ready ? { ...invitation, link: "https://share.example/#party=ABCDEFGH" } : { pending: true, link: null } }) };
+      const target = render(ShareQrView, { ...props, role: "party" });
+      await settle();
+      expect(target.querySelector("[data-testid=share-link]")).toBeNull();
+      ready = true;
+      await vi.advanceTimersByTimeAsync(1000);
+      await settle();
+      expect(target.textContent).toContain("https://share.example/#party=");
+      expect(calls.map(c => c.command)).toEqual(["get_party","get_party"]);
+    } finally { destroy?.(); destroy = undefined; vi.useRealTimers(); }
+  });
+});
+
+describe("sharing persistence and roles", () => {
+  it("lets settings retry a failed Stop without enabling the host", async () => {
+    let state: Record<string, unknown> = { ...running, enabled: true, acknowledged: true };
+    handlers = {
+      get_network_share: () => state,
+      set_network_share: () => {
+        if (state.running) {
+          state = { running: false, enabled: true, offSavePending: true, error: "Could not save Off" };
+          throw new Error("Could not save Off");
+        }
+        return (state = { running: false, enabled: false });
+      },
+    };
+    const target = render(NetworkShareSettings);
+    await settle();
+    const toggle = target.querySelector<HTMLInputElement>("#network-share-toggle")!;
+    toggle.click();
+    await settle();
+    expect(toggle.disabled).toBe(true);
+    expect(target.textContent).not.toContain("Could not start");
+    Array.from(target.querySelectorAll("button")).find(b => b.textContent === "Retry saving Off")!.click();
+    await settle();
+    expect(toggle.checked).toBe(false);
+    expect(toggle.disabled).toBe(false);
+    expect(calls.filter(c => c.command === "set_network_share").map(c => c.args?.enabled)).toEqual([false, false]);
+  });
+  it("retains the retry action while stopped and sends only Off", async () => {
+    handlers = {
+      get_network_share: () => ({ running: false, enabled: true, offSavePending: true }),
+      set_network_share: () => ({ running: false, enabled: false }),
+    };
+    const target = render(ShareIndicator);
+    await settle();
+    const retry = target.querySelector("button")!;
+    expect(retry.textContent).toContain("Retry saving Off");
+    retry.click();
+    await settle();
+    expect(calls[calls.length - 1]?.args).toEqual({ enabled: false });
+    expect(target.querySelector("button")).toBeNull();
+  });
+  it("labels native and expiring browser owners by tier and only the guest as guest", async () => {
+    handlers = { get_network_share: () => ({ ...running, clients: [
+      ...running.clients, { ...running.clients[0], name: "Browser", id: "3", expiresAt: 1234, tier: "manage" },
+    ] }) };
+    const target = render(ShareIndicator);
+    await settle();
+    target.querySelector<HTMLButtonElement>(".share-indicator-button")!.click();
+    await settle();
+    expect(Array.from(target.querySelectorAll("li small"), el => el.textContent)).toEqual(["control","guest","manage"]);
   });
 });

@@ -847,6 +847,8 @@ async fn the_https_listener_serves_the_ui_and_sets_secure_cookies() {
     config.start_playback = false;
     config.listen = "0.0.0.0:0".parse().unwrap();
     config.allow_network = true;
+    config.tls_sans.push("share.example".into());
+    config.chain.disable_tailscale = true;
     config.web_ui = Some(ui.path().to_path_buf());
     let daemon = start(config).await.unwrap();
     let cert = std::fs::read(dir.path().join("tls/cert.pem")).unwrap();
@@ -878,6 +880,20 @@ async fn the_https_listener_serves_the_ui_and_sets_secure_cookies() {
 
     // Invitations are loopback-only: the network listener does not mount them.
     let loopback = format!("http://{}", daemon.addr);
+    for _ in 0..100 {
+        let setup: Value = client
+            .get(format!("{loopback}/v1/web/setup"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        if setup["state"] != "pending" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
     let invitation: Value = client
         .post(format!("{loopback}/v1/web/invitations"))
         .bearer_auth(&daemon.tokens.full)
@@ -925,6 +941,7 @@ async fn the_https_listener_serves_the_ui_and_sets_secure_cookies() {
     let call = client
         .post(format!("{base}/v1/call"))
         .header(header::COOKIE, &cookie)
+        .header(header::ORIGIN, base.clone())
         .header("x-burrata-request", "1")
         .json(&json!({"name":"library_stats","arguments":{}}))
         .send()
@@ -1282,4 +1299,157 @@ async fn sessions_are_last_writer_wins_per_device_and_bounded() {
         .await;
     assert!(!kept["structuredContent"]["result"].is_null(), "{kept}");
     w.daemon.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn browser_owner_sessions_expire_with_their_cookie_but_native_devices_do_not() {
+    let w = web(true, false).await;
+    let _cookie = w.pair("owner", json!({})).await;
+    let invitation = w.invitation(json!({"role":"owner"})).await;
+    let native: Value = w
+        .req(Method::POST, "/v1/pair/device")
+        .json(&json!({"code": invitation["code"], "name": "Burrata app"}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let listed = w.daemon.devices.list().unwrap();
+    let browser = listed
+        .iter()
+        .find(|d| d.name.starts_with("Browser "))
+        .unwrap();
+    let deadline = browser
+        .expires_at
+        .expect("the browser record carries its deadline");
+    let days = (deadline - chrono::Utc::now()).num_days();
+    assert!((29..=30).contains(&days), "{days}");
+    let app = listed.iter().find(|d| d.id == native["deviceId"]).unwrap();
+    assert!(app.expires_at.is_none(), "native pairing stays durable");
+    w.daemon.shutdown().await;
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn logout_reports_a_revocation_that_could_not_be_saved_and_the_server_retries() {
+    use std::os::unix::fs::PermissionsExt;
+    let w = web(true, false).await;
+    let cookie = w.pair("owner", json!({})).await;
+    let data = w._dir.path().to_path_buf();
+    std::fs::set_permissions(&data, std::fs::Permissions::from_mode(0o500)).unwrap();
+    if std::fs::File::create(data.join("probe")).is_ok() {
+        std::fs::set_permissions(&data, std::fs::Permissions::from_mode(0o700)).unwrap();
+        eprintln!("skipped: directory permissions are not enforced (root?)");
+        w.daemon.shutdown().await;
+        return;
+    }
+    let out = w
+        .browser_post("/v1/web/logout", Some(&cookie))
+        .send()
+        .await
+        .unwrap();
+    // The cookie is cleared either way, but success is not claimed.
+    assert!(out.headers()[header::SET_COOKIE]
+        .to_str()
+        .unwrap()
+        .contains("Max-Age=0"));
+    assert_eq!(out.status(), 503);
+    let body: Value = out.json().await.unwrap();
+    assert_eq!(body["error"]["code"], "REVOCATION_PENDING");
+    std::fs::set_permissions(&data, std::fs::Permissions::from_mode(0o700)).unwrap();
+    w.daemon.devices.flush();
+    assert!(!w.daemon.devices.revocation_pending());
+    w.daemon.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pairing_lockout_is_per_peer_and_the_aggregate_limit_remains() {
+    use burrata_daemon::web::{Invitations, RedeemError, Role};
+    use std::time::Instant;
+    let invites = Invitations::default();
+    let now = Instant::now();
+    let (code, _) = invites.issue_at(Role::Owner, Duration::from_secs(300), false, now);
+    let noisy: std::net::IpAddr = "203.0.113.7".parse().unwrap();
+    let friend: std::net::IpAddr = "198.51.100.9".parse().unwrap();
+    for _ in 0..8 {
+        let _ = invites.redeem_from(Some(noisy), "WRONGCDE", now);
+    }
+    assert_eq!(
+        invites.redeem_from(Some(noisy), &code, now),
+        Err(RedeemError::Locked),
+        "the noisy peer is locked"
+    );
+    assert_eq!(
+        invites.redeem_from(Some(friend), &code, now),
+        Ok(Role::Owner),
+        "an unrelated peer is not"
+    );
+    // Many peers together still hit the aggregate guessing limit.
+    let (code, _) = invites.issue_at(Role::Owner, Duration::from_secs(300), false, now);
+    for i in 0..80u8 {
+        let peer: std::net::IpAddr = format!("192.0.2.{i}").parse().unwrap();
+        let _ = invites.redeem_from(Some(peer), "WRONGCDE", now);
+    }
+    assert_eq!(
+        invites.redeem_from(Some(friend), &code, now),
+        Err(RedeemError::Locked)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn browser_mutations_need_this_servers_exact_origin() {
+    let w = web(true, false).await;
+    let invitation = w.invitation(json!({"role":"owner"})).await;
+    let code = invitation["code"].as_str().unwrap().to_owned();
+    // No Origin at all: refused.
+    let missing = w
+        .req(Method::POST, "/v1/web/pair")
+        .header("x-burrata-request", "1")
+        .json(&json!({"code": code}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(missing.status(), 403);
+    // Right authority, wrong scheme (this listener is plain HTTP).
+    let scheme = w
+        .req(Method::POST, "/v1/web/pair")
+        .header("x-burrata-request", "1")
+        .header(header::ORIGIN, w.base.replace("http://", "https://"))
+        .json(&json!({"code": code}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(scheme.status(), 403);
+    // Opaque origin.
+    let opaque = w
+        .req(Method::POST, "/v1/web/pair")
+        .header("x-burrata-request", "1")
+        .header(header::ORIGIN, "null")
+        .json(&json!({"code": code}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(opaque.status(), 403);
+    // The code survived the refusals.
+    assert_eq!(w.redeem(&code).await.0, 200);
+    // A cookie tool call and an event stream from a foreign origin are refused.
+    let cookie = w.pair("owner", json!({})).await;
+    let foreign = w
+        .req(Method::GET, "/v1/events?names=x")
+        .header(header::COOKIE, &cookie)
+        .header(header::ORIGIN, "http://evil.test")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(foreign.status(), 401);
+    w.daemon.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn guests_cannot_read_the_owners_listening_history() {
+    use burrata_daemon::remote::guest_allows;
+    let registry = burrata_service::catalog::registry();
+    let spec = registry.lookup("get_track_library_summary").unwrap();
+    assert!(!guest_allows(spec));
 }

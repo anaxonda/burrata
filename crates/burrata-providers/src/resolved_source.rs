@@ -8,12 +8,14 @@ use serde_json::Value;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ResolvedSourceOrigin {
     Existing,
+    /// An opaque audio lease issued by the registered desktop provider.
+    MediaServer,
     /// Anonymous experimental player response; chapter information is unknown.
     DirectYoutube,
 }
 impl ResolvedSourceOrigin {
     pub fn permits_automatic_chapter_inspection(self) -> bool {
-        self == Self::Existing
+        self != Self::DirectYoutube
     }
 }
 

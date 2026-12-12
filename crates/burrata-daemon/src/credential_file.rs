@@ -158,6 +158,9 @@ impl FileCredentialStore {
     }
 
     fn save(&self, map: &BTreeMap<String, String>) -> Result<(), String> {
+        // Only a directory this call creates is ours to restrict: a custom
+        // path may sit in a shared directory that other services use.
+        let dir_existed = self.path.parent().is_none_or(|dir| dir.exists());
         let key = self.key(true)?.ok_or("no credential key")?;
         let mut nonce_bytes = [0u8; NONCE_LEN];
         SystemRandom::new()
@@ -177,7 +180,7 @@ impl FileCredentialStore {
         let (dir, name) = Self::split(&self.path)?;
         write_owner_only(dir, &name, &out)?;
         #[cfg(unix)]
-        {
+        if !dir_existed {
             use std::os::unix::fs::PermissionsExt;
             let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
         }
@@ -367,5 +370,26 @@ mod tests {
             .get("slskd")
             .unwrap_err()
             .contains("key file is missing"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_existing_shared_directory_keeps_its_mode_and_a_new_one_is_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let shared = root.path().join("shared");
+        std::fs::create_dir(&shared).unwrap();
+        std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o750)).unwrap();
+        FileCredentialStore::new(shared.join(DEFAULT_FILE))
+            .set("slskd", "k")
+            .unwrap();
+        let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&shared), 0o750, "an existing directory is not ours");
+        assert_eq!(mode(&shared.join(DEFAULT_FILE)), 0o600);
+        let fresh = root.path().join("fresh");
+        FileCredentialStore::new(fresh.join(DEFAULT_FILE))
+            .set("slskd", "k")
+            .unwrap();
+        assert_eq!(mode(&fresh), 0o700);
     }
 }

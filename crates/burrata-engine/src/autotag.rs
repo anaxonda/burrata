@@ -275,6 +275,9 @@ pub struct AutoTagger {
     connections: Arc<burrata_providers::connections::ConnectionManager>,
     events: Arc<dyn EventSink>,
     sender: mpsc::UnboundedSender<String>,
+    stop: tokio::sync::watch::Sender<bool>,
+    receiver: Arc<std::sync::Mutex<Option<mpsc::UnboundedReceiver<String>>>>,
+    tasks: Arc<std::sync::Mutex<Vec<tokio::task::JoinHandle<()>>>>,
     workers: Arc<Semaphore>,
     fingerprint_gate: Arc<Mutex<()>>,
     fingerprint_cpu: Arc<Semaphore>,
@@ -300,6 +303,17 @@ impl AutoTagger {
         connections: Arc<burrata_providers::connections::ConnectionManager>,
         fingerprint_stamper: Option<FingerprintStamper>,
     ) -> Arc<Self> {
+        let manager = Self::deferred(events, store, artists, connections, fingerprint_stamper);
+        manager.start_workers();
+        manager
+    }
+    pub fn deferred(
+        events: Arc<dyn EventSink>,
+        store: Arc<Store>,
+        artists: Arc<ArtistService>,
+        connections: Arc<burrata_providers::connections::ConnectionManager>,
+        fingerprint_stamper: Option<FingerprintStamper>,
+    ) -> Arc<Self> {
         let (sender, receiver) = mpsc::unbounded_channel::<String>();
         let manager = Arc::new(Self {
             fingerprint_stamper,
@@ -308,6 +322,9 @@ impl AutoTagger {
             connections,
             events,
             sender,
+            stop: tokio::sync::watch::channel(false).0,
+            receiver: Arc::new(std::sync::Mutex::new(Some(receiver))),
+            tasks: Default::default(),
             workers: Arc::new(Semaphore::new(2)),
             fingerprint_gate: Arc::new(Mutex::new(())),
             fingerprint_cpu: Arc::new(Semaphore::new(1)),
@@ -315,17 +332,53 @@ impl AutoTagger {
             pending: Arc::new(std::sync::Mutex::new(HashSet::new())),
             explicit_work: Arc::new(std::sync::Mutex::new(HashSet::new())),
         });
-        manager.start_workers(receiver);
         manager
     }
+    pub async fn shutdown(&self) {
+        self.stop.send_replace(true);
+        let tasks = std::mem::take(&mut *self.tasks.lock().unwrap_or_else(|p| p.into_inner()));
+        for task in tasks {
+            let _ = task.await;
+        }
+        // Direct commands and retry timers register a receiver before
+        // checking admission. A concurrent close either joins or rejects them.
+        self.stop.closed().await;
+    }
 
-    fn start_workers(self: &Arc<Self>, receiver: mpsc::UnboundedReceiver<String>) {
+    fn admit_writer(&self) -> Result<tokio::sync::watch::Receiver<bool>, String> {
+        let guard = self.stop.subscribe();
+        if *guard.borrow() {
+            return Err("AutoTag is stopping".into());
+        }
+        Ok(guard)
+    }
+
+    pub fn start_workers(self: &Arc<Self>) {
+        let mut tasks = self.tasks.lock().unwrap_or_else(|p| p.into_inner());
+        if *self.stop.borrow() {
+            return;
+        }
+        let Some(mut receiver) = self
+            .receiver
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take()
+        else {
+            return;
+        };
         let manager = self.clone();
-        burrata_core::rt::spawn(async move {
-            let mut receiver = receiver;
-            while let Some(asset_id) = receiver.recv().await {
+        let mut stop = self.stop.subscribe();
+        tasks.push(burrata_core::rt::spawn(async move {
+            let mut pool=tokio::task::JoinSet::new();
+            loop {
+                let asset_id=tokio::select!{
+                    biased;
+                    _=stop.wait_for(|s|*s)=>break,
+                    _=pool.join_next(),if !pool.is_empty()=>continue,
+                    next=receiver.recv()=>match next{Some(id)=>id,None=>break}
+                };
                 let worker = manager.clone();
-                burrata_core::rt::spawn(async move {
+                pool.spawn(async move {
                     if let Err(error) = worker.process_asset(&asset_id).await {
                         eprintln!("Autotag job for {asset_id} failed: {error}");
                         if let Ok(Some(job)) = worker.records().map(|jobs| {
@@ -339,8 +392,9 @@ impl AutoTagger {
                                     .to_std()
                                     .unwrap_or_default();
                                 let delayed = worker.clone();
+                                let mut stop=delayed.stop.subscribe();
                                 burrata_core::rt::spawn(async move {
-                                    tokio::time::sleep(delay).await;
+                                    tokio::select!{_=stop.wait_for(|s|*s)=>return,_=tokio::time::sleep(delay)=>{}}
                                     delayed.schedule(&asset_id);
                                 });
                             }
@@ -348,11 +402,13 @@ impl AutoTagger {
                     }
                 });
             }
-        });
+            receiver.close();
+            while pool.join_next().await.is_some(){}
+        }));
         // Resume queued and due retry records after app startup only when the
         // user has reviewed and explicitly resumed restored AutoTag work.
         let manager = self.clone();
-        burrata_core::rt::spawn(async move {
+        tasks.push(burrata_core::rt::spawn(async move {
             if restore_work_policy::is_paused(&manager.store, AutomaticWorkKind::AssetAutotag) {
                 return;
             }
@@ -370,8 +426,9 @@ impl AutoTagger {
                                 .to_std()
                                 .unwrap_or_default();
                             let delayed = manager.clone();
+                            let mut stop=delayed.stop.subscribe();
                             burrata_core::rt::spawn(async move {
-                                tokio::time::sleep(delay).await;
+                                tokio::select!{_=stop.wait_for(|s|*s)=>return,_=tokio::time::sleep(delay)=>{}}
                                 delayed.schedule(&job.asset_id);
                             });
                         }
@@ -380,10 +437,13 @@ impl AutoTagger {
                     }
                 }
             }
-        });
+        }));
     }
 
     fn schedule(&self, asset_id: &str) -> bool {
+        if *self.stop.borrow() {
+            return false;
+        }
         let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
         if !pending.insert(asset_id.to_owned()) {
             return false;
@@ -669,6 +729,7 @@ impl AutoTagger {
         asset: &LocalAsset,
         credentials: &burrata_providers::artists::ArtistCredentials,
     ) -> Result<(), String> {
+        let _writer = self.admit_writer()?;
         if job.asset_id != asset.id || job.input_hash != asset.hash || job.version != VERSION {
             return Err("Autotag job no longer matches the asset content hash".into());
         }
@@ -1006,6 +1067,7 @@ impl AutoTagger {
         &self,
         asset_id: &str,
     ) -> Result<DownloadSourceTagRepairResult, String> {
+        let _writer = self.admit_writer()?;
         let asset_id = asset_id.trim();
         if asset_id.is_empty() || asset_id.len() > 300 {
             return Err("Asset ID must be between 1 and 300 characters".into());
@@ -1714,6 +1776,7 @@ impl AutoTagger {
         candidate: &AutoTagCandidate,
         settings: &Settings,
     ) -> Result<LocalAsset, String> {
+        let _writer = self.admit_writer()?;
         if !["musicbrainz", "discogs"].contains(&candidate.provider.as_str()) {
             return Err("Unsupported catalog provider".into());
         }
@@ -1767,6 +1830,7 @@ impl AutoTagger {
         asset_id: &str,
         field_keys: &[String],
     ) -> Result<LocalAsset, String> {
+        let _writer = self.admit_writer()?;
         let _permit = self.workers.acquire().await.map_err(|e| e.to_string())?;
         let _library_write = self.store.try_library_write()?;
         let mut job = self
@@ -1888,6 +1952,7 @@ impl AutoTagger {
         asset_id: &str,
         field_keys: &[String],
     ) -> Result<LocalAsset, String> {
+        let _writer = self.admit_writer()?;
         let _permit = self.workers.acquire().await.map_err(|e| e.to_string())?;
         let _library_write = self.store.try_library_write()?;
         let mut job = self

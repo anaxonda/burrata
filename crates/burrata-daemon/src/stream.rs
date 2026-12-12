@@ -42,6 +42,9 @@
 //!   session also mints short-lived signed links with `POST /v1/stream/sign`
 //!   (see [`StreamSigner`]): HMAC over track, device, kind and expiry, valid
 //!   for one hour and only while the device token is still live.
+mod input;
+#[cfg(test)]
+mod remote_tests;
 use crate::{service::DaemonService, tokens::Device};
 use axum::{
     body::Body,
@@ -50,10 +53,15 @@ use axum::{
     routing::get,
     Router,
 };
-use burrata_core::models::Track;
+use burrata_core::{
+    models::Track,
+    playback_failure::{self, FailureCategory, ProviderAttemptSummary},
+};
+use burrata_providers::tools::ToolChild;
 use bytes::Bytes;
 use futures_util::{Stream, StreamExt};
 use hmac::{Hmac, Mac};
+use input::{PumpGuard, Remote};
 use serde::Deserialize;
 use sha2::Sha256;
 use std::{
@@ -67,7 +75,7 @@ use std::{
 };
 use tokio::{
     io::{AsyncReadExt, AsyncSeekExt},
-    process::{Child, ChildStdout, Command},
+    process::{ChildStdout, Command},
     sync::{OwnedSemaphorePermit, Semaphore},
 };
 use tokio_util::io::ReaderStream;
@@ -97,6 +105,7 @@ pub fn set_direct_youtube_streams(enabled: bool) {
 pub struct Caller {
     pub key: String,
     pub device: Option<Device>,
+    owner_diagnostics: bool,
 }
 
 /// Checks the same credentials as `/v1/call` for this listener.
@@ -108,7 +117,9 @@ pub struct StreamLimits {
     per_window: u32,
     windows: Mutex<HashMap<String, (Instant, u32)>>,
     tmp_dir: PathBuf,
-    client: reqwest::Client,
+    policy: crate::net_policy::NetPolicy,
+    first_byte_timeout: Duration,
+    download_timeout: Duration,
 }
 
 impl StreamLimits {
@@ -124,12 +135,16 @@ impl StreamLimits {
             per_window,
             windows: Mutex::new(HashMap::new()),
             tmp_dir,
-            client: reqwest::Client::builder()
-                .connect_timeout(Duration::from_secs(10))
-                .redirect(reqwest::redirect::Policy::limited(5))
-                .build()
-                .expect("stream http client"),
+            policy: crate::net_policy::NetPolicy::default(),
+            first_byte_timeout: FIRST_BYTE_TIMEOUT,
+            download_timeout: DOWNLOAD_TIMEOUT,
         }
+    }
+
+    /// Replace the destination policy (tests inject a fake resolver).
+    pub fn with_policy(mut self, policy: crate::net_policy::NetPolicy) -> Self {
+        self.policy = policy;
+        self
     }
 
     /// Count one request; the seconds to wait when the window is full.
@@ -244,12 +259,14 @@ impl StreamSigner {
         if device == LOOPBACK_DEVICE {
             return Ok(Caller {
                 key: "loopback:signed".into(),
+                owner_diagnostics: false,
                 device: None,
             });
         }
         // Revoking (or expiring) the device ends its links at once.
         let device = self.devices.lookup(device).ok_or(SignedRefusal::Invalid)?;
         Ok(Caller {
+            owner_diagnostics: false,
             key: format!("device:{}", device.id),
             device: Some(device),
         })
@@ -312,7 +329,19 @@ async fn download_handler(
 // ---------------------------------------------------------------- responses
 
 fn error(status: StatusCode, code: &str, message: &str) -> Response<Body> {
-    let body = serde_json::json!({"ok":false,"error":{"code":code,"message":message}});
+    error_details(status, code, message, None)
+}
+
+fn error_details(
+    status: StatusCode,
+    code: &str,
+    message: &str,
+    diagnostics: Option<serde_json::Value>,
+) -> Response<Body> {
+    let mut body = serde_json::json!({"ok":false,"error":{"code":code,"message":message}});
+    if let Some(details) = diagnostics {
+        body["error"]["diagnostics"] = details;
+    }
     Response::builder()
         .status(status)
         .header(header::CONTENT_TYPE, "application/json")
@@ -446,10 +475,7 @@ fn classify_hint(mime: Option<&str>, codec: Option<&str>) -> Option<Container> {
 
 enum Origin {
     File(PathBuf),
-    Http {
-        url: String,
-        headers: Vec<(String, String)>,
-    },
+    Http(Remote),
 }
 
 struct Plan {
@@ -465,14 +491,41 @@ struct Plan {
 struct PlanError(Response<Body>);
 
 fn unavailable() -> PlanError {
-    PlanError(error(
+    resolution_error(false, FailureCategory::Unknown, &[])
+}
+
+fn resolution_error(
+    owner: bool,
+    reason: FailureCategory,
+    attempts: &[ProviderAttemptSummary],
+) -> PlanError {
+    // Parallel fallback can finish out of order. Prefer the last attempt
+    // explaining the final failure, and never echo a track ID or raw error.
+    let attempt = attempts
+        .iter()
+        .rev()
+        .find(|a| a.category == reason)
+        .or_else(|| attempts.last());
+    let details = owner.then(|| {
+        serde_json::json!({
+            "reason": reason,
+            "provider": attempt.map(|a| a.provider),
+            "attempts": attempts,
+        })
+    });
+    PlanError(error_details(
         StatusCode::NOT_FOUND,
         "SOURCE_UNAVAILABLE",
         "No playable source is available for this track",
+        details,
     ))
 }
 
-async fn plan_for(service: &Arc<DaemonService>, id: &str) -> Result<(Track, Plan), PlanError> {
+async fn plan_for(
+    service: &Arc<DaemonService>,
+    id: &str,
+    owner: bool,
+) -> Result<(Track, Plan), PlanError> {
     let ctx = &service.ctx;
     let store = ctx.store.clone();
     let owned_id = id.to_owned();
@@ -483,8 +536,11 @@ async fn plan_for(service: &Arc<DaemonService>, id: &str) -> Result<(Track, Plan
         .ok_or_else(|| PlanError(error(StatusCode::NOT_FOUND, "NOT_FOUND", "No such track")))?;
     let mut track = track;
     if let Err(reason) = burrata_providers::chapter_hydration::hydrate_chapter_range(&mut track) {
-        eprintln!("burrata-daemon: stream {id}: {reason}");
-        return Err(unavailable());
+        return Err(resolution_error(
+            owner,
+            playback_failure::classify(&reason).category,
+            &[],
+        ));
     }
     // Kept alive for the resolver; cancelled never (the request future is
     // dropped instead when the client disconnects).
@@ -498,27 +554,26 @@ async fn plan_for(service: &Arc<DaemonService>, id: &str) -> Result<(Track, Plan
             DIRECT_YOUTUBE_STREAMS.load(std::sync::atomic::Ordering::Relaxed)
         );
     }
+    let attempts = Arc::new(Mutex::new(Vec::new()));
     let resolved = tokio::time::timeout(
         RESOLVE_TIMEOUT,
-        burrata_providers::playback_sources::resolve_with_trace_context(
+        burrata_providers::playback_sources::resolve_for_stream(
             &ctx.store,
             &ctx.acquisition,
             &track,
-            None,
             cancel,
             DIRECT_YOUTUBE_STREAMS
                 .load(std::sync::atomic::Ordering::Relaxed)
                 .then(|| format!("daemon-stream:{id}")),
-            None,
-            None,
+            attempts.clone(),
         ),
     )
     .await
-    .map_err(|_| unavailable())?
+    .map_err(|_| FailureCategory::Timeout)
+    .and_then(|result| result.map_err(|reason| playback_failure::classify(&reason).category))
     .map_err(|reason| {
-        // Server log only: the reason may name local paths.
-        eprintln!("burrata-daemon: stream {id}: cannot resolve a source: {reason}");
-        unavailable()
+        let attempts = attempts.lock().unwrap_or_else(|e| e.into_inner());
+        resolution_error(owner, reason, &attempts)
     })?;
     if resolved.source.cenc.is_some() {
         return Err(PlanError(error(
@@ -560,13 +615,45 @@ async fn plan_for(service: &Arc<DaemonService>, id: &str) -> Result<(Track, Plan
 
     let (origin, direct) = if source.is_http() {
         let direct = classify_hint(hint.and_then(|h| h.mime_type.as_deref()), codec.as_deref());
-        (
-            Origin::Http {
+        let remote = if resolved.origin
+            == burrata_providers::resolved_source::ResolvedSourceOrigin::MediaServer
+        {
+            let server = ctx
+                .acquisition
+                .playback_host()
+                .media_server(&ctx.acquisition, &track.provider)
+                .ok_or_else(unavailable)?;
+            Remote::Lease {
+                server,
+                input: source.input.clone(),
+            }
+        } else {
+            // Only the saved station returned by the resolver supplies this
+            // scoped grant. Track metadata and provider URLs never do.
+            let station = resolved
+                .station
+                .as_ref()
+                .filter(|s| s.stream_url == source.input);
+            let mut policy = service.stream.policy.clone();
+            if let Some(station) = station {
+                let builtin = burrata_providers::radio::get_radio_stations()
+                    .into_iter()
+                    .any(|s| s.id == station.id && s.stream_url == station.stream_url);
+                if !builtin {
+                    policy = policy.for_station(&station.stream_url);
+                }
+            }
+            Remote::Web {
                 url: source.input.clone(),
                 headers: source.headers.clone(),
-            },
-            direct,
-        )
+                policy,
+                radio: station.is_some(),
+                hls: hint
+                    .and_then(|h| h.mime_type.as_deref())
+                    .is_some_and(input::playlist_mime),
+            }
+        };
+        (Origin::Http(remote), direct)
     } else {
         let path = PathBuf::from(source.input.trim_start_matches("file://"));
         let head = read_head(&path).await.ok_or_else(unavailable)?;
@@ -754,7 +841,7 @@ async fn serve_authorized(
             }
         },
     };
-    let (track, plan) = match plan_for(&service, &id).await {
+    let (track, plan) = match plan_for(&service, &id, caller.owner_diagnostics).await {
         Ok(planned) => planned,
         Err(PlanError(response)) => return response,
     };
@@ -793,7 +880,7 @@ async fn serve_authorized(
     let wants_tags = tags.unwrap_or(false);
     match direct {
         Some(container) if !(download && wants_tags) => {
-            serve_direct(&service, &plan, container, &headers, head_only, meta).await
+            serve_direct(&plan, container, &headers, head_only, meta).await
         }
         _ => {
             let target = match (format, direct) {
@@ -803,7 +890,16 @@ async fn serve_authorized(
             };
             meta.start = start;
             transcode(
-                &service, &track, plan, target, direct, download, tags, head_only, meta, &headers,
+                &service.stream,
+                &track,
+                plan,
+                target,
+                direct,
+                download,
+                tags,
+                head_only,
+                meta,
+                &headers,
             )
             .await
         }
@@ -856,7 +952,6 @@ fn apply_meta(
 // ------------------------------------------------------------- pass-through
 
 async fn serve_direct(
-    service: &Arc<DaemonService>,
     plan: &Plan,
     container: Container,
     headers: &HeaderMap,
@@ -880,20 +975,10 @@ async fn serve_direct(
             )
             .await
         }
-        Origin::Http {
-            url,
-            headers: upstream_headers,
-        } => {
-            let mut request = service.stream.client.get(url);
-            for (name, value) in upstream_headers {
-                request = request.header(name.as_str(), value.as_str());
-            }
-            if let Some(range) = range {
-                request = request.header(header::RANGE, range);
-            }
-            let upstream = match request.send().await {
-                Ok(response) => response,
-                Err(_) => return bad_gateway(),
+        Origin::Http(remote) => {
+            let upstream = match tokio::time::timeout(FIRST_BYTE_TIMEOUT, remote.get(range)).await {
+                Ok(Ok(response)) => response,
+                _ => return bad_gateway(),
             };
             let status = upstream.status().as_u16();
             if !(status == 200 || status == 206 || status == 416) {
@@ -1048,22 +1133,24 @@ async fn serve_file(
 
 // ---------------------------------------------------------------- transcode
 
-/// The ffmpeg child, its concurrency slot and its temp file live as long as
-/// the response body: dropping the body (client gone) kills the child.
+/// Dropping the stream cancels the fetch, kills ffmpeg and releases the slot.
 struct ChildStream {
-    first: Option<Bytes>,
     stdout: ReaderStream<ChildStdout>,
-    _child: Child,
+    child: ToolChild,
+    pump: PumpGuard,
     _permit: OwnedSemaphorePermit,
 }
 
-impl Stream for ChildStream {
-    type Item = std::io::Result<Bytes>;
-    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        if let Some(first) = self.first.take() {
-            return Poll::Ready(Some(Ok(first)));
+impl ChildStream {
+    async fn next(&mut self) -> std::io::Result<Option<Bytes>> {
+        let failure = || std::io::Error::other("Audio conversion interrupted");
+        if let Some(bytes) = self.stdout.next().await {
+            return bytes.map(Some);
         }
-        Pin::new(&mut self.stdout).poll_next(cx)
+        if !self.child.child().wait().await?.success() || self.pump.finish().await.is_err() {
+            return Err(failure());
+        }
+        Ok(None)
     }
 }
 
@@ -1080,18 +1167,16 @@ fn ffmpeg_args(
     let mut args: Vec<String> = ["-nostdin", "-hide_banner", "-loglevel", "error", "-y"]
         .map(String::from)
         .to_vec();
-    if let Origin::Http { headers, .. } = &plan.origin {
-        if !headers.is_empty() {
-            let joined: String = headers
-                .iter()
-                .filter(|(name, value)| {
-                    !name.contains(['\r', '\n']) && !value.contains(['\r', '\n'])
-                })
-                .map(|(name, value)| format!("{name}: {value}\r\n"))
-                .collect();
-            args.extend(["-headers".into(), joined]);
-        }
-    }
+    // ffmpeg may open nothing but the one input it is handed: a local file,
+    // or stdin (a pipe or seekable fd) fetched through the destination
+    // policy. It never receives a URL or upstream credentials.
+    args.extend([
+        "-protocol_whitelist".into(),
+        match &plan.origin {
+            Origin::File(_) => "file".into(),
+            Origin::Http(_) => "pipe".into(),
+        },
+    ]);
     let seek = plan.range.map_or(0.0, |(from, _)| from) + start;
     if seek > 0.0 {
         args.extend(["-ss".into(), format!("{seek:.3}")]);
@@ -1102,7 +1187,7 @@ fn ffmpeg_args(
     }
     let input = match &plan.origin {
         Origin::File(path) => format!("file:{}", path.display()),
-        Origin::Http { url, .. } => url.clone(),
+        Origin::Http(_) => "pipe:0".to_string(),
     };
     if cfg!(target_os = "android") && input.starts_with("https://") {
         // FFmpeg 8.1 does not verify TLS peers unless asked; roots come from SSL_CERT_FILE.
@@ -1166,20 +1251,59 @@ fn ffmpeg_args(
     args
 }
 
-fn spawn(ffmpeg: &FsPath, args: &[String], pipe: bool) -> std::io::Result<Child> {
-    let mut command = Command::new(ffmpeg);
+async fn start_ffmpeg(
+    limits: &StreamLimits,
+    plan: &Plan,
+    mut args: Vec<String>,
+    pipe: bool,
+) -> Result<(ToolChild, PumpGuard), ()> {
+    let input = match &plan.origin {
+        Origin::File(_) => input::Prepared::Local,
+        Origin::Http(remote) => {
+            remote
+                .prepare(
+                    &limits.tmp_dir,
+                    plan.range.is_some() || args.iter().any(|a| a == "-ss"),
+                )
+                .await?
+        }
+    };
+    let stdin = match &input {
+        input::Prepared::Local => Stdio::null(),
+        input::Prepared::Live(_) => Stdio::piped(),
+        input::Prepared::Seekable(file) => {
+            // fd: preserves seeking on a regular file without permitting the
+            // demuxer to open a path or URL named by remote bytes.
+            let option = args
+                .iter()
+                .position(|a| a == "-protocol_whitelist")
+                .ok_or(())?;
+            args[option + 1] = "fd".into();
+            let option = args.iter().position(|a| a == "-i").ok_or(())?;
+            args[option + 1] = "fd:".into();
+            Stdio::from(file.try_clone().map_err(|_| ())?)
+        }
+    };
+    let mut command = Command::new(&plan.ffmpeg);
     command
         .args(args)
-        .stdin(Stdio::null())
+        .stdin(stdin)
         .stderr(Stdio::null())
         .stdout(if pipe { Stdio::piped() } else { Stdio::null() })
         .kill_on_drop(true);
-    command.spawn()
+    let mut child = ToolChild::spawn(&mut command).map_err(|_| ())?;
+    let pump = match input {
+        input::Prepared::Live(feed) => {
+            PumpGuard::start(feed, child.child().stdin.take().ok_or(())?)
+        }
+        _ => PumpGuard::default(),
+    };
+    Ok((child, pump))
 }
 
 #[allow(clippy::too_many_arguments)]
 async fn transcode(
-    service: &Arc<DaemonService>,
+    limits: &StreamLimits,
     track: &Track,
     plan: Plan,
     target: Target,
@@ -1214,7 +1338,7 @@ async fn transcode(
             .body(Body::empty())
             .expect("head");
     }
-    let Ok(permit) = service.stream.transcodes.clone().try_acquire_owned() else {
+    let Ok(permit) = limits.transcodes.clone().try_acquire_owned() else {
         let mut response = error(
             StatusCode::SERVICE_UNAVAILABLE,
             "BUSY",
@@ -1225,20 +1349,30 @@ async fn transcode(
             .insert(header::RETRY_AFTER, HeaderValue::from_static("5"));
         return response;
     };
-    let ffmpeg = plan.ffmpeg.clone();
+    let deadline = tokio::time::Instant::now()
+        + if download {
+            limits.download_timeout
+        } else {
+            limits.first_byte_timeout
+        };
     if !download {
         let args = ffmpeg_args(&plan, target, meta.start, &[], false, "pipe:1", None, true);
-        let mut child = match spawn(&ffmpeg, &args, true) {
-            Ok(child) => child,
-            Err(_) => return bad_gateway(),
+        let (mut child, pump) = match tokio::time::timeout_at(
+            deadline,
+            start_ffmpeg(limits, &plan, args, true),
+        )
+        .await
+        {
+            Ok(Ok(started)) => started,
+            _ => return bad_gateway(),
         };
-        let Some(stdout) = child.stdout.take() else {
+        let Some(stdout) = child.child().stdout.take() else {
             return bad_gateway();
         };
         let mut stdout = ReaderStream::with_capacity(stdout, CHUNK);
         // Wait for the first bytes so an immediate ffmpeg failure is a clean
         // 502 instead of an empty 200.
-        let first = match tokio::time::timeout(FIRST_BYTE_TIMEOUT, stdout.next()).await {
+        let first = match tokio::time::timeout_at(deadline, stdout.next()).await {
             Ok(Some(Ok(bytes))) if !bytes.is_empty() => bytes,
             _ => return bad_gateway(),
         };
@@ -1250,22 +1384,31 @@ async fn transcode(
             &meta,
             extension,
         );
+        let stream = ChildStream {
+            stdout,
+            child,
+            pump,
+            _permit: permit,
+        };
+        let rest = futures_util::stream::try_unfold(stream, |mut stream| async move {
+            let bytes = tokio::time::timeout(FIRST_BYTE_TIMEOUT, stream.next())
+                .await
+                .map_err(|_| std::io::Error::other("Audio source stalled"))??;
+            Ok::<_, std::io::Error>(bytes.map(|chunk| (chunk, stream)))
+        });
         return builder
-            .body(Body::from_stream(ChildStream {
-                first: Some(first),
-                stdout,
-                _child: child,
-                _permit: permit,
-            }))
+            .body(Body::from_stream(
+                futures_util::stream::once(async move { Ok(first) }).chain(rest),
+            ))
             .expect("transcode response");
     }
 
     // Download: write a tagged file, then serve it with ranges.
-    let _ = tokio::fs::create_dir_all(&service.stream.tmp_dir).await;
+    let _ = tokio::fs::create_dir_all(&limits.tmp_dir).await;
     let temp = match tempfile::Builder::new()
         .prefix("dl-")
         .suffix(&format!(".{extension}"))
-        .tempfile_in(&service.stream.tmp_dir)
+        .tempfile_in(&limits.tmp_dir)
     {
         Ok(file) => file.into_temp_path(),
         Err(_) => return bad_gateway(),
@@ -1305,15 +1448,17 @@ async fn transcode(
         direct,
         false,
     );
-    let mut child = match spawn(&ffmpeg, &args, false) {
-        Ok(child) => child,
-        Err(_) => return bad_gateway(),
-    };
-    let finished = tokio::time::timeout(DOWNLOAD_TIMEOUT, child.wait()).await;
+    let finished = tokio::time::timeout_at(deadline, async {
+        let (mut child, mut pump) = start_ffmpeg(limits, &plan, args, false).await?;
+        if !child.child().wait().await.map_err(|_| ())?.success() {
+            return Err(());
+        }
+        pump.finish().await
+    })
+    .await;
     drop(permit);
-    match finished {
-        Ok(Ok(status)) if status.success() => {}
-        _ => return bad_gateway(),
+    if !matches!(finished, Ok(Ok(()))) {
+        return bad_gateway();
     }
     // The file is complete: the offset and duration describe the whole file.
     meta.start = 0.0;
@@ -1401,6 +1546,7 @@ pub fn loopback_authorizer(
         ) {
             return Some(Caller {
                 key: format!("loopback:{principal:?}"),
+                owner_diagnostics: principal == burrata_service::Principal::Full,
                 device: None,
             });
         }
@@ -1421,6 +1567,7 @@ pub fn device_authorizer(devices: Arc<crate::tokens::TokenStore>) -> Authorizer 
             let token = value.to_str().ok()?.strip_prefix("Bearer ")?;
             let device = devices.authenticate(token)?;
             return Some(Caller {
+                owner_diagnostics: owner_diagnostics(&device),
                 key: format!("device:{}", device.id),
                 device: Some(device),
             });
@@ -1432,9 +1579,15 @@ pub fn device_authorizer(devices: Arc<crate::tokens::TokenStore>) -> Authorizer 
     })
 }
 
+fn owner_diagnostics(device: &Device) -> bool {
+    crate::web::role_of(device) == crate::web::Role::Owner
+        && device.tier >= crate::tokens::Tier::Control
+}
+
 fn cookie_caller(devices: &crate::tokens::TokenStore, headers: &HeaderMap) -> Option<Caller> {
     let device = devices.authenticate(&crate::web::session_cookie(headers)?)?;
     Some(Caller {
+        owner_diagnostics: owner_diagnostics(&device),
         key: format!("device:{}", device.id),
         device: Some(device),
     })
@@ -1443,6 +1596,41 @@ fn cookie_caller(devices: &crate::tokens::TokenStore, headers: &HeaderMap) -> Op
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn resolution_diagnostics_are_owner_only_and_classified() {
+        use playback_failure::{FailureStage, PlaybackProvider, ProviderAttemptPhase};
+        let reason =
+            playback_failure::classify("timed out fetching https://example.invalid/private")
+                .category;
+        let attempt = ProviderAttemptSummary {
+            provider: PlaybackProvider::Youtube,
+            category: reason,
+            phase: ProviderAttemptPhase::Extraction,
+            stage: FailureStage::Extraction,
+            retryable: true,
+            observed_elapsed_ms: 1,
+            phase_elapsed_ms: None,
+            http_status: None,
+            probe_role: None,
+        };
+        for owner in [false, true] {
+            let response = resolution_error(owner, reason, std::slice::from_ref(&attempt)).0;
+            let bytes = axum::body::to_bytes(response.into_body(), 4096)
+                .await
+                .unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert!(!body.to_string().contains("private"));
+            assert_eq!(body["error"]["code"], "SOURCE_UNAVAILABLE");
+            let diagnostics = &body["error"]["diagnostics"];
+            if owner {
+                assert_eq!(diagnostics["provider"], "youtube");
+                assert_eq!(diagnostics["reason"], "timeout");
+            } else {
+                assert!(diagnostics.is_null());
+            }
+        }
+    }
 
     #[test]
     fn format_aac_passes_an_aac_source_through_and_transcodes_others() {
@@ -1499,6 +1687,45 @@ mod tests {
             "{text}"
         );
         assert!(!text.contains('\n'));
+    }
+
+    #[test]
+    fn ffmpeg_never_receives_a_remote_url_or_upstream_headers() {
+        let plan = |origin| Plan {
+            origin,
+            ffmpeg: PathBuf::from("ffmpeg"),
+            direct: None,
+            range: None,
+            duration: None,
+            gain_db: None,
+        };
+        let remote = plan(Origin::Http(Remote::Web {
+            policy: Default::default(),
+            radio: false,
+            hls: false,
+            url: "http://169.254.169.254/latest/meta-data?token=SECRETMARK".into(),
+            headers: vec![("Authorization".into(), "Bearer SECRETMARK".into())],
+        }));
+        let args = ffmpeg_args(&remote, Target::Opus, 0.0, &[], false, "pipe:1", None, true);
+        assert!(!args
+            .iter()
+            .any(|a| a.contains("SECRETMARK") || a.contains("169.254")));
+        let at = args
+            .iter()
+            .position(|a| a == "-protocol_whitelist")
+            .unwrap();
+        assert_eq!(args[at + 1], "pipe");
+        assert_eq!(
+            args[args.iter().position(|a| a == "-i").unwrap() + 1],
+            "pipe:0"
+        );
+        let local = plan(Origin::File(PathBuf::from("/music/a.flac")));
+        let args = ffmpeg_args(&local, Target::Opus, 0.0, &[], false, "pipe:1", None, true);
+        let at = args
+            .iter()
+            .position(|a| a == "-protocol_whitelist")
+            .unwrap();
+        assert_eq!(args[at + 1], "file");
     }
 
     #[test]
