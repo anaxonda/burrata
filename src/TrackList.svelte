@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { downloadLink } from "./lib/download-link.svelte";
   import { isPhone } from "./lib/phone.svelte";
   import { trackAvailabilityLabel } from "./lib/library-availability";
   import { ALBUM_LOOKUP_PENDING } from "./lib/album-navigation";
@@ -462,6 +463,7 @@
     {@const artistName = (displayLinkedCredit?.(track.artist) ?? track.artist) || featuredArtist}
     {@const albumName = displayAlbum(track.album)}
     {@const providerCount = showProviderCounts ? trackProviderCount(track) : null}
+    {@const jellyfinMatch = downloadLink.match(track)}
     {@const rowMeta = meta?.(track, index)}
     {@const occurrencePosition = playlistPosition(track)}
     {@const favorite = favoriteMembership?.(track) ?? track.favorite}
@@ -480,6 +482,7 @@
       <span class="artwork placeholder" aria-hidden="true"><ArtworkImage urls={trackArtworkSources(track)} artworkLookup={trackArtworkLookup(track)} /></span>
       {#if presentation !== "playlist"}{@render playbackStatus()}{/if}
       <div class="track-copy">
+        {#if jellyfinMatch}<button class="artist-link" onclick={() => onPlay?.(jellyfinMatch, [jellyfinMatch], 0)}>Available in Jellyfin</button>{/if}
         {#snippet creditLinks(credits: ClassicalCredit[])}
           {#each credits as credit, creditIndex (`${credit.artist.id}:${credit.role}`)}
             {@const name = displayLinkedCredit?.(credit.name, credit.artist) ?? credit.name}

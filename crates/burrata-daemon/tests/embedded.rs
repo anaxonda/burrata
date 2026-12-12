@@ -329,6 +329,24 @@ async fn guests_are_read_only_and_owner_codes_work_once() {
     assert_eq!(redeem_once(code.clone()).await, 200);
     assert_ne!(redeem_once(code).await, 200, "single use");
 
+    let link = host
+        .invite(InviteRequest {
+            role: Role::Owner,
+            ttl: None,
+            network_wide: false,
+        })
+        .unwrap();
+    let pair: Value = http
+        .post(format!("{}/v1/pair/device", base(&host)))
+        .json(&json!({"code":link["code"],"name":"Desktop fixture","downloadsOnly":true}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(pair["tier"], "downloads");
+
     // A guest code is refused by the app-pairing endpoint but joins the web.
     let guest = host
         .invite(InviteRequest {

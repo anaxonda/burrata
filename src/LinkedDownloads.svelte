@@ -1,0 +1,37 @@
+<script lang="ts">
+  import { downloadLink as link, linkedPhase } from "./lib/download-link.svelte";
+  import { PHASE_LABELS } from "./lib/server-download-phase";
+  import type { Track } from "./lib/types";
+  let { play }: { play?: (track: Track) => void } = $props();
+</script>
+
+{#if link.profile.paired}
+  <section aria-label="Linked server downloads">
+    <h3>On {link.profile.name} <button onclick={() => void link.refresh()}>Refresh</button></h3>
+    {#if link.error}<p role="alert">{link.error}</p>{/if}
+    {#if link.scanNote}<p>{link.scanNote}</p>{/if}
+    {#each link.operations as op (op.operationId)}
+      {@const matches = op.tracks.map(t => link.located.get(JSON.stringify(t.recording))).filter((t): t is Track => !!t)}
+      {@const phase = linkedPhase(op, matches.length)}
+      <article>
+        <strong>{op.name}</strong> · <span role="status">{PHASE_LABELS[phase]}</span>
+        {#if phase === "downloading"}
+          <progress max={op.counts.requested * 100} value={op.tracks.reduce((n,t) => n + (t.job?.progress ?? 0), 0)}></progress>
+        {/if}
+        {#if op.counts.requested > 1}<small>{op.counts.completed}/{op.counts.requested} downloaded · {matches.length} in Jellyfin</small>{/if}
+        {#if op.tracks.some(t => t.importStatus === "failed")}<p>Lidarr import failed. Check the server’s import queue and folders.</p>
+        {:else if phase === "failed" || phase === "partial"}<p>Some tracks could not download. Check Soulseek connectivity and source availability.</p>
+        {:else if phase === "importing"}
+          <p>{op.tracks.some(t => !t.importDone) ? "Waiting for Lidarr import" : op.tracks.some(t => t.jellyfin === "failed" || t.jellyfin === "disabled") ? "Jellyfin scan unavailable. Check the server connector." : "Waiting for Jellyfin scan"}</p>
+        {/if}
+        {#if play}{#each matches as track}<button onclick={() => play?.(track)}>▶ {track.title}</button>{/each}{/if}
+      </article>
+    {:else}{#if !link.error}<p>No server downloads yet.</p>{/if}{/each}
+  </section>
+{/if}
+<style>
+  section { padding: 10px 12px; border-bottom: 1px solid var(--line); }
+  article { margin: 8px 0; font-size: 13px; }
+  small, progress { display: block; margin-top: 4px; }
+  p { color: var(--muted); margin: 4px 0; }
+</style>

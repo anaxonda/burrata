@@ -2,7 +2,10 @@
   import { call } from "./lib/api";
   import type { PairingPayload, RemoteStatus } from "./lib/remote-server";
 
-  let { reload = () => location.reload() }: { reload?: () => void } = $props();
+  import { downloadLink, linkCall, preferredDestination, rememberDestination, type Destination } from "./lib/download-link.svelte";
+  let { reload = () => location.reload(), downloads = false }: { reload?: () => void; downloads?: boolean } = $props();
+  let serverName = $state("Home");
+  let destination = $state<Destination>(preferredDestination());
 
   let status = $state<RemoteStatus>({ paired: false, enabled: false });
   let text = $state("");
@@ -20,7 +23,7 @@
 
   async function refresh(): Promise<void> {
     try {
-      status = await call<RemoteStatus>("remote_status");
+      status = downloads ? await linkCall<RemoteStatus>("status") : await call<RemoteStatus>("remote_status");
     } catch {
       status = { paired: false, enabled: false };
     }
@@ -81,8 +84,14 @@
     busy = true;
     error = "";
     try {
+      if (downloads) {
+        status = await linkCall<RemoteStatus>("pair", { addresses: payload.addresses, code: payload.code, fingerprint, name: serverName });
+        downloadLink.set(status);
+        notice = "Download server linked.";
+      } else {
       status = await call<RemoteStatus>("remote_pair", { addresses: payload.addresses, code: payload.code, fingerprint: fingerprint || null });
       notice = "Paired. Choose “Use this server” to open its library.";
+      }
       clearForm();
     } catch (failure) {
       error = message(failure, "Pairing failed.");
@@ -110,7 +119,8 @@
     error = "";
     try {
       const wasEnabled = status.enabled;
-      status = await call<RemoteStatus>("remote_forget");
+      status = downloads ? await linkCall<RemoteStatus>("forget") : await call<RemoteStatus>("remote_forget");
+      if (downloads) downloadLink.set(status);
       if (wasEnabled) reload();
     } catch (failure) {
       error = message(failure, "Could not forget the server.");
@@ -120,19 +130,30 @@
   }
 </script>
 
-<section class="settings-group remote-server" aria-labelledby="remote-server-title">
+<section class="settings-group remote-server" aria-labelledby={downloads ? "download-link-title" : "remote-server-title"}>
+  {#if downloads}
+    <h2 id="download-link-title">Download server</h2>
+    <p class="settings-group-hint">Keep this computer’s library and playback. Send downloads to your server and play imported music through your Jellyfin source.</p>
+  {:else}
   <h2 id="remote-server-title">Connect to a Burrata server</h2>
   <p class="settings-group-hint">
     Use the library of a Burrata server running on another computer. Its music plays through this app's own audio engine. Your local library is untouched and returns when you switch back.
   </p>
 
+  {/if}
   {#if status.paired}
     <div class="remote-server-card" role="group" aria-label="Paired server">
       <p><strong>{status.address}</strong></p>
       <p class="settings-group-hint">Paired as {status.name} ({status.tier} access). Certificate fingerprint: <code>{status.fingerprint || "none (this computer)"}</code></p>
       <p>{status.enabled ? "This app is using the server." : "This app is using this computer's library."}</p>
       <div class="remote-server-actions">
-        {#if status.enabled}
+        {#if downloads}
+          <label>Default download destination
+            <select bind:value={destination} onchange={(event) => rememberDestination(event.currentTarget.value as Destination)}>
+              <option value="device">This computer</option><option value="server">On {status.name}</option>
+            </select>
+          </label>
+        {:else if status.enabled}
           <button type="button" disabled={busy} onclick={() => void useServer(false)}>Use this computer's library</button>
         {:else}
           <button type="button" disabled={busy} onclick={() => void useServer(true)}>Use this server</button>
@@ -149,6 +170,7 @@
       void (payload && payload.addresses.length ? pair() : review());
     }}
   >
+    {#if downloads}<label>Server name<input maxlength="64" bind:value={serverName} /></label>{/if}
     <label>
       Pairing link or code
       <textarea

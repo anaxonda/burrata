@@ -1391,7 +1391,9 @@ pub fn device_authorizer(devices: Arc<crate::tokens::TokenStore>) -> Authorizer 
     Arc::new(move |headers| {
         if let Some(value) = headers.get(header::AUTHORIZATION) {
             let token = value.to_str().ok()?.strip_prefix("Bearer ")?;
-            let device = devices.authenticate(token)?;
+            let device = devices
+                .authenticate(token)
+                .filter(|d| d.tier != crate::tokens::Tier::Downloads)?;
             return Some(Caller {
                 key: format!("device:{}", device.id),
                 device: Some(device),
@@ -1405,7 +1407,9 @@ pub fn device_authorizer(devices: Arc<crate::tokens::TokenStore>) -> Authorizer 
 }
 
 fn cookie_caller(devices: &crate::tokens::TokenStore, headers: &HeaderMap) -> Option<Caller> {
-    let device = devices.authenticate(&crate::web::session_cookie(headers)?)?;
+    let device = devices
+        .authenticate(&crate::web::session_cookie(headers)?)
+        .filter(|d| d.tier != crate::tokens::Tier::Downloads)?;
     Some(Caller {
         key: format!("device:{}", device.id),
         device: Some(device),

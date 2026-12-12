@@ -359,7 +359,13 @@ impl DownloadService {
         if self.album_operation(job).is_some() {
             return;
         }
-        self.run_hooks(Self::event_for(&[job], DownloadKind::Track));
+        // Linked singles and playlist entries are independent Lidarr imports.
+        let kind = if job.track.provider == "linked-recording" {
+            DownloadKind::Album
+        } else {
+            DownloadKind::Track
+        };
+        self.run_hooks(Self::event_for(&[job], kind));
     }
 
     /// An event sink that forwards to `inner` and runs the post-download
@@ -417,7 +423,9 @@ impl DownloadService {
             let op = Arc::new(Operation {
                 id: saved.id,
                 seq,
-                kind: if saved.kind == "album" {
+                kind: if saved.kind == "track" {
+                    "track"
+                } else if saved.kind == "album" {
                     "album"
                 } else {
                     "playlist"
@@ -903,6 +911,70 @@ impl DownloadService {
             CommandError::new(ErrorCode::NotFound, "Download operation was not found")
         })?;
         Ok(status_full(ctx, &op))
+    }
+
+    pub fn linked_operations(&self, ctx: &ServiceCtx) -> Vec<Value> {
+        let ops: Vec<_> = self
+            .operations
+            .lock()
+            .map(|o| o.iter().rev().cloned().collect())
+            .unwrap_or_default();
+        let mut results = Vec::new();
+        for op in ops {
+            let linked = op.inner.lock().is_ok_and(|inner| {
+                inner
+                    .tracks
+                    .first()
+                    .is_some_and(|entry| entry.track.provider == "linked-recording")
+            });
+            if !linked {
+                continue;
+            }
+            let mut result = status_full(ctx, &op);
+            let Some(rows) = result["tracks"].as_array_mut() else {
+                continue;
+            };
+            let Ok(inner) = op.inner.lock() else { continue };
+            let mut manifests = std::collections::HashMap::new();
+            for (row, entry) in rows.iter_mut().zip(&inner.tracks) {
+                let t = &entry.track;
+                row["recording"] = json!({
+                    "title": t.title, "artist": t.artist, "version": t.version, "album": t.album,
+                    "isrc": t.isrc, "durationSeconds": t.duration_seconds,
+                    "recordingId": t.provenance["recordingId"]
+                });
+                // Do not forward raw provider failures or paths to the linked client.
+                row["reason"] = Value::Null;
+                if row["job"].is_object() {
+                    row["job"]["error"] = Value::Null;
+                }
+                let Some(id) = entry.job_id.as_deref() else {
+                    continue;
+                };
+                let Some(import) = ctx.store.download_import(id).ok().flatten() else {
+                    continue;
+                };
+                let Some(attempt) = import["attempt"].as_str() else {
+                    continue;
+                };
+                let manifest = manifests.entry(attempt.to_string()).or_insert_with(|| {
+                    ctx.store
+                        .download_handoff(attempt)
+                        .ok()
+                        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+                        .unwrap_or_default()
+                });
+                // Expose only the verdict. The full manifest includes private host paths.
+                row["importStatus"] = manifest["result"]["status"].clone();
+                row["jellyfin"] = manifest["result"]["jellyfin"].clone();
+                row["importDone"] = import["done"].clone();
+            }
+            results.push(result);
+            if results.len() == 50 {
+                break;
+            }
+        }
+        results
     }
 
     /// Summaries of every known operation, newest first.

@@ -368,6 +368,15 @@ impl Web {
 
     /// Mint a browser session token for `role`; returns (token, max-age).
     pub fn mint_session(&self, role: Role, label: &str) -> Result<(Device, String, u64), String> {
+        self.mint_at_tier(role, label, self.owner_tier())
+    }
+
+    fn mint_at_tier(
+        &self,
+        role: Role,
+        label: &str,
+        tier: Tier,
+    ) -> Result<(Device, String, u64), String> {
         let suffix = &Uuid::new_v4().simple().to_string()[..6];
         match role {
             Role::Owner => {
@@ -378,7 +387,7 @@ impl Web {
                 } else {
                     format!("{label} {suffix}")
                 };
-                let (info, token) = self.devices.create(&name, self.owner_tier())?;
+                let (info, token) = self.devices.create(&name, tier)?;
                 Ok((
                     Device {
                         id: info.id,
@@ -763,6 +772,8 @@ async fn pair(
 
 #[derive(Deserialize)]
 struct DeviceBody {
+    #[serde(default, rename = "downloadsOnly")]
+    downloads_only: bool,
     code: Option<String>,
     /// Label shown in `token list` (the app's name for itself).
     name: Option<String>,
@@ -813,10 +824,19 @@ async fn pair_device(
             )
         }
     }
-    let (device, token, _) = match state
-        .web
-        .mint_session(Role::Owner, body.name.as_deref().unwrap_or("Burrata app"))
-    {
+    let (device, token, _) = match state.web.mint_at_tier(
+        Role::Owner,
+        if body.downloads_only {
+            "Desktop downloads"
+        } else {
+            body.name.as_deref().unwrap_or("Burrata app")
+        },
+        if body.downloads_only {
+            Tier::Downloads
+        } else {
+            state.web.owner_tier()
+        },
+    ) {
         Ok(minted) => minted,
         Err(message) => {
             return error_response(StatusCode::INTERNAL_SERVER_ERROR, "FAILED", &message)

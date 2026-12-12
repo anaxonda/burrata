@@ -1515,6 +1515,13 @@ impl burrata_service::PlaylistExportHost for MixxxExport {
 }
 
 impl burrata_service::ReleaseDownloadHost for AutomationService {
+    fn linked_download(&self, tool: &'static str, args: Value) -> HostFuture<'_> {
+        Box::pin(async move {
+            crate::remote_mode::linked_call(&self.data_dir, tool, args)
+                .await
+                .map_err(burrata_service::CommandError::failed)
+        })
+    }
     fn start_release_download(&self, a: &Value) -> Result<Value, burrata_service::CommandError> {
         AutomationService::start_release_download(self, a).map_err(Into::into)
     }

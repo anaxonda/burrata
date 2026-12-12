@@ -250,9 +250,10 @@ export const DESKTOP_ONLY_BY_REASON: Readonly<Record<string, readonly string[]>>
     "automation_search_controls_complete", "automation_search_ui_complete", "automation_ui_navigation_complete",
     "get_automation_status", "set_automation_frontend_ready", "set_automation_permissions",
   ],
+  "local desktop Jellyfin catalog for linked downloads": ["browse_jellyfin", "refresh_jellyfin"],
   "desktop remote mode plumbing (a browser is already a remote client)": [
     "remote_audio_control", "remote_audio_load", "remote_audio_preload", "remote_events_close", "remote_events_open",
-    "remote_forget", "remote_http", "remote_pair", "remote_parse_pairing", "remote_probe_fingerprint",
+    "remote_download", "remote_forget", "remote_http", "remote_pair", "remote_parse_pairing", "remote_probe_fingerprint",
     "remote_proxy_base", "remote_set_enabled", "remote_status",
   ],
   "destructive or local-only (the server refuses them from the network)": [

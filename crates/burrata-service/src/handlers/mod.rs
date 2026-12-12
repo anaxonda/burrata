@@ -34,6 +34,7 @@ mod provider_host;
 mod radio;
 mod remote;
 mod server_downloads;
+pub use server_downloads::linked_metadata;
 mod settings;
 mod slskd_admin;
 mod speakers;

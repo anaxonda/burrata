@@ -38,6 +38,7 @@ const MAX_NAME: usize = 64;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, Hash)]
 #[serde(rename_all = "lowercase")]
 pub enum Tier {
+    Downloads,
     Read,
     Control,
     Manage,
@@ -50,6 +51,7 @@ pub enum Tier {
 impl Tier {
     pub const fn as_str(self) -> &'static str {
         match self {
+            Tier::Downloads => "downloads",
             Tier::Read => "read",
             Tier::Control => "control",
             Tier::Manage => "manage",

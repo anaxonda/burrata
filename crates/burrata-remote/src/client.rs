@@ -301,7 +301,21 @@ impl RemoteClient {
         code: &str,
         name: &str,
     ) -> Result<PairedDevice, RemoteError> {
+        Self::pair_with_access(address, fingerprint, code, name, false).await
+    }
+
+    pub async fn pair_with_access(
+        address: &str,
+        fingerprint: Option<Fingerprint>,
+        code: &str,
+        name: &str,
+        downloads_only: bool,
+    ) -> Result<PairedDevice, RemoteError> {
         let (http, base) = build(address, fingerprint)?;
+        let mut request = json!({"code":code,"name":name});
+        if downloads_only {
+            request["downloadsOnly"] = json!(true);
+        }
         let response = http
             .post(format!("{base}/v1/pair/device"))
             .timeout(CALL_TIMEOUT)
@@ -309,7 +323,7 @@ impl RemoteClient {
                 api_version::CLIENT_HEADER,
                 default_client_info().header_value(),
             )
-            .json(&json!({"code": code, "name": name}))
+            .json(&request)
             .send()
             .await
             .map_err(classify)?;

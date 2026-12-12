@@ -16,6 +16,7 @@ use serde_json::{json, Value};
 pub(super) const NAMES: &[&str] = &[
     "find_download_candidates",
     "enqueue_download",
+    "download_on_server",
     "download_album",
     "download_playlist",
     "list_download_operations",
@@ -159,7 +160,9 @@ async fn start_operation(
     };
     if dry_run_requested(a)? {
         return Ok(planned_change(
-            if kind == "album" {
+            if a.get("tracks").is_some() {
+                "download_on_server"
+            } else if kind == "album" {
                 "download_album"
             } else {
                 "download_playlist"
@@ -182,6 +185,141 @@ async fn start_operation(
     let mut status = ctx.downloads.status(ctx, &id)?;
     status["reused"] = json!(reused);
     Ok(status)
+}
+
+/// Rebuild from an allowlist on both sides of the link. Never forward a
+/// desktop path, provider URL, credential, candidate or arbitrary provenance.
+pub fn linked_metadata(a: &Value) -> Result<Value, CommandError> {
+    let kind = str_arg(a, "kind", 16)?;
+    let rows = a["tracks"]
+        .as_array()
+        .filter(|v| !v.is_empty() && v.len() <= 500)
+        .ok_or_else(|| CommandError::invalid_argument("Expected 1 to 500 recordings"))?;
+    if !matches!(kind.as_str(), "track" | "album" | "playlist")
+        || (kind == "track" && rows.len() != 1)
+    {
+        return Err(CommandError::invalid_argument(
+            "Invalid recording selection",
+        ));
+    }
+    let mut tracks = vec![];
+    for row in rows {
+        let mut t = json!({"artist":str_arg(row,"artist",500)?,"title":str_arg(row,"title",500)?});
+        for key in ["album", "albumArtist", "version", "isrc", "releaseDate"] {
+            if let Some(value) = row[key].as_str().filter(|s| !s.trim().is_empty()) {
+                t[key] = json!(value.chars().take(500).collect::<String>());
+            }
+        }
+        for key in ["trackNumber", "discNumber", "durationSeconds"] {
+            if row[key].is_number() {
+                t[key] = row[key].clone();
+            }
+        }
+        for key in ["recordingId", "musicbrainzReleaseGroupId"] {
+            if let Some(id) = row[key]
+                .as_str()
+                .or_else(|| row["provenance"][key].as_str())
+                .and_then(|v| uuid::Uuid::parse_str(v).ok())
+            {
+                t[key] = json!(id.to_string());
+            }
+        }
+        tracks.push(t);
+    }
+    let name = optional_str_arg(a, "name", 200)?.unwrap_or_else(|| {
+        tracks[0]["title"]
+            .as_str()
+            .unwrap_or("Download")
+            .chars()
+            .take(200)
+            .collect()
+    });
+    let mut args = json!({"tracks":tracks,"kind":kind,"name":name,"destination":"server","sourceProvider":"slskd"});
+    if let Some(id) = operation_id(a)? {
+        args["operationId"] = json!(id);
+    }
+    Ok(args)
+}
+
+async fn linked_start(ctx: &ServiceCtx, mut a: Value) -> Result<Value, CommandError> {
+    if ctx.downloads.destination() == "device" {
+        if let Some(id) = optional_str_arg(&a, "playlistId", 300)? {
+            let collection = ctx
+                .store
+                .list_collections()
+                .map_err(CommandError::failed)?
+                .into_iter()
+                .find(|c| c.id == id)
+                .ok_or_else(|| CommandError::invalid_argument("Unknown playlist"))?;
+            a["kind"] = json!("playlist");
+            a["name"] = json!(collection.name.chars().take(200).collect::<String>());
+            a["tracks"] = json!(ctx
+                .store
+                .list_tracks("collection", Some(&id))
+                .map_err(CommandError::failed)?);
+        } else if a.get("trackIds").is_some() {
+            let tracks = string_array(&a, "trackIds", 500)?
+                .iter()
+                .map(|id| required_track(&ctx.store, id))
+                .collect::<Result<Vec<_>, _>>()?;
+            a["tracks"] = json!(tracks);
+        }
+        let args = linked_metadata(&a)?;
+        if dry_run_requested(&a)? {
+            return Ok(planned_change("download_on_server", args));
+        }
+        return ctx
+            .release_downloads
+            .as_ref()
+            .ok_or_else(|| CommandError::failed("No desktop link"))?
+            .linked_download("download_on_server", args)
+            .await;
+    }
+    let mut args = linked_metadata(&a)?;
+    args["dryRun"] = json!(dry_run_requested(&a)?);
+    let mut tracks = vec![];
+    for row in args["tracks"].as_array().unwrap() {
+        use sha2::{Digest, Sha256};
+        let key = format!("{:x}", Sha256::digest(crate::canonical(row).as_bytes()));
+        let mut t = json!(Track::default());
+        for field in [
+            "artist",
+            "title",
+            "version",
+            "album",
+            "albumArtist",
+            "isrc",
+            "trackNumber",
+            "discNumber",
+            "durationSeconds",
+            "releaseDate",
+        ] {
+            t[field] = row[field].clone();
+        }
+        t["provider"] = json!("linked-recording");
+        t["providerId"] = json!(key);
+        t["id"] = json!(format!("linked-recording:{key}"));
+        t["provenance"] = json!({"recordingId":row["recordingId"],"musicbrainzReleaseGroupId":row["musicbrainzReleaseGroupId"]});
+        tracks.push(
+            serde_json::from_value(t)
+                .map_err(|_| CommandError::invalid_argument("Invalid recording metadata"))?,
+        );
+    }
+    let kind = match args["kind"].as_str() {
+        Some("album") => "album",
+        Some("playlist") => "playlist",
+        _ => "track",
+    };
+    let name = str_arg(&args, "name", 200)?;
+    start_operation(ctx, &args, kind, name, tracks, None).await
+}
+
+#[test]
+fn linked_payload_is_bounded_and_metadata_only() {
+    let v=linked_metadata(&json!({"kind":"track","tracks":[{"artist":"A","title":"T","sourceUrl":"private","localPath":"private","provenance":{"other":"private"}}]})).unwrap();
+    assert_eq!(v["tracks"][0], json!({"artist":"A","title":"T"}));
+    assert_eq!(v["sourceProvider"], "slskd");
+    assert!(linked_metadata(&json!({"kind":"track","tracks":[]})).is_err());
 }
 
 pub(super) fn call<'a>(
@@ -395,6 +533,7 @@ pub(super) fn call<'a>(
                 .map_err(CommandError::failed)?;
                 Ok(json!({"job": job_json(job), "destination": destination, "pickedBy": picked_by}))
             }
+            "download_on_server" => linked_start(ctx, a).await,
             "download_album" => {
                 let ids = string_array(&a, "trackIds", 500)?;
                 let mut tracks = Vec::with_capacity(ids.len());
@@ -428,7 +567,20 @@ pub(super) fn call<'a>(
                 start_operation(ctx, &a, "playlist", collection.name, tracks, Some(context)).await
             }
             "list_download_operations" => {
-                let items = ctx.downloads.list(ctx);
+                let linked = bool_arg(&a, "linked")?.unwrap_or(false);
+                if linked && ctx.downloads.destination() == "device" {
+                    return ctx
+                        .release_downloads
+                        .as_ref()
+                        .ok_or_else(|| CommandError::failed("No desktop link"))?
+                        .linked_download("list_download_operations", json!({"linked":true}))
+                        .await;
+                }
+                let items = if linked {
+                    ctx.downloads.linked_operations(ctx)
+                } else {
+                    ctx.downloads.list(ctx)
+                };
                 Ok(json!({"total": items.len(), "items": items}))
             }
             "get_download_operation" => ctx.downloads.status(ctx, &str_arg(&a, "operationId", 36)?),

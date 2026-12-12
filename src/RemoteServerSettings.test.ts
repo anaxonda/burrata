@@ -20,10 +20,10 @@ import RemoteServerSettings from "./RemoteServerSettings.svelte";
 let destroy: (() => void) | undefined;
 afterEach(() => { destroy?.(); destroy = undefined; document.body.innerHTML = ""; calls.length = 0; });
 async function settle() { for (let i = 0; i < 8; i++) await Promise.resolve(); await new Promise((resolve) => setTimeout(resolve, 0)); await tick(); }
-function render(reload = vi.fn()) {
+function render(reload = vi.fn(), downloads = false) {
   const target = document.createElement("div");
   document.body.append(target);
-  const instance = mount(RemoteServerSettings, { target, props: { reload } });
+  const instance = mount(RemoteServerSettings, { target, props: { reload, downloads } });
   destroy = () => unmount(instance);
   return { target, reload };
 }
@@ -36,6 +36,26 @@ const button = (target: HTMLElement, label: RegExp) => [...target.querySelectorA
 const FP = "SHA256:" + Array(32).fill("AB").join(":");
 
 describe("RemoteServerSettings", () => {
+  it("links downloads without enabling remote mode", async () => {
+    handlers = {
+      remote_parse_pairing: () => ({ addresses:["https://fixture.invalid"], fingerprint:FP, code:"ABCDEFGH" }),
+      remote_download: args => args?.action === "pair" ? { paired:true, enabled:false, name:"Home" }
+        : args?.action === "list" ? {items:[]} : {paired:false,enabled:false},
+    };
+    const { target, reload } = render(vi.fn(), true);
+    await settle();
+    await type(target, "textarea", "fixture");
+    button(target, /^Check$/).click();
+    await settle();
+    button(target, /^Pair$/).click();
+    await settle();
+    expect(calls.find(c => c.args?.action === "pair")?.args?.args).toMatchObject({fingerprint:FP,name:"Home"});
+    expect(target.textContent).toContain("On Home");
+    expect(target.textContent).not.toContain("Use this server");
+    expect(reload).not.toHaveBeenCalled();
+    const {downloadLink} = await import("./lib/download-link.svelte");
+    downloadLink.set({paired:false,enabled:false});
+  });
   it("pairs from a link that carries the fingerprint, without probing the network", async () => {
     let paired = false;
     handlers = {

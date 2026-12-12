@@ -581,6 +581,7 @@ mod tests {
                 "save_connections",
                 "set_artist_override",
                 "enqueue_download",
+                "download_on_server",
                 "download_album",
                 "download_playlist",
                 "retry_download_operation",

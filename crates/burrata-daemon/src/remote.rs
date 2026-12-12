@@ -121,10 +121,17 @@ impl RemotePolicy {
                 ),
             ));
         }
-        let tier_allows = match spec.scope {
-            Scope::Read => true,
-            Scope::Control => tier >= Tier::Control,
-            Scope::Manage => tier >= Tier::Manage,
+        let tier_allows = if tier == Tier::Downloads {
+            matches!(
+                spec.name.as_str(),
+                "download_on_server" | "list_download_operations"
+            )
+        } else {
+            match spec.scope {
+                Scope::Read => true,
+                Scope::Control => tier >= Tier::Control,
+                Scope::Manage => tier >= Tier::Manage,
+            }
         };
         if !tier_allows {
             return Err(CommandError::new(
@@ -553,6 +560,18 @@ mod tests {
         let policy = RemotePolicy {
             remote_manage: true,
         };
+        assert!(policy
+            .check(Tier::Downloads, spec("download_on_server"))
+            .is_ok());
+        assert!(policy
+            .check(Tier::Downloads, spec("list_download_operations"))
+            .is_ok());
+        assert!(policy
+            .check(Tier::Downloads, spec("pause_playback"))
+            .is_err());
+        assert!(policy
+            .check(Tier::Downloads, spec("library_stats"))
+            .is_err());
         let read = spec("library_stats");
         let control = spec("pause_playback");
         let manage = spec("create_track_bookmark");

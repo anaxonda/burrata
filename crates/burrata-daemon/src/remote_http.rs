@@ -123,6 +123,10 @@ fn bearer(headers: &HeaderMap) -> Option<&str> {
 }
 
 fn device(state: &RemoteState, headers: &HeaderMap) -> Option<Device> {
+    call_device(state, headers).filter(|d| d.tier != crate::tokens::Tier::Downloads)
+}
+
+fn call_device(state: &RemoteState, headers: &HeaderMap) -> Option<Device> {
     let device = match bearer(headers) {
         Some(token) => state.devices.authenticate(token),
         None => state
@@ -195,6 +199,24 @@ async fn gated_call(
     dry_run: bool,
     idempotency_key: Option<String>,
 ) -> Result<Value, CommandError> {
+    // A download link must terminate at a standalone daemon. Never
+    // forward a network request through another desktop's paired profile.
+    if (call.name == "download_on_server"
+        || (call.name == "list_download_operations" && call.arguments["linked"] == true))
+        && state.service.ctx.downloads.destination() != "server"
+    {
+        return Err(CommandError::invalid_argument(
+            "Pair a standalone download server",
+        ));
+    }
+    if device.tier == Tier::Downloads
+        && call.name == "list_download_operations"
+        && call.arguments["linked"] != true
+    {
+        return Err(CommandError::invalid_argument(
+            "Download links require linked=true",
+        ));
+    }
     let confirmation = call.confirmation()?;
     if idempotency_key
         .as_ref()
@@ -333,7 +355,7 @@ pub async fn call_response(
     headers: &HeaderMap,
     call: Result<Json<ToolCall>, axum::extract::rejection::JsonRejection>,
 ) -> (StatusCode, Json<Value>) {
-    let Some(device) = device(state, headers) else {
+    let Some(device) = call_device(state, headers) else {
         return (
             StatusCode::UNAUTHORIZED,
             Json(envelope::unauthorized_call_body()),
