@@ -8,7 +8,28 @@ const candidate = { id: "youtube:abc", provider: "youtube" };
 const exportOptions = { purpose: "share", includeYtdlpSearch: false, includeNotes: false, includeTags: false, includeRatings: false, includeHistoryDates: false };
 const mirrorOptions = { included: true, includeDjXml: false, includeMediaLinks: null, includeYtdlpSearch: null };
 
+const navArtist = { provider: "musicbrainz", id: "5b11f4ce-a62d-471e-81fc-a69a8278c7da" };
 export const PARITY_UI_REQUESTS: Record<string, Record<string, unknown>> = {
+  resolve_track_album: { track, requestId: "r1", spotifyOnly: true },
+  get_cached_track_album: { track },
+  remember_track_album_choice: { track, release: navArtist },
+  verify_spotify_album_membership: { track, albumId: "4aawyAB9vmqN3uQ7FjRGTy" },
+  browse_spotify_track: { trackId: "4aawyAB9vmqN3uQ7FjRGTy", listingId: track.id, artistName: track.artist },
+  lookup_recording_artwork: { artist: "Band", title: "Song" },
+  get_lastfm_top_track_artwork: { track },
+  resolve_radio_station_artwork: { stationId: "s1" },
+  resolve_radio_station_artwork_large: { stationId: "s1" },
+  resolve_classical_work_composer: { composer: "Bach", title: "Mass" },
+  resolve_recording_metadata: { track, recordingRef: navArtist },
+  lookup_media_context: { request: { title: "Song" } },
+  cached_spotify_artist_ref: { artistId: "4Z8W4fKeB5YxbusRsdQVPb" },
+  catalog_artist_suggestions: { provider: "musicbrainz", query: "Band" },
+  catalog_artist_corroborate: { seed: { artist: navArtist }, provider: "discogs" },
+  catalog_artist_crosswalk: { artist: navArtist, name: "Band" },
+  catalog_search_identity_links: { artists: [navArtist] },
+  catalog_search_release_links: { releases: [{ ...navArtist, sourceUrl: `https://musicbrainz.org/release/${navArtist.id}` }] },
+  resolve_bandcamp_artist_alias: { url: "https://band.example.test" },
+  resolve_artist_biography_entities: { discogsArtistId: "123" },
   accept_enrichment_suggestion: { trackId: "t1" },
   add_custom_radio_station: { name: "Jazz", url: "https://example.test/stream" },
   add_managed_slskd_share: { directoryPath: "/music" },

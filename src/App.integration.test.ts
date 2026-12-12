@@ -11,7 +11,7 @@ import { LIVE_MEASUREMENT_CACHE_NAMESPACE, liveMeasurementCacheKey, type LiveMea
 import { FIXED_RESOLVER_FAILURES } from "./lib/playback-failure";
 import { filePresence } from "./lib/library-availability";
 
-const mocks = vi.hoisted(() => ({ call: vi.fn(), listen: vi.fn(), captureRadioPcm: vi.fn(), isDesktop: true, http: undefined as HttpTransport | undefined }));
+const mocks = vi.hoisted(() => ({ call: vi.fn(), listen: vi.fn(), captureRadioPcm: vi.fn(), isDesktop: true, webPhone: false, http: undefined as HttpTransport | undefined }));
 const nowPlayingImport = vi.hoisted(() => ({ wait: undefined as Promise<void> | undefined, started: false }));
 vi.mock("./NowPlayingView.svelte", async importOriginal => {
   nowPlayingImport.started = true;
@@ -22,7 +22,7 @@ vi.mock("./lib/api", () => ({
   call: mocks.call,
   listen: mocks.listen,
   desktop: () => mocks.isDesktop,
-  capabilities: () => mocks.http?.capabilities() ?? ({ tauri: mocks.isDesktop, fileDialogs: mocks.isDesktop, fileDrop: mocks.isDesktop, assetUrls: mocks.isDesktop, uiBridge: mocks.isDesktop }),
+  capabilities: () => mocks.http?.capabilities() ?? ({ tauri: mocks.isDesktop && !mocks.webPhone, web: mocks.webPhone, webPlayback: mocks.webPhone, fileDialogs: mocks.isDesktop, fileDrop: mocks.isDesktop, assetUrls: mocks.isDesktop, uiBridge: mocks.isDesktop }),
   playable: (url: string) => url,
   supports: (command: string) => mocks.http?.supports(command) ?? mocks.isDesktop,
 }));
@@ -574,6 +574,7 @@ beforeEach(() => {
     return wav;
   });
   mocks.isDesktop = true;
+  mocks.webPhone = false;
   eventHandlers.clear();
   failNextCollectionLoad = false;
   holdStartupCalls = false;
@@ -12634,6 +12635,50 @@ describe("native playback frontend", () => {
     await settle();
     expect(mocks.call).toHaveBeenCalledWith("search_playback_history",{options:expect.objectContaining({provider:"radio",stationId:"station-1"})});
     expect(document.body.textContent).toContain("Older unrelated station song");
+  });
+
+  it.each(["row", "Now Playing"])("opens artist and album pages from the web phone %s", async (surface) => {
+    mocks.webPhone = true;
+    if (surface === "row") localStorage.setItem("burrata.phone.library", "tracks");
+    vi.spyOn(phoneLayout, "isPhone").mockReturnValue(true);
+    vi.stubGlobal("innerWidth", 390);
+    const { toolFor } = await import("./lib/http-commands");
+    const track = { ...savedTrack, album: "Test Album" };
+    savedChartTracks = [track];
+    const artist = { provider: "musicbrainz", id: "11111111-1111-4111-8111-111111111111" };
+    const release = { release: { ...artist, id: "22222222-2222-4222-8222-222222222222" }, title: track.album,
+      sourceUrl: "https://musicbrainz.org/release/22222222-2222-4222-8222-222222222222", credits: [{ name: track.artist, artist }], tracks: [] };
+    const original = mocks.call.getMockImplementation()!;
+    mocks.call.mockImplementation(async (command, args) => {
+      if (command === "search_artists") return { page: 1, hasMore: false, results: [{ artist, name: track.artist, sourceUrl: "https://musicbrainz.org/artist/" + artist.id }], warnings: [] };
+      if (command === "get_cached_track_album") return null;
+      if (command === "resolve_track_album") {
+        const mapping = toolFor(command)!;
+        expect(mapping.args!(args)).toEqual({ trackId: track.id, requestId: expect.any(String) });
+        return { status: "resolved", destination: { release, artist } };
+      }
+      return original(command, args);
+    });
+    mountNative(makeNativeSnapshot({ status: "playing", track, trackId: track.id, queue: [track], currentIndex: 0, paused: false }));
+    await settle();
+    async function tap(link: string) {
+      if (surface === "Now Playing") {
+        document.querySelector<HTMLButtonElement>("footer .now-playing-open")!.click();
+        await settle();
+      }
+      const parent = surface === "row" ? ".track-list-viewport li" : "footer .phone-recording-links";
+      document.querySelector<HTMLButtonElement>(parent + " ." + link + "-link")!.click();
+      await settle();
+    }
+    await tap("artist");
+    await waitFor(() => expect(document.querySelector(".artist-heading h2")?.textContent).toBe(track.artist));
+    if (surface === "row") {
+      document.querySelector<HTMLButtonElement>('[aria-label="Go back"]')!.click();
+      await settle();
+    }
+    await tap("album");
+    await waitFor(() => expect(document.querySelector(".release-view h1")?.textContent).toBe(track.album));
+    expect(document.querySelector(".phone-np")).toBeNull();
   });
 
   it("opens the artist and album of the current radio song directly from fullscreen", async () => {

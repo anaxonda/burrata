@@ -6,17 +6,41 @@ In web mode (browser to `burrata-daemon`) the UI runs commands through `src/lib/
 
 ## Counts
 
-- Newly mapped to a registry tool: **121** (70 unchanged shape, 51 with an argument or result adapter).
+- Newly mapped to a registry tool: **141** (82 unchanged shape, 59 with an argument or result adapter).
 - Answered in the browser (no request): `cache_artwork`, `export_portable_playlist` and `export_current_track_lyrics_text` (browser downloads), `save_settings` (sends only the changed keys through `update_settings`).
 - Answered with an empty result: `cache_asset_artwork`, `cancel_playback_resolution`, `cancel_remote_read`.
-- New registry tools: 3 (`notes_album_summaries` read, guest-denied; `get_library_track_membership` read; `append_playlist_entries` control). Registry after merging party mode: 347 (read 172, control 98, manage 77).
+- New registry tools: 3 (`notes_album_summaries` read, guest-denied; `get_library_track_membership` read; `append_playlist_entries` control). Album and artist navigation adds 20 tools. The registry now has 367 tools (190 read, 100 control, 77 manage).
 - Existing lyrics tools (`get_lyrics`, `search_lyric_candidates`, `select_lyric_candidate`, `translate_lyrics`, `export_lyrics`) gained an optional `visibleTrack` argument so a web client can name the track it plays; without it they follow native playback as before. The server ignores any file path or live-detection claim in `visibleTrack` and takes the file from the saved track of that id. Embedding lyrics into a file still needs the track the server plays.
-- Desktop-only, hidden or refused in web mode: **136**; not done (listed with reasons): **68**.
+- Desktop-only, hidden or refused in web mode: **136**; not done (listed with reasons): **48**.
+
+## Album and artist navigation
+
+The phone player and row links use the same destinations as desktop. Stored and cached listings support offline album reads. A missing listing must be fetched on the server before resolving it. Spotify network calls require the embedded host with a managed session. Guests can look up recording artwork, composers, public MusicBrainz relations and Bandcamp search aliases. Guest artist suggestions are limited to MusicBrainz and omit cached links.
 
 ## Mapped commands
 
 | UI command | Registry tool | Adaptation |
 |---|---|---|
+| `browse_spotify_track` | `browse_spotify_track` | none |
+| `cached_spotify_artist_ref` | `cached_spotify_artist_ref` | none |
+| `catalog_artist_corroborate` | `catalog_artist_corroborate` | send only the anchor identity and rebuild evidence on the server |
+| `catalog_artist_crosswalk` | `catalog_artist_crosswalk` | none |
+| `catalog_artist_suggestions` | `catalog_artist_suggestions` | none |
+| `catalog_search_identity_links` | `catalog_search_identity_links` | none |
+| `catalog_search_release_links` | `catalog_search_release_links` | none |
+| `get_cached_track_album` | `get_cached_track_album` | send the listing ID instead of the track |
+| `get_lastfm_top_track_artwork` | `get_lastfm_top_track_artwork` | send the listing ID instead of the track |
+| `lookup_media_context` | `lookup_media_context` | confirm the user-initiated lookup |
+| `lookup_recording_artwork` | `lookup_recording_artwork` | none |
+| `remember_track_album_choice` | `remember_track_album_choice` | send the listing ID instead of the track |
+| `resolve_artist_biography_entities` | `resolve_artist_biography_entities` | none |
+| `resolve_bandcamp_artist_alias` | `resolve_bandcamp_artist_alias` | none |
+| `resolve_classical_work_composer` | `resolve_classical_work_composer` | none |
+| `resolve_radio_station_artwork` | `resolve_radio_station_artwork` | none |
+| `resolve_radio_station_artwork_large` | `resolve_radio_station_artwork_large` | none |
+| `resolve_recording_metadata` | `resolve_recording_metadata` | send the listing ID instead of the track |
+| `resolve_track_album` | `resolve_track_album` | send the listing ID instead of the track |
+| `verify_spotify_album_membership` | `verify_spotify_album_membership` | send the listing ID instead of the track |
 | `accept_enrichment_suggestion` | `accept_enrichment_suggestion` | none |
 | `add_managed_slskd_share` | `add_managed_slskd_share` | none |
 | `browse_soulseek_directory` | `browse_soulseek_directory` | none |
@@ -203,20 +227,13 @@ Controls hidden with `supports(...)` in this change: "Show file" / "Show local f
 | `request_browser_import` | tool answers {requestId,status}; the app reads a string. |
 | `get_analysis_status` | tool `analysis_status` is paged and shaped for agents; the app reads a plain list of job states. |
 
-### Not done: no registry tool yet (47)
+### Not done: no registry tool yet (27)
 
 | Command | Reason |
 |---|---|
 | `apply_recognition_review` | no registry tool; the logic lives in the Tauri crate (`src-tauri/src/`), not in a shared crate, so a service handler would have to duplicate or move it |
 | `apply_remote_playlist_sync_preview` | no registry tool; the logic lives in the Tauri crate (`src-tauri/src/`), not in a shared crate, so a service handler would have to duplicate or move it |
 | `assess_download_candidate` | no registry tool; the logic lives in the Tauri crate (`src-tauri/src/`), not in a shared crate, so a service handler would have to duplicate or move it |
-| `browse_spotify_track` | no registry tool; the logic lives in the Tauri crate (`src-tauri/src/`), not in a shared crate, so a service handler would have to duplicate or move it |
-| `cached_spotify_artist_ref` | no registry tool; the logic lives in the Tauri crate (`src-tauri/src/`), not in a shared crate, so a service handler would have to duplicate or move it |
-| `catalog_artist_corroborate` | no registry tool; the logic lives in the Tauri crate (`src-tauri/src/`), not in a shared crate, so a service handler would have to duplicate or move it |
-| `catalog_artist_crosswalk` | no registry tool; the logic lives in the Tauri crate (`src-tauri/src/`), not in a shared crate, so a service handler would have to duplicate or move it |
-| `catalog_artist_suggestions` | no registry tool; the logic lives in the Tauri crate (`src-tauri/src/`), not in a shared crate, so a service handler would have to duplicate or move it |
-| `catalog_search_identity_links` | no registry tool; the logic lives in the Tauri crate (`src-tauri/src/`), not in a shared crate, so a service handler would have to duplicate or move it |
-| `catalog_search_release_links` | no registry tool; the logic lives in the Tauri crate (`src-tauri/src/`), not in a shared crate, so a service handler would have to duplicate or move it |
 | `catalog_search_verified_playback_links` | no registry tool; the logic lives in the Tauri crate (`src-tauri/src/`), not in a shared crate, so a service handler would have to duplicate or move it |
 | `connect_remote_playlist_provider` | no registry tool; the logic lives in the Tauri crate (`src-tauri/src/`), not in a shared crate, so a service handler would have to duplicate or move it |
 | `disconnect_remote_playlist_provider` | no registry tool; the logic lives in the Tauri crate (`src-tauri/src/`), not in a shared crate, so a service handler would have to duplicate or move it |
@@ -224,35 +241,22 @@ Controls hidden with `supports(...)` in this change: "Show file" / "Show local f
 | `filter_owned_for_download` | no registry tool; the logic lives in the Tauri crate (`src-tauri/src/`), not in a shared crate, so a service handler would have to duplicate or move it |
 | `find_soulseek_album_candidates` | no registry tool; the logic lives in the Tauri crate (`src-tauri/src/`), not in a shared crate, so a service handler would have to duplicate or move it |
 | `get_autotag_settings` | no registry tool; the logic lives in the Tauri crate (`src-tauri/src/`), not in a shared crate, so a service handler would have to duplicate or move it |
-| `get_cached_track_album` | no registry tool; the logic lives in the Tauri crate (`src-tauri/src/`), not in a shared crate, so a service handler would have to duplicate or move it |
-| `get_lastfm_top_track_artwork` | no registry tool; the logic lives in the Tauri crate (`src-tauri/src/`), not in a shared crate, so a service handler would have to duplicate or move it |
 | `get_playback_waveform` | no registry tool; the logic lives in the Tauri crate (`src-tauri/src/`), not in a shared crate, so a service handler would have to duplicate or move it |
 | `get_remote_playlist_sync_preview` | no registry tool; the logic lives in the Tauri crate (`src-tauri/src/`), not in a shared crate, so a service handler would have to duplicate or move it |
 | `import_onetagger_discogs` | no registry tool; the logic lives in the Tauri crate (`src-tauri/src/`), not in a shared crate, so a service handler would have to duplicate or move it |
 | `inspect_youtube_source` | no registry tool; the logic lives in the Tauri crate (`src-tauri/src/`), not in a shared crate, so a service handler would have to duplicate or move it |
 | `load_youtube_video_description` | no registry tool; the logic lives in the Tauri crate (`src-tauri/src/`), not in a shared crate, so a service handler would have to duplicate or move it |
-| `lookup_media_context` | no registry tool; the logic lives in the Tauri crate (`src-tauri/src/`), not in a shared crate, so a service handler would have to duplicate or move it |
-| `lookup_recording_artwork` | no registry tool; the logic lives in the Tauri crate (`src-tauri/src/`), not in a shared crate, so a service handler would have to duplicate or move it |
 | `match_artist_playback_sources` | no registry tool; the logic lives in the Tauri crate (`src-tauri/src/`), not in a shared crate, so a service handler would have to duplicate or move it |
 | `merge_recordings` | no registry tool; the logic lives in the Tauri crate (`src-tauri/src/`), not in a shared crate, so a service handler would have to duplicate or move it |
 | `prepare_search_result_sources` | no registry tool; the logic lives in the Tauri crate (`src-tauri/src/`), not in a shared crate, so a service handler would have to duplicate or move it |
 | `preview_import_tracks` | no registry tool; the logic lives in the Tauri crate (`src-tauri/src/`), not in a shared crate, so a service handler would have to duplicate or move it |
 | `refresh_remote_playlist_binding` | no registry tool; the logic lives in the Tauri crate (`src-tauri/src/`), not in a shared crate, so a service handler would have to duplicate or move it |
-| `remember_track_album_choice` | no registry tool; the logic lives in the Tauri crate (`src-tauri/src/`), not in a shared crate, so a service handler would have to duplicate or move it |
 | `remote_playlist_connection_status` | no registry tool; the logic lives in the Tauri crate (`src-tauri/src/`), not in a shared crate, so a service handler would have to duplicate or move it |
 | `remove_library_entity_save` | no registry tool; the logic lives in the Tauri crate (`src-tauri/src/`), not in a shared crate, so a service handler would have to duplicate or move it |
-| `resolve_artist_biography_entities` | no registry tool; the logic lives in the Tauri crate (`src-tauri/src/`), not in a shared crate, so a service handler would have to duplicate or move it |
-| `resolve_bandcamp_artist_alias` | no registry tool; the logic lives in the Tauri crate (`src-tauri/src/`), not in a shared crate, so a service handler would have to duplicate or move it |
-| `resolve_classical_work_composer` | no registry tool; the logic lives in the Tauri crate (`src-tauri/src/`), not in a shared crate, so a service handler would have to duplicate or move it |
-| `resolve_radio_station_artwork` | no registry tool; the logic lives in the Tauri crate (`src-tauri/src/`), not in a shared crate, so a service handler would have to duplicate or move it |
-| `resolve_radio_station_artwork_large` | no registry tool; the logic lives in the Tauri crate (`src-tauri/src/`), not in a shared crate, so a service handler would have to duplicate or move it |
-| `resolve_recording_metadata` | no registry tool; the logic lives in the Tauri crate (`src-tauri/src/`), not in a shared crate, so a service handler would have to duplicate or move it |
-| `resolve_track_album` | no registry tool; the logic lives in the Tauri crate (`src-tauri/src/`), not in a shared crate, so a service handler would have to duplicate or move it |
 | `save_autotag_settings` | no registry tool; the logic lives in the Tauri crate (`src-tauri/src/`), not in a shared crate, so a service handler would have to duplicate or move it |
 | `save_library_album` | no registry tool; the logic lives in the Tauri crate (`src-tauri/src/`), not in a shared crate, so a service handler would have to duplicate or move it |
 | `save_library_artist` | no registry tool; the logic lives in the Tauri crate (`src-tauri/src/`), not in a shared crate, so a service handler would have to duplicate or move it |
 | `search_remote_playlists` | no registry tool; the logic lives in the Tauri crate (`src-tauri/src/`), not in a shared crate, so a service handler would have to duplicate or move it |
 | `set_disposition` | no registry tool; the logic lives in the Tauri crate (`src-tauri/src/`), not in a shared crate, so a service handler would have to duplicate or move it |
-| `verify_spotify_album_membership` | no registry tool; the logic lives in the Tauri crate (`src-tauri/src/`), not in a shared crate, so a service handler would have to duplicate or move it |
 
 Also not mapped: `get_current_youtube_transcript` (the tool follows native playback, which a web client does not use).

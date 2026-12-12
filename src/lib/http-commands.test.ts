@@ -238,7 +238,7 @@ describe("command to tool table", () => {
     expect(missing.every((command) => !supportsOnWeb(command))).toBe(true);
     expect(new Set(CORE_COMMANDS).size).toBe(CORE_COMMANDS.length);
     expect(missing).toEqual([
-      "get_cached_track_album", "search_tracks", "enrich_search_result", "prepare_search_result_sources", "poll_radio_station",
+      "search_tracks", "enrich_search_result", "prepare_search_result_sources", "poll_radio_station",
     ].sort((a, b) => CORE_COMMANDS.indexOf(a) - CORE_COMMANDS.indexOf(b)));
   });
 
@@ -303,6 +303,13 @@ describe("web parity: every UI command is supported on the web or explicitly des
 });
 
 describe("web parity adapters", () => {
+  it("sends only server identities for album resolution and artist corroboration", () => {
+    const track = { id: "listing", localPath: "/private", provenance: { albumBrowseId: "forged" } };
+    expect(toolFor("resolve_track_album")!.args!({ track, spotifyOnly: true })).toEqual({ trackId: "listing", spotifyOnly: true });
+    const seed = { artist, catalog: { externalUrls: ["https://example.test/forged"] } };
+    expect(toolFor("catalog_artist_corroborate")!.args!({ seed, provider: "discogs" })).toEqual({ seed: { artist }, provider: "discogs" });
+  });
+
   it("names the shown track for the lyrics tools and drops the app's file path and detection claim", () => {
     const sent = toolFor("get_current_track_lyrics")!.args!(PARITY_UI_REQUESTS.get_current_track_lyrics);
     expect(sent).toEqual({
