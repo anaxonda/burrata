@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# Bundle the corresponding source for the LGPL/GPL helpers shipped in the Android APK:
+# the pinned upstream tarballs (checksum-verified against scripts/release/locked-tools.json),
+# the exact build scripts and record, and a notices file. Ship the result beside every APK.
+# Usage: scripts/android/package-corresponding-source.sh OUT_DIR
+set -euo pipefail
+here="$(cd "$(dirname "$0")/../.." && pwd)"
+out="${1:?usage: package-corresponding-source.sh OUT_DIR}"; mkdir -p "$out/sources"
+dl="${ANDROID_FFMPEG_DL:-$here/.cache/android-ffmpeg-src}"
+python3 - "$here" "$dl" "$out" <<'PY'
+import hashlib, json, pathlib, shutil, sys
+here, dl, out = map(pathlib.Path, sys.argv[1:4])
+lock = json.loads((here / "scripts/release/locked-tools.json").read_text())
+items = {"ffmpeg": lock["ffmpeg"]["source"], **{k: lock[k] for k in ("zlib", "openssl", "lame", "opus")}}
+notices = ["Burrata Android helper sources", ""]
+for name, spec in items.items():
+    url = spec["url"]; want = spec["sha256"]; f = dl / url.rsplit("/", 1)[1]
+    if not f.is_file():
+        raise SystemExit(f"missing {f}; run scripts/android/build-ffmpeg.sh first")
+    if hashlib.sha256(f.read_bytes()).hexdigest() != want:
+        raise SystemExit(f"checksum mismatch for {f.name}")
+    shutil.copy2(f, out / "sources" / f.name)
+    notices.append(f"{name} {spec.get('version', lock['ffmpeg']['version'])}: {f.name} sha256 {want} license {spec.get('license', 'LGPL-2.1-or-later (see FFmpeg legal)')}")
+notices += ["", "FFmpeg is built LGPL v3 or later (no --enable-gpl, no --enable-nonfree) as the static executables",
+            "libffmpeg.so and libffprobe.so. To relink with a modified library, rebuild with scripts/android/build-ffmpeg.sh",
+            "after replacing the tarball in the download directory and re-run the Android build."]
+(out / "NOTICES.txt").write_text("\n".join(notices) + "\n")
+PY
+cp "$here/scripts/android/build-ffmpeg.sh" "$here/android-shell/native/ffmpeg-android.json" "$here/scripts/release/locked-tools.json" "$out/"
+echo "corresponding source written to $out"
