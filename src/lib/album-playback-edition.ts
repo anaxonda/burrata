@@ -1,4 +1,6 @@
 import type { Track } from "./types";
+import { sameTrackIdentity } from "./track-identity";
+import { recordingIdFromTrack, isrcFromTrack } from "./recording-information";
 import { foldedTitle } from "./shared-discography";
 
 const providerOrder = ["youtube-music", "spotify", "deezer", "bandcamp", "monochrome"];
@@ -119,46 +121,77 @@ function rowPosition(track: Track): number | undefined {
   return provenance?.positionScope === "album" && typeof provenance.position === "number" ? provenance.position : undefined;
 }
 
-/** Same recording by ISRC, or by folded title + primary artist (+ album and position when both sides know them). */
-export function sameRecordingIdentity(left: Track, right: Track): boolean {
-  if (left.isrc && right.isrc) return left.isrc.toUpperCase() === right.isrc.toUpperCase();
-  const title = foldedTitle(left.title);
-  if (!title || title !== foldedTitle(right.title)) return false;
-  const artist = foldedPrimaryArtist(left);
-  if (!artist || artist !== foldedPrimaryArtist(right)) return false;
-  if (left.album && right.album && foldedTitle(left.album) !== foldedTitle(right.album)) return false;
-  const leftPosition = rowPosition(left), rightPosition = rowPosition(right);
-  if (leftPosition !== undefined && rightPosition !== undefined && leftPosition !== rightPosition) return false;
-  return true;
+function audioId(track: Track) {
+  const mapped = (track.provenance as { albumAudioVideoId?: unknown } | null)?.albumAudioVideoId;
+  if (typeof mapped === "string" && mapped.trim()) return mapped;
+  return track.provider === "youtube" || track.provider === "youtube-music" ? track.providerId : null;
 }
 
-/**
- * Whether the playing track is the row at `rowIndex` of an artist-page release list.
- * Playback usually runs from a different edition (e.g. YouTube Music) than the one
- * displayed, so ids differ: map via the playing track's release/browse id to the
- * edition it came from, then by album position; otherwise match the recording.
- */
-export function isCurrentAlbumRow(
+function recordingEvidence(track: Track) {
+  return {
+    recording: recordingIdFromTrack(track)?.toLowerCase(),
+    isrc: isrcFromTrack(track) ?? track.isrc?.trim().toUpperCase(),
+    audio: audioId(track),
+  };
+}
+
+function compatiblePosition(left: Track, right: Track) {
+  const a = rowPosition(left), b = rowPosition(right);
+  return (a == null || b == null || a === b)
+    && (left.discNumber == null || right.discNumber == null || left.discNumber === right.discNumber);
+}
+
+function metadataMatch(left: Track, right: Track) {
+  const title = foldedTitle(left.title), artist = foldedPrimaryArtist(left);
+  if (!title || title !== foldedTitle(right.title) || !artist || artist !== foldedPrimaryArtist(right)) return false;
+  if (foldedTitle(left.version ?? "") !== foldedTitle(right.version ?? "")) return false;
+  if (left.album && right.album && foldedTitle(left.album) !== foldedTitle(right.album)) return false;
+  if (hasAlbumTrackDuration(left) && hasAlbumTrackDuration(right)
+    && Math.abs(left.durationSeconds! - right.durationSeconds!) > 5) return false;
+  return compatiblePosition(left, right) && Boolean((left.album && right.album)
+    || (rowPosition(left) && rowPosition(right)) || (hasAlbumTrackDuration(left) && hasAlbumTrackDuration(right)));
+}
+
+/** Resolve once in the unfiltered list. Equal evidence for multiple occurrences
+ * is ambiguous unless the playing disc and position distinguish one. */
+export function currentAlbumIndex(
   playing: Track | null | undefined,
-  rowTracks: readonly Track[],
-  rowIndex: number,
-  editions: readonly PlayingEditionView[],
-): boolean {
-  const row = rowTracks[rowIndex];
-  if (!playing || !row) return false;
-  if (row.id === playing.id && !playing.playbackRange) return true;
-  const releaseIds = provenanceReleaseIds(playing);
-  if (releaseIds.length) {
-    for (const edition of editions) {
-      const named = edition.ids.some(id => releaseIds.includes(id))
-        || edition.tracks.some(track => provenanceReleaseIds(track).some(id => releaseIds.includes(id)));
-      if (!named) continue;
-      const playingIndex = edition.tracks.findIndex(track => track.id === playing.id);
-      if (playingIndex < 0) continue;
-      if (edition.tracks === rowTracks) return playingIndex === rowIndex;
-      const mapped = matchingAlbumTrackIndex(edition.tracks, playingIndex, rowTracks);
-      if (mapped >= 0) return mapped === rowIndex;
-    }
+  rows: readonly Track[],
+  editions: readonly PlayingEditionView[] = [],
+): number {
+  if (!playing) return -1;
+  const ids = provenanceReleaseIds(playing);
+  const mapped = new Set<number>();
+  for (const edition of editions) {
+    if (!ids.length || edition.tracks === rows) continue;
+    if (!edition.ids.some(id => ids.includes(id))
+      && !edition.tracks.some(track => provenanceReleaseIds(track).some(id => ids.includes(id)))) continue;
+    const source = edition.tracks.findIndex(track => sameTrackIdentity(track, playing) && compatiblePosition(track, playing));
+    if (source < 0 || edition.tracks.some((track, index) => index !== source
+      && sameTrackIdentity(track, playing) && compatiblePosition(track, playing))) continue;
+    const index = matchingAlbumTrackIndex(edition.tracks, source, rows);
+    if (index >= 0) mapped.add(index);
   }
-  return sameRecordingIdentity(row, playing);
+  const active = recordingEvidence(playing);
+  let best = 0, winner = -1;
+  for (const [index, row] of rows.entries()) {
+    let score = 0;
+    if (sameTrackIdentity(row, playing)) score = 5;
+    else {
+      if (row.playbackRange || playing.playbackRange || row.provider === "chapter" || playing.provider === "chapter") continue;
+      const other = recordingEvidence(row);
+      if (active.recording && other.recording && active.recording !== other.recording) continue;
+      if (active.isrc && other.isrc && active.isrc !== other.isrc) continue;
+      if ((active.recording && active.recording === other.recording) || (active.audio && active.audio === other.audio)
+        || (row.provider === playing.provider && row.providerId && row.providerId === playing.providerId)) score = 4;
+      else if (active.isrc && active.isrc === other.isrc) score = 3;
+      else if (mapped.has(index)) score = 2;
+      else if (row.provider !== playing.provider && metadataMatch(row, playing)) score = 1;
+    }
+    if (!score) continue;
+    score = score * 2 + Number(compatiblePosition(row, playing));
+    if (score > best) { best = score; winner = index; }
+    else if (score === best) winner = -1;
+  }
+  return winner;
 }
