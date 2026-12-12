@@ -29,6 +29,9 @@ Format: `- [area] problem → proposed fix (found by, date)`
 - [diagnostics] no way to see in-flight acquisition/operation workers → active job ids in get_status (shutdown agent, 2026-12-11)
 - [lifecycle] RunningDaemon::shutdown returns no summary; no ServiceCtx::shutdown_workers shared by daemon and desktop (shutdown agent, 2026-12-11)
 - [cli] status lacks version/commit; no graceful quit; no busy flag (devloop agent, 2026-12-11)
+- [cli/status] `burrata-cli status` has no app version or build commit, so install-local and agents cannot confirm which AppImage is running → add `version` and `commit` fields to status (devloop agent, 2026-12-11)
+- [cli/lifecycle] no graceful-quit command; installers must SIGTERM the AppImage processes by command-line pattern → add `burrata-cli quit` (idle-gated, `--when-idle`) that stops playback state cleanly and exits (devloop agent, 2026-12-11)
+- [cli/status] "is anything playing or about to" needs interpreting `status` strings (playing/loading/buffering) → document the status enum and add a boolean `busy` (devloop agent, 2026-12-11)
 
 ## Done
 

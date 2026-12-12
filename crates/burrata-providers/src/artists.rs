@@ -8726,8 +8726,15 @@ mod tests {
         const GROUP: &str = "00000000-0000-4000-8000-000000000001";
         let album_calls = Arc::new(AtomicUsize::new(0));
         let calls = album_calls.clone();
+        // Concurrency is asserted structurally: the Lidarr and Discogs search handlers both
+        // wait on one two-party barrier, so the search can only finish when both requests
+        // are in flight at the same time.  No wall-clock measurement is involved.
         let both_requests = Arc::new(Barrier::new(2));
         let lidarr_barrier = both_requests.clone();
+        let in_flight = Arc::new(AtomicUsize::new(0));
+        let max_in_flight = Arc::new(AtomicUsize::new(0));
+        let lidarr_flight = (in_flight.clone(), max_in_flight.clone());
+        let discogs_flight = (in_flight.clone(), max_in_flight.clone());
         let app = Router::new()
             .route("/lidarr/album/{id}", get(move || {
                 let calls = calls.clone();
@@ -8749,8 +8756,12 @@ mod tests {
             }))
             .route("/lidarr/search/album", get(move || {
                 let barrier = lidarr_barrier.clone();
+                let (in_flight, max_in_flight) = lidarr_flight.clone();
                 async move {
+                    let now = in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+                    max_in_flight.fetch_max(now, Ordering::SeqCst);
                     barrier.wait().await;
+                    in_flight.fetch_sub(1, Ordering::SeqCst);
                     Json(json!([{"id":GROUP,"title":"Fixture Album",
                         "artistid":"00000000-0000-4000-8000-000000000002",
                         "artists":[{"id":"00000000-0000-4000-8000-000000000002","artistname":"Artist","links":[]}]}]))
@@ -8758,8 +8769,12 @@ mod tests {
             }))
             .route("/database/search", get(move || {
                 let barrier = both_requests.clone();
+                let (in_flight, max_in_flight) = discogs_flight.clone();
                 async move {
+                    let now = in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+                    max_in_flight.fetch_max(now, Ordering::SeqCst);
                     barrier.wait().await;
+                    in_flight.fetch_sub(1, Ordering::SeqCst);
                     Json(json!({"results":[],"pagination":{"pages":1}}))
                 }
             }));
@@ -8770,31 +8785,37 @@ mod tests {
         let store =
             Arc::new(crate::test_support::open_store(&temp.path().join("lidarr.sqlite")).unwrap());
         let mut service = ArtistService::new(store).unwrap();
+        // The production client times out after 20 s; the fixture's own timeout must exceed
+        // the deadlock guard below so a long scheduling stall cannot fail it spuriously.
+        service.client = Client::builder()
+            .timeout(Duration::from_secs(300))
+            .build()
+            .unwrap();
         service.endpoints.lidarr = format!("http://{address}/lidarr/");
         service.endpoints.discogs = format!("http://{address}");
-        let started = std::time::Instant::now();
         let cold = service.lidarr_release_group(GROUP).await.unwrap();
-        let cold_ms = started.elapsed().as_millis();
-        let started = std::time::Instant::now();
         let warm = service.lidarr_release_group(GROUP).await.unwrap();
-        let warm_ms = started.elapsed().as_millis();
         assert_eq!(cold, warm);
+        // The second call is served from the validated cache: one upstream request total.
         assert_eq!(album_calls.load(Ordering::Relaxed), 1);
-        eprintln!("lidarr release-group fixture cold_ms={cold_ms} warm_ms={warm_ms}");
         let credentials = ArtistCredentials {
             discogs_token: Some("fixture".into()),
             ..ArtistCredentials::default()
         };
         let page = tokio::time::timeout(
-            // Generous under machine load; a serialized (deadlocked) search
-            // still never completes, so the parallelism check is preserved.
-            Duration::from_secs(20),
+            // Only a deadlock guard: serialized requests never pass the barrier, so a
+            // generous bound cannot hide a regression and load cannot trip it.
+            Duration::from_secs(120),
             service.search_album_candidates("concurrent candidate", &credentials),
         )
         .await
         .expect("both independent requests must be admitted together")
         .unwrap();
         assert_eq!(page.items.len(), 1);
+        assert!(
+            max_in_flight.load(Ordering::SeqCst) >= 2,
+            "Lidarr and Discogs searches must have been in flight together"
+        );
         server.abort();
     }
 

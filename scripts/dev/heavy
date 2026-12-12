@@ -13,11 +13,28 @@
 # - The command runs at the lowest CPU and I/O priority.
 # - After a cargo command, stale target/*/build/<pkg>/<hash> dirs are pruned
 #   (newest per package kept) unless another cargo holds the target dir lock.
+# - Disk floor (BURRATA_DISK_FLOOR_GB, default 10): before and after a cargo command, when
+#   free space is below the floor, stale outputs (build/ hash dirs and deps/ artifacts,
+#   keeping the newest 2 per unit, nothing touched in the last 30 minutes) are pruned from
+#   this target dir and the sibling worktree targets, without taking the cargo lock.
+# - Refuses to run when CARGO_TARGET_DIR or src-tauri/target resolves to the shared
+#   ~/projects/.burrata-target from any worktree other than burrata-s3 (a shared target
+#   links stale workspace crates across worktrees).
 set -euo pipefail
 
 if [ "$#" -eq 0 ]; then
   echo "usage: scripts/dev/heavy <command> [args...]" >&2
   exit 2
+fi
+
+shared_target="$(realpath -m "${BURRATA_SHARED_TARGET:-$HOME/projects/.burrata-target}")"
+worktree_root="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
+effective_target="$(realpath -m "${CARGO_TARGET_DIR:-$worktree_root/src-tauri/target}")"
+if [ "$effective_target" = "$shared_target" ] && [ "$(basename "$worktree_root")" != burrata-s3 ]; then
+  echo "heavy: refusing to run: the target dir resolves to the shared $shared_target," >&2
+  echo "heavy: which only the burrata-s3 worktree may use (found in $(basename "$worktree_root"))." >&2
+  echo "heavy: unset CARGO_TARGET_DIR (or remove the src-tauri/target symlink) so this worktree builds into its own src-tauri/target." >&2
+  exit 3
 fi
 
 slots="${BURRATA_HEAVY_SLOTS:-2}"
@@ -49,10 +66,17 @@ run() {
   # Not exec: after a cargo command, prune stale build-script outputs from this
   # worktree's target dir (see prune-build-outputs; skipped while another cargo
   # holds the target dir lock). Set BURRATA_PRUNE=0 to disable.
-  local status=0
+  local status=0 prune
+  prune="$(dirname "${BASH_SOURCE[0]}")/prune-build-outputs"
+  local floor="${BURRATA_DISK_FLOOR_GB:-10}" is_cargo=0
+  [ "$(basename "$1")" = cargo ] && [ "${BURRATA_PRUNE:-1}" != 0 ] && is_cargo=1
+  if [ "$is_cargo" = 1 ]; then
+    "$prune" --target-dir "$effective_target" --ensure-free "$floor" --siblings || true
+  fi
   nice -n 19 ionice -c3 "$@" || status=$?
-  if [ "$(basename "$1")" = cargo ] && [ "${BURRATA_PRUNE:-1}" != 0 ]; then
-    "$(dirname "${BASH_SOURCE[0]}")/prune-build-outputs" || true
+  if [ "$is_cargo" = 1 ]; then
+    "$prune" --target-dir "$effective_target" || true
+    "$prune" --target-dir "$effective_target" --ensure-free "$floor" --siblings || true
   fi
   exit "$status"
 }
