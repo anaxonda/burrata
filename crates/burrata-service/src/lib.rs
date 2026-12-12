@@ -9,6 +9,7 @@
 //! and are reached through the [`Handler`] trait.
 
 pub mod analysis_jobs;
+pub mod android_youtube_host;
 pub mod args;
 pub mod artist_support;
 pub mod auth;

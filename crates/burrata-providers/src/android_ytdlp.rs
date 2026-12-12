@@ -218,6 +218,64 @@ impl AndroidYtdlp {
         Ok(())
     }
 
+    fn slot_version(&self, slot: &str) -> Option<String> {
+        std::fs::read_to_string(self.root.join(slot).join("version"))
+            .ok()
+            .map(|v| v.trim().to_owned())
+            .filter(|v| !v.is_empty())
+    }
+
+    pub fn active_version(&self) -> Option<String> {
+        self.slot_version("active")
+    }
+
+    pub fn previous_version(&self) -> Option<String> {
+        self.slot_version("previous")
+    }
+
+    /// Automatic updates are on unless the user turned them off.
+    pub fn auto_update(&self) -> bool {
+        !self.root.join("auto-update-off").exists()
+    }
+
+    pub fn set_auto_update(&self, enabled: bool) {
+        let flag = self.root.join("auto-update-off");
+        if enabled {
+            let _ = std::fs::remove_file(flag);
+        } else {
+            let _ = std::fs::create_dir_all(&self.root);
+            let _ = std::fs::write(flag, "");
+        }
+    }
+
+    /// Record the outcome of the last update attempt for the support panel.
+    pub fn note_update_result(&self, message: &str) {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0);
+        let _ = std::fs::create_dir_all(&self.root);
+        let _ = std::fs::write(self.root.join("last-update"), format!("{now}\n{message}"));
+    }
+
+    /// `(checked at ms, message)` of the last update attempt.
+    pub fn last_update(&self) -> Option<(i64, String)> {
+        let text = std::fs::read_to_string(self.root.join("last-update")).ok()?;
+        let (at, msg) = text.split_once('\n')?;
+        Some((at.parse().ok()?, msg.to_owned()))
+    }
+
+    /// Update and remember the outcome (used by the startup loop and the panel's button).
+    pub async fn update_and_note(&self, client: &reqwest::Client) -> Result<Option<String>, String> {
+        let result = self.update(client).await;
+        self.note_update_result(&match &result {
+            Ok(Some(v)) => format!("Updated to {v}."),
+            Ok(None) => "yt-dlp is up to date.".to_owned(),
+            Err(e) => format!("Update failed: {e}"),
+        });
+        result
+    }
+
     /// Download the latest release, verify it, probe it and activate it (keeping the old one).
     /// Returns the activated version, or `None` when already current.
     pub async fn update(&self, client: &reqwest::Client) -> Result<Option<String>, String> {

@@ -79,6 +79,8 @@ pub struct DaemonConfig {
     pub direct_youtube_streams: bool,
     /// The label for this host when the UI runs on the same device (Android: "This phone").
     pub own_device_label: Option<String>,
+    /// Replaces the desktop yt-dlp support host (Android's managed zipapp).
+    pub youtube_support_host: Option<Arc<dyn burrata_service::YouTubeSupportHost>>,
     /// Let the owner switch the LAN listener on and off at runtime (`set_network_share`),
     /// as the Android app does. Off by default; `listen`/`allow_network` stay the static route.
     pub share_toggle: bool,
@@ -123,6 +125,7 @@ impl DaemonConfig {
             start_playback: true,
             direct_youtube_streams: false,
             own_device_label: None,
+            youtube_support_host: None,
             share_toggle: false,
             speakers: true,
             web_ui: None,
@@ -587,9 +590,12 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         downloads,
         ui_bridge: None,
         discovery: Some(discovery),
-        youtube_support: Some(Arc::new(
-            burrata_service::youtube_host::ManagedYouTubeSupport::of(youtube_support.clone()),
-        )),
+        youtube_support: Some(match config.youtube_support_host.clone() {
+            Some(host) => host,
+            None => Arc::new(burrata_service::youtube_host::ManagedYouTubeSupport::of(
+                youtube_support.clone(),
+            )),
+        }),
         directory_browser: Some(directory_browser),
         analysis_jobs: Some(Arc::new(burrata_service::analysis_jobs::AnalysisJobs::new())),
         backups: Some(backup_service),

@@ -2,6 +2,7 @@
   import { call } from "./lib/api";
   import { transport } from "./lib/transport";
   import { inAndroidApp } from "./lib/android-app";
+  import { requestBatteryExemptionIfNeeded } from "./lib/android-folder";
   import type { ShareStatus } from "./lib/network-share";
 
   let status = $state<ShareStatus>({ running: false });
@@ -40,6 +41,7 @@
       const direct = inAndroidApp() ? (transport() as { callTool?: <T>(tool: string, args: Record<string, unknown>) => Promise<T> }).callTool : undefined;
       status = direct ? await direct.call(transport(), "set_network_share", args) as ShareStatus : await call<ShareStatus>("set_network_share", args);
       confirming = false;
+      if (enabled) requestBatteryExemptionIfNeeded();
     } catch (failure) {
       error = message(failure, "Could not change sharing.");
       confirming = false;

@@ -1,5 +1,5 @@
 /** Folder picker bridge of the Android app (`BurrataAndroid` is injected by the native shell only). */
-type Bridge = { pickFolder?: () => void };
+type Bridge = { pickFolder?: () => void; batteryExempt?: () => boolean; requestBatteryExemption?: () => void };
 type Host = { BurrataAndroid?: Bridge; __burrataFolderPicked?: (path: string) => void };
 
 export function androidFolderPickerAvailable(host: Host = window as unknown as Host): boolean {
@@ -34,4 +34,15 @@ export function pickAndroidFolder(host: Host = window as unknown as Host, timeou
     };
     try { host.BurrataAndroid!.pickFolder!(); } catch (error) { clearTimeout(timer); host.__burrataFolderPicked = undefined; reject(error); }
   });
+}
+
+/**
+ * Long-running work (sharing on the network, long downloads) needs the OS not to doze the app.
+ * Ask for the battery-optimisation exemption only at that moment, once the app is not exempt yet.
+ */
+export function requestBatteryExemptionIfNeeded(host: Host = window as unknown as Host): void {
+  const bridge = host.BurrataAndroid;
+  try {
+    if (bridge?.batteryExempt && bridge.requestBatteryExemption && !bridge.batteryExempt()) bridge.requestBatteryExemption();
+  } catch { /* the page keeps working without the exemption */ }
 }

@@ -562,6 +562,7 @@ dependencies = [
  "burrata-core",
  "burrata-daemon",
  "burrata-providers",
+ "burrata-service",
  "cpal",
  "log",
  "reqwest 0.12.28",

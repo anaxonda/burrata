@@ -6,7 +6,7 @@
 
 mod diag;
 
-use std::{path::PathBuf, sync::OnceLock, time::Duration};
+use std::{path::PathBuf, sync::{Arc, OnceLock}, time::Duration};
 use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 
 static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
@@ -79,6 +79,8 @@ async fn start_embedded(app: tauri::AppHandle) -> Result<(), String> {
         Err(e) => log(&format!("CA bundle unavailable: {e}")),
     }
     burrata_providers::managed_youtube::initialize_global(ytdlp.clone())?;
+    let support_host: Arc<dyn burrata_service::YouTubeSupportHost> =
+        Arc::new(burrata_service::android_youtube_host::AndroidYouTubeSupport::new(ytdlp.clone()));
     tokio::spawn(async move {
         match ytdlp.health_check().await {
             Ok(v) => log(&format!("yt-dlp active: {v}")),
@@ -86,10 +88,12 @@ async fn start_embedded(app: tauri::AppHandle) -> Result<(), String> {
         }
         let client = reqwest::Client::builder().timeout(Duration::from_secs(120)).build().expect("client");
         loop {
-            match ytdlp.update(&client).await {
-                Ok(Some(v)) => log(&format!("yt-dlp updated to {v}")),
-                Ok(None) => log("yt-dlp is current"),
-                Err(e) => log(&format!("yt-dlp update: {e}")),
+            if ytdlp.auto_update() {
+                match ytdlp.update_and_note(&client).await {
+                    Ok(Some(v)) => log(&format!("yt-dlp updated to {v}")),
+                    Ok(None) => log("yt-dlp is current"),
+                    Err(e) => log(&format!("yt-dlp update: {e}")),
+                }
             }
             tokio::time::sleep(Duration::from_secs(12 * 3600)).await;
         }
@@ -107,6 +111,7 @@ async fn start_embedded(app: tauri::AppHandle) -> Result<(), String> {
     // The key must not outlive its use: child processes (yt-dlp, ffmpeg) never see it.
     std::env::remove_var("BURRATA_CREDENTIAL_KEY");
     config.direct_youtube_streams = true;
+    config.youtube_support_host = Some(support_host);
     config.own_device_label = Some("This phone".into());
     // The only web owner is this app (loopback listener, in-process pairing): it manages its own
     // device. Devices paired over the network never manage it (the share listener has its own policy).

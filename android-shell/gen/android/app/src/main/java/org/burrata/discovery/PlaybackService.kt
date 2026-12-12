@@ -58,6 +58,8 @@ class PlaybackService : Service() {
   private var started = false
   private var lastActive = System.currentTimeMillis()
   private var lastPositionMs = -1L
+  private var busy = false
+  private var busyCheckedAt = 0L
 
   private val poll = object : Runnable {
     override fun run() {
@@ -200,6 +202,14 @@ class PlaybackService : Service() {
     val positionMs = (snap.optDouble("position", 0.0) * 1000).toLong()
     val durationMs = (snap.optDouble("duration", 0.0) * 1000).toLong()
     if (!paused) lastActive = System.currentTimeMillis()
+    // Sharing on the network or a running download also keeps this foreground service (and so the
+    // process) alive; checked every ~10 s.
+    val nowMs = System.currentTimeMillis()
+    if (nowMs - busyCheckedAt > 10_000) {
+      busyCheckedAt = nowMs
+      busy = try { sharingOrDownloading() } catch (_: Exception) { busy }
+    }
+    if (busy) lastActive = nowMs
 
     if (trackId != lastTrackId) {
       lastTrackId = trackId
@@ -243,6 +253,16 @@ class PlaybackService : Service() {
     }
     // Idle for a long time: let the process go (the app reopens it).
     if (!playing && System.currentTimeMillis() - lastActive > 30 * 60 * 1000) stopSelf()
+  }
+
+  private fun sharingOrDownloading(): Boolean {
+    if (call("get_network_share")?.optBoolean("running", false) == true) return true
+    val items = call("download_jobs", JSONObject().put("limit", 100))?.optJSONArray("items") ?: return false
+    for (i in 0 until items.length()) {
+      val state = items.optJSONObject(i)?.optString("state", "") ?: ""
+      if (state !in setOf("completed", "failed", "cancelled", "interrupted", "")) return true
+    }
+    return false
   }
 
   // ---- audio focus ----
@@ -304,7 +324,7 @@ class PlaybackService : Service() {
     val b = Notification.Builder(this, CHANNEL)
       .setSmallIcon(android.R.drawable.ic_media_play)
       .setContentTitle(if (title.isEmpty()) "Burrata" else title)
-      .setContentText(if (title.isEmpty()) "Nothing playing" else artist)
+      .setContentText(if (title.isEmpty()) (if (busy) "Sharing or downloading" else "Nothing playing") else artist)
       .setContentIntent(open)
       .setOnlyAlertOnce(true)
       .setOngoing(!paused)
@@ -323,7 +343,7 @@ class PlaybackService : Service() {
   }
 
   private fun startAsForeground(n: Notification) {
-    if (Build.VERSION.SDK_INT >= 29) startForeground(NOTIFICATION_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
+    if (Build.VERSION.SDK_INT >= 29) startForeground(NOTIFICATION_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK or ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
     else startForeground(NOTIFICATION_ID, n)
     started = true
   }

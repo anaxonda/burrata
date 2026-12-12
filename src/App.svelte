@@ -220,6 +220,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import NetworkShareSettings from "./NetworkShareSettings.svelte";
   import AndroidRemoteConnect from "./AndroidRemoteConnect.svelte";
   import { inAndroidApp, remoteConnectAvailable } from "./lib/android-app";
+  import { requestBatteryExemptionIfNeeded } from "./lib/android-folder";
   import ShareIndicator from "./ShareIndicator.svelte";
   import PartyKiosk from "./PartyKiosk.svelte";
   import { partyTool, type PartyHostState } from "./lib/party";
@@ -7743,6 +7744,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
         persistedMusicDirectory = targetDirectory;
       }
       if (capabilities().tauri) settings = latestSettings;
+      requestBatteryExemptionIfNeeded();
       const job = await deviceCall<DownloadJob>("enqueue_download", {
         request: {
           chapterIds: splitChapters ? selectedChapterIds : null,

@@ -159,6 +159,24 @@ class MainActivity : TauriActivity() {
     @android.webkit.JavascriptInterface
     fun forgetRemote() { if (remoteOrigin != null) ui.post { leaveRemote() } }
 
+    /** Battery optimisation exemption: asked for only when the user turns on something long-running. */
+    @android.webkit.JavascriptInterface
+    fun batteryExempt(): Boolean =
+      (getSystemService(POWER_SERVICE) as android.os.PowerManager).isIgnoringBatteryOptimizations(packageName)
+
+    @android.webkit.JavascriptInterface
+    fun requestBatteryExemption() {
+      if (remoteOrigin != null || batteryExempt()) return
+      ui.post {
+        try {
+          startActivity(
+            android.content.Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)
+              .setData(android.net.Uri.parse("package:$packageName"))
+          )
+        } catch (_: Exception) {}
+      }
+    }
+
     @android.webkit.JavascriptInterface
     fun pickFolder() {
       if (remoteOrigin != null) return
