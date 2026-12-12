@@ -11,6 +11,40 @@ import java.io.File
 import java.util.zip.ZipInputStream
 
 class MainActivity : TauriActivity() {
+  private var webView: android.webkit.WebView? = null
+  private var pendingShare: String? = null
+  private val ui = android.os.Handler(android.os.Looper.getMainLooper())
+
+  override fun onWebViewCreate(webView: android.webkit.WebView) {
+    super.onWebViewCreate(webView)
+    this.webView = webView
+  }
+
+  override fun onNewIntent(intent: android.content.Intent) {
+    super.onNewIntent(intent)
+    handleShare(intent)
+  }
+
+  /** Shared text (cold or warm start) becomes a preview-only search; bounded and JSON-escaped. */
+  private fun handleShare(intent: android.content.Intent?) {
+    if (intent?.action != android.content.Intent.ACTION_SEND || intent.type != "text/plain") return
+    val text = intent.getStringExtra(android.content.Intent.EXTRA_TEXT)?.take(4000) ?: return
+    pendingShare = text
+    deliverShare(0)
+  }
+
+  /** The page may not be ready yet (cold start): retry until it accepts, for up to ~30 s. */
+  private fun deliverShare(attempt: Int) {
+    val text = pendingShare ?: return
+    if (attempt > 60) { pendingShare = null; return }
+    val view = webView
+    if (view == null) { ui.postDelayed({ deliverShare(attempt + 1) }, 500); return }
+    val quoted = org.json.JSONObject.quote(text)
+    view.evaluateJavascript("(function(){return typeof window.__burrataShare==='function'&&window.__burrataShare($quoted);})()") { result ->
+      if (result == "true") pendingShare = null else ui.postDelayed({ deliverShare(attempt + 1) }, 500)
+    }
+  }
+
   override fun onResume() {
     super.onResume()
     // The service is not sticky and stops itself when idle: (re)start it whenever the UI is shown.
@@ -37,6 +71,7 @@ class MainActivity : TauriActivity() {
     if (android.os.Build.VERSION.SDK_INT >= 33 &&
       checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED
     ) requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 1)
+    handleShare(intent)
     window.decorView.setBackgroundColor(bg)
     // targetSdk 36 forces edge-to-edge and the WebView does not reliably report
     // env(safe-area-inset-*): inset the content view by the system bars, cutout and keyboard.

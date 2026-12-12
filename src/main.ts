@@ -60,6 +60,10 @@ async function startWeb(): Promise<boolean> {
   // Audio plays in this browser; the queue is synced to the daemon (owner) or kept here (guest).
   const player = await installWebPlayer(http, { guest: session.role === "guest" });
   webDevice.attach(player, http, session.role === "guest");
+  if ((globalThis as { __BURRATA_NATIVE_OUTPUT__?: boolean }).__BURRATA_NATIVE_OUTPUT__ === true) {
+    const { installAndroidShare } = await import("./lib/android-share");
+    installAndroidShare();
+  }
   return true;
 }
 
