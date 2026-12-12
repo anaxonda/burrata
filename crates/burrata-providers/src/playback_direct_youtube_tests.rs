@@ -246,7 +246,7 @@ async fn direct_wiring_failure_leaves_exactly_one_shared_fallback_attempt() {
         &manager,
         &track,
         &candidate,
-        cancel,
+        cancel.clone(),
         &trace,
         PlaybackDeadline::after(Duration::from_secs(20)),
         |_, _, _| async { Err(network_failure()) },
@@ -262,14 +262,45 @@ async fn direct_wiring_failure_leaves_exactly_one_shared_fallback_attempt() {
         "a source failure permits the ordinary fallback"
     );
     assert_eq!(calls.load(Ordering::SeqCst), 0);
-    assert_eq!(trace.extraction_attempts_used(), 1);
-    assert!(trace
-        .clone()
-        .with_event_provider("youtube")
-        .try_spend_extraction());
+    // A direct miss launched no extractor, so both ordinary extractions
+    // (the same upload and another upload) remain available.
+    assert_eq!(trace.extraction_attempts_used(), 0);
+    // Direct runs once per request: a second miss cannot spend again.
+    let calls_before = calls.load(Ordering::SeqCst);
+    let second_resolves = AtomicUsize::new(0);
+    let second = try_direct_youtube_explicit_with(
+        &manager,
+        &track,
+        &candidate,
+        cancel.clone(),
+        &trace,
+        PlaybackDeadline::after(Duration::from_secs(20)),
+        |_, _, _| {
+            second_resolves.fetch_add(1, Ordering::SeqCst);
+            async { Err(network_failure()) }
+        },
+        |audio, _, _, _| async { Ok(audio) },
+    )
+    .await
+    .unwrap();
+    assert!(second.is_none());
+    assert_eq!(
+        second_resolves.load(Ordering::SeqCst),
+        0,
+        "direct is tried once"
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), calls_before);
+    assert_eq!(
+        trace.extraction_attempts_used(),
+        0,
+        "a second direct miss spends nothing"
+    );
+    let traced = trace.clone().with_event_provider("youtube");
+    assert!(traced.try_spend_extraction());
+    assert!(traced.try_spend_extraction());
     assert!(
         !trace.try_spend_extraction(),
-        "direct plus fallback exhaust the request budget"
+        "two ordinary extractions exhaust the request budget"
     );
 }
 
@@ -304,7 +335,7 @@ async fn direct_wiring_identity_rejection_never_enters_access_validation() {
         .unwrap();
         assert!(result.is_none(), "{mismatch}");
         assert_eq!(calls.load(Ordering::SeqCst), 0, "{mismatch}");
-        assert_eq!(attempt_trace.extraction_attempts_used(), 1);
+        assert_eq!(attempt_trace.extraction_attempts_used(), 0);
     }
 }
 
@@ -475,7 +506,7 @@ async fn direct_wiring_resolver_and_validation_timeouts_preserve_fallback_reserv
             .unwrap();
         assert!(result.is_none());
         assert!(dropped.load(Ordering::SeqCst));
-        assert_eq!(trace.extraction_attempts_used(), 1);
+        assert_eq!(trace.extraction_attempts_used(), 0);
         assert!(deadline.remaining() > Duration::from_secs(7));
     }
 }
