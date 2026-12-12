@@ -196,7 +196,7 @@ import { PLAYING_TRACK_DETECTION_INTERVAL_MS, activeDetectedTrack, playingTrackD
   import { isStreamMediaAnalysisPaused } from "./lib/stream-analysis-policy";
 import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObservedWaveformBinding } from "./lib/observed-waveform-cache";
   import { QueueRadioController, queueRadioSeedKey } from "./lib/queue-radio";
-  import { radioSongTrackFromSnapshot } from "./lib/radio-song-identity";
+  import { isStationPlaybackTrack, webRadioTrack, radioSongTrackFromSnapshot } from "./lib/radio-song-identity";
   import { previousRadioDetections } from "./lib/radio-queue";
   import { sameTrackIdentity } from "./lib/track-identity";
   import { PendingSortAvailabilityRefresh, sortAvailabilityIsPending } from "./lib/pending-sort-availability";
@@ -2259,6 +2259,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
   const seekSerial = $derived(nativeSnapshot?.seekSerial ?? 0);
   const seekIdentity = $derived(nativeSnapshot?.entryId ?? playingTrack?.id ?? null);
   const currentLyricsTrack = $derived.by(() => {
+    if (capabilities().web && isStationPlaybackTrack(playingTrack)) return playingTrack;
     const owner=currentPlayingTrackDetectionOwner(), view=playingTrackDetectionView;
     const observation=owner && view?.enabled && samePlayingTrackDetectionOwner(owner,playingTrackDetectionOwner)
       ? activeDetectedTrack(view.observations,currentDetectionPositionSeconds()) : null;
@@ -2682,7 +2683,9 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     if(oldTrack !== snapshotTrack?.id) { currentRadioSong=null; radioOccurrence=null; radioOccurrenceId=null; }
     const radio = snapshot.radioNowPlaying as {id?:string;title?:string;artist?:string;stationName?:string;track?:Track|null;metadata?:RadioTrackMetadata|null}|null|undefined;
     const radioMetadata = radio?.metadata;
-    playingTrack = snapshotTrack && radioMetadata ? {
+    playingTrack = snapshotTrack && capabilities().web && isStationPlaybackTrack(snapshotTrack)
+      ? webRadioTrack(snapshotTrack, snapshot.radioNowPlaying)
+      : snapshotTrack && radioMetadata ? {
       ...snapshotTrack,
       title:radioMetadata.title || radio?.title || snapshotTrack.title, artist:radioMetadata.artist || radio?.artist || snapshotTrack.artist,
       album:radioMetadata.album ?? snapshotTrack.album, artworkUrl:radioMetadata.artworkUrl ?? snapshotTrack.artworkUrl,
@@ -4248,10 +4251,6 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     } catch { /* Keep the placeholder when the source has no artwork. */ }
   }
   const playerPosition = $derived((position));
-  function isStationPlaybackTrack(track: Track | null | undefined): boolean {
-    return Boolean(track && (track.provider === "radioparadise" || track.provider === "internet-radio" ||
-      track.provider === "radio" && (track.provenance as { sourceKind?: string } | undefined)?.sourceKind === "radio"));
-  }
   const liveRadioPlayback = $derived(isStationPlaybackTrack(playingTrack));
   const playerDuration = $derived.by(() => {
     // Media element properties are not reactive; durationchange updates this signal.
@@ -5920,8 +5919,11 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
   }
   /** A live station track has no song identity of its own; scope its Plays to the song now airing. */
   const visibleSummarySongKey = $derived.by(() => {
-    if (infoTrack || !playingTrack || !currentRadioSong || !isStationPlaybackTrack(playingTrack)) return null;
-    return JSON.stringify([currentRadioSong.artist, currentRadioSong.title]);
+    if (infoTrack || !playingTrack || !isStationPlaybackTrack(playingTrack)) return null;
+    const song = capabilities().web
+      ? (playingTrack.provenance as {radioMetadata?: RadioTrackMetadata} | null)?.radioMetadata
+      : currentRadioSong;
+    return song ? JSON.stringify([song.artist, song.title]) : null;
   });
   function trackLibrarySummaryArgs(trackId: string, songKey: string | null) {
     if (!songKey) return { trackId };

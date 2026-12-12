@@ -214,7 +214,7 @@ export const PARITY_COMMAND_TOOLS: Readonly<Record<string, ToolMapping>> = Objec
   youtube_support_set_auto_update: adapted("set_youtube_support_auto_update", (a) => pickKeys(a, ["enabled"])),
   youtube_support_diagnose: adapted("diagnose_youtube_support", (a) => pickKeys(a, ["url"])),
 
-  // --- lyrics: the web client names the track it plays; the server has none playing ---
+  // --- lyrics: device playback supplies visibleTrack; omission follows daemon playback ---
   get_current_track_lyrics: adapted("get_lyrics", visibleTrack),
   search_current_track_lyric_candidates: adapted("search_lyric_candidates", visibleTrack),
   select_current_track_lyric_candidate: adapted("select_lyric_candidate", (a) => ({ ...visibleTrack(a), scopeId: a.scopeId, candidateId: a.candidateId })),
