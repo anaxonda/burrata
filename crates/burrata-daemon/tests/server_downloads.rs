@@ -144,8 +144,8 @@ async fn fake_slskd(
                     let id = body["id"].as_str().unwrap().to_owned();
                     let filename = body["files"][0]["filename"].as_str().unwrap().to_owned();
                     s.enqueued.fetch_add(1, Ordering::SeqCst);
-                    s.batches.lock().unwrap().insert(id, filename);
-                    Json(json!({"batch": {"transfers": [{"id": uuid::Uuid::new_v4().to_string()}]}}))
+                    s.batches.lock().unwrap().insert(id.clone(), filename);
+                    Json(json!({"batch": {"transfers": [{"id": id}]}}))
                 },
             ),
         )
@@ -158,7 +158,7 @@ async fn fake_slskd(
                     let Some(filename) = filename else {
                         return Err(axum::http::StatusCode::NOT_FOUND);
                     };
-                    let tid = "00000000-0000-0000-0000-000000000001";
+                    let tid = id.clone();
                     match s.mode.load(Ordering::SeqCst) {
                         HOLD => {
                             s.holds.fetch_add(1, Ordering::SeqCst);
@@ -177,9 +177,12 @@ async fn fake_slskd(
                             let base = filename.rsplit('\\').next().unwrap();
                             let dir = s.downloads.join(&id);
                             std::fs::create_dir_all(&dir).unwrap();
-                            std::fs::write(dir.join(base), &bytes).unwrap();
+                            if let Ok(mut file)=std::fs::File::create_new(dir.join(base)){
+                                std::io::Write::write_all(&mut file,&bytes).unwrap();
+                                file.sync_all().unwrap();
+                            }
                             Ok(Json(json!({"batch": {"transfers": [
-                                {"id": tid, "state": "Completed, Succeeded",
+                                {"id": tid, "username":"peer","filename":filename,"size":bytes.len(),"state": "Completed, Succeeded",
                                  "percentComplete": 100.0, "bytesTransferred": bytes.len()}]}})))
                         }
                     }
@@ -188,7 +191,9 @@ async fn fake_slskd(
         )
         .route(
             "/api/v0/transfers/downloads/{user}/{id}",
-            delete(|State(s): State<Arc<SlskdState>>| async move {
+            delete(|State(s): State<Arc<SlskdState>>,AxPath((peer,id)):AxPath<(String,String)>| async move {
+                assert_eq!(peer,"peer");
+                assert!(s.batches.lock().unwrap().contains_key(&id));
                 s.deletes.fetch_add(1, Ordering::SeqCst);
                 axum::http::StatusCode::NO_CONTENT
             }),
@@ -593,6 +598,35 @@ async fn single_track_search_pick_and_download() {
     );
     let job = h.store().get_job(&job_id).unwrap();
     assert_eq!(job.track.provenance["downloadDestination"], "server");
+    #[cfg(target_os = "linux")]
+    {
+        h.daemon.service.ctx.shutdown_workers().await;
+        fn all_audio(dir: &Path) -> usize {
+            std::fs::read_dir(dir)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .map(|e| {
+                    let path = e.path();
+                    if path.is_dir() {
+                        all_audio(&path)
+                    } else {
+                        usize::from(
+                            path.extension().is_some_and(|x| x == "wav" || x == "part")
+                                || path.file_name().unwrap() == "claimed",
+                        )
+                    }
+                })
+                .sum()
+        }
+        assert_eq!(
+            all_audio(&h.dir.path().join("music")) + all_audio(&h.slskd.downloads),
+            1
+        );
+        assert!(h.store().pending_purges(None).unwrap().is_empty());
+        assert_eq!(h.slskd.enqueued.load(Ordering::SeqCst), 1);
+        assert_eq!(h.slskd.deletes.load(Ordering::SeqCst), 0);
+    }
     h.finish().await;
 }
 

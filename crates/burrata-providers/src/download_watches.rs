@@ -31,6 +31,8 @@ pub struct DownloadWatch {
     pub expected_hash: Option<String>,
     #[serde(default)]
     failures: u32,
+    #[serde(default)]
+    subscribers: Vec<String>,
     music_directory: String,
     layout: DownloadLayout,
     matching_level: crate::recording_match::MatchLevel,
@@ -87,13 +89,28 @@ impl AcquisitionManager {
         if !settings.soulseek_wait_for_source {
             return Err("Enable waiting for Soulseek in Downloads settings first".into());
         }
-        self.add_download_watch(request, settings, None).await
+        self.add_download_watch(request, settings, None, "manual", None)
+            .await
+    }
+    pub async fn subscribe_download_watch(
+        &self,
+        request: DownloadWatchRequest,
+        settings: &Settings,
+        operation: &str,
+    ) -> Result<DownloadWatch, String> {
+        if !settings.soulseek_wait_for_source {
+            return Err("Enable waiting for Soulseek first".into());
+        }
+        self.add_download_watch(request, settings, None, &format!("op:{operation}"), None)
+            .await
     }
     async fn add_download_watch(
         &self,
         mut request: DownloadWatchRequest,
         settings: &Settings,
         asset: Option<&LocalAsset>,
+        subscriber: &str,
+        deferred: Option<&mut DownloadJob>,
     ) -> Result<DownloadWatch, String> {
         let _lease = self.inner.store.try_library_write()?;
         if settings.music_directory.trim().is_empty()
@@ -112,13 +129,33 @@ impl AcquisitionManager {
             return Err("Lossless waiting requires source output".into());
         }
         let _gate = self.inner.watch_gate.lock().await;
+        let active_guard = if deferred.is_some() {
+            Some(
+                self.inner
+                    .active
+                    .lock()
+                    .map_err(|_| "Queue lock poisoned")?,
+            )
+        } else {
+            None
+        };
+        if let (Some(map), Some(job)) = (&active_guard, &deferred) {
+            if map.get(&job.id).is_none_or(|stop| *stop.signal.borrow()) {
+                return Err("Cancelled".into());
+            }
+        }
+        let admit = |job: &mut DownloadJob, id: &str| -> Result<(), String> {
+            job.state = "waiting_for_source".into();
+            job.track.provenance["deferredSoulseekWatchId"] = serde_json::json!(id);
+            self.update(job)
+        };
         let mut items = self.list_download_watches()?;
         let kind = if asset.is_some() {
             "upgrade"
         } else {
             "waiting"
         };
-        if let Some(existing) = items.iter().find(|item| {
+        if let Some(existing) = items.iter_mut().find(|item| {
             active(item)
                 && item.request.track.id == request.track.id
                 && item.kind == kind
@@ -127,7 +164,18 @@ impl AcquisitionManager {
                 && item.request.requires_lossless == request.requires_lossless
                 && item.target_asset_id.as_deref() == asset.map(|a| a.id.as_str())
         }) {
-            return Ok(existing.clone());
+            if existing.subscribers.is_empty() {
+                existing.subscribers.push("legacy".into())
+            }
+            if !existing.subscribers.iter().any(|s| s == subscriber) {
+                existing.subscribers.push(subscriber.to_owned());
+            }
+            let existing = existing.clone();
+            self.save_download_watches(&items)?;
+            if let Some(job) = deferred {
+                admit(job, &existing.id)?;
+            }
+            return Ok(existing);
         }
         items.retain(active);
         if items.len() >= LIMIT {
@@ -152,6 +200,7 @@ impl AcquisitionManager {
                 .remove(key);
         }
         let item = DownloadWatch {
+            subscribers: vec![subscriber.to_owned()],
             id: Uuid::new_v4().to_string(),
             request,
             kind: kind.into(),
@@ -169,10 +218,29 @@ impl AcquisitionManager {
         };
         items.push(item.clone());
         self.save_download_watches(&items)?;
+        if let Some(job) = deferred {
+            admit(job, &item.id)?;
+        }
         self.inner.watch_notify.notify_one();
         Ok(item)
     }
     pub async fn control_download_watch(&self, id: &str, action: &str) -> Result<(), String> {
+        self.control_watch(id, action, None).await
+    }
+    pub async fn unsubscribe_download_watch(
+        &self,
+        id: &str,
+        operation: &str,
+    ) -> Result<(), String> {
+        self.control_watch(id, "cancel", Some(format!("op:{operation}")))
+            .await
+    }
+    async fn control_watch(
+        &self,
+        id: &str,
+        action: &str,
+        owner: Option<String>,
+    ) -> Result<(), String> {
         if !matches!(action, "pause" | "cancel" | "check" | "resume") {
             return Err("Unknown download watch action".into());
         }
@@ -185,6 +253,15 @@ impl AcquisitionManager {
             .ok_or("Download watch not found")?;
         if !active(item) {
             return Err("This request has already ended".into());
+        }
+        if let Some(owner) = owner {
+            if !item.subscribers.contains(&owner) {
+                return Ok(());
+            }
+            item.subscribers.retain(|s| s != &owner);
+            if !item.subscribers.is_empty() {
+                return self.save_download_watches(&items);
+            }
         }
         if let Some(job_id) = &item.job_id {
             // Publication owns its final short critical section. Do not claim
@@ -499,8 +576,14 @@ impl AcquisitionManager {
         let mut snapshot = settings.clone();
         snapshot.download_layout = job.download_layout;
         snapshot.matching_level = download_matching_level(&job.track);
-        let item = self.add_download_watch(request, &snapshot, None).await?;
-        job.track.provenance["deferredSoulseekWatchId"] = serde_json::json!(item.id);
+        self.add_download_watch(
+            request,
+            &snapshot,
+            None,
+            &format!("job:{}", job.id),
+            Some(job),
+        )
+        .await?;
         Ok(())
     }
     pub(super) async fn remember_lossless_upgrade(
@@ -522,7 +605,7 @@ impl AcquisitionManager {
                 requires_lossless: true,
             };
             if let Err(error) = self
-                .add_download_watch(request, settings, Some(asset))
+                .add_download_watch(request, settings, Some(asset), "upgrade", None)
                 .await
             {
                 eprintln!("Could not schedule lossless upgrade: {error}");
@@ -538,6 +621,7 @@ mod tests {
         let start = 1_800_000_000i64;
         let mut items = (0..100)
             .map(|index| DownloadWatch {
+                subscribers: vec![],
                 id: index.to_string(),
                 request: DownloadWatchRequest {
                     track: Track::default(),
@@ -588,6 +672,40 @@ mod tests {
         assert!(!settings.soulseek_lossless_upgrades);
     }
     #[tokio::test]
+    async fn cancellation_while_waiting_for_watch_gate_cannot_create_watch() {
+        let dir = tempfile::tempdir().unwrap();
+        let store =
+            Arc::new(crate::test_support::open_store(&dir.path().join("watch.sqlite")).unwrap());
+        let manager = AcquisitionManager::new_for_playback_test(
+            store.clone(),
+            Arc::new(ConnectionManager::new(store.clone())),
+        );
+        let settings = Settings {
+            music_directory: dir.path().display().to_string(),
+            soulseek_wait_for_source: true,
+            ..Default::default()
+        };
+        let mut job:DownloadJob=serde_json::from_value(serde_json::json!({"id":"waiting","state":"downloading","progress":0.0,"createdAt":"","outputProfile":"source","track":Track{id:"fixture:track".into(),title:"Song".into(),artist:"Artist".into(),..Track::default()},"candidate":Candidate::default()})).unwrap();
+        store.save_job(&job).unwrap();
+        let (tx, _rx) = idle_cancel();
+        manager.inner.active.lock().unwrap().insert(
+            job.id.clone(),
+            JobStop {
+                signal: tx,
+                host: Default::default(),
+            },
+        );
+        let gate = manager.inner.watch_gate.lock().await;
+        let deferred = manager.defer_soulseek_job(&mut job, &settings, false);
+        tokio::pin!(deferred);
+        tokio::select! {biased; _=&mut deferred=>panic!("passed held gate"),_=tokio::task::yield_now()=>{}}
+        manager.cancel("waiting").await.unwrap();
+        drop(gate);
+        assert_eq!(deferred.await.unwrap_err(), "Cancelled");
+        assert!(manager.list_download_watches().unwrap().is_empty());
+    }
+
+    #[tokio::test]
     async fn requests_persist_policy_and_cancel_without_a_transfer_slot() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("watches.sqlite");
@@ -616,6 +734,16 @@ mod tests {
             .queue_download_watch(request.clone(), &settings)
             .await
             .unwrap();
+        let other = manager
+            .subscribe_download_watch(request.clone(), &settings, "other")
+            .await
+            .unwrap();
+        assert_eq!(other.id, item.id);
+        manager
+            .unsubscribe_download_watch(&other.id, "other")
+            .await
+            .unwrap();
+        assert_eq!(manager.list_download_watches().unwrap()[0].state, "waiting");
         assert_eq!(manager.inner.slots.available_permits(), 2);
         assert_eq!(
             manager

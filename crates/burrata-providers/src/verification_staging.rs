@@ -2,7 +2,7 @@
 use crate::models::DownloadJob;
 use std::{collections::HashSet, io::Write, path::Path};
 const MARKER: &str = ".burrata-verification-owner.json";
-const OWNER: &str = "burrata.staged-verification.v1";
+const OWNER: &str = "burrata.staged-verification.v2";
 
 pub fn create(parent: &Path, job_id: &str) -> Result<tempfile::TempDir, String> {
     let id = uuid::Uuid::parse_str(job_id).map_err(|_| "Invalid verification job identity")?;
@@ -40,6 +40,38 @@ pub fn mark(path: &Path, job_id: &str) -> Result<(), String> {
     file.sync_all()
         .map_err(|_| "Cannot persist verification staging ownership")?;
     Ok(())
+}
+
+/// Old versions moved the only copy here, sometimes without writing the
+/// receipt. Neither the marker nor a receipt proves a second copy exists.
+pub fn legacy_inventory(music: &Path, id: &str) -> Result<Vec<std::path::PathBuf>, String> {
+    let root = music.join(".burrata-staging");
+    let mut paths = Vec::new();
+    if !root
+        .try_exists()
+        .map_err(|_| "Cannot inspect old staging")?
+    {
+        return Ok(paths);
+    }
+    burrata_core::safe_copy::directory(&root, false)?;
+    for entry in std::fs::read_dir(&root).map_err(|_| "Cannot inventory old downloads")? {
+        let entry = entry.map_err(|_| "Cannot inspect old download")?;
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name != id && !name.starts_with(&format!("verification-{id}-")) {
+            continue;
+        }
+        let path = entry.path();
+        burrata_core::safe_copy::directory(&path, false)?;
+        for item in std::fs::read_dir(&path).map_err(|_| "Cannot inventory old transfer")? {
+            let item = item.map_err(|_| "Cannot inspect old transfer")?;
+            if item.file_name().to_string_lossy().starts_with("source.") {
+                paths.push(item.path());
+            }
+        }
+    }
+    paths.sort();
+    Ok(paths)
 }
 
 pub fn cleanup_interrupted(music: &Path, jobs: &[DownloadJob]) -> Result<usize, String> {
@@ -116,9 +148,15 @@ pub fn cleanup_interrupted(music: &Path, jobs: &[DownloadJob]) -> Result<usize, 
         {
             continue;
         }
-        std::fs::remove_dir_all(&path)
-            .map_err(|_| "Cannot remove abandoned verification transfer")?;
-        removed += 1;
+        // A marker proves ownership of itself only.
+        if std::fs::read_dir(&path)
+            .is_ok_and(|mut entries| entries.all(|e| e.is_ok_and(|e| e.path() == marker_path)))
+        {
+            std::fs::remove_file(marker_path).map_err(|_| "Cannot retire verification marker")?;
+            if std::fs::remove_dir(&path).is_ok() {
+                removed += 1;
+            }
+        }
     }
     Ok(removed)
 }
@@ -126,13 +164,41 @@ pub fn cleanup_interrupted(music: &Path, jobs: &[DownloadJob]) -> Result<usize, 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn legacy_only_transfers_survive_two_boots_with_or_without_receipts() {
+        for receipt in [false, true] {
+            let tmp = tempfile::tempdir().unwrap();
+            let root = tmp.path().join(".burrata-staging");
+            let id = uuid::Uuid::new_v4().to_string();
+            for name in [id.clone(), format!("verification-{id}-old")] {
+                let dir = root.join(&name);
+                std::fs::create_dir_all(&dir).unwrap();
+                std::fs::write(dir.join(MARKER),serde_json::json!({"owner":"burrata.staged-verification.v1","jobId":id,"directory":name}).to_string()).unwrap();
+                std::fs::write(dir.join("source.flac"), b"only copy").unwrap();
+                if receipt {
+                    std::fs::write(dir.join("source.flac.receipt"), b"weak").unwrap();
+                }
+            }
+            for _ in 0..2 {
+                assert_eq!(
+                    cleanup_interrupted(tmp.path(), &[job(&id, "interrupted")]).unwrap(),
+                    0
+                );
+                let found = legacy_inventory(tmp.path(), &id).unwrap();
+                assert_eq!(found.len(), if receipt { 4 } else { 2 });
+                for path in found.iter().filter(|p| p.extension().unwrap() == "flac") {
+                    assert_eq!(std::fs::read(path).unwrap(), b"only copy");
+                }
+            }
+        }
+    }
     fn job(id: &str, state: &str) -> DownloadJob {
         serde_json::from_value(serde_json::json!({"id":id,"state":state,"track":crate::models::Track::default(),
             "candidate":crate::models::Candidate::default(),"progress":0,"error":null,"outputPath":null,
             "createdAt":"","outputProfile":"source"})).unwrap()
     }
     #[test]
-    fn removes_only_marked_known_inactive_transfers_and_preserves_unknown_and_active_files() {
+    fn preserves_interrupted_audio_and_foreign_entries() {
         let music = tempfile::tempdir().unwrap();
         let root = music.path().join(".burrata-staging");
         std::fs::create_dir(&root).unwrap();
@@ -155,9 +221,12 @@ mod tests {
                 &[job(&old_id, "interrupted"), job(&active_id, "identifying")]
             )
             .unwrap(),
-            1
+            0
         );
-        assert!(!old.exists());
+        assert_eq!(
+            std::fs::read(old.join("transfer.flac")).unwrap(),
+            b"synthetic"
+        );
         assert!(active.exists());
         assert!(unknown.exists());
         assert!(unmarked.join("user.flac").exists());
@@ -186,8 +255,7 @@ mod tests {
         );
         assert!(path.exists());
         assert!(copy.exists());
-        // A link inside an otherwise owned abandoned transfer is removed as
-        // a link; cleanup must never traverse into its target directory.
+        // Even links inside a marked directory belong to the user.
         std::fs::remove_file(&marker).unwrap();
         std::fs::copy(&copy, &marker).unwrap();
         let preserved = outside.path().join("library.flac");
@@ -195,7 +263,7 @@ mod tests {
         std::os::unix::fs::symlink(outside.path(), path.join("external-link")).unwrap();
         assert_eq!(
             cleanup_interrupted(music.path(), &[job(&id, "interrupted")]).unwrap(),
-            1
+            0
         );
         assert_eq!(std::fs::read(preserved).unwrap(), b"preserve outside");
         assert!(copy.exists());

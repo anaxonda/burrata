@@ -1,10 +1,10 @@
 //! No-clobber publication for transfer receipts, handoffs and loose tracks.
-//! A failure can leave a hidden temporary file. Never roll back by deleting
+//! Linux copies use anonymous files until verified. Never roll back by deleting
 //! a final name, which could already belong to a different writer.
 use crate::file_identity::hash_file;
 use std::{
     fs::{self, File, Metadata},
-    io::{self, Read},
+    io::{self, Read, Seek},
     path::{Component, Path},
 };
 
@@ -70,13 +70,104 @@ pub fn identity(meta: &Metadata) -> (u64, u64) {
 
 /// False means the final name was already occupied. Write only via the
 /// exclusively created handle and sync before linking into the namespace.
-pub fn publish(mut input: impl Read, target: &Path, expected: &str) -> Result<bool, String> {
+pub fn publish(input: impl Read, target: &Path, expected: &str) -> Result<bool, String> {
     let parent = target.parent().ok_or("Missing publication directory")?;
     directory(parent, true)?;
-    let tmp = parent.join(format!(".burrata-{}.part", uuid::Uuid::new_v4()));
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::{
+            fd::AsRawFd,
+            unix::{ffi::OsStrExt, fs::OpenOptionsExt},
+        };
+        // No named partial to swap, sweep or leak on ENOSPC / process death.
+        match File::options()
+            .read(true)
+            .write(true)
+            .mode(0o600)
+            .custom_flags(libc::O_TMPFILE)
+            .open(parent)
+        {
+            Ok(mut file) => {
+                io::copy(&mut { input }, &mut file).map_err(fail)?;
+                file.sync_all().map_err(fail)?;
+                if handle_hash(&mut file)? != expected {
+                    return Err("Copy failed content verification".into());
+                }
+                let src =
+                    std::ffi::CString::new(format!("/proc/self/fd/{}", file.as_raw_fd())).unwrap();
+                let dst = std::ffi::CString::new(target.as_os_str().as_bytes())
+                    .map_err(|_| "Invalid target")?;
+                // SAFETY: both C strings and the open file outlive linkat.
+                if unsafe {
+                    libc::linkat(
+                        libc::AT_FDCWD,
+                        src.as_ptr(),
+                        libc::AT_FDCWD,
+                        dst.as_ptr(),
+                        libc::AT_SYMLINK_FOLLOW,
+                    )
+                } != 0
+                {
+                    let e = io::Error::last_os_error();
+                    return if e.kind() == io::ErrorKind::AlreadyExists {
+                        Ok(false)
+                    } else {
+                        Err(fail(e))
+                    };
+                }
+                sync_dir(parent)?;
+                if identity(&regular(target)?.ok_or("Publication disappeared")?)
+                    != identity(&file.metadata().map_err(fail)?)
+                    || digest(target)? != expected
+                {
+                    return Err("Published file changed".into());
+                }
+                return Ok(true);
+            }
+            Err(e)
+                if matches!(
+                    e.raw_os_error(),
+                    Some(libc::EOPNOTSUPP | libc::EINVAL | libc::EISDIR)
+                ) => {}
+            Err(e) => return Err(fail(e)),
+        }
+    }
+    named_publish(input, target, expected)
+}
+
+fn named_publish(mut input: impl Read, target: &Path, expected: &str) -> Result<bool, String> {
+    let parent = target.parent().ok_or("Missing publication directory")?;
+    directory(parent, true)?;
+    let private = parent.join(format!(".burrata-{}", uuid::Uuid::new_v4()));
+    private_dir(&private)?;
+    let tmp = private.join("copy.part");
     let mut file = File::create_new(&tmp).map_err(fail)?;
-    io::copy(&mut input, &mut file).map_err(fail)?;
-    file.sync_all().map_err(fail)?;
+    if let Err(e) = io::copy(&mut input, &mut file)
+        .and_then(|_| file.sync_all())
+        .map_err(fail)
+        .and_then(|_| handle_hash(&mut file))
+        .and_then(|h| {
+            if h == expected {
+                Ok(())
+            } else {
+                Err("Invalid copy".into())
+            }
+        })
+    {
+        #[cfg(unix)]
+        if regular(&tmp)?.is_some_and(|meta| {
+            file.metadata()
+                .is_ok_and(|m| identity(&m) == identity(&meta))
+        }) {
+            let _ = fs::remove_file(&tmp);
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = fs::remove_file(&tmp);
+        }
+        let _ = fs::remove_dir(&private);
+        return Err(e);
+    }
     let owned = || -> Result<(), String> {
         let _current = regular(&tmp)?.ok_or("Temporary file disappeared")?;
         #[cfg(unix)]
@@ -97,6 +188,7 @@ pub fn publish(mut input: impl Read, target: &Path, expected: &str) -> Result<bo
     sync_dir(parent)?;
     owned()?;
     fs::remove_file(&tmp).map_err(fail)?;
+    fs::remove_dir(&private).map_err(fail)?;
     sync_dir(parent)?;
     if published && digest(target)? != expected {
         return Err("Published file changed".into());
@@ -109,9 +201,310 @@ pub fn copy(source: &Path, target: &Path, expected: &str) -> Result<bool, String
     publish(File::open(source).map_err(fail)?, target, expected)
 }
 
+fn private_dir(path: &Path) -> Result<(), String> {
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(path).map_err(fail)
+}
+
+fn handle_hash(file: &mut File) -> Result<String, String> {
+    use sha2::{Digest, Sha256};
+    file.rewind().map_err(fail)?;
+    let mut sha = Sha256::new();
+    io::copy(file, &mut sha).map_err(fail)?;
+    Ok(format!("{:x}", sha.finalize()))
+}
+
+pub fn sync_tree(dir: &Path) -> Result<(), String> {
+    directory(dir, false)?;
+    for p in dir.ancestors() {
+        sync_dir(p)?;
+    }
+    Ok(())
+}
+
+/// Stable across rename. The birth timestamp guards against inode reuse on
+/// filesystems which supply it. Bind the parent as well as the final name.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Seal {
+    file: (u64, u64),
+    parent: (u64, u64),
+    born: Option<std::time::SystemTime>,
+}
+
+impl Seal {
+    pub fn same_inode(&self, path: &Path) -> bool {
+        seal(path).is_ok_and(|s| self.file == s.file && self.born == s.born)
+    }
+}
+
+pub fn dir_id(path: &Path) -> Result<(u64, u64), String> {
+    directory(path, false)?;
+    #[cfg(unix)]
+    return Ok(identity(&fs::symlink_metadata(path).map_err(fail)?));
+    #[cfg(not(unix))]
+    Err("Stable directory identity unavailable".into())
+}
+
+pub fn seal(path: &Path) -> Result<Seal, String> {
+    let meta = regular(path)?.ok_or("Missing file")?;
+    #[cfg(unix)]
+    return Ok(Seal {
+        file: identity(&meta),
+        parent: dir_id(path.parent().unwrap())?,
+        born: meta.created().ok(),
+    });
+    #[cfg(not(unix))]
+    {
+        let _ = meta;
+        Err("Stable file identity unavailable".into())
+    }
+}
+
+pub fn durable(path: &Path, hash: &str) -> Result<(), String> {
+    let meta = regular(path)?.ok_or("Missing publication")?;
+    let file = File::open(path).map_err(fail)?;
+    file.sync_all().map_err(fail)?;
+    sync_tree(path.parent().unwrap())?;
+    let mut reopened = File::open(path).map_err(fail)?;
+    if handle_hash(&mut reopened)? != hash {
+        return Err("Durable file digest mismatch".into());
+    }
+    #[cfg(unix)]
+    if [
+        file.metadata().map_err(fail)?,
+        reopened.metadata().map_err(fail)?,
+        regular(path)?.ok_or("Missing survivor")?,
+    ]
+    .iter()
+    .any(|m| identity(m) != identity(&meta))
+    {
+        return Err("Survivor identity changed".into());
+    }
+    #[cfg(not(unix))]
+    let _ = meta;
+    Ok(())
+}
+
+/// Persist this ticket *before* calling retire. A retry follows only the
+/// captured inode, never a new occupant of the old name.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct Retirement {
+    pub path: std::path::PathBuf,
+    pub hash: String,
+    pub owner: Seal,
+    nonce: uuid::Uuid,
+}
+impl Retirement {
+    pub fn new(path: &Path, hash: &str, owner: Seal) -> Self {
+        Self {
+            path: path.into(),
+            hash: hash.into(),
+            owner,
+            nonce: uuid::Uuid::new_v4(),
+        }
+    }
+    pub fn quarantine(&self) -> std::path::PathBuf {
+        self.path
+            .with_file_name(format!(".burrata-retire-{}", self.nonce))
+    }
+    #[cfg(not(target_os = "linux"))]
+    pub fn retire(&self, _: &Path, _: &str, _: &Seal) -> Result<(), String> {
+        Err("Exclusive retirement unsupported on this filesystem".into())
+    }
+    #[cfg(target_os = "linux")]
+    pub fn retire(&self, survivor: &Path, hash: &str, proof: &Seal) -> Result<(), String> {
+        use std::os::unix::fs::MetadataExt;
+        let parent = self.path.parent().ok_or("Missing parent")?;
+        if dir_id(parent)? != self.owner.parent || proof.file == self.owner.file {
+            return Err("Unsafe retirement root or alias".into());
+        }
+        let guard = lease(survivor)?;
+        let verify = || {
+            durable(survivor, hash)?;
+            if seal(survivor)? != *proof
+                || identity(&guard.metadata().map_err(fail)?) != proof.file
+                || !leased(&guard)
+            {
+                return Err("Survivor changed".to_string());
+            }
+            Ok(())
+        };
+        verify()?;
+        let private = self.quarantine();
+        let captured = private.join("claimed");
+        if !private.try_exists().map_err(fail)? {
+            if regular(&self.path)?.is_none() {
+                return sync_dir(parent);
+            }
+            private_dir(&private)?;
+            sync_dir(parent)?;
+        }
+        directory(&private, false)?;
+        let dir_meta = fs::metadata(&private).map_err(fail)?;
+        if dir_meta.mode() & 0o077 != 0 || dir_meta.dev() != self.owner.parent.0 {
+            return Err("Unsafe retirement directory".into());
+        }
+        if regular(&captured)?.is_none() && regular(&self.path)?.is_some() {
+            if seal(&self.path)? != self.owner || digest(&self.path)? != self.hash {
+                return Err("Original changed before claim".into());
+            }
+            rename_exclusive(&self.path, &captured)?;
+        }
+        sync_dir(&private)?;
+        sync_dir(parent)?;
+        if regular(&captured)?.is_some() {
+            let check = (|| {
+                let mut original = lease(&captured)?;
+                let meta = original.metadata().map_err(fail)?;
+                if identity(&meta) != self.owner.file
+                    || meta.created().ok() != self.owner.born
+                    || meta.nlink() != 1
+                    || handle_hash(&mut original)? != self.hash
+                {
+                    return Err("Captured file changed".to_string());
+                }
+                verify()?;
+                if identity(&regular(&captured)?.ok_or("Missing captured file")?) != self.owner.file
+                    || !leased(&original)
+                {
+                    return Err("Claim changed".into());
+                }
+                Ok(original)
+            })();
+            let _exclusive = match check {
+                Ok(file) => file,
+                Err(error) => {
+                    let _ = rename_exclusive(&captured, &self.path);
+                    sync_dir(parent)?;
+                    sync_dir(&private)?;
+                    return Err(error);
+                }
+            };
+            fs::remove_file(&captured).map_err(fail)?;
+            sync_dir(&private)?;
+        }
+        fs::remove_dir(&private).map_err(fail)?;
+        sync_dir(parent)?;
+        if regular(&self.path)?.is_some() {
+            return Err("Source name reused".into());
+        }
+        Ok(())
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn lease(path: &Path) -> Result<File, String> {
+    use std::os::{fd::AsRawFd, unix::fs::OpenOptionsExt};
+    let file = File::options()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+        .map_err(fail)?;
+    // A read lease refuses existing writers and blocks new writers. Request
+    // SIGURG (ignored by default) rather than process-terminating SIGIO.
+    // SAFETY: fcntl takes integer arguments for these operations on this fd.
+    let fd = file.as_raw_fd();
+    const F_SETSIG: libc::c_int = 10;
+    if unsafe {
+        libc::fcntl(fd, F_SETSIG, libc::SIGURG) < 0
+            || libc::fcntl(fd, libc::F_SETLEASE, libc::F_RDLCK as libc::c_int) < 0
+    } {
+        return Err("Cannot exclude concurrent writers; retained for review".into());
+    }
+    Ok(file)
+}
+#[cfg(target_os = "linux")]
+fn leased(file: &File) -> bool {
+    use std::os::fd::AsRawFd;
+    // SAFETY: F_GETLEASE reads only the open descriptor.
+    unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETLEASE) == libc::F_RDLCK as libc::c_int }
+}
+
+#[cfg(target_os = "linux")]
+fn rename_exclusive(from: &Path, to: &Path) -> Result<(), String> {
+    use std::os::unix::ffi::OsStrExt;
+    let a = std::ffi::CString::new(from.as_os_str().as_bytes()).map_err(|_| "Invalid source")?;
+    let b = std::ffi::CString::new(to.as_os_str().as_bytes()).map_err(|_| "Invalid claim")?;
+    // SAFETY: both C strings remain live for the duration of the syscall.
+    if unsafe {
+        libc::renameat2(
+            libc::AT_FDCWD,
+            a.as_ptr(),
+            libc::AT_FDCWD,
+            b.as_ptr(),
+            libc::RENAME_NOREPLACE,
+        )
+    } != 0
+    {
+        return Err(fail(io::Error::last_os_error()));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn failed_copy_never_leaves_a_partial() {
+        struct Full(bool);
+        impl Read for Full {
+            fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+                if self.0 {
+                    return Err(io::Error::from_raw_os_error(libc::ENOSPC));
+                }
+                out[0] = 1;
+                self.0 = true;
+                Ok(1)
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        for _ in 0..3 {
+            assert!(publish(Full(false), &dir.path().join("out"), "ignored").is_err());
+            assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+        }
+    }
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn retirement_recovers_claim_and_refuses_writer_or_reused_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("source");
+        let dst = dir.path().join("album/song");
+        fs::create_dir(dst.parent().unwrap()).unwrap();
+        fs::write(&src, b"audio").unwrap();
+        fs::write(&dst, b"audio").unwrap();
+        let proof = seal(&dst).unwrap();
+        let hash = digest(&dst).unwrap();
+        let ticket = Retirement::new(&src, &hash, seal(&src).unwrap());
+        let writer = File::options().write(true).open(&src).unwrap();
+        assert!(ticket.retire(&dst, &hash, &proof).is_err());
+        assert_eq!(fs::read(&src).unwrap(), b"audio");
+        drop(writer);
+        let private = ticket.quarantine();
+        let claimed = private.join("claimed");
+        if !private.exists() {
+            private_dir(&private).unwrap();
+        }
+        rename_exclusive(&src, &claimed).unwrap();
+        fs::write(&claimed, b"edits").unwrap();
+        fs::write(&src, b"reuse").unwrap();
+        assert!(ticket.retire(&dst, &hash, &proof).is_err());
+        assert_eq!(fs::read(&claimed).unwrap(), b"edits");
+        assert_eq!(fs::read(&src).unwrap(), b"reuse");
+        fs::rename(&src, dir.path().join("other")).unwrap();
+        fs::write(&claimed, b"audio").unwrap();
+        let recovered: Retirement =
+            serde_json::from_str(&serde_json::to_string(&ticket).unwrap()).unwrap();
+        for _ in 0..2 {
+            recovered.retire(&dst, &hash, &proof).unwrap();
+        }
+        assert!(!private.exists());
+        assert_eq!(fs::read(dst).unwrap(), b"audio");
+    }
     #[test]
     fn collision_and_bad_bytes_never_publish_or_truncate() {
         let dir = tempfile::tempdir().unwrap();
@@ -122,6 +515,7 @@ mod tests {
         let other = dir.path().join("other");
         assert!(publish(&b"edit"[..], &other, &hash).is_err());
         assert!(!other.exists());
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
         assert_eq!(fs::read(dst).unwrap(), b"safe");
     }
     #[cfg(unix)]
@@ -141,7 +535,12 @@ mod tests {
             }
         }
         let input = Swap(|| {
-            let tmp = fs::read_dir(dir.path())?
+            let private = fs::read_dir(dir.path())?
+                .flatten()
+                .find(|e| e.path().is_dir())
+                .unwrap()
+                .path();
+            let tmp = fs::read_dir(private)?
                 .flatten()
                 .find(|e| e.path().extension().is_some_and(|x| x == "part"))
                 .unwrap()
@@ -152,7 +551,7 @@ mod tests {
             Ok(0)
         })
         .chain(reader);
-        assert!(publish(input, &target, &digest(&sentinel).unwrap()).is_err());
+        assert!(named_publish(input, &target, &digest(&sentinel).unwrap()).is_err());
         assert!(!target.exists());
         assert!(swapped.unwrap().is_symlink());
         assert_eq!(fs::read(sentinel).unwrap(), b"safe");

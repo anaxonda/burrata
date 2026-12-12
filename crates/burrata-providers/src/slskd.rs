@@ -1290,11 +1290,84 @@ pub async fn wait_for_batch_file(
         progress,
     )
     .await
+    .map(|transfer| transfer.path)
 }
 
 /// Like [`wait_for_batch_file`]. `host_stopping` marks a cancel signal that
 /// comes from the host shutting down rather than from the user: the transfer
 /// is then left in slskd (keeping its queue position) instead of removed.
+pub struct VerifiedTransfer {
+    pub path: PathBuf,
+    pub hash: String,
+    file: std::fs::File,
+    receipt: TransferReceipt,
+}
+
+impl VerifiedTransfer {
+    pub fn process(mut self, target: &Path) -> Result<(), String> {
+        if safe_copy::digest(&self.path)? != self.hash
+            || !safe_copy::publish(&mut self.file, target, &self.hash)?
+        {
+            return Err("Processing transfer changed or target occupied".into());
+        }
+        Ok(())
+    }
+    pub fn bind(&self, store: &crate::Store, job: &str, root: &Path) -> Result<(), String> {
+        let record = &self.receipt;
+        let (Some(remote), Some(expected), Some(transfer)) =
+            (&record.original, &record.owner, &record.transfer)
+        else {
+            return Ok(());
+        };
+        if !remote.starts_with(root.join(&record.batch))
+            || safe_copy::seal(remote).as_ref() != Ok(expected)
+        {
+            return Err("Transfer changed before processing".into());
+        }
+        let original = safe_copy::Retirement::new(remote, &record.hash, expected.clone());
+        let recovery =
+            safe_copy::Retirement::new(&self.path, &record.hash, safe_copy::seal(&self.path)?);
+        let evidence =
+            serde_json::to_string(&(transfer, original, recovery)).map_err(|e| e.to_string())?;
+        store.bind_transfer(job, &record.batch, &evidence)
+    }
+}
+
+fn validate_completed(
+    batch: &Value,
+    id: Option<&str>,
+    peer: &str,
+    filename: &str,
+    size: u64,
+) -> Result<String, String> {
+    let [transfer] = batch_transfers(batch) else {
+        return Err("Ambiguous completed transfer".into());
+    };
+    let actual = transfer["id"].as_str().ok_or("Missing transfer identity")?;
+    validate_guid(actual)?;
+    let name = transfer
+        .get("filename")
+        .or_else(|| transfer.get("fileName"))
+        .and_then(Value::as_str);
+    let user = transfer
+        .get("username")
+        .or_else(|| transfer.get("userName"))
+        .and_then(Value::as_str);
+    if id.is_some_and(|expected| expected != actual)
+        || user != Some(peer)
+        || name != Some(filename)
+        || transfer["size"].as_u64() != Some(size)
+        || transfer["bytesTransferred"]
+            .as_u64()
+            .is_some_and(|n| n != size)
+    {
+        return Err(
+            "Completed transfer conflicts with submission. Review the retained batch.".into(),
+        );
+    }
+    Ok(actual.into())
+}
+
 pub async fn wait_for_batch_file_stoppable(
     client: &SlskdClient,
     batch_id: &str,
@@ -1305,7 +1378,7 @@ pub async fn wait_for_batch_file_stoppable(
     cancel: &mut tokio::sync::watch::Receiver<bool>,
     host_stopping: &std::sync::atomic::AtomicBool,
     mut progress: impl FnMut(f64, Option<String>, &str, &crate::models::SoulseekProgress),
-) -> Result<std::path::PathBuf, String> {
+) -> Result<VerifiedTransfer, String> {
     use crate::models::CandidateSource::Soulseek;
     use tokio::time::Instant;
 
@@ -1327,6 +1400,10 @@ pub async fn wait_for_batch_file_stoppable(
         return Err("Soulseek batch identity changed".into());
     }
     let root = downloads_root;
+    let Soulseek {
+        transfer_id: requested,
+        ..
+    } = source;
     if !*cancel.borrow() {
         if let Some(path) = recover_transfer(
             root,
@@ -1335,12 +1412,15 @@ pub async fn wait_for_batch_file_stoppable(
             username,
             filename,
             expected_size,
-            false,
+            None,
         )
         .await?
         {
             if *cancel.borrow() {
                 return Err("Cancelled".into());
+            }
+            if requested.is_some() && requested != &path.receipt.transfer {
+                return Err("Receipt transfer identity changed".into());
             }
             return Ok(path);
         }
@@ -1388,7 +1468,11 @@ pub async fn wait_for_batch_file_stoppable(
             {
                 Ok(response) => {
                     validate_enqueue_response(&response)?;
+                    if batch_transfers(&response).len() != 1 {
+                        return Err("Ambiguous submitted batch".into());
+                    }
                     transfer_id = extract_transfer_id(&response);
+                    validate_guid(transfer_id.as_deref().ok_or("Transfer identity missing")?)?;
                     enqueued = true;
                     progress(0.0, transfer_id.clone(), "queued", &details);
                 }
@@ -1415,7 +1499,7 @@ pub async fn wait_for_batch_file_stoppable(
                     .await?
                     .is_some()
                 {
-                    return Err("Unconfirmed local batch retained after remote removal".into());
+                    return Err(format!("Unconfirmed local batch {batch_id} retained for review after remote removal. Inspect the batch in the configured downloads folder."));
                 }
                 enqueued = false;
                 transfer_id = None;
@@ -1455,6 +1539,15 @@ pub async fn wait_for_batch_file_stoppable(
             deadline = Instant::now() + Duration::from_secs(60 * 60);
         }
         last_percent = percent;
+        if complete {
+            validate_completed(
+                &batch,
+                transfer_id.as_deref(),
+                username,
+                filename,
+                expected_size,
+            )?;
+        }
         if transfer_id.is_none() {
             transfer_id = extract_transfer_id(&batch);
         }
@@ -1504,7 +1597,7 @@ pub async fn wait_for_batch_file_stoppable(
                 username,
                 filename,
                 expected_size,
-                true,
+                transfer_id.as_deref(),
             )
             .await?;
             if *cancel.borrow() {
@@ -1573,6 +1666,12 @@ async fn locate_completed_source(
 
 #[derive(Serialize, Deserialize, PartialEq, Debug)]
 struct TransferReceipt {
+    #[serde(default)]
+    transfer: Option<String>,
+    #[serde(default)]
+    original: Option<PathBuf>,
+    #[serde(default)]
+    owner: Option<safe_copy::Seal>,
     batch: String,
     peer: String,
     filename: String,
@@ -1629,7 +1728,7 @@ pub(crate) async fn recover_before_retry(
         username,
         filename,
         *size_bytes,
-        false,
+        None,
     )
     .await?
     .is_some();
@@ -1648,14 +1747,17 @@ async fn recover_transfer(
     peer: &str,
     filename: &str,
     size: u64,
-    completed: bool,
-) -> Result<Option<PathBuf>, String> {
+    completed: Option<&str>,
+) -> Result<Option<VerifiedTransfer>, String> {
     let source = locate_completed_source(root, batch, filename, size)
         .await?
         .map(|p| p.0);
     let dir = staging.join(batch);
     let extension = audio_extension(filename)?.to_ascii_lowercase();
     let expected = TransferReceipt {
+        transfer: completed.map(str::to_owned),
+        original: source.clone(),
+        owner: source.as_deref().and_then(|p| safe_copy::seal(p).ok()),
         batch: batch.into(),
         peer: peer.into(),
         filename: filename.into(),
@@ -1672,6 +1774,12 @@ async fn recover_transfer(
         let present = safe_copy::regular(&staged)?;
         let mut record = expected;
         if let Some(old) = prior {
+            if record.transfer.is_some() && record.transfer != old.transfer {
+                return Err("Transfer mismatch".into());
+            }
+            record.transfer = old.transfer.clone();
+            record.owner = old.owner.clone();
+            record.original = old.original.clone();
             record.hash = old.hash.clone();
             if record != old || receipt.as_ref().is_some_and(|r| r != &record) {
                 return Err("Conflicting transfer identity".into());
@@ -1680,7 +1788,7 @@ async fn recover_transfer(
             if receipt.is_some() || present.is_some() {
                 return Err("Unclaimed staged transfer retained".into());
             }
-            if !completed {
+            if record.transfer.is_none() {
                 return Ok(None);
             }
             let Some(path) = &source else { return Ok(None) };
@@ -1706,10 +1814,64 @@ async fn recover_transfer(
         if receipt.is_none() {
             publish_record(&committed, &record)?
         }
-        Ok(Some(staged))
+        Ok(Some(VerifiedTransfer {
+            file: fs::File::open(&staged).map_err(|_| "Could not hold transfer")?,
+            path: staged,
+            hash: record.hash.clone(),
+            receipt: record,
+        }))
     })
     .await
     .map_err(|_| "Transfer staging worker stopped")?
+}
+
+/// Called before announcing completion and again under the startup lease.
+/// No automatic expiry. A disagreement is persisted and retried only against
+/// the original proof, never against whatever now occupies a name.
+pub async fn resume_purges(
+    store: &crate::Store,
+    settings: &crate::models::Settings,
+    only: Option<&str>,
+) -> Result<(), String> {
+    let mut blocked = None;
+    for (job, batch, evidence, survivor, mut step) in store.pending_purges(only)? {
+        let result:Result<(),String>=async {
+            let (_transfer,original,recovery):(String,safe_copy::Retirement,safe_copy::Retirement)=serde_json::from_str(&evidence).map_err(|_|"Invalid transfer evidence")?;
+            let (asset,path,hash,seal):(String,String,String,safe_copy::Seal)=serde_json::from_str(&survivor).map_err(|_|"Invalid survivor proof")?;
+            let _lock=if only.is_none(){Some(crate::media::lock_asset_retag(&asset).await)}else{None};
+            let target=Path::new(&path);
+            if !target.starts_with(&settings.music_directory) || target.starts_with(Path::new(&settings.music_directory).join(".burrata-staging")) ||
+                !recovery.path.starts_with(transfer_root(&settings.music_directory).join(&batch)) || original.hash!=recovery.hash{return Err("Download roots or receipt changed".into())}
+            for ticket in [&original,&recovery].into_iter().skip(step as usize){
+                let current=store.get_job(&job)?;
+                if current.state!="completed" || current.output_path.as_deref()!=Some(&path) ||
+                    !store.get_asset_by_id(&asset)?.is_some_and(|a|a.path==path && a.hash==hash && a.track.provenance["publicationJobId"]==job)
+                    || store.get_asset_by_path(ticket.path.to_str().ok_or("Invalid transfer name")?)?.is_some()
+                    || store.list_jobs()?.iter().any(|j|j.id!=job && (j.output_path.as_deref()==ticket.path.to_str() ||
+                        matches!(&j.candidate.source,Some(crate::models::CandidateSource::Soulseek{batch_id:Some(id),..}) if id==&batch))){
+                    return Err("Download registration or ownership changed".into())
+                }
+                safe_copy::durable(target,&hash)?;
+                if safe_copy::seal(target)?!=seal{return Err("Library file changed".into())}
+                if ticket.path.try_exists().map_err(|_|"Cannot inspect transfer")?{
+                    if safe_copy::digest(&ticket.path)?!=ticket.hash{return Err("Transfer was edited".into())}
+                    if ticket.hash!=hash{crate::media::same_audio(&ticket.path,target,settings).await?;}
+                }else if ticket.hash!=hash && ticket.quarantine().join("claimed").try_exists().map_err(|_|"Cannot inspect claim")? {
+                    crate::media::same_audio(&ticket.quarantine().join("claimed"),target,settings).await?;
+                }
+                if step==0 { safe_copy::durable(&recovery.path,&recovery.hash)?; }
+                ticket.retire(target,&hash,&seal)?;
+                step+=1;
+                store.checkpoint_purge(&batch,step,None)?;
+            }
+            Ok(())
+        }.await;
+        if let Err(error) = result {
+            store.checkpoint_purge(&batch, step, Some(&error))?;
+            blocked = Some(error);
+        }
+    }
+    blocked.map_or(Ok(()), Err)
 }
 
 fn transfer_phase(state: &str, without_bytes: Duration) -> &str {
@@ -2214,6 +2376,197 @@ mod tests {
         server.abort();
     }
 
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn purge_requires_registration_and_recovers_each_claim_across_two_restarts() {
+        for cut in 0..=4 {
+            let tmp = tempfile::tempdir().unwrap();
+            let db = tmp.path().join("db.sqlite");
+            let store = crate::test_support::open_store(&db).unwrap();
+            let music = tmp.path().join("music");
+            let settings = crate::models::Settings {
+                music_directory: music.display().to_string(),
+                ..Default::default()
+            };
+            let batch = Uuid::new_v4().to_string();
+            let remote = tmp.path().join("batches").join(&batch);
+            let transfer = transfer_root(&settings.music_directory).join(&batch);
+            fs::create_dir_all(&remote).unwrap();
+            fs::create_dir_all(&transfer).unwrap();
+            let sibling = remote.join("sibling");
+            fs::write(&sibling, b"foreign").unwrap();
+            let original = remote.join("song.wav");
+            let recovery = transfer.join("source.wav");
+            let target = music.join("published.wav");
+            for path in [&original, &recovery, &target] {
+                fs::write(path, b"audio").unwrap();
+            }
+            let hash = safe_copy::digest(&target).unwrap();
+            let track = crate::models::Track {
+                id: "fixture:song".into(),
+                provider: "fixture".into(),
+                provider_id: "song".into(),
+                title: "Song".into(),
+                artist: "Artist".into(),
+                provenance: serde_json::json!({"publicationJobId":"job"}),
+                ..Default::default()
+            };
+            let candidate = crate::models::Candidate {
+                provider: "slskd".into(),
+                source: Some(crate::models::CandidateSource::Soulseek {
+                    username: "peer".into(),
+                    filename: "song.wav".into(),
+                    size_bytes: 5,
+                    bitrate_kbps: None,
+                    search_id: None,
+                    batch_id: Some(batch.clone()),
+                    transfer_id: Some(batch.clone()),
+                }),
+                ..Default::default()
+            };
+            let mut job:crate::models::DownloadJob=serde_json::from_value(serde_json::json!({"id":"job","state":"failed","progress":0.0,"createdAt":"","outputProfile":"source","track":track,"candidate":candidate})).unwrap();
+            store.save_job(&job).unwrap();
+            let asset = crate::models::LocalAsset {
+                id: "asset".into(),
+                recording_id: track.id.clone(),
+                path: target.display().to_string(),
+                hash: hash.clone(),
+                track,
+                source_codec: "wav".into(),
+                final_codec: "wav".into(),
+                source_bitrate: None,
+                final_bitrate: None,
+                sample_rate: None,
+                channels: None,
+                bit_depth: None,
+                duration_seconds: None,
+                size_bytes: None,
+                bitrate_origin: None,
+                processing: "preserved".into(),
+            };
+            let ticket = |path: &Path| {
+                safe_copy::Retirement::new(path, &hash, safe_copy::seal(path).unwrap())
+            };
+            let first = ticket(&original);
+            let last = ticket(&recovery);
+            store
+                .begin_transfer("job", &batch, "submission", true)
+                .unwrap();
+            store
+                .bind_transfer(
+                    "job",
+                    &batch,
+                    &serde_json::to_string(&(&batch, &first, &last)).unwrap(),
+                )
+                .unwrap();
+            resume_purges(&store, &settings, None).await.unwrap();
+            assert!(original.exists() && recovery.exists());
+            job.state = "completed".into();
+            job.output_path = Some(asset.path.clone());
+            store.complete_download(&job, &asset).unwrap();
+            for (n, ticket) in [&first, &last].into_iter().enumerate() {
+                if cut > 2 * n {
+                    use std::os::unix::fs::DirBuilderExt;
+                    fs::DirBuilder::new()
+                        .mode(0o700)
+                        .create(ticket.quarantine())
+                        .unwrap();
+                    let captured = ticket.quarantine().join("claimed");
+                    fs::rename(&ticket.path, &captured).unwrap();
+                    if cut > 2 * n + 1 {
+                        fs::remove_file(captured).unwrap();
+                        if cut > 2 * n + 2 {
+                            store
+                                .checkpoint_purge(&batch, (n + 1) as u32, None)
+                                .unwrap();
+                        }
+                    }
+                }
+            }
+            drop(store);
+            for _ in 0..2 {
+                let store = crate::test_support::open_store(&db).unwrap();
+                resume_purges(&store, &settings, None).await.unwrap();
+                assert!(store.pending_purges(None).unwrap().is_empty());
+                assert!(
+                    !original.exists()
+                        && !recovery.exists()
+                        && !first.quarantine().exists()
+                        && !last.quarantine().exists()
+                );
+                assert_eq!(fs::read(&sibling).unwrap(), b"foreign");
+                assert_eq!(safe_copy::digest(&target).unwrap(), hash);
+            }
+        }
+    }
+    #[tokio::test]
+    async fn completed_transfer_requires_exact_identity_and_preserves_processing_digest() {
+        let id = Uuid::new_v4().to_string();
+        let mut batch = serde_json::json!({"transfers":[{"id":id,"username":"peer","filename":"a/x.flac","size":5}]});
+        assert!(validate_completed(&batch, Some(&id), "peer", "a/x.flac", 5).is_ok());
+        assert!(validate_completed(&batch, Some("different"), "peer", "a/x.flac", 5).is_err());
+        assert!(validate_completed(&batch, Some(&id), "peer", "b/x.flac", 5).is_err());
+        batch["transfers"][0]["username"] = serde_json::json!("other");
+        assert!(validate_completed(&batch, Some(&id), "peer", "a/x.flac", 5).is_err());
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("downloads");
+        let stage = tmp.path().join("stage");
+        fs::create_dir_all(root.join(&id)).unwrap();
+        fs::write(root.join(&id).join("x.flac"), b"audio").unwrap();
+        let held = recover_transfer(&root, &stage, &id, "peer", "a/x.flac", 5, Some(&id))
+            .await
+            .unwrap()
+            .unwrap();
+        fs::write(&held.path, b"other").unwrap();
+        let out = tmp.path().join("processing");
+        assert!(held.process(&out).is_err());
+        assert!(!out.exists());
+    }
+    #[tokio::test]
+    async fn forgotten_batch_without_receipt_stays_available_for_review() {
+        let tmp = tempfile::tempdir().unwrap();
+        let id = Uuid::new_v4().to_string();
+        let root = tmp.path().join("downloads");
+        fs::create_dir_all(root.join(&id)).unwrap();
+        let path = root.join(&id).join("x.flac");
+        fs::write(&path, b"audio").unwrap();
+        let app = axum::Router::new().route(
+            "/api/v0/transfers/downloads/batches/{id}",
+            axum::routing::get(|| async { axum::http::StatusCode::NOT_FOUND }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let client = SlskdClient::new(
+            &format!("http://{}", listener.local_addr().unwrap()),
+            "fake-example",
+        )
+        .unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let source = crate::models::CandidateSource::Soulseek {
+            username: "peer".into(),
+            filename: "x.flac".into(),
+            size_bytes: 5,
+            bitrate_kbps: None,
+            search_id: None,
+            batch_id: Some(id.clone()),
+            transfer_id: Some(id.clone()),
+        };
+        let (_tx, mut rx) = tokio::sync::watch::channel(false);
+        let error = wait_for_batch_file(
+            &client,
+            &id,
+            "peer",
+            &source,
+            &root,
+            &tmp.path().join("stage"),
+            &mut rx,
+            |_, _, _, _| {},
+        )
+        .await
+        .unwrap_err();
+        assert!(error.contains(&id) && error.contains("review"));
+        assert_eq!(fs::read(path).unwrap(), b"audio");
+        server.abort();
+    }
     #[tokio::test]
     async fn receipt_recovery_checks_content_identity_and_both_locations() {
         let temp = tempfile::tempdir().unwrap();
@@ -2224,10 +2577,11 @@ mod tests {
         fs::create_dir_all(&batch).unwrap();
         let original = batch.join("x.flac");
         fs::write(&original, b"audio").unwrap();
-        let staged = recover_transfer(&root, &stage, &id, "peer", "x.flac", 5, true)
+        let staged = recover_transfer(&root, &stage, &id, "peer", "x.flac", 5, Some(&id))
             .await
             .unwrap()
-            .unwrap();
+            .unwrap()
+            .path;
         let source = crate::models::CandidateSource::Soulseek {
             username: "peer".into(),
             filename: "x.flac".into(),
@@ -2258,7 +2612,7 @@ mod tests {
         };
         assert_eq!(wait().await.unwrap(), staged);
         assert!(
-            recover_transfer(&root, &stage, &id, "another", "x.flac", 5, false)
+            recover_transfer(&root, &stage, &id, "another", "x.flac", 5, None)
                 .await
                 .is_err()
         );
@@ -2322,6 +2676,9 @@ mod tests {
         let src = root.join(&id).join("x.flac");
         fs::write(&src, b"audio").unwrap();
         let record = TransferReceipt {
+            transfer: None,
+            original: None,
+            owner: None,
             batch: id.clone(),
             peer: "peer".into(),
             filename: "x.flac".into(),

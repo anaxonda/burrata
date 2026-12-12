@@ -191,11 +191,30 @@ impl LibraryConnector {
             if row["done"] == true {
                 continue;
             }
+            if !row.is_null()
+                && row["current"] != true
+                && settings.lidarr.import_mode == ImportMode::Move
+            {
+                return self.fail(
+                    id,
+                    "Import policy changed since publication. Files retained for review.".into(),
+                );
+            }
             if let Some(attempt) = row["attempt"].as_str() {
                 attempts.insert(attempt.to_owned());
                 continue;
             }
-            fresh.push(Input::new(job, path, &row));
+            let input = Input::new(job, path, &row);
+            if input.queued
+                && settings.lidarr.import_mode == ImportMode::Move
+                && (input.binding.is_none() || safe_copy::seal(&input.source).ok() != input.binding)
+            {
+                return self.fail(
+                    id,
+                    "Published file identity changed. Original retained.".into(),
+                );
+            }
+            fresh.push(input);
         }
         let mut result = skipped();
         for attempt in attempts {
@@ -229,17 +248,34 @@ impl LibraryConnector {
         let id = m.event.job_id.clone();
         let lidarr = m.settings.lidarr.enabled && m.event.kind == DownloadKind::Album;
         let extras = !m.settings.extras_folder.is_empty() && m.event.kind == DownloadKind::Track;
+        if (lidarr || extras)
+            && m.settings.lidarr.import_mode == ImportMode::Move
+            && !cfg!(target_os = "linux")
+        {
+            return self.fail(
+                &id,
+                "Verified Move requires exclusive file retirement support.".into(),
+            );
+        }
         if !lidarr && !extras && !m.settings.jellyfin.enabled {
             if m.save(&self.store, true).is_err() {
                 return self.fail(&id, "Could not acknowledge the download".into());
             }
             return Self::outcome(&id, ImportStatus::Skipped, None, vec![], "disabled");
         }
-        self.emit_status(&id, ImportStatus::Importing, None);
         if let Err(e) = m.save(&self.store, false) {
             return self.fail(&id, e);
         }
         let mut notes = vec![];
+        if (lidarr || extras) && m.settings.lidarr.import_mode == ImportMode::Copy {
+            self.emit_status(
+                &id,
+                ImportStatus::Importing,
+                Some("Copy keeps the original and requests a second library location."),
+            );
+        } else {
+            self.emit_status(&id, ImportStatus::Importing, None);
+        }
         if lidarr {
             if let Err(e) = self.import_with_lidarr(m).await {
                 notes.push(e);
@@ -272,6 +308,9 @@ impl LibraryConnector {
             match checked {
                 Ok(Ok(file)) => m.files[i] = file,
                 _ => m.files[i].unresolved = true,
+            }
+            if let Err(error) = m.save(&self.store, false) {
+                return self.fail(&id, error);
             }
             let file = &m.files[i];
             if let Some(path) = &file.confirmed {
@@ -312,7 +351,9 @@ impl LibraryConnector {
         };
         // No verified Jellyfin mount mapping exists. Never send a path from
         // the host or Lidarr namespace to another server.
-        let jellyfin = if m.settings.jellyfin.enabled && m.phase == Phase::Completed {
+        let jellyfin = if m.notified {
+            "notifiedFullRefresh"
+        } else if m.settings.jellyfin.enabled && m.phase == Phase::Completed {
             match self.notify_jellyfin(&m.settings, &[]).await {
                 Ok(NotifyMode::Paths) => "notified",
                 Ok(NotifyMode::FullRefresh) => "notifiedFullRefresh",
@@ -324,10 +365,12 @@ impl LibraryConnector {
         } else {
             "disabled"
         };
+        m.notified = matches!(jellyfin, "notified" | "notifiedFullRefresh");
+        let done = m.phase == Phase::Completed && notes.is_empty();
         let message = (!notes.is_empty()).then(|| notes.join(" "));
         let outcome = Self::outcome(&id, status, message, paths, jellyfin);
         m.result = Some(json!(outcome));
-        if let Err(e) = m.save(&self.store, m.terminal()) {
+        if let Err(e) = m.save(&self.store, done) {
             return self.fail(&id, e);
         }
         self.emit_status(&id, status, outcome.message.as_deref());
@@ -386,15 +429,21 @@ impl LibraryConnector {
         let key = self.secret(LIDARR_CREDENTIAL).await?;
         let client = LidarrClient::new(&m.settings.lidarr.url, &key)?;
         if m.phase == Phase::Preparing {
-            // Record the exclusive name before writing even the first byte.
-            // A crash mid-copy leaves an untrusted tree. Never reuse it.
-            m.plan_stage()?;
-            m.save(&self.store, false)?;
-            let snapshot = m.clone();
-            *m = tokio::task::spawn_blocking(move || snapshot.stage())
-                .await
-                .map_err(|_| "Staging worker stopped")??;
-            m.save(&self.store, false)?;
+            // Never allocate a second tree for an interrupted plan. A conflict
+            // or partial is bounded to the one journaled directory.
+            if m.scan.is_some() {
+                return Err("Interrupted staging needs review. No new copies made.".into());
+            }
+            let mut snapshot = m.clone();
+            let store = self.store.clone();
+            let (updated, result) = tokio::task::spawn_blocking(move || {
+                let result = snapshot.stage(&store);
+                (snapshot, result)
+            })
+            .await
+            .map_err(|_| "Staging worker stopped")?;
+            *m = updated;
+            result?;
         }
         if m.phase == Phase::Ready {
             let dir = m.scan.as_ref().ok_or("Missing scan path")?;
@@ -531,6 +580,8 @@ struct Manifest {
     interrupted_staging: Vec<PathBuf>,
     command: Option<u64>,
     result: Option<Value>,
+    #[serde(default)]
+    notified: bool,
 }
 
 type Identity = (u64, u64);
@@ -553,6 +604,14 @@ struct Input {
     queued: bool,
     source: PathBuf,
     original: Option<Identity>,
+    #[serde(default)]
+    binding: Option<safe_copy::Seal>,
+    #[serde(default)]
+    retire: Option<safe_copy::Retirement>,
+    #[serde(default)]
+    survivor: Option<safe_copy::Seal>,
+    #[serde(default)]
+    stage_cleanup: Option<safe_copy::Retirement>,
     asset: Option<String>,
     hash: String,
     staged: Option<PathBuf>,
@@ -575,6 +634,10 @@ impl Input {
             job: job.into(),
             queued,
             original: identity(&source),
+            binding: serde_json::from_value(row["seal"].clone()).ok(),
+            retire: None,
+            survivor: None,
+            stage_cleanup: None,
             asset: row["asset"].as_str().map(String::from),
             hash: row["hash"].as_str().unwrap_or_default().to_owned(),
             staged: None,
@@ -588,6 +651,9 @@ impl Input {
         }
     }
     fn verify_source(&mut self) -> Result<(), String> {
+        if self.binding.is_some() && safe_copy::seal(&self.source).ok() != self.binding {
+            return Err("Publication changed".into());
+        }
         let hash = safe_copy::digest(&self.source)?;
         if self.hash.is_empty() {
             self.hash = hash;
@@ -616,6 +682,7 @@ impl Manifest {
             interrupted_staging: Vec::new(),
             command: None,
             result: None,
+            notified: false,
         }
     }
     fn save(&self, store: &Store, done: bool) -> Result<(), String> {
@@ -669,7 +736,12 @@ impl Manifest {
         self.scan = Some(scan);
         Ok(())
     }
-    fn stage(mut self) -> Result<Self, String> {
+    fn stage(&mut self, store: &Store) -> Result<(), String> {
+        for file in &mut self.files {
+            file.verify_source()?;
+        }
+        self.plan_stage()?;
+        self.save(store, false)?;
         let private = self
             .scan
             .as_ref()
@@ -687,16 +759,21 @@ impl Manifest {
             .create(&private)
             .map_err(|_| "Could not reserve private staging")?;
         safe_copy::sync_dir(base)?;
-        for f in &mut self.files {
+        for index in 0..self.files.len() {
+            let f = &mut self.files[index];
             f.verify_source()?;
             let target = f.staged.as_ref().ok_or("Missing staging target")?;
             if !safe_copy::copy(&f.source, target, &f.hash)? {
                 return Err("Occupied handoff path".into());
             }
             f.staged_id = identity(target);
+            f.stage_cleanup = safe_copy::seal(target)
+                .ok()
+                .map(|seal| safe_copy::Retirement::new(target, &f.hash, seal));
+            self.save(store, false)?;
         }
         self.phase = Phase::Ready;
-        Ok(self)
+        self.save(store, false)
     }
     fn scan_is_exclusive(&self) -> bool {
         let Some(scan) = self.scan.as_ref() else {
@@ -742,18 +819,31 @@ impl Manifest {
             let Some(path) = file.staged.as_ref().filter(|p| p.starts_with(root)) else {
                 return false;
             };
-            if matches!(safe_copy::regular(path), Ok(None)) {
+            let Some(ticket) = file.stage_cleanup.as_ref().filter(|t| &t.path == path) else {
+                clean = false;
+                continue;
+            };
+            let survivor = if file.kept {
+                Some(&file.source)
+            } else {
+                file.confirmed.as_ref()
+            };
+            let Some(survivor) = survivor else {
+                clean = false;
+                continue;
+            };
+            if !root.try_exists().unwrap_or(true) {
                 continue;
             }
-            let backed = safe_copy::digest(&file.source).ok().as_ref() == Some(&file.hash)
-                || file
-                    .confirmed
-                    .as_ref()
-                    .is_some_and(|p| safe_copy::digest(p).ok().as_ref() == Some(&file.hash));
-            if !backed
-                || file.staged_id.is_none()
-                || !file.staged_ok()
-                || fs::remove_file(path).is_err()
+            if !path
+                .parent()
+                .is_some_and(|p| p.try_exists().unwrap_or(true))
+            {
+                continue;
+            }
+            if safe_copy::seal(survivor)
+                .and_then(|seal| ticket.retire(survivor, &file.hash, &seal))
+                .is_err()
             {
                 clean = false;
                 continue;
@@ -860,7 +950,15 @@ fn reconcile_file(
             && safe_copy::digest(path)? == file.hash
         {
             file.kept = !matches!(safe_copy::regular(&file.source), Ok(None));
-            file.cleanup_failed = file.kept && path != &file.source;
+            if path != &file.source && m.settings.lidarr.import_mode == ImportMode::Move {
+                file.cleanup_failed = true;
+                if let (Some(ticket), Some(seal)) = (&file.retire, &file.survivor) {
+                    if ticket.retire(path, &file.hash, seal).is_ok() {
+                        file.kept = false;
+                        file.cleanup_failed = false;
+                    }
+                }
+            }
             file.unresolved = false;
             return Ok(file);
         }
@@ -918,10 +1016,13 @@ fn reconcile_file(
         return Ok(file);
     }
     let _permit = store.try_library_write()?;
-    fs::File::open(&target)
-        .and_then(|f| f.sync_all())
-        .map_err(|_| "Could not flush destination")?;
-    safe_copy::sync_dir(target.parent().ok_or("Missing destination folder")?)?;
+    let owner = file.binding.clone().ok_or("Missing publication binding")?;
+    if safe_copy::seal(&file.source)? != owner {
+        return Err("Published source changed".into());
+    }
+    file.retire = Some(safe_copy::Retirement::new(&file.source, &file.hash, owner));
+    file.survivor = Some(safe_copy::seal(&target)?);
+    safe_copy::durable(&target, &file.hash)?;
     let mut intent = m.clone();
     intent.files[i] = file.clone();
     intent.save(store, false)?;
@@ -943,8 +1044,12 @@ fn reconcile_file(
     file.unresolved = false;
     file.cleanup_failed = true;
     if registered(store, &file, &target).unwrap_or(false)
-        && verified_pair(&file, &target)
-        && fs::remove_file(&file.source).is_ok()
+        && file
+            .retire
+            .as_ref()
+            .unwrap()
+            .retire(&target, &file.hash, file.survivor.as_ref().unwrap())
+            .is_ok()
     {
         file.kept = false;
         file.cleanup_failed = false;

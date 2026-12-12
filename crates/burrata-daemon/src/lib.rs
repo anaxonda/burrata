@@ -385,13 +385,14 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         burrata_service::download_ops::DESTINATION_SERVER,
     );
     let artists = Arc::new(ArtistService::new(store.clone())?);
-    let autotagger = burrata_engine::autotag::AutoTagger::new(
+    let autotagger = burrata_engine::autotag::AutoTagger::deferred(
         events.clone(),
         store.clone(),
         artists.clone(),
         connections.clone(),
+        None,
     );
-    let autotag: Arc<dyn burrata_service::AutoTagHost> = autotagger;
+    let autotag: Arc<dyn burrata_service::AutoTagHost> = autotagger.clone();
     store.enable_download_imports()?;
     downloads.set_connector(Arc::new(
         burrata_service::connectors::LibraryConnector::new(
@@ -760,6 +761,14 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
     discovery::write(&data_dir, addr, &tokens)?;
 
     // Restore only after every fallible startup step, under the host lease.
+    let settings = service.ctx.store.settings()?;
+    burrata_providers::media::recover_download_publications(&service.ctx.store, &settings)?;
+    if let Err(error) =
+        burrata_providers::slskd::resume_purges(&service.ctx.store, &settings, None).await
+    {
+        eprintln!("Download cleanup needs review: {error}");
+    }
+    autotagger.start_workers();
     service.ctx.downloads.restore(&service.ctx);
     // Accept no network commands while startup can still return an error.
     let network_server = network_server.map(tokio::spawn);
