@@ -244,6 +244,10 @@
       "reason": "",
       "status": "supported"
     },
+    "delete_track_file": {
+      "reason": "",
+      "status": "supported"
+    },
     "diagnose_youtube_support": {
       "reason": "not probed here (network or host state); same shared handler as the daemon",
       "status": "supported"
@@ -1029,6 +1033,10 @@
       "status": "supported"
     },
     "remove_directory_root": {
+      "reason": "",
+      "status": "supported"
+    },
+    "remove_download_job": {
       "reason": "",
       "status": "supported"
     },

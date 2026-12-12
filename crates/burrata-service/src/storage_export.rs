@@ -34,6 +34,19 @@ pub trait StorageExporter: Send + Sync {
         name: &str,
         mime: &str,
     ) -> Result<Exported, String>;
+    /// Delete an exported file (and its storage entry). A file that is already gone is not an error.
+    fn delete(&self, path: &str, locator: &str) -> Result<(), String>;
+}
+
+static HOST: std::sync::OnceLock<Arc<dyn StorageExporter>> = std::sync::OnceLock::new();
+
+/// The host's exporter, when the platform has one (Android).
+pub fn host_exporter() -> Option<Arc<dyn StorageExporter>> {
+    HOST.get().cloned()
+}
+
+pub fn set_host_exporter(exporter: Arc<dyn StorageExporter>) {
+    let _ = HOST.set(exporter);
 }
 
 pub struct ExportHook {
@@ -94,7 +107,10 @@ impl ExportHook {
                     return Ok(Some(exported.path));
                 }
                 Err(e) => {
-                    last = format!("{e:?}");
+                    last = match e {
+                        burrata_store::storage::DownloadMoveCommitError::Rejected(m)
+                        | burrata_store::storage::DownloadMoveCommitError::Uncertain(m) => m,
+                    };
                     if attempt < 3 {
                         std::thread::sleep(Duration::from_secs(2));
                     }
@@ -173,6 +189,9 @@ mod tests {
         }
         fn export(&self, _: &Path, _: &str, _: &str, _: &str) -> Result<Exported, String> {
             Err("refused".into())
+        }
+        fn delete(&self, _: &str, _: &str) -> Result<(), String> {
+            Ok(())
         }
     }
 

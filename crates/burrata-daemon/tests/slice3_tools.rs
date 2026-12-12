@@ -19,6 +19,7 @@ const CONTROL_TOOLS: &[&str] = &["cancel_directory_scan"];
 const MANAGE_TOOLS: &[&str] = &[
     "locate_missing_track_file",
     "remove_missing_track_file_record",
+    "delete_track_file",
     "remove_missing_downloads",
     "relocate_assets",
     "undo_relocate_assets",
@@ -288,6 +289,33 @@ async fn missing_files_locate_and_forget() {
             .unwrap_err(),
         "OPERATION_FAILED"
     );
+
+    // delete_track_file: two steps with a confirmation token, removes the file and its record.
+    let third_path = music.join("three.flac");
+    let third = h.asset("three", &third_path, b"three-audio");
+    let del = json!({"trackId":third.recording_id,"assetId":"three"});
+    let dry = h.dry("delete_track_file", del.clone()).await.unwrap();
+    assert_eq!(dry["planned"]["deletesFile"], true);
+    assert!(third_path.exists());
+    assert!(h.full("delete_track_file", del.clone()).await.is_err());
+    let token = dry["planned"]["confirmationToken"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let mut confirmed = del.clone();
+    confirmed["confirmationToken"] = json!(token);
+    let done = h
+        .full("delete_track_file", confirmed.clone())
+        .await
+        .unwrap();
+    assert_eq!(done["deleted"], true);
+    assert!(!third_path.exists());
+    assert!(h
+        .store()
+        .list_track_files(&third.recording_id)
+        .unwrap()
+        .is_empty());
+    assert!(h.full("delete_track_file", confirmed).await.is_err());
 
     // remove_missing_downloads previews its scope and runs.
     let dry = h.dry("remove_missing_downloads", json!({})).await.unwrap();

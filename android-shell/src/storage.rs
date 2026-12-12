@@ -66,4 +66,14 @@ impl StorageExporter for MediaStoreExporter {
         );
         Ok(Exported { locator: out.clone(), path: out, label })
     }
+
+    fn delete(&self, path: &str, locator: &str) -> Result<(), String> {
+        let _ = locator;
+        let out = call("delete", "(Landroid/content/Context;Ljava/lang/String;)Ljava/lang/String;", &[path])?;
+        match out.strip_prefix("ERR: ") {
+            // Already gone is fine.
+            Some("not found") | None => Ok(()),
+            Some(reason) => Err(reason.to_string()),
+        }
+    }
 }
