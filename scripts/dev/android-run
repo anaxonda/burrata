@@ -33,6 +33,8 @@ cmd_build() {
   need_disk
   # Memory guard: wait until >= 4 GB is available; all builds go through the 2-slot heavy queue.
   while [ "$(free -m | awk '/^Mem:/{print $7}')" -lt 4096 ]; do echo "android-run: waiting for 4 GB free memory"; sleep 20; done
+  # Always rebuild the web UI first: the APK embeds ../dist and a stale bundle shipped old screens.
+  ( cd "$root" && "$root/scripts/dev/heavy" nice -n 15 npm run build ) || exit 1
   ( cd "$root/android-shell" && CARGO_BUILD_JOBS=2 "$root/scripts/dev/heavy" nice -n 15 npx --no-install tauri android build --debug --apk --target aarch64 )
 }
 cmd_install() { adb_ install -r "$apk" | tail -1; }
