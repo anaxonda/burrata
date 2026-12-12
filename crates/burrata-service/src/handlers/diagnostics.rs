@@ -333,7 +333,8 @@ fn explain_playback_failure(
                 .or_else(|| failure["reason"].as_str())
                 .or_else(|| state["playerMessage"].as_str())
         })
-        .or_else(|| historical.and_then(|row| row["reason"].as_str()));
+        .or_else(|| historical.and_then(|row| row["reason"].as_str()))
+        .or_else(|| end.and_then(|event| event.details.get("terminalDetail")?.as_str()));
     let terminal = current_failure
         .and_then(|state| state["failure"]["category"].as_str())
         .or_else(|| {
@@ -345,6 +346,7 @@ fn explain_playback_failure(
                 .and_then(Value::as_str)
         });
     let category = terminal
+        .filter(|code| *code != "unknown" || raw_message.is_none())
         .and_then(|value| {
             serde_json::from_value::<burrata_core::playback_failure::FailureCategory>(json!(value))
                 .ok()
@@ -352,16 +354,36 @@ fn explain_playback_failure(
         .or_else(|| {
             raw_message.map(|reason| burrata_core::playback_failure::classify(reason).category)
         });
+    let mut probes = events
+        .iter()
+        .rev()
+        .filter(|event| {
+            matches!(
+                event.phase.as_str(),
+                "stream_probe_end" | "stream_probe_body_end"
+            )
+        })
+        .take(32)
+        .map(|event| {
+            let details = &event.details;
+            json!({"stage":event.phase, "provider":event.provider, "elapsedMs":event.elapsed_ms,
+                "role":details.get("role"), "attempt":details.get("attempt"),
+                "durationMs":details.get("durationMs"), "status":details.get("status"),
+                "ok":details.get("ok"), "errorClass":details.get("errorClass")})
+        })
+        .collect::<Vec<_>>();
+    probes.reverse();
     let attempts = events.iter().flat_map(|event| {
         let rows = if event.phase == "candidate_gate_evidence_rows" {
             event.details.get("rows").and_then(Value::as_array).map(|rows| rows.iter().map(|row| {
                 json!({"stage":"search_gate","provider":event.provider,"elapsedMs":event.elapsed_ms,
-                    "sourcePageUrl":row["sourcePageUrl"],"accepted":row["accepted"],"gate":row["gate"],
+                    "accepted":row["accepted"],"gate":row["gate"],
                     "action":row["sharedAction"],"reasons":row["sharedReasons"]})
             }).collect::<Vec<_>>()).unwrap_or_default()
         } else if matches!(event.phase.as_str(), "extract_and_validate_start" | "extract_and_validate_end" | "full_identity_check" | "resolved_recording_assessment" | "audio_fingerprint_verification" | "provider_attempt") {
             vec![json!({"stage":event.phase,"provider":event.provider,"elapsedMs":event.elapsed_ms,
-                "sourcePageUrl":event.details.get("sourcePageUrl"),"sourceFingerprint":event.details.get("sourceFingerprint"),
+                "unmetProof":event.details.get("unmetProof"),"probeRole":event.details.get("probeRole"),
+                "sourceFingerprint":event.details.get("sourceFingerprint"),
                 "ok":event.details.get("ok"),"category":event.details.get("category"),
                 "attemptPhase":event.details.get("attemptPhase"),"action":event.details.get("sharedAction"),
                 "reasons":event.details.get("sharedReasons"),"reason":event.details.get("reason"),"proofKind":event.details.get("proofKind"),
@@ -369,6 +391,16 @@ fn explain_playback_failure(
         } else { Vec::new() };
         rows
     }).collect::<Vec<_>>();
+    let preview_rejections = attempts
+        .iter()
+        .filter(|row| {
+            row["stage"] == "search_gate"
+                && row["accepted"] == false
+                && row["reasons"]
+                    .as_array()
+                    .is_some_and(|reasons| reasons.iter().any(|reason| reason == "previewTooShort"))
+        })
+        .count();
     let truncated = attempts.len() > 100;
     let budget = native
         .and_then(|value| value["startupBudgetMs"].as_u64())
@@ -391,6 +423,7 @@ fn explain_playback_failure(
             "suspectOutdated":burrata_core::ytdlp_health::suspect_outdated(),
             "needsUpdate":raw_message.is_some_and(burrata_engine::playback::failure_needs_ytdlp_update)},
         "candidatesTried":attempts.into_iter().rev().take(100).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>(),
+        "streamProbes":probes,"previewRejections":preview_rejections,
         "candidateEvidenceTruncated":truncated})
 }
 
@@ -508,6 +541,72 @@ mod tests {
             ))
             .is_err());
         }
+    }
+
+    #[test]
+    fn operation_explanation_preserves_bounded_probe_and_proof_evidence() {
+        use burrata_providers::playback_diagnostics::sanitize_details;
+        let event = |phase: &str, details: Value| {
+            json!({
+                "resolutionId":"fixture","nativeOperationId":"play-a","atUnixMs":1,
+                "elapsedMs":42,"phase":phase,"provider":"youtube","details":sanitize_details(details)
+            })
+        };
+        let mixed = "YouTube recording unconfirmed. Missing fresh verified artist channel. SoundCloud audio is DRM protected.";
+        for (category, message) in [
+            ("timeout", "Audio stream tail check timed out"),
+            ("unsupported_audio", mixed),
+            (
+                "recording_identity_mismatch",
+                burrata_core::playback_failure::ONLY_PREVIEW,
+            ),
+        ] {
+            let mut events = vec![
+                event(
+                    "stream_probe_end",
+                    json!({"role":"tail","durationMs":6000,
+                "attempt":1,"ok":false,"errorClass":"timeout","url":"https://example.invalid/private",
+                "headers":{"private":"private"}})
+                );
+                40
+            ];
+            events.push(event("candidate_gate_evidence_rows",json!({"rows":[{
+                "accepted":false,"sharedReasons":["titleAgrees","artistAgrees","previewTooShort"]
+            }]})));
+            events.push(event(
+                "full_identity_check",
+                json!({"ok":false,"proofKind":"none",
+                "unmetProof":["fresh verified artist channel","private"]}),
+            ));
+            events.push(event(
+                "resolution_end",
+                json!({"ok":false,"category":category,"terminalDetail":message}),
+            ));
+            let report = serde_json::from_value(json!({"schemaVersion":1,
+                "status":{"enabled":true,"eventCount":43,"maxEvents":2000,"droppedEvents":0},
+                "events":events,"nativePlayback":[]}))
+            .unwrap();
+            let result = explain_playback_failure(
+                PlaybackFailureSelector::Operation("play-a"),
+                &json!({}),
+                report,
+            );
+            assert_eq!(result["terminalReasonCode"], category);
+            assert_eq!(result["message"], message);
+            assert_eq!(result["previewRejections"], 1);
+            assert_eq!(result["streamProbes"].as_array().unwrap().len(), 32);
+            assert_eq!(result["streamProbes"][0]["role"], "tail");
+            assert_eq!(result["streamProbes"][0]["errorClass"], "timeout");
+            assert_eq!(
+                result["candidatesTried"][1]["unmetProof"],
+                json!(["fresh verified artist channel"])
+            );
+            assert!(!result.to_string().contains("private"));
+        }
+        assert!(sanitize_details(
+            json!({"terminalDetail":"YouTube recording unconfirmed. Missing private."})
+        )
+        .is_empty());
     }
 
     #[test]
