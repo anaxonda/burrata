@@ -6,6 +6,7 @@
 </script>
 
 <script lang="ts">
+  import PhoneSheet from "./PhoneSheet.svelte";
   import { supports } from "./lib/api";
   import { androidFolderPickerAvailable, pickAndroidFolder } from "./lib/android-folder";
   import { isPhone } from "./lib/phone.svelte";
@@ -517,18 +518,19 @@
       <div class="phone-folder-menu-wrap">
         <button type="button" class="phone-folder-more" aria-label="Folder actions" aria-haspopup="menu" aria-expanded={folderMenuOpen} onclick={() => folderMenuOpen = !folderMenuOpen}>⋯</button>
         {#if folderMenuOpen}
-          <div class="phone-folder-scrim" aria-hidden="true"></div>
-          <div class="phone-folder-menu" role="menu" aria-label="Folder actions">
-            <button type="button" role="menuitem" disabled={!folderTracks.length || rootsLevel} onclick={() => menuAction(() => onPlayAll?.(folderTracks, false))}>Play all</button>
-            <button type="button" role="menuitem" disabled={!folderTracks.length || rootsLevel} onclick={() => menuAction(() => onPlayAll?.(folderTracks, true))}>Shuffle</button>
-            <button type="button" role="menuitem" disabled={!folderTracks.length || rootsLevel} onclick={() => menuAction(() => onQueueAll?.(folderTracks))}>Add to queue</button>
-            {#if supports("preview_local_folder_import")}<button type="button" role="menuitem" disabled={rootsLevel || importBusy || loadingPage} onclick={() => menuAction(() => void previewImport())}>Import to library…</button>{/if}
-            {#if supports("start_directory_browser_scan")}<button type="button" role="menuitem" disabled={rootsLevel || scan?.state === "running" || loadingPage} onclick={() => menuAction(() => void startScan())}>{scan?.state === "running" ? "Scanning…" : "Scan folder"}</button>{/if}
-            <button type="button" role="menuitem" disabled={rootsLevel} onclick={() => menuAction(() => { phoneToolsOpen = !phoneToolsOpen; })}>{phoneToolsOpen ? "Hide filter and sort" : "Filter and sort…"}</button>
-            {#if canPickFolder}<button type="button" role="menuitem" disabled={rootBusy} onclick={() => menuAction(() => void chooseRoot())}>Add folder…</button>{/if}
-            {#if canAddByPath}<button type="button" role="menuitem" onclick={() => menuAction(() => { pathFormOpen = !pathFormOpen; })}>Add folder by path…</button>{/if}
-            {#if onPin}<button type="button" role="menuitem" onclick={() => menuAction(() => onPin?.())}>Pin to tab bar…</button>{/if}
+          <PhoneSheet label="Folder actions" title="Folder actions" onClose={() => folderMenuOpen = false}>
+            <div class="sheet-group">
+            <button type="button" class="sheet-row" disabled={!folderTracks.length || rootsLevel} onclick={() => menuAction(() => onPlayAll?.(folderTracks, false))}>Play all</button>
+            <button type="button" class="sheet-row" disabled={!folderTracks.length || rootsLevel} onclick={() => menuAction(() => onPlayAll?.(folderTracks, true))}>Shuffle</button>
+            <button type="button" class="sheet-row" disabled={!folderTracks.length || rootsLevel} onclick={() => menuAction(() => onQueueAll?.(folderTracks))}>Add to queue</button>
+            {#if supports("preview_local_folder_import")}<button type="button" class="sheet-row" disabled={rootsLevel || importBusy || loadingPage} onclick={() => menuAction(() => void previewImport())}>Import to library…</button>{/if}
+            {#if supports("start_directory_browser_scan")}<button type="button" class="sheet-row" disabled={rootsLevel || scan?.state === "running" || loadingPage} onclick={() => menuAction(() => void startScan())}>{scan?.state === "running" ? "Scanning…" : "Scan folder"}</button>{/if}
+            <button type="button" class="sheet-row" disabled={rootsLevel} onclick={() => menuAction(() => { phoneToolsOpen = !phoneToolsOpen; })}>{phoneToolsOpen ? "Hide filter and sort" : "Filter and sort…"}</button>
+            {#if canPickFolder}<button type="button" class="sheet-row" disabled={rootBusy} onclick={() => menuAction(() => void chooseRoot())}>Add folder…</button>{/if}
+            {#if canAddByPath}<button type="button" class="sheet-row" onclick={() => menuAction(() => { pathFormOpen = !pathFormOpen; })}>Add folder by path…</button>{/if}
+            {#if onPin}<button type="button" class="sheet-row" onclick={() => menuAction(() => onPin?.())}>Pin to tab bar</button>{/if}
           </div>
+          </PhoneSheet>
         {/if}
       </div>
     </div>
@@ -654,9 +656,6 @@
   .phone-folder-path button { flex:none; border:0; background:transparent; color:var(--accent); min-width:0; padding:0 4px; }
   .phone-folder-path [aria-current] { flex:none; font-weight:650; }
   .phone-folder-menu-wrap { position:relative; flex:none; }
-  .phone-folder-scrim { position:fixed; inset:0; z-index:70; background:rgba(0,0,0,.5); }
-  .phone-folder-menu { position:fixed; left:0; right:0; bottom:0; z-index:71; max-height:70dvh; overflow-y:auto; display:flex; flex-direction:column; padding:8px 8px calc(8px + env(safe-area-inset-bottom, 0px)); background:var(--raised, #1c211f); border-top:1px solid var(--border, rgba(255,255,255,.12)); border-radius:16px 16px 0 0; box-shadow:0 -8px 24px rgba(0,0,0,.5); }
-  .phone-folder-menu button { min-height:44px; text-align:left; border:0; background:transparent; padding:0 12px; }
   .phone-folder-scroll { flex:1 1 0; min-height:0; overflow-y:auto; overscroll-behavior:contain; }
   .phone-folder-row { display:flex; align-items:center; gap:12px; width:100%; min-height:52px; padding:0 12px; border:0; border-bottom:1px solid var(--border, rgba(255,255,255,.06)); background:transparent; color:inherit; text-align:left; border-radius:0; }
   .phone-folder-name { flex:1 1 0; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }

@@ -22,6 +22,7 @@ export type TouchGestureOptions = {
 export const SWIPE_THRESHOLD = 72;
 export const LONG_PRESS_MS = 500;
 const MOVE_SLOP = 10;
+import { EASING, MOTION_MS, prefersReducedMotion, resist } from "./phone-motion";
 
 export function touchGestures(node: HTMLElement, initial: TouchGestureOptions) {
   let options = initial;
@@ -75,7 +76,7 @@ export function touchGestures(node: HTMLElement, initial: TouchGestureOptions) {
     }
     if (mode === "swipe") {
       const allowed = dx > 0 ? options.onSwipeRight : options.onSwipeLeft;
-      const limited = allowed ? Math.max(-140, Math.min(140, dx)) : 0;
+      const limited = allowed ? resist(dx, options.threshold ?? SWIPE_THRESHOLD) : 0;
       node.style.setProperty("--swipe-x", `${limited}px`);
       node.dataset.swipe = limited > 0 ? "right" : limited < 0 ? "left" : "";
     }
@@ -155,8 +156,16 @@ export function dragToDismiss(node: HTMLElement, options: { onDismiss: () => voi
     pointer = -1;
     sheet?.style.removeProperty("transition");
     sheet?.style.removeProperty("--sheet-y");
+    const leaving = sheet;
     sheet = null;
-    if (!cancelled && dy >= (current.distance ?? 96)) current.onDismiss();
+    if (!cancelled && dy >= (current.distance ?? 96)) {
+      // Continue the drag off the bottom before dismissing, so the sheet leaves along the finger's path.
+      if (leaving && !prefersReducedMotion() && typeof leaving.animate === "function") {
+        const animation = leaving.animate([{ transform: `translate3d(0, ${dy}px, 0)` }, { transform: "translate3d(0, 100%, 0)" }], { duration: MOTION_MS - 40, easing: EASING, fill: "forwards" });
+        animation.onfinish = () => current.onDismiss();
+        animation.oncancel = () => current.onDismiss();
+      } else current.onDismiss();
+    }
   };
   const up = (event: PointerEvent) => end(event, false);
   const cancel = (event: PointerEvent) => end(event, true);
