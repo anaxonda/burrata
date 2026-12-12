@@ -190,6 +190,40 @@ async fn finish_upcoming_preparation(
     result
 }
 
+/// Remaining playback time at which a failed scheduled preparation retries.
+const PRELOAD_RETRY_REMAINING_SECONDS: f64 = 10.0;
+/// A retry needs at least this long before the handoff to finish a lookup.
+const PRELOAD_RETRY_MIN_SECONDS: f64 = 3.0;
+
+#[derive(Debug, PartialEq, Eq)]
+enum PreloadRetry {
+    Now,
+    Wait,
+    Skip,
+}
+
+/// Transient failures can succeed on a second attempt; identity rejections,
+/// missing sources and local failures cannot.
+fn preload_failure_is_transient(error: &str) -> bool {
+    use burrata_core::playback_failure::FailureCategory::*;
+    matches!(
+        burrata_core::playback_failure::classify(error).category,
+        Timeout | Network | RateLimited | SourceAccess
+    )
+}
+
+/// `remaining` is playback time left (None when unknown); `until_handoff` is
+/// the time left before the preparation deadline.
+fn preload_retry_decision(remaining: Option<f64>, until_handoff: f64) -> PreloadRetry {
+    if until_handoff < PRELOAD_RETRY_MIN_SECONDS {
+        return PreloadRetry::Skip;
+    }
+    match remaining {
+        Some(remaining) if remaining > PRELOAD_RETRY_REMAINING_SECONDS => PreloadRetry::Wait,
+        _ => PreloadRetry::Now,
+    }
+}
+
 fn configured_preparation_window_seconds() -> f64 {
     #[cfg(debug_assertions)]
     {
@@ -5063,8 +5097,7 @@ impl PlaybackService {
                         // nothing left to resolve; settle it like a natural end.
                         // A paused restore onto a live radio entry must not
                         // connect to the stream: stay stopped until played.
-                        let finished =
-                            settle_restored_track_end(s) || defer_paused_radio_restore(s, paused);
+                        let finished = restore_needs_no_resolution(s, paused);
                         if !finished {
                             begin_operation(
                                 s,
@@ -7288,12 +7321,60 @@ impl PlaybackService {
                 &service.inner.store,
                 &service.inner.acquisition,
                 &track,
-                candidate,
+                candidate.clone(),
                 cancel.clone(),
-                operation_id,
+                operation_id.clone(),
                 preparation,
             )
             .await;
+            // One position-triggered retry of a transient scheduled failure,
+            // inside the original handoff deadline and owner.
+            if let (Err(error), PreloadResolution::Scheduled { .. }) = (&resolved, preparation) {
+                if preload_failure_is_transient(error) {
+                    let mut retry = false;
+                    loop {
+                        let remaining = {
+                            let state = service.inner.state.lock().unwrap();
+                            if !preload_preparation_is_current(&state, &owner)
+                                || state.manual_fade.is_some()
+                            {
+                                break;
+                            }
+                            (state.duration.is_finite() && state.duration > 0.)
+                                .then(|| state.duration - state.position)
+                        };
+                        let until = handoff
+                            .saturating_duration_since(tokio::time::Instant::now())
+                            .as_secs_f64();
+                        match preload_retry_decision(remaining, until) {
+                            PreloadRetry::Now => {
+                                retry = true;
+                                break;
+                            }
+                            PreloadRetry::Skip => break,
+                            PreloadRetry::Wait => {}
+                        }
+                        tokio::select! {
+                            biased;
+                            _ = burrata_providers::playback_sources::wait_for_cancellation(cancel.clone()) => break,
+                            changed = updates.changed() => { if changed.is_err() { break; } },
+                        }
+                    }
+                    if retry {
+                        trace.event("next_preparation_retry", "other", json!({}));
+                        resolved = burrata_providers::playback_sources::resolve_for_preload_until(
+                            &service.inner.store,
+                            &service.inner.acquisition,
+                            &track,
+                            candidate,
+                            cancel.clone(),
+                            format!("{operation_id}:retry"),
+                            preparation,
+                        )
+                        .await;
+                    }
+                }
+            }
             let resolved_ok = resolved.is_ok();
             let failure_reason = resolved.as_ref().err().map(|error| {
                 crate::failure_text::safe_failure_text(
@@ -9334,6 +9415,12 @@ fn defer_paused_radio_restore(state: &mut State, paused: bool) -> bool {
     true
 }
 
+/// True when a just-restored queue snapshot must not resolve anything: the
+/// track was captured at its end, or a paused restore lands on live radio.
+fn restore_needs_no_resolution(state: &mut State, paused: bool) -> bool {
+    settle_restored_track_end(state) || defer_paused_radio_restore(state, paused)
+}
+
 fn settle_restored_track_end(state: &mut State) -> bool {
     let duration = state.track().and_then(|track| match &track.playback_range {
         Some(range) => Some(range.end_time - range.start_time),
@@ -11047,6 +11134,23 @@ fn set_queue_shuffle(state: &mut State, enabled: bool) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn preload_retry_waits_for_ten_seconds_remaining_and_skips_without_budget() {
+        assert_eq!(preload_retry_decision(Some(25.0), 25.0), PreloadRetry::Wait);
+        assert_eq!(preload_retry_decision(Some(10.0), 10.0), PreloadRetry::Now);
+        assert_eq!(preload_retry_decision(Some(9.0), 9.0), PreloadRetry::Now);
+        assert_eq!(preload_retry_decision(None, 20.0), PreloadRetry::Now);
+        assert_eq!(preload_retry_decision(Some(2.5), 2.5), PreloadRetry::Skip);
+        assert_eq!(preload_retry_decision(Some(25.0), 1.0), PreloadRetry::Skip);
+    }
+
+    #[test]
+    fn only_transient_preload_failures_are_retried() {
+        assert!(preload_failure_is_transient("Audio lookup timed out"));
+        assert!(!preload_failure_is_transient("Cancelled"));
+        assert!(!preload_failure_is_transient("Verified source identity mismatch"));
+    }
+
     #[test]
     fn seeks_far_past_the_end_are_refused_but_estimate_slack_is_allowed() {
         assert!(super::seek_clearly_past_end(235., 9999.));
@@ -16291,6 +16395,48 @@ mod tests {
         assert_eq!(state.status, "ended");
         assert!(state.natural_queue_end);
         assert_eq!(state.position, 0.);
+    }
+
+    #[test]
+    fn restore_command_decision_settles_end_of_queue_and_paused_radio_without_resolution() {
+        // End-of-track snapshot restored with resume=true (the command path).
+        let mut state = State::default();
+        replace_play_queue(
+            &mut state,
+            vec![Track {
+                id: "a".into(),
+                duration_seconds: Some(120.),
+                ..Default::default()
+            }],
+            0,
+        );
+        state.position = 119.8;
+        let id = take_queue_snapshot(&mut state).unwrap()["snapshotId"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        state.position = 3.;
+        let (_, paused) = restore_queue_snapshot_state(&mut state, &id, Some(true)).unwrap();
+        assert!(restore_needs_no_resolution(&mut state, paused));
+        assert_eq!(state.status, "ended");
+        // A mid-track paused restore still resolves.
+        let mut mid = State::default();
+        replace_play_queue(
+            &mut mid,
+            vec![Track {
+                id: "b".into(),
+                duration_seconds: Some(120.),
+                ..Default::default()
+            }],
+            0,
+        );
+        mid.position = 30.;
+        let id = take_queue_snapshot(&mut mid).unwrap()["snapshotId"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let (_, paused) = restore_queue_snapshot_state(&mut mid, &id, Some(false)).unwrap();
+        assert!(!restore_needs_no_resolution(&mut mid, paused));
     }
 
     #[test]

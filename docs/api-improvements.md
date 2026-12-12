@@ -39,6 +39,9 @@ Format: `- [area] problem → proposed fix (found by, date)`
 - [cli/lifecycle] no graceful-quit command; installers must SIGTERM the AppImage processes by command-line pattern → add `burrata-cli quit` (idle-gated, `--when-idle`) that stops playback state cleanly and exits (devloop agent, 2026-12-11)
 - [cli/status] "is anything playing or about to" needs interpreting `status` strings (playing/loading/buffering) → document the status enum and add a boolean `busy` (devloop agent, 2026-12-11)
 
+- [playback diagnostics] Direct-route misses, the new `album_crosswalk_skipped` and `next_preparation_retry` trace events, and the BgUtils "still starting" outcome are only visible in raw traces → expose per-request resolver decisions (direct miss, crosswalk skipped, preparation retry) in the playback snapshot / MCP `playback_state` diagnostics (found by claude playback-fixes, 2026-12-11)
+- [playback/restore] `restore_queue_snapshot` with `resume:false` still resolves non-radio rows (only live radio is deferred) → add an explicit `loadOnPlay` option or defer all explicit-paused restores in the command and CLI (found by claude playback-fixes, 2026-12-11)
+- [youtube support] No MCP/CLI call to warm or inspect the BgUtils helper (state, last readiness failure category) → add a `youtube_support_status`/`warm` tool (found by claude playback-fixes, 2026-12-11)
 
 ## Done
 - [web] add_to_collection / append_playlist_entries / bookmarks / radio / slskd / track files / loudness / waveform / lyrics / YouTube support / membership / album note summaries mapped on the web; new tools notes_album_summaries, get_library_track_membership, append_playlist_entries (web-parity agent, 2026-12-11, commit pending)
