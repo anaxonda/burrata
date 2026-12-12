@@ -238,7 +238,7 @@ describe("command to tool table", () => {
     expect(missing.every((command) => !supportsOnWeb(command))).toBe(true);
     expect(new Set(CORE_COMMANDS).size).toBe(CORE_COMMANDS.length);
     expect(missing).toEqual([
-      "get_cached_track_album", "search_tracks", "enrich_search_result", "prepare_search_result_sources", "poll_radio_station",
+      "search_tracks", "enrich_search_result", "prepare_search_result_sources", "poll_radio_station",
     ].sort((a, b) => CORE_COMMANDS.indexOf(a) - CORE_COMMANDS.indexOf(b)));
   });
 
@@ -303,6 +303,13 @@ describe("web parity: every UI command is supported on the web or explicitly des
 });
 
 describe("web parity adapters", () => {
+  it("sends only server identities for album resolution and artist corroboration", () => {
+    const track = { id: "listing", localPath: "/private", provenance: { albumBrowseId: "forged" } };
+    expect(toolFor("resolve_track_album")!.args!({ track, spotifyOnly: true })).toEqual({ trackId: "listing", spotifyOnly: true });
+    const seed = { artist, catalog: { externalUrls: ["https://example.test/forged"] } };
+    expect(toolFor("catalog_artist_corroborate")!.args!({ seed, provider: "discogs" })).toEqual({ seed: { artist }, provider: "discogs" });
+  });
+
   it("names the shown track for the lyrics tools and drops the app's file path and detection claim", () => {
     const sent = toolFor("get_current_track_lyrics")!.args!(PARITY_UI_REQUESTS.get_current_track_lyrics);
     expect(sent).toEqual({
@@ -319,6 +326,7 @@ describe("web parity adapters", () => {
   it("unwraps results the UI reads as plain values", () => {
     expect(toolFor("add_radio_station")!.result!({ stations: [{ id: "s" }] })).toEqual([{ id: "s" }]);
     expect(toolFor("delete_track_bookmark")!.result!({ id: "b", deleted: true })).toBe(true);
+    expect(toolFor("save_connections")!.args!(PARITY_UI_REQUESTS.save_connections)).toEqual({ settings: { slskd: { downloadSubfolder: "test/albums" } } });
     expect(toolFor("start_slskd_search")!.result!({ searchId: "s1" })).toEqual({ id: "s1" });
     expect(toolFor("get_chart_memberships")!.result!({ memberships: [{ chart: "x" }] })).toEqual([{ chart: "x" }]);
     expect(toolFor("get_local_waveform_analysis")!.result!({ cached: false })).toBeNull();
@@ -331,6 +339,11 @@ describe("web parity adapters", () => {
     expect(toolFor("add_to_collection")!.args!(PARITY_UI_REQUESTS.add_to_collection)).toEqual({ playlistId: "c1", trackIds: ["t1", "t2"] });
     expect(toolFor("get_song_radio")!.args!(PARITY_UI_REQUESTS.get_song_radio)).toMatchObject({ trackId: "t1", limit: 25 });
     expect(toolFor("get_song_radio")!.args!(PARITY_UI_REQUESTS.get_song_radio)).not.toHaveProperty("persist");
+  });
+
+  it("keys directory files by their root-relative path", () => {
+    const result = toolFor("browse_directory_browser")!.result!({ files: [{ relativePath: "a.flac" }, { relativePath: "b/c.flac" }] });
+    expect(result).toEqual({ files: [{ relativePath: "a.flac", path: "a.flac" }, { relativePath: "b/c.flac", path: "b/c.flac" }] });
   });
 
   it("keeps destructive local-only tools off the web", () => {

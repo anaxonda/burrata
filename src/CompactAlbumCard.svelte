@@ -115,4 +115,5 @@
   .release-menu-content :global(a) { padding:.45rem; color:inherit; }
   .release-menu summary:focus-visible,.album-title:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
   .expanded-tracks { min-width:0; }
+  @media (max-width:699px) { .release-menu summary { min-width:44px; min-height:44px; } }
 </style>

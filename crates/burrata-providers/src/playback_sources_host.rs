@@ -20,6 +20,17 @@ use tokio::sync::watch;
 /// A Subsonic or Jellyfin server as the resolver sees it.
 #[async_trait]
 pub trait MediaServerPlayback: Send + Sync {
+    /// Reopen this service's own resolved lease, checking the active account.
+    async fn open_lease(
+        &self,
+        input: &str,
+        range: Option<&str>,
+    ) -> Result<reqwest::Response, String>;
+    /// Keep the lease for `input` from being evicted until the returned guard
+    /// is dropped: a long sequential conversion makes no new request.
+    fn pin_lease(&self, _input: &str) -> Option<Box<dyn std::any::Any + Send + Sync>> {
+        None
+    }
     fn fallback_track(&self, track: &Track) -> Option<Track>;
     async fn resolve(&self, track: &Track, settings: &Settings) -> Result<ResolvedSource, String>;
 }

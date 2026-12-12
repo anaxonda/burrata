@@ -519,7 +519,11 @@ struct ActiveJob {
 }
 
 #[derive(Default)]
-pub struct OrganizeJobs(StdMutex<Option<ActiveJob>>);
+pub struct OrganizeJobs(
+    StdMutex<Option<ActiveJob>>,
+    StdMutex<Option<tokio::task::JoinHandle<()>>>,
+    AtomicBool,
+);
 
 impl OrganizeJobs {
     fn update(&self, f: impl FnOnce(&mut OrganizeProgress)) {
@@ -587,6 +591,10 @@ impl OrganizeJobs {
         selection: Option<Vec<DownloadMoveRequest>>,
         undo: bool,
     ) -> Result<OrganizeProgress, String> {
+        let mut worker = self.1.lock().map_err(|e| e.to_string())?;
+        if self.2.load(Ordering::Acquire) {
+            return Err("Organization is stopping".into());
+        }
         let jobs = self.clone();
         let cancel = Arc::new(AtomicBool::new(false));
         let progress = OrganizeProgress {
@@ -610,7 +618,7 @@ impl OrganizeJobs {
             });
         }
         let id = progress.id;
-        tokio::spawn(async move {
+        *worker = Some(tokio::spawn(async move {
             if let Err(error) = run_batch(&host, &jobs, &cancel, id, selection, undo).await {
                 jobs.update(|progress| progress.issues.push(error));
             }
@@ -618,8 +626,19 @@ impl OrganizeJobs {
                 progress.cancelled = cancel.load(Ordering::Acquire);
                 progress.running = false;
             });
-        });
+        }));
         Ok(progress)
+    }
+
+    pub async fn shutdown(&self) {
+        self.2.store(true, Ordering::Release);
+        let worker = self.1.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(active) = self.0.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+            active.cancel.store(true, Ordering::Release);
+        }
+        if let Some(worker) = worker {
+            let _ = worker.await;
+        }
     }
 
     /// Progress of the latest batch.

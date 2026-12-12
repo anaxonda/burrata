@@ -11,8 +11,26 @@ export interface ShareClient {
 export interface ShareStatus {
   running: boolean;
   enabled?: boolean;
+  offSavePending?: boolean;
+  guestOpen?: boolean;
+  guestOpenUntil?: number | null;
   port?: number;
   configuredPort?: number;
+  /** The user picked the port under Advanced (else it is chosen automatically). */
+  portChosen?: boolean;
+  /** Party guest links over plain HTTP on the local network are switched on. */
+  plainHttpEnabled?: boolean;
+  plainHttp?: {
+    /** Guests are given a plain-HTTP link (running, with an address phones can open). */
+    enabled?: boolean;
+    running?: boolean;
+    url?: string | null;
+    port?: number | null;
+    /** The guest listener could not start (for example every port was busy). */
+    error?: string | null;
+    /** Why it runs without a guest link (no local network address). */
+    reason?: string | null;
+  };
   url?: string | null;
   urls?: string[];
   fingerprint?: string;
@@ -33,12 +51,55 @@ export interface ShareInvite {
   /** Unix seconds when the link stops working. */
   expiresAt: number;
   singleUse: boolean;
+  networkWide?: boolean;
+  guestOpenUntil?: number | null;
   url: string | null;
   link: string | null;
   appLink: string | null;
   fingerprint: string;
   qrSvg: string | null;
   appQrSvg: string | null;
+}
+
+/** The ports offered under Advanced; anything else is "Custom…". */
+export const PORT_CHOICES = [8787, 8443, 9443, 8080] as const;
+
+/**
+ * The one line the default Share view may show, or null when nothing needs
+ * doing. It follows the server's own certificate state, never a stale one.
+ */
+export function shareStatusLine(status: ShareStatus): string | null {
+  if (!status.running) return null;
+  const tls = status.tls;
+  switch (tls?.state) {
+    case "pending":
+      return "Preparing the HTTPS certificate…";
+    case "needsTrust":
+      return "One step needed: trust this server's certificate once on each device you pair.";
+    case "unavailable":
+      return tls.message ?? "No browser certificate is available. Burrata apps can still pair.";
+    default:
+      return null;
+  }
+}
+
+/**
+ * A plain-HTTP guest link that was asked for but cannot be given, and why;
+ * null when it works or was not asked for. Party links then use HTTPS.
+ */
+export function plainHttpLine(status: ShareStatus): string | null {
+  if (!status.running || status.plainHttpEnabled === false) return null;
+  const plain = status.plainHttp;
+  if (plain?.error) return `${plain.error}. Guest links use HTTPS.`;
+  if (plain?.enabled === false && plain.reason) return `${plain.reason.charAt(0).toUpperCase()}${plain.reason.slice(1)}.`;
+  return null;
+}
+
+/** The first bytes of a certificate fingerprint ("SHA256:AB:CD:..."), for comparing by eye. */
+export function shortFingerprint(fingerprint: string | undefined | null): string {
+  const hex = (fingerprint ?? "").replace(/^SHA256:/i, "");
+  const parts = hex.split(":").filter(Boolean);
+  return parts.length > 6 ? `${parts.slice(0, 6).join(":")}…` : parts.join(":");
 }
 
 export type ShareIndicatorState = "off" | "sharing" | "party";

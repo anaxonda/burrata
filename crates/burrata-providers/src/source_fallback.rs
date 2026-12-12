@@ -273,7 +273,7 @@ fn explicit_candidate_version_conflict(candidate: &Candidate) -> bool {
     })
 }
 
-fn verified_channel_matches_saved_artist(track: &Track, candidate: &Candidate) -> bool {
+pub(crate) fn verified_channel_matches_saved_artist(track: &Track, candidate: &Candidate) -> bool {
     let Some(metadata) = candidate.source_metadata.as_ref() else {
         return false;
     };

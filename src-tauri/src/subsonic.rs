@@ -39,7 +39,12 @@ const ALBUM_PAGE: usize = 250;
 const SONG_PAGE: usize = 250;
 const MAX_ALBUMS: usize = 40_000;
 const AUDIO_LEASE_TTL: Duration = Duration::from_secs(12 * 60 * 60);
+/// Idle leases kept for reuse. Leases that are open or were used recently are
+/// never evicted for a newer one (a busy shared queue must not break a seek on
+/// the desktop's own track); only [`MAX_LIVE_LEASES`] bounds those.
 const MAX_LEASES: usize = 64;
+const MAX_LIVE_LEASES: usize = 512;
+const LEASE_GRACE: Duration = Duration::from_secs(10 * 60);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Protocol {
@@ -239,6 +244,81 @@ struct Lease {
     issued: Instant,
     account: String,
     id: String,
+    used: Arc<Mutex<Instant>>,
+    /// Open response bodies; a lease with any is pinned.
+    open: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl Lease {
+    fn new(account: &str, id: String) -> Self {
+        let now = Instant::now();
+        Self {
+            issued: now,
+            account: account.into(),
+            id,
+            used: Arc::new(Mutex::new(now)),
+            open: Arc::default(),
+        }
+    }
+
+    fn touch(&self) {
+        if let Ok(mut used) = self.used.lock() {
+            *used = Instant::now();
+        }
+    }
+
+    fn idle_for(&self) -> Option<Duration> {
+        (self.open.load(Ordering::SeqCst) == 0)
+            .then(|| self.used.lock().map_or(Duration::ZERO, |u| u.elapsed()))
+    }
+}
+
+/// Held by a response body: keeps its lease pinned until the body is dropped.
+struct LeaseOpen(Arc<std::sync::atomic::AtomicUsize>, Lease);
+
+impl LeaseOpen {
+    fn new(lease: &Lease) -> Self {
+        lease.open.fetch_add(1, Ordering::SeqCst);
+        Self(lease.open.clone(), lease.clone())
+    }
+}
+
+impl Drop for LeaseOpen {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+        self.1.touch();
+    }
+}
+
+/// Insert `lease`, evicting only idle ones beyond [`MAX_LEASES`]: the longest
+/// idle first, and nothing used within [`LEASE_GRACE`] unless the hard bound
+/// of [`MAX_LIVE_LEASES`] would otherwise be exceeded.
+/// Refused (and nothing inserted) when every one of [`MAX_LIVE_LEASES`] is
+/// open or pinned.
+fn admit_lease(
+    leases: &mut HashMap<String, Lease>,
+    token: String,
+    lease: Lease,
+) -> Result<(), &'static str> {
+    leases.retain(|_, lease| lease.issued.elapsed() < AUDIO_LEASE_TTL);
+    while leases.len() >= MAX_LEASES {
+        let hard = leases.len() >= MAX_LIVE_LEASES;
+        let victim = leases
+            .iter()
+            .filter_map(|(key, lease)| lease.idle_for().map(|idle| (key, idle)))
+            .filter(|(_, idle)| hard || *idle >= LEASE_GRACE)
+            .max_by_key(|(_, idle)| *idle)
+            .map(|(key, _)| key.clone());
+        match victim {
+            Some(key) => leases.remove(&key),
+            None => break,
+        };
+    }
+    if leases.len() >= MAX_LIVE_LEASES {
+        return Err("Too many audio streams are open; try again shortly");
+    }
+    leases.insert(token, lease);
+    Ok(())
 }
 
 pub(crate) struct Service {
@@ -1045,26 +1125,14 @@ impl Service {
             .leases
             .lock()
             .map_err(|_| format!("The {} audio bridge is unavailable", self.protocol.label()))?;
-        leases.retain(|_, lease| lease.issued.elapsed() < AUDIO_LEASE_TTL);
-        if leases.len() >= MAX_LEASES {
-            if let Some(oldest) = leases
-                .iter()
-                .min_by_key(|(_, lease)| lease.issued)
-                .map(|(key, _)| key.clone())
-            {
-                leases.remove(&oldest);
-            }
-        }
-        leases.insert(
-            token.clone(),
-            Lease {
-                issued: Instant::now(),
-                account: account.into(),
-                id,
-            },
-        );
+        admit_lease(&mut leases, token.clone(), Lease::new(account, id)).map_err(|reason| {
+            format!(
+                "The {} audio bridge is busy: {reason}",
+                self.protocol.label()
+            )
+        })?;
         Ok(ResolvedSource {
-            origin: ResolvedSourceOrigin::Existing,
+            origin: ResolvedSourceOrigin::MediaServer,
             source: AudioSource {
                 input: format!("{base}/{}/{token}", self.protocol.bridge_route()),
                 ffmpeg: crate::tools::executable(&settings.ffmpeg_path, "ffmpeg"),
@@ -1284,6 +1352,79 @@ fn empty(status: StatusCode) -> Response<Body> {
     response
 }
 
+impl Service {
+    pub(crate) async fn open_resolved_lease(
+        &self,
+        input: &str,
+        range: Option<&str>,
+    ) -> Result<reqwest::Response, String> {
+        // A conversion issues several Range requests: each refreshes the lease.
+        let base = self.bridge_base.get().ok_or("Audio bridge unavailable")?;
+        let prefix = format!("{base}/{}/", self.protocol.bridge_route());
+        let token = input.strip_prefix(&prefix).ok_or("Unknown audio lease")?;
+        let range = range
+            .map(HeaderValue::from_str)
+            .transpose()
+            .map_err(|_| "Invalid audio range")?;
+        self.open_audio(token, range)
+            .await
+            .map(|(response, _)| response)
+            .map_err(|_| "Audio lease unavailable".into())
+    }
+
+    /// Pin the lease behind `input` for as long as the guard lives.
+    pub(crate) fn pin_resolved_lease(
+        &self,
+        input: &str,
+    ) -> Option<Box<dyn std::any::Any + Send + Sync>> {
+        let base = self.bridge_base.get()?;
+        let prefix = format!("{base}/{}/", self.protocol.bridge_route());
+        let token = input.strip_prefix(&prefix)?;
+        let lease = self.leases.lock().ok()?.get(token).cloned()?;
+        lease.touch();
+        Some(Box::new(LeaseOpen::new(&lease)))
+    }
+
+    async fn open_audio(
+        &self,
+        token: &str,
+        range: Option<HeaderValue>,
+    ) -> Result<(reqwest::Response, LeaseOpen), StatusCode> {
+        let lease = self
+            .leases
+            .lock()
+            .ok()
+            .and_then(|leases| leases.get(token).cloned())
+            .filter(|lease| lease.issued.elapsed() < AUDIO_LEASE_TTL);
+        let Some(lease) = lease else {
+            return Err(StatusCode::NOT_FOUND);
+        };
+        lease.touch();
+        let open = LeaseOpen::new(&lease);
+        let Ok(config) = self.account_config() else {
+            return Err(StatusCode::NOT_FOUND);
+        };
+        if config.account() != lease.account {
+            return Err(StatusCode::NOT_FOUND);
+        }
+        let Ok(client) = self.client(&config).await else {
+            return Err(StatusCode::BAD_GATEWAY);
+        };
+        let Ok(upstream) = client.stream(&lease.id, range).await else {
+            return Err(StatusCode::BAD_GATEWAY);
+        };
+        if self.check_current_account(&lease.account).is_err()
+            || !self
+                .leases
+                .lock()
+                .is_ok_and(|leases| leases.contains_key(token))
+        {
+            return Err(StatusCode::NOT_FOUND);
+        }
+        Ok((upstream, open))
+    }
+}
+
 async fn audio(
     State(service): State<Arc<Service>>,
     AxumPath(token): AxumPath<String>,
@@ -1296,36 +1437,13 @@ async fn audio(
     {
         return empty(StatusCode::NOT_FOUND);
     }
-    let lease = service
-        .leases
-        .lock()
-        .ok()
-        .and_then(|leases| leases.get(&token).cloned())
-        .filter(|lease| lease.issued.elapsed() < AUDIO_LEASE_TTL);
-    let Some(lease) = lease else {
-        return empty(StatusCode::NOT_FOUND);
-    };
-    let Ok(config) = service.account_config() else {
-        return empty(StatusCode::NOT_FOUND);
-    };
-    if config.account() != lease.account {
-        return empty(StatusCode::NOT_FOUND);
-    }
-    let Ok(client) = service.client(&config).await else {
-        return empty(StatusCode::BAD_GATEWAY);
-    };
-    let range = headers.get(header::RANGE).cloned();
-    let Ok(upstream) = client.stream(&lease.id, range).await else {
-        return empty(StatusCode::BAD_GATEWAY);
-    };
-    if service.check_current_account(&lease.account).is_err()
-        || !service
-            .leases
-            .lock()
-            .is_ok_and(|leases| leases.contains_key(&token))
+    let (upstream, open) = match service
+        .open_audio(&token, headers.get(header::RANGE).cloned())
+        .await
     {
-        return empty(StatusCode::NOT_FOUND);
-    }
+        Ok(opened) => opened,
+        Err(status) => return empty(status),
+    };
     let status = upstream.status();
     if status == StatusCode::RANGE_NOT_SATISFIABLE {
         let mut response = empty(status);
@@ -1354,10 +1472,15 @@ async fn audio(
     let body = if method == Method::HEAD {
         Body::empty()
     } else {
+        // The lease stays pinned for as long as the player holds this body.
         Body::from_stream(
             upstream
                 .bytes_stream()
-                .map_err(|_| std::io::Error::other("Music server stream interrupted")),
+                .map_err(|_| std::io::Error::other("Music server stream interrupted"))
+                .map(move |chunk| {
+                    let _ = &open;
+                    chunk
+                }),
         )
     };
     let mut response = Response::new(body);
@@ -1376,6 +1499,186 @@ mod jellyfin_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_busy_shared_queue_never_evicts_an_open_or_recent_desktop_lease() {
+        let aged = |lease: &Lease, by: Duration| {
+            *lease.used.lock().unwrap() = Instant::now().checked_sub(by).unwrap();
+        };
+        let mut leases = HashMap::new();
+        let desktop = Lease::new("acct", "desktop".into());
+        let open = LeaseOpen::new(&desktop);
+        aged(&desktop, Duration::from_secs(3600));
+        leases.insert("desktop".to_string(), desktop.clone());
+        // 200 newer resolutions from a shared queue: the open lease stays.
+        for n in 0..200 {
+            let _ = admit_lease(
+                &mut leases,
+                format!("q{n}"),
+                Lease::new("acct", n.to_string()),
+            );
+        }
+        assert!(leases.contains_key("desktop"), "an open lease was evicted");
+        // Closing refreshes it, so a seek soon after is still served.
+        drop(open);
+        for n in 200..400 {
+            let _ = admit_lease(
+                &mut leases,
+                format!("q{n}"),
+                Lease::new("acct", n.to_string()),
+            );
+        }
+        assert!(leases.contains_key("desktop"), "a recent lease was evicted");
+        // Idle past the grace period it is the first to go, and the total
+        // stays bounded however busy the queue is.
+        aged(&desktop, LEASE_GRACE + Duration::from_secs(1));
+        admit_lease(
+            &mut leases,
+            "late".into(),
+            Lease::new("acct", "late".into()),
+        )
+        .unwrap();
+        assert!(!leases.contains_key("desktop"));
+        for n in 400..2000 {
+            let _ = admit_lease(
+                &mut leases,
+                format!("q{n}"),
+                Lease::new("acct", n.to_string()),
+            );
+        }
+        assert!(leases.len() <= MAX_LIVE_LEASES);
+    }
+
+    #[test]
+    fn when_every_lease_is_pinned_a_new_one_is_refused_not_added() {
+        let mut leases = HashMap::new();
+        let mut pins = Vec::new();
+        for n in 0..MAX_LIVE_LEASES {
+            let lease = Lease::new("acct", n.to_string());
+            pins.push(LeaseOpen::new(&lease));
+            admit_lease(&mut leases, format!("p{n}"), lease).unwrap();
+        }
+        let refused = admit_lease(&mut leases, "extra".into(), Lease::new("acct", "x".into()));
+        assert!(refused.is_err());
+        assert_eq!(leases.len(), MAX_LIVE_LEASES);
+        assert!(!leases.contains_key("extra"));
+        // Once one is released there is room again.
+        pins.pop();
+        admit_lease(&mut leases, "extra".into(), Lease::new("acct", "x".into())).unwrap();
+        assert!(leases.len() <= MAX_LIVE_LEASES);
+    }
+
+    #[test]
+    fn a_pinned_conversion_lease_survives_a_flood_of_new_leases() {
+        let mut leases = HashMap::new();
+        let conversion = Lease::new("acct", "long".into());
+        *conversion.used.lock().unwrap() = Instant::now()
+            .checked_sub(LEASE_GRACE + Duration::from_secs(60))
+            .unwrap();
+        leases.insert("long".to_string(), conversion.clone());
+        let pin = LeaseOpen::new(&conversion);
+        for n in 0..300 {
+            let _ = admit_lease(
+                &mut leases,
+                format!("n{n}"),
+                Lease::new("acct", n.to_string()),
+            );
+        }
+        assert!(
+            leases.contains_key("long"),
+            "a pinned conversion lease was evicted"
+        );
+        drop(pin);
+    }
+
+    #[tokio::test]
+    async fn network_share_reopens_only_current_server_leases_with_ranges() {
+        use axum::{routing::post, Json};
+        use burrata_providers::playback_sources_host::MediaServerPlayback;
+        const ID: &str = "12345678123456781234567812345678";
+        async fn audio(headers: HeaderMap) -> impl axum::response::IntoResponse {
+            let probe = headers[header::RANGE] == "bytes=0-1";
+            (
+                StatusCode::PARTIAL_CONTENT,
+                [
+                    (header::CONTENT_TYPE, "audio/mpeg"),
+                    (
+                        header::CONTENT_RANGE,
+                        if probe { "bytes 0-1/4" } else { "bytes 2-3/4" },
+                    ),
+                ],
+                if probe { "ab" } else { "cd" },
+            )
+        }
+        let app = Router::new()
+            .route("/rest/ping.view", get(|| async { Json(json!({"subsonic-response":{"status":"ok"}})) }))
+            .route("/rest/getSong.view", get(|| async { Json(json!({"subsonic-response":{"status":"ok","song":{"id":ID,"title":"Title"}}})) }))
+            .route("/rest/stream.view", get(audio))
+            .route("/Users/AuthenticateByName", post(|| async { Json(json!({"User":{"Id":ID},"AccessToken":"example-test"})) }))
+            .route("/Items/{id}", get(|| async { Json(json!({"Id":ID,"Type":"Audio","Name":"Title"})) }))
+            .route("/Audio/{id}/stream", get(audio));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let dir = tempfile::tempdir().unwrap();
+        let store =
+            Arc::new(crate::storage_open::open_store(&dir.path().join("library.sqlite")).unwrap());
+        for (protocol, host) in [
+            (Protocol::Subsonic, "localhost"),
+            (Protocol::Jellyfin, "127.0.0.1"),
+        ] {
+            let endpoint = format!("http://{host}:{port}");
+            let client = ServerClient::connect(
+                protocol,
+                &endpoint,
+                "listener",
+                "example-test".into(),
+                "example",
+            )
+            .await
+            .unwrap();
+            let config = Configuration {
+                endpoint,
+                username: "listener".into(),
+                visible: true,
+                allow_fallback: false,
+                authenticated_account: match &client {
+                    ServerClient::Jellyfin(c) => Some(c.account_identity().to_owned()),
+                    _ => None,
+                },
+            };
+            store
+                .set_json_preference(protocol.preference(), &json!(config))
+                .unwrap();
+            let service = Service::new_for(store.clone(), dir.path(), protocol);
+            service.set_base_url("http://127.0.0.1:1".into());
+            let account = config.account();
+            *service.configured_client.lock().await = Some((account.clone(), client));
+            let track = server_track(
+                protocol.provider(),
+                &account,
+                &Song {
+                    id: ID.into(),
+                    title: "Title".into(),
+                    ..Default::default()
+                },
+            );
+            let lease = service
+                .resolve(&track, &store.settings().unwrap())
+                .await
+                .unwrap();
+            assert_eq!(lease.origin, ResolvedSourceOrigin::MediaServer);
+            let url = lease.source.input;
+            let response = service.open_lease(&url, Some("bytes=2-3")).await.unwrap();
+            assert_eq!(response.status(), StatusCode::PARTIAL_CONTENT);
+            assert_eq!(response.bytes().await.unwrap().as_ref(), b"cd");
+            store
+                .set_json_preference(protocol.preference(), &json!(null))
+                .unwrap();
+            assert!(service.open_lease(&url, None).await.is_err());
+        }
+        server.abort();
+    }
 
     #[tokio::test]
     async fn open_subsonic_catalog_advances_by_wire_rows_across_short_pages() {

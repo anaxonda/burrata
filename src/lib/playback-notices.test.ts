@@ -2,10 +2,13 @@ import { describe, expect, it } from "vitest";
 import { failureNeedsYtDlpUpdate, plainSkipMessage, playAnywayDescription, playAnywayOffer, failureOffersAnotherSource, YOUTUBE_SUPPORT_OUTDATED } from "./playback-notices";
 
 describe("choose another source", () => {
-  it("is offered for timeouts and source access failures only", () => {
+  it("offers source choice after transport and recording verification failures", () => {
     expect(failureOffersAnotherSource("Playback startup timed out")).toBe(true);
     expect(failureOffersAnotherSource("YouTube refused the audio stream (HTTP 403)")).toBe(true);
     expect(failureOffersAnotherSource("No matching audio source was found")).toBe(false);
+    expect(failureOffersAnotherSource("Only matching result was a preview. Choose a full recording.")).toBe(true);
+    expect(failureOffersAnotherSource("YouTube recording unconfirmed. Missing fresh verified artist channel. SoundCloud audio is DRM protected.")).toBe(true);
+    expect(failureOffersAnotherSource("Audio stream tail check timed out")).toBe(true);
     expect(failureOffersAnotherSource("")).toBe(false);
     expect(failureOffersAnotherSource(null)).toBe(false);
   });

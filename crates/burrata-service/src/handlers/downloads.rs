@@ -143,7 +143,19 @@ pub(super) fn call<'a>(
                 let limit = usize_arg(&a, "limit", MAX_PAGE)?.unwrap_or(25).max(1);
                 let all = ctx.store.list_jobs().map_err(CommandError::failed)?;
                 let total = all.len();
-                json!({"items":all.into_iter().skip(offset).take(limit).map(safe_job).collect::<Vec<_>>(),"offset":offset,"limit":limit,"total":total,"hasMore":offset.saturating_add(limit)<total})
+                let mut items = Vec::new();
+                for job in all.into_iter().skip(offset).take(limit) {
+                    let review = ctx
+                        .store
+                        .transfer_review(&job.id)
+                        .map_err(CommandError::failed)?;
+                    let mut item = safe_job(job);
+                    if !review.is_empty() {
+                        item["transfers"] = json!(review);
+                    }
+                    items.push(item);
+                }
+                json!({"items":items,"offset":offset,"limit":limit,"total":total,"hasMore":offset.saturating_add(limit)<total})
             }
             "retry_download" => {
                 let job_id = str_arg(&a, "jobId", 300)?;

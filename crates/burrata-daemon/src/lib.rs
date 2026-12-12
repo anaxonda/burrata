@@ -13,13 +13,16 @@ pub mod backups;
 pub mod ca;
 pub mod chain;
 pub mod credential_file;
+pub mod credential_keystore;
 pub mod discovery;
 pub mod dns;
 pub mod embedded;
 pub mod hooks;
 pub mod hosts;
 pub mod http;
+pub mod net_policy;
 pub mod party;
+pub mod plain_http;
 pub mod playback;
 pub mod remote;
 pub mod remote_http;
@@ -74,6 +77,13 @@ pub struct DaemonConfig {
     /// Construct the native playback engine (cheap; the audio device is only
     /// opened when something plays).
     pub start_playback: bool,
+    /// Resolve browser streams through the direct YouTube route first (see `stream`).
+    pub direct_youtube_streams: bool,
+    /// The label for this host when the UI runs on the same device (Android: "This phone").
+    pub own_device_label: Option<String>,
+    /// Let the owner switch the LAN listener on and off at runtime (`set_network_share`),
+    /// as the Android app does. Off by default; `listen`/`allow_network` stay the static route.
+    pub share_toggle: bool,
     /// Offer this machine's speakers to clients as an output target
     /// (`--no-speakers`, config `speakers: false` turn it off). Needs
     /// `start_playback` and an audio output device. Turning it off also
@@ -113,6 +123,9 @@ impl DaemonConfig {
             remote_manage: false,
             tls_sans: Vec::new(),
             start_playback: true,
+            direct_youtube_streams: false,
+            own_device_label: None,
+            share_toggle: false,
             speakers: true,
             web_ui: None,
             chain: chain::ChainConfig::default(),
@@ -228,6 +241,7 @@ impl FileConfig {
 }
 
 pub struct RunningDaemon {
+    youtube_support: burrata_providers::youtube_support::YouTubeSupportManager,
     /// The loopback HTTP listener (discovery files, the local CLI).
     pub addr: SocketAddr,
     /// The HTTPS listener, when the daemon listens on the network.
@@ -250,6 +264,7 @@ pub struct RunningDaemon {
     pub plain_http_addr: Option<SocketAddr>,
     plain_server: Option<JoinHandle<()>>,
     chain_task: Option<JoinHandle<()>>,
+    share_manager: Option<Arc<embedded::ShareManager>>,
     _lock: File,
 }
 
@@ -257,7 +272,16 @@ impl RunningDaemon {
     /// Stop accepting calls, give streams [`SHUTDOWN_GRACE`], remove the
     /// discovery files this process wrote.
     pub async fn shutdown(self) {
+        self.service.writers.send_replace(true);
         let _ = self.shutdown.send(true);
+        // Close admission before waiting for requests and workers. The
+        // process-wide broker and idle monitor can outlive both.
+        if let Some(share) = &self.share_manager {
+            share.disable().await;
+        }
+        if let Err(error) = self.youtube_support.shutdown_for_exit().await {
+            eprintln!("burrata-daemon: {error}");
+        }
         let _ = self.server.await;
         if let Some(network) = self.network_server {
             let _ = network.await;
@@ -272,6 +296,7 @@ impl RunningDaemon {
         // lock is released, so a successor never races a ghost worker that
         // still moves staged files or rewrites job rows.
         self.service.ctx.shutdown_workers().await;
+        self.service.writers.closed().await;
         // Persist the queue and position (writes are otherwise coalesced).
         if let Some(playback) = &self.service.ctx.playback {
             let playback = playback.clone();
@@ -345,6 +370,7 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         ));
     }
     config.chain.validate()?;
+    stream::set_direct_youtube_streams(config.direct_youtube_streams);
     let data_dir = config.data_dir.clone();
     std::fs::create_dir_all(&data_dir)
         .map_err(|error| format!("cannot create {}: {error}", data_dir.display()))?;
@@ -385,13 +411,14 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         burrata_service::download_ops::DESTINATION_SERVER,
     );
     let artists = Arc::new(ArtistService::new(store.clone())?);
-    let autotagger = burrata_engine::autotag::AutoTagger::new(
+    let autotagger = burrata_engine::autotag::AutoTagger::deferred(
         events.clone(),
         store.clone(),
         artists.clone(),
         connections.clone(),
+        None,
     );
-    let autotag: Arc<dyn burrata_service::AutoTagHost> = autotagger;
+    let autotag: Arc<dyn burrata_service::AutoTagHost> = autotagger.clone();
     store.enable_download_imports()?;
     downloads.set_connector(Arc::new(
         burrata_service::connectors::LibraryConnector::new(
@@ -456,6 +483,8 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
     } else {
         playback::speaker_availability(false, false, &playback::server_name())
     };
+    let mut speaker_info = speaker_info;
+    speaker_info.own_device = config.own_device_label.clone();
     let playback_frontend = match playback.as_ref() {
         Some(service) => {
             playback::DaemonPlayback::new(service.clone(), store.clone(), speaker_info)
@@ -607,6 +636,32 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         },
         web.signer(),
     );
+    let share_manager = config.share_toggle.then(|| {
+        // Devices paired over the network never manage this host (only its loopback owner
+        // does), whatever `remote_manage` says for the loopback listener.
+        let network_state = remote_http::RemoteState::new(
+            service.clone(),
+            devices.clone(),
+            remote::RemotePolicy {
+                remote_manage: false,
+            },
+            web.signer(),
+        );
+        let manager = embedded::ShareManager::new(
+            web.clone(),
+            devices.clone(),
+            network_state,
+            bus.clone(),
+            service.ctx.store.clone(),
+            data_dir.clone(),
+            false,
+            config.tls_sans.clone(),
+            service.party.clone(),
+        );
+        let _ = service.share.set(manager.clone());
+        let _ = service.share_manager.set(manager.clone());
+        manager
+    });
     let loopback_tokens = Arc::new(tokens.clone());
     let app = http::router(
         service.clone(),
@@ -635,6 +690,7 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         .await
         .map_err(|error| format!("cannot listen on {local_bind}: {error}"))?;
     let addr = listener.local_addr().map_err(|error| error.to_string())?;
+    let app = web::guard_host(app, addr, None);
     let (shutdown, mut stop) = watch::channel(false);
 
     let mut network_addr = None;
@@ -658,8 +714,15 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         let remote_app = remote_http::router(bus.clone(), remote_state.clone())
             .merge(web::router(web.clone(), remote_state.clone(), None, true))
             .layer(axum::middleware::from_fn(version::negotiate));
+        let remote_app = web::guard_host(
+            remote_app,
+            bound,
+            Some((web.clone(), advertised_sans.clone())),
+        );
         if config.chain.allow_plain_http {
-            let ip = config.listen.ip();
+            // Cleartext carries pairing codes and tokens: loopback only, never
+            // the network interface the HTTPS listener uses.
+            let ip = std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST);
             let explicit = config.chain.plain_http_port;
             // Unset: listen port + 1, or an ephemeral port when that is
             // impossible (ephemeral listen port, or the neighbour is taken).
@@ -682,7 +745,9 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
             let plain_app = remote_http::router(bus.clone(), remote_state.clone())
                 .merge(web::router(web.clone(), remote_state.clone(), None, false))
                 .layer(axum::middleware::from_fn(version::negotiate))
-                .layer(axum::middleware::from_fn(web::lan_only));
+                .layer(axum::middleware::from_fn(web::loopback_only));
+            let plain_app =
+                web::guard_host(plain_app, plain_http_addr.expect("bound listener"), None);
             let mut plain_stop = stop.clone();
             let plain_grace = stop.clone();
             plain_server = Some(async move {
@@ -758,8 +823,25 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
     }
     web.set_urls(urls);
     discovery::write(&data_dir, addr, &tokens)?;
+    if let Some(manager) = share_manager.clone() {
+        // Back on after a restart when the owner left it on (needs the earlier acknowledgement).
+        tokio::spawn(async move { manager.restore().await });
+    }
 
     // Restore only after every fallible startup step, under the host lease.
+    let settings = service.ctx.store.settings()?;
+    burrata_providers::media::recover_download_publications(&service.ctx.store, &settings)?;
+    burrata_providers::verification_staging::inventory_interrupted(
+        &service.ctx.store,
+        std::path::Path::new(&settings.music_directory),
+        &service.ctx.store.list_jobs()?,
+    )?;
+    if let Err(error) =
+        burrata_providers::slskd::resume_purges(&service.ctx.store, &settings, None).await
+    {
+        eprintln!("Download cleanup needs review: {error}");
+    }
+    autotagger.start_workers();
     service.ctx.downloads.restore(&service.ctx);
     // Accept no network commands while startup can still return an error.
     let network_server = network_server.map(tokio::spawn);
@@ -786,6 +868,7 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         }
     });
     Ok(RunningDaemon {
+        youtube_support,
         addr,
         network_addr,
         tls_fingerprint,
@@ -802,6 +885,7 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         plain_http_addr,
         plain_server,
         chain_task,
+        share_manager,
         _lock: lock,
     })
 }

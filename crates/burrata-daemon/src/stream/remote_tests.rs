@@ -1,0 +1,1340 @@
+use super::*;
+use burrata_providers::{
+    playback_sources_host::MediaServerPlayback, resolved_source::ResolvedSource,
+};
+use tokio::io::AsyncWriteExt;
+
+fn meta(start: f64) -> Meta {
+    Meta {
+        duration: None,
+        gain_db: None,
+        start,
+        filename: None,
+    }
+}
+
+fn plan(remote: Remote) -> Plan {
+    Plan {
+        origin: Origin::Http(remote),
+        ffmpeg: "ffmpeg".into(),
+        direct: None,
+        range: None,
+        duration: None,
+        gain_db: None,
+    }
+}
+
+fn station(url: String) -> Remote {
+    Remote::Web {
+        policy: crate::net_policy::NetPolicy::default().for_station(&url),
+        url,
+        headers: vec![],
+        radio: true,
+        hls: false,
+    }
+}
+
+async fn convert(limits: &StreamLimits, plan: Plan, download: bool, start: f64) -> Response<Body> {
+    convert_with(limits, plan, download, start, &HeaderMap::new(), false).await
+}
+
+async fn convert_with(
+    limits: &StreamLimits,
+    plan: Plan,
+    download: bool,
+    start: f64,
+    headers: &HeaderMap,
+    head_only: bool,
+) -> Response<Body> {
+    let track = Track {
+        title: "Marker".into(),
+        artist: "Example".into(),
+        ..Default::default()
+    };
+    let direct = plan.direct;
+    transcode(
+        limits,
+        &track,
+        plan,
+        Target::Opus,
+        direct,
+        download,
+        Some(true),
+        head_only,
+        meta(start),
+        headers,
+    )
+    .await
+}
+
+#[tokio::test]
+async fn slow_headers_expire_inside_both_budgets_and_free_the_slot() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut limits = StreamLimits::with_limits(dir.path(), 1, 10);
+    limits.first_byte_timeout = Duration::from_millis(150);
+    limits.download_timeout = limits.first_byte_timeout;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/slow", listener.local_addr().unwrap());
+    for download in [false, true] {
+        let request = convert(&limits, plan(station(url.clone())), download, 0.);
+        let stall = async {
+            let (socket, _) = listener.accept().await.unwrap();
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            drop(socket);
+        };
+        tokio::select! {
+            response = request => assert_eq!(response.status(), StatusCode::BAD_GATEWAY),
+            _ = stall => panic!("upstream headers exceeded budget"),
+        }
+        assert_eq!(limits.active_transcodes(1), 0);
+    }
+}
+
+#[tokio::test]
+async fn incomplete_bodies_fail_before_serving_a_tagged_download() {
+    let dir = tempfile::tempdir().unwrap();
+    let limits = StreamLimits::new(dir.path());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/broken", listener.local_addr().unwrap());
+    let path = dir.path().join("prefix.mp3");
+    if !tones(&path, &["-c:a", "libmp3lame"]) {
+        return;
+    }
+    let valid_prefix = std::fs::read(path).unwrap();
+    let server = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut buf = [0; 1024];
+        socket.read(&mut buf).await.unwrap();
+        socket
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 999999\r\n\r\n")
+            .await
+            .unwrap();
+        socket.write_all(&valid_prefix).await.unwrap();
+    });
+    let mut source = plan(station(url));
+    source.direct = Some(Container::Mp3);
+    let response = convert(&limits, source, true, 0.).await;
+    server.await.unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+    assert_eq!(std::fs::read_dir(&limits.tmp_dir).unwrap().count(), 0);
+}
+
+fn tones(path: &FsPath, args: &[&str]) -> bool {
+    let Ok(output) = std::process::Command::new("ffmpeg")
+        .args([
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=330:duration=6",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=880:duration=6",
+            "-filter_complex",
+            "[0:a][1:a]concat=n=2:v=0:a=1",
+            "-threads",
+            "1",
+        ])
+        .args(args)
+        .arg(path)
+        .output()
+    else {
+        return false;
+    };
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    true
+}
+
+async fn audible(response: Response<Body>, dir: &FsPath, seconds: f64, first: f64) {
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = axum::body::to_bytes(response.into_body(), 4 * 1024 * 1024)
+        .await
+        .unwrap();
+    audible_bytes(&bytes, dir, seconds, first);
+}
+
+fn audible_bytes(bytes: &[u8], dir: &FsPath, seconds: f64, first: f64) {
+    let file = dir.join("converted");
+    std::fs::write(&file, bytes).unwrap();
+    let decoded = std::process::Command::new("ffmpeg")
+        .args(["-v", "error", "-i"])
+        .arg(file)
+        .args(["-ar", "8000", "-ac", "1", "-f", "s16le", "pipe:1"])
+        .output()
+        .unwrap();
+    assert!(decoded.status.success());
+    let samples: Vec<_> = decoded
+        .stdout
+        .chunks_exact(2)
+        .map(|pair| i16::from_le_bytes([pair[0], pair[1]]))
+        .collect();
+    assert!(
+        (samples.len() as f64 / 8000. - seconds).abs() < 0.15,
+        "samples {}",
+        samples.len()
+    );
+    for (offset, expected) in [(800, first), (samples.len() - 4800, 880.)] {
+        let crossings = samples[offset..offset + 4000]
+            .windows(2)
+            .filter(|p| p[0] <= 0 && p[1] > 0)
+            .count();
+        assert!(
+            (crossings as f64 * 2. - expected).abs() < 12.,
+            "crossings {crossings}"
+        );
+    }
+}
+
+struct TestServer(String);
+
+#[async_trait::async_trait]
+impl MediaServerPlayback for TestServer {
+    fn fallback_track(&self, _: &Track) -> Option<Track> {
+        None
+    }
+    async fn resolve(
+        &self,
+        _: &Track,
+        _: &burrata_core::models::Settings,
+    ) -> Result<ResolvedSource, String> {
+        unreachable!()
+    }
+    async fn open_lease(
+        &self,
+        input: &str,
+        range: Option<&str>,
+    ) -> Result<reqwest::Response, String> {
+        assert_eq!(input, "test lease");
+        reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .unwrap()
+            .get(&self.0)
+            .header(header::RANGE, range.unwrap())
+            .send()
+            .await
+            .map_err(|_| "failed".into())
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn leases_support_direct_ranges_seekable_conversion_chapters_and_tagged_remux() {
+    let dir = tempfile::tempdir().unwrap();
+    let limits = StreamLimits::new(dir.path());
+    for (name, args) in [
+        ("tail.m4a", vec!["-c:a", "aac", "-b:a", "160k"]),
+        ("front.m4a", vec!["-c:a", "aac", "-movflags", "+faststart"]),
+        ("chapter.webm", vec!["-c:a", "libopus"]),
+    ] {
+        let path = dir.path().join(name);
+        if !tones(&path, &args) {
+            return;
+        }
+        let data = Arc::new(std::fs::read(path).unwrap());
+        let app = Router::new().route(
+            "/",
+            get(move |headers: HeaderMap| {
+                let data = data.clone();
+                async move {
+                    let ByteRange::Part(a, b) =
+                        parse_range(headers[header::RANGE].to_str().ok(), data.len() as u64)
+                    else {
+                        panic!()
+                    };
+                    // The server deliberately caps a range; the reader must resume.
+                    let b = b.min(a + 65535);
+                    (
+                        StatusCode::PARTIAL_CONTENT,
+                        [(
+                            header::CONTENT_RANGE,
+                            format!("bytes {a}-{b}/{}", data.len()),
+                        )],
+                        data[a as usize..=b as usize].to_vec(),
+                    )
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let server = Arc::new(TestServer(format!(
+            "http://{}/",
+            listener.local_addr().unwrap()
+        )));
+        let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let source = || {
+            plan(Remote::Lease {
+                server: server.clone(),
+                input: "test lease".into(),
+            })
+        };
+        let mut headers = HeaderMap::new();
+        headers.insert(header::RANGE, HeaderValue::from_static("bytes=2-5"));
+        let direct = serve_direct(&source(), Container::Mp4Aac, &headers, false, meta(0.)).await;
+        assert_eq!(direct.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(
+            axum::body::to_bytes(direct.into_body(), 32)
+                .await
+                .unwrap()
+                .len(),
+            4
+        );
+        if name.ends_with("webm") {
+            let mut chapter = source();
+            chapter.range = Some((9., 11.));
+            audible(
+                convert(&limits, chapter, true, 0.).await,
+                dir.path(),
+                2.,
+                880.,
+            )
+            .await;
+        } else {
+            audible(
+                convert(&limits, source(), false, 8.).await,
+                dir.path(),
+                4.,
+                880.,
+            )
+            .await;
+            let mut remux = source();
+            remux.direct = Some(Container::Mp4Aac);
+            audible(
+                convert(&limits, remux, true, 0.).await,
+                dir.path(),
+                12.,
+                330.,
+            )
+            .await;
+        }
+        task.abort();
+    }
+}
+
+// ------------------------------------------------- loopback, ranges, budget
+
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+/// A tiny upstream: optional Range support with a per-response cap, ETag per
+/// request, a request that lands one byte off, and a gate that holds back the
+/// tail of a full response.
+struct Object {
+    data: Vec<u8>,
+    ranges: bool,
+    cap: usize,
+    hits: AtomicUsize,
+    etag: Box<dyn Fn(usize) -> Option<String> + Send + Sync>,
+    /// Request index whose body starts this many bytes off what was asked.
+    shift_at: Option<(usize, i64)>,
+    /// Bytes sent before the rest waits for `release`.
+    gate: Option<usize>,
+    release: tokio::sync::Notify,
+    waiting: AtomicBool,
+}
+
+impl Object {
+    fn new(data: Vec<u8>) -> Self {
+        Self {
+            data,
+            ranges: true,
+            cap: usize::MAX,
+            hits: AtomicUsize::new(0),
+            etag: Box::new(|_| Some("\"v1\"".into())),
+            shift_at: None,
+            gate: None,
+            release: tokio::sync::Notify::new(),
+            waiting: AtomicBool::new(false),
+        }
+    }
+
+    async fn serve(self) -> (Arc<Object>, String, tokio::task::JoinHandle<()>) {
+        let object = Arc::new(self);
+        let app = Router::new()
+            .route("/", get(Object::respond))
+            .with_state(object.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        (object, url, task)
+    }
+
+    async fn respond(
+        axum::extract::State(object): axum::extract::State<Arc<Object>>,
+        headers: HeaderMap,
+    ) -> Response<Body> {
+        let index = object.hits.fetch_add(1, Ordering::SeqCst);
+        let len = object.data.len() as u64;
+        let range = headers.get(header::RANGE).and_then(|v| v.to_str().ok());
+        let mut builder = Response::builder();
+        if let Some(etag) = (object.etag)(index) {
+            builder = builder.header(header::ETAG, etag);
+        }
+        match parse_range(range.filter(|_| object.ranges), len) {
+            ByteRange::Part(mut a, b) => {
+                let b = b.min(a.saturating_add(object.cap as u64 - 1).min(len - 1));
+                if let Some((at, delta)) = object.shift_at {
+                    if at == index {
+                        a = a.saturating_add_signed(delta).min(b);
+                    }
+                }
+                builder
+                    .status(StatusCode::PARTIAL_CONTENT)
+                    .header(header::CONTENT_RANGE, format!("bytes {a}-{b}/{len}"))
+                    .body(Body::from(object.data[a as usize..=b as usize].to_vec()))
+                    .unwrap()
+            }
+            _ => {
+                let first = object.gate.unwrap_or(object.data.len());
+                let tail = object.clone();
+                let stream = futures_util::stream::unfold(0u8, move |step| {
+                    let object = tail.clone();
+                    async move {
+                        match step {
+                            0 => Some((
+                                Ok::<_, std::io::Error>(Bytes::copy_from_slice(
+                                    &object.data[..first],
+                                )),
+                                1,
+                            )),
+                            1 if first < object.data.len() => {
+                                object.waiting.store(true, Ordering::SeqCst);
+                                object.release.notified().await;
+                                Some((Ok(Bytes::copy_from_slice(&object.data[first..])), 2))
+                            }
+                            _ => None,
+                        }
+                    }
+                });
+                builder
+                    .status(StatusCode::OK)
+                    .header(header::CONTENT_LENGTH, len)
+                    .body(Body::from_stream(stream))
+                    .unwrap()
+            }
+        }
+    }
+}
+
+/// An ffmpeg that behaves like Ubuntu 22.04's 4.4: no `fd` protocol. It
+/// records its arguments, then runs the real one.
+#[cfg(unix)]
+fn stock_ffmpeg(dir: &FsPath) -> (PathBuf, PathBuf) {
+    let log = dir.join("ffmpeg-args.txt");
+    let script = dir.join("stock-ffmpeg");
+    std::fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" >> '{log}'\nfor a in \"$@\"; do\n  case \"$a\" in fd|fd:*|*,fd|fd,*) echo 'Protocol not found' >&2; exit 1;; esac\ndone\nexec ffmpeg \"$@\"\n",
+            log = log.display()
+        ),
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    (script, log)
+}
+
+fn lease_plan(object_url: &str, ffmpeg: Option<&FsPath>) -> Plan {
+    let mut plan = plan(Remote::Lease {
+        server: Arc::new(TestServer(object_url.to_owned())),
+        input: "test lease".into(),
+    });
+    if let Some(ffmpeg) = ffmpeg {
+        plan.ffmpeg = ffmpeg.to_path_buf();
+    }
+    plan
+}
+
+fn wav(dir: &FsPath) -> Option<Vec<u8>> {
+    let path = dir.join("tones.wav");
+    tones(&path, &["-c:a", "pcm_s16le"]).then(|| std::fs::read(path).unwrap())
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn conversion_needs_only_protocols_every_ffmpeg_build_has() {
+    let dir = tempfile::tempdir().unwrap();
+    let Some(data) = wav(dir.path()) else { return };
+    let (stock, log) = stock_ffmpeg(dir.path());
+    let limits = StreamLimits::new(dir.path());
+    let (object, url, task) = Object::new(data).serve().await;
+    for (name, download, start) in [
+        ("stream", false, 0.),
+        ("seek", false, 6.),
+        ("save", true, 0.),
+    ] {
+        let response = convert(&limits, lease_plan(&url, Some(&stock)), download, start).await;
+        let seconds = if start > 0. { 6. } else { 12. };
+        let first = if start > 0. { 880. } else { 330. };
+        assert_eq!(response.status(), StatusCode::OK, "{name}");
+        audible(response, dir.path(), seconds, first).await;
+    }
+    let args = std::fs::read_to_string(log).unwrap();
+    assert!(args.contains("http,tcp"), "{args}");
+    assert!(args.contains("http://127.0.0.1:"), "{args}");
+    assert!(!args.lines().any(|l| l.starts_with("fd")), "{args}");
+    assert!(object.hits.load(Ordering::SeqCst) >= 3);
+    task.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn audio_starts_while_the_upstream_object_is_still_being_sent() {
+    let dir = tempfile::tempdir().unwrap();
+    let Some(data) = wav(dir.path()) else { return };
+    let limits = StreamLimits::new(dir.path());
+    let mut object = Object::new(data.clone());
+    object.ranges = false;
+    object.gate = Some(data.len() * 6 / 10);
+    let (object, url, task) = object.serve().await;
+    let response = convert(&limits, plan(station(url)), false, 0.).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let mut body = response.into_body().into_data_stream();
+    let mut out = Vec::new();
+    while out.len() < 16 * 1024 {
+        let chunk = tokio::time::timeout(Duration::from_secs(20), body.next())
+            .await
+            .expect("no audio before the download finished")
+            .expect("ended early")
+            .unwrap();
+        out.extend_from_slice(&chunk);
+    }
+    // Real audio arrived while the upstream still withheld its last 40%.
+    assert!(
+        object.waiting.load(Ordering::SeqCst),
+        "upstream not gated yet"
+    );
+    object.release.notify_one();
+    while let Some(chunk) = body.next().await {
+        out.extend_from_slice(&chunk.unwrap());
+    }
+    audible_bytes(&out, dir.path(), 12., 330.);
+    task.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_server_capping_every_range_never_hits_a_second_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let Some(data) = wav(dir.path()) else { return };
+    let limits = StreamLimits::new(dir.path());
+    let mut object = Object::new(data);
+    // More than 1,024 responses are needed for one pass over the object.
+    object.cap = 1000;
+    assert!(object.data.len() > 1025 * 1000, "{}", object.data.len());
+    let (object, url, task) = object.serve().await;
+    let response = convert(&limits, lease_plan(&url, None), true, 0.).await;
+    audible(response, dir.path(), 12., 330.).await;
+    assert!(object.hits.load(Ordering::SeqCst) > 1025);
+    task.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ranges_that_are_not_the_same_object_fail_instead_of_splicing() {
+    let dir = tempfile::tempdir().unwrap();
+    let Some(data) = wav(dir.path()) else { return };
+    let limits = StreamLimits::new(dir.path());
+    for case in ["etag changes", "gap", "overlap", "validator disappears"] {
+        let mut object = Object::new(data.clone());
+        object.cap = 100_000;
+        match case {
+            "etag changes" => {
+                object.etag = Box::new(|n| Some(format!("\"v{}\"", usize::from(n >= 3))))
+            }
+            "gap" => object.shift_at = Some((3, 1)),
+            "overlap" => object.shift_at = Some((3, -1)),
+            _ => object.etag = Box::new(|n| (n < 3).then(|| "\"v1\"".into())),
+        }
+        let (_object, url, task) = object.serve().await;
+        let response = convert(&limits, lease_plan(&url, None), true, 0.).await;
+        assert_eq!(response.status(), StatusCode::BAD_GATEWAY, "{case}");
+        assert_eq!(
+            std::fs::read_dir(&limits.tmp_dir).unwrap().count(),
+            0,
+            "{case}"
+        );
+        task.abort();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_source_that_ignores_range_is_converted_sequentially() {
+    let dir = tempfile::tempdir().unwrap();
+    let Some(data) = wav(dir.path()) else { return };
+    let limits = StreamLimits::new(dir.path());
+    let mut object = Object::new(data);
+    object.ranges = false;
+    let (_object, url, task) = object.serve().await;
+    // The lease asks for bytes=0-; the server answers 200 for the whole file.
+    let response = convert(&limits, lease_plan(&url, None), false, 0.).await;
+    audible(response, dir.path(), 12., 330.).await;
+    task.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_text_playlist_posing_as_audio_is_never_followed_by_ffmpeg() {
+    let dir = tempfile::tempdir().unwrap();
+    let limits = StreamLimits::new(dir.path());
+    let text = b"#EXTM3U\n#EXTINF:1,x\nhttp://127.0.0.1:9/secret\n".to_vec();
+    let mut object = Object::new(text);
+    object.ranges = false;
+    let (object, url, task) = object.serve().await;
+    let response = convert(&limits, plan(station(url)), true, 0.).await;
+    assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+    assert_eq!(object.hits.load(Ordering::SeqCst), 1);
+    task.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn converted_downloads_are_whole_responses_never_independent_ranges() {
+    let dir = tempfile::tempdir().unwrap();
+    let Some(data) = wav(dir.path()) else { return };
+    let limits = StreamLimits::new(dir.path());
+    let (_object, url, task) = Object::new(data).serve().await;
+    let mut headers = HeaderMap::new();
+    headers.insert(header::RANGE, HeaderValue::from_static("bytes=1000-"));
+    let response = convert_with(&limits, lease_plan(&url, None), true, 0., &headers, false).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()[header::ACCEPT_RANGES], "none");
+    assert!(response.headers().get(header::CONTENT_RANGE).is_none());
+    audible(response, dir.path(), 12., 330.).await;
+    let head = convert_with(&limits, lease_plan(&url, None), true, 0., &headers, true).await;
+    assert_eq!(head.headers()[header::ACCEPT_RANGES], "none");
+    task.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn download_output_is_capped_budgeted_and_released_with_the_response() {
+    let dir = tempfile::tempdir().unwrap();
+    let Some(data) = wav(dir.path()) else { return };
+    let (_object, url, task) = Object::new(data).serve().await;
+    let total = 2 * 1024 * 1024u64;
+    let full = (total / 1024) as usize;
+
+    // 1. A remote conversion that reaches its cap is a clear failure, not a
+    //    truncated file.
+    let small = StreamLimits::new(dir.path()).with_output_budget(total, 16 * 1024);
+    let response = convert(&small, lease_plan(&url, None), true, 0.).await;
+    assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    let body = axum::body::to_bytes(response.into_body(), 4096)
+        .await
+        .unwrap();
+    assert!(String::from_utf8_lossy(&body).contains("TOO_LARGE"));
+    assert_eq!(std::fs::read_dir(&small.tmp_dir).unwrap().count(), 0);
+    assert_eq!(small.output.available_permits(), full);
+
+    // 2. A delivery holds only the bytes it wrote: a slow or idle reader does
+    //    not block the next download.
+    let limits = StreamLimits::new(dir.path()).with_output_budget(total, total / 2);
+    let first = convert(&limits, lease_plan(&url, None), true, 0.).await;
+    assert_eq!(first.status(), StatusCode::OK);
+    assert_eq!(limits.active_transcodes(MAX_TRANSCODES), 0);
+    let held = full - limits.output.available_permits();
+    assert!(held > 0 && held < full / 2, "held {held} of {full}");
+    let second = convert(&limits, lease_plan(&url, None), true, 0.).await;
+    assert_eq!(second.status(), StatusCode::OK);
+    assert!(full - limits.output.available_permits() > held);
+
+    // 3. Dropping the responses (cancelled deliveries) frees files and budget.
+    drop(first);
+    drop(second);
+    assert_eq!(std::fs::read_dir(&limits.tmp_dir).unwrap().count(), 0);
+    assert_eq!(limits.output.available_permits(), full);
+    let again = convert(&limits, lease_plan(&url, None), true, 0.).await;
+    audible(again, dir.path(), 12., 330.).await;
+    assert_eq!(limits.output.available_permits(), full);
+
+    // 4. When the files being delivered leave no room for this one's actual
+    //    size, it is a clear 503, and nothing is left behind.
+    let tight = StreamLimits::new(dir.path()).with_output_budget(64 * 1024, 1024 * 1024);
+    let busy = convert(&tight, lease_plan(&url, None), true, 0.).await;
+    assert_eq!(busy.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert!(busy.headers().contains_key(header::RETRY_AFTER));
+    assert_eq!(
+        std::fs::read_dir(&tight.tmp_dir).map_or(0, |d| d.count()),
+        0
+    );
+    task.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_local_tagged_copy_is_not_capped_at_the_remote_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let Some(_) = wav(dir.path()) else { return };
+    let limits = StreamLimits::new(dir.path()).with_output_budget(64 * 1024 * 1024, 16 * 1024);
+    let local = Plan {
+        origin: Origin::File(dir.path().join("tones.wav")),
+        ffmpeg: "ffmpeg".into(),
+        direct: None,
+        range: None,
+        duration: None,
+        gain_db: None,
+    };
+    // The output is far larger than 16 KiB.
+    let response = convert(&limits, local, true, 0.).await;
+    audible(response, dir.path(), 12., 330.).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cancelled_conversion_and_a_restart_leave_no_files_or_budget() {
+    let dir = tempfile::tempdir().unwrap();
+    let limits = StreamLimits::new(dir.path());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/stall", listener.local_addr().unwrap());
+    let stall = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut buf = [0; 1024];
+        let _ = socket.read(&mut buf).await;
+        socket
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 999999\r\n\r\nabc")
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_secs(30)).await;
+    });
+    let cancelled = tokio::time::timeout(
+        Duration::from_millis(500),
+        convert(&limits, plan(station(url)), true, 0.),
+    )
+    .await;
+    assert!(cancelled.is_err(), "the stalled source cannot finish");
+    assert_eq!(std::fs::read_dir(&limits.tmp_dir).unwrap().count(), 0);
+    assert_eq!(
+        limits.output.available_permits() as u64 * 1024,
+        DOWNLOAD_BUDGET
+    );
+    assert_eq!(limits.active_transcodes(MAX_TRANSCODES), 0);
+    stall.abort();
+
+    // A crash leaves stale files; the next start sweeps them.
+    std::fs::create_dir_all(&limits.tmp_dir).unwrap();
+    std::fs::write(limits.tmp_dir.join("dl-stale.m4a"), b"stale").unwrap();
+    let restarted = StreamLimits::new(dir.path());
+    assert_eq!(
+        std::fs::read_dir(&restarted.tmp_dir).map_or(0, |d| d.count()),
+        0
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_endless_station_cannot_be_downloaded_or_seeked() {
+    let dir = tempfile::tempdir().unwrap();
+    let limits = StreamLimits::new(dir.path());
+    let app = Router::new().route(
+        "/live",
+        get(|| async {
+            let endless = futures_util::stream::unfold((), |()| async {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                Some((
+                    Ok::<_, std::io::Error>(Bytes::from_static(&[0xFF, 0xF1, 0x50, 0x80])),
+                    (),
+                ))
+            });
+            Response::new(Body::from_stream(endless))
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/live", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let started = Instant::now();
+    let saved = convert(&limits, plan(station(url.clone())), true, 0.).await;
+    assert_eq!(saved.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let seeked = convert(&limits, plan(station(url)), false, 30.).await;
+    assert_eq!(seeked.status(), StatusCode::BAD_GATEWAY);
+    assert!(
+        started.elapsed() < Duration::from_secs(10),
+        "refused promptly"
+    );
+    assert_eq!(
+        std::fs::read_dir(&limits.tmp_dir).map_or(0, |d| d.count()),
+        0
+    );
+    server.abort();
+}
+
+#[test]
+fn live_seeks_move_behind_the_input_for_pipes() {
+    let mut args: Vec<String> = [
+        "-nostdin", "-ss", "5.000", "-t", "2.000", "-i", "pipe:0", "-vn",
+    ]
+    .map(String::from)
+    .to_vec();
+    output_side_seek(&mut args);
+    let joined = args.join(" ");
+    assert_eq!(joined, "-nostdin -i pipe:0 -t 2.000 -ss 5.000 -vn");
+}
+
+// ------------------------------------------------- nested fetches and sniffing
+
+/// Answers every path with `body` and counts the requests.
+async fn fixture(body: Vec<u8>) -> (Arc<AtomicUsize>, String, tokio::task::JoinHandle<()>) {
+    let hits = Arc::new(AtomicUsize::new(0));
+    let counter = hits.clone();
+    let body = Arc::new(body);
+    let app = Router::new().fallback(move || {
+        let (counter, body) = (counter.clone(), body.clone());
+        async move {
+            counter.fetch_add(1, Ordering::SeqCst);
+            Response::builder()
+                .header(header::CONTENT_TYPE, "application/octet-stream")
+                .body(Body::from(body.to_vec()))
+                .unwrap()
+        }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/", listener.local_addr().unwrap());
+    let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (hits, url, task)
+}
+
+fn mpd(base: &str) -> String {
+    format!(
+        r#"<?xml version="1.0"?><MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT10S" minBufferTime="PT1S" profiles="urn:mpeg:dash:profile:isoff-on-demand:2011"><BaseURL>{base}</BaseURL><Period><AdaptationSet mimeType="audio/mp4"><Representation id="1" bandwidth="128000" codecs="mp4a.40.2"><SegmentList><Initialization sourceURL="init.mp4"/><SegmentURL media="seg1.m4s"/></SegmentList></Representation></AdaptationSet></Period></MPD>"#
+    )
+}
+
+fn m3u8(base: &str) -> String {
+    format!(
+        "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:5\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXTINF:5,\n{base}seg.ts\n#EXT-X-ENDLIST\n"
+    )
+}
+
+fn utf16(text: &str, bom: bool) -> Vec<u8> {
+    let mut out = if bom { vec![0xFF, 0xFE] } else { vec![] };
+    out.extend(text.encode_utf16().flat_map(|u| u.to_le_bytes()));
+    out
+}
+
+fn disguised(base: &str) -> Vec<(&'static str, Vec<u8>)> {
+    let with_bom = |text: String| [&[0xEF, 0xBB, 0xBF][..], text.as_bytes()].concat();
+    vec![
+        ("BOM + MPD", with_bom(mpd(base))),
+        ("BOM + M3U8", with_bom(m3u8(base))),
+        ("UTF-16 playlist", utf16(&m3u8(base), true)),
+        ("UTF-16 MPD without BOM", utf16(&mpd(base), false)),
+        (
+            "padded MPD",
+            [vec![b'\n'; 600], mpd(base).into_bytes()].concat(),
+        ),
+        (
+            "MPD after binary junk",
+            [vec![0x80; 40], b"  ".to_vec(), mpd(base).into_bytes()].concat(),
+        ),
+    ]
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn disguised_playlists_never_cause_a_nested_fetch() {
+    let dir = tempfile::tempdir().unwrap();
+    let limits = StreamLimits::new(dir.path());
+    let (nested, nested_url, nested_task) = fixture(vec![0; 64]).await;
+    for (name, body) in disguised(&nested_url) {
+        for download in [false, true] {
+            let (first, url, task) = fixture(body.clone()).await;
+            let response = convert(&limits, plan(station(url)), download, 0.).await;
+            assert_eq!(response.status(), StatusCode::BAD_GATEWAY, "{name}");
+            assert_eq!(first.load(Ordering::SeqCst), 1, "{name}");
+            task.abort();
+        }
+    }
+    assert_eq!(
+        nested.load(Ordering::SeqCst),
+        0,
+        "a second server was contacted"
+    );
+    nested_task.abort();
+}
+
+async fn run_ffmpeg(args: &[&str]) -> bool {
+    let mut child = tokio::process::Command::new("ffmpeg")
+        .args(["-nostdin", "-v", "quiet"])
+        .args(args)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    matches!(
+        tokio::time::timeout(Duration::from_secs(20), child.wait()).await,
+        Ok(Ok(status)) if status.success()
+    )
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_format_whitelist_alone_stops_ffmpeg_following_manifests() {
+    if std::process::Command::new("ffmpeg")
+        .arg("-version")
+        .output()
+        .is_err()
+    {
+        return;
+    }
+    let (nested, nested_url, nested_task) = fixture(vec![0; 64]).await;
+    // Control: without the whitelist this very file makes FFmpeg fetch.
+    let (_, url, task) = fixture(mpd(&nested_url).into_bytes()).await;
+    run_ffmpeg(&[
+        "-protocol_whitelist",
+        "http,tcp",
+        "-i",
+        &url,
+        "-f",
+        "null",
+        "-",
+    ])
+    .await;
+    assert!(
+        nested.load(Ordering::SeqCst) > 0,
+        "the control did not reproduce"
+    );
+    task.abort();
+    nested.store(0, Ordering::SeqCst);
+    for (name, body) in disguised(&nested_url) {
+        let (_, url, task) = fixture(body).await;
+        let accepted = run_ffmpeg(&[
+            "-protocol_whitelist",
+            "http,tcp",
+            "-format_whitelist",
+            INPUT_FORMATS,
+            "-i",
+            &url,
+            "-f",
+            "null",
+            "-",
+        ])
+        .await;
+        assert!(!accepted, "{name}");
+        task.abort();
+    }
+    assert_eq!(nested.load(Ordering::SeqCst), 0);
+    nested_task.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn every_container_burrata_plays_passes_the_format_whitelist() {
+    let dir = tempfile::tempdir().unwrap();
+    for (name, codec, extra) in [
+        ("a.flac", "flac", vec![]),
+        ("a.mp3", "libmp3lame", vec![]),
+        ("a.m4a", "aac", vec!["-f", "ipod"]),
+        ("a.mp4", "aac", vec!["-f", "mp4"]),
+        ("a.ogg", "libopus", vec![]),
+        ("a.mka", "libopus", vec![]),
+        ("a.webm", "libopus", vec![]),
+        ("a.wav", "pcm_s16le", vec![]),
+        ("a.aiff", "pcm_s16be", vec![]),
+        ("a.aac", "aac", vec!["-f", "adts"]),
+        ("a.wma", "wmav2", vec![]),
+    ] {
+        let path = dir.path().join(name);
+        let mut args = vec!["-c:a", codec];
+        args.extend(extra);
+        if !tones(&path, &args) {
+            return;
+        }
+        let file = path.to_string_lossy().into_owned();
+        assert!(
+            run_ffmpeg(&[
+                "-format_whitelist",
+                INPUT_FORMATS,
+                "-i",
+                &file,
+                "-f",
+                "null",
+                "-"
+            ])
+            .await,
+            "{name} is refused by the whitelist"
+        );
+    }
+}
+
+#[test]
+fn sniffing_catches_text_in_any_disguise_and_passes_real_media() {
+    use input::playlist_like;
+    assert!(playlist_like(b"\xEF\xBB\xBF<?xml version=\"1.0\"?><MPD>"));
+    assert!(playlist_like(b"\xEF\xBB\xBF#EXTM3U\n"));
+    assert!(playlist_like(&utf16("#EXTM3U\nhttp://a/\n", true)));
+    assert!(playlist_like(&utf16("<MPD></MPD>", false)));
+    assert!(playlist_like(b"\n\n  \t<SMIL><body/></SMIL>"));
+    assert!(playlist_like(b"[playlist]\nFile1=http://a/\n"));
+    assert!(playlist_like(
+        &[&[0x80u8; 20][..], b"<MPD xmlns=\"urn:mpeg\">"].concat()
+    ));
+    assert!(playlist_like(
+        &[&[0x80u8; 20][..], &[b' '; 700], b"#EXTM3U"].concat()
+    ));
+    // Binary containers, including audio that starts with silence.
+    assert!(!playlist_like(b"fLaC\0\0\0\"\x10\0\x10\0"));
+    assert!(!playlist_like(
+        b"OggS\0\x02\0\0\0\0\0\0\0\0OpusHead\x01\x02"
+    ));
+    assert!(!playlist_like(
+        &[
+            b"RIFF\x24\x08\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0".to_vec(),
+            vec![0; 1000]
+        ]
+        .concat()
+    ));
+    // A BWF WAV (iXML), an ID3-tagged MP3 and an MP4 whose tags hold markup.
+    assert!(!playlist_like(
+        &[
+            b"RIFF\x24\x08\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0".to_vec(),
+            b"iXML\x40\0\0\0<?xml version=\"1.0\"?><BWFXML><NOTE>x</NOTE>".to_vec()
+        ]
+        .concat()
+    ));
+    assert!(!playlist_like(b"ID3\x04\0\0\0\0\0\x20TXXX<html><rss>"));
+    assert!(!playlist_like(b"\x1A\x45\xDF\xA3\x01\0\0\0<?xml"));
+    assert!(!playlist_like(b"\xFF\xFB\x90\x00<?xml #EXTM3U"));
+    assert!(playlist_like(b"\xEF\xBB\xBF<MPD>"));
+    assert!(!playlist_like(
+        &[b"\0\0\0\x20ftypM4A \0\0\0\0".to_vec(), vec![0x13; 100]].concat()
+    ));
+}
+
+// ------------------------------------------------------- the loopback server
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_the_owner_of_the_input_can_read_it_and_only_once_in_sequence() {
+    let data: Vec<u8> = (0..4000u32).map(|n| (n % 251) as u8 | 0x80).collect();
+    let mut object = Object::new(data.clone());
+    object.ranges = false;
+    let (_object, url, task) = object.serve().await;
+    let Ok(input::Prepared::Loopback(loopback)) = station(url).prepare(false, 0.0, None).await
+    else {
+        panic!("a plain file is served through the loopback")
+    };
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    // A wrong token learns nothing.
+    let wrong = loopback.url().rsplit_once('/').unwrap().0.to_owned() + "/guess";
+    assert_eq!(client.get(&wrong).send().await.unwrap().status(), 404);
+    // A probe cannot consume the single response a sequential source has.
+    assert_eq!(
+        client.head(loopback.url()).send().await.unwrap().status(),
+        405
+    );
+    let got = client.get(loopback.url()).send().await.unwrap();
+    assert_eq!(got.status(), 200);
+    assert_eq!(got.bytes().await.unwrap().to_vec(), data);
+    // Nobody else gets a second read of a sequential source.
+    assert_eq!(
+        client.get(loopback.url()).send().await.unwrap().status(),
+        416
+    );
+    task.abort();
+}
+
+#[test]
+fn a_connection_from_another_account_is_refused() {
+    use std::net::SocketAddr;
+    let server: SocketAddr = "127.0.0.1:41000".parse().unwrap();
+    let client: SocketAddr = "127.0.0.1:52000".parse().unwrap();
+    let table = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n   \
+        0: 0100007F:CB20 0100007F:A028 01 00000000:00000000 00:00000000 00000000  1000        0 11 1 0 100 0 0 10 0\n   \
+        1: 0100007F:CB20 0100007F:A028 01 00000000:00000000 00:00000000 00000000  4242        0 12 1 0 100 0 0 10 0\n";
+    // 0xCB20 = 52000 (client), 0xA028 = 41000 (server).
+    assert_eq!(input::connection_owner(table, client, server), Some(1000));
+    assert_eq!(input::connection_owner(table, server, client), None);
+    let stranger = "   0: 0100007F:CB20 0100007F:A028 01 00000000:00000000 00:00000000 00000000  4242        0 12 1 0 100 0 0 10 0\n";
+    assert_eq!(
+        input::connection_owner(&format!("header\n{stranger}"), client, server),
+        Some(4242)
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn the_kernel_reports_our_own_account_for_a_loopback_client() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let server = listener.local_addr().unwrap();
+    let client = std::net::TcpStream::connect(server).unwrap();
+    let (_accepted, _) = listener.accept().unwrap();
+    let table = std::fs::read_to_string("/proc/net/tcp").unwrap();
+    let owner = input::connection_owner(&table, client.local_addr().unwrap(), server);
+    assert_eq!(owner, Some(unsafe { libc::geteuid() }));
+    assert!(input::same_account(client.local_addr().unwrap(), server));
+    // An unknown connection (no row) is refused, not waved through.
+    let stranger: std::net::SocketAddr = "127.0.0.1:9".parse().unwrap();
+    assert!(!input::same_account(stranger, server));
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn the_kernel_reports_our_own_account_for_an_ipv6_loopback_client() {
+    let Ok(listener) = std::net::TcpListener::bind("[::1]:0") else {
+        return;
+    };
+    let server = listener.local_addr().unwrap();
+    let client = std::net::TcpStream::connect(server).unwrap();
+    let (_accepted, _) = listener.accept().unwrap();
+    let table = std::fs::read_to_string("/proc/net/tcp6").unwrap();
+    let owner = input::connection_owner(&table, client.local_addr().unwrap(), server);
+    assert_eq!(owner, Some(unsafe { libc::geteuid() }));
+    assert!(input::same_account(client.local_addr().unwrap(), server));
+}
+
+// ------------------------------------------------------ sources without Range
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_source_without_range_still_seeks_through_a_bounded_spool() {
+    let dir = tempfile::tempdir().unwrap();
+    let Some(data) = wav(dir.path()) else { return };
+    let (stock, log) = stock_ffmpeg(dir.path());
+    let limits = StreamLimits::new(dir.path());
+    let mut object = Object::new(data);
+    object.ranges = false;
+    let (_object, url, task) = object.serve().await;
+    let response = convert(&limits, lease_plan(&url, Some(&stock)), false, 6.).await;
+    audible(response, dir.path(), 6., 880.).await;
+    let args = std::fs::read_to_string(log).unwrap();
+    assert!(args.contains("-format_whitelist"), "{args}");
+    assert!(
+        args.lines()
+            .any(|l| l.starts_with("file:") && l.contains("/in-")),
+        "{args}"
+    );
+    assert!(!args.contains("http://127.0.0.1"), "{args}");
+    // The spool and its budget go with the conversion.
+    assert_eq!(std::fs::read_dir(&limits.tmp_dir).unwrap().count(), 0);
+    assert_eq!(
+        limits.output.available_permits() as u64 * 1024,
+        DOWNLOAD_BUDGET
+    );
+
+    // Bigger than the cap: refused cleanly instead of filling the disk.
+    let small = StreamLimits::new(dir.path()).with_output_budget(1024 * 1024, 4 * 1024);
+    let refused = convert(&small, lease_plan(&url, None), false, 6.).await;
+    assert_eq!(refused.status(), StatusCode::BAD_GATEWAY);
+    assert_eq!(
+        std::fs::read_dir(&small.tmp_dir).map_or(0, |d| d.count()),
+        0
+    );
+    task.abort();
+}
+
+// ---------------------------------------------------------------- HLS seeking
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_finite_hls_seek_starts_at_the_segment_that_holds_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let site = dir.path().join("hls");
+    std::fs::create_dir_all(&site).unwrap();
+    let playlist = site.join("index.m3u8");
+    let segments = format!("{}/seg%d.ts", site.display());
+    if !tones(
+        &playlist,
+        &[
+            "-c:a",
+            "aac",
+            "-f",
+            "hls",
+            "-hls_time",
+            "3",
+            "-hls_playlist_type",
+            "vod",
+            "-hls_segment_filename",
+            &segments,
+        ],
+    ) {
+        return;
+    }
+    let requested = Arc::new(Mutex::new(Vec::<String>::new()));
+    let log = requested.clone();
+    let root = site.clone();
+    let app = Router::new().fallback(move |uri: axum::http::Uri| {
+        let (log, root) = (log.clone(), root.clone());
+        async move {
+            let name = uri.path().trim_start_matches('/').to_owned();
+            log.lock().unwrap().push(name.clone());
+            match std::fs::read(root.join(&name)) {
+                Ok(bytes) => Response::new(Body::from(bytes)),
+                Err(_) => Response::builder().status(404).body(Body::empty()).unwrap(),
+            }
+        }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/index.m3u8", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let limits = StreamLimits::new(dir.path());
+    let response = convert(&limits, plan(station(url)), false, 7.).await;
+    audible(response, dir.path(), 5., 880.).await;
+    let names = requested.lock().unwrap().clone();
+    assert!(
+        !names.iter().any(|n| n == "seg0.ts" || n == "seg1.ts"),
+        "{names:?}"
+    );
+    assert!(names.iter().any(|n| n == "seg2.ts"), "{names:?}");
+    server.abort();
+}
+
+// -------------------------------------------------------------- lease pinning
+
+struct PinServer {
+    url: String,
+    pins: Arc<AtomicUsize>,
+}
+
+struct Pin(Arc<AtomicUsize>);
+
+impl Drop for Pin {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+#[async_trait::async_trait]
+impl MediaServerPlayback for PinServer {
+    fn pin_lease(&self, _: &str) -> Option<Box<dyn std::any::Any + Send + Sync>> {
+        self.pins.fetch_add(1, Ordering::SeqCst);
+        Some(Box::new(Pin(self.pins.clone())))
+    }
+    fn fallback_track(&self, _: &Track) -> Option<Track> {
+        None
+    }
+    async fn resolve(
+        &self,
+        _: &Track,
+        _: &burrata_core::models::Settings,
+    ) -> Result<ResolvedSource, String> {
+        unreachable!()
+    }
+    async fn open_lease(
+        &self,
+        input: &str,
+        range: Option<&str>,
+    ) -> Result<reqwest::Response, String> {
+        TestServer(self.url.clone()).open_lease(input, range).await
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_conversion_keeps_its_lease_pinned_until_it_ends() {
+    let dir = tempfile::tempdir().unwrap();
+    let Some(data) = wav(dir.path()) else { return };
+    let limits = StreamLimits::new(dir.path());
+    let (_object, url, task) = Object::new(data).serve().await;
+    let pins = Arc::new(AtomicUsize::new(0));
+    let source = plan(Remote::Lease {
+        server: Arc::new(PinServer {
+            url,
+            pins: pins.clone(),
+        }),
+        input: "test lease".into(),
+    });
+    let response = convert(&limits, source, false, 0.).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(pins.load(Ordering::SeqCst), 1, "pinned while streaming");
+    audible(response, dir.path(), 12., 330.).await;
+    assert_eq!(pins.load(Ordering::SeqCst), 0, "released at the end");
+    task.abort();
+}
+
+#[test]
+fn only_an_owner_typed_station_gets_more_than_its_exact_origin() {
+    let station = |custom: bool| -> burrata_core::radio_types::RadioStation {
+        serde_json::from_value(serde_json::json!({
+            "id": if custom { "custom:x" } else { "rb:x" },
+            "name": "x",
+            "streamUrl": "http://192.168.1.9:8000/live",
+            "sourceUrl": "",
+            "isCustom": custom,
+        }))
+        .unwrap()
+    };
+    let base = crate::net_policy::NetPolicy::default();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let vet = |policy: &crate::net_policy::NetPolicy, url: &str| {
+        rt.block_on(policy.vet(&url::Url::parse(url).unwrap()))
+            .is_ok()
+    };
+    let owner = super::station_policy(&base, &station(true));
+    let catalog = super::station_policy(&base, &station(false));
+    assert!(vet(&owner, "http://192.168.1.9:8000/live"));
+    assert!(
+        vet(&owner, "http://192.168.1.9:8001/hls"),
+        "owner: same host, other port"
+    );
+    assert!(vet(&catalog, "http://192.168.1.9:8000/live"));
+    assert!(
+        !vet(&catalog, "http://192.168.1.9:8001/hls"),
+        "catalog: exact origin only"
+    );
+    assert!(!vet(&base, "http://192.168.1.9:8000/live"));
+    // A forged flag on a catalog id must not widen trust; the id prefix decides.
+    let mut forged = station(false);
+    forged.is_custom = true;
+    let forged = super::station_policy(&base, &forged);
+    assert!(!vet(&forged, "http://192.168.1.9:8001/hls"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_local_tagged_copy_that_cannot_fit_the_budget_is_refused_before_converting() {
+    let dir = tempfile::tempdir().unwrap();
+    let Some(_) = wav(dir.path()) else { return };
+    // Budget far smaller than the file: a clear 413 up front, no temp file.
+    let limits = StreamLimits::new(dir.path()).with_output_budget(64 * 1024, 16 * 1024);
+    let local = Plan {
+        origin: Origin::File(dir.path().join("tones.wav")),
+        ffmpeg: "ffmpeg".into(),
+        direct: None,
+        range: None,
+        duration: None,
+        gain_db: None,
+    };
+    let response = convert(&limits, local, true, 0.).await;
+    assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(
+        std::fs::read_dir(&limits.tmp_dir).map_or(0, |d| d.count()),
+        0
+    );
+    assert_eq!(limits.output.available_permits(), 64);
+}
+
+#[test]
+fn a_temp_file_guard_deletes_on_every_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = input::TempFile::create(dir.path(), "in-", ".x").unwrap();
+    let path = file.to_path_buf();
+    assert!(path.exists());
+    drop(file);
+    assert!(!path.exists());
+}
+
+#[test]
+fn an_mp4_index_that_is_not_first_needs_a_seekable_input() {
+    let atom = |name: &[u8; 4], size: u32| {
+        let mut v = size.to_be_bytes().to_vec();
+        v.extend_from_slice(name);
+        v.resize(size as usize, 0);
+        v
+    };
+    let faststart = [atom(b"ftyp", 24), atom(b"moov", 64), atom(b"mdat", 64)].concat();
+    let tail = [atom(b"ftyp", 24), atom(b"free", 16), atom(b"mdat", 64)].concat();
+    assert!(!input::mp4_index_not_first(&faststart));
+    assert!(input::mp4_index_not_first(&tail));
+    assert!(!input::mp4_index_not_first(b"fLaC\0\0\0\"\x10"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_m4a_with_its_index_at_the_end_converts_from_a_source_without_range() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tail.m4a");
+    // Default muxing writes `moov` after `mdat`: FFmpeg must seek to the end.
+    if !tones(&path, &["-c:a", "aac", "-f", "ipod"]) {
+        return;
+    }
+    let data = std::fs::read(&path).unwrap();
+    assert!(input::mp4_index_not_first(&data[..data.len().min(4096)]));
+    let limits = StreamLimits::new(dir.path());
+    let mut object = Object::new(data);
+    object.ranges = false;
+    let (_object, url, task) = object.serve().await;
+    let response = convert(&limits, lease_plan(&url, None), false, 0.).await;
+    audible(response, dir.path(), 12., 330.).await;
+    assert_eq!(std::fs::read_dir(&limits.tmp_dir).unwrap().count(), 0);
+    task.abort();
+}

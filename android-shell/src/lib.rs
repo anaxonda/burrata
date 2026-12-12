@@ -1,0 +1,257 @@
+//! Burrata Android shell. Standalone mode: the real Burrata service stack runs
+//! in this process as the embedded daemon on loopback, and the WebView shows the
+//! shared Svelte UI served by it (the same "web mode" the browser uses), so the
+//! app gets every tool the desktop/daemon has without per-command glue.
+//! Debug builds also run the A1b diagnostics.
+
+mod diag;
+
+use std::{path::PathBuf, sync::OnceLock, time::Duration};
+use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
+
+static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
+
+fn runtime() -> &'static tokio::runtime::Runtime {
+    RUNTIME.get_or_init(|| {
+        tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .worker_threads(3)
+            .thread_name("burrata-rt")
+            .build()
+            .expect("tokio runtime")
+    })
+}
+
+#[cfg(debug_assertions)]
+#[tauri::command]
+async fn run_a1b() -> Result<String, String> {
+    Ok(diag::run_all().await.to_string())
+}
+
+#[cfg(debug_assertions)]
+#[tauri::command]
+fn read_a1b() -> Result<String, String> {
+    std::fs::read_to_string(diag::files_dir().join("a1b.json")).map_err(|e| e.to_string())
+}
+
+/// Write the packaged web UI (Tauri's embedded `dist`) to `ui_dir` for the daemon to serve.
+fn extract_ui(app: &tauri::AppHandle, ui_dir: &std::path::Path) -> Result<usize, String> {
+    let _ = std::fs::remove_dir_all(ui_dir);
+    let resolver = app.asset_resolver();
+    let paths: Vec<String> = resolver.iter().map(|(p, _)| p.to_string()).collect();
+    let mut n = 0;
+    for path in paths {
+        let Some(asset) = resolver.get(path.clone()) else { continue };
+        let rel = path.trim_start_matches('/');
+        if rel.is_empty() || rel.split('/').any(|c| c == "..") {
+            continue;
+        }
+        let dest = ui_dir.join(rel);
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        std::fs::write(&dest, &asset.bytes).map_err(|e| e.to_string())?;
+        n += 1;
+    }
+    Ok(n)
+}
+
+/// Start the embedded daemon, then open the main window on its loopback address.
+async fn start_embedded(app: tauri::AppHandle) -> Result<(), String> {
+    let files = diag::files_dir();
+    let ui_dir: PathBuf = files.join("ui");
+    let n = extract_ui(&app, &ui_dir)?;
+    log(&format!("ui extracted: {n} files"));
+
+    // Managed yt-dlp (Python zipapp via the shipped launcher): registered before the daemon so
+    // acquisition finds it; kept current without an app release.
+    let native = std::env::var_os("BURRATA_NATIVE_LIB_DIR").map(PathBuf::from).unwrap_or_default();
+    let ytdlp = burrata_providers::android_ytdlp::AndroidYtdlp::new(&files, &native);
+    if cfg!(debug_assertions) {
+        std::env::set_var("BURRATA_ROUTE_LOG", "1");
+    }
+    // One CA bundle for every child process (yt-dlp's Python and ffmpeg's OpenSSL both read it).
+    match ytdlp.ensure_ca_bundle() {
+        Ok(n) => {
+            log(&format!("CA bundle: {n} certificates"));
+            std::env::set_var("SSL_CERT_FILE", files.join("youtube-support/cacert.pem"));
+        }
+        Err(e) => log(&format!("CA bundle unavailable: {e}")),
+    }
+    burrata_providers::managed_youtube::initialize_global(ytdlp.clone())?;
+    tokio::spawn(async move {
+        match ytdlp.health_check().await {
+            Ok(v) => log(&format!("yt-dlp active: {v}")),
+            Err(e) => log(&format!("yt-dlp health: {e}")),
+        }
+        let client = reqwest::Client::builder().timeout(Duration::from_secs(120)).build().expect("client");
+        loop {
+            match ytdlp.update(&client).await {
+                Ok(Some(v)) => log(&format!("yt-dlp updated to {v}")),
+                Ok(None) => log("yt-dlp is current"),
+                Err(e) => log(&format!("yt-dlp update: {e}")),
+            }
+            tokio::time::sleep(Duration::from_secs(12 * 3600)).await;
+        }
+    });
+
+    let mut config = burrata_daemon::DaemonConfig::new(files.join("data"));
+    config.credentials = Some(burrata_daemon::credential_keystore::ExternalKeyCredentialStore::new(
+        &files,
+        &files.join("data"),
+        &std::path::PathBuf::from(
+            std::env::var("BURRATA_SECRETS_DIR").unwrap_or_else(|_| files.join("no_backup").to_string_lossy().into_owned()),
+        ),
+        std::env::var("BURRATA_CREDENTIAL_KEY").ok().as_deref(),
+    ));
+    // The key must not outlive its use: child processes (yt-dlp, ffmpeg) never see it.
+    std::env::remove_var("BURRATA_CREDENTIAL_KEY");
+    config.direct_youtube_streams = true;
+    config.own_device_label = Some("This phone".into());
+    // The only web owner is this app (loopback listener, in-process pairing): it manages its own
+    // device. Devices paired over the network never manage it (the share listener has its own policy).
+    config.remote_manage = true;
+    config.share_toggle = true;
+    if cfg!(debug_assertions) {
+        // Fixed port so `scripts/dev/android-run forward` / `dev` can reach it over adb.
+        config.listen = "127.0.0.1:7438".parse().expect("listen address");
+    }
+    config.web_ui = Some(ui_dir);
+    // Native engine (rodio -> cpal -> AAudio) in this process; the UI starts on these "speakers".
+    config.start_playback = true;
+    config.speakers = true;
+    let daemon = burrata_daemon::start(config).await?;
+    let addr = daemon.addr;
+    let web = daemon.web.clone();
+    // One-time owner code; the page redeems it synchronously before the UI boots.
+    let (code, _) = daemon
+        .web
+        .invites
+        .issue(burrata_daemon::web::Role::Owner, Duration::from_secs(300), false);
+    log(&format!("daemon on {addr}"));
+    // Keep the daemon alive for the life of the process.
+    std::mem::forget(daemon);
+
+    // Debug only: `scripts/dev/android-run dev` writes a Vite dev-server URL here for UI hot-reload.
+    let dev_url = cfg!(debug_assertions)
+        .then(|| std::fs::read_to_string(files.join("dev-ui-url")).ok())
+        .flatten()
+        .map(|u| u.trim().to_string())
+        .filter(|u| u.starts_with("http://127.0.0.1:"));
+    let dev_origin = dev_url.as_deref().and_then(|u| u.parse::<tauri::Url>().ok()).map(|u| u.origin().ascii_serialization()).unwrap_or_default();
+    let script = format!(
+        r#"(function () {{
+  try {{
+    if (location.origin !== "http://{addr}" && location.origin !== "{dev_origin}") return;
+    window.__BURRATA_NATIVE_OUTPUT__ = true;
+    var s = new XMLHttpRequest(); s.open("GET", "/v1/web/session", false); s.send();
+    // An older session (paired before this app managed itself) lacks the manage tier: pair again.
+    if (s.status === 200 && JSON.parse(s.responseText).tier === "manage") return;
+    var p = new XMLHttpRequest(); p.open("POST", "/v1/web/pair", false);
+    p.setRequestHeader("content-type", "application/json"); p.setRequestHeader("x-burrata-request", "1");
+    p.send(JSON.stringify({{ code: "{code}", name: "Android app" }}));
+    if (p.status !== 200) {{ window.__BURRATA_PAIR_ERROR__ = "pairing refused (" + p.status + ")"; console.error(window.__BURRATA_PAIR_ERROR__); }}
+  }} catch (e) {{ window.__BURRATA_PAIR_ERROR__ = String(e); }}
+}})();"#
+    );
+    let url: tauri::Url = dev_url.unwrap_or_else(|| format!("http://{addr}/")).parse().map_err(|e: url::ParseError| e.to_string())?;
+    let handle = app.clone();
+    let allowed: Vec<String> = vec![format!("http://{addr}"), dev_origin.clone()];
+    let allowed_nav = allowed.clone();
+    app.run_on_main_thread(move || {
+        let built = WebviewWindowBuilder::new(&handle, "main", WebviewUrl::External(url))
+            .initialization_script(&script)
+            // Only the daemon's own origin (or the debug dev server) may be shown in this window:
+            // anything else is refused (links to other sites must open outside the app).
+            .on_navigation({
+                let allowed_nav = allowed_nav.clone();
+                let remote_file = files.join("remote-origin");
+                move |target| {
+                    let origin = target.origin().ascii_serialization();
+                    target.scheme() == "about"
+                        || allowed_nav.iter().any(|o| origin == *o)
+                        // Remote client mode: the activity records the one https server the user paired.
+                        || (target.scheme() == "https"
+                            && std::fs::read_to_string(&remote_file).is_ok_and(|saved| saved.trim() == origin))
+                }
+            })
+            // Session lost (cleared storage, expiry) while the process lives: the start-up code is
+            // single-use, so issue a fresh one for this document and re-pair once, then reload.
+            .on_page_load(move |window, payload| {
+                if !matches!(payload.event(), tauri::webview::PageLoadEvent::Finished) {
+                    return;
+                }
+                if !allowed.iter().any(|o| payload.url().origin().ascii_serialization() == *o) {
+                    return;
+                }
+                let (fresh, _) = web.invites.issue(burrata_daemon::web::Role::Owner, Duration::from_secs(60), false);
+                let page_origin = payload.url().origin().ascii_serialization();
+                let _ = window.eval(format!(
+                    r#"(function () {{
+  try {{
+    // Bind to the exact document that finished loading: top frame, same origin.
+    if (window.top !== window || location.origin !== "{page_origin}") return;
+    var s = new XMLHttpRequest(); s.open("GET", "/v1/web/session", false); s.send();
+    if (s.status === 200 && JSON.parse(s.responseText).tier === "manage") {{ sessionStorage.removeItem("burrata-repair"); return; }}
+    if (sessionStorage.getItem("burrata-repair") === "1") return;
+    sessionStorage.setItem("burrata-repair", "1");
+    var p = new XMLHttpRequest(); p.open("POST", "/v1/web/pair", false);
+    p.setRequestHeader("content-type", "application/json"); p.setRequestHeader("x-burrata-request", "1");
+    p.send(JSON.stringify({{ code: "{fresh}", name: "Android app" }}));
+    if (p.status === 200) location.reload(); else window.__BURRATA_PAIR_ERROR__ = "re-pair refused (" + p.status + ")";
+  }} catch (e) {{ window.__BURRATA_PAIR_ERROR__ = String(e); }}
+}})();"#
+                ));
+            })
+            .build();
+        if let Err(e) = built {
+            log(&format!("window error: {e}"));
+        }
+    })
+    .map_err(|e| e.to_string())
+}
+
+fn log(line: &str) {
+    #[cfg(target_os = "android")]
+    log::info!("{line}");
+    #[cfg(not(target_os = "android"))]
+    eprintln!("{line}");
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    if std::env::var_os("BURRATA_FILES_DIR").is_none() {
+        eprintln!("burrata-android: BURRATA_FILES_DIR is not set; this shell only runs inside the Android app");
+        return;
+    }
+    #[cfg(target_os = "android")]
+    android_logger::init_once(
+        android_logger::Config::default()
+            .with_max_level(log::LevelFilter::Info)
+            .with_tag("burrata"),
+    );
+    tauri::Builder::default()
+        .invoke_handler(tauri::generate_handler![
+            #[cfg(debug_assertions)]
+            run_a1b,
+            #[cfg(debug_assertions)]
+            read_a1b
+        ])
+        .setup(|app| {
+            let handle = app.handle().clone();
+            runtime().spawn(async move {
+                if let Err(e) = start_embedded(handle).await {
+                    log(&format!("embedded daemon failed: {e}"));
+                    let _ = std::fs::write(diag::files_dir().join("startup-error.txt"), e);
+                }
+            });
+            if cfg!(debug_assertions) {
+                runtime().spawn(async {
+                    let _ = diag::run_all().await;
+                });
+            }
+            Ok(())
+        })
+        .run(tauri::generate_context!())
+        .expect("error while running Burrata");
+}

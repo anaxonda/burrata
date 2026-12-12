@@ -10,7 +10,7 @@
 
   let status = $state<ShareStatus | null>(null);
   let open = $state(false);
-  let qrRole = $state<"owner" | "guest" | "party" | null>(null);
+  let qrRole = $state<"party" | null>(null);
   let error = $state("");
   let party = $state<PartyHostState | null>(null);
   let toasts = $state<{ id: number; text: string }[]>([]);
@@ -104,11 +104,14 @@
       open = false;
     } catch (failure) {
       error = typeof failure === "string" ? failure : failure instanceof Error ? failure.message : "Could not stop sharing.";
+      await refresh();
     }
   }
 </script>
 
-{#if mode !== "off" && status}
+{#if isDesktop && status?.offSavePending}
+  <button type="button" title="Sharing is stopped but may restart when Burrata opens" onclick={() => void stop()}>Retry saving Off</button>
+{:else if mode !== "off" && status}
   <div class="share-indicator" data-state={mode}>
     <button type="button" class="share-indicator-button" aria-label={label} title={label} aria-expanded={open} onclick={() => (open = !open)}>
       <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><circle cx="8" cy="8" r="2" fill="currentColor"/><path d="M4 4a5.7 5.7 0 0 0 0 8M12 4a5.7 5.7 0 0 1 0 8M1.8 1.8a8.8 8.8 0 0 0 0 12.4M14.2 1.8a8.8 8.8 0 0 1 0 12.4" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>
@@ -117,19 +120,12 @@
     {#if open}
       <div class="share-panel" role="dialog" aria-label="Network sharing">
         <h3>{mode === "party" ? "Party mode on" : "Sharing on network"}</h3>
-        <dl>
-          <dt>Address</dt><dd data-testid="share-address">{status.url ?? "-"}</dd>
-          <dt>Fingerprint</dt><dd class="share-fingerprint" data-testid="share-fingerprint">{status.fingerprint ?? "-"}</dd>
-          {#if status.tls?.message}<dt>Certificate</dt><dd>{status.tls.message}</dd>{/if}
-        </dl>
         <div class="share-panel-actions">
           {#if mode === "party"}
             <button type="button" data-testid="party-qr" onclick={() => (qrRole = "party")}>Party QR</button>
             {#if canInviteOwner}<button type="button" data-testid="party-kiosk" onclick={() => { location.hash = "kiosk"; open = false; }}>Kiosk view</button>{/if}
-          {:else}
-            <button type="button" onclick={() => (qrRole = "guest")}>Show QR</button>
-            {#if canInviteOwner}<button type="button" onclick={() => (qrRole = "owner")}>Pair a device</button>{/if}
-            {#if canInviteOwner}<button type="button" data-testid="party-start" onclick={() => void startParty()}>Start a party</button>{/if}
+          {:else if canInviteOwner}
+            <button type="button" data-testid="party-start" onclick={() => void startParty()}>Start a party</button>
           {/if}
         </div>
         {#if mode === "party"}
@@ -139,7 +135,7 @@
           <h4>Connected ({status.connected ?? 0})</h4>
           <ul class="share-clients">
             {#each status.clients ?? [] as client (client.id)}
-              <li class:connected={client.connected}><span class="dot"></span>{client.name}<small>{client.guest ? "guest" : client.tier}</small></li>
+              <li class:connected={client.connected}><span class="dot"></span><span class="client-name">{client.name}</span><small>{client.guest ? "guest" : client.tier}</small></li>
             {:else}
               <li class="none">No devices paired yet</li>
             {/each}
@@ -166,17 +162,18 @@
   .share-panel { position: absolute; top: calc(100% + 0.4rem); right: 0; z-index: 200; width: 22rem; max-width: 90vw; padding: 0.9rem; border-radius: 10px; background: var(--panel, #1c1c1c); color: var(--text, #eee); border: 1px solid var(--border, #333); box-shadow: 0 8px 28px rgba(0,0,0,.45); text-align: left; }
   .share-panel h3 { margin: 0 0 0.5rem; color: var(--share-colour); font-size: 0.95rem; }
   .share-panel h4 { margin: 0.7rem 0 0.3rem; font-size: 0.8rem; }
-  dl { display: grid; grid-template-columns: auto 1fr; gap: 0.2rem 0.6rem; margin: 0; font-size: 0.8rem; }
-  dt { opacity: 0.65; }
-  dd { margin: 0; word-break: break-all; }
-  .share-fingerprint { font-family: monospace; font-size: 0.7rem; }
   .share-panel-actions { display: flex; gap: 0.4rem; margin-top: 0.6rem; }
   .share-clients { list-style: none; margin: 0; padding: 0; max-height: 9rem; overflow: auto; font-size: 0.8rem; }
-  .share-clients li { display: flex; align-items: center; gap: 0.4rem; padding: 0.1rem 0; }
-  .share-clients small { margin-left: auto; opacity: 0.6; }
+  .share-clients li { display: grid; grid-template-columns: 7px minmax(0, 1fr) auto; align-items: center; column-gap: 0.5rem; padding: 0.25rem 0; margin: 0; }
+  .share-clients .client-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .share-clients small { justify-self: end; opacity: 0.6; }
   .share-clients .dot { width: 7px; height: 7px; border-radius: 50%; background: #666; }
   .share-clients .connected .dot { background: var(--share-colour); }
-  .share-clients .none { opacity: 0.6; }
+  .share-clients .none { opacity: 0.6; grid-template-columns: 1fr; }
+  @media (max-width: 699px), (pointer: coarse) and (max-height: 500px) {
+    .share-indicator { position: static; }
+    .share-panel { position: fixed; top: calc(env(safe-area-inset-top, 0px) + 64px); left: 8px; right: 8px; width: auto; max-width: none; max-height: calc(100dvh - 140px); overflow-y: auto; box-sizing: border-box; }
+  }
   .share-stop { margin-top: 0.7rem; }
   .share-panel-error { color: #ff8a80; font-size: 0.8rem; }
   .party-end { margin-top: 0.7rem; }

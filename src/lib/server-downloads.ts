@@ -76,8 +76,24 @@ export function offersDestinationChoice(availability: DestinationAvailability = 
   return availability.server && availability.device;
 }
 
+let namedServer = "";
+
+/** The connected host's own name ("On studio-pc"); a desktop shared on the network is a server too. */
+export const serverLabel = (): string => (namedServer ? `On ${namedServer}` : "On the server");
+
+export async function loadServerName(): Promise<void> {
+  const http = serverClient();
+  if (!http) return;
+  try {
+    const status = await http.callTool<{ serverName?: string }>("speakers_status", {});
+    namedServer = (status.serverName ?? "").trim().slice(0, 64);
+  } catch {
+    namedServer = "";
+  }
+}
+
 export const destinationLabel = (destination: DownloadDestination): string =>
-  destination === "server" ? "Download on the server" : "Download to this device";
+  destination === "server" ? `Download ${serverLabel().replace(/^On/, "on")}` : "Download to this device";
 
 function client(): HttpTransport {
   const http = serverClient();

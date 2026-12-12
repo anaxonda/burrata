@@ -73,14 +73,25 @@ impl RemoteState {
 }
 
 pub fn router(bus: Arc<EventBus>, state: RemoteState) -> Router {
+    router_with_shutdown(bus, state, None)
+}
+
+/// [`router`] whose event connections (including upgraded WebSockets, which
+/// outlive their HTTP connection task) also end when `shutdown` turns true.
+pub fn router_with_shutdown(
+    bus: Arc<EventBus>,
+    state: RemoteState,
+    shutdown: Option<tokio::sync::watch::Receiver<bool>>,
+) -> Router {
     let events_state = state.clone();
     // Streaming accepts device tokens, cookie sessions and signed links.
     let stream_service = state.service.clone();
     let stream_devices = state.devices.clone();
     let stream_signer = state.signer.clone();
-    let auth: events_http::Authenticator =
-        Arc::new(move |headers| device(&events_state, headers).is_some());
-    let revocation = revocation_watch(state.clone());
+    let auth: events_http::Authenticator = Arc::new(move |headers| {
+        browser_origin_ok(headers) && device(&events_state, headers).is_some()
+    });
+    let revocation = revocation_watch_until(state.clone(), shutdown);
     Router::new()
         .route("/automation/tools", get(list_tools))
         .route("/automation/call", post(call_tool))
@@ -105,13 +116,56 @@ pub fn router(bus: Arc<EventBus>, state: RemoteState) -> Router {
 
 /// Event connections end the moment their device is revoked or expires.
 pub fn revocation_watch(state: RemoteState) -> events_http::Revocation {
+    revocation_watch_until(state, None)
+}
+
+type Gone = std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>;
+
+/// A future that resolves when the device is no longer live. A credential
+/// that cannot be resolved now (revoked or expired between the middleware's
+/// check and this one, or a foreign origin) is gone already: never `None`,
+/// which means "cannot be revoked".
+pub(crate) fn watch_device(
+    devices: &Arc<crate::tokens::TokenStore>,
+    device: Option<Device>,
+) -> Gone {
+    match device {
+        Some(device) => {
+            let devices = devices.clone();
+            Box::pin(async move { devices.wait_revoked(&device.id).await })
+        }
+        None => Box::pin(async {}),
+    }
+}
+
+fn revocation_watch_until(
+    state: RemoteState,
+    shutdown: Option<tokio::sync::watch::Receiver<bool>>,
+) -> events_http::Revocation {
     Arc::new(move |headers| {
-        let device = device(&state, headers)?;
-        let devices = state.devices.clone();
-        Some(Box::pin(
-            async move { devices.wait_revoked(&device.id).await },
-        ))
+        let device = if browser_origin_ok(headers) {
+            device(&state, headers)
+        } else {
+            None
+        };
+        let gone = watch_device(&state.devices, device);
+        Some(match shutdown.clone() {
+            Some(mut stop) => Box::pin(async move {
+                tokio::select! {
+                    _ = gone => {}
+                    _ = async { let _ = stop.wait_for(|stopped| *stopped).await; } => {}
+                }
+            }),
+            None => gone,
+        })
     })
+}
+
+/// A cookie credential (no bearer) must not come from a foreign origin; this
+/// covers event streams and WebSocket upgrades, which browsers send an
+/// `Origin` for when cross-origin.
+fn browser_origin_ok(headers: &HeaderMap) -> bool {
+    bearer(headers).is_some() || crate::web::same_origin(headers)
 }
 
 fn bearer(headers: &HeaderMap) -> Option<&str> {
@@ -249,6 +303,16 @@ async fn gated_call(
                 &spec.name,
             )?;
         }
+        // Suggestions can use signed-in providers. Guests may search only the public catalog.
+        if device.is_guest()
+            && spec.name == "catalog_artist_suggestions"
+            && call.arguments["provider"] != "musicbrainz"
+        {
+            return Err(CommandError::new(
+                ErrorCode::TokenScopeDenied,
+                "Guests can search MusicBrainz only",
+            ));
+        }
         // Network clients never get local paths or provenance, whatever tier.
         if spec.name == "query_tracks" {
             burrata_service::policy::check_query_tracks(Principal::ReadOnly, &call.arguments)?;
@@ -320,6 +384,14 @@ async fn gated_call(
     if call.name == "get_capabilities" {
         narrow_capabilities(state, device, &mut result);
     }
+    if device.is_guest() && call.name == "catalog_artist_suggestions" {
+        if let Some(rows) = result.as_array_mut() {
+            for row in rows {
+                // Keep the wire shape without exposing cached cross-provider identities.
+                row["verifiedLinks"] = json!([]);
+            }
+        }
+    }
     if device.is_guest() && call.name == "get_settings" {
         crate::remote::guest_settings(&mut result);
     }
@@ -363,6 +435,18 @@ pub async fn call_response(
     };
     // A cookie is ambient: a cross-site form could send it. The custom header
     // cannot be set by a plain form, and SameSite=Strict covers the rest.
+    if bearer(headers).is_none() && !crate::web::same_origin_strict(headers, None) {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(envelope::command_error_response(
+                &CommandError::new(
+                    ErrorCode::RemoteForbidden,
+                    "browser sessions must come from this server's own origin",
+                ),
+                None,
+            )),
+        );
+    }
     if bearer(headers).is_none() && !crate::web::csrf_header_present(headers) {
         return (
             StatusCode::FORBIDDEN,
@@ -426,4 +510,42 @@ pub async fn call_response(
         Err(error) => envelope::command_error_response(&error, Some(&name)),
     };
     (StatusCode::OK, Json(response))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn a_device_that_vanished_during_event_setup_ends_the_subscription() {
+        let dir = tempfile::tempdir().unwrap();
+        let devices = Arc::new(crate::tokens::TokenStore::open(dir.path()).unwrap());
+        // Authenticated by the middleware, revoked before the handler looked
+        // the device up again: there is no device any more.
+        let gone = watch_device(&devices, None);
+        tokio::time::timeout(Duration::from_millis(200), gone)
+            .await
+            .expect("an unresolvable credential is treated as revoked at once");
+        // A live device keeps its subscription until it is revoked.
+        let (info, _) = devices.create("tablet", crate::tokens::Tier::Read).unwrap();
+        let live = watch_device(
+            &devices,
+            Some(Device {
+                id: info.id.clone(),
+                name: info.name.clone(),
+                tier: info.tier,
+            }),
+        );
+        let mut live = std::pin::pin!(live);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), live.as_mut())
+                .await
+                .is_err()
+        );
+        devices.revoke(&info.id).unwrap();
+        tokio::time::timeout(Duration::from_secs(1), live)
+            .await
+            .expect("revocation ends it");
+    }
 }

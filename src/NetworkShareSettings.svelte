@@ -1,34 +1,69 @@
 <script lang="ts">
   import { call } from "./lib/api";
-  import type { ShareStatus } from "./lib/network-share";
+  import { transport } from "./lib/transport";
+  import { inAndroidApp } from "./lib/android-app";
+  import { PORT_CHOICES, plainHttpLine, shareStatusLine, type ShareStatus } from "./lib/network-share";
+  import ShareQrView from "./ShareQrView.svelte";
+
+  /** Refresh period while the section is open (the certificate finishes preparing in the background). */
+  let { intervalMs = 3000 }: { intervalMs?: number } = $props();
 
   let status = $state<ShareStatus>({ running: false });
-  let port = $state(8787);
   let busy = $state(false);
   let error = $state("");
   let confirming = $state(false);
+  let pairing = $state(false);
+  /** The port choice in the Advanced dropdown: "auto", a listed port or "custom". */
+  let choice = $state<string>("auto");
+  let custom = $state(8787);
 
   const message = (failure: unknown, fallback: string) =>
     typeof failure === "string" ? failure : failure instanceof Error ? failure.message : fallback;
+  const line = $derived(shareStatusLine(status));
+  const plainLine = $derived(plainHttpLine(status));
+  const canPair = $derived(status.running && status.tls?.state !== "pending");
+
+  function syncChoice(next: ShareStatus): void {
+    if (!next.portChosen) return void (choice = "auto");
+    const port = next.configuredPort ?? next.port ?? 8787;
+    if ((PORT_CHOICES as readonly number[]).includes(port)) choice = String(port);
+    else {
+      choice = "custom";
+      custom = port;
+    }
+  }
 
   async function refresh(): Promise<void> {
     try {
       status = await call<ShareStatus>("get_network_share");
-      port = status.port ?? status.configuredPort ?? port;
+      // Do not undo "Custom…" while a number is being typed.
+      if (!busy && !(choice === "custom" && !status.portChosen)) syncChoice(status);
     } catch {
       /* the share is not available (older build) */
     }
   }
   $effect(() => {
     void refresh();
+    const timer = setInterval(() => void refresh(), intervalMs);
+    return () => clearInterval(timer);
+  });
+  // The certificate takes a moment to settle after sharing starts; show what the server reports.
+  $effect(() => {
+    if (!status.running || (status.tls?.state && status.tls.state !== "pending")) return;
+    const timer = setInterval(() => void refresh(), 2000);
+    return () => clearInterval(timer);
   });
 
-  async function apply(enabled: boolean, acknowledged = false): Promise<void> {
+  async function apply(enabled: boolean, acknowledged = false, port?: number): Promise<void> {
     busy = true;
     error = "";
     try {
-      status = await call<ShareStatus>("set_network_share", { enabled, port, acknowledged });
+      const args = { enabled, acknowledged, ...(port === undefined ? {} : { port }) };
+      // Browsers may not switch a server's sharing; the Android app is its own owner, so it calls the tool directly.
+      const direct = inAndroidApp() ? (transport() as { callTool?: <T>(tool: string, args: Record<string, unknown>) => Promise<T> }).callTool : undefined;
+      status = direct ? await direct.call(transport(), "set_network_share", args) as ShareStatus : await call<ShareStatus>("set_network_share", args);
       confirming = false;
+      syncChoice(status);
     } catch (failure) {
       error = message(failure, "Could not change sharing.");
       confirming = false;
@@ -44,6 +79,15 @@
     if (!status.acknowledged) confirming = true;
     else void apply(true);
   }
+
+  /** A port picked under Advanced restarts the server on it; "Automatic" returns to choosing. */
+  function choosePort(value: string): void {
+    choice = value;
+    if (value === "custom") return;
+    const port = value === "auto" ? 0 : Number(value);
+    if (status.running || status.enabled) void apply(true, false, port);
+    else void apply(false, false, port);
+  }
 </script>
 
 <section class="settings-group" aria-labelledby="network-share-title">
@@ -51,18 +95,21 @@
   <p class="settings-group-hint">Lets devices on your home network or tailnet that you pair open Burrata in a browser and control this app.</p>
   <div class="setting-row">
     <label for="network-share-toggle">Share on network</label>
-    <input type="checkbox" class="setting-switch" id="network-share-toggle" aria-label="Share on network" disabled={busy} checked={status.running} onchange={(event) => toggle(event.currentTarget.checked)} />
+    <input type="checkbox" class="setting-switch" id="network-share-toggle" aria-label="Share on network" disabled={busy || status.offSavePending} checked={status.running} onchange={(event) => toggle(event.currentTarget.checked)} />
   </div>
-  <div class="setting-row">
-    <label for="network-share-port">Port</label>
-    <input id="network-share-port" type="number" min="1024" max="65535" bind:value={port} disabled={busy || status.running} />
-  </div>
+  {#if status.running}
+    <div class="setting-row">
+      <span>Pair another device</span>
+      <button type="button" data-testid="pair-button" disabled={busy || !canPair} onclick={() => (pairing = true)}>Pair</button>
+    </div>
+    {#if line}<p class="settings-group-hint" role="status" data-testid="share-status-line">{line}</p>{/if}
+  {/if}
   {#if confirming}
     <div class="network-share-confirm" role="alertdialog" aria-labelledby="network-share-confirm-title">
       <h3 id="network-share-confirm-title">What sharing exposes</h3>
       <ul>
-        <li>This app starts a secure (HTTPS) web server on port {port}, reachable only from your local network and tailnet.</li>
-        <li>Nothing can connect until you pair a device with a one-time code or QR. Guests you invite can browse and play, not change anything.</li>
+        <li>This app starts a secure (HTTPS) web server, reachable only from your local network and tailnet.</li>
+        <li>Nothing can connect until you pair a device with a one-time code or QR. Guests you invite to a party can search and add to the queue within limits you set, nothing else.</li>
         <li>Paired devices control this app's playback and queue and can read your library. They cannot manage or delete anything unless you separately allow remote management.</li>
         <li>You can stop sharing any time here or from the indicator in the top bar. Sharing stops when the app closes and returns when you reopen it.</li>
       </ul>
@@ -71,20 +118,43 @@
     </div>
   {/if}
   {#if error}<p class="settings-error" role="alert">{error}</p>{/if}
-  {#if status.running}
-    <p class="settings-group-hint">Hosting a get-together? Start a party from the sharing indicator in the top bar: guests scan a QR, search and add tracks to the queue within limits you set, and you can end it any time.</p>
-    <dl class="network-share-details">
-      <dt>Address</dt><dd>{status.url}</dd>
-      <dt>Fingerprint</dt><dd class="mono">{status.fingerprint}</dd>
-      <dt>Status</dt><dd>{status.tls?.message ?? "Running"}</dd>
-    </dl>
-  {:else if status.enabled && status.error}
+  {#if status.offSavePending}
+    {#if !error}<p class="settings-error" role="alert">Sharing is stopped but may restart when Burrata opens.</p>{/if}
+    <button type="button" disabled={busy} onclick={() => void apply(false)}>Retry saving Off</button>
+  {:else if !status.running && status.enabled && status.error}
     <p class="settings-error" role="alert">Could not start: {status.error}</p>
   {/if}
+  {#if status.running && status.error && !error && status.error !== status.plainHttp?.error}<p class="settings-error" role="alert" data-testid="share-warning">{status.error}</p>{/if}
+  {#if plainLine}<p class="settings-error" role="alert" data-testid="plain-http-problem">{plainLine}</p>{/if}
+  <details class="network-share-advanced" data-testid="share-advanced">
+    <summary>Advanced</summary>
+    <div class="setting-row">
+      <label for="network-share-port">Port</label>
+      <select id="network-share-port" value={choice} disabled={busy} onchange={(event) => choosePort(event.currentTarget.value)}>
+        <option value="auto">Automatic{status.running && !status.portChosen && status.port ? ` (${status.port})` : ""}</option>
+        {#each PORT_CHOICES as port (port)}<option value={String(port)}>{port}</option>{/each}
+        <option value="custom">Custom…</option>
+      </select>
+      {#if choice === "custom"}
+        <input type="number" min="1024" max="65535" bind:value={custom} aria-label="Custom port" disabled={busy} />
+        <button type="button" disabled={busy || !(custom >= 1024 && custom <= 65535)} onclick={() => choosePort(String(custom))}>Use</button>
+      {/if}
+    </div>
+    {#if status.running}
+      <dl class="network-share-details">
+        <dt>Address</dt><dd>{status.url ?? "-"}</dd>
+        <dt>Fingerprint</dt><dd class="mono">{status.fingerprint}</dd>
+        <dt>Status</dt><dd data-testid="share-status-detail">{status.tls?.message ?? "Running"}</dd>
+      </dl>
+    {/if}
+  </details>
 </section>
+{#if pairing}<ShareQrView role="owner" onclose={() => (pairing = false)} />{/if}
 
 <style>
   .mono { font-family: monospace; font-size: 0.8rem; word-break: break-all; }
   .network-share-confirm { border: 1px solid var(--border, #444); border-radius: 8px; padding: 0.8rem; margin: 0.6rem 0; }
-  .network-share-details { display: grid; grid-template-columns: auto 1fr; gap: 0.2rem 0.8rem; }
+  .network-share-details { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0.2rem 0.8rem; }
+  .network-share-details dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+  .network-share-advanced { margin-top: 0.6rem; }
 </style>

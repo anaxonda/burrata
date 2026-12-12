@@ -4,6 +4,7 @@ import { mount, tick, unmount } from "../node_modules/svelte/src/index-client.js
 import { afterEach, describe, expect, it, vi } from "vitest";
 // @ts-expect-error Svelte internal client runtime has no public declarations
 vi.mock("svelte", async () => await import("../node_modules/svelte/src/index-client.js"));
+import { webRadioTrack } from "./lib/radio-song-identity";
 import LyricsPanelScopeHarness from "./LyricsPanelScopeHarness.svelte";
 import LyricsPanel, { type CurrentTrackLyrics } from "./LyricsPanel.svelte";
 import {lyricsTiming} from "./lib/lyrics-timing.svelte";
@@ -506,6 +507,32 @@ describe("LyricsPanel", () => {
     finish!({sourceHash:"batch-source",targetLanguage:"fr",lines:[{id:"a",text:"Premier"},{id:"b",text:"Deuxième"}]});await settle();
     expect(toggle.getAttribute("aria-pressed")).toBe("false");expect(target.querySelector('[aria-label="Show translation"]')).toBe(toggle);
     toggle.click();await settle();expect(target.textContent).toContain("Deuxième");
+  });
+
+  it("keeps web radio lyrics open across unidentified and recognized songs", async () => {
+    const target = document.createElement("div");
+    document.body.append(target);
+    const station = { ...track, provider: "radio", title: "Main Mix", provenance: { sourceKind: "radio" } };
+    const loadLyrics = vi.fn().mockResolvedValueOnce({status:"unsynced", plainLyrics:"First text"})
+      .mockResolvedValueOnce({status:"unsynced", plainLyrics:"Second text"});
+    const unknown = webRadioTrack(station, null);
+    const instance = mount(LyricsPanelScopeHarness, {target, props:{initialTrack:unknown, loadLyrics}});
+    destroy = () => unmount(instance);
+    await settle();
+    target.querySelector<HTMLButtonElement>(".lyrics-open")!.click();
+    await settle();
+    expect(target.textContent).toContain("No song identified yet");
+    expect(loadLyrics).not.toHaveBeenCalled();
+    for (const title of ["First", "Second"]) {
+      instance.replaceTrack(webRadioTrack(station, { title, artist:"Singer", stationName:"Main Mix" }));
+      await settle();
+      expect(target.textContent).toContain(title + " text");
+    }
+    instance.replaceTrack(unknown);
+    await settle();
+    expect(target.textContent).toContain("No song identified yet");
+    expect(target.textContent).not.toContain("Second text");
+    expect(loadLyrics).toHaveBeenCalledTimes(2);
   });
 
   it("refreshes an open radio lyric panel for the next identified song and keeps it untimed",async()=>{

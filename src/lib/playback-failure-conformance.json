@@ -60,7 +60,7 @@
     "skip": true
   },
   {
-    "reason": "No playable audio match was found for Network \u2014 Connection (Cancel Mix)",
+    "reason": "No playable audio match was found for Network — Connection (Cancel Mix)",
     "failure": {
       "category": "no_match",
       "stage": "resolver",
@@ -439,6 +439,66 @@
     "reason": "YouTube refused the audio stream; retry or choose another source",
     "failure": {
       "category": "source_access",
+      "stage": "extraction",
+      "scope": "source",
+      "retryable": true
+    },
+    "skip": false
+  },
+  {
+    "reason": "Audio stream tail check timed out",
+    "failure": {
+      "category": "timeout",
+      "stage": "transport",
+      "scope": "global",
+      "retryable": true
+    },
+    "skip": false
+  },
+  {
+    "reason": "Audio stream access check failed",
+    "failure": {
+      "category": "network",
+      "stage": "transport",
+      "scope": "global",
+      "retryable": true
+    },
+    "skip": false
+  },
+  {
+    "reason": "Audio stream head check failed due to a network error",
+    "failure": {
+      "category": "network",
+      "stage": "transport",
+      "scope": "global",
+      "retryable": true
+    },
+    "skip": false
+  },
+  {
+    "reason": "Audio stream head request was malformed",
+    "failure": {
+      "category": "parser",
+      "stage": "transport",
+      "scope": "source",
+      "retryable": false
+    },
+    "skip": false
+  },
+  {
+    "reason": "Only matching result was a preview. Choose a full recording.",
+    "failure": {
+      "category": "recording_identity_mismatch",
+      "stage": "resolver",
+      "scope": "recording",
+      "retryable": false
+    },
+    "skip": true
+  },
+  {
+    "reason": "YouTube recording unconfirmed. Missing fresh verified artist channel. SoundCloud audio is DRM protected.",
+    "failure": {
+      "category": "unsupported_audio",
       "stage": "extraction",
       "scope": "source",
       "retryable": true

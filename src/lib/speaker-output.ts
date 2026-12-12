@@ -8,6 +8,8 @@ export interface SpeakerStatus {
   /** Why the option is not offered. */
   reason: string | null;
   serverName: string;
+  /** "This phone" when the server is the device this UI runs on (embedded daemon). */
+  ownDevice?: string | null;
   owner: { deviceId: string; deviceName: string } | null;
 }
 
@@ -85,6 +87,11 @@ export interface OutputControllerOptions {
   deviceName: string;
   /** Test seam: builds the remote control (default: `DaemonSpeakerBackend`). */
   createRemote?: (http: SpeakerHttp) => DaemonSpeakerBackend;
+  /**
+   * Start on the server's speakers whenever they are free (the Android app: its embedded
+   * server *is* the device, and native playback keeps going with the screen off).
+   */
+  preferDaemon?: boolean;
 }
 
 /**
@@ -116,6 +123,7 @@ export class OutputController implements PlaybackBackend {
 
   // ------------------------------------------------------------ model
 
+  get usesDaemonPlayback(): boolean { return this.target === "daemon"; }
   get current(): OutputTarget { return this.target; }
   get speakers(): SpeakerStatus | null { return this.status; }
   get switching(): boolean { return this.busy; }
@@ -142,7 +150,11 @@ export class OutputController implements PlaybackBackend {
     }
     if (this.status?.owner && this.status.owner.deviceId === this.options.deviceId && this.target === "device" && this.status.available && !this.busy) {
       try { await this.enterDaemon(); } catch { /* stay on this device */ }
-    } else if (this.target === "daemon" && (!this.status?.available || this.status.owner?.deviceId !== this.options.deviceId)) {
+    } else if (this.options.preferDaemon && this.target === "device" && this.status?.available && !this.status.owner && !this.busy) {
+      // The server *is* this device: drive its engine directly (no ownership hand-over, the queue
+      // may hold tracks that are not in its library yet).
+      try { await this.enterDaemon(); } catch { /* stay on this device */ }
+    } else if (this.target === "daemon" && !this.options.preferDaemon && (!this.status?.available || this.status.owner?.deviceId !== this.options.deviceId)) {
       this.leaveDaemon();
     }
     this.changed();
@@ -154,7 +166,7 @@ export class OutputController implements PlaybackBackend {
     this.stopServerEvents?.();
     try {
       this.stopServerEvents = await this.options.http.listenServer<{ owner: { deviceId: string } | null }>("speakers-changed", ({ payload }) => {
-        if (this.target === "daemon" && payload.owner?.deviceId !== this.options.deviceId) this.leaveDaemon();
+        if (this.target === "daemon" && !this.options.preferDaemon && payload.owner?.deviceId !== this.options.deviceId) this.leaveDaemon();
         void this.refresh();
       });
     } catch {

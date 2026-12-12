@@ -89,7 +89,7 @@ export interface PartyHostState {
   active: boolean;
   settings: PartySettings;
   partyId?: string;
-  link?: { code: string; display: string; url: string | null; link: string | null; qrSvg: string | null; expiresAt: number };
+  link?: { pending?: boolean; plainHttp?: boolean; plainHttpEnabled?: boolean; plainHttpReason?: string | null; browserTrusted?: boolean; code: string; display: string; url: string | null; link: string | null; qrSvg: string | null; expiresAt: number };
   guests?: PartyGuestRow[];
   connected?: number;
   blockedCount?: number;

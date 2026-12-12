@@ -115,4 +115,5 @@
     :global(.action-menu>button.menu-section),:global(.action-menu .source-row.menu-section) { margin-top:4px; }
     :global(.action-menu .source-row .source-link) { min-height:31px;gap:10px;padding:4px 8px; }
   }
+  @media (max-width:699px) { .action-menu-close { flex:0 0 44px; width:44px; height:44px; min-width:44px; } :global(.action-menu>button),:global(.action-menu .source-row) { min-height:44px; } }
 </style>

@@ -530,7 +530,7 @@ describe("PlaybackQueuePanel", () => {
     const rows = [...target.querySelectorAll<HTMLElement>(".queue-list article")];
     expect(rows.map(row => row.classList.contains("paused"))).toEqual([false, true]);
     expect(rows.map(row => row.classList.contains("current"))).toEqual([false, true]);
-    expect(rows.map(row => row.querySelector(".track-index")?.textContent)).toEqual(["01", "Ⅱ"]);
+    expect(rows.map(row => row.querySelector(".track-index")?.textContent)).toEqual(["01", "♪"]);
     expect(rows[1].querySelector(".track-select")?.getAttribute("aria-label")).toBe("Paused Queued Track");
   });
 
@@ -729,5 +729,31 @@ it("keeps selection separate from play on a shared row", async () => {
   expect(onPlay).not.toHaveBeenCalled();
   expect(row.querySelector(".queue-drag-select")?.getAttribute("aria-pressed")).toBe("true");
   play.click();
+  expect(onPlay).toHaveBeenCalledWith(1);
+});
+
+it("keeps phone queue tools in the menu and toggles occurrences without playing in selection mode", async () => {
+  const onPlay = vi.fn();
+  const target = render({ phone: true, inline: true, tracks: [track, track, track], onPlay });
+  await tick();
+  expect(target.querySelector(".queue-header")?.textContent).toContain("3 tracks");
+  expect(target.querySelector(".close, .download-filter, .queue-selection, .clear-queue")).toBeNull();
+  target.querySelector<HTMLButtonElement>(".queue-tools-toggle")!.click();
+  await tick();
+  const menu = target.querySelector("dialog")!;
+  expect(menu.querySelector(".download-filter")).toBeTruthy();
+  expect(menu.querySelector(".clear-queue")).toBeTruthy();
+  [...menu.querySelectorAll("button")].find(b => b.textContent === "Select")!.click();
+  await tick();
+  const rows = target.querySelectorAll<HTMLButtonElement>(".track-select");
+  rows[1]!.click();
+  rows[2]!.click();
+  await tick();
+  expect(target.querySelector(".queue-selection")?.textContent).toContain("2 selected");
+  expect(onPlay).not.toHaveBeenCalled();
+  target.querySelector<HTMLButtonElement>(".queue-selection button:last-child")!.click();
+  await tick();
+  expect(target.querySelector(".queue-selection")).toBeNull();
+  rows[1]!.click();
   expect(onPlay).toHaveBeenCalledWith(1);
 });

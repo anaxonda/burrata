@@ -3785,7 +3785,7 @@ impl PlaybackService {
     pub fn commit_background_upgrade(
         &self,
         asset: &burrata_core::models::LocalAsset,
-        disposition: &burrata_core::models::ReplacementDisposition,
+        job: &burrata_core::models::DownloadJob,
     ) -> Result<burrata_core::models::LocalAsset, String> {
         let state = self
             .inner
@@ -3797,7 +3797,7 @@ impl PlaybackService {
                 "Lossless upgrade needs review because this recording became active".into(),
             );
         }
-        self.inner.store.commit_download_asset(asset, disposition)
+        self.inner.store.finish_download(job, asset)
     }
     fn recording_in_use_locked(&self, state: &State, recording_id: &str) -> Result<bool, String> {
         if !self.native_enabled() {
@@ -4181,6 +4181,17 @@ impl PlaybackService {
     pub fn queue_position(&self) -> (Vec<String>, usize, String) {
         let state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
         (state.entries.clone(), state.index, state.status.clone())
+    }
+
+    /// Whether the queue holds a track with this id (any occurrence).
+    pub fn queue_contains_track(&self, track_id: &str) -> bool {
+        self.inner
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .queue
+            .iter()
+            .any(|track| track.id == track_id)
     }
 
     pub fn snapshot_page(&self, offset: usize, limit: usize) -> Value {
@@ -18413,6 +18424,7 @@ mod reliability_policy_tests {
         state.failure_attempt_generation = Some(state.generation);
         state.failure_provider_attempts.push(
             burrata_core::playback_failure::ProviderAttemptSummary {
+                probe_role: None,
                 provider: burrata_core::playback_failure::PlaybackProvider::Soundcloud,
                 phase: burrata_core::playback_failure::ProviderAttemptPhase::Search,
                 stage: burrata_core::playback_failure::FailureStage::Resolver,

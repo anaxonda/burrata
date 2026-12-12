@@ -104,4 +104,11 @@
   .actions{display:flex;gap:.25rem;flex:none}
   .actions button{padding:0 6px;border:0;background:transparent;color:var(--accent);font-size:12px;cursor:pointer}
   .actions .danger{color:var(--danger,#e79a93)}
+  /* Phone: let the target label wrap instead of truncating, and make Edit/Delete real touch targets. */
+  @media (max-width:699px){
+    header{flex-wrap:wrap;align-items:center}
+    header strong{white-space:normal;overflow-wrap:anywhere;flex:1 1 60%}
+    .actions{margin-inline-start:auto}
+    .actions button{min-width:44px;min-height:44px;padding:0 10px}
+  }
 </style>

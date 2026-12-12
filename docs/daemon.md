@@ -86,6 +86,14 @@ burrata-daemon fingerprint        # SHA256:AB:CD:...
 
 Compare it on the client before trusting the daemon, and pin it. A client that does not match must refuse to connect. The certificate is never regenerated unless you delete `DATA_DIR/tls/`; then every client must be paired again.
 
+### Pairing codes and party guest links (Share on network)
+
+- **One QR, one number.** Settings, Share on network, Pair shows a single QR and an 8-digit numeric code. The QR is a browser link `https://host:port/#pair=12345678&fp=SHA256:...`: a browser opens the web UI and pairs at once; the Burrata Android/desktop app recognises the same link and pins `fp`. Typing the number on another device pairs as soon as the eighth digit is entered.
+- **Why 8 digits is enough.** About 26.6 bits, but a code is single use, lives 5 minutes, and wrong guesses are limited per peer (8 a minute, then a minute of lockout) and across the whole budget (64 a minute, then a minute of lockout). There are three separate budgets: owner pairing of apps (`/v1/pair/device`), browser joins over HTTPS (`/v1/web/pair`) and the plain-HTTP party listener, so a flood of wrong party codes on the plain listener never locks owner pairing over HTTPS. A locked request gets `429 PAIRING_LOCKED` with `Retry-After` (seconds); the lock never consumes the code. An attacker gets a few hundred guesses per code at most, roughly a 1 in 300 000 chance, and every failure is visible as a lockout. Guest and party codes keep the lettered alphabet (about 39.6 bits) and are not typed.
+- **Checking the certificate in a browser.** The QR's `fp` is the fingerprint of the certificate the link's own address serves: the browser-trusted chain's leaf when the link uses a browser-trusted name (Tailscale, a domain), else the pinned self-signed certificate. A Burrata app pins it. A browser cannot: when the address has no browser-trusted certificate (the self-signed one, or the built-in CA before it is trusted), the browser warns, and pairing safely relies on you comparing the fingerprint. The Pair view shows its first bytes next to the code ("Certificate AB:CD:EF:..."); continue past the warning only when the browser's certificate details show the same fingerprint. Clicking through on an untrusted network lets a man in the middle read the code and pair as the owner.
+- **Ports.** HTTPS starts on 8787; when busy the next free port is used and remembered. Settings, Share on network, Advanced lists 8787, 8443, 9443, 8080 and Custom; a chosen port is never moved.
+- **Plain-HTTP party listener.** A separate listener (first tried 8788, auto-chosen and remembered) serves only the web UI files and the party guest API: join with a party code, search (library search only when the host shares the library), queue view/add with the host's limits, vote, now playing, and streaming/artwork for guests. It accepts only private, link-local and unique-local peers (never loopback, which a local reverse proxy or tunnel would use to forward the internet to it, public addresses or the Tailscale range; loopback is allowed only by the test-only `lan_only = false` setting), refuses any request carrying `Forwarded`, `X-Forwarded-*`, `X-Real-IP` or `Via` headers, caps open connections (128 overall, 16 per peer) and the time to send request headers (10 s), uses its own session cookie (`burrata_party`, not the HTTPS listener's `burrata_session`, so neither listener accepts the other's cookie), allows party guests an explicit allow-list of tools (the party tools, playback state and online catalog search; library reads only while the host shares the library) and streams or signs links only for tracks in the party queue (any track while the host shares the library), requires the `Host` header to be the interface address the connection arrived on (a name or a different port is `421`), refuses bearer tokens and any non-party session, and refuses every owner, paired-device, pairing, invitation, certificate and management endpoint with `403 PLAIN_HTTP_SCOPE`. Owner pairing codes are not redeemable there and are not consumed by the attempt. The host sees "Guest links use plain HTTP on your local network" with a switch to turn it off; party links then use HTTPS. When a browser-trusted certificate exists (for example a Tailscale name), party links use HTTPS automatically. With no local network address (or only loopback) there is no plain link and no plain port is opened; the host is told why. A plain listener that cannot bind (every nearby port busy) leaves HTTPS sharing up, and the reason shows in `get_network_share` (`plainHttp.error`) and in the sharing settings.
+
 Raw HTTPS example:
 
 ```sh
@@ -94,6 +102,19 @@ curl --cacert cert.pem -H "Authorization: Bearer $(cat tv.token)" https://nas.la
 
 (`cert.pem` is `DATA_DIR/tls/cert.pem` copied to the client after you verified its fingerprint.)
 
+## Soulseek batch folders
+
+In Connections → Soulseek / slskd → Advanced download settings, an owner can set a relative download subfolder. The same setting is available through the connection tools with the usual manage permission.
+
+```sh
+burrata-cli call save_connections --json '{"settings":{"slskd":{"downloadSubfolder":"burrata/albums"}}}'
+burrata-cli call get_connections
+```
+
+This sends `burrata/albums/<batch-id>` as the destination for each batch. Keep `downloadsPath` pointed at the local mount of slskd’s completed downloads root. Use an empty subfolder for the original `<batch-id>` layout. Absolute paths and parent components are rejected. Finish active transfers before changing this setting so retries can find their files. The setting leaves slskd’s incomplete directory unchanged.
+
 ## Streaming formats
+
+When resolution fails, the full local caller and authenticated owners with control access receive `error.diagnostics` alongside `SOURCE_UNAVAILABLE`. It includes a classified `reason`, the matching or last attempted `provider` (null if no attempt was recorded), and bounded `attempts`. Guest, read-only and signed-link requests receive the generic error.
 
 `GET /v1/stream/<trackId>` serves browser-playable sources (MP3, FLAC, Opus, AAC/MP4) as they are, with byte ranges (`Accept-Ranges: bytes`); `start=` is ignored there (`X-Burrata-Start: 0`) and clients seek with `Range`. Other sources are transcoded live to Opus in WebM, or with `format=aac` to fragmented MP4 (for Safari): a transcode has no byte ranges (`Accept-Ranges: none`) and honours `start=<seconds>`. `format=aac` on a source that already is AAC (and `format=opus` on Opus) passes the file through unchanged rather than re-encoding it, so it answers like any pass-through source. `download=1&tags=1` writes a tagged temp file first and serves it with ranges.

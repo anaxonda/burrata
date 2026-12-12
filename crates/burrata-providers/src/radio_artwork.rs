@@ -571,6 +571,10 @@ async fn decode_scaled(
             "33554432",
             "-max_pixels",
             "16777216",
+            "-protocol_whitelist",
+            "file",
+            "-format_whitelist",
+            "image2,png_pipe,jpeg_pipe,webp_pipe,gif,bmp_pipe,tiff_pipe,ico",
             "-i",
         ])
         .arg(file.path())

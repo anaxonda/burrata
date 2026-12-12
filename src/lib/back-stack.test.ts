@@ -2,7 +2,19 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { armPageBack, installBackStack, pushLayer, resetBackStackForTests } from "./back-stack";
 
-const settle = () => new Promise(resolve => setTimeout(resolve, 20));
+// jsdom traverses history asynchronously. A buried, released sheet causes a
+// second traversal, which must finish before the next test installs its handler.
+function traverse(action = () => history.back(), events = 1) {
+  return new Promise<void>(resolve => {
+    function onPop() {
+      if (--events > 0) return;
+      window.removeEventListener("popstate", onPop);
+      resolve();
+    }
+    window.addEventListener("popstate", onPop);
+    action();
+  });
+}
 
 describe("back stack", () => {
   let pages: number;
@@ -15,9 +27,9 @@ describe("back stack", () => {
     const closed: string[] = [];
     pushLayer(() => closed.push("now-playing"));
     pushLayer(() => closed.push("queue"));
-    history.back(); await settle();
+    await traverse();
     expect(closed).toEqual(["queue"]);
-    history.back(); await settle();
+    await traverse();
     expect(closed).toEqual(["queue", "now-playing"]);
     expect(handlers.goBack).not.toHaveBeenCalled();
   });
@@ -26,11 +38,11 @@ describe("back stack", () => {
     installBackStack(handlers);
     const close = vi.fn();
     const release = pushLayer(close);
-    release(); await settle();
+    await traverse(release);
     expect(close).not.toHaveBeenCalled();
     // The next back gesture is not swallowed by a stale entry: with no pages it leaves the sheet logic alone.
     pushLayer(close);
-    history.back(); await settle();
+    await traverse();
     expect(close).toHaveBeenCalledTimes(1);
   });
 
@@ -40,16 +52,16 @@ describe("back stack", () => {
     const releaseLower = pushLayer(() => closed.push("lower"));
     pushLayer(() => closed.push("upper"));
     releaseLower();
-    history.back(); await settle();
+    await traverse(() => history.back(), 2);
     expect(closed).toEqual(["upper"]);
   });
 
   it("steps back through pages when no sheet is open and re-arms for the next gesture", async () => {
     pages = 2;
     installBackStack(handlers);
-    history.back(); await settle();
+    await traverse();
     expect(handlers.goBack).toHaveBeenCalledTimes(1);
-    history.back(); await settle();
+    await traverse();
     expect(handlers.goBack).toHaveBeenCalledTimes(2);
   });
 
@@ -57,7 +69,7 @@ describe("back stack", () => {
     installBackStack(handlers);
     pages = 1;
     armPageBack();
-    history.back(); await settle();
+    await traverse();
     expect(handlers.goBack).toHaveBeenCalledTimes(1);
   });
 });

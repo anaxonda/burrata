@@ -76,6 +76,18 @@ impl TlsIdentity {
         Ok(())
     }
 
+    /// The fingerprint of the certificate a client connecting with `sni`
+    /// is actually served: the browser-trusted chain's leaf for its names, the
+    /// pinned self-signed certificate for everything else (an IP, no SNI).
+    /// A pairing link carries this, so an app that pins it matches what the
+    /// address it opens serves.
+    pub fn served_fingerprint(&self, sni: Option<&str>) -> String {
+        match self.resolver.pick(sni).cert.first() {
+            Some(leaf) => fingerprint_of(leaf.as_ref()),
+            None => self.fingerprint.clone(),
+        }
+    }
+
     pub fn clear_chain(&self) {
         *self
             .resolver
@@ -277,12 +289,16 @@ pub async fn serve(
     loop {
         tokio::select! {
             accepted = listener.accept() => {
-                let Ok((tcp, _)) = accepted else {
+                let Ok((tcp, peer)) = accepted else {
                     tokio::time::sleep(Duration::from_millis(50)).await;
                     continue;
                 };
                 let acceptor = acceptor.clone();
-                let app = app.clone();
+                let Ok(local) = tcp.local_addr() else { continue };
+                let app = app
+                    .clone()
+                    .layer(axum::Extension(crate::web::LocalIp(local.ip())))
+                    .layer(axum::Extension(crate::web::PeerAddr(peer.ip())));
                 connections.spawn(async move {
                     let Ok(Ok(tls)) = tokio::time::timeout(HANDSHAKE_TIMEOUT, acceptor.accept(tcp)).await else {
                         return;
@@ -384,6 +400,24 @@ mod tests {
                 "{sni:?}"
             );
         }
+        // The fingerprint a pairing link carries follows the served certificate.
+        let leaf = CertificateDer::pem_slice_iter(issued.chain_pem.as_bytes())
+            .next()
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            identity.served_fingerprint(Some("nas.lan")),
+            fingerprint_of(leaf.as_ref())
+        );
+        assert_ne!(
+            identity.served_fingerprint(Some("nas.lan")),
+            identity.fingerprint
+        );
+        assert_eq!(
+            identity.served_fingerprint(Some("other.lan")),
+            identity.fingerprint
+        );
+        assert_eq!(identity.served_fingerprint(None), identity.fingerprint);
         assert_eq!(identity.fingerprint, read_fingerprint(dir.path()).unwrap());
         assert!(identity
             .install_chain(vec!["x".into()], &issued.chain_pem, &ca.cert_pem)

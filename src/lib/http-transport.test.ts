@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import { HttpTransport, WebCallError, fetchSession, pairBrowser } from "./http-transport";
 import { setTransport, TauriTransport } from "./transport";
+import { webRadioTrack } from "./radio-song-identity";
+import { visibleLyricsTrack } from "./lyrics-request";
 import { supports } from "./api";
 
 const envelope = (result: unknown) => ({
@@ -257,6 +259,35 @@ describe("api.supports", () => {
 
 describe("HttpTransport web parity commands", () => {
   const bodies = (fetchMock: ReturnType<typeof vi.fn>) => fetchMock.mock.calls.map((call) => JSON.parse(call[1].body));
+
+  it("uses the song shown in Info for local radio and the daemon snapshot on server speakers", async () => {
+    const fetchMock = vi.fn().mockImplementation(async () => reply(envelope({})));
+    const http = new HttpTransport({ fetch: fetchMock });
+    const station = { id:"radio:main", providerId:"main", provider:"radio", title:"Main Mix", artist:"Radio Paradise",
+      sourceUrl:"", durationSeconds:9000, favorite:false, provenance:{sourceKind:"radio"} };
+    const shown = webRadioTrack(station, { stationName:"Main Mix", artist:"Singer", title:"Song",
+      metadata:{stationId:"main", artist:"Singer", title:"Song", album:"Record", durationSeconds:205} });
+    expect(shown).toMatchObject({id:station.id, artist:"Singer", title:"Song", album:"Record", durationSeconds:205});
+    const visibleTrack = visibleLyricsTrack(shown);
+    const playback = { usesDaemonPlayback:false };
+    http.setPlayback(playback as never);
+    for (const usesDaemonPlayback of [false, true]) {
+      playback.usesDaemonPlayback = usesDaemonPlayback;
+      fetchMock.mockClear();
+      await http.call("get_current_track_lyrics", {visibleTrack});
+      await http.call("search_current_track_lyric_candidates", {visibleTrack});
+      await http.call("select_current_track_lyric_candidate", {visibleTrack, scopeId:"s", candidateId:"c"});
+      await http.call("translate_current_track_lyrics", {visibleTrack, sourceHash:"h", lineStart:0, lineEnd:3});
+      const scope = usesDaemonPlayback ? {} : {visibleTrack:{provider:"radio", trackId:"radio:main", radio:true,
+        artistName:"Singer", trackName:"Song", albumName:"Record", durationSeconds:205, playbackRange:null}};
+      expect(bodies(fetchMock)).toEqual([
+        { name:"get_lyrics", arguments:scope },
+        { name:"search_lyric_candidates", arguments:scope },
+        { name:"select_lyric_candidate", arguments:{...scope, scopeId:"s", candidateId:"c"} },
+        { name:"translate_lyrics", arguments:{...scope, sourceHash:"h", lineStart:0, lineEnd:3} },
+      ]);
+    }
+  });
 
   it("sends the shown track to the lyrics tool and a bookmark list by saved track id", async () => {
     const fetchMock = vi.fn().mockImplementation(async () => reply(envelope({ items: [{ id: "b" }] })));

@@ -217,6 +217,7 @@ impl DownloadService {
                 }
             }
         }
+        self.organize.shutdown().await;
         for handle in handles {
             let _ = handle.await;
         }
@@ -240,6 +241,11 @@ impl DownloadService {
         match requested {
             None => Ok(self.destination),
             Some(value) if value == self.destination => Ok(self.destination),
+            // A desktop shared on the network is the "server" of the phone or
+            // browser using it: "on the server" means this host's own library.
+            Some(DESTINATION_SERVER) if self.destination == DESTINATION_DEVICE => {
+                Ok(self.destination)
+            }
             Some(DESTINATION_SERVER) | Some(DESTINATION_DEVICE) => {
                 Err(CommandError::invalid_argument(format!(
                     "This host downloads to the {}. A download to the {} is made by the client itself.",
@@ -758,7 +764,7 @@ impl DownloadService {
                 Err(Outcome::Waiting) => {
                     let watch = ctx
                         .acquisition
-                        .queue_download_watch(
+                        .subscribe_download_watch(
                             DownloadWatchRequest {
                                 track: track.clone(),
                                 output_profile: op.params.output_profile.clone(),
@@ -766,6 +772,7 @@ impl DownloadService {
                                 requires_lossless: false,
                             },
                             &settings,
+                            &op.id,
                         )
                         .await;
                     match watch {
@@ -805,7 +812,10 @@ impl DownloadService {
                     let _ = ctx.acquisition.cancel(&id).await;
                 }
                 if let Some(id) = result.4 {
-                    let _ = ctx.acquisition.control_download_watch(&id, "cancel").await;
+                    let _ = ctx
+                        .acquisition
+                        .unsubscribe_download_watch(&id, &op.id)
+                        .await;
                 }
                 break;
             }
@@ -1031,7 +1041,7 @@ impl DownloadService {
         for watch_id in watches {
             let _ = ctx
                 .acquisition
-                .control_download_watch(&watch_id, "cancel")
+                .unsubscribe_download_watch(&watch_id, &op.id)
                 .await;
         }
         if let Ok(mut inner) = op.inner.lock() {
@@ -1933,5 +1943,20 @@ mod shutdown_tests {
         assert!(finished.load(std::sync::atomic::Ordering::SeqCst));
         // Once closed, no worker is admitted.
         assert!(service.workers.lock().unwrap().0);
+    }
+}
+
+#[cfg(test)]
+mod destination_tests {
+    use super::*;
+
+    #[test]
+    fn desktop_host_treats_on_the_server_as_its_own_library() {
+        let desktop = DownloadService::new(DESTINATION_DEVICE);
+        assert_eq!(desktop.check_destination(Some("server")).unwrap(), "device");
+        assert_eq!(desktop.check_destination(Some("device")).unwrap(), "device");
+        assert!(desktop.check_destination(Some("cloud")).is_err());
+        let daemon = DownloadService::new(DESTINATION_SERVER);
+        assert!(daemon.check_destination(Some("device")).is_err());
     }
 }

@@ -37,14 +37,19 @@
 {#if variant === "phone" || variant === "bar"}
   <!-- One speaker icon (48px in the Now Playing secondary row, 28px beside the volume). The select is laid over the icon so the platform picker opens. -->
   {#if status?.available}
-    <label class={`output-icon output-${variant}`} class:remote={target === "daemon"} title={target === "daemon" ? "Playing on the server speakers" : "Playing on this device"}>
+    <label class={`output-icon output-${variant}`} class:remote={target === "daemon"} title={status.ownDevice ? `Playing on ${status.ownDevice.toLowerCase()}` : target === "daemon" ? "Playing on the server speakers" : "Playing on this device"}>
       <svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="2.5" width="12" height="19" rx="2.5"/><circle cx="12" cy="14.5" r="3.2"/><circle cx="12" cy="7" r=".6"/></svg>
       <select aria-label="Playback output" value={target} disabled={busy}
         onchange={(event) => void choose((event.currentTarget as HTMLSelectElement).value as "device" | "daemon")}>
-        <option value="device">This device</option>
-        <option value="daemon">{status.serverName || "Server"} speakers</option>
+        {#if status.ownDevice}
+          <!-- The server is this device: one output, no "server" wording. -->
+          <option value="daemon">{status.ownDevice}</option>
+        {:else}
+          <option value="device">This device</option>
+          <option value="daemon">{status.serverName || "Server"} speakers</option>
+        {/if}
       </select>
-      {#if target === "daemon"}<span class="output-remote" role="status">Controlling the server speakers</span>{/if}
+      {#if target === "daemon" && !status.ownDevice}<span class="output-remote" role="status">Controlling the server speakers</span>{/if}
     </label>
   {:else if status && status.reason && variant === "phone"}
     <span class="output-phone-unavailable">
@@ -63,11 +68,15 @@
   <label class="output-selector"><span>Output</span>
     <select aria-label="Playback output" value={target} disabled={busy}
       onchange={(event) => void choose((event.currentTarget as HTMLSelectElement).value as "device" | "daemon")}>
-      <option value="device">This device</option>
-      <option value="daemon">{status.serverName || "Server"} speakers</option>
+      {#if status.ownDevice}
+        <option value="daemon">{status.ownDevice}</option>
+      {:else}
+        <option value="device">This device</option>
+        <option value="daemon">{status.serverName || "Server"} speakers</option>
+      {/if}
     </select>
   </label>
-  {#if target === "daemon"}<span class="output-remote-visible" role="status">Controlling the server speakers</span>{/if}
+  {#if target === "daemon" && !status.ownDevice}<span class="output-remote-visible" role="status">Controlling the server speakers</span>{/if}
 {:else if status && status.reason}
   <span class="output-unavailable" title={status.reason}>Server speakers unavailable: {status.reason}</span>
 {/if}

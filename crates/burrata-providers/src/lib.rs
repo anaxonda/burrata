@@ -82,6 +82,7 @@ pub mod acoustid_verification;
 pub mod acquisition;
 pub mod acquisition_host;
 pub mod album_excerpt_audio;
+pub mod android_ytdlp;
 pub mod audio_recognition;
 pub mod automation_resolve;
 pub mod bandcamp_fallback;
@@ -129,6 +130,15 @@ pub(crate) use burrata_store::{spotify_mb_crosswalk, storage, storage::Store};
 pub mod test_support {
     use burrata_store::{hooks::NoopStoreHooks, storage::Store};
     use std::{path::Path, sync::Arc};
+
+    #[cfg(test)]
+    pub(crate) fn assert_loopback(url: &reqwest::Url) {
+        assert!(
+            matches!(url.host_str(), Some("127.0.0.1" | "[::1]" | "localhost")),
+            "provider test attempted a non-loopback request to {:?}",
+            url.host_str()
+        );
+    }
 
     pub fn open_store(path: &Path) -> Result<Store, String> {
         Store::open(path, Arc::new(NoopStoreHooks)).map_err(|error| error.to_string())
@@ -524,6 +534,8 @@ pub mod test_support {
     }
 }
 
+pub mod album_ranking;
+pub mod catalog_links;
 #[cfg(test)]
 #[path = "../../burrata-core/src/spotify_catalog_identity_test_fixtures.rs"]
 pub(crate) mod spotify_catalog_identity_test_fixtures;

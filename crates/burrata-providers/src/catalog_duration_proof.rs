@@ -1240,7 +1240,9 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    // Paused clock: the 10 ms deadline only elapses when the runtime is idle,
+    // so scheduling delays cannot expire it before the first hop.
+    #[tokio::test(start_paused = true)]
     async fn recognition_second_hop_has_no_new_deadline_and_is_dropped_on_expiry() {
         use std::sync::atomic::{AtomicUsize, Ordering};
         struct PendingRequest(std::sync::Arc<AtomicUsize>);

@@ -10,9 +10,13 @@
     browser?: boolean;
   } = $props();
   let open = $state(false);
-  let remote = $state("");
+  let device = $state("");
   $effect(() => {
-    const sync = () => remote = output?.current === "daemon" ? output.speakers?.serverName || "Server" : "";
+    const sync = () => {
+      device = output?.speakers?.ownDevice || (output?.current === "daemon"
+        ? output.speakers?.serverName || "Server"
+        : browser ? "This browser" : output ? "This device" : "This computer");
+    };
     sync();
     return output?.onChange(sync);
   });
@@ -22,17 +26,19 @@
   }
 </script>
 
-<button class="device-chip" class:sharing={sharing !== "off"} aria-haspopup="dialog" onclick={() => open = true}>
-  {remote || (browser ? "This browser" : "This device")} ▴
+<button class="device-chip" class:sharing={sharing !== "off"} title={device} aria-label={`Playback and sharing · ${device}`} aria-haspopup="dialog" onclick={() => open = true}>
+  <svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+    <rect x="6" y="2.5" width="12" height="19" rx="2.5"/><circle cx="12" cy="14.5" r="3.2"/><circle cx="12" cy="7" r=".6"/>
+  </svg>
 </button>
 {#if open}
   <dialog class="phone-actions" use:modalDialog={() => open = false} aria-label="Playback and sharing">
     <h2>Play on</h2>
     {#if output}
-      {#if !output.speakers?.available}<p>{browser ? "This browser" : "This device"}</p>{/if}
+      {#if !output.speakers?.available}<p>{device}</p>{/if}
       <OutputSelector {output} variant="menu" />
     {:else}
-      <p>{browser ? "This browser" : "This device"}</p>
+      <p>{device}</p>
     {/if}
     <button onclick={() => share()}>Share on network · {sharing === "off" ? "Off" : "On · QR"}</button>
     <button onclick={() => share(true)}>{sharing === "party" ? "Manage party" : "Start party"}</button>
@@ -41,6 +47,6 @@
 {/if}
 
 <style>
-  .device-chip { max-width:75%; border-radius:24px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .device-chip { display:grid; place-items:center; padding:0; border:0; background:transparent; color:var(--muted); }
   .device-chip.sharing { background:#ac006e; color:white; }
 </style>

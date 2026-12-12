@@ -3,27 +3,90 @@ use crate::env::ProviderEnv;
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
+// Only the standalone daemon owns the lifetime of the entire process.
+/// Bind spawned tools to daemon exit even if shutdown cannot run.
+pub fn bind_tools_to_daemon() {
+    DAEMON.store(true, std::sync::atomic::Ordering::Release);
+}
+
+static DAEMON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// Hide console-subsystem helper processes when launched by the Windows GUI.
 /// Keep this scoped to Burrata-owned child processes; the optional external
 /// player is configured separately because its visibility is user-facing.
+/// `-format_whitelist` for any FFmpeg input that is not fully trusted: the
+/// finite audio containers Burrata plays and converts. Playlist, manifest and
+/// network demuxers (hls, dash, concat, sdp, rtsp ...) are left out, so FFmpeg
+/// can never be talked into opening another URL or file itself.
+pub const INPUT_FORMATS: &str = "mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,flac,mp3,ogg,wav,w64,aac,asf,ape,wv,aiff,mpc,mpc8,tta,caf,dsf,dsdiff,amr,ac3,eac3,dts,truehd,tak,au,xwma,oma,mpegts";
+
 pub fn configure_no_console(command: &mut std::process::Command) {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         command.creation_flags(0x08000000); // CREATE_NO_WINDOW
     }
-    #[cfg(not(windows))]
-    let _ = command;
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+        #[cfg(target_os = "linux")]
+        if DAEMON.load(std::sync::atomic::Ordering::Acquire) {
+            let parent = std::process::id();
+            // SAFETY: only async-signal-safe syscalls between fork and exec.
+            // Check for death in the gap between fork and prctl as well.
+            unsafe {
+                command.pre_exec(move || {
+                    if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    if libc::getppid() as u32 != parent {
+                        libc::_exit(1);
+                    }
+                    Ok(())
+                });
+            }
+        }
+    }
 }
 
 pub fn configure_no_console_tokio(command: &mut tokio::process::Command) {
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.as_std_mut().creation_flags(0x08000000); // CREATE_NO_WINDOW
+    configure_no_console(command.as_std_mut());
+    command.kill_on_drop(true);
+}
+
+/// Kill descendants before dropping or reaping the group leader. Only call
+/// on children started in their own group, while we still own the child.
+pub(crate) fn kill_group(child: &tokio::process::Child) {
+    #[cfg(unix)]
+    if let Some(pid) = child.id() {
+        // SAFETY: the unreaped child pins this process group ID.
+        unsafe {
+            libc::killpg(pid as libc::pid_t, libc::SIGKILL);
+        }
     }
-    #[cfg(not(windows))]
-    let _ = command;
+    #[cfg(not(unix))]
+    let _ = child;
+}
+
+/// Keeps ownership of a helper group until its leader has been reaped.
+pub struct ToolChild(tokio::process::Child);
+
+impl ToolChild {
+    pub fn spawn(command: &mut tokio::process::Command) -> std::io::Result<Self> {
+        configure_no_console_tokio(command);
+        command.spawn().map(Self)
+    }
+
+    pub fn child(&mut self) -> &mut tokio::process::Child {
+        &mut self.0
+    }
+}
+
+impl Drop for ToolChild {
+    fn drop(&mut self) {
+        kill_group(&self.0);
+    }
 }
 
 static PROVIDER_ENV: OnceLock<ProviderEnv> = OnceLock::new();
@@ -48,7 +111,19 @@ pub fn target_triple() -> &'static str {
         .get()
         .map_or(env!("BURRATA_PROVIDERS_TARGET"), |env| env.target_triple)
 }
+/// Android ships helper executables as `lib<name>.so` in the app's nativeLibraryDir (the only
+/// app-private place Android 10+ lets a process exec from). Only these basenames resolve.
+pub fn android_native_executable(name: &str, native_dir: &std::path::Path) -> Option<PathBuf> {
+    matches!(name, "ffmpeg" | "ffprobe" | "fpcalc")
+        .then(|| native_dir.join(format!("lib{name}.so")))
+        .filter(|path| path.is_file())
+}
+
 pub fn bundled_executable(name: &str) -> Option<PathBuf> {
+    if cfg!(target_os = "android") {
+        let dir = std::env::var_os("BURRATA_NATIVE_LIB_DIR").map(PathBuf::from)?;
+        return android_native_executable(name, &dir);
+    }
     let name = if matches!(name, "songrec" | "SongRec") {
         "burrata-recognize"
     } else {
@@ -146,6 +221,26 @@ pub fn executable(configured: &str, default_name: &str) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn android_helpers_resolve_only_approved_native_library_basenames() {
+        let dir = std::env::temp_dir().join(format!("burrata-native-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in ["libffmpeg.so", "libevil.so"] {
+            std::fs::write(dir.join(name), b"\x7fELF").unwrap();
+        }
+        assert_eq!(
+            android_native_executable("ffmpeg", &dir),
+            Some(dir.join("libffmpeg.so"))
+        );
+        assert_eq!(android_native_executable("evil", &dir), None);
+        assert_eq!(
+            android_native_executable("ffprobe", &dir),
+            None,
+            "approved name but not shipped"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
     #[test]
     fn explicit_tool_path_is_preserved() {
         assert_eq!(

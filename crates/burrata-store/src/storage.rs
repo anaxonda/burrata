@@ -1117,11 +1117,6 @@ fn unique_artist_playback_match(source: &Track, assets: &[LocalAsset]) -> Option
     }
     matched
 }
-fn restore_replacement_backup(backup: &Path, target: &Path) -> std::io::Result<()> {
-    std::fs::hard_link(backup, target)?;
-    std::fs::remove_file(backup)
-}
-
 fn is_permanent_playback_url(provider: &str, value: &str) -> bool {
     let Ok(url) = url::Url::parse(value) else {
         return false;
@@ -1448,7 +1443,7 @@ impl Store {
         )
         .map_err(err)?;
         conn.execute_batch(
-            "PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; PRAGMA journal_size_limit=8388608;",
+            "PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA busy_timeout=5000; PRAGMA journal_size_limit=8388608;",
         )
         .map_err(err)?;
         mark(crate::startup_phases::Phase::StorageOpen);
@@ -7146,6 +7141,28 @@ impl Store {
             .collect::<Result<_>>()?;
         Ok(c)
     }
+    pub fn admit_retry(&self, prior: &DownloadJob, job: &DownloadJob) -> Result<()> {
+        let mut conn = self.lock_connection()?;
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(err)?;
+        let raw: String = tx
+            .query_row(
+                "SELECT payload FROM download_jobs WHERE id=?1",
+                [&job.id],
+                |r| r.get(0),
+            )
+            .map_err(err)?;
+        if encode(&decode::<DownloadJob>(raw)?)? != encode(prior)? {
+            return Err("Download changed while preparing retry".into());
+        }
+        tx.execute(
+            "UPDATE download_jobs SET state=?2,payload=?3 WHERE id=?1",
+            params![job.id, job.state, encode(job)?],
+        )
+        .map_err(err)?;
+        tx.commit().map_err(err)
+    }
     pub fn save_job(&self, job: &DownloadJob) -> Result<()> {
         {
             let conn = self.lock_connection()?;
@@ -7201,11 +7218,52 @@ impl Store {
         let rows = stmt.query_map([], |r| r.get::<_, String>(0)).map_err(err)?;
         rows.map(|r| decode(r.map_err(err)?)).collect()
     }
+    /// A file writer may publish only against the path, content and
+    /// publication generation it read. New generations also invalidate stale
+    /// snapshots after a move away and back to the same name.
+    fn advance_managed_file(
+        tx: &Transaction<'_>,
+        asset: &LocalAsset,
+        old_path: &str,
+        old_hash: &str,
+    ) -> Result<LocalAsset> {
+        let mut next = asset.clone();
+        let current: Option<String> = tx
+            .query_row(
+                "SELECT payload FROM local_assets WHERE id=?1 AND path=?2 AND hash=?3",
+                params![asset.id, old_path, old_hash],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(err)?;
+        let current: LocalAsset = decode(current.ok_or("Asset changed before publication")?)?;
+        if current.track.provenance["fileRevision"] != asset.track.provenance["fileRevision"] {
+            return Err("A newer asset revision has been committed".into());
+        }
+        if !current.track.provenance["publicationJobId"].is_string() {
+            return Ok(next);
+        }
+        if old_path == asset.path && old_hash == asset.hash {
+            return Ok(next);
+        }
+        if old_path != asset.path {
+            next.track.provenance["fileRevision"] = serde_json::json!(uuid::Uuid::new_v4());
+        }
+        if let Ok(seal) = burrata_core::safe_copy::seal(Path::new(&asset.path)) {
+            next.track.provenance["publicationSeal"] = serde_json::json!(seal);
+            let survivor = encode(&(&asset.id, &asset.path, &asset.hash, seal))?;
+            tx.execute("UPDATE download_transfers SET survivor=?1 WHERE step<2 AND
+                json_extract(survivor,'$[0]')=?2 AND json_extract(survivor,'$[1]')=?3 AND json_extract(survivor,'$[2]')=?4",
+                params![survivor,asset.id,old_path,old_hash]).map_err(err)?;
+        }
+        Ok(next)
+    }
+
     pub fn save_asset(&self, asset: &LocalAsset) -> Result<()> {
         let mut conn = self.lock_connection()?;
         let tx = conn.transaction().map_err(err)?;
         ensure_track(&tx, &asset.track)?;
-        tx.execute("INSERT INTO local_assets(id,recording_id,path,hash,payload) VALUES(?1,(SELECT recording_id FROM catalog_listings WHERE id=?2),?3,?4,?5) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload,path=excluded.path,hash=excluded.hash", params![asset.id,asset.track.id,asset.path,asset.hash,encode(asset)?]).map_err(err)?;
+        if tx.execute("INSERT INTO local_assets(id,recording_id,path,hash,payload) VALUES(?1,(SELECT recording_id FROM catalog_listings WHERE id=?2),?3,?4,?5) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload,hash=excluded.hash WHERE local_assets.path=excluded.path AND json_extract(local_assets.payload,'$.track.provenance.fileRevision') IS json_extract(excluded.payload,'$.track.provenance.fileRevision') AND (local_assets.hash=excluded.hash OR json_extract(local_assets.payload,'$.track.provenance.publicationJobId') IS NULL)", params![asset.id,asset.track.id,asset.path,asset.hash,encode(asset)?]).map_err(err)?!=1{return Err("Asset changed during registration".into())}
         promote_track(&tx, &asset.track.id)?;
         tx.commit().map_err(err)
     }
@@ -7295,6 +7353,7 @@ impl Store {
                         "SELECT EXISTS(
                         SELECT 1 FROM download_imports WHERE job_id=?1 AND source=?2
                         AND asset_id=?3 AND digest=?4 AND done=0 AND attempt IS NOT NULL
+                        AND EXISTS(SELECT 1 FROM download_bindings b,download_policy p WHERE b.job_id=?1 AND b.version=p.version)
                     ) AND NOT EXISTS(
                         SELECT 1 FROM local_assets WHERE path=?2 AND id<>?3
                     ) AND NOT EXISTS(
@@ -7309,8 +7368,10 @@ impl Store {
                     return Err("Ambiguous or unclaimed import source".into());
                 }
             }
+            let previous = asset.path.clone();
             asset.path = new_path.to_owned();
             asset.track.local_path = Some(new_path.to_owned());
+            let asset = Self::advance_managed_file(&tx, &asset, &previous, hash)?;
             tx.execute(
                 "UPDATE local_assets SET path=?1,payload=?2 WHERE id=?3 AND hash=?4",
                 params![new_path, encode(&asset)?, asset_id, hash],
@@ -7464,7 +7525,7 @@ impl Store {
             return Err("Catalog recording changed before excerpt publication".into());
         }
         ensure_track(&tx, &asset.track)?;
-        tx.execute("INSERT INTO local_assets(id,recording_id,path,hash,payload) VALUES(?1,(SELECT recording_id FROM catalog_listings WHERE id=?2),?3,?4,?5) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload,path=excluded.path,hash=excluded.hash", params![asset.id,asset.track.id,asset.path,asset.hash,encode(asset)?]).map_err(err)?;
+        if tx.execute("INSERT INTO local_assets(id,recording_id,path,hash,payload) VALUES(?1,(SELECT recording_id FROM catalog_listings WHERE id=?2),?3,?4,?5) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload,hash=excluded.hash WHERE local_assets.path=excluded.path AND json_extract(local_assets.payload,'$.track.provenance.fileRevision') IS json_extract(excluded.payload,'$.track.provenance.fileRevision') AND (local_assets.hash=excluded.hash OR json_extract(local_assets.payload,'$.track.provenance.publicationJobId') IS NULL)", params![asset.id,asset.track.id,asset.path,asset.hash,encode(asset)?]).map_err(err)?!=1{return Err("Asset changed during registration".into())}
         tx.commit().map_err(err)
     }
     pub fn save_autotag_record(
@@ -7535,12 +7596,14 @@ impl Store {
     }
     /// Lyrics-only publication updates the file hash without changing recording metadata or membership.
     pub fn save_lyric_asset(&self, asset: &LocalAsset, prior_hash: &str) -> Result<()> {
-        let conn = self.lock_connection()?;
+        let mut db = self.lock_connection()?;
+        let conn = db.transaction().map_err(err)?;
+        let asset = &Self::advance_managed_file(&conn, asset, &asset.path, prior_hash)?;
         let changed=conn.execute("UPDATE local_assets SET hash=?1,payload=?2 WHERE id=?3 AND hash=?4 AND path=?5 AND recording_id=(SELECT recording_id FROM catalog_listings WHERE id=?6)",params![asset.hash,encode(asset)?,asset.id,prior_hash,asset.path,asset.recording_id]).map_err(err)?;
         if changed != 1 {
             return Err("Audio asset changed before lyrics publication".into());
         }
-        Ok(())
+        conn.commit().map_err(err)
     }
     pub fn save_autotagged_asset(
         &self,
@@ -7561,6 +7624,7 @@ impl Store {
         if current_hash != prior_hash || path != asset.path || recording != asset.recording_id {
             return Err("Autotag cannot replace a changed asset or its identity".into());
         }
+        let asset = &Self::advance_managed_file(&tx, asset, &asset.path, prior_hash)?;
         tx.execute(
             "UPDATE local_assets SET hash=?1,payload=?2 WHERE id=?3",
             params![asset.hash, encode(asset)?, asset.id],
@@ -7583,7 +7647,7 @@ impl Store {
         if version.trim().is_empty() || asset.hash.trim().is_empty() {
             return Err("Analysis version and resulting asset hash are required".into());
         }
-        let encoded_asset = encode(asset)?;
+
         let encoded_payload = encode(payload)?;
         if encoded_payload.len() > 64 * 1024 {
             return Err("Analysis record is limited to 64 KB".into());
@@ -7598,18 +7662,18 @@ impl Store {
         let mut conn = self.lock_connection()?;
         let tx = conn.transaction().map_err(err)?;
         ensure_track(&tx, &asset.track)?;
-        let current: Option<(String, String)> = tx
+        let current: Option<(String, String, String)> = tx
             .query_row(
-                "SELECT hash,recording_id FROM local_assets WHERE id=?1",
+                "SELECT hash,recording_id,path FROM local_assets WHERE id=?1",
                 [&asset.id],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .optional()
             .map_err(err)?;
-        let Some((current_hash, recording_id)) = current else {
+        let Some((current_hash, recording_id, current_path)) = current else {
             return Err("Local asset not found".into());
         };
-        if current_hash != prior_hash {
+        if current_hash != prior_hash || current_path != asset.path {
             return Err("Local asset changed while analysis was running".into());
         }
         let track_recording: String = tx
@@ -7622,6 +7686,8 @@ impl Store {
         if track_recording != recording_id {
             return Err("Analyzed asset cannot change its recording identity".into());
         }
+        let asset = &Self::advance_managed_file(&tx, asset, &asset.path, prior_hash)?;
+        let encoded_asset = encode(asset)?;
         tx.execute(
             "UPDATE asset_analyses SET status='superseded',updated_at=?1 WHERE asset_id=?2 AND file_hash=?3 AND version=?4",
             params![chrono::Utc::now().to_rfc3339(), asset.id, prior_hash, version],
@@ -8841,6 +8907,19 @@ impl Store {
         reject_asset_path_owner(owner.as_deref(), recording_id)
     }
 
+    // Manual relinking changes the record, without authorizing retirement
+    // against a new survivor. Invalidate readers even on a round trip back
+    // to the original path and digest.
+    fn relink_file_record(asset: &mut LocalAsset, path: &str) {
+        if asset.track.provenance["publicationJobId"].is_string() {
+            asset.track.provenance["fileRevision"] = serde_json::json!(uuid::Uuid::new_v4());
+            asset.track.provenance["publicationSeal"] =
+                serde_json::json!(burrata_core::safe_copy::seal(Path::new(path)).ok());
+        }
+        asset.path = path.into();
+        asset.track.local_path = Some(path.into());
+    }
+
     pub fn locate_missing_track_file(
         &self,
         track_id: &str,
@@ -8862,8 +8941,7 @@ impl Store {
         )?;
         #[cfg(not(windows))]
         Self::assert_exact_asset_path_unregistered(&conn, &asset.recording_id, asset_id, path)?;
-        asset.path = path.into();
-        asset.track.local_path = Some(path.into());
+        Self::relink_file_record(&mut asset, path);
         conn.execute(
             "UPDATE local_assets SET path=?1,payload=?2 WHERE id=?3",
             params![path, encode(&asset)?, asset_id],
@@ -8921,8 +8999,7 @@ impl Store {
             }
             registered_paths.assert_unclaimed(&entry.new_path, &asset.id, &asset.recording_id)?;
             registered_paths.replace(&asset.path, &entry.new_path, &asset.id, &asset.recording_id);
-            asset.path = entry.new_path.clone();
-            asset.track.local_path = Some(entry.new_path.clone());
+            Self::relink_file_record(&mut asset, &entry.new_path);
             tx.execute(
                 "UPDATE local_assets SET path=?1,payload=?2 WHERE id=?3",
                 params![&entry.new_path, encode(&asset)?, &entry.asset_id],
@@ -8997,8 +9074,7 @@ impl Store {
             }
             registered_paths.assert_unclaimed(&entry.old_path, &asset.id, &asset.recording_id)?;
             registered_paths.replace(&asset.path, &entry.old_path, &asset.id, &asset.recording_id);
-            asset.path = entry.old_path.clone();
-            asset.track.local_path = Some(entry.old_path.clone());
+            Self::relink_file_record(&mut asset, &entry.old_path);
             tx.execute(
                 "UPDATE local_assets SET path=?1,payload=?2 WHERE id=?3",
                 params![&entry.old_path, encode(&asset)?, &entry.asset_id],
@@ -9217,8 +9293,25 @@ impl Store {
         asset: &LocalAsset,
         disposition: &ReplacementDisposition,
     ) -> Result<LocalAsset> {
+        self.commit_download_asset_inner(asset, disposition, None)
+    }
+
+    pub fn finish_download(&self, job: &DownloadJob, asset: &LocalAsset) -> Result<LocalAsset> {
+        self.commit_download_asset_inner(asset, &job.disposition, Some(job))
+    }
+
+    fn commit_download_asset_inner(
+        &self,
+        asset: &LocalAsset,
+        disposition: &ReplacementDisposition,
+        job: Option<&DownloadJob>,
+    ) -> Result<LocalAsset> {
         if matches!(disposition, ReplacementDisposition::Keep) {
-            self.save_asset(asset)?;
+            if let Some(job) = job {
+                self.complete_download(job, asset)?;
+            } else {
+                self.save_asset(asset)?;
+            }
             return Ok(asset.clone());
         }
         let ReplacementDisposition::Replace {
@@ -9320,81 +9413,32 @@ impl Store {
         if path_occupied {
             return Err("Another library asset already uses the replacement filename".into());
         }
-        let backup = old_path.with_file_name(format!(
-            "{}.burrata-backup-{}",
-            old_path.file_name().unwrap_or_default().to_string_lossy(),
-            uuid::Uuid::new_v4()
-        ));
-        std::fs::rename(old_path, &backup)
-            .map_err(|e| format!("Cannot preserve old asset as backup: {e}"))?;
-        match burrata_core::file_identity::hash_file(&backup) {
-            Ok(hash) if hash == *expected_hash => {}
-            Ok(_) => {
-                let _ = restore_replacement_backup(&backup, old_path);
-                return Err(
-                    "Replacement target changed during commit; old asset was restored".into(),
-                );
-            }
-            Err(error) => {
-                let _ = restore_replacement_backup(&backup, old_path);
-                return Err(format!(
-                    "Cannot verify replacement backup; old asset was restored: {error}"
-                ));
-            }
+        // The published path is already exclusive. Keep the previous bytes
+        // in place as the undo copy. There is no window where the old row
+        // points to a renamed file, and no filesystem rollback to clobber a
+        // newly occupied name. Only the selected asset changes identity.
+        if old_path == source {
+            return Err("Replacement aliases its original".into());
         }
-        let moved_source = !same_source;
-        if moved_source {
-            if let Err(e) = std::fs::hard_link(source, &replacement_path) {
-                let _ = restore_replacement_backup(&backup, old_path);
-                return Err(format!(
-                    "Cannot install replacement; old asset was restored: {e}"
-                ));
-            }
-            if let Err(e) = std::fs::remove_file(source) {
-                let _ = std::fs::remove_file(&replacement_path);
-                let _ = restore_replacement_backup(&backup, old_path);
-                return Err(format!(
-                    "Cannot finish installing replacement; old asset was restored: {e}"
-                ));
-            }
-        }
+        burrata_core::safe_copy::durable(old_path, expected_hash)?;
+        burrata_core::safe_copy::durable(source, &asset.hash)?;
         let mut committed = asset.clone();
         committed.id = target_asset_id.clone();
         committed.recording_id = target_recording;
-        committed.path = replacement_path.to_string_lossy().into_owned();
         committed.track.local_path = Some(committed.path.clone());
         if !committed.track.provenance.is_object() {
-            committed.track.provenance = serde_json::json!({});
+            committed.track.provenance = serde_json::json!({})
         }
-        committed.track.provenance["replacementBackupPath"] =
-            serde_json::json!(backup.to_string_lossy().into_owned());
-        let tx_result = (|| -> Result<()> {
-            let tx = conn.transaction().map_err(err)?;
-            tx.execute(
-                "UPDATE local_assets SET path=?1,hash=?2,payload=?3 WHERE id=?4",
-                params![
-                    committed.path,
-                    committed.hash,
-                    encode(&committed)?,
-                    target_asset_id
-                ],
-            )
-            .map_err(err)?;
-            promote_track(&tx, &asset.track.id)?;
-            tx.commit().map_err(err)?;
-            Ok(())
-        })();
-        if let Err(error) = tx_result {
-            if moved_source {
-                if !source.exists() {
-                    let _ = std::fs::rename(&replacement_path, source);
-                }
-            }
-            let _ = restore_replacement_backup(&backup, old_path);
-            return Err(format!(
-                "Cannot commit replacement metadata; previous asset restored: {error}"
-            ));
+        committed.track.provenance["replacementBackupPath"] = serde_json::json!(target_path);
+        committed.track.provenance["replacementBackupHash"] = serde_json::json!(expected_hash);
+        let tx = conn.transaction().map_err(err)?;
+        if tx.execute("UPDATE local_assets SET path=?1,hash=?2,payload=?3 WHERE id=?4 AND path=?5 AND hash=?6",
+            params![committed.path,committed.hash,encode(&committed)?,target_asset_id,target_path,expected_hash]).map_err(err)?!=1{return Err("Replacement target changed".into())}
+        promote_track(&tx, &asset.track.id)?;
+        if let Some(job) = job {
+            Self::complete_in(&tx, job, &committed)?;
         }
+        tx.commit().map_err(err)?;
         Ok(committed)
     }
 }
@@ -19978,33 +20022,16 @@ mod tests {
         };
         let committed = store.commit_download_asset(&downloaded, &replace).unwrap();
         assert_eq!(committed.id, "target-asset");
-        assert_eq!(committed.path, new_path.to_string_lossy().into_owned());
-        assert_eq!(std::fs::read(&new_path).unwrap(), new_bytes);
-        assert!(!old_path.exists());
+        assert_eq!(committed.path, staged_path.to_string_lossy());
+        assert_eq!(std::fs::read(&staged_path).unwrap(), new_bytes);
+        assert_eq!(std::fs::read(&old_path).unwrap(), old_bytes);
         assert_eq!(
-            store
-                .get_asset_by_path(new_path.to_str().unwrap())
-                .unwrap()
-                .unwrap()
-                .hash,
-            new_hash
+            committed.track.provenance["replacementBackupPath"],
+            serde_json::json!(old_path)
         );
-        let backups = std::fs::read_dir(&music)
-            .unwrap()
-            .filter_map(std::result::Result::ok)
-            .filter(|entry| {
-                entry
-                    .file_name()
-                    .to_string_lossy()
-                    .contains("burrata-backup")
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(backups.len(), 1);
-        assert_eq!(std::fs::read(backups[0].path()).unwrap(), old_bytes);
-        let backup_path = backups[0].path().to_string_lossy().into_owned();
         assert_eq!(
-            committed.track.provenance["replacementBackupPath"].as_str(),
-            Some(backup_path.as_str())
+            store.get_asset_by_id("target-asset").unwrap().unwrap().hash,
+            new_hash
         );
     }
 

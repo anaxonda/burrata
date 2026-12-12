@@ -1,6 +1,11 @@
 <script lang="ts">
   import { albumOwnershipCounts } from "./lib/album-ownership.svelte";
   import ListGridToggle from "./ListGridToggle.svelte";
+  import PhoneSheet from "./PhoneSheet.svelte";
+  import MenuIcon from "./MenuIcon.svelte";
+  import { isPhone } from "./lib/phone.svelte";
+  const phone = $derived(isPhone());
+  let phoneFilterOpen = $state(false), phoneToolsSheet = $state(false);
   import CompactAlbumCard from "./CompactAlbumCard.svelte";
   import { tick, onMount, onDestroy, untrack } from 'svelte';
   import ArtworkImage from './ArtworkImage.svelte';
@@ -456,7 +461,7 @@
     </ArtistBanner>
     <nav class="section-switcher" aria-label="Library artist sections"><button aria-pressed={browserState.section === 'albums'} onclick={() => change({ section: 'albums' })}>Albums</button><button aria-pressed={browserState.section === 'tracks'} onclick={() => change({ section: 'tracks' })}>All tracks</button></nav>
   {/if}
-  {#if !albumDetailView}<div class="controls"><input type="search" aria-label={trackView ? 'Filter saved tracks' : browserState.entity ? 'Filter saved albums' : browserState.tab === 'artists' ? 'Filter saved artists' : 'Filter saved albums'} placeholder={trackView ? 'Filter saved tracks…' : browserState.entity ? 'Filter albums by title, artist, year, or source…' : browserState.tab === 'artists' ? 'Artist name or source…' : 'Filter albums by title, artist, year, or source…'} value={browserState.query} oninput={event => change({ query: event.currentTarget.value })} />
+  {#snippet controlsBar()}<div class="controls"><input type="search" aria-label={trackView ? 'Filter saved tracks' : browserState.entity ? 'Filter saved albums' : browserState.tab === 'artists' ? 'Filter saved artists' : 'Filter saved albums'} placeholder={trackView ? 'Filter saved tracks…' : browserState.entity ? 'Filter albums by title, artist, year, or source…' : browserState.tab === 'artists' ? 'Artist name or source…' : 'Filter albums by title, artist, year, or source…'} value={browserState.query} oninput={event => change({ query: event.currentTarget.value })} />
     {#if artistListView}
       <select aria-label="Artist grouping" value={browserState.artistGrouping} onchange={event => setArtistGrouping(event.currentTarget.value === 'credited' ? 'credited' : 'individual')}>
         <option value="individual">Individual artists</option>
@@ -465,7 +470,18 @@
     {/if}
     {#if trackView}<select aria-label="Sort saved tracks" value={browserState.sort} onchange={event => change({ sort: event.currentTarget.value })}><option value="sourceOrder">Disc / track order</option><option value="title">Title</option><option value="artist">Artist</option><option value="album">Album</option><option value="releaseDate">Release date</option><option value="duration">Duration</option></select><button aria-label="Toggle saved track sort direction" onclick={() => change({ descending: !browserState.descending })}>{browserState.descending ? 'Descending' : 'Ascending'}</button><select aria-label="Saved track availability" value={browserState.availability} onchange={event => change({ availability: event.currentTarget.value })}><option value="all">All recordings</option><option value="local">On this device</option><option value="not-local">Not on this device</option></select><input aria-label="Minimum saved track duration" placeholder="From mm:ss" value={browserState.minDuration} oninput={event => change({ minDuration: event.currentTarget.value })} /><input aria-label="Maximum saved track duration" placeholder="To mm:ss" value={browserState.maxDuration} oninput={event => change({ maxDuration: event.currentTarget.value })} />{:else}<LibrarySourcePicker entity value={browserState.entitySource} servers={libraryServers} onchange={entitySource => change({ entitySource })} />{#if showCatalogProviderFilter}<label class="library-source-filter">Added from<select aria-label={browserState.tab === 'artists' && !browserState.entity ? 'Filter artists by source' : 'Filter albums by source'} value={browserState.entityAddedFrom ?? ""} onchange={event => change({ entityAddedFrom: event.currentTarget.value })}><option value="">All origins</option>{#each LIBRARY_ORIGIN_OPTIONS as origin (origin.id)}<option value={origin.id}>{origin.label}</option>{/each}</select></label>{/if}{#if browserState.tab !== 'artists' || browserState.entity}<input aria-label="Filter albums by year" inputmode="numeric" maxlength="4" placeholder="Year (YYYY)" value={browserState.entityYear} oninput={event => change({ entityYear: event.currentTarget.value.replace(/\D/g, '').slice(0, 4) })} />{/if}<select aria-label="Sort saved albums and artists" value={browserState.entitySort} onchange={event => change({ entitySort: event.currentTarget.value as LibraryBrowserState['entitySort'] })}><option value="name">Name</option><option value="artist">Artist</option><option value="year">Year</option><option value="source">Source</option><option value="tracks">Saved tracks</option></select><button aria-label="Toggle album and artist sort direction" onclick={() => change({ entityDescending: !browserState.entityDescending })}>{browserState.entityDescending ? 'Descending' : 'Ascending'}</button>{/if}
     {#if !trackView}<ListGridToggle value={entityLayout} itemLabel={layoutLabel} groupLabel="Library layout" onchange={setEntityLayout} />{/if}
-  </div>{/if}
+  </div>{/snippet}
+  {#if !albumDetailView}
+    {#if phone}
+      <div class="phone-list-tools" role="group" aria-label="List tools">
+        <span class="phone-list-count">{total} {total === 1 ? 'item' : 'items'}</span>
+        <button type="button" aria-label="Filter" aria-expanded={phoneFilterOpen || Boolean(browserState.query)} onclick={() => phoneFilterOpen = !phoneFilterOpen}><MenuIcon name="search" /></button>
+        <button type="button" aria-label="Sort and filter" aria-haspopup="dialog" onclick={() => phoneToolsSheet = true}><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M4 7h16M7 12h10M10 17h4" /></svg></button>
+      </div>
+      {#if phoneFilterOpen || browserState.query}<input class="phone-filter-input" type="search" aria-label="Filter list" placeholder="Filter" value={browserState.query} oninput={event => change({ query: event.currentTarget.value })} />{/if}
+      {#if phoneToolsSheet}<PhoneSheet label="Sort and filter" title="Sort & filter" onClose={() => phoneToolsSheet = false}>{@render controlsBar()}</PhoneSheet>{/if}
+    {:else}{@render controlsBar()}{/if}
+  {/if}
   {#if !albumDetailView}
     {#if notice}<p role="status">{notice}</p>{/if}
     {#if error}<p role="alert">{error}</p><button onclick={() => void load({ ...browserState })}>Retry</button>{/if}

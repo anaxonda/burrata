@@ -29,6 +29,7 @@ pub mod events_http;
 mod frontend;
 pub mod handlers;
 mod hosts;
+pub mod local_import;
 pub mod notes;
 pub mod policy;
 mod registry;
@@ -57,3 +58,5 @@ pub use hosts::{
 };
 pub use registry::{Registry, RegistryError};
 pub use spec::{CommandSpec, Scope, Surfaces, DEFAULT_TIMEOUT_MS, UI_CONTROL_PREFIX};
+pub mod album_navigation;
+pub mod catalog_artist_navigation;

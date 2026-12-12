@@ -178,11 +178,11 @@
         rows="2"
         spellcheck="false"
         autocomplete="off"
-        placeholder="burrata://pair?address=…  or  ABCD-EFGH"
+        placeholder="https://…/#pair=…  or  1234 5678"
         oninput={() => { payload = null; fingerprint = ""; }}
       ></textarea>
     </label>
-    <p class="settings-group-hint">Run <code>burrata-daemon pair</code> on the server, then paste the line it prints under “Burrata app” (it is also the QR code's content), or just the code.</p>
+    <p class="settings-group-hint">Scan the QR code, or paste its link, or type the number. On the desktop, open Share on network, Pair; on a server run <code>burrata-daemon pair</code>.</p>
     {#if !payload || payload.addresses.length === 0}
       <label>
         Server address (only if you pasted just a code)

@@ -659,6 +659,38 @@ fn sanitize_detail_value(key: &str, value: &Value, depth: usize) -> Option<Value
             serde_json::from_value(value.clone()).ok()?;
         return serde_json::to_value(dimensions).ok();
     }
+    if key == "terminalDetail" {
+        use crate::playback_failure::{ProbeFailure, ONLY_PREVIEW, UNCONFIRMED_YOUTUBE};
+        use crate::playback_sources::{PROOF_REQUIREMENTS, SOUNDCLOUD_DRM};
+        let text = value.as_str()?;
+        if text == ONLY_PREVIEW || text == SOUNDCLOUD_DRM || ProbeFailure::parse(text).is_some() {
+            return Some(value.clone());
+        }
+        let reasons = text
+            .strip_prefix(UNCONFIRMED_YOUTUBE)?
+            .strip_prefix(". Missing ")?;
+        let reasons = reasons
+            .strip_suffix(SOUNDCLOUD_DRM)
+            .and_then(|s| s.strip_suffix(' '))
+            .unwrap_or(reasons);
+        let mut labels = reasons.strip_suffix('.')?.split(", ");
+        if text.len() <= 250 && labels.all(|label| PROOF_REQUIREMENTS.contains(&label)) {
+            return Some(value.clone());
+        }
+        return None;
+    }
+    if key == "unmetProof" {
+        let allowed = crate::playback_sources::PROOF_REQUIREMENTS;
+        return Some(Value::Array(
+            value
+                .as_array()?
+                .iter()
+                .take(allowed.len())
+                .filter(|v| v.as_str().is_some_and(|s| allowed.contains(&s)))
+                .cloned()
+                .collect(),
+        ));
+    }
     if key == "sharedReasons" {
         let reasons = value
             .as_array()?
@@ -1168,7 +1200,7 @@ fn enum_values(key: &str) -> Option<&'static [&'static str]> {
             "decoder",
             "probe",
         ]),
-        "role" => Some(&["head", "tail"]),
+        "role" | "probeRole" => Some(&["head", "tail"]),
         "fingerprintOutcome" => Some(&["confirmed", "different_recording", "no_match", "skipped"]),
         "fingerprintSkip" => Some(&[
             "ineligible",
@@ -1396,9 +1428,14 @@ fn enum_values(key: &str) -> Option<&'static [&'static str]> {
             "waiting_for_worker",
             "after_wait",
         ]),
-        "errorClass" | "dnsErrorClass" | "probeErrorClass" => {
-            Some(&["timeout", "connect", "request", "body", "other"])
-        }
+        "errorClass" | "dnsErrorClass" | "probeErrorClass" => Some(&[
+            "timeout",
+            "connect",
+            "malformed",
+            "request",
+            "body",
+            "other",
+        ]),
         "proofKind" => Some(&[
             "recording",
             "verified_extractor",

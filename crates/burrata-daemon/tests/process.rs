@@ -22,7 +22,11 @@ fn help_and_version() {
     }
     let version = daemon(&["--version"]).output().unwrap();
     assert!(version.status.success());
-    assert!(String::from_utf8_lossy(&version.stdout).starts_with("burrata-daemon "));
+    let info = burrata_daemon::version::server_info();
+    assert_eq!(
+        String::from_utf8_lossy(&version.stdout).trim(),
+        format!("burrata-daemon {} ({})", info.app_version, info.build_id)
+    );
     let bad = daemon(&["--bogus"]).output().unwrap();
     assert_eq!(bad.status.code(), Some(2));
 }
@@ -178,4 +182,107 @@ fn config_listen_serves_https_and_prints_the_fingerprint() {
             .status
             .success()
     );
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn sigterm_reaps_bundled_bgutils() {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    struct Server(Child);
+    impl Drop for Server {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    // Exercise packaged asset discovery and real helper readiness without
+    // connecting to a provider or requiring Node on the test machine.
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let exe = root.join("burrata-daemon");
+    fs::copy(env!("CARGO_BIN_EXE_burrata-daemon"), &exe).unwrap();
+    let bg = root.join("youtube-support/bgutil");
+    fs::create_dir_all(bg.join("server/build")).unwrap();
+    fs::create_dir_all(bg.join("plugin")).unwrap();
+    fs::create_dir(root.join("tools")).unwrap();
+    for (name, body) in [
+        ("node", "#!/bin/sh\nexec python3 \"$@\"\n"),
+        // Successful extraction completes the lease, keeping BgUtils
+        // warm. A non-URL avoids any external stream probe.
+        ("yt-dlp", "#!/bin/sh\necho fixture\n"),
+    ] {
+        let path = root.join("tools").join(name);
+        fs::write(&path, body).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    fs::write(
+        bg.join("server/build/main.js"),
+        r#"
+from http.server import BaseHTTPRequestHandler, HTTPServer
+import os, sys
+class Ping(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(b'{"version":"2.0.2"}')
+port = int(sys.argv[sys.argv.index('--port') + 1])
+server = HTTPServer(('127.0.0.1', port), Ping)
+with open('helper', 'w') as f:
+    print(os.getpid(), os.getpgrp(), port, file=f)
+server.serve_forever()
+"#,
+    )
+    .unwrap();
+    let data = root.join("data");
+    let mut server = Server(
+        Command::new(exe)
+            .current_dir(root)
+            .args(["--no-playback", "--no-speakers", "--data-dir"])
+            .arg(&data)
+            .arg("--secrets-file")
+            .arg(root.join("secrets.enc"))
+            .spawn()
+            .unwrap(),
+    );
+    let discovery = wait_for_file(&data.join("automation.json"), &mut server.0);
+    let url = discovery["url"]
+        .as_str()
+        .unwrap()
+        .trim_end_matches("/automation");
+    let response = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(30))
+        .build()
+        .unwrap()
+        .post(format!("{url}/v1/call"))
+        .bearer_auth(discovery["token"].as_str().unwrap())
+        .json(&serde_json::json!({"name":"diagnose_youtube_support","arguments":{}}))
+        .send()
+        .await
+        .unwrap();
+    assert!(response.status().is_success());
+    let info: Vec<u32> = fs::read_to_string(root.join("helper"))
+        .unwrap()
+        .split_whitespace()
+        .map(|s| s.parse().unwrap())
+        .collect();
+    let pid = info[0];
+    assert_eq!(pid, info[1]);
+    let addr = ("127.0.0.1", info[2] as u16);
+    assert!(std::net::TcpStream::connect(addr).is_ok());
+    assert!(Command::new("kill")
+        .args(["-TERM", &server.0.id().to_string()])
+        .status()
+        .unwrap()
+        .success());
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while server.0.try_wait().unwrap().is_none() {
+        assert!(Instant::now() < deadline, "daemon failed to shut down");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(server.0.wait().unwrap().success());
+    assert!(!std::path::Path::new(&format!("/proc/{pid}")).exists());
+    assert!(std::net::TcpStream::connect(addr).is_err());
 }

@@ -112,11 +112,15 @@ pub struct Device {
     pub tier: Tier,
 }
 
+pub(crate) fn guest_name(name: &str) -> bool {
+    name.starts_with(GUEST_PREFIX)
+}
+
 impl Device {
     /// A browser guest session: read-only and kept away from server
     /// configuration (see [`crate::remote::guest_allows`]).
     pub fn is_guest(&self) -> bool {
-        self.name.starts_with(GUEST_PREFIX)
+        guest_name(&self.name)
     }
 
     /// A guest that joined through a party link (may use the party tools).
@@ -154,6 +158,10 @@ fn random_hex(bytes_pairs: usize) -> String {
 struct State {
     file: File_,
     dirty: bool,
+    /// A revocation is applied in memory but not yet on disk. Retried on
+    /// every lookup and at shutdown; while set, the old file would resurrect
+    /// the device after a restart.
+    revocation_pending: bool,
     persisted_at: Instant,
 }
 
@@ -182,6 +190,7 @@ impl TokenStore {
             state: Mutex::new(State {
                 file,
                 dirty: false,
+                revocation_pending: false,
                 persisted_at: Instant::now(),
             }),
             revoked: tokio::sync::watch::channel(0).0,
@@ -223,8 +232,47 @@ impl TokenStore {
         }
         result.map_err(|error| format!("cannot write {}: {error}", self.path.display()))?;
         state.dirty = false;
+        state.revocation_pending = false;
         state.persisted_at = Instant::now();
         Ok(())
+    }
+
+    /// Retry a revocation that could not be written yet.
+    fn retry_pending(&self, state: &mut State) {
+        if state.revocation_pending {
+            let _ = self.persist(state);
+        }
+    }
+
+    /// True while a revocation is applied in memory but not durable.
+    pub fn revocation_pending(&self) -> bool {
+        self.state
+            .lock()
+            .map(|s| s.revocation_pending)
+            .unwrap_or(true)
+    }
+
+    /// Give browser sessions minted before they carried a deadline the one
+    /// their cookie had. Only the exact default name (`Browser <6 hex>`) is
+    /// treated as identifiable; anything else is left for device management.
+    pub fn expire_legacy_browser_sessions(&self, lifetime: chrono::Duration) {
+        let Ok(mut state) = self.state.lock() else {
+            return;
+        };
+        let mut changed = false;
+        for record in &mut state.file.tokens {
+            let legacy = record.expires_at.is_none()
+                && record.name.strip_prefix("Browser ").is_some_and(|suffix| {
+                    suffix.len() == 6 && suffix.chars().all(|c| c.is_ascii_hexdigit())
+                });
+            if legacy {
+                record.expires_at = Some(record.created_at + lifetime);
+                changed = true;
+            }
+        }
+        if changed {
+            let _ = self.persist(&mut state);
+        }
     }
 
     /// Mint a token; returns its info and the clear token (shown once).
@@ -313,6 +361,9 @@ impl TokenStore {
             .ok_or_else(|| format!("no token {id_or_name:?}"))?;
         let record = state.file.tokens.remove(position);
         let persisted = self.persist(&mut state);
+        if persisted.is_err() {
+            state.revocation_pending = true;
+        }
         // End the device's open streams and event connections at once, even
         // if the file write failed (the in-memory list no longer has it).
         self.revoked.send_modify(|generation| *generation += 1);
@@ -341,6 +392,7 @@ impl TokenStore {
         let (id, secret) = rest.split_once('_')?;
         let digest = hash_secret(secret);
         let mut state = self.state.lock().ok()?;
+        self.retry_pending(&mut state);
         let record = state
             .file
             .tokens
@@ -368,7 +420,8 @@ impl TokenStore {
     /// The live (not revoked, not expired) device with this id. Used to
     /// validate signed stream links; does not touch the last-used time.
     pub fn lookup(&self, id: &str) -> Option<Device> {
-        let state = self.state.lock().ok()?;
+        let mut state = self.state.lock().ok()?;
+        self.retry_pending(&mut state);
         let record = state.file.tokens.iter().find(|record| record.id == id)?;
         if record.expires_at.is_some_and(|at| at <= Utc::now()) {
             return None;
@@ -383,7 +436,7 @@ impl TokenStore {
     /// Write pending last-used times.
     pub fn flush(&self) {
         if let Ok(mut state) = self.state.lock() {
-            if state.dirty {
+            if state.dirty || state.revocation_pending {
                 let _ = self.persist(&mut state);
             }
         }
@@ -491,5 +544,60 @@ mod tests {
         }
         assert_eq!(Tier::parse("root"), None);
         assert!(Tier::Read < Tier::Control && Tier::Manage < Tier::Admin);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_revocation_write_is_retained_and_retried() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let store = TokenStore::open(dir.path()).unwrap();
+        let (info, token) = store.create("phone", Tier::Control).unwrap();
+        // The replacement cannot be created: the directory is read-only.
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o500)).unwrap();
+        if std::fs::File::create(dir.path().join("probe")).is_ok() {
+            eprintln!("skipped: directory permissions are not enforced (root?)");
+            return;
+        }
+        assert!(store.revoke(&info.id).is_err(), "failure must be reported");
+        assert!(store.revocation_pending());
+        assert!(store.authenticate(&token).is_none());
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        store.flush();
+        assert!(!store.revocation_pending());
+        let reopened = TokenStore::open(dir.path()).unwrap();
+        assert!(
+            reopened.authenticate(&token).is_none(),
+            "revocation must survive a restart"
+        );
+    }
+
+    #[test]
+    fn expired_records_stay_rejected_after_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let (token, id) = {
+            let store = TokenStore::open(dir.path()).unwrap();
+            let past = Utc::now() - chrono::Duration::seconds(5);
+            let (info, token) = store
+                .create_expiring("Browser abcdef", Tier::Control, Some(past))
+                .unwrap();
+            (token, info.id)
+        };
+        let store = TokenStore::open(dir.path()).unwrap();
+        assert!(store.authenticate(&token).is_none());
+        assert!(store.lookup(&id).is_none());
+    }
+
+    #[test]
+    fn legacy_browser_sessions_receive_a_deadline_but_native_devices_do_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TokenStore::open(dir.path()).unwrap();
+        let (browser, _) = store.create("Browser a1b2c3", Tier::Control).unwrap();
+        let (native, _) = store.create("Burrata app", Tier::Control).unwrap();
+        store.expire_legacy_browser_sessions(chrono::Duration::days(30));
+        let listed = store.list().unwrap();
+        let find = |id: &str| listed.iter().find(|t| t.id == id).unwrap().clone();
+        assert!(find(&browser.id).expires_at.is_some());
+        assert!(find(&native.id).expires_at.is_none());
     }
 }

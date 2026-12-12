@@ -226,3 +226,67 @@ async fn lyrics_accept_a_visible_track_and_validate_it() {
     );
     h.daemon.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn navigation_uses_stored_listings_and_fails_closed_without_spotify() {
+    let h = Harness::start().await;
+    let saved = h.save_track("navigation");
+    let args = json!({"trackId":saved.id});
+    assert_eq!(
+        h.read_only("get_cached_track_album", args.clone())
+            .await
+            .unwrap(),
+        Value::Null
+    );
+    assert_eq!(
+        h.read_only("get_cached_track_album", json!({"trackId":"missing"}))
+            .await
+            .unwrap_err(),
+        "NOT_FOUND"
+    );
+    let spotify = "4aawyAB9vmqN3uQ7FjRGTy";
+    assert_eq!(
+        h.read_only("cached_spotify_artist_ref", json!({"artistId":spotify}))
+            .await
+            .unwrap(),
+        Value::Null
+    );
+    assert!(h
+        .read_only(
+            "verify_spotify_album_membership",
+            json!({"albumId":spotify,"trackId":saved.id})
+        )
+        .await
+        .is_err());
+    assert!(h
+        .read_only("browse_spotify_track", json!({"trackId":spotify}))
+        .await
+        .is_err());
+    assert_eq!(
+        h.full(
+            "remember_track_album_choice",
+            json!({"trackId":saved.id,"release":{"provider":"musicbrainz","id":"not-reviewed"}})
+        )
+        .await
+        .unwrap_err(),
+        "INVALID_ARGUMENT"
+    );
+    assert_eq!(
+        h.full(
+            "lookup_media_context",
+            json!({"confirmed":false,"request":{}})
+        )
+        .await
+        .unwrap_err(),
+        "INVALID_ARGUMENT"
+    );
+    assert_eq!(
+        h.read_only("catalog_search_identity_links", json!({"artists":[]}))
+            .await
+            .unwrap(),
+        json!({})
+    );
+    assert_eq!(h.read_only("catalog_search_release_links",json!({"releases":[{"provider":"musicbrainz","id":"5b11f4ce-a62d-471e-81fc-a69a8278c7da","sourceUrl":"https://example.test/release/wrong"}]})).await.unwrap_err(),"INVALID_ARGUMENT");
+    assert_eq!(h.read_only("catalog_artist_corroborate",json!({"seed":{"artist":{"provider":"bandcamp","id":"https://localhost"}},"provider":"musicbrainz"})).await.unwrap_err(),"INVALID_ARGUMENT");
+    h.daemon.shutdown().await;
+}

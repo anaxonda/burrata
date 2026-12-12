@@ -1,6 +1,7 @@
 import type { PlaybackTrackFailure, Track } from "./types";
 
 export const FIXED_RESOLVER_FAILURES = {
+  onlyPreview: "Only matching result was a preview. Choose a full recording.",
   noAudioResults: "No audio results were returned by the available providers. Open the catalog source or choose another source.",
   recordingIdentityUnverified: "Audio results were found, but none could be verified as the requested recording and version. Open the catalog source or choose another source.",
   missingDurationIdentityUnverified: "Audio results were found, but the saved recording has no duration and no source provided enough verified identity evidence. Open the catalog source or choose another source.",
@@ -22,6 +23,7 @@ export interface PlaybackFailure {
 /** Sanitized Rust provider-attempt summary used by playback diagnostics. */
 export interface ProviderAttemptSummary {
   providerClass: "youtube" | "soundcloud" | "monochrome" | "bandcamp" | "other";
+  probeRole?: "head" | "tail";
   attemptPhase: "search" | "parser" | "transport" | "extraction" | "other";
   stage: FailureStage;
   category: FailureCategory;
@@ -40,6 +42,10 @@ export function classifyPlaybackFailure(reason: string): PlaybackFailure {
   // recovery messages such as "HTTP 200; HTTP 503".
   const httpStatus = statuses.map(match => Number(match[1])).find(value => value >= 200 && value <= 599);
   const failure = (category: FailureCategory, stage: PlaybackFailure["stage"], scope: PlaybackFailure["scope"], retryable: boolean, status: number | null | undefined = httpStatus): PlaybackFailure => ({category, stage, scope, retryable, ...(status == null ? {} : {httpStatus: status})});
+  if (/^audio stream (head|tail) check timed out$/.test(message)) return failure("timeout", "transport", "global", true);
+  if (message === "audio stream access check failed") return failure("network", "transport", "global", true);
+  if (/^audio stream (head|tail) request was malformed$/.test(message)) return failure("parser", "transport", "source", false);
+  if (reason === FIXED_RESOLVER_FAILURES.onlyPreview || (reason.startsWith("YouTube recording unconfirmed") && !has("drm protected"))) return failure("recording_identity_mismatch", "resolver", "recording", false);
   if (reason === FIXED_RESOLVER_FAILURES.noAudioResults || /^no playable audio match was found(?: for |[.:]|$)/.test(message)) return failure("no_match", "resolver", "recording", false, null);
   if (reason === FIXED_RESOLVER_FAILURES.recordingIdentityUnverified || reason === FIXED_RESOLVER_FAILURES.missingDurationIdentityUnverified || reason === "Verified source identity mismatch" || ["the resolved audio source identity does not match this recording", "source identity changed during audio resolution; select it again", "source identity changed during inspection; select it again"].includes(message)) return failure("recording_identity_mismatch", "resolver", "recording", false, null);
   if (message === "this source has no supported audio stream" || reason === FIXED_RESOLVER_FAILURES.soulseekDownloadRequired) return failure("unsupported_audio", "resolver", "recording", false, null);

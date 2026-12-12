@@ -10,7 +10,7 @@ USAGE:
     burrata-daemon [--data-dir DIR] tls status|set-dns-token|ca    (browser HTTPS setup)
     burrata-daemon [--data-dir DIR] manage status|enable|disable   (remote management, set on the server)
     burrata-daemon [--data-dir DIR] pair [--ttl SECONDS]           (pair a browser: QR + short code)
-    burrata-daemon [--data-dir DIR] guest create [--ttl SECONDS] [--network-wide]
+    burrata-daemon [--data-dir DIR] guest create [--ttl SECONDS] [--network-wide | --close-network-wide]
 
 OPTIONS:
     --data-dir DIR      daemon data directory (store, history, discovery files).
@@ -48,7 +48,7 @@ Browser HTTPS (see `tls status`): the daemon picks, in order, your own
 certificate (tlsCert/tlsKey), your own domain via Let's Encrypt (domain +
 dnsProvider \"cloudflare\" + `tls set-dns-token`; acmeStaging, acmeEmail),
 Tailscale, then a built-in CA that browsers trust once (/v1/web/ca.crt).
-allowPlainHttp (testing only) adds a LAN-only HTTP listener on plainHttpPort
+allowPlainHttp (testing only) adds a loopback-only HTTP listener on plainHttpPort
 (default: listen port + 1). Burrata apps keep pinning the fingerprint.
 
 DATA_DIR/daemon.json (optional): {\"listen\": \"0.0.0.0:8787\",
@@ -90,7 +90,8 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Parsed, String> {
                 return Ok(Parsed::Exit(ExitCode::SUCCESS));
             }
             "-V" | "--version" => {
-                println!("burrata-daemon {}", env!("CARGO_PKG_VERSION"));
+                let info = burrata_daemon::version::server_info();
+                println!("burrata-daemon {} ({})", info.app_version, info.build_id);
                 return Ok(Parsed::Exit(ExitCode::SUCCESS));
             }
             "--data-dir" => {
@@ -271,6 +272,7 @@ async fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    burrata_providers::tools::bind_tools_to_daemon();
     burrata_core::rt::set_handle(tokio::runtime::Handle::current());
     let daemon = match start(config).await {
         Ok(daemon) => daemon,
@@ -291,7 +293,7 @@ async fn main() -> ExitCode {
     }
     if let Some(addr) = daemon.plain_http_addr {
         eprintln!(
-            "burrata-daemon WARNING: plain HTTP is enabled on http://{addr} (LAN only, testing); tokens and pairing codes are not encrypted"
+            "burrata-daemon WARNING: plain HTTP is enabled on http://{addr} (loopback only, testing); tokens and pairing codes are not encrypted"
         );
     }
     if daemon.web.ui_dir.is_some() {

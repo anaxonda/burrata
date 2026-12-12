@@ -263,37 +263,6 @@ async fn completed_batch_file_is_confined_and_copied_into_staging() {
     let batch_id = "00000000-0000-0000-0000-000000000001";
     let transfer_id = "00000000-0000-0000-0000-000000000002";
     let search_id = "00000000-0000-0000-0000-000000000003";
-    let completed = json!({"batch":{"transfers":[{
-        "id":transfer_id,
-        "state":"Succeeded",
-        "percentComplete":100
-    }]}});
-    let submissions = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let app = Router::new()
-        .route(
-            "/api/v0/transfers/downloads/batches",
-            post({
-                let submissions = submissions.clone();
-                move || {
-                    submissions.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                    async move { Json(json!({"batch":{"transfers":[{"id":transfer_id}]}})) }
-                }
-            }),
-        )
-        .route(
-            "/api/v0/transfers/downloads/batches/{id}",
-            get({
-                let completed = completed.clone();
-                move || {
-                    let completed = completed.clone();
-                    async move { Json(completed) }
-                }
-            }),
-        );
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-
     let temporary = tempfile::tempdir().unwrap();
     let downloads = temporary.path().join("downloads");
     let staging = temporary.path().join("staging");
@@ -315,9 +284,53 @@ async fn completed_batch_file_is_confined_and_copied_into_staging() {
     audio_fixture.extend_from_slice(b"data");
     audio_fixture.extend_from_slice(&data_size.to_le_bytes());
     audio_fixture.resize(audio_fixture.len() + data_size as usize, 0);
-    tokio::fs::write(batch_directory.join("Night Drive.wav"), &audio_fixture)
-        .await
-        .unwrap();
+    // Data-loss round 3 validates a completed transfer's peer, filename and
+    // size against the submission (see slskd::validate_completed), so the
+    // mocked completed batch must carry them.
+    let completed = json!({"batch":{"transfers":[{
+        "id":transfer_id,
+        "username":"peer-account",
+        "filename":r"House\Night Drive.wav",
+        "size":audio_fixture.len() as u64,
+        "bytesTransferred":audio_fixture.len() as u64,
+        "state":"Succeeded",
+        "percentComplete":100
+    }]}});
+    let submissions = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let app = Router::new()
+        .route(
+            "/api/v0/transfers/downloads/batches",
+            post({
+                let submissions = submissions.clone();
+                let destination = batch_directory.join("Night Drive.wav");
+                let audio = audio_fixture.clone();
+                move || {
+                    submissions.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    let destination = destination.clone();
+                    let audio = audio.clone();
+                    async move {
+                        // An already completed file skips submission. Model the
+                        // first transfer arriving as a result of the POST.
+                        tokio::fs::write(destination, audio).await.unwrap();
+                        Json(json!({"batch":{"transfers":[{"id":transfer_id}]}}))
+                    }
+                }
+            }),
+        )
+        .route(
+            "/api/v0/transfers/downloads/batches/{id}",
+            get({
+                let completed = completed.clone();
+                move || {
+                    let completed = completed.clone();
+                    async move { Json(completed) }
+                }
+            }),
+        );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
     let source = crate::models::CandidateSource::Soulseek {
         username: "peer-account".into(),
         // Windows separators are used by some Soulseek peers; slskd stores
@@ -399,14 +412,10 @@ async fn completed_batch_file_is_confined_and_copied_into_staging() {
     let store = crate::storage_open::open_store(&recovery_db).unwrap();
     let recovered = store.get_job(batch_id).unwrap();
     assert_eq!(recovered.state, "interrupted");
-    // Completed files are now moved (not copied) out of slskd's folder, so
-    // the first publication consumed the original. Model the peer transfer
-    // having left a finished file again for the recovered job.
-    assert!(!batch_directory.join("Night Drive.wav").exists());
-    tokio::fs::create_dir_all(&batch_directory).await.unwrap();
-    tokio::fs::write(batch_directory.join("Night Drive.wav"), &audio_fixture)
-        .await
-        .unwrap();
+    // Staging is a verified copy. Recovery must reuse the committed
+    // transfer without consuming or recreating the peer's original.
+    let original = batch_directory.join("Night Drive.wav");
+    assert_eq!(tokio::fs::read(&original).await.unwrap(), audio_fixture);
     let recovered_path = wait_for_batch_file(
         &client,
         batch_id,
@@ -419,10 +428,12 @@ async fn completed_batch_file_is_confined_and_copied_into_staging() {
     )
     .await
     .unwrap();
+    assert_eq!(recovered_path, path);
     assert_eq!(
-        tokio::fs::read(recovered_path).await.unwrap(),
+        tokio::fs::read(&recovered_path).await.unwrap(),
         audio_fixture
     );
+    assert_eq!(tokio::fs::read(&original).await.unwrap(), audio_fixture);
     assert_eq!(submissions.load(std::sync::atomic::Ordering::SeqCst), 1);
 
     // Exercise the real publication and persistence path after the peer
@@ -501,5 +512,7 @@ async fn completed_batch_file_is_confined_and_copied_into_staging() {
         .unwrap();
     assert_eq!(inspected.bpm, Some(120.0));
     assert_eq!(inspected.key.as_deref(), Some("8A"));
+    // Tagging the published file must leave the recovery copy untouched.
+    assert_eq!(tokio::fs::read(&original).await.unwrap(), audio_fixture);
     server.abort();
 }

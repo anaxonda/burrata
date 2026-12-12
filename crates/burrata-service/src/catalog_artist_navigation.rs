@@ -1,5 +1,8 @@
 //! Navigation-only artist suggestions, incremental Tier 2 linking, and preview evaluation.
-use crate::{
+use crate::ServiceCtx;
+use burrata_core::models::Track;
+use burrata_providers::{
+    artist_alias_discovery, artists,
     artists::{ArtistCredentials, ArtistRef, ArtistReleaseRef, ArtistSearchResult},
     catalog_artist_corroboration::{
         self as corroboration, ArtistLinkingSettings, Candidate, CandidatePreview, CatalogEvidence,
@@ -7,8 +10,6 @@ use crate::{
     },
     catalog_artist_crosswalk,
     discovery::DiscoveryRequest,
-    models::Track,
-    AppState,
 };
 use futures_util::{stream::FuturesUnordered, StreamExt};
 use serde::{Deserialize, Serialize};
@@ -31,28 +32,28 @@ const PROVIDERS: &[&str] = &[
 ];
 
 struct NavigationSources<'a> {
-    store: &'a crate::storage::Store,
-    artists: &'a crate::artists::ArtistService,
-    connections: &'a std::sync::Arc<crate::connections::ConnectionManager>,
-    remote_playlists: Option<&'a crate::remote_playlists::RemotePlaylistService>,
-    discovery: Option<&'a crate::discovery::DiscoveryService>,
+    store: &'a burrata_store::storage::Store,
+    artists: &'a burrata_providers::artists::ArtistService,
+    connections: &'a std::sync::Arc<burrata_providers::connections::ConnectionManager>,
+    remote_playlists: Option<&'a burrata_providers::remote_playlists::RemotePlaylistService>,
+    discovery: Option<&'a burrata_providers::discovery::DiscoveryService>,
 }
 
-impl<'a> From<&'a AppState> for NavigationSources<'a> {
-    fn from(state: &'a AppState) -> Self {
+impl<'a> From<&'a ServiceCtx> for NavigationSources<'a> {
+    fn from(state: &'a ServiceCtx) -> Self {
         Self {
             store: &state.store,
             artists: &state.artists,
             connections: &state.connections,
-            remote_playlists: Some(&state.remote_playlists),
-            discovery: Some(&state.discovery),
+            remote_playlists: state.remote_playlists.as_deref(),
+            discovery: state.discovery.as_deref(),
         }
     }
 }
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct Suggestion {
+pub struct Suggestion {
     #[serde(flatten)]
     row: ArtistSearchResult,
     verified_links: Vec<ArtistRef>,
@@ -66,7 +67,7 @@ struct CachedEvidence {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct Seed {
+pub struct Seed {
     pub artist: ArtistRef,
     pub name: String,
     pub aliases: Vec<String>,
@@ -75,7 +76,7 @@ pub(crate) struct Seed {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct ArtistLinkPreview {
+pub struct ArtistLinkPreview {
     pub anchor: ArtistRef,
     pub name: String,
     pub providers: BTreeMap<String, Vec<CandidatePreview>>,
@@ -180,7 +181,8 @@ async fn candidates(
                     .into_iter()
                     .filter_map(|row| {
                         let url = row.url?;
-                        let origin = crate::bandcamp_artist_http::native_artist_origin(&url)?;
+                        let origin =
+                            burrata_providers::bandcamp_artist_http::native_artist_origin(&url)?;
                         Some(search_row(
                             provider,
                             origin.origin().ascii_serialization(),
@@ -197,7 +199,7 @@ async fn candidates(
         }
         _ => {
             let credentials = if provider == "discogs" {
-                crate::artist_credentials(state.connections.clone()).await?
+                crate::artist_support::artist_credentials(state.connections.clone()).await?
             } else {
                 ArtistCredentials::default()
             };
@@ -224,8 +226,8 @@ async fn candidates(
     }
 }
 
-pub(crate) async fn suggestions(
-    state: &AppState,
+pub async fn suggestions(
+    state: &ServiceCtx,
     provider: &str,
     query: &str,
 ) -> Result<Vec<Suggestion>, String> {
@@ -282,7 +284,7 @@ fn recording(track: Track) -> RecordingEvidence {
 }
 
 fn spotify_releases(
-    albums: Vec<crate::remote_playlists::RemoteSpotifyAlbum>,
+    albums: Vec<burrata_providers::remote_playlists::RemoteSpotifyAlbum>,
 ) -> Vec<ReleaseEvidence> {
     albums
         .into_iter()
@@ -341,10 +343,12 @@ async fn evidence(
             let mut tracks = profile.top_tracks;
             if provider == "youtube-music" {
                 for item in items.iter_mut().take(100) {
-                    if let Some(cached) = crate::youtube_music::catalog::cached_release_tracks(
-                        state.store,
-                        &item.release.id,
-                    ) {
+                    if let Some(cached) =
+                        burrata_providers::youtube_music::catalog::cached_release_tracks(
+                            state.store,
+                            &item.release.id,
+                        )
+                    {
                         if item.track_count.is_none() {
                             item.track_count = cached
                                 .first()
@@ -371,7 +375,8 @@ async fn evidence(
             catalog.releases = releases(page, provider);
         }
         "discogs" => {
-            let credentials = crate::artist_credentials(state.connections.clone()).await?;
+            let credentials =
+                crate::artist_support::artist_credentials(state.connections.clone()).await?;
             let page = bounded(
                 "Discogs releases",
                 state
@@ -433,7 +438,7 @@ fn referenced_artists(provider: &str, seed: &Seed) -> Vec<ArtistRef> {
         .iter()
         .filter_map(|url| {
             let id = if provider == "bandcamp" {
-                crate::bandcamp_artist_http::native_artist_origin(url)?
+                burrata_providers::bandcamp_artist_http::native_artist_origin(url)?
                     .origin()
                     .ascii_serialization()
             } else {
@@ -476,7 +481,8 @@ async fn gather_provider_candidates(
     }
     let evidence_budget = usize::from(missing.is_empty());
     for direct in missing {
-        let credentials = crate::artist_credentials(state.connections.clone()).await?;
+        let credentials =
+            crate::artist_support::artist_credentials(state.connections.clone()).await?;
         let profile = bounded(
             "Linked artist profile",
             state
@@ -597,10 +603,19 @@ fn include_linked_catalogs(
     Ok(())
 }
 
-pub(crate) async fn resolve(
-    state: &AppState,
+pub async fn resolve(
+    state: &ServiceCtx,
+    seed: Seed,
+    provider: String,
+) -> Result<Resolution, String> {
+    resolve_with_policy(state, seed, provider, true).await
+}
+
+async fn resolve_with_policy(
+    state: &ServiceCtx,
     mut seed: Seed,
     provider: String,
+    persist: bool,
 ) -> Result<Resolution, String> {
     let sources = NavigationSources::from(state);
     let state = &sources;
@@ -633,7 +648,8 @@ pub(crate) async fn resolve(
         .into_iter()
         .find(|record| record.artist.provider == provider);
     if let Some(record) = existing_auto.as_ref() {
-        if !overrides.unlinks.contains(&record.artist)
+        if (persist || !matches!(record.evidence, Proof::U { .. }))
+            && !overrides.unlinks.contains(&record.artist)
             && record.settings_signature == settings_sig
             && now_epoch.saturating_sub(record.verified_at) < REVERIFY_INTERVAL_SECONDS
             && !state
@@ -669,6 +685,28 @@ pub(crate) async fn resolve(
     };
     seed.catalog.unique_in_anchor_search = None;
     let mut result = decide(&seed.catalog);
+    // Remote reads can surface candidates, but cannot modify saved links or
+    // assert identity from a unique name alone.
+    if !persist {
+        let result = match result {
+            Resolution::Linked {
+                artist,
+                evidence: Proof::U { .. },
+            }
+            | Resolution::ContradictionAutoUnlinked { artist, .. } => Resolution::Possible {
+                artists: vec![artist],
+            },
+            Resolution::Linked { ref artist, .. }
+                if state
+                    .store
+                    .target_linked_to_different_anchor(&seed.artist, artist)? =>
+            {
+                Resolution::NotLinked
+            }
+            other => other,
+        };
+        return Ok(apply_unlinks(result, &overrides.unlinks));
+    }
     if provider != "musicbrainz"
         && provider_unique
         && matches!(result, Resolution::Possible { .. })
@@ -753,8 +791,8 @@ pub(crate) async fn resolve(
 
 /// Read-only preview tool for evaluating linking rules across presets without writing any links.
 #[allow(dead_code)]
-pub(crate) async fn preview_artist_links(
-    state: &AppState,
+pub async fn preview_artist_links(
+    state: &ServiceCtx,
     anchor: ArtistRef,
     custom_settings: Option<ArtistLinkingSettings>,
 ) -> Result<ArtistLinkPreview, String> {
@@ -768,13 +806,13 @@ pub(crate) async fn preview_artist_links(
 }
 
 /// Same as [`preview_artist_links`] for callers that hold the services rather
-/// than the whole `AppState` (so no state guard is held across the await).
-pub(crate) async fn preview_artist_links_with(
-    store: &crate::storage::Store,
-    artists: &crate::artists::ArtistService,
-    connections: &std::sync::Arc<crate::connections::ConnectionManager>,
-    remote_playlists: &crate::remote_playlists::RemotePlaylistService,
-    discovery: &crate::discovery::DiscoveryService,
+/// than the whole `ServiceCtx` (so no state guard is held across the await).
+pub async fn preview_artist_links_with(
+    store: &burrata_store::storage::Store,
+    artists: &burrata_providers::artists::ArtistService,
+    connections: &std::sync::Arc<burrata_providers::connections::ConnectionManager>,
+    remote_playlists: &burrata_providers::remote_playlists::RemotePlaylistService,
+    discovery: &burrata_providers::discovery::DiscoveryService,
     anchor: ArtistRef,
     custom_settings: Option<ArtistLinkingSettings>,
 ) -> Result<ArtistLinkPreview, String> {
@@ -794,7 +832,7 @@ async fn preview_from_sources(
     settings: Option<ArtistLinkingSettings>,
     providers: &[&str],
 ) -> Result<ArtistLinkPreview, String> {
-    crate::storage::with_read_only_catalog_request(evaluate_preview(
+    burrata_store::storage::with_read_only_catalog_request(evaluate_preview(
         state, anchor, settings, providers,
     ))
     .await
@@ -809,58 +847,7 @@ async fn evaluate_preview(
     if !provider_identity(&anchor.provider, &anchor.id) {
         return Err("Invalid anchor artist identity".into());
     }
-    let seed = if anchor.provider == "spotify" {
-        let page = bounded(
-            "Spotify artist profile",
-            state
-                .remote_playlists
-                .ok_or("Spotify is unavailable")?
-                .browse_artist(&anchor.id, None),
-        )
-        .await?;
-        Seed {
-            artist: anchor.clone(),
-            name: page.artist.name,
-            aliases: Vec::new(),
-            catalog: CatalogEvidence {
-                releases: spotify_releases(page.albums),
-                genres: page.artist.genres.into_iter().take(32).collect(),
-                ..CatalogEvidence::default()
-            },
-        }
-    } else {
-        let credentials = crate::artist_credentials(state.connections.clone()).await?;
-        let profile = bounded(
-            "Anchor artist profile",
-            state
-                .artists
-                .get_artist_profile_read_only(&anchor, &credentials),
-        )
-        .await?;
-        Seed {
-            artist: anchor.clone(),
-            name: profile.artist.name,
-            aliases: profile.aliases,
-            catalog: CatalogEvidence {
-                releases: releases(profile.releases.items, &anchor.provider),
-                recordings: profile
-                    .top_tracks
-                    .into_iter()
-                    .take(100)
-                    .map(recording)
-                    .collect(),
-                external_urls: profile
-                    .links
-                    .into_iter()
-                    .map(|link| link.url)
-                    .take(64)
-                    .collect(),
-                country: profile.artist.country,
-                genres: profile.genres.into_iter().take(32).collect(),
-                unique_in_anchor_search: None,
-            },
-        }
-    };
+    let seed = anchor_seed(state, anchor.clone()).await?;
     let overrides = state.store.artist_overrides(&anchor)?;
     let target_providers = requested_providers
         .iter()
@@ -976,15 +963,14 @@ fn apply_unlinks(result: Resolution, unlinks: &[ArtistRef]) -> Resolution {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        catalog_artist_corroboration::Proof,
-        storage::{artist_links::Decision, Store},
-    };
+    use burrata_providers::catalog_artist_corroboration::Proof;
+    use burrata_store::storage::artist_links::Decision;
 
     #[test]
     fn reverse_page_discards_a_cached_link_after_manual_unlink() {
         let dir = tempfile::tempdir().unwrap();
-        let store = crate::storage_open::open_store(&dir.path().join("library.sqlite")).unwrap();
+        let store =
+            burrata_engine::storage_open::open_store(&dir.path().join("library.sqlite")).unwrap();
         let primary = ArtistRef {
             provider: "musicbrainz".into(),
             id: "a".into(),
@@ -1045,7 +1031,7 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("library.sqlite");
-        let store = Arc::new(crate::storage_open::open_store(&db).unwrap());
+        let store = Arc::new(burrata_engine::storage_open::open_store(&db).unwrap());
         store
             .set_provider_cache(
                 "artists.profile.musicbrainz",
@@ -1060,8 +1046,10 @@ mod tests {
                 &json!({"discogsEnabled":false,"lastfmEnabled":false}),
             )
             .unwrap();
-        let connections = Arc::new(crate::connections::ConnectionManager::new(store.clone()));
-        let mut artists = crate::artists::ArtistService::new(store.clone()).unwrap();
+        let connections = Arc::new(burrata_providers::connections::ConnectionManager::new(
+            store.clone(),
+        ));
+        let mut artists = burrata_providers::artists::ArtistService::new(store.clone()).unwrap();
         artists.use_artist_fixture_endpoints(&origin);
         let sources = NavigationSources {
             store: &store,
@@ -1116,7 +1104,8 @@ mod tests {
     #[test]
     fn preview_candidates_reports_preset_decisions() {
         let dir = tempfile::tempdir().unwrap();
-        let store = crate::storage_open::open_store(&dir.path().join("library.sqlite")).unwrap();
+        let store =
+            burrata_engine::storage_open::open_store(&dir.path().join("library.sqlite")).unwrap();
         let anchor = ArtistRef {
             provider: "musicbrainz".into(),
             id: "11111111-1111-4111-8111-111111111111".into(),
@@ -1167,4 +1156,127 @@ mod tests {
         assert!(overrides.auto_links.is_empty());
         assert!(overrides.unlinks.is_empty());
     }
+}
+
+async fn anchor_seed(state: &NavigationSources<'_>, anchor: ArtistRef) -> Result<Seed, String> {
+    Ok(if anchor.provider == "spotify" {
+        let page = bounded(
+            "Spotify artist profile",
+            state
+                .remote_playlists
+                .ok_or("Spotify is unavailable")?
+                .browse_artist(&anchor.id, None),
+        )
+        .await?;
+        Seed {
+            artist: anchor.clone(),
+            name: page.artist.name,
+            aliases: Vec::new(),
+            catalog: CatalogEvidence {
+                releases: spotify_releases(page.albums),
+                genres: page.artist.genres.into_iter().take(32).collect(),
+                ..CatalogEvidence::default()
+            },
+        }
+    } else {
+        let credentials =
+            crate::artist_support::artist_credentials(state.connections.clone()).await?;
+        let profile = bounded(
+            "Anchor artist profile",
+            state
+                .artists
+                .get_artist_profile_read_only(&anchor, &credentials),
+        )
+        .await?;
+        Seed {
+            artist: anchor.clone(),
+            name: profile.artist.name,
+            aliases: profile.aliases,
+            catalog: CatalogEvidence {
+                releases: releases(profile.releases.items, &anchor.provider),
+                recordings: profile
+                    .top_tracks
+                    .into_iter()
+                    .take(100)
+                    .map(recording)
+                    .collect(),
+                external_urls: profile
+                    .links
+                    .into_iter()
+                    .map(|link| link.url)
+                    .take(64)
+                    .collect(),
+                country: profile.artist.country,
+                genres: profile.genres.into_iter().take(32).collect(),
+                unique_in_anchor_search: None,
+            },
+        }
+    })
+}
+/// Remote evidence cannot authorize persistent links. Rebuild it from the provider.
+pub async fn corroborate(
+    ctx: &ServiceCtx,
+    artist: ArtistRef,
+    provider: String,
+) -> Result<Resolution, String> {
+    if !PROVIDERS.contains(&provider.as_str()) || artist.provider == provider {
+        return Err("Invalid target provider".into());
+    }
+    let seed = anchor_seed(&NavigationSources::from(ctx), artist).await?;
+    resolve_with_policy(ctx, seed, provider, false).await
+}
+pub async fn crosswalk(
+    state: &crate::ServiceCtx,
+    artist: artists::ArtistRef,
+    name: String,
+) -> Result<Vec<artists::ArtistRef>, String> {
+    let cached = if artist.provider == "spotify" {
+        artist_alias_discovery::cached_spotify_musicbrainz_artist(&state.store, &artist.id)
+    } else {
+        None
+    }
+    .map(|id| artists::ArtistRef {
+        provider: "musicbrainz".into(),
+        id,
+    })
+    .or_else(|| catalog_artist_crosswalk::cached_musicbrainz(&state.store, &artist));
+    let mut refs = if artist.provider == "musicbrainz" {
+        vec![artist.clone()]
+    } else if let Some(cached) = cached {
+        vec![cached]
+    } else {
+        catalog_artist_crosswalk::lookup(&state.artists, &artist, &name).await
+    };
+    if let Some(mb) = refs.iter().find(|item| item.provider == "musicbrainz") {
+        let mut links = state
+            .artists
+            .catalog_artist_identity_links(mb)
+            .await
+            .unwrap_or_default();
+        let expanded = catalog_artist_crosswalk::expand_youtube_links(&links).await;
+        links.extend(expanded);
+        links.sort();
+        links.dedup();
+        if artist.provider != "musicbrainz" {
+            if let Some(source_url) =
+                catalog_artist_crosswalk::verified_relation_url(&artist, &links)
+            {
+                catalog_artist_crosswalk::cache_verified_musicbrainz(
+                    &state.store,
+                    &artist,
+                    &mb.id,
+                    &source_url,
+                );
+            }
+        }
+        for linked in catalog_artist_crosswalk::linked_artist_refs(&links) {
+            if linked != artist && !refs.contains(&linked) {
+                refs.push(linked);
+            }
+        }
+    }
+    if artist.provider == "musicbrainz" {
+        refs.retain(|item| item != &artist);
+    }
+    Ok(refs)
 }

@@ -64,6 +64,10 @@ impl ServiceCtx {
     /// store to another host, before releasing the data directory.
     pub async fn shutdown_workers(&self) {
         tokio::join!(self.downloads.shutdown(), self.acquisition.shutdown());
+        if let Some(tags) = &self.autotag {
+            tags.shutdown().await;
+        }
+        self.analysis.shutdown().await;
     }
 
     /// Deliver a UI event through the sink.

@@ -1,0 +1,390 @@
+pub(super) const NAMES: &[&str] = &[
+    "resolve_track_album",
+    "get_cached_track_album",
+    "remember_track_album_choice",
+    "verify_spotify_album_membership",
+    "browse_spotify_track",
+    "lookup_recording_artwork",
+    "get_lastfm_top_track_artwork",
+    "resolve_radio_station_artwork",
+    "resolve_radio_station_artwork_large",
+    "resolve_classical_work_composer",
+    "resolve_recording_metadata",
+    "lookup_media_context",
+    "cached_spotify_artist_ref",
+    "catalog_artist_suggestions",
+    "catalog_artist_corroborate",
+    "catalog_artist_crosswalk",
+    "catalog_search_identity_links",
+    "catalog_search_release_links",
+    "resolve_bandcamp_artist_alias",
+    "resolve_artist_biography_entities",
+];
+
+use crate::{
+    album_navigation as album,
+    args::{optional_str_arg, str_arg},
+    catalog_artist_navigation as artist,
+    tracks::{required_track, strip_native_playback_fields},
+    BoxFuture, CommandError, ServiceCtx,
+};
+use burrata_providers::{
+    artist_alias_discovery, artists::ArtistRef, bandcamp_artist_catalog, catalog_links,
+    media_context_lookup, radio, song_artwork,
+};
+use burrata_store::spotify_mb_crosswalk::valid_mbid;
+use serde_json::{json, Value};
+use std::time::Duration;
+
+fn decode<T: serde::de::DeserializeOwned>(v: &Value) -> Result<T, CommandError> {
+    serde_json::from_value(v.clone())
+        .map_err(|_| CommandError::invalid_argument("Invalid navigation arguments"))
+}
+fn unavailable(_: impl std::fmt::Display) -> CommandError {
+    CommandError::failed("Catalog lookup unavailable")
+}
+fn spotify_id(id: &str) -> bool {
+    id.len() == 22 && id.bytes().all(|b| b.is_ascii_alphanumeric())
+}
+fn valid_artist(r: &ArtistRef) -> bool {
+    let id = &r.id;
+    !id.is_empty()
+        && id.len() <= 512
+        && match r.provider.as_str() {
+            "musicbrainz" => valid_mbid(id),
+            "spotify" => spotify_id(id),
+            "discogs" | "monochrome" => id.bytes().all(|b| b.is_ascii_digit()),
+            "youtube-music" => id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')),
+            "bandcamp" => {
+                burrata_providers::bandcamp_artist_http::native_artist_origin(id).is_some()
+            }
+            _ => false,
+        }
+}
+fn public_url(raw: &str) -> bool {
+    let Ok(url) = url::Url::parse(raw) else {
+        return false;
+    };
+    url.scheme() == "https"
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.port().is_none()
+        && url.domain().is_some_and(|host| {
+            let host = host.trim_end_matches('.');
+            host.contains('.')
+                && ![".local", ".internal", ".localhost", ".lan"]
+                    .iter()
+                    .any(|s| host.ends_with(s))
+        })
+}
+fn sanitize(v: &mut Value) {
+    match v {
+        Value::Array(rows) => rows.iter_mut().for_each(sanitize),
+        Value::Object(map) => map.values_mut().for_each(sanitize),
+        Value::String(s)
+            if (s.starts_with("https://") || s.starts_with("http://")) && !public_url(s) =>
+        {
+            *v = Value::Null
+        }
+        _ => {}
+    }
+}
+
+pub(super) fn call<'a>(
+    ctx: &'a ServiceCtx,
+    name: &'a str,
+    a: Value,
+) -> BoxFuture<'a, Result<Value, CommandError>> {
+    Box::pin(async move {
+        let mut v = tokio::time::timeout(
+            Duration::from_secs(if name == "resolve_track_album" {
+                20
+            } else {
+                60
+            }),
+            lookup(ctx, name, a),
+        )
+        .await
+        .map_err(|_| CommandError::failed("Catalog lookup timed out"))??;
+        strip_native_playback_fields(&mut v);
+        sanitize(&mut v);
+        Ok(v)
+    })
+}
+async fn lookup(ctx: &ServiceCtx, name: &str, a: Value) -> Result<Value, CommandError> {
+    let text = |key| str_arg(&a, key, 512);
+    let track = || required_track(&ctx.store, &text("trackId")?);
+    let spotify = |key| {
+        text(key).and_then(|id| {
+            if spotify_id(&id) {
+                Ok(id)
+            } else {
+                Err(CommandError::invalid_argument("Invalid Spotify ID"))
+            }
+        })
+    };
+    let credentials = || crate::artist_support::artist_credentials(ctx.connections.clone());
+    let invalid = || CommandError::invalid_argument("Invalid catalog identity");
+    Ok(match name {
+        "get_cached_track_album" => {
+            let store = ctx.store.clone();
+            let id = text("trackId")?;
+            return tokio::task::spawn_blocking(move || {
+                let t = required_track(&store, &id)?;
+                Ok(json!(album::cached_lookup(&store, &t).map_err(unavailable)?))
+            })
+            .await
+            .map_err(unavailable)?;
+        }
+        "resolve_track_album" => {
+            let t = track()?;
+            json!(if a["spotifyOnly"] == true {
+                album::resolve_exact_spotify(ctx, &t).await
+            } else {
+                album::resolve(ctx, &t).await
+            }
+            .map_err(unavailable)?)
+        }
+        "remember_track_album_choice" => {
+            let _guard = ctx.mutations.lock().await;
+            let t = track()?;
+            let release: ArtistRef = decode(&a["release"])?;
+            match album::cached_lookup(&ctx.store, &t).map_err(unavailable)? {
+                Some(album::AlbumResolution::Ambiguous { choices })
+                    if choices
+                        .iter()
+                        .any(|choice| choice.release.release == release) =>
+                {
+                    album::remember_choice(&ctx.store, &t, &release).map_err(unavailable)?
+                }
+                Some(album::AlbumResolution::Resolved { destination })
+                    if destination.release.release == release => {}
+                _ => return Err(invalid()),
+            }
+            Value::Null
+        }
+        "verify_spotify_album_membership" => json!(album::verify_spotify_album_membership(
+            ctx.remote_playlists
+                .as_deref()
+                .ok_or_else(|| CommandError::failed("Spotify is unavailable"))?,
+            track()?,
+            spotify("albumId")?
+        )
+        .await
+        .map_err(unavailable)?),
+        "browse_spotify_track" => json!(album::browse_spotify_track(
+            ctx,
+            spotify("trackId")?,
+            optional_str_arg(&a, "listingId", 512)?,
+            optional_str_arg(&a, "artistName", 512)?
+        )
+        .await
+        .map_err(unavailable)?),
+        "lookup_recording_artwork" => json!(song_artwork::lookup_recording_artwork(
+            &ctx.store,
+            &text("artist")?,
+            &text("title")?
+        )
+        .await
+        .filter(|url| public_url(url))),
+        "get_lastfm_top_track_artwork" => {
+            let t = track()?;
+            let Some(key) = ctx.connections.credential("lastfm").map_err(unavailable)? else {
+                return Ok(Value::Null);
+            };
+            json!(ctx
+                .artists
+                .lastfm_top_track_artwork(&t, &key)
+                .await
+                .map_err(unavailable)?)
+        }
+        "resolve_radio_station_artwork" => json!(radio::resolve_station_artwork(
+            text("stationId")?,
+            &ctx.store
+        )
+        .await
+        .map_err(unavailable)?),
+        "resolve_radio_station_artwork_large" => json!(radio::resolve_station_artwork_large(
+            text("stationId")?,
+            &ctx.store
+        )
+        .await
+        .map_err(unavailable)?),
+        "resolve_classical_work_composer" => {
+            static LIMIT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+            let _permit = LIMIT.try_acquire().map_err(unavailable)?;
+            json!(ctx
+                .artists
+                .resolve_classical_work_composer(
+                    &text("composer")?,
+                    &text("title")?,
+                    optional_str_arg(&a, "catalogue", 512)?.as_deref()
+                )
+                .await
+                .map_err(unavailable)?)
+        }
+        "resolve_recording_metadata" => {
+            let release =
+                decode::<Option<burrata_providers::artists::ArtistReleaseRef>>(&a["releaseRef"])?;
+            let recording = decode::<Option<ArtistRef>>(&a["recordingRef"])?;
+            if recording
+                .as_ref()
+                .is_some_and(|r| r.provider != "musicbrainz" || !valid_mbid(&r.id))
+            {
+                return Err(invalid());
+            }
+            json!(ctx
+                .artists
+                .resolve_recording_metadata(
+                    &track()?,
+                    release.as_ref(),
+                    recording.as_ref(),
+                    &credentials().await.map_err(unavailable)?
+                )
+                .await
+                .map_err(unavailable)?)
+        }
+        "lookup_media_context" => {
+            if a["confirmed"] != true {
+                return Err(CommandError::invalid_argument(
+                    "Confirm sending metadata to the configured provider",
+                ));
+            }
+            let request = decode(&a["request"])?;
+            let permit = media_context_lookup::acquire_lookup_permit().map_err(unavailable)?;
+            let manager = ctx.connections.clone();
+            let connection =
+                tokio::task::spawn_blocking(move || manager.media_context_connection())
+                    .await
+                    .map_err(unavailable)?
+                    .map_err(unavailable)?;
+            json!(media_context_lookup::lookup_media_context_with_permit(
+                connection, request, permit
+            )
+            .await
+            .map_err(unavailable)?)
+        }
+        "cached_spotify_artist_ref" => {
+            let store = ctx.store.clone();
+            let id = spotify("artistId")?;
+            tokio::task::spawn_blocking(move || {
+                json!(
+                    artist_alias_discovery::cached_spotify_musicbrainz_artist(&store, &id).map(
+                        |id| ArtistRef {
+                            provider: "musicbrainz".into(),
+                            id
+                        }
+                    )
+                )
+            })
+            .await
+            .map_err(unavailable)?
+        }
+        "catalog_artist_suggestions" => {
+            json!(
+                artist::suggestions(ctx, &text("provider")?, &text("query")?)
+                    .await
+                    .map_err(unavailable)?
+            )
+        }
+        "catalog_artist_crosswalk" | "catalog_artist_corroborate" => {
+            let r = decode(if name == "catalog_artist_crosswalk" {
+                &a["artist"]
+            } else {
+                &a["seed"]["artist"]
+            })?;
+            if !valid_artist(&r) {
+                return Err(invalid());
+            }
+            if name == "catalog_artist_crosswalk" {
+                json!(artist::crosswalk(
+                    ctx,
+                    r,
+                    optional_str_arg(&a, "name", 512)?.unwrap_or_default()
+                )
+                .await
+                .map_err(unavailable)?)
+            } else {
+                json!(artist::corroborate(ctx, r, text("provider")?)
+                    .await
+                    .map_err(unavailable)?)
+            }
+        }
+        "catalog_search_identity_links" => {
+            let refs: Vec<ArtistRef> = decode(&a["artists"])?;
+            if refs.len() > 4
+                || refs
+                    .iter()
+                    .any(|r| r.provider != "musicbrainz" || !valid_artist(r))
+            {
+                return Err(invalid());
+            }
+            json!(
+                catalog_links::identity_links(&ctx.artists, refs, a["expandYoutube"].as_bool())
+                    .await
+                    .map_err(unavailable)?
+            )
+        }
+        "catalog_search_release_links" => {
+            let refs: Vec<catalog_links::CatalogReleaseLinkRequest> = decode(&a["releases"])?;
+            if refs.len() > 4
+                || refs.iter().any(|r| {
+                    r.release.provider != "musicbrainz"
+                        || !valid_artist(&r.release)
+                        || r.source_url.len() > 2048
+                        || burrata_providers::artists::trusted_musicbrainz_release_entity(
+                            &r.source_url,
+                            &r.release.id,
+                        )
+                        .is_none()
+                })
+            {
+                return Err(invalid());
+            }
+            json!(catalog_links::release_links(&ctx.artists, refs)
+                .await
+                .map_err(unavailable)?)
+        }
+        "resolve_bandcamp_artist_alias" => json!(bandcamp_artist_catalog::resolve_search_alias(
+            &ctx.store,
+            &str_arg(&a, "url", 2048)?
+        )
+        .await
+        .map_err(unavailable)?),
+        "resolve_artist_biography_entities" => {
+            let id = str_arg(&a, "discogsArtistId", 24)?;
+            if !id.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(invalid());
+            }
+            json!(ctx
+                .artists
+                .resolve_artist_biography_entities(&id, &credentials().await.map_err(unavailable)?)
+                .await
+                .map_err(unavailable)?
+                .into_iter()
+                .take(200)
+                .collect::<std::collections::BTreeMap<_, _>>())
+        }
+        _ => return Err(invalid()),
+    })
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn navigation_rejects_untrusted_identities_and_private_artwork() {
+        assert!(!spotify_id("spotify:listing"));
+        assert!(!valid_artist(&ArtistRef {
+            provider: "musicbrainz".into(),
+            id: "../artist".into()
+        }));
+        let mut v = json!({"choices":[{"image":"https://127.0.0.1/a","link":"https://user@example.org/a","cover":"https://i.example.org/a"}]});
+        sanitize(&mut v);
+        assert_eq!(
+            v["choices"][0],
+            json!({"image":null,"link":null,"cover":"https://i.example.org/a"})
+        );
+    }
+}

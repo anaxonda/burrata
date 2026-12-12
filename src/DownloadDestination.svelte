@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { destinationAvailability, offersDestinationChoice, type DownloadDestination } from "./lib/server-downloads";
+  import { destinationAvailability, offersDestinationChoice, serverLabel, type DownloadDestination } from "./lib/server-downloads";
 
   let {
     value = $bindable<DownloadDestination>("device"),
@@ -14,7 +14,7 @@
   <fieldset class="download-destination">
     <legend>{legend}</legend>
     <label><input type="radio" {name} value="device" bind:group={value} /> This device</label>
-    <label><input type="radio" {name} value="server" bind:group={value} /> The server</label>
+    <label><input type="radio" {name} value="server" bind:group={value} /> {serverLabel()}</label>
   </fieldset>
 {:else if availability.server}
   <p class="download-destination-note" role="note">This download runs on the server and is added to its library.</p>

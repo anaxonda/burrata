@@ -4,7 +4,7 @@
 use crate::{
     analysis::AnalysisManager,
     autotag::AutoTagger,
-    models::{LocalAsset, ReplacementDisposition, Track},
+    models::{DownloadJob, LocalAsset, Track},
     playback_sources::SourceTrace,
     recording_match::MatchLevel,
     storage::Store,
@@ -55,6 +55,18 @@ pub(crate) fn monochrome_playback_service(
 
 #[async_trait]
 impl MediaServerPlayback for crate::subsonic::Service {
+    async fn open_lease(
+        &self,
+        input: &str,
+        range: Option<&str>,
+    ) -> Result<reqwest::Response, String> {
+        self.open_resolved_lease(input, range).await
+    }
+
+    fn pin_lease(&self, input: &str) -> Option<Box<dyn std::any::Any + Send + Sync>> {
+        self.pin_resolved_lease(input)
+    }
+
     fn fallback_track(&self, track: &Track) -> Option<Track> {
         crate::subsonic::Service::fallback_track(self, track)
     }
@@ -205,12 +217,12 @@ impl PlaybackOwnership for AppPlaybackOwnership {
     fn commit_background_upgrade(
         &self,
         asset: &LocalAsset,
-        disposition: &ReplacementDisposition,
+        job: &DownloadJob,
     ) -> Result<LocalAsset, String> {
         self.state()
             .ok_or("Playback ownership is unavailable")?
             .playback
-            .commit_background_upgrade(asset, disposition)
+            .commit_background_upgrade(asset, job)
     }
 }
 

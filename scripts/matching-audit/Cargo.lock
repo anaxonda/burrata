@@ -51,6 +51,7 @@ dependencies = [
  "icu_locale_core",
  "icu_normalizer",
  "icu_properties",
+ "libc",
  "regex",
  "serde",
  "serde_json",

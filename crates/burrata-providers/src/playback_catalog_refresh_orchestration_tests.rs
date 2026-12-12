@@ -304,11 +304,13 @@ else:
         async fn assert_helper_stopped(&self, pid: u32) {
             // /proc is Linux-only: its absence on macOS is not exit proof.
             // Query only the recorded synthetic helper PID, without signaling.
-            let helper = self.directory.path().join("fake-yt-dlp");
-            let canonical_helper = helper.canonicalize().unwrap();
+            // The blocked fixture atomically published its own PID. During
+            // exit ps can sample a live state and then an empty command line.
+            // Only absence or a zombie proves exit. Even PID reuse must
+            // keep polling until the caller's original timeout expires.
             loop {
                 let output = tokio::process::Command::new("/bin/ps")
-                    .args(["-ww", "-p", &pid.to_string(), "-o", "pid=,stat=,command="])
+                    .args(["-p", &pid.to_string(), "-o", "pid=,stat="])
                     .kill_on_drop(true)
                     .output()
                     .await
@@ -326,11 +328,6 @@ else:
                 if state.contains('Z') {
                     return;
                 }
-                assert!(
-                    output.contains(helper.to_string_lossy().as_ref())
-                        || output.contains(canonical_helper.to_string_lossy().as_ref()),
-                    "recorded helper PID is live but its identity cannot be verified"
-                );
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         }

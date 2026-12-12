@@ -66,7 +66,8 @@ fn error_code(body: &Value) -> &str {
 async fn every_response_carries_real_version_info_and_old_clients_are_refused() {
     let net = net().await;
     let token = net.daemon.devices.create("laptop", Tier::Read).unwrap().1;
-    // Even an unauthenticated answer identifies the server.
+    // An unauthenticated answer carries only the contract range, never the
+    // exact app version or build.
     let anonymous = net
         .client
         .get(format!("{}/v1/tools", net.base))
@@ -74,8 +75,29 @@ async fn every_response_carries_real_version_info_and_old_clients_are_refused() 
         .await
         .unwrap();
     assert_eq!(anonymous.status(), 401);
+    let public = anonymous
+        .headers()
+        .get(SERVER_HEADER)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_owned();
+    assert!(
+        public.contains("contract=") && public.contains("min-client="),
+        "{public}"
+    );
+    assert!(!public.contains("build="), "{public}");
+    assert!(public.contains("app=unknown"), "{public}");
+    let authenticated = net
+        .client
+        .get(format!("{}/v1/tools", net.base))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(authenticated.status(), 200);
     let server = ServerInfo::parse(
-        anonymous
+        authenticated
             .headers()
             .get(SERVER_HEADER)
             .unwrap()
@@ -187,6 +209,9 @@ async fn guests_get_a_safe_settings_subset_and_no_server_private_tools() {
         "list_directory_roots",
         "get_automation_audit",
         "list_backups",
+        "get_cached_track_album",
+        "catalog_artist_corroborate",
+        "catalog_artist_suggestions",
     ] {
         let denied = net.call(&guest, tool).await;
         assert_eq!(denied["isError"], json!(true), "{tool}");
@@ -222,6 +247,10 @@ async fn guests_get_a_safe_settings_subset_and_no_server_private_tools() {
             .map(|tool| tool["name"].as_str().unwrap())
             .collect();
         assert!(names.contains(&"library_stats"));
+        assert!(names.contains(&"catalog_search_identity_links"));
+        assert!(!names.contains(&"get_cached_track_album"));
+        assert!(!names.contains(&"catalog_artist_corroborate"));
+        assert!(names.contains(&"catalog_artist_suggestions"));
         assert!(!names.contains(&"get_connections") && !names.contains(&"list_backups"));
     }
     let capabilities = net.call(&guest, "get_capabilities").await;

@@ -10,11 +10,11 @@ extern "C" {}
 pub use burrata_providers::acoustid_verification;
 pub use burrata_providers::acquisition;
 pub mod acquisition_host;
-pub use burrata_providers::album_excerpt_audio;
-mod album_navigation;
 pub use burrata_engine::analysis;
 pub use burrata_engine::analysis_selection;
 pub use burrata_engine::analysis_stream_selection;
+pub use burrata_providers::album_excerpt_audio;
+use burrata_service::album_navigation;
 mod app_context;
 pub use burrata_providers::artist_alias_discovery;
 pub use burrata_providers::artist_alias_lookup;
@@ -42,8 +42,8 @@ pub use burrata_providers::bandcamp_fallback;
 pub mod browser_bridge;
 pub use burrata_providers::catalog_artist_corroboration;
 pub use burrata_providers::catalog_artist_crosswalk;
-mod catalog_artist_navigation;
 pub(crate) use burrata_providers::chapter_hydration;
+use burrata_service::catalog_artist_navigation;
 pub(crate) use burrata_store::change_feed;
 mod classical_movement_title;
 mod collection_imports;
@@ -2368,9 +2368,10 @@ async fn resolve_track_album(
         .run(request_id, || async {
             tokio::time::timeout(std::time::Duration::from_secs(20), async {
                 if spotify_only == Some(true) {
-                    album_navigation::resolve_exact_spotify(&state, &track).await
+                    album_navigation::resolve_exact_spotify(&state.automation.service_ctx(), &track)
+                        .await
                 } else {
-                    album_navigation::resolve(&state, &track).await
+                    album_navigation::resolve(&state.automation.service_ctx(), &track).await
                 }
             })
             .await
@@ -2410,50 +2411,12 @@ async fn verify_spotify_album_membership(
     state
         .provider_reads
         .run(request_id, || async {
-            tokio::time::timeout(std::time::Duration::from_secs(15), async {
-                let mut page = state
-                    .remote_playlists
-                    .browse_album_tracks(&album_id, None)
-                    .await?;
-                let Some(total) = page.total.filter(|total| (1..=1000).contains(total)) else {
-                    return Ok(false);
-                };
-                let account = page.account_id.clone();
-                let title = page.album.title.clone();
-                let artists = page.album.artists.clone();
-                let mut tracks = Vec::new();
-                let mut cursors = std::collections::HashSet::new();
-                for _ in 0..20 {
-                    if page.account_id != account
-                        || page.album.id != album_id
-                        || page.album.title != title
-                        || page.album.artists != artists
-                        || page.total != Some(total)
-                        || page.album.total_tracks != Some(total)
-                        || tracks.len() + page.tracks.len() > total
-                    {
-                        return Ok(false);
-                    }
-                    tracks.append(&mut page.tracks);
-                    let Some(cursor) = page.next_cursor else {
-                        return Ok(tracks.len() == total
-                            && (album_navigation::recording_member(&track, &tracks)
-                                || album_navigation::radio_album_member(
-                                    &track, &title, None, &tracks,
-                                )));
-                    };
-                    if !cursors.insert(cursor.clone()) {
-                        return Ok(false);
-                    }
-                    page = state
-                        .remote_playlists
-                        .browse_album_tracks(&album_id, Some(&cursor))
-                        .await?;
-                }
-                Ok(false)
-            })
+            album_navigation::verify_spotify_album_membership(
+                &state.remote_playlists,
+                track,
+                album_id,
+            )
             .await
-            .map_err(|_| "Spotify album verification timed out".to_owned())?
         })
         .await
 }
@@ -2541,10 +2504,11 @@ async fn catalog_artist_suggestions(
     query: String,
     request_id: Option<String>,
 ) -> Result<Vec<catalog_artist_navigation::Suggestion>> {
+    let ctx = state.automation.service_ctx();
     state
         .provider_reads
         .run(request_id, || {
-            catalog_artist_navigation::suggestions(&state, &provider, &query)
+            catalog_artist_navigation::suggestions(&ctx, &provider, &query)
         })
         .await
 }
@@ -2577,10 +2541,11 @@ async fn catalog_artist_corroborate(
     provider: String,
     request_id: Option<String>,
 ) -> Result<catalog_artist_corroboration::Resolution> {
+    let ctx = state.automation.service_ctx();
     state
         .provider_reads
         .run(request_id, || {
-            catalog_artist_navigation::resolve(&state, seed, provider)
+            catalog_artist_navigation::resolve(&ctx, seed, provider)
         })
         .await
 }
@@ -2591,55 +2556,7 @@ async fn catalog_artist_crosswalk(
     artist: artists::ArtistRef,
     name: String,
 ) -> Result<Vec<artists::ArtistRef>> {
-    let cached = if artist.provider == "spotify" {
-        artist_alias_discovery::cached_spotify_musicbrainz_artist(&state.store, &artist.id)
-    } else {
-        None
-    }
-    .map(|id| artists::ArtistRef {
-        provider: "musicbrainz".into(),
-        id,
-    })
-    .or_else(|| catalog_artist_crosswalk::cached_musicbrainz(&state.store, &artist));
-    let mut refs = if artist.provider == "musicbrainz" {
-        vec![artist.clone()]
-    } else if let Some(cached) = cached {
-        vec![cached]
-    } else {
-        catalog_artist_crosswalk::lookup(&state.artists, &artist, &name).await
-    };
-    if let Some(mb) = refs.iter().find(|item| item.provider == "musicbrainz") {
-        let mut links = state
-            .artists
-            .catalog_artist_identity_links(mb)
-            .await
-            .unwrap_or_default();
-        let expanded = catalog_artist_crosswalk::expand_youtube_links(&links).await;
-        links.extend(expanded);
-        links.sort();
-        links.dedup();
-        if artist.provider != "musicbrainz" {
-            if let Some(source_url) =
-                catalog_artist_crosswalk::verified_relation_url(&artist, &links)
-            {
-                catalog_artist_crosswalk::cache_verified_musicbrainz(
-                    &state.store,
-                    &artist,
-                    &mb.id,
-                    &source_url,
-                );
-            }
-        }
-        for linked in catalog_artist_crosswalk::linked_artist_refs(&links) {
-            if linked != artist && !refs.contains(&linked) {
-                refs.push(linked);
-            }
-        }
-    }
-    if artist.provider == "musicbrainz" {
-        refs.retain(|item| item != &artist);
-    }
-    Ok(refs)
+    catalog_artist_navigation::crosswalk(&state.automation.service_ctx(), artist, name).await
 }
 
 #[tauri::command]
@@ -2687,31 +2604,9 @@ async fn catalog_search_identity_links(
     artists: Vec<artists::ArtistRef>,
     expand_youtube: Option<bool>,
 ) -> Result<std::collections::BTreeMap<String, Vec<String>>> {
-    let mut result = std::collections::BTreeMap::new();
-    for artist in artists.into_iter().take(4) {
-        let links = match state.artists.catalog_artist_identity_links(&artist).await {
-            Ok(links) => Ok(links),
-            Err(_) => state.artists.catalog_artist_identity_links(&artist).await,
-        };
-        let Ok(mut links) = links else { continue };
-        if expand_youtube.unwrap_or(true) {
-            let expanded = catalog_artist_crosswalk::expand_youtube_links(&links).await;
-            links.extend(expanded);
-        }
-        links.sort();
-        links.dedup();
-        result.insert(format!("artist:musicbrainz:{}", artist.id), links);
-    }
-    Ok(result)
+    burrata_providers::catalog_links::identity_links(&state.artists, artists, expand_youtube).await
 }
-#[derive(serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct CatalogReleaseLinkRequest {
-    #[serde(flatten)]
-    release: artists::ArtistRef,
-    source_url: String,
-}
-
+use burrata_providers::catalog_links::CatalogReleaseLinkRequest;
 #[tauri::command]
 async fn catalog_search_release_links(
     state: State<'_, AppState>,
@@ -2721,29 +2616,7 @@ async fn catalog_search_release_links(
     state
         .provider_reads
         .run(request_id, || async {
-            let mut result = std::collections::BTreeMap::new();
-            for request in releases.into_iter().take(4) {
-                let links = match state
-                    .artists
-                    .catalog_release_identity_links(&request.release, &request.source_url)
-                    .await
-                {
-                    Ok(links) => Ok(links),
-                    Err(_) => {
-                        state
-                            .artists
-                            .catalog_release_identity_links(&request.release, &request.source_url)
-                            .await
-                    }
-                };
-                if let Ok(links) = links {
-                    result.insert(
-                        format!("{}:{}", request.release.provider, request.release.id),
-                        links,
-                    );
-                }
-            }
-            Ok(result)
+            burrata_providers::catalog_links::release_links(&state.artists, releases).await
         })
         .await
 }
@@ -7891,76 +7764,15 @@ async fn pick_import_audio_sources(
         .collect())
 }
 pub(crate) use burrata_core::file_identity::is_supported_import_audio;
-fn collect_import_audio_files(
-    directory: &std::path::Path,
-    depth: usize,
-    files: &mut Vec<std::path::PathBuf>,
-) -> Result<()> {
-    if depth > 8 {
-        return Ok(());
-    }
-    let entries = std::fs::read_dir(directory).map_err(|error| error.to_string())?;
-    for entry in entries {
-        let entry = entry.map_err(|error| error.to_string())?;
-        let kind = entry.file_type().map_err(|error| error.to_string())?;
-        if kind.is_symlink() {
-            continue;
-        }
-        if kind.is_dir() {
-            collect_import_audio_files(&entry.path(), depth + 1, files)?;
-        } else if kind.is_file() && is_supported_import_audio(&entry.path()) {
-            files.push(std::fs::canonicalize(entry.path()).map_err(|error| error.to_string())?);
-            if files.len() > 1000 {
-                return Err("A single import is limited to 1,000 audio files".into());
-            }
-        }
-    }
-    Ok(())
-}
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-struct LocalAudioFileSeal {
-    path: String,
-    size_bytes: String,
-    modified_ns: Option<String>,
-    file_identity: String,
-}
+use burrata_service::local_import::{
+    collect_audio_files as collect_import_audio_files, file_seal as local_audio_file_seal,
+    LocalAudioFileSeal,
+};
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 struct LocalAudioImportPreview {
     tracks: Vec<Track>,
     seals: Vec<LocalAudioFileSeal>,
-}
-fn local_audio_file_seal(path: &std::path::Path) -> Result<LocalAudioFileSeal> {
-    let canonical = std::fs::canonicalize(path).map_err(|error| error.to_string())?;
-    let metadata = std::fs::metadata(&canonical).map_err(|error| error.to_string())?;
-    if !metadata.is_file() {
-        return Err("Choose an audio file".into());
-    }
-    let modified_ns = metadata
-        .modified()
-        .ok()
-        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|duration| duration.as_nanos().to_string());
-    #[cfg(unix)]
-    let file_identity = {
-        use std::os::unix::fs::MetadataExt;
-        format!(
-            "{}:{}:{}:{}",
-            metadata.dev(),
-            metadata.ino(),
-            metadata.ctime(),
-            metadata.ctime_nsec()
-        )
-    };
-    #[cfg(not(unix))]
-    let file_identity = canonical.to_string_lossy().into_owned();
-    Ok(LocalAudioFileSeal {
-        path: canonical.to_string_lossy().into_owned(),
-        size_bytes: metadata.len().to_string(),
-        modified_ns,
-        file_identity,
-    })
 }
 #[tauri::command]
 async fn preview_local_audio_import(
@@ -9502,42 +9314,13 @@ async fn browse_spotify_track(
     listing_id: Option<String>,
     artist_name: Option<String>,
 ) -> Result<Track> {
-    let navigation = listing_id.as_deref().zip(artist_name.as_deref());
-    if let Some((listing_id, artist_name)) = navigation {
-        if let Some(saved) = state.store.get_library_track(listing_id)? {
-            if saved.provider == "spotify"
-                && saved.provider_id == track_id
-                && saved.artist == artist_name
-                && remote_playlists::spotify_navigation_catalog(
-                    &saved.provenance["spotifyNavigationCredits"],
-                    &track_id,
-                    artist_name,
-                )
-                .is_some()
-            {
-                return Ok(saved);
-            }
-        }
-    }
-    let remote = state
-        .remote_playlists
-        .get_remote_track("spotify", &track_id)
-        .await?;
-    if let Some((listing_id, artist_name)) = navigation {
-        if let Some(credits) = remote_playlists::spotify_navigation_catalog(
-            &remote.provenance["catalog"],
-            &track_id,
-            artist_name,
-        ) {
-            let _ = state.store.cache_spotify_artist_navigation(
-                listing_id,
-                &track_id,
-                artist_name,
-                credits,
-            );
-        }
-    }
-    Ok(remote)
+    album_navigation::browse_spotify_track(
+        &state.automation.service_ctx(),
+        track_id,
+        listing_id,
+        artist_name,
+    )
+    .await
 }
 #[tauri::command]
 async fn browse_remote_album_tracks(
@@ -10058,57 +9841,14 @@ async fn import_local_file_inner(
     selected_path: &str,
     expected_seal: Option<&LocalAudioFileSeal>,
 ) -> Result<Track> {
+    let track =
+        burrata_service::local_import::import_file(&state.store, selected_path, expected_seal)
+            .await?;
     let path = std::fs::canonicalize(selected_path).map_err(|e| e.to_string())?;
-    if !path.is_file() || !is_supported_import_audio(&path) {
-        return Err("Choose a supported audio file".into());
-    }
-    if let Some(expected) = expected_seal {
-        if local_audio_file_seal(&path)? != *expected {
-            return Err("A selected audio file changed after preview. Choose it again and review a fresh preview.".into());
-        }
-    }
-    let settings = state.store.settings()?;
-    let mut t = media::inspect_local_file(&path, &settings).await?;
-    let hash = hash_path(&path)?;
-    if let Some(expected) = expected_seal {
-        if local_audio_file_seal(&path)? != *expected {
-            return Err("A selected audio file changed while it was being imported. Review a fresh preview.".into());
-        }
-    }
-    t.provider = "local".into();
-    t.provider_id = hash.clone();
-    t.id = format!("local:{hash}");
-    t.local_path = Some(path.to_string_lossy().into_owned());
-    t.source_url = format!("local:{hash}");
-    let a = LocalAsset {
-        sample_rate: None,
-        channels: None,
-        bit_depth: None,
-        duration_seconds: None,
-        size_bytes: None,
-        bitrate_origin: None,
-        id: uuid::Uuid::new_v4().to_string(),
-        recording_id: t.id.clone(),
-        path: path.to_string_lossy().into_owned(),
-        hash,
-        source_codec: t.provenance["codec"].as_str().unwrap_or("unknown").into(),
-        final_codec: t.provenance["codec"].as_str().unwrap_or("unknown").into(),
-        source_bitrate: t.provenance["bitrateKbps"].as_f64(),
-        final_bitrate: t.provenance["bitrateKbps"].as_f64(),
-        processing: "existing-local-file".into(),
-        track: t.clone(),
-    };
-    if let Some(existing) = state.store.find_asset_by_hash(&a.hash)? {
-        return Ok(existing.track);
-    }
-    state.store.save_asset(&a)?;
     app.asset_protocol_scope()
         .allow_file(path)
         .map_err(|e| e.to_string())?;
-    state
-        .store
-        .get_track(&t.id)?
-        .ok_or_else(|| "Imported track disappeared".into())
+    Ok(track)
 }
 #[tauri::command]
 async fn export_mp3(state: State<'_, AppState>, asset_id: String) -> Result<LocalAsset> {
@@ -10583,22 +10323,8 @@ pub fn run() {
                 Ok(errors) => diagnostics.extend(errors.into_iter().map(|error| format!("Download move needs review: {error}"))),
                 Err(error) => diagnostics.push(format!("Download move recovery needs review: {error}")),
             }
-            match media::recover_publications(&settings) {
-                Ok(recovered)=>for (job_id,asset) in recovered {
-                    let commit: Result<()>=(||{
-                        store.save_asset(&asset)?;
-                        if let Ok(mut job)=store.get_job(&job_id) {
-                            job.output_path=Some(asset.path.clone());job.progress=100.0;
-                            if job.output_profile=="mp3" && asset.final_codec!="mp3" {
-                                job.state="failed".into();job.error=Some("Source publication recovered. Create an MP3 compatibility export from Library.".into());
-                            }else{job.state="completed".into();job.error=None;}
-                            store.save_job(&job)?;
-                        }
-                        media::acknowledge_publication(&settings,&job_id)
-                    })();
-                    if let Err(e)=commit{diagnostics.push(format!("Publication recovery needs review: {e}"));}
-                },
-                Err(e)=>diagnostics.push(format!("Publication recovery needs review: {e}")),
+            if let Err(error)=media::recover_download_publications(&store,&settings){
+                diagnostics.push(format!("Publication recovery needs review: {error}"));
             }
             match media::recover_retag_journals(&settings) {
                 Ok(recovered) => for (id, asset) in recovered {

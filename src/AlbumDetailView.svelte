@@ -2,6 +2,11 @@
   import { isPhone } from "./lib/phone.svelte";
   const phone = $derived(isPhone());
   let toolsOpen = $state(false);
+  /** Phone: one bottom sheet at a time. "download" is the second step of "actions". */
+  let sheet = $state<null | "actions" | "download" | "tools">(null);
+  let filterOpen = $state(false);
+  let selectRequest = $state(0);
+  async function sheetRun(action: () => unknown) { sheet = null; await action(); }
   function toggleTools(event: MouseEvent) {
     toolsOpen = !toolsOpen;
     if (!toolsOpen) return;
@@ -17,7 +22,7 @@
   import { onDestroy } from "svelte";
   import { call } from "./lib/api";
   import { transport } from "./lib/transport";
-  import { albumLidarrStanding, destinationAvailability, downloadAlbumOnServer, lidarrBadgeLabel, type LidarrStanding } from "./lib/server-downloads";
+  import { albumLidarrStanding, destinationAvailability, downloadAlbumOnServer, serverLabel, lidarrBadgeLabel, type LidarrStanding } from "./lib/server-downloads";
   import { serverDownloads } from "./lib/server-downloads.svelte";
   import { webDevice } from "./lib/web-device.svelte";
   import { currentAlbumIndex } from "./lib/album-playback-edition";
@@ -25,6 +30,7 @@
   import NoteCard from "./NoteCard.svelte";
   import TrackDurationFilter from "./TrackDurationFilter.svelte";
   import MenuIcon from "./MenuIcon.svelte";
+  import PhoneSheet from "./PhoneSheet.svelte";
   import { classicalTrackListRows, type WorkProgramme } from "./lib/classical-works";
   import type { AlbumDetailMetadata, AlbumDetailSelectOption, AlbumLoudnessAnalysisStart, AlbumLoudnessAnalysisStatus } from "./lib/album-detail-view";
   import type { LoudnessResourceIdentity } from "./lib/loudness-normalization";
@@ -64,6 +70,7 @@
     headerActions?: Snippet; moreActions?: Snippet; scopeHelp?: Snippet; notices?: Snippet; actionStatus?: string;
     visibleTrackCount?: number; loadingMessage?: string; emptyMessage?: string;
   } = $props();
+  const saveAllLabel = $derived(saveLoadedTracksLabel === "Save loaded tracks" ? "Save all tracks" : saveLoadedTracksLabel);
 
   const ownership = albumOwnershipCounts(() => loading ? [] : [{
     key: analysisIdentity, tracks: albumTracks, total: ownershipTotal, release: ownershipRelease,
@@ -174,9 +181,9 @@
   }
   function openAlbumContextMenu(event: MouseEvent) {
     if (event.defaultPrevented) return;
-    if (phone && !toolsOpen) {
+    if (phone) {
       event.preventDefault();
-      toggleTools(event);
+      sheet = "actions";
       return;
     }
     if (!moreMenu) return;
@@ -337,7 +344,7 @@
         {#if downloadAllowed}<details class="album-menu album-actions-menu download-menu" bind:this={downloadActions} ontoggle={() => { if (downloadActions?.open) openMenu("download"); }}>
           <summary class="dropdown-trigger" aria-label={`Download album options for ${metadata.title}`}>{downloadAlbumLabel}<MenuIcon name="arrow-down" /></summary>
           <div class="menu-content dropdown-menu" role="group" aria-label={`Download options for ${metadata.title}`}>
-            <button class="download-album-action dropdown-option" type="button" disabled={actionTrackCount < 1 || loading} onclick={() => void downloadAlbum()}>{serverAlbum ? "Download on the server" : downloadAlbumLabel}</button>
+            <button class="download-album-action dropdown-option" type="button" disabled={actionTrackCount < 1 || loading} onclick={() => void downloadAlbum()}>{serverAlbum ? `Download ${serverLabel().replace(/^On/, "on")}` : downloadAlbumLabel}</button>
           </div>
         </details>{/if}
         {#if onAddAlbumToPlaylist}<button class="add-album-playlist" disabled={actionTrackCount < 1 || loading} onclick={() => void runAlbumCallback("Could not add album to playlist", items => onAddAlbumToPlaylist?.(items, metadata.title))}>Add to playlist</button>{/if}
@@ -384,10 +391,60 @@
   <div class="phone-sticky-actions" role="group" aria-label="Play album">
     <button type="button" class="primary" disabled={actionTrackCount < 1 || loading} onclick={() => void playAlbum()}>Play</button>
     <button type="button" disabled={actionTrackCount < 1 || loading} onclick={() => void shuffleAlbum()}>Shuffle</button>
-    {#if phone}<button type="button" aria-label="Album actions and filters" aria-expanded={toolsOpen} onclick={toggleTools}>⋯</button>{/if}
+    {#if phone}<button type="button" aria-label="Album actions" aria-haspopup="dialog" onclick={() => sheet = "actions"}>⋯</button>{/if}
   </div>
-  {#if phone && toolsOpen}{@render albumActions()}{/if}
+  {#if phone && sheet === "actions"}
+    <PhoneSheet label={`Actions for ${metadata.title}`} title="Album actions" onClose={() => sheet = null}>
+      <div class="sheet-group">
+        <button type="button" class="sheet-row" disabled={actionTrackCount < 1 || loading} onclick={() => void sheetRun(queueAlbum)}><MenuIcon name="queue" /><span>{queueAlbumLabel.replace(/^＋\s*/, "")}</span></button>
+        {#if onAddAlbumToPlaylist}<button type="button" class="sheet-row" disabled={actionTrackCount < 1 || loading} onclick={() => void sheetRun(() => runAlbumCallback("Could not add album to playlist", items => onAddAlbumToPlaylist?.(items, metadata.title)))}><MenuIcon name="plus" /><span>Add to playlist</span></button>{/if}
+        {#if onSaveAlbum}<button type="button" class="sheet-row" disabled={actionTrackCount < 1 || loading || saving} onclick={() => void sheetRun(() => runAlbumCallback("Could not save album", items => onSaveAlbum?.(items)))}><MenuIcon name="heart" /><span>{saveAlbumLabel}</span></button>{/if}
+        {#if onSaveLoadedTracks}<button type="button" class="sheet-row" disabled={actionTrackCount < 1 || loading || saving} onclick={() => void sheetRun(() => runAlbumCallback("Could not save tracks", items => onSaveLoadedTracks?.(items)))}><MenuIcon name="heart" /><span>{saving ? "Saving to Library…" : saveAllLabel}</span></button>{/if}
+        {#if downloadAllowed}<button type="button" class="sheet-row" disabled={actionTrackCount < 1 || loading} onclick={() => sheet = "download"}><MenuIcon name="download" /><span>{downloadAlbumLabel}</span><span class="sheet-chevron" aria-hidden="true">›</span></button>{/if}
+      </div>
+      <div class="sheet-group">
+        {#if listProps.tracks.length}<button type="button" class="sheet-row" onclick={() => { sheet = null; selectRequest++; }}><MenuIcon name="select" /><span>Select tracks</span></button>{/if}
+        {#if onSearchAlbumYouTube}<button type="button" class="sheet-row" onclick={() => { sheet = null; onSearchAlbumYouTube?.(); }}><MenuIcon name="search" /><span>Search YouTube</span></button>{/if}
+        {#if onSearchAlbumSoulseek && soulseekSearchAvailable}<button type="button" class="sheet-row" onclick={() => void sheetRun(searchSoulseek)}><MenuIcon name="search" /><span>Search album on Soulseek</span></button>{/if}
+        {#if metadata.sourceUrl}<a class="sheet-row" href={metadata.sourceUrl} target="_blank" rel="noreferrer" onclick={() => sheet = null}><MenuIcon name="external" /><span>{metadata.sourceLabel ? `Open ${metadata.sourceLabel} source` : "Open album source"}</span></a>{/if}
+      </div>
+      {#if onAnalyzeLoudness || moreActions}
+        <div class="sheet-group">
+          {#if onAnalyzeLoudness}
+            <button type="button" class="sheet-row" disabled={!analysisScopeComplete || actionTrackCount < 2 || loading || loudnessAnalysisState === "running"} onclick={() => void sheetRun(analyzeAlbumLoudness)}><MenuIcon name="info" /><span>{loudnessAnalysisState === "running" ? "Analyzing album…" : "Analyze album loudness"}</span></button>
+            {#if !analysisScopeComplete}<p class="sheet-note" role="note">{analysisUnavailableReason}</p>{/if}
+          {/if}
+          {@render moreActions?.()}
+        </div>
+      {/if}
+    </PhoneSheet>
+  {:else if phone && sheet === "download"}
+    <PhoneSheet label={`Download options for ${metadata.title}`} title={downloadAlbumLabel} onClose={() => sheet = null} onBack={() => sheet = "actions"}>
+      <div class="sheet-group">
+        <button type="button" class="sheet-row download-album-action" disabled={actionTrackCount < 1 || loading} onclick={() => void sheetRun(downloadAlbum)}><MenuIcon name="download" /><span>{serverAlbum ? `Download ${serverLabel().replace(/^On/, "on")}` : "Download to this device"}</span></button>
+        <p class="sheet-note">{serverAlbum ? "The server downloads the album into its library." : "You can pick the source for each track in the download chooser."}</p>
+      </div>
+    </PhoneSheet>
+  {:else if phone && sheet === "tools"}
+    <PhoneSheet label="Sort and filter tracks" title="Sort & filter" onClose={() => sheet = null}>
+      <div class="sheet-group">
+        {#if sortOptions.length}<label class="sheet-row"><span>Sort by</span><select aria-label="Sort tracks" value={sortValue} onchange={event => onSortChange?.(event.currentTarget.value)}>{#each sortOptions as option (option.value)}<option value={option.value} disabled={option.disabled}>{option.label}</option>{/each}</select></label>{/if}
+        <label class="sheet-row"><span>Has note</span><input type="checkbox" aria-label="Has note" bind:checked={notedOnly} /></label>
+        {#if onDirectionChange}<label class="sheet-row"><span>Direction</span><select aria-label="Sort direction" value={sortDirection} onchange={event => onDirectionChange?.(event.currentTarget.value as "asc" | "desc")}><option value="asc">Ascending</option><option value="desc">Descending</option></select></label>{/if}
+        {#if availabilityOptions.length}<label class="sheet-row"><span>Availability</span><select aria-label="Track availability" value={availabilityValue} onchange={event => onAvailabilityChange?.(event.currentTarget.value)}>{#each availabilityOptions as option (option.value)}<option value={option.value} disabled={option.disabled}>{option.label}</option>{/each}</select></label>{/if}
+      </div>
+      {#if onDurationChange}<div class="sheet-group"><TrackDurationFilter inline {minDuration} {maxDuration} includeDuration onchange={onDurationChange} /></div>{/if}
+    </PhoneSheet>
+  {/if}
   {#if albumTracks[0]?.album}<NoteCard kind="album" label={metadata.title} args={{ trackId: albumTracks[0].id }} heading="Album note" addLabel="Add album note" />{/if}
+  {#if phone}
+    <div class="phone-list-tools" role="group" aria-label="Track list tools">
+      <span class="phone-list-count">{visibleCount} {visibleCount === 1 ? "track" : "tracks"}</span>
+      <button type="button" aria-label="Filter tracks" aria-expanded={filterOpen || Boolean(filterValue)} onclick={() => filterOpen = !filterOpen}><MenuIcon name="search" /></button>
+      <button type="button" aria-label="Sort and filter" aria-haspopup="dialog" onclick={() => sheet = "tools"}><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M4 7h16M7 12h10M10 17h4" /></svg></button>
+    </div>
+    {#if filterOpen || filterValue}<input class="phone-filter-input" aria-label="Filter tracks field" placeholder="Filter tracks" value={filterValue} oninput={event => onFilterChange?.(event.currentTarget.value)} />{/if}
+  {:else}
   <h2 class="album-tracks-title">Tracks <span>{visibleCount}</span></h2>
   <div class="track-controls sticky-toolbar compact-track-filter-bar">
     <input aria-label="Filter tracks" placeholder="Filter tracks" value={filterValue} oninput={event => onFilterChange?.(event.currentTarget.value)} />
@@ -403,8 +460,9 @@
       </TrackDurationFilter>
     {/if}
   </div>
+  {/if}
   {@render notices?.()}
-  {#if listProps.tracks.length}<TrackList {...listProps} isCurrentRow={listProps.isCurrentRow ?? (listProps.playingTrack ? track => track === currentTrack : undefined)} showLibraryStatus libraryMembership={ownership.ids(analysisIdentity)} orderedRows={workRows ?? listProps.orderedRows} onPlayWork={playWork} presentation="playlist" />{:else}<p class="empty-message" role={loading || (notedOnly && notedIds === null) ? "status" : undefined}>{loading ? loadingMessage : noteFiltered ? "No tracks on this album have a note." : emptyMessage}</p>{/if}
+  {#if listProps.tracks.length}<TrackList {...listProps} isCurrentRow={listProps.isCurrentRow ?? (listProps.playingTrack ? track => track === currentTrack : undefined)} showLibraryStatus libraryMembership={ownership.ids(analysisIdentity)} orderedRows={workRows ?? listProps.orderedRows} onPlayWork={playWork} presentation="playlist" hideSelectStart={phone} {selectRequest} />{:else}<p class="empty-message" role={loading || (notedOnly && notedIds === null) ? "status" : undefined}>{loading ? loadingMessage : noteFiltered ? "No tracks on this album have a note." : emptyMessage}</p>{/if}
 </section>
 
 <style>
@@ -429,6 +487,10 @@
   .album-detail{container-name:album-detail;container-type:inline-size}
   .album-detail > :global(.album-hero:has(.album-menu[open])) { z-index: 5; }
   .phone-sticky-actions { display: none; }
+  .phone-list-tools { display: flex; align-items: center; gap: 4px; min-height: 44px; }
+  .phone-list-count { flex: 1; color: var(--muted); font-size: .9rem; }
+  .phone-list-tools button { display: grid; place-items: center; width: 44px; height: 44px; padding: 0; background: transparent; border: 0; border-radius: 50%; color: var(--text); }
+  .phone-filter-input { width: 100%; min-height: 44px; box-sizing: border-box; }
   .album-detail.owns-scroll { --album-top-inset: 1rem; padding-block-start: 0; }
   .album-detail.owns-scroll > :global(.album-hero) { margin-block-start: var(--album-top-inset); }
   @media(max-width:620px) { .album-detail.owns-scroll { --album-top-inset: .7rem; } }

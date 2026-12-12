@@ -201,5 +201,15 @@
   .bookmark-track{flex:0 1 auto;min-width:0;max-width:45%;margin-inline-start:auto;overflow:hidden;text-overflow:ellipsis;color:var(--muted);font-size:12px}
   .note-toggle{flex:none;width:28px;height:28px;padding:0;border:0;border-radius:50%;background:transparent;color:var(--muted);cursor:pointer}
   .note-toggle:hover{color:var(--accent)}
+  /* Phone: wrap names, notes and track labels instead of truncating them; keep the note toggle a real touch target. */
+  @media (max-width:699px){
+    .bookmark-row{flex-wrap:wrap;white-space:normal;align-items:baseline;min-height:44px;row-gap:2px}
+    .bookmark-name,.bookmark-note,.bookmark-track{max-width:none;flex:1 1 100%;overflow:visible;text-overflow:clip;overflow-wrap:anywhere;margin-inline-start:0}
+    .bookmark-time{flex:0 0 auto}
+    .bookmark-name{flex:1 1 0}
+    .note-toggle{width:44px;height:44px}
+    .bookmark-group header{flex-wrap:wrap}
+    .bookmark-group header strong,.bookmark-group header span{white-space:normal;overflow-wrap:anywhere}
+  }
   .bookmark-note-full{flex:1 0 100%;margin:0;padding:0 .6rem .45rem 4.2rem;color:var(--muted);font-size:12px;white-space:pre-wrap;overflow-wrap:anywhere}
 </style>
