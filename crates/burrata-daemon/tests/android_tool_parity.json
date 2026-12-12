@@ -20,6 +20,10 @@
       "reason": "",
       "status": "supported"
     },
+    "add_to_collection": {
+      "reason": "",
+      "status": "supported"
+    },
     "add_tracks_to_playlist": {
       "reason": "",
       "status": "supported"
@@ -1305,6 +1309,10 @@
       "status": "supported"
     },
     "search_remote_playlist_writeback_candidates": {
+      "reason": "",
+      "status": "supported"
+    },
+    "search_remote_playlists": {
       "reason": "",
       "status": "supported"
     },

@@ -7,6 +7,7 @@
  * the fields a lookup needs. `compareFlow` runs it over the calls a UI flow made. Reuse it from any flow test:
  * record `[command, args]` pairs from the transport mock, then pass them with the ids the server stores.
  */
+import fixtures from "../../crates/burrata-service/data/ui-requests.json";
 import { toolFor } from "./http-commands";
 import { withoutNulls } from "./http-transport";
 
@@ -17,12 +18,13 @@ export interface DualPathFixture {
   track: Record<string, unknown>;
 }
 
-export const DUAL_PATH_FIXTURES: readonly DualPathFixture[] = [
-  { name: "library track", stored: true, track: { id: "lib-1", provider: "musicbrainz", providerId: "lib-1", title: "Song", artist: "Band", album: "Record", durationSeconds: 200, sourceUrl: "https://example.test/1", provenance: {} } },
-  { name: "catalog-only track", stored: false, track: { id: "spotify:cat-1", provider: "spotify", providerId: "cat-1", title: "Catalog Song", artist: "Catalog Band", album: "Catalog Record", durationSeconds: 180, isrc: "USRC17607839", sourceUrl: "https://open.spotify.com/track/cat-1", provenance: {} } },
-  { name: "radio song", stored: false, track: { id: "radio_song:abc", provider: "radio_song", providerId: "abc", title: "Thick As Thieves", artist: "Natalie Merchant", album: "Ophelia", sourceUrl: "https://radio.example/live", provenance: { radioMetadata: { stationId: "main" } } } },
-  { name: "local file", stored: true, track: { id: "local-1", provider: "local", providerId: "local-1", title: "Local Song", artist: "Local Band", album: "Local Record", localPath: "/music/Local.flac", assetId: "asset-1", localAvailability: "available", sourceUrl: "", provenance: {} } },
-];
+/** One fixture source for both sides: the Rust service test (`crates/burrata-daemon/tests/one_path.rs`) reads the same file. */
+export const UI_REQUESTS = fixtures;
+export const DUAL_PATH_FIXTURES: readonly DualPathFixture[] = (Object.keys(fixtures.kinds) as (keyof typeof fixtures.kinds)[]).map((key) => ({
+  name: fixtures.kinds[key].name as DualPathFixture["name"],
+  stored: fixtures.kinds[key].stored,
+  track: fixtures.tracks[key] as Record<string, unknown>,
+}));
 
 /** The fields a catalog lookup reads from a track. */
 export const DESCRIPTOR_KEYS = ["title", "artist", "album", "durationSeconds", "isrc", "version"] as const;

@@ -209,18 +209,19 @@ describe("command to tool table", () => {
     expect(toolFor("search_radio_stations")!.result!({ stations: [], count: 0 })).toEqual([]);
     expect(toolFor("get_release_tracks")!.result!({ tracks: [{ id: "t" }], total: 1 })).toEqual([{ id: "t" }]);
     expect(toolFor("move_playlist_entry")!.result!({ playlistId: "c2", changed: true })).toBe("c2");
-    expect(toolFor("move_playlist_entry")!.args!(UI_REQUESTS.move_playlist_entry)).toEqual({ playlistId: "c1", from: 1, to: 3 });
+    expect(toolFor("move_playlist_entry")!.args).toBeUndefined();
     const history = toolFor("search_playback_history")!.args!(UI_REQUESTS.search_playback_history);
     expect(history.limit).toBe(100);
     expect("availability" in history).toBe(false);
   });
 
-  it("adapts the download picker's search to the server's candidate tool", () => {
+  it("sends the download picker's requests as the UI does and reads the candidates from the rows", () => {
     const rows = { items: [{ rank: 1, candidate: { id: "a" } }, { rank: 2, candidate: { id: "b" } }] };
-    expect(toolFor("find_candidates")!.args!(UI_REQUESTS.find_candidates)).toEqual({ trackId: "t1", providers: ["youtube", "slskd"] });
-    expect(toolFor("find_download_candidates")!.args!(UI_REQUESTS.find_download_candidates)).toEqual({ trackId: "t1", providers: ["youtube"] });
-    expect(toolFor("find_candidates")!.result!(rows)).toEqual([{ id: "a" }, { id: "b" }]);
-    expect(toolFor("inspect_candidate")!.args!(UI_REQUESTS.inspect_candidate)).toMatchObject({ trackId: "t1" });
+    for (const command of ["find_candidates", "find_download_candidates", "inspect_candidate"]) expect(toolFor(command)!.args, command).toBeUndefined();
+    expect(toolFor("find_candidates")!.tool).toBe("search_audio_sources");
+    expect(toolFor("find_candidates")!.result!({ items: [{ id: "a" }] })).toEqual([{ id: "a" }]);
+    expect(toolFor("find_download_candidates")!.result!(rows)).toEqual([{ id: "a" }, { id: "b" }]);
+    expect(toolFor("inspect_candidate")!.result!({ candidate: { id: "c" } })).toEqual({ id: "c" });
     expect(supportsOnWeb("list_jobs")).toBe(true);
   });
 
@@ -329,16 +330,18 @@ describe("web parity adapters", () => {
     });
   });
 
-  it("maps list_all_track_bookmarks to the bookmark tool, page-capped, and keeps the page shape", () => {
-    const mapping = toolFor("list_all_track_bookmarks")!;
-    expect(mapping.args!(PARITY_UI_REQUESTS.list_all_track_bookmarks)).toMatchObject({ limit: 100, offset: 0 });
-    expect(mapping.result!({ items: [{ id: "b" }], total: 3, hasMore: true })).toEqual({ items: [{ id: "b" }], total: 3 });
+  it("sends the bookmark requests exactly as the UI does", () => {
+    for (const command of ["create_track_bookmark", "list_all_track_bookmarks", "assess_download_candidate", "prepare_download_match_identity"]) {
+      expect(toolFor(command)!.args, command).toBeUndefined();
+    }
+    expect(toolFor("list_all_track_bookmarks")!.tool).toBe("list_track_bookmarks");
+    expect(toolFor("list_track_bookmarks")!.result!({ items: [{ id: "b" }], total: 1 })).toEqual([{ id: "b" }]);
   });
 
   it("unwraps results the UI reads as plain values", () => {
     expect(toolFor("add_radio_station")!.result!({ stations: [{ id: "s" }] })).toEqual([{ id: "s" }]);
     expect(toolFor("delete_track_bookmark")!.result!({ id: "b", deleted: true })).toBe(true);
-    expect(toolFor("save_connections")!.args!(PARITY_UI_REQUESTS.save_connections)).toEqual({ settings: { slskd: { downloadSubfolder: "test/albums" } } });
+    expect(toolFor("save_connections")!.args).toBeUndefined();
     expect(toolFor("start_slskd_search")!.result!({ searchId: "s1" })).toEqual({ id: "s1" });
     expect(toolFor("get_chart_memberships")!.result!({ memberships: [{ chart: "x" }] })).toEqual([{ chart: "x" }]);
     expect(toolFor("get_local_waveform_analysis")!.result!({ cached: false })).toBeNull();
@@ -347,8 +350,9 @@ describe("web parity adapters", () => {
     expect(toolFor("render_portable_playlist_export")!.result!({ fileName: "p.m3u8", text: "#EXTM3U" })).toBe("#EXTM3U");
   });
 
-  it("turns saved-track objects into the ids the tools take", () => {
-    expect(toolFor("add_to_collection")!.args!(PARITY_UI_REQUESTS.add_to_collection)).toEqual({ playlistId: "c1", trackIds: ["t1", "t2"] });
+  it("sends the UI's own track objects to the playlist tools", () => {
+    expect(toolFor("add_to_collection")!.args).toBeUndefined();
+    expect(toolFor("append_playlist_entries")!.args).toBeUndefined();
     expect(toolFor("get_song_radio")!.args!(PARITY_UI_REQUESTS.get_song_radio)).toMatchObject({ trackId: "t1", limit: 25 });
     expect(toolFor("get_song_radio")!.args!(PARITY_UI_REQUESTS.get_song_radio)).not.toHaveProperty("persist");
   });
@@ -370,7 +374,7 @@ describe("one path: every UI command reaches a shared tool or is desktop-only by
   const ui = uiCommands();
   const nature = ["native file or folder dialogs", "operating system integration", "test and automation hooks of the desktop app", "desktop remote mode plumbing (a browser is already a remote client)", "destructive or local-only (the server refuses them from the network)"];
   /** Adapters that still reduce a track to its id and so lose a name-only row. The list may only shrink. */
-  const LOSSY_ADAPTERS = ["assess_download_candidate", "create_track_bookmark", "list_track_bookmarks", "prepare_download_match_identity"];
+  const LOSSY_ADAPTERS: string[] = [];
 
   it("counts the commands by path", () => {
     const shared = ui.filter((command) => supportsOnWeb(command));

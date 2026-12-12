@@ -2,7 +2,7 @@
 use crate::{
     args::{optional_str_arg, str_arg, usize_arg, MAX_PAGE},
     support::{dry_run_requested, planned_change},
-    tracks::{required_track, strip_file_fields},
+    tracks::{strip_file_fields, track_arg},
     BoxFuture, CommandError, ErrorCode, ServiceCtx,
 };
 use burrata_store::storage::bookmarks::{
@@ -10,7 +10,11 @@ use burrata_store::storage::bookmarks::{
 };
 use serde_json::{json, Value};
 
+/// The library-wide listing page the UI asks for (its page size is 500).
+const MAX_BOOKMARK_PAGE: usize = 500;
+
 pub(super) const NAMES: &[&str] = &[
+    "create_track_bookmark",
     "list_track_bookmarks",
     "update_track_bookmark",
     "delete_track_bookmark",
@@ -38,19 +42,34 @@ pub(super) fn call<'a>(
 ) -> BoxFuture<'a, Result<Value, CommandError>> {
     Box::pin(async move {
         match name {
+            "create_track_bookmark" => {
+                let track = track_arg(&ctx.store, &a)?;
+                let position = a
+                    .get("positionSeconds")
+                    .and_then(Value::as_f64)
+                    .ok_or_else(|| CommandError::invalid_argument("positionSeconds is required"))?;
+                let name = optional_str_arg(&a, "name", MAX_BOOKMARK_NAME_CHARS)?;
+                let _guard = ctx.mutations.lock().await;
+                let bookmark = crate::shared::create_track_bookmark(
+                    &ctx.store,
+                    &track,
+                    position,
+                    name.as_deref(),
+                )
+                .map_err(CommandError::failed)?;
+                Ok(safe_bookmark(&bookmark))
+            }
             "list_track_bookmarks" => {
                 let offset = usize_arg(&a, "offset", 1_000_000)?.unwrap_or(0);
-                let limit = usize_arg(&a, "limit", MAX_PAGE)?.unwrap_or(25).max(1);
-                let (items, total) = if let Some(track_id) = optional_str_arg(&a, "trackId", 300)? {
-                    let track = required_track(&ctx.store, &track_id)?;
-                    let key =
-                        burrata_providers::playing_track_detections::track_bookmark_source_key(
-                            &ctx.store, &track,
-                        )
-                        .map_err(CommandError::failed)?;
-                    let all = ctx
-                        .store
-                        .list_track_bookmarks(&key)
+                let for_track = a.get("track").is_some_and(|v| !v.is_null())
+                    || optional_str_arg(&a, "trackId", 512)?.is_some();
+                let limit = usize_arg(&a, "limit", MAX_BOOKMARK_PAGE)?
+                    // One track's bookmarks are all returned unless a page is asked for.
+                    .unwrap_or(if for_track { MAX_PAGE } else { 25 })
+                    .max(1);
+                let (items, total) = if for_track {
+                    let track = track_arg(&ctx.store, &a)?;
+                    let all = crate::shared::list_track_bookmarks(&ctx.store, &track)
                         .map_err(CommandError::failed)?;
                     let total = all.len() as u64;
                     (
@@ -113,10 +132,13 @@ pub(super) fn call<'a>(
                         }),
                     ));
                 }
-                let updated = ctx
-                    .store
-                    .update_track_bookmark(&id, &next_name, &next_note)
-                    .map_err(CommandError::failed)?;
+                let updated = crate::shared::update_track_bookmark(
+                    &ctx.store,
+                    &id,
+                    Some(next_name),
+                    Some(next_note),
+                )
+                .map_err(CommandError::failed)?;
                 Ok(safe_bookmark(&updated))
             }
             "delete_track_bookmark" => {

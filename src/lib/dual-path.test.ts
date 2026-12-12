@@ -1,11 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { compareFlow, descriptorLoss, DUAL_PATH_FIXTURES, httpRequest } from "./dual-path";
+import { compareFlow, descriptorLoss, DUAL_PATH_FIXTURES, httpRequest, UI_REQUESTS } from "./dual-path";
+import { toolFor } from "./http-commands";
 import { PARITY_UI_REQUESTS, PARITY_UNSENT } from "./http-commands-parity.fixtures";
 
 /** Commands whose HTTP adapter still sends only a track id; owned by the one-path batches that remove them. */
-const KNOWN_LOSSY = new Set(["assess_download_candidate", "create_track_bookmark", "list_track_bookmarks", "prepare_download_match_identity",
+const KNOWN_LOSSY = new Set([
   // Id-only adapters found by this harness: batch lists of tracks the server must already hold.
-  "add_to_collection", "append_playlist_entries", "queue_download_watch", "save_library_album", "save_library_tracks", "prepare_search_result_sources"]);
+  "prepare_search_result_sources"]);
 
 function withTrack(value: unknown, track: Record<string, unknown>): unknown {
   if (Array.isArray(value)) return value.map((item) => withTrack(item, track));
@@ -39,9 +40,32 @@ describe.each(DUAL_PATH_FIXTURES)("dual path: $name", (fixture) => {
 describe("compareFlow", () => {
   it("reports an unsent command and a track whose names are dropped", () => {
     const radio = DUAL_PATH_FIXTURES[2].track;
-    const result = compareFlow([["resolve_track_album", { track: radio }], ["open_in_file_manager", {}], ["list_track_bookmarks", { track: radio }]], new Set());
+    const result = compareFlow([["resolve_track_album", { track: radio }], ["open_in_file_manager", {}], ["prepare_search_result_sources", { tracks: [radio] }]], new Set());
     expect(result.unsupported).toEqual(["open_in_file_manager"]);
-    expect(result.lossy.some((entry) => entry.startsWith("list_track_bookmarks"))).toBe(true);
+    expect(result.lossy.some((entry) => entry.startsWith("prepare_search_result_sources"))).toBe(true);
     expect(result.lossy.some((entry) => entry.startsWith("resolve_track_album"))).toBe(false);
+  });
+});
+
+/** The requests in `ui-requests.json` (shared with the Rust service test) reach the tool unchanged, for every track kind. */
+type Case = { tool: string; perTrack: boolean; args: Record<string, unknown> };
+const expand = (value: unknown, track: unknown): unknown => {
+  if (value === "$track") return track;
+  if (value === "$candidate") return UI_REQUESTS.candidate;
+  if (value === "$playlist") return "c1";
+  if (Array.isArray(value)) return value.map((item) => expand(item, track));
+  if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, expand(item, track)]));
+  return value;
+};
+describe("one code path: the web transport passes the UI's arguments through", () => {
+  const cases = Object.entries(UI_REQUESTS.commands as Record<string, Case>).flatMap(([command, entry]) =>
+    (entry.perTrack ? DUAL_PATH_FIXTURES.map((fixture) => [fixture.name, fixture.track] as const) : [["-", null] as const]).map(([kind, track]) => ({ command, kind, entry, request: expand(entry.args, track) as Record<string, unknown> })),
+  );
+  it.each(cases)("$command ($kind)", ({ command, entry, request }) => {
+    const mapping = toolFor(command)!;
+    expect(mapping.tool).toBe(entry.tool);
+    expect(mapping.shape).not.toBe("adapted");
+    expect(mapping.args, "the request is sent as is").toBeUndefined();
+    expect(descriptorLoss(command, request, new Set())).toEqual([]);
   });
 });

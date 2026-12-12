@@ -11003,10 +11003,8 @@ mod tests {
             .find(|v| v["name"] == "assess_download_source")
             .expect("download assessment tool is registered");
         assert_eq!(tool["scope"], "read");
-        assert_eq!(
-            tool["inputSchema"]["required"],
-            json!(["trackId", "candidate"])
-        );
+        // The track is named by `trackId` or sent whole as `track`, so only the candidate is required.
+        assert_eq!(tool["inputSchema"]["required"], json!(["candidate"]));
         assert_eq!(tool["inputSchema"]["additionalProperties"], false);
     }
 

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-remove-missing-track-file-record"
+description = "Enables the remove_missing_track_file_record command without any pre-configured scope."
+commands.allow = ["remove_missing_track_file_record"]
+
+[[permission]]
+identifier = "deny-remove-missing-track-file-record"
+description = "Denies the remove_missing_track_file_record command without any pre-configured scope."
+commands.deny = ["remove_missing_track_file_record"]
