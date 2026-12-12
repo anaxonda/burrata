@@ -43,6 +43,11 @@ on:
         type: boolean
         required: false
         default: false
+      android:
+        description: Also build the Android APK (aarch64, debug-signed) via android.yml
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -52,6 +57,14 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Reusable workflow call: lets a branch that is not on main build the APK from ci.yml.
+  android:
+    name: Android APK
+    if: github.event_name == 'workflow_dispatch' && inputs.android
+    uses: ./.github/workflows/android.yml
+    with:
+      release: false
+
   changes:
     name: Select CI coverage
     runs-on: ubuntu-22.04
