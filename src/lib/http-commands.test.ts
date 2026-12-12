@@ -333,6 +333,11 @@ describe("web parity adapters", () => {
     expect(toolFor("get_song_radio")!.args!(PARITY_UI_REQUESTS.get_song_radio)).not.toHaveProperty("persist");
   });
 
+  it("keys directory files by their root-relative path", () => {
+    const result = toolFor("browse_directory_browser")!.result!({ files: [{ relativePath: "a.flac" }, { relativePath: "b/c.flac" }] });
+    expect(result).toEqual({ files: [{ relativePath: "a.flac", path: "a.flac" }, { relativePath: "b/c.flac", path: "b/c.flac" }] });
+  });
+
   it("keeps destructive local-only tools off the web", () => {
     for (const command of ["factory_reset", "reset_application_settings", "clear_playback_history", "restore_backup", "set_network_share"]) {
       expect(supportsOnWeb(command), command).toBe(false);
