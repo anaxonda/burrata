@@ -14,6 +14,7 @@ fn fail(e: io::Error) -> String {
 
 #[cfg(test)]
 thread_local! {
+    static DURING_HASH: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
     static FAIL_SYNC: std::cell::RefCell<Option<std::path::PathBuf>> = const { std::cell::RefCell::new(None) };
 }
 pub fn sync_dir(path: &Path) -> Result<(), String> {
@@ -79,6 +80,17 @@ pub fn identity(meta: &Metadata) -> (u64, u64) {
 /// False means the final name was already occupied. Write only via the
 /// exclusively created handle and sync before linking into the namespace.
 pub fn publish(input: impl Read, target: &Path, expected: &str) -> Result<bool, String> {
+    publish_checked(input, target, expected, |_| Ok(()))
+}
+
+/// Persist ownership of the verified inode before it has a public name.
+/// A failed checkpoint leaves no visible destination.
+pub fn publish_checked(
+    input: impl Read,
+    target: &Path,
+    expected: &str,
+    checkpoint: impl FnOnce(Option<Seal>) -> Result<(), String>,
+) -> Result<bool, String> {
     let parent = target.parent().ok_or("Missing publication directory")?;
     directory(parent, true)?;
     #[cfg(target_os = "linux")]
@@ -110,6 +122,12 @@ pub fn publish(input: impl Read, target: &Path, expected: &str) -> Result<bool, 
                 {
                     return Err("Publication directory changed".into());
                 }
+                let meta = file.metadata().map_err(fail)?;
+                checkpoint(Some(Seal {
+                    file: identity(&meta),
+                    parent: initial_parent,
+                    born: meta.created().ok(),
+                }))?;
                 let dst = std::ffi::CString::new(
                     target.file_name().ok_or("Missing filename")?.as_bytes(),
                 )
@@ -150,10 +168,15 @@ pub fn publish(input: impl Read, target: &Path, expected: &str) -> Result<bool, 
             Err(e) => return Err(fail(e)),
         }
     }
-    named_publish(input, target, expected)
+    named_publish(input, target, expected, checkpoint)
 }
 
-fn named_publish(mut input: impl Read, target: &Path, expected: &str) -> Result<bool, String> {
+fn named_publish(
+    mut input: impl Read,
+    target: &Path,
+    expected: &str,
+    checkpoint: impl FnOnce(Option<Seal>) -> Result<(), String>,
+) -> Result<bool, String> {
     let parent = target.parent().ok_or("Missing publication directory")?;
     directory(parent, true)?;
     let private = parent.join(format!(".burrata-{}", uuid::Uuid::new_v4()));
@@ -197,6 +220,8 @@ fn named_publish(mut input: impl Read, target: &Path, expected: &str) -> Result<
         }
         Ok(())
     };
+    owned()?;
+    checkpoint(seal(&tmp).ok().map(|s| s.linked_into(parent)).transpose()?)?;
     owned()?;
     let published = match fs::hard_link(&tmp, target) {
         Ok(()) => true,
@@ -290,12 +315,57 @@ pub fn seal(path: &Path) -> Result<Seal, String> {
     }
 }
 
+/// Remove a checked, disposable staging entry through its original parent.
+/// A parent rename must never redirect acknowledgement to another tree.
+pub fn remove_staging_entry(
+    path: &Path,
+    expected: Option<&Seal>,
+    hash: &str,
+) -> Result<(), String> {
+    let parent = path.parent().ok_or("Missing staging parent")?;
+    directory(parent, false)?;
+    #[cfg(unix)]
+    {
+        use std::os::{fd::AsRawFd, unix::ffi::OsStrExt};
+        let expected = expected.ok_or("Missing staging identity")?;
+        let pinned = File::open(parent).map_err(fail)?;
+        if identity(&pinned.metadata().map_err(fail)?) != expected.parent
+            || digest(path)? != hash
+            || seal(path)? != *expected
+        {
+            return Err("Staging entry changed before acknowledgement".into());
+        }
+        let name =
+            std::ffi::CString::new(path.file_name().ok_or("Invalid staging entry")?.as_bytes())
+                .map_err(|_| "Invalid name")?;
+        // SAFETY: name is a single live C string, pinned stays open until sync.
+        if unsafe { libc::unlinkat(pinned.as_raw_fd(), name.as_ptr(), 0) } != 0 {
+            return Err(fail(io::Error::last_os_error()));
+        }
+        pinned.sync_all().map_err(fail)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = expected;
+        if digest(path)? != hash {
+            return Err("Staging entry changed".into());
+        }
+        fs::remove_file(path).map_err(fail)
+    }
+}
+
 pub fn durable(path: &Path, hash: &str) -> Result<(), String> {
     let meta = regular(path)?.ok_or("Missing publication")?;
     let file = File::open(path).map_err(fail)?;
     file.sync_all().map_err(fail)?;
     sync_tree(path.parent().unwrap())?;
     let mut reopened = File::open(path).map_err(fail)?;
+    #[cfg(test)]
+    DURING_HASH.with(|hook| {
+        if let Some(call) = hook.take() {
+            call();
+        }
+    });
     if handle_hash(&mut reopened)? != hash {
         return Err("Durable file digest mismatch".into());
     }
@@ -371,6 +441,10 @@ impl Retirement {
         }
         directory(&private, false)?;
         use std::os::fd::AsRawFd;
+        let origin = File::open(parent).map_err(fail)?;
+        if identity(&origin.metadata().map_err(fail)?) != self.owner.parent {
+            return Err("Source parent was replaced".into());
+        }
         let pinned = File::open(&private).map_err(fail)?;
         let dir_meta = pinned.metadata().map_err(fail)?;
         if dir_meta.mode() & 0o077 != 0 || dir_meta.dev() != self.owner.parent.0 {
@@ -380,7 +454,12 @@ impl Retirement {
             if seal(&self.path)? != self.owner || digest(&self.path)? != self.hash {
                 return Err("Original changed before claim".into());
             }
-            rename_exclusive(&self.path, &captured)?;
+            rename_in(
+                &origin,
+                self.path.file_name().ok_or("Missing source name")?,
+                &pinned,
+                std::ffi::OsStr::new("claimed"),
+            )?;
         }
         sync_dir(&private)?;
         sync_dir(parent)?;
@@ -406,7 +485,12 @@ impl Retirement {
             let _exclusive = match check {
                 Ok(file) => file,
                 Err(error) => {
-                    let _ = rename_exclusive(&captured, &self.path);
+                    let _ = rename_in(
+                        &pinned,
+                        std::ffi::OsStr::new("claimed"),
+                        &origin,
+                        self.path.file_name().ok_or("Missing source name")?,
+                    );
                     sync_dir(parent)?;
                     sync_dir(&private)?;
                     return Err(error);
@@ -466,16 +550,21 @@ fn leased(file: &File) -> bool {
 }
 
 #[cfg(target_os = "linux")]
-fn rename_exclusive(from: &Path, to: &Path) -> Result<(), String> {
-    use std::os::unix::ffi::OsStrExt;
-    let a = std::ffi::CString::new(from.as_os_str().as_bytes()).map_err(|_| "Invalid source")?;
-    let b = std::ffi::CString::new(to.as_os_str().as_bytes()).map_err(|_| "Invalid claim")?;
+fn rename_in(
+    source: &File,
+    from: &std::ffi::OsStr,
+    destination: &File,
+    to: &std::ffi::OsStr,
+) -> Result<(), String> {
+    use std::os::{fd::AsRawFd, unix::ffi::OsStrExt};
+    let a = std::ffi::CString::new(from.as_bytes()).map_err(|_| "Invalid source")?;
+    let b = std::ffi::CString::new(to.as_bytes()).map_err(|_| "Invalid claim")?;
     // SAFETY: both C strings remain live for the duration of the syscall.
     if unsafe {
         libc::renameat2(
-            libc::AT_FDCWD,
+            source.as_raw_fd(),
             a.as_ptr(),
-            libc::AT_FDCWD,
+            destination.as_raw_fd(),
             b.as_ptr(),
             libc::RENAME_NOREPLACE,
         )
@@ -489,6 +578,23 @@ fn rename_exclusive(from: &Path, to: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn checkpoint_precedes_visibility_and_identifies_the_published_inode() {
+        let dir = tempfile::tempdir().unwrap();
+        let dst = dir.path().join("out");
+        let hash = format!("{:x}", <sha2::Sha256 as sha2::Digest>::digest(b"data"));
+        assert!(publish_checked(&b"data"[..], &dst, &hash, |_| Err("disk full".into())).is_err());
+        assert!(!dst.exists());
+        let mut expected = None;
+        assert!(publish_checked(&b"data"[..], &dst, &hash, |seal| {
+            assert!(!dst.exists());
+            expected = seal;
+            Ok(())
+        })
+        .unwrap());
+        assert_eq!(expected, Some(seal(&dst).unwrap()));
+    }
     #[test]
     fn failed_copy_never_leaves_a_partial() {
         struct Full(bool);
@@ -529,7 +635,7 @@ mod tests {
         if !private.exists() {
             private_dir(&private).unwrap();
         }
-        rename_exclusive(&src, &claimed).unwrap();
+        fs::rename(&src, &claimed).unwrap();
         fs::write(&claimed, b"edits").unwrap();
         fs::write(&src, b"reuse").unwrap();
         assert!(ticket.retire(&dst, &hash, &proof).is_err());
@@ -545,6 +651,24 @@ mod tests {
         assert!(!private.exists());
         assert_eq!(fs::read(dst).unwrap(), b"audio");
     }
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn source_edit_during_target_hash_is_never_retired() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("src");
+        let dst = dir.path().join("dst");
+        fs::write(&src, b"audio").unwrap();
+        fs::write(&dst, b"audio").unwrap();
+        let hash = digest(&dst).unwrap();
+        let ticket = Retirement::new(&src, &hash, seal(&src).unwrap());
+        let edited = src.clone();
+        DURING_HASH
+            .with(|h| h.replace(Some(Box::new(move || fs::write(edited, b"edits").unwrap()))));
+        assert!(ticket.retire(&dst, &hash, &seal(&dst).unwrap()).is_err());
+        assert_eq!(fs::read(src).unwrap(), b"edits");
+        assert_eq!(fs::read(dst).unwrap(), b"audio");
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn retirement_requires_every_survivor_ancestor_sync() {
@@ -611,7 +735,7 @@ mod tests {
             Ok(0)
         })
         .chain(reader);
-        assert!(named_publish(input, &target, &digest(&sentinel).unwrap()).is_err());
+        assert!(named_publish(input, &target, &digest(&sentinel).unwrap(), |_| Ok(())).is_err());
         assert!(!target.exists());
         assert!(swapped.unwrap().is_symlink());
         assert_eq!(fs::read(sentinel).unwrap(), b"safe");

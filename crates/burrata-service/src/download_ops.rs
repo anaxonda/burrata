@@ -217,6 +217,7 @@ impl DownloadService {
                 }
             }
         }
+        self.organize.shutdown().await;
         for handle in handles {
             let _ = handle.await;
         }

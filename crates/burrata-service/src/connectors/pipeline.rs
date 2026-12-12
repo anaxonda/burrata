@@ -429,11 +429,6 @@ impl LibraryConnector {
         let key = self.secret(LIDARR_CREDENTIAL).await?;
         let client = LidarrClient::new(&m.settings.lidarr.url, &key)?;
         if m.phase == Phase::Preparing {
-            // Never allocate a second tree for an interrupted plan. A conflict
-            // or partial is bounded to the one journaled directory.
-            if m.scan.is_some() {
-                return Err("Interrupted staging needs review. No new copies made.".into());
-            }
             let mut snapshot = m.clone();
             let store = self.store.clone();
             let (updated, result) = tokio::task::spawn_blocking(move || {
@@ -577,6 +572,8 @@ struct Manifest {
     phase: Phase,
     scan: Option<PathBuf>,
     #[serde(default)]
+    stage_root: Option<Identity>,
+    #[serde(default)]
     interrupted_staging: Vec<PathBuf>,
     command: Option<u64>,
     result: Option<Value>,
@@ -679,6 +676,7 @@ impl Manifest {
             files,
             phase: Phase::Preparing,
             scan: None,
+            stage_root: None,
             interrupted_staging: Vec::new(),
             command: None,
             result: None,
@@ -740,36 +738,71 @@ impl Manifest {
         for file in &mut self.files {
             file.verify_source()?;
         }
-        self.plan_stage()?;
-        self.save(store, false)?;
+        let fresh = self.scan.is_none();
+        if fresh {
+            self.plan_stage()?;
+            self.save(store, false)?;
+        }
         let private = self
             .scan
-            .as_ref()
-            .and_then(|p| p.parent())
-            .ok_or("Missing scan plan")?;
+            .as_deref()
+            .and_then(Path::parent)
+            .ok_or("Missing scan plan")?
+            .to_owned();
         let base = private.parent().ok_or("Missing staging directory")?;
-        safe_copy::directory(base, true)?;
-        let mut builder = fs::DirBuilder::new();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::DirBuilderExt;
-            builder.mode(0o700);
-        }
-        builder
-            .create(&private)
-            .map_err(|_| "Could not reserve private staging")?;
-        safe_copy::sync_dir(base)?;
-        for index in 0..self.files.len() {
-            let f = &mut self.files[index];
-            f.verify_source()?;
-            let target = f.staged.as_ref().ok_or("Missing staging target")?;
-            if !safe_copy::copy(&f.source, target, &f.hash)? {
-                return Err("Occupied handoff path".into());
+        if fresh {
+            safe_copy::directory(base, true)?;
+            let mut builder = fs::DirBuilder::new();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                builder.mode(0o700);
             }
-            f.staged_id = identity(target);
-            f.stage_cleanup = safe_copy::seal(target)
-                .ok()
-                .map(|seal| safe_copy::Retirement::new(target, &f.hash, seal));
+            builder
+                .create(&private)
+                .map_err(|_| "Could not reserve private staging")?;
+            safe_copy::sync_dir(base)?;
+            self.stage_root = safe_copy::dir_id(&private).ok();
+            self.save(store, false)?;
+        } else if self.stage_root.is_none() || safe_copy::dir_id(&private).ok() != self.stage_root {
+            return Err("Interrupted staging directory changed. Review required.".into());
+        }
+        for index in 0..self.files.len() {
+            self.files[index].verify_source()?;
+            let source = self.files[index].source.clone();
+            let target = self.files[index]
+                .staged
+                .clone()
+                .ok_or("Missing staging target")?;
+            let hash = self.files[index].hash.clone();
+            if target
+                .try_exists()
+                .map_err(|_| "Cannot inspect staged file")?
+            {
+                let ticket = self.files[index]
+                    .stage_cleanup
+                    .as_ref()
+                    .ok_or("Unowned handoff path")?;
+                if ticket.path != target
+                    || ticket.owner != safe_copy::seal(&target)?
+                    || ticket.hash != hash
+                    || safe_copy::digest(&target)? != hash
+                {
+                    return Err("Interrupted handoff changed. Review required.".into());
+                }
+            } else {
+                // Record the exact inode before linking. A crash on either side
+                // of the link resumes this plan without allocating a new tree.
+                let input = fs::File::open(&source).map_err(|_| "Missing handoff source")?;
+                if !safe_copy::publish_checked(input, &target, &hash, |seal| {
+                    self.files[index].stage_cleanup =
+                        seal.map(|s| safe_copy::Retirement::new(&target, &hash, s));
+                    self.save(store, false)
+                })? {
+                    return Err("Occupied handoff path".into());
+                }
+            }
+            self.files[index].staged_id = identity(&target);
             self.save(store, false)?;
         }
         self.phase = Phase::Ready;
@@ -779,6 +812,11 @@ impl Manifest {
         let Some(scan) = self.scan.as_ref() else {
             return false;
         };
+        if self.stage_root.is_some()
+            && scan.parent().and_then(|p| safe_copy::dir_id(p).ok()) != self.stage_root
+        {
+            return false;
+        }
         if safe_copy::directory(scan, false).is_err() || !self.files.iter().all(Input::staged_ok) {
             return false;
         }

@@ -311,7 +311,11 @@ impl AcquisitionManager {
             return;
         }
         let manager = self.clone();
-        self.inner.host.spawn(Box::pin(async move {
+        let mut workers = self.inner.workers.lock().unwrap_or_else(|p| p.into_inner());
+        if workers.0 {
+            return;
+        }
+        workers.1.push(burrata_core::rt::spawn(async move {
             // Reconcile interrupted searches; jobs remain durable and are never duplicated.
             if let Ok(_gate) = manager.inner.watch_gate.try_lock() {
                 if let Ok(mut items) = manager.list_download_watches() {
@@ -323,7 +327,7 @@ impl AcquisitionManager {
                     let _ = manager.save_download_watches(&items);
                 }
             }
-            loop {
+            while !manager.inner.shutting_down.load(Ordering::SeqCst) {
                 let sleep = manager
                     .check_next_download_watch()
                     .await

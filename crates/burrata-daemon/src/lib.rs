@@ -257,6 +257,7 @@ impl RunningDaemon {
     /// Stop accepting calls, give streams [`SHUTDOWN_GRACE`], remove the
     /// discovery files this process wrote.
     pub async fn shutdown(self) {
+        self.service.writers.send_replace(true);
         let _ = self.shutdown.send(true);
         let _ = self.server.await;
         if let Some(network) = self.network_server {
@@ -272,6 +273,7 @@ impl RunningDaemon {
         // lock is released, so a successor never races a ghost worker that
         // still moves staged files or rewrites job rows.
         self.service.ctx.shutdown_workers().await;
+        self.service.writers.closed().await;
         // Persist the queue and position (writes are otherwise coalesced).
         if let Some(playback) = &self.service.ctx.playback {
             let playback = playback.clone();
@@ -763,6 +765,11 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
     // Restore only after every fallible startup step, under the host lease.
     let settings = service.ctx.store.settings()?;
     burrata_providers::media::recover_download_publications(&service.ctx.store, &settings)?;
+    burrata_providers::verification_staging::inventory_interrupted(
+        &service.ctx.store,
+        std::path::Path::new(&settings.music_directory),
+        &service.ctx.store.list_jobs()?,
+    )?;
     if let Err(error) =
         burrata_providers::slskd::resume_purges(&service.ctx.store, &settings, None).await
     {

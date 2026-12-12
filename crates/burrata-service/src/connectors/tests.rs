@@ -178,6 +178,21 @@ fn env() -> Env {
 }
 
 impl Env {
+    fn reopen(&mut self) {
+        self.store = Arc::new(
+            Store::open(
+                &self.dir.join("library.sqlite"),
+                Arc::new(burrata_store::hooks::NoopStoreHooks),
+            )
+            .unwrap(),
+        );
+        self.store.enable_download_imports().unwrap();
+        self.connections = Arc::new(ConnectionManager::with_keyring(
+            self.store.clone(),
+            self.keyring.clone(),
+        ));
+    }
+
     async fn configure(&self, lidarr: Option<&str>, jelly: Option<&str>, extras: &str, mode: &str) {
         let settings = json!({
             "lidarr": {"enabled": lidarr.is_some(), "url": lidarr.unwrap_or(""),
@@ -1334,9 +1349,19 @@ async fn publication_precedes_first_hook_and_rejects_changed_policy_or_same_byte
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn stale_keep_and_analysis_cannot_revert_a_move() {
-    let setup = lidarr_move_setup(&["01.flac", "02.flac"]).await;
+    let mut setup = lidarr_move_setup(&["01.flac", "02.flac"]).await;
     let store = &setup.env.store;
     let old = store.get_asset_by_id("one").unwrap().unwrap();
+    let mut snapshot = old.track.clone();
+    snapshot.local_path = Some(old.path.clone());
+    let bookmark = store
+        .create_track_bookmark("one", None, &snapshot, 0.0, None)
+        .unwrap();
+    let mut keep = store.get_job("job-1").unwrap();
+    keep.id = "second-keep".into();
+    keep.state = "validating".into();
+    keep.output_path = None;
+    store.save_job(&keep).unwrap();
     let mut event = album_event(&setup.env.dir);
     event.paths = setup.originals.clone();
     setup.env.connector().on_download_finished(event).await;
@@ -1348,13 +1373,42 @@ async fn stale_keep_and_analysis_cannot_revert_a_move() {
     assert_eq!(asset.path, setup.held_dir.join("01.flac").to_string_lossy());
     assert_eq!(
         store.get_job("job-1").unwrap().output_path,
-        Some(asset.path)
+        Some(asset.path.clone())
     );
+    keep.state = "completed".into();
+    keep.output_path = Some(old.path.clone());
+    assert!(store.complete_download(&keep, &old).is_err());
+    keep.output_path = Some(asset.path.clone());
+    store.complete_download(&keep, &asset).unwrap();
+    for _ in 0..2 {
+        setup.env.reopen();
+        let store = &setup.env.store;
+        assert_eq!(
+            store
+                .get_track_bookmark(&bookmark.id)
+                .unwrap()
+                .unwrap()
+                .track
+                .local_path
+                .as_ref(),
+            Some(&asset.path)
+        );
+        for id in ["job-1", "second-keep"] {
+            assert_eq!(
+                store.get_job(id).unwrap().output_path.as_ref(),
+                Some(&asset.path)
+            );
+        }
+        assert_eq!(
+            std::fs::read(&store.get_asset_by_id("one").unwrap().unwrap().path).unwrap(),
+            b"track-one"
+        );
+    }
 }
 
 #[tokio::test]
 async fn repeated_missing_second_file_never_stages_an_album_prefix() {
-    let env = env();
+    let mut env = env();
     let event = album_event(&env.dir);
     let (url, seen) = serve(lidarr(vec![("completed", None)])).await;
     env.configure(Some(&url), None, "", "copy").await;
@@ -1362,6 +1416,7 @@ async fn repeated_missing_second_file_never_stages_an_album_prefix() {
     register(&env, "job-x", "two", &event.paths[1]);
     std::fs::remove_file(&event.paths[1]).unwrap();
     for _ in 0..3 {
+        env.reopen();
         assert_eq!(
             env.connector()
                 .on_download_finished(event.clone())
@@ -1379,4 +1434,62 @@ async fn repeated_missing_second_file_never_stages_an_album_prefix() {
                 .starts_with("burrata-handoff-")));
     }
     assert!(seen.lock().unwrap().iter().all(|s| s.method != "POST"));
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn second_file_checkpoint_failure_resumes_one_album_after_three_reopens() {
+    let mut env = env();
+    let event = album_event(&env.dir);
+    let (url, seen) = serve(lidarr(vec![("completed", None)])).await;
+    env.configure(Some(&url), None, "", "copy").await;
+    register(&env, "job-1", "one", &event.paths[0]);
+    register(&env, "job-x", "two", &event.paths[1]);
+    let mut prefix = None;
+    for _ in 0..3 {
+        env.reopen();
+        env.store
+            .lock_connection()
+            .unwrap()
+            .execute_batch(
+                "CREATE TEMP TRIGGER disk_full BEFORE UPDATE ON download_handoffs
+             WHEN json_extract(NEW.manifest,'$.files[1].stage_cleanup') IS NOT NULL
+             BEGIN SELECT RAISE(ABORT,'disk full'); END;",
+            )
+            .unwrap();
+        assert_eq!(
+            env.connector()
+                .on_download_finished(event.clone())
+                .await
+                .status,
+            ImportStatus::Failed
+        );
+        let row = env.store.download_import("job-1").unwrap().unwrap();
+        let manifest: Value = serde_json::from_str(
+            &env.store
+                .download_handoff(row["attempt"].as_str().unwrap())
+                .unwrap(),
+        )
+        .unwrap();
+        let scan = PathBuf::from(manifest["scan"].as_str().unwrap());
+        let path = scan.join("01.flac");
+        let seal = burrata_core::safe_copy::seal(&path).unwrap();
+        assert_eq!(prefix.get_or_insert(seal.clone()), &seal);
+        assert!(!scan.join("02.flac").exists());
+        assert_eq!(std::fs::read_dir(scan).unwrap().count(), 1);
+        assert!(seen.lock().unwrap().iter().all(|s| s.method != "POST"));
+        assert_eq!(env.store.pending_download_imports().unwrap().len(), 2);
+    }
+    env.reopen();
+    env.connector().on_download_finished(event.clone()).await;
+    env.reopen();
+    env.connector().on_download_finished(event).await;
+    assert_eq!(
+        seen.lock()
+            .unwrap()
+            .iter()
+            .filter(|s| s.method == "POST")
+            .count(),
+        1
+    );
 }

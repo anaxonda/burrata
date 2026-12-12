@@ -24,6 +24,7 @@ const GUIDANCE: &str = "Headless Burrata daemon: data tools and playback control
 
 pub struct DaemonService {
     pub ctx: ServiceCtx,
+    pub(crate) writers: tokio::sync::watch::Sender<bool>,
     pub idempotency: IdempotencyCache,
     audit: Audit,
     /// Every call that arrived over the network, with the token's name.
@@ -49,6 +50,7 @@ impl DaemonService {
     pub fn new(ctx: ServiceCtx, bus: Arc<EventBus>, data_dir: &std::path::Path) -> Arc<Self> {
         Arc::new(Self {
             ctx,
+            writers: tokio::sync::watch::channel(false).0,
             idempotency: IdempotencyCache::new(),
             audit: Audit::default(),
             remote_audit: RemoteAudit::with_file(data_dir.join(crate::remote::REMOTE_AUDIT_FILE)),
@@ -198,7 +200,27 @@ impl Handler for DaemonService {
                 }
             }
             if handlers::handles(&spec.name) {
-                let mut result = handlers::call(&self.ctx, &spec.name, arguments).await?;
+                use burrata_service::Effect;
+                let mut result = if spec.effects.contains(Effect::Filesystem)
+                    || spec.effects.contains(Effect::Downloads)
+                {
+                    // A disconnected HTTP caller can drop its future during a
+                    // blocking write. The admitted task owns the lease receiver.
+                    let admission = self.writers.subscribe();
+                    if *admission.borrow() {
+                        return Err(CommandError::failed("Daemon is stopping"));
+                    }
+                    let ctx = self.ctx.clone();
+                    let name = spec.name.clone();
+                    tokio::spawn(async move {
+                        let _admission = admission;
+                        handlers::call(&ctx, &name, arguments).await
+                    })
+                    .await
+                    .map_err(|_| CommandError::failed("File worker stopped"))??
+                } else {
+                    handlers::call(&self.ctx, &spec.name, arguments).await?
+                };
                 // Queue entries carry who added them while a party runs.
                 if matches!(
                     spec.name.as_str(),

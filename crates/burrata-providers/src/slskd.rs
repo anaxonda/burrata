@@ -1300,13 +1300,25 @@ pub struct VerifiedTransfer {
     pub path: PathBuf,
     pub hash: String,
     file: std::fs::File,
+    held_seal: Option<safe_copy::Seal>,
     receipt: TransferReceipt,
 }
 
 impl VerifiedTransfer {
-    pub fn process(mut self, target: &Path) -> Result<(), String> {
-        if safe_copy::digest(&self.path)? != self.hash
-            || !safe_copy::publish(&mut self.file, target, &self.hash)?
+    pub fn process(mut self, target: &Path, store: Option<&crate::Store>) -> Result<(), String> {
+        if safe_copy::seal(&self.path).ok() != self.held_seal
+            || safe_copy::digest(&self.path)? != self.hash
+            || !safe_copy::publish_checked(&mut self.file, target, &self.hash, |owner| {
+                if let Some(store) = store {
+                    let ticket = safe_copy::Retirement::new(
+                        target,
+                        &self.hash,
+                        owner.ok_or("Missing processing identity")?,
+                    );
+                    store.register_scratch(&self.receipt.batch, &ticket)?;
+                }
+                Ok(())
+            })?
         {
             return Err("Processing transfer changed or target occupied".into());
         }
@@ -1321,12 +1333,25 @@ impl VerifiedTransfer {
         };
         if !remote.starts_with(root.join(&record.batch))
             || safe_copy::seal(remote).as_ref() != Ok(expected)
+            || safe_copy::seal(&self.path).ok() != self.held_seal
         {
             return Err("Transfer changed before processing".into());
         }
+        // A matching digest does not authorize removing another occupant
+        // of the recovery path. Only the inode checkpointed before link does.
+        let held = self.held_seal.as_ref().ok_or("Missing recovery identity")?;
+        let (proof, _, digest) = recovery_proof(&self.path, held, &record.hash)?;
+        if safe_copy::regular(&proof)?.is_none() || safe_copy::digest(&proof)? != digest {
+            return Err("Unverified recovery copy retained for review".into());
+        }
         let original = safe_copy::Retirement::new(remote, &record.hash, expected.clone());
-        let recovery =
-            safe_copy::Retirement::new(&self.path, &record.hash, safe_copy::seal(&self.path)?);
+        let recovery = safe_copy::Retirement::new(
+            &self.path,
+            &record.hash,
+            self.held_seal
+                .clone()
+                .ok_or("Cannot verify recovery ownership")?,
+        );
         let evidence =
             serde_json::to_string(&(transfer, original, recovery)).map_err(|e| e.to_string())?;
         store.bind_transfer(job, &record.batch, &evidence)
@@ -1422,6 +1447,12 @@ pub async fn wait_for_batch_file_stoppable(
             if requested.is_some() && requested != &path.receipt.transfer {
                 return Err("Receipt transfer identity changed".into());
             }
+            progress(
+                90.0,
+                path.receipt.transfer.clone(),
+                "downloading",
+                &Default::default(),
+            );
             return Ok(path);
         }
     }
@@ -1548,8 +1579,30 @@ pub async fn wait_for_batch_file_stoppable(
                 expected_size,
             )?;
         }
-        if transfer_id.is_none() {
-            transfer_id = extract_transfer_id(&batch);
+        if !transfers.is_empty() {
+            let observed = extract_transfer_id(&batch).ok_or("Missing transfer identity")?;
+            validate_guid(&observed)?;
+            if transfers.len() != 1 || transfer_id.as_ref().is_some_and(|id| id != &observed) {
+                return Err("Transfer identity changed; retained for review".into());
+            }
+            // A conflict or a GET alone cannot grant permission to DELETE
+            // another peer's transfer.
+            if transfer_id.is_none() {
+                let mut identity = batch.clone();
+                if !complete {
+                    // Bytes transferred is progress, not the submitted size.
+                    let item = if identity.get("batch").is_some() {
+                        &mut identity["batch"]["transfers"][0]
+                    } else {
+                        &mut identity["transfers"][0]
+                    };
+                    if let Some(item) = item.as_object_mut() {
+                        item.remove("bytesTransferred");
+                    }
+                }
+                validate_completed(&identity, None, username, filename, expected_size)?;
+                transfer_id = Some(observed);
+            }
         }
         update_transfer_details(&mut details, &transfers);
         if details.bytes_received > last_bytes {
@@ -1738,6 +1791,20 @@ pub(crate) async fn recover_before_retry(
             .is_some())
 }
 
+fn recovery_proof(
+    staged: &Path,
+    seal: &safe_copy::Seal,
+    hash: &str,
+) -> Result<(PathBuf, Vec<u8>, String), String> {
+    let bytes = serde_json::to_vec(&(seal, hash)).map_err(|_| "Invalid recovery identity")?;
+    let digest = format!("{:x}", Sha256::digest(&bytes));
+    Ok((
+        staged.with_file_name(format!("copy-{digest}.json")),
+        bytes,
+        digest,
+    ))
+}
+
 /// No destructive take. A durable intent can finish either side of the
 /// publication boundary even when the remote command has been forgotten.
 async fn recover_transfer(
@@ -1804,18 +1871,40 @@ async fn recover_transfer(
             let src = source
                 .as_ref()
                 .ok_or("Transfer intent has no remaining audio")?;
-            safe_copy::copy(src, &staged, &record.hash)?;
+            let input = fs::File::open(src).map_err(|_| "Cannot open original transfer")?;
+            if !safe_copy::publish_checked(input, &staged, &record.hash, |owner| {
+                if let Some(owner) = owner {
+                    let (path, bytes, digest) = recovery_proof(&staged, &owner, &record.hash)?;
+                    if !safe_copy::publish(bytes.as_slice(), &path, &digest)?
+                        && safe_copy::digest(&path)? != digest
+                    {
+                        return Err("Conflicting recovery identity".into());
+                    }
+                }
+                Ok(())
+            })? {
+                return Err("Occupied recovery name".into());
+            }
         }
         if safe_copy::regular(&staged)?.is_none_or(|m| m.len() != size)
             || safe_copy::digest(&staged)? != record.hash
         {
             return Err("Staged transfer changed".into());
         }
+        if let Some(seal) = safe_copy::seal(&staged).ok() {
+            let (path, _, digest) = recovery_proof(&staged, &seal, &record.hash)?;
+            if record.owner.is_some()
+                && (safe_copy::regular(&path)?.is_none() || safe_copy::digest(&path)? != digest)
+            {
+                return Err("Recovery identity changed. Review the retained transfer.".into());
+            }
+        }
         if receipt.is_none() {
             publish_record(&committed, &record)?
         }
         Ok(Some(VerifiedTransfer {
             file: fs::File::open(&staged).map_err(|_| "Could not hold transfer")?,
+            held_seal: safe_copy::seal(&staged).ok(),
             path: staged,
             hash: record.hash.clone(),
             receipt: record,
@@ -1836,15 +1925,35 @@ pub async fn resume_purges(
     let mut blocked = None;
     for (job, batch, evidence, survivor, mut step) in store.pending_purges(only)? {
         let result:Result<(),String>=async {
-            let (_transfer,original,recovery):(String,safe_copy::Retirement,safe_copy::Retirement)=serde_json::from_str(&evidence).map_err(|_|"Invalid transfer evidence")?;
+            let (transfer,original,recovery):(String,safe_copy::Retirement,safe_copy::Retirement)=serde_json::from_str(&evidence).map_err(|_|"Invalid transfer evidence")?;
             let (asset,path,hash,seal):(String,String,String,safe_copy::Seal)=serde_json::from_str(&survivor).map_err(|_|"Invalid survivor proof")?;
             let _lock=if only.is_none(){Some(crate::media::lock_asset_retag(&asset).await)}else{None};
             let target=Path::new(&path);
+            let submission=store.transfer_submission(&batch)?;
+            let root=Path::new(submission["root"].as_str().ok_or("Missing transfer root")?);
+            let music=Path::new(&settings.music_directory);
+            if submission["job"]!=job || submission["batch"]!=batch ||
+                submission["rootId"]!=serde_json::json!(safe_copy::dir_id(root)?) ||
+                submission["music"]!=serde_json::json!(music) ||
+                submission["musicId"]!=serde_json::json!(safe_copy::dir_id(music)?) ||
+                !original.path.starts_with(root.join(&batch)) ||
+                store.get_json_preference("connections")?.is_some_and(|c|c["slskd"]["downloadsPath"].as_str().is_some_and(|p|Path::new(p)!=root)) {
+                return Err("Download root changed; retained for review".into())
+            }
             if !target.starts_with(&settings.music_directory) || target.starts_with(Path::new(&settings.music_directory).join(".burrata-staging")) ||
                 !recovery.path.starts_with(transfer_root(&settings.music_directory).join(&batch)) || original.hash!=recovery.hash{return Err("Download roots or receipt changed".into())}
             for ticket in [&original,&recovery].into_iter().skip(step as usize){
                 let current=store.get_job(&job)?;
-                if current.state!="completed" || current.output_path.as_deref()!=Some(&path) ||
+                let registered_output = if current.output_profile=="mp3" {
+                    match current.output_path.as_deref() {
+                        Some(output)=>store.get_asset_by_path(output)?.is_some_and(|a|
+                            a.track.provenance["derivedFromAssetId"]==asset && a.track.provenance["exportJobId"]==job),
+                        None=>false,
+                    }
+                } else {current.output_path.as_deref()==Some(path.as_str())};
+                if !matches!(&current.candidate.source,Some(crate::models::CandidateSource::Soulseek{batch_id:Some(b),transfer_id:Some(t),username,filename,size_bytes,..})
+                    if b==&batch && t==&transfer && submission["peer"]==*username && submission["filename"]==*filename && submission["size"]==*size_bytes)
+                    || current.state!="completed" || !registered_output ||
                     !store.get_asset_by_id(&asset)?.is_some_and(|a|a.path==path && a.hash==hash && a.track.provenance["publicationJobId"]==job)
                     || store.get_asset_by_path(ticket.path.to_str().ok_or("Invalid transfer name")?)?.is_some()
                     || store.list_jobs()?.iter().any(|j|j.id!=job && (j.output_path.as_deref()==ticket.path.to_str() ||
@@ -1859,7 +1968,22 @@ pub async fn resume_purges(
                 }else if ticket.hash!=hash && ticket.quarantine().join("claimed").try_exists().map_err(|_|"Cannot inspect claim")? {
                     crate::media::same_audio(&ticket.quarantine().join("claimed"),target,settings).await?;
                 }
-                if step==0 { safe_copy::durable(&recovery.path,&recovery.hash)?; }
+                if step==0 {
+                    safe_copy::durable(&recovery.path,&recovery.hash)?;
+                    if safe_copy::seal(&recovery.path)? != recovery.owner {return Err("Recovery file changed".into());}
+                } else {
+                    for scratch in store.transfer_scratch(&batch)? {
+                        let parent=scratch.path.parent().ok_or("Invalid attempt")?;
+                        if parent.parent()!=Some(music.join(".burrata-staging").as_path()) ||
+                            scratch.hash!=recovery.hash || scratch.path==recovery.path {
+                            return Err("Unexpected attempt path".into());
+                        }
+                        if parent.try_exists().map_err(|_|"Cannot inspect attempt")? {
+                            scratch.retire(target,&hash,&seal)?;
+                            let _=fs::remove_dir(parent);
+                        }
+                    }
+                }
                 ticket.retire(target,&hash,&seal)?;
                 step+=1;
                 store.checkpoint_purge(&batch,step,None)?;
@@ -2447,10 +2571,16 @@ mod tests {
             let ticket = |path: &Path| {
                 safe_copy::Retirement::new(path, &hash, safe_copy::seal(path).unwrap())
             };
+            let scratch = music.join(".burrata-staging/attempt-fixture/source.wav");
+            fs::create_dir_all(scratch.parent().unwrap()).unwrap();
+            fs::write(&scratch, b"audio").unwrap();
+            store.register_scratch(&batch, &ticket(&scratch)).unwrap();
             let first = ticket(&original);
             let last = ticket(&recovery);
             store
-                .begin_transfer("job", &batch, "submission", true)
+                .begin_transfer("job", &batch, &serde_json::json!({"job":"job","batch":batch,"peer":"peer","filename":"song.wav","size":5,
+                    "root":remote.parent().unwrap(),"rootId":safe_copy::dir_id(remote.parent().unwrap()).unwrap(),
+                    "music":music,"musicId":safe_copy::dir_id(&music).unwrap()}).to_string(), true)
                 .unwrap();
             store
                 .bind_transfer(
@@ -2488,6 +2618,8 @@ mod tests {
                 let store = crate::test_support::open_store(&db).unwrap();
                 resume_purges(&store, &settings, None).await.unwrap();
                 assert!(store.pending_purges(None).unwrap().is_empty());
+                assert!(!scratch.exists());
+                assert_eq!(store.transfer_review("job").unwrap()[0]["status"], "purged");
                 assert!(
                     !original.exists()
                         && !recovery.exists()
@@ -2519,7 +2651,7 @@ mod tests {
             .unwrap();
         fs::write(&held.path, b"other").unwrap();
         let out = tmp.path().join("processing");
-        assert!(held.process(&out).is_err());
+        assert!(held.process(&out, None).is_err());
         assert!(!out.exists());
     }
     #[tokio::test]
@@ -2611,6 +2743,16 @@ mod tests {
             }
         };
         assert_eq!(wait().await.unwrap(), staged);
+        #[cfg(unix)]
+        {
+            let prior = staged.with_extension("prior");
+            fs::rename(&staged, &prior).unwrap();
+            fs::write(&staged, b"audio").unwrap();
+            assert!(wait().await.is_err());
+            assert_eq!(fs::read(&staged).unwrap(), b"audio");
+            fs::remove_file(&staged).unwrap();
+            fs::rename(prior, &staged).unwrap();
+        }
         assert!(
             recover_transfer(&root, &stage, &id, "another", "x.flac", 5, None)
                 .await

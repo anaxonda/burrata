@@ -1199,6 +1199,35 @@ pub(crate) async fn same_audio(a: &Path, b: &Path, settings: &Settings) -> Resul
         }
         Ok(output.stdout)
     }
+    // A packet hash cannot account for embedded artwork, custom text,
+    // lyrics or other non-audio fields. Retain the original on any loss.
+    let original = a.to_path_buf();
+    let published = b.to_path_buf();
+    tokio::task::spawn_blocking(move || {
+        let read = |p: &Path| {
+            Probe::open(p)
+                .and_then(|p| Ok(p.guess_file_type()?))
+                .and_then(|p| p.read())
+                .map_err(|_| "Cannot verify source metadata")
+        };
+        let before = read(&original)?;
+        let after = read(&published)?;
+        for tag in before.tags() {
+            for item in tag.items() {
+                if !after.tags().iter().any(|t| t.items().any(|i| i == item)) {
+                    return Err("Source metadata differs. Original retained for review.");
+                }
+            }
+            for picture in tag.pictures() {
+                if !after.tags().iter().any(|t| t.pictures().contains(picture)) {
+                    return Err("Source artwork differs. Original retained for review.");
+                }
+            }
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|_| "Metadata verification stopped")??;
     let left = probe(a, settings).await?;
     let right = probe(b, settings).await?;
     if left.codec != right.codec
@@ -4605,16 +4634,23 @@ pub fn journaled_publish_with_layout(
                     }
                 }
                 if same_file::is_same_file(path, &target).unwrap_or(false) {
-                    fs::remove_file(path).map_err(|e| e.to_string())?;
-                    burrata_core::safe_copy::sync_dir(path.parent().unwrap())?;
+                    burrata_core::safe_copy::remove_staging_entry(
+                        path,
+                        journal.seal.as_ref(),
+                        &asset.hash,
+                    )?;
                 }
                 return Ok(());
             }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                fs::remove_file(&journal_path).map_err(|e| e.to_string())?;
+                let seal = burrata_core::safe_copy::seal(&journal_path).ok();
+                burrata_core::safe_copy::remove_staging_entry(
+                    &journal_path,
+                    seal.as_ref(),
+                    &digest,
+                )?;
             }
             Err(e) => {
-                let _ = fs::remove_file(&journal_path);
                 return Err(format!("Cannot atomically publish audio: {e}"));
             }
         }
@@ -4684,8 +4720,11 @@ pub fn recover_publications(settings: &Settings) -> Result<Vec<(String, LocalAss
                 }
                 if same_file::is_same_file(staged, target).unwrap_or(false) {
                     burrata_core::safe_copy::durable(target, &journal.asset.hash)?;
-                    fs::remove_file(staged).map_err(|e| e.to_string())?;
-                    burrata_core::safe_copy::sync_dir(&entry.path())?;
+                    burrata_core::safe_copy::remove_staging_entry(
+                        staged,
+                        journal.seal.as_ref(),
+                        &journal.asset.hash,
+                    )?;
                 }
             }
         }
@@ -4694,7 +4733,14 @@ pub fn recover_publications(settings: &Settings) -> Result<Vec<(String, LocalAss
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 // The crash happened before the atomic link. There is no asset to
                 // recover; clear the intent so an explicit retry can publish again.
-                fs::remove_file(&path).map_err(|e| e.to_string())?;
+                if journal
+                    .staged
+                    .as_ref()
+                    .is_some_and(|p| p.try_exists().unwrap_or(true))
+                {
+                    return Err("Unverified staged publication retained for review".into());
+                }
+                acknowledge_publication(settings, &journal.job_id)?;
                 continue;
             }
             Err(error) => return Err(error.to_string()),
@@ -4737,9 +4783,21 @@ pub fn recover_download_publications(
     store: &crate::Store,
     settings: &Settings,
 ) -> Result<(), String> {
-    for (id, asset) in recover_publications(settings)? {
+    let mut journals = recover_publications(settings)?;
+    // Recover preserved sources first, regardless of directory enumeration order.
+    journals.sort_by_key(|(_, a)| a.track.provenance["exportJobId"].is_string());
+    let mut chapters = std::collections::BTreeSet::new();
+    for (id, asset) in journals {
         burrata_core::safe_copy::durable(Path::new(&asset.path), &asset.hash)?;
-        if let Some(mut job) = store.get_job_if_exists(&id)? {
+        let export = asset.track.provenance["exportJobId"]
+            .as_str()
+            .map(str::to_owned);
+        let owner = export.as_deref().unwrap_or(&id);
+        if let Some(parent) = asset.track.provenance["chapter"]["jobId"].as_str() {
+            store.save_asset(&asset)?;
+            store.add_asset_to_downloads(&asset)?;
+            chapters.insert(parent.to_owned());
+        } else if let Some(mut job) = store.get_job_if_exists(owner)? {
             let registered = store.get_asset_by_path(&asset.path)?;
             let asset = match registered {
                 Some(current)
@@ -4755,7 +4813,7 @@ pub fn recover_download_publications(
                 job.output_path = Some(asset.path.clone());
                 job.track = asset.track.clone();
                 job.progress = 100.0;
-                if job.output_profile == "mp3" && asset.final_codec != "mp3" {
+                if job.output_profile == "mp3" && export.is_none() {
                     store.save_asset(&asset)?;
                     store.add_asset_to_downloads(&asset)?;
                     job.state = "failed".into();
@@ -4774,11 +4832,52 @@ pub fn recover_download_publications(
             }
         } else {
             store.save_asset(&asset)?;
-            if asset.track.provenance["chapter"]["jobId"].is_string() {
-                store.add_asset_to_downloads(&asset)?;
-            }
         }
         acknowledge_publication(settings, &id)?;
+    }
+    // A crash may follow the last individual chapter acknowledgement.
+    for job in store.list_jobs()? {
+        if job.state == "interrupted" && job.chapter_ids.as_ref().is_some_and(|ids| !ids.is_empty())
+        {
+            chapters.insert(job.id);
+        }
+    }
+    if !chapters.is_empty() {
+        let assets = store.list_assets()?;
+        for id in chapters {
+            let Some(mut job) = store.get_job_if_exists(&id)? else {
+                continue;
+            };
+            if job.state == "completed" {
+                continue;
+            }
+            let Some(ids) = job.chapter_ids.as_ref().filter(|ids| !ids.is_empty()) else {
+                continue;
+            };
+            let selected: Option<Vec<_>> = ids
+                .iter()
+                .map(|chapter| {
+                    let mut matches = assets.iter().filter(|asset| {
+                        let p = &asset.track.provenance;
+                        p["chapter"]["jobId"] == id
+                            && p["chapter"]["id"] == *chapter
+                            && p["derivedFromAssetId"].is_string() == (job.output_profile == "mp3")
+                    });
+                    let first = matches.next()?;
+                    matches.next().is_none().then_some(first)
+                })
+                .collect();
+            let Some(selected) = selected else { continue };
+            for asset in &selected {
+                burrata_core::safe_copy::durable(Path::new(&asset.path), &asset.hash)?;
+                store.add_asset_to_downloads(asset)?;
+            }
+            job.output_path = Some(selected[0].path.clone());
+            job.state = "completed".into();
+            job.progress = 100.0;
+            job.error = None;
+            store.finish_download(&job, selected[0])?;
+        }
     }
     Ok(())
 }
@@ -4801,23 +4900,15 @@ pub fn acknowledge_publication(settings: &Settings, job_id: &str) -> Result<(), 
     if burrata_core::safe_copy::regular(&path)?.is_none() {
         return Ok(());
     }
+    let seal = burrata_core::safe_copy::seal(&path).ok();
+    let bytes = fs::read(&path).map_err(|e| e.to_string())?;
     let record: PublicationJournal =
-        serde_json::from_slice(&fs::read(&path).map_err(|e| e.to_string())?)
-            .map_err(|_| "Invalid publication journal")?;
+        serde_json::from_slice(&bytes).map_err(|_| "Invalid publication journal")?;
     if record.job_id != job_id {
         return Err("Publication identity changed".into());
     }
-    match fs::remove_file(path) {
-        Ok(()) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(format!("Cannot acknowledge publication: {e}")),
-    }
-    #[cfg(unix)]
-    if directory.exists() {
-        File::open(&directory)
-            .and_then(|directory| directory.sync_all())
-            .map_err(|e| e.to_string())?;
-    }
+    let digest = format!("{:x}", <sha2::Sha256 as sha2::Digest>::digest(&bytes));
+    burrata_core::safe_copy::remove_staging_entry(&path, seal.as_ref(), &digest)?;
     let _ = fs::remove_dir(&directory);
     Ok(())
 }
@@ -5133,7 +5224,7 @@ async fn finalize_download_inner(
         Ok(asset)
     }
     .await;
-    if result.is_err() {
+    if result.is_err() && !stage.join("publication.json").try_exists().unwrap_or(true) {
         let _ = fs::remove_file(&staged);
     }
     let asset = result?;
@@ -5621,6 +5712,16 @@ pub async fn export_mp3_with_layout(
     layout: DownloadLayout,
     playlist: Option<&DownloadPlaylistContext>,
 ) -> Result<LocalAsset, String> {
+    export_for_download(asset, settings, layout, playlist, None).await
+}
+
+pub(crate) async fn export_for_download(
+    asset: &LocalAsset,
+    settings: &Settings,
+    layout: DownloadLayout,
+    playlist: Option<&DownloadPlaylistContext>,
+    job: Option<&str>,
+) -> Result<LocalAsset, String> {
     verify_asset(asset).await?;
     let original = probe(Path::new(&asset.path), settings).await?;
     let id = uuid::Uuid::new_v4().to_string();
@@ -5678,6 +5779,7 @@ pub async fn export_mp3_with_layout(
             track.provenance = serde_json::json!({});
         }
         track.provenance["derivedFromAssetId"] = serde_json::json!(asset.id);
+        track.provenance["exportJobId"] = serde_json::json!(job);
         let mut exported = LocalAsset {
             id: id.clone(),
             recording_id: asset.recording_id.clone(),
@@ -5710,7 +5812,7 @@ pub async fn export_mp3_with_layout(
         Ok(exported)
     }
     .await;
-    if result.is_err() {
+    if result.is_err() && !stage.join("publication.json").try_exists().unwrap_or(true) {
         let _ = fs::remove_file(output);
     }
     result
@@ -6777,6 +6879,25 @@ mod tests {
             assert!(store.pending_download_imports().unwrap().is_empty());
             fs::remove_file(&asset.path).unwrap();
             fs::rename(original, &asset.path).unwrap();
+        }
+        #[cfg(unix)]
+        {
+            let tmp = stage.join("publication.json.tmp");
+            fs::remove_file(&tmp).unwrap();
+            std::os::unix::fs::symlink(&sentinel, &tmp).unwrap();
+            let retry = stage.join("retry.mp3");
+            fs::write(&retry, b"fixture audio").unwrap();
+            assert!(journaled_publish(
+                &retry,
+                &settings,
+                job,
+                "Other",
+                "mp3",
+                &mut asset.clone(),
+                None
+            )
+            .is_err());
+            assert!(tmp.is_symlink());
         }
         let recovered = recover_publications(&settings).unwrap();
         assert_eq!(recovered.len(), 1);

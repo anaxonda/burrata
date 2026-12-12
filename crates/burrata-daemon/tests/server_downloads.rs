@@ -989,6 +989,45 @@ async fn cancel_stops_an_operation_and_its_downloads() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn simultaneous_direct_and_operation_retry_publish_once() {
+    let h = Harness::start().await;
+    let track = h.save_track(1, "Track One");
+    h.slskd.mode.store(FAIL, Ordering::SeqCst);
+    let started = h
+        .full("download_album", json!({"trackIds":[track.id]}))
+        .await
+        .unwrap();
+    let op = op_id(&started);
+    let failed = h.wait_operation(&op, &["failed"]).await;
+    let job = failed["tracks"][0]["jobId"].as_str().unwrap().to_owned();
+    h.slskd.mode.store(OK, Ordering::SeqCst);
+    let (direct, operation) = tokio::join!(
+        h.full("retry_download", json!({"jobId":job})),
+        h.full("retry_download_operation", json!({"operationId":op}))
+    );
+    assert!(direct.is_ok() || operation.is_ok());
+    h.wait_job(&job, "completed").await;
+    let mut h = h.restart().await;
+    for boot in 0..2 {
+        if boot > 0 {
+            h = h.restart().await;
+        }
+        let completed = h.store().get_job(&job).unwrap();
+        assert_eq!(completed.state, "completed");
+        let path = completed.output_path.unwrap();
+        let asset = h.store().get_asset_by_path(&path).unwrap().unwrap();
+        assert_eq!(
+            burrata_core::safe_copy::digest(Path::new(&path)).unwrap(),
+            asset.hash
+        );
+        assert_eq!(h.music_files(), 1);
+        assert_eq!(h.slskd.enqueued.load(Ordering::SeqCst), 1);
+        assert_eq!(h.slskd.deletes.load(Ordering::SeqCst), 0);
+    }
+    h.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn retry_redoes_failed_downloads() {
     let h = Harness::start().await;
     let track = h.save_track(1, "Track One");
@@ -1679,6 +1718,196 @@ async fn export_mp3_writes_a_copy_and_hides_host_paths() {
     h.finish().await;
 }
 
+fn managed_fixture(path: &Path, track: Track) -> burrata_core::models::LocalAsset {
+    serde_json::from_value(json!({
+        "id":uuid::Uuid::new_v4().to_string(),"recordingId":track.id,"path":path,
+        "hash":burrata_core::safe_copy::digest(path).unwrap(),"sourceCodec":"pcm_s16le",
+        "finalCodec":"pcm_s16le","processing":"preserved","track":track
+    }))
+    .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn daemon_inventories_legacy_layouts_before_retry_on_two_boots() {
+    let mut h = Harness::start().await;
+    let track = h.save_track(1, "Track One");
+    let mut files = Vec::new();
+    for receipt in [false, true] {
+        for verify in [false, true] {
+            let id = uuid::Uuid::new_v4().to_string();
+            let folder = if verify {
+                format!("verification-{id}-old")
+            } else {
+                id.clone()
+            };
+            let stage = h.dir.path().join("music/.burrata-staging").join(&folder);
+            std::fs::create_dir_all(&stage).unwrap();
+            std::fs::write(
+                stage.join(".burrata-verification-owner.json"),
+                json!({"owner":"burrata.staged-verification.v1","jobId":id,"directory":folder})
+                    .to_string(),
+            )
+            .unwrap();
+            let file = stage.join("source.flac");
+            std::fs::write(&file, b"sole transfer").unwrap();
+            if receipt {
+                std::fs::write(stage.join("source.flac.receipt"), b"legacy").unwrap();
+            }
+            let job=serde_json::from_value(json!({"id":id,"state":"downloading","progress":90.0,
+                "track":track,"createdAt":"","outputProfile":"source","candidate":burrata_core::models::Candidate::default()})).unwrap();
+            h.store().save_job(&job).unwrap();
+            files.push((id, file));
+        }
+    }
+    for _ in 0..2 {
+        h = h.restart().await;
+        for (id, file) in &files {
+            assert_eq!(std::fs::read(file).unwrap(), b"sole transfer");
+            assert!(h
+                .store()
+                .get_job(id)
+                .unwrap()
+                .error
+                .unwrap()
+                .contains("legacy transfer"));
+        }
+        assert_eq!(h.slskd.enqueued.load(Ordering::SeqCst), 0);
+    }
+    h.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn restart_finishes_only_complete_chapter_sets_and_pairs_exports_with_preserved_sources() {
+    let h = Harness::start().await;
+    h.daemon.service.ctx.shutdown_workers().await;
+    let settings = h.store().settings().unwrap();
+    let mut expected = Vec::new();
+    for (n, id) in ["partial", "whole", "export"].into_iter().enumerate() {
+        let track = h.save_track(n as u32 + 1, id);
+        let job=serde_json::from_value(json!({"id":id,"state":"validating","progress":92.0,
+            "track":track,"createdAt":"","outputProfile":if id=="export"{"mp3"}else{"source"},
+            "chapterIds":if id=="export"{vec![]}else{vec!["a","b"]},"candidate":burrata_core::models::Candidate::default()})).unwrap();
+        h.store().save_job(&job).unwrap();
+        let mut original = None::<String>;
+        for (index, chapter) in ["a", "b"].into_iter().enumerate() {
+            if id == "partial" && index == 1 {
+                break;
+            }
+            let part = if id == "export" && index == 0 {
+                id.to_owned()
+            } else {
+                format!("{id}-chapter-{index}")
+            };
+            let stage = h.dir.path().join("music/.burrata-staging").join(&part);
+            std::fs::create_dir_all(&stage).unwrap();
+            let audio = stage.join("tagged.wav");
+            std::fs::write(&audio, wav(2, 220.0)).unwrap();
+            let mut asset = managed_fixture(&audio, track.clone());
+            if id != "export" {
+                asset.track.provenance = json!({"chapter":{"jobId":id,"id":chapter}});
+            } else if index == 0 {
+                original = Some(asset.id.clone());
+            } else {
+                asset.track.provenance = json!({"derivedFromAssetId":original,"exportJobId":id});
+                asset.final_codec = "mp3".into();
+            }
+            burrata_providers::media::journaled_publish(
+                &audio, &settings, &part, &part, "wav", &mut asset, None,
+            )
+            .unwrap();
+            if (id == "whole" && index == 0) || (id == "export" && index == 1) {
+                expected.push((id, asset.path));
+            }
+        }
+    }
+    let mut h = h.restart().await;
+    for boot in 0..2 {
+        if boot > 0 {
+            h = h.restart().await;
+        }
+        assert_ne!(h.store().get_job("partial").unwrap().state, "completed");
+        assert!(h.store().download_import("partial").unwrap().is_none());
+        for (id, path) in &expected {
+            let job = h.store().get_job(id).unwrap();
+            assert_eq!(job.state, "completed");
+            assert_eq!(job.output_path.as_ref(), Some(path));
+            assert_eq!(
+                h.store().download_import(id).unwrap().unwrap()["source"],
+                *path
+            );
+        }
+        assert_eq!(h.store().list_assets().unwrap().len(), 5);
+    }
+    h.finish().await;
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn daemon_replays_link_and_commit_boundaries_without_reimport() {
+    for cut in 0..4 {
+        let h = Harness::start().await;
+        h.daemon.service.ctx.shutdown_workers().await;
+        let track = h.save_track(1, "Track One");
+        let settings = h.store().settings().unwrap();
+        let stage = h.dir.path().join("music/.burrata-staging/late");
+        std::fs::create_dir_all(&stage).unwrap();
+        let audio = stage.join("tagged.wav");
+        std::fs::write(&audio, wav(2, 220.0)).unwrap();
+        let mut asset = managed_fixture(&audio, track.clone());
+        let mut job:burrata_core::models::DownloadJob=serde_json::from_value(json!({"id":"late","state":"validating","progress":92.0,
+            "track":track,"createdAt":"","outputProfile":"source","candidate":burrata_core::models::Candidate::default()})).unwrap();
+        h.store().save_job(&job).unwrap();
+        burrata_providers::media::journaled_publish(
+            &audio,
+            &settings,
+            "late",
+            "Published",
+            "wav",
+            &mut asset,
+            None,
+        )
+        .unwrap();
+        match cut {
+            0 => std::fs::rename(&asset.path, &audio).unwrap(),
+            1 => std::fs::hard_link(&asset.path, &audio).unwrap(),
+            2 => (),
+            _ => {
+                job.state = "completed".into();
+                job.output_path = Some(asset.path.clone());
+                h.store().finish_download(&job, &asset).unwrap();
+            }
+        }
+        let mut h = h.restart().await;
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !h.store().pending_download_imports().unwrap().is_empty() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let row = h.store().download_import("late").unwrap().unwrap();
+        assert_eq!(row["done"], true);
+        for boot in 0..2 {
+            if boot > 0 {
+                h = h.restart().await;
+            }
+            assert_eq!(h.store().download_import("late").unwrap().unwrap(), row);
+            assert_eq!(h.store().get_job("late").unwrap().state, "completed");
+            assert_eq!(
+                h.store().get_asset_by_id(&asset.id).unwrap().unwrap().path,
+                asset.path
+            );
+            assert_eq!(
+                burrata_core::safe_copy::digest(Path::new(&asset.path)).unwrap(),
+                asset.hash
+            );
+            assert!(!audio.exists() && !stage.join("publication.json").exists());
+            assert_eq!(h.slskd.enqueued.load(Ordering::SeqCst), 0);
+        }
+        h.finish().await;
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn occupied_port_does_not_restore_pending_downloads() {
     let h = Harness::start().await;
@@ -1689,6 +1918,17 @@ async fn occupied_port_does_not_restore_pending_downloads() {
         "params":{"outputProfile":"source","auto":true},"cancelled":false,
         "tracks":[{"track":track,"state":"matching"}]
     }).to_string()).unwrap();
+    let mut live = h.save_track(2, "Live fixture");
+    live.provenance = json!({"titleInference":{"type":"livePerformance"}});
+    let path = h.dir.path().join("music/live.wav");
+    std::fs::write(&path, wav(2, 440.0)).unwrap();
+    let asset = managed_fixture(&path, live);
+    h.store().save_asset(&asset).unwrap();
+    let version = burrata_engine::autotag::VERSION;
+    h.store().save_autotag_record(&asset.id,&asset.hash,version,"queued",&json!({
+        "assetId":asset.id,"inputHash":asset.hash,"version":version,"status":"queued","attempts":0,
+        "candidates":[],"updatedAt":"2026-12-11"
+    })).unwrap();
     h.daemon.shutdown().await;
     let held = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let mut config = DaemonConfig::new(h.dir.path().join("data"));
@@ -1698,11 +1938,41 @@ async fn occupied_port_does_not_restore_pending_downloads() {
     assert!(matches!(start(config.clone()).await,Err(e) if e.contains("cannot listen")));
     tokio::time::sleep(Duration::from_millis(750)).await;
     assert_eq!(h.slskd.enqueued.load(Ordering::SeqCst), 0);
+    {
+        let store = burrata_store::storage::Store::open(
+            &h.dir.path().join("data/burrata.sqlite"),
+            Arc::new(burrata_store::hooks::NoopStoreHooks),
+        )
+        .unwrap();
+        assert_eq!(
+            store
+                .get_autotag_record(&asset.id, &asset.hash, version)
+                .unwrap()
+                .unwrap()["status"],
+            "queued"
+        );
+        assert_eq!(burrata_core::safe_copy::digest(&path).unwrap(), asset.hash);
+    }
     drop(held);
     let daemon = start(config).await.unwrap();
     tokio::time::timeout(Duration::from_secs(20), async {
         while h.slskd.enqueued.load(Ordering::SeqCst) == 0 {
             tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while daemon
+            .service
+            .ctx
+            .store
+            .get_autotag_record(&asset.id, &asset.hash, version)
+            .unwrap()
+            .unwrap()["status"]
+            != "review"
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
         }
     })
     .await

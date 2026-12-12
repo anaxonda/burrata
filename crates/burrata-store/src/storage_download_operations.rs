@@ -15,6 +15,9 @@ pub(super) fn initialize(conn: &Connection) -> Result<()> {
             batch TEXT PRIMARY KEY,job TEXT NOT NULL,submission TEXT NOT NULL,
             evidence TEXT,survivor TEXT,step INTEGER NOT NULL DEFAULT 0,issue TEXT
          );
+         CREATE TABLE IF NOT EXISTS download_scratch(
+            batch TEXT NOT NULL, ticket TEXT PRIMARY KEY
+         );
          CREATE INDEX IF NOT EXISTS transfer_jobs ON download_transfers(job);
          CREATE TABLE IF NOT EXISTS download_policy(version INTEGER NOT NULL);
          INSERT INTO download_policy SELECT 0 WHERE NOT EXISTS(SELECT 1 FROM download_policy);
@@ -96,14 +99,77 @@ impl Store {
             .map_err(err)?;
         match previous {
             Some((j, s)) if j == job && s == submission => Ok(true),
+            Some((j, s))
+                if j == job
+                    && serde_json::from_str::<serde_json::Value>(&s)
+                        .is_ok_and(|s| s["unclaimed"] == true) =>
+            {
+                Ok(false)
+            }
             Some(_) => Err("Transfer ownership changed. Review the retained batch.".into()),
-            None => Ok(false),
+            None => {
+                // Record pre-upgrade local presence without ever upgrading it
+                // to permission to purge on a subsequent retry.
+                let mut record: serde_json::Value =
+                    serde_json::from_str(submission).map_err(err)?;
+                record["unclaimed"] = true.into();
+                conn.execute("INSERT INTO download_transfers(batch,job,submission,issue) VALUES(?1,?2,?3,'unclaimed')",params![batch,job,encode(&record)?]).map_err(err)?;
+                Ok(false)
+            }
         }
     }
     pub fn bind_transfer(&self, job: &str, batch: &str, evidence: &str) -> Result<()> {
         let conn = self.lock_connection()?;
         if conn.execute("UPDATE download_transfers SET evidence=coalesce(evidence,?1) WHERE batch=?2 AND job=?3 AND survivor IS NULL",params![evidence,batch,job]).map_err(err)?!=1{return Err("Cannot bind transfer to this job".into())}
         Ok(())
+    }
+    pub fn transfer_submission(&self, batch: &str) -> Result<serde_json::Value> {
+        let raw: String = self
+            .lock_connection()?
+            .query_row(
+                "SELECT submission FROM download_transfers WHERE batch=?1",
+                [batch],
+                |r| r.get(0),
+            )
+            .map_err(err)?;
+        decode(raw)
+    }
+    /// Never expose local names, peer details or raw I/O errors on the network.
+    pub fn transfer_review(&self, job: &str) -> Result<Vec<serde_json::Value>> {
+        let conn = self.lock_connection()?;
+        let mut stmt=conn.prepare("SELECT batch,evidence IS NOT NULL,survivor IS NOT NULL,step,issue IS NOT NULL FROM download_transfers WHERE job=?1 ORDER BY rowid").map_err(err)?;
+        let rows=stmt.query_map([job], |r| {
+            let step=r.get::<_,u32>(3)?;
+            let status=if step==2 {"purged"} else if r.get::<_,bool>(4)? {"needsReview"} else if r.get::<_,bool>(2)? {"cleanupPending"} else if r.get::<_,bool>(1)? {"retained"} else {"unconfirmed"};
+            Ok(serde_json::json!({"batchId":r.get::<_,String>(0)?,"status":status,"retiredCopies":step}))
+        }).map_err(err)?;
+        rows.collect::<rusqlite::Result<_>>().map_err(err)
+    }
+    pub fn register_scratch(
+        &self,
+        batch: &str,
+        ticket: &burrata_core::safe_copy::Retirement,
+    ) -> Result<()> {
+        self.lock_connection()?
+            .execute(
+                "INSERT INTO download_scratch(batch,ticket) VALUES(?1,?2)",
+                params![batch, encode(ticket)?],
+            )
+            .map_err(err)?;
+        Ok(())
+    }
+    pub fn transfer_scratch(
+        &self,
+        batch: &str,
+    ) -> Result<Vec<burrata_core::safe_copy::Retirement>> {
+        let conn = self.lock_connection()?;
+        let mut stmt = conn
+            .prepare("SELECT ticket FROM download_scratch WHERE batch=?1")
+            .map_err(err)?;
+        let rows = stmt
+            .query_map([batch], |r| r.get::<_, String>(0))
+            .map_err(err)?;
+        rows.map(|row| decode(row.map_err(err)?)).collect()
     }
     pub fn pending_purges(
         &self,
@@ -159,7 +225,8 @@ impl Store {
         }
         ensure_track(tx, &asset.track)?;
         if tx.execute("INSERT INTO local_assets(id,recording_id,path,hash,payload) VALUES(?1,(SELECT recording_id FROM catalog_listings WHERE id=?2),?3,?4,?5)
-            ON CONFLICT(id) DO UPDATE SET payload=excluded.payload WHERE local_assets.path=excluded.path AND local_assets.hash=excluded.hash",
+            ON CONFLICT(id) DO UPDATE SET payload=excluded.payload WHERE local_assets.path=excluded.path AND local_assets.hash=excluded.hash
+            AND json_extract(local_assets.payload,'$.track.provenance.fileRevision') IS json_extract(excluded.payload,'$.track.provenance.fileRevision')",
             params![asset.id,asset.track.id,asset.path,asset.hash,encode(asset)?]).map_err(err)?!=1{return Err("Publication changed before commit".into())}
         promote_track(&tx, &asset.track.id)?;
         ensure_downloads_collection_row(&tx)?;
@@ -171,17 +238,31 @@ impl Store {
             ..
         }) = &job.candidate.source
         {
-            if job.output_profile == "source"
-                && asset.track.provenance["publicationJobId"] == job.id
+            // Exports have two intended assets. Only the preserved source
+            // may replace the retained transfer, even for an MP3 input.
+            let source =
+                if job.output_profile == "mp3" && asset.track.provenance["exportJobId"] == job.id {
+                    let id = asset.track.provenance["derivedFromAssetId"]
+                        .as_str()
+                        .ok_or("Missing export source")?;
+                    let raw: String = tx
+                        .query_row("SELECT payload FROM local_assets WHERE id=?1", [id], |r| {
+                            r.get(0)
+                        })
+                        .map_err(err)?;
+                    Some(decode::<LocalAsset>(raw)?)
+                } else {
+                    None
+                };
+            let preserved = source.as_ref().unwrap_or(asset);
+            if (job.output_profile == "source" || source.is_some())
+                && preserved.track.provenance["publicationJobId"] == job.id
+                && preserved.track.provenance["derivedFromAssetId"].is_null()
                 && job.chapter_ids.as_ref().is_none_or(Vec::is_empty)
             {
-                if let Ok(seal) = burrata_core::safe_copy::seal(path) {
-                    let survivor = encode(&(
-                        asset.id.clone(),
-                        asset.path.clone(),
-                        asset.hash.clone(),
-                        seal,
-                    ))?;
+                if let Ok(seal) = burrata_core::safe_copy::seal(Path::new(&preserved.path)) {
+                    let survivor =
+                        encode(&(&preserved.id, &preserved.path, &preserved.hash, seal))?;
                     tx.execute("UPDATE download_transfers SET survivor=?1 WHERE job=?2 AND batch=?3 AND evidence IS NOT NULL AND survivor IS NULL",params![survivor,job.id,batch]).map_err(err)?;
                 }
             }

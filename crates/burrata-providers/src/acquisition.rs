@@ -9108,6 +9108,7 @@ impl AcquisitionManager {
     /// no timeout: a worker is never left running detached.
     pub async fn shutdown(&self) {
         self.inner.shutting_down.store(true, Ordering::SeqCst);
+        self.inner.watch_notify.notify_one();
         let handles = match self.inner.workers.lock() {
             Ok(mut workers) => {
                 workers.0 = true;
@@ -9144,25 +9145,7 @@ impl AcquisitionManager {
                     .into_iter()
                     .filter(|job| !active.contains_key(&job.id))
                     .collect::<Vec<_>>();
-                for job in &jobs {
-                    if !can_retry(&job.state) {
-                        continue;
-                    }
-                    let legacy = crate::verification_staging::legacy_inventory(&music, &job.id)?;
-                    if !legacy.is_empty() {
-                        let mut held = job.clone();
-                        held.state = "failed".into();
-                        held.error = Some(format!(
-                            "Unverified legacy transfer retained for review: {}",
-                            legacy
-                                .iter()
-                                .map(|p| p.display().to_string())
-                                .collect::<Vec<_>>()
-                                .join(", ")
-                        ));
-                        inner.store.save_job(&held)?;
-                    }
-                }
+                crate::verification_staging::inventory_interrupted(&inner.store, &music, &jobs)?;
                 crate::verification_staging::cleanup_interrupted(&music, &jobs)
             })
             .await
@@ -11996,6 +11979,13 @@ impl AcquisitionManager {
                 if let Err(error) = media::acknowledge_publication(&settings, &job.id) {
                     eprintln!("Publication acknowledgment pending: {error}");
                 }
+                if asset.track.provenance["exportJobId"] == job.id {
+                    if let Some(id) = asset.track.provenance["publicationJobId"].as_str() {
+                        if let Err(error) = media::acknowledge_publication(&settings, id) {
+                            eprintln!("Export acknowledgment pending: {error}");
+                        }
+                    }
+                }
                 self.emit_progress(&job);
                 self.autotag_download(&asset);
                 self.inner.host.queue_analysis(vec![asset.id.clone()]);
@@ -12411,11 +12401,12 @@ impl AcquisitionManager {
                     job.state = "publishing".into();
                     job.progress = 96.0;
                     self.update(job)?;
-                    return media::export_mp3_with_layout(
+                    return media::export_for_download(
                         &source,
                         settings,
                         job.download_layout,
                         job.playlist_context.as_ref(),
+                        Some(&job.id),
                     )
                     .await
                     .map_err(|error| {
@@ -12445,11 +12436,12 @@ impl AcquisitionManager {
                 self.update(job)?;
             }
             return if job.output_profile == "mp3" {
-                media::export_mp3_with_layout(
+                media::export_for_download(
                     &existing,
                     settings,
                     job.download_layout,
                     job.playlist_context.as_ref(),
+                    Some(&job.id),
                 )
                 .await
             } else {
@@ -12550,11 +12542,16 @@ impl AcquisitionManager {
         job.track.provenance = Value::Object(provenance);
         let staging_parent = PathBuf::from(&settings.music_directory).join(".burrata-staging");
         burrata_core::safe_copy::directory(&staging_parent, true)?;
-        let scratch = if needs_verification {
+        let mut scratch = if needs_verification {
             crate::verification_staging::create(&staging_parent, &job.id)?
         } else {
             attempt_directory(&staging_parent)?
         };
+        // The peer copy has its own durable ticket. Never let TempDir
+        // recursively remove an edited file or a foreign sibling.
+        if job.candidate.provider == "slskd" && cfg!(target_os = "linux") {
+            scratch.disable_cleanup(true);
+        }
         let owned_verification_staging = needs_verification.then_some(&scratch);
         let staging = scratch.path().to_owned();
         let chapter_source_key = if job.chapter_ids.as_ref().is_some_and(|ids| !ids.is_empty())
@@ -12672,7 +12669,8 @@ impl AcquisitionManager {
                 retained.bind(&self.inner.store, &job.id, root)?;
             }
             let target = path.clone();
-            tokio::task::spawn_blocking(move || retained.process(&target))
+            let ledger = (owned && cfg!(target_os = "linux")).then(|| self.inner.store.clone());
+            tokio::task::spawn_blocking(move || retained.process(&target, ledger.as_deref()))
                 .await
                 .map_err(|_| "Processing copy worker stopped")??;
             path
@@ -12963,6 +12961,7 @@ impl AcquisitionManager {
             job.progress = 92.0;
             self.update(job)?;
         }
+        self.inner.store.pin_download_policy(&job.id)?;
         if let Some(selected) = selected_chapters {
             let mut assets = Vec::new();
             for (position, (chapter, segment, existing)) in selected.into_iter().enumerate() {
@@ -13072,11 +13071,12 @@ impl AcquisitionManager {
                     })?;
                 media::acknowledge_publication(settings, &publication_id)?;
                 let result_asset = if job.output_profile == "mp3" {
-                    let mut exported = media::export_mp3_with_layout(
+                    let mut exported = media::export_for_download(
                         &asset,
                         settings,
                         job.download_layout,
                         job.playlist_context.as_ref(),
+                        Some(&job.id),
                     )
                     .await?;
                     let _ = self
@@ -13098,6 +13098,7 @@ impl AcquisitionManager {
                                 exported.path
                             )
                         })?;
+                    media::acknowledge_publication(settings, &exported.id)?;
                     exported
                 } else {
                     asset
@@ -13142,9 +13143,7 @@ impl AcquisitionManager {
             &self.inner.host.key_analyzer(),
         )
         .await?;
-        if job.output_profile == "mp3"
-            && matches!(job.disposition, crate::models::ReplacementDisposition::Keep)
-        {
+        if job.output_profile == "mp3" {
             let _ = self
                 .inner
                 .host
@@ -13177,11 +13176,12 @@ impl AcquisitionManager {
             job.state = "publishing".into();
             job.progress = 96.0;
             self.update(job)?;
-            media::export_mp3_with_layout(
+            media::export_for_download(
                 &source,
                 settings,
                 job.download_layout,
                 job.playlist_context.as_ref(),
+                Some(&job.id),
             )
             .await
             .map_err(|e| format!("Source retained at {}; MP3 export failed: {e}", source.path))

@@ -74,6 +74,32 @@ pub fn legacy_inventory(music: &Path, id: &str) -> Result<Vec<std::path::PathBuf
     Ok(paths)
 }
 
+pub fn inventory_interrupted(
+    store: &crate::Store,
+    music: &Path,
+    jobs: &[DownloadJob],
+) -> Result<(), String> {
+    if music.as_os_str().is_empty() {
+        return Ok(());
+    }
+    for job in jobs {
+        if !crate::acquisition::can_retry(&job.state) {
+            continue;
+        }
+        let legacy = legacy_inventory(music, &job.id)?;
+        if !legacy.is_empty() {
+            let mut held = job.clone();
+            held.state = "failed".into();
+            held.error = Some(format!(
+                "Unverified legacy transfer retained for review ({} entries in this job’s staging folders).",legacy.len()
+            ));
+            store.save_job(&held)?;
+        }
+    }
+
+    Ok(())
+}
+
 pub fn cleanup_interrupted(music: &Path, jobs: &[DownloadJob]) -> Result<usize, String> {
     let root = music.join(".burrata-staging");
     let metadata = match std::fs::symlink_metadata(&root) {

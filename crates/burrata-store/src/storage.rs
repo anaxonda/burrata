@@ -7218,11 +7218,52 @@ impl Store {
         let rows = stmt.query_map([], |r| r.get::<_, String>(0)).map_err(err)?;
         rows.map(|r| decode(r.map_err(err)?)).collect()
     }
+    /// A file writer may publish only against the path, content and
+    /// publication generation it read. New generations also invalidate stale
+    /// snapshots after a move away and back to the same name.
+    fn advance_managed_file(
+        tx: &Transaction<'_>,
+        asset: &LocalAsset,
+        old_path: &str,
+        old_hash: &str,
+    ) -> Result<LocalAsset> {
+        let mut next = asset.clone();
+        let current: Option<String> = tx
+            .query_row(
+                "SELECT payload FROM local_assets WHERE id=?1 AND path=?2 AND hash=?3",
+                params![asset.id, old_path, old_hash],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(err)?;
+        let current: LocalAsset = decode(current.ok_or("Asset changed before publication")?)?;
+        if current.track.provenance["fileRevision"] != asset.track.provenance["fileRevision"] {
+            return Err("A newer asset revision has been committed".into());
+        }
+        if !current.track.provenance["publicationJobId"].is_string() {
+            return Ok(next);
+        }
+        if old_path == asset.path && old_hash == asset.hash {
+            return Ok(next);
+        }
+        if old_path != asset.path {
+            next.track.provenance["fileRevision"] = serde_json::json!(uuid::Uuid::new_v4());
+        }
+        if let Ok(seal) = burrata_core::safe_copy::seal(Path::new(&asset.path)) {
+            next.track.provenance["publicationSeal"] = serde_json::json!(seal);
+            let survivor = encode(&(&asset.id, &asset.path, &asset.hash, seal))?;
+            tx.execute("UPDATE download_transfers SET survivor=?1 WHERE step<2 AND
+                json_extract(survivor,'$[0]')=?2 AND json_extract(survivor,'$[1]')=?3 AND json_extract(survivor,'$[2]')=?4",
+                params![survivor,asset.id,old_path,old_hash]).map_err(err)?;
+        }
+        Ok(next)
+    }
+
     pub fn save_asset(&self, asset: &LocalAsset) -> Result<()> {
         let mut conn = self.lock_connection()?;
         let tx = conn.transaction().map_err(err)?;
         ensure_track(&tx, &asset.track)?;
-        if tx.execute("INSERT INTO local_assets(id,recording_id,path,hash,payload) VALUES(?1,(SELECT recording_id FROM catalog_listings WHERE id=?2),?3,?4,?5) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload,hash=excluded.hash WHERE local_assets.path=excluded.path AND (local_assets.hash=excluded.hash OR json_extract(local_assets.payload,'$.track.provenance.publicationJobId') IS NULL)", params![asset.id,asset.track.id,asset.path,asset.hash,encode(asset)?]).map_err(err)?!=1{return Err("Asset changed during registration".into())}
+        if tx.execute("INSERT INTO local_assets(id,recording_id,path,hash,payload) VALUES(?1,(SELECT recording_id FROM catalog_listings WHERE id=?2),?3,?4,?5) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload,hash=excluded.hash WHERE local_assets.path=excluded.path AND json_extract(local_assets.payload,'$.track.provenance.fileRevision') IS json_extract(excluded.payload,'$.track.provenance.fileRevision') AND (local_assets.hash=excluded.hash OR json_extract(local_assets.payload,'$.track.provenance.publicationJobId') IS NULL)", params![asset.id,asset.track.id,asset.path,asset.hash,encode(asset)?]).map_err(err)?!=1{return Err("Asset changed during registration".into())}
         promote_track(&tx, &asset.track.id)?;
         tx.commit().map_err(err)
     }
@@ -7327,8 +7368,10 @@ impl Store {
                     return Err("Ambiguous or unclaimed import source".into());
                 }
             }
+            let previous = asset.path.clone();
             asset.path = new_path.to_owned();
             asset.track.local_path = Some(new_path.to_owned());
+            let asset = Self::advance_managed_file(&tx, &asset, &previous, hash)?;
             tx.execute(
                 "UPDATE local_assets SET path=?1,payload=?2 WHERE id=?3 AND hash=?4",
                 params![new_path, encode(&asset)?, asset_id, hash],
@@ -7482,7 +7525,7 @@ impl Store {
             return Err("Catalog recording changed before excerpt publication".into());
         }
         ensure_track(&tx, &asset.track)?;
-        if tx.execute("INSERT INTO local_assets(id,recording_id,path,hash,payload) VALUES(?1,(SELECT recording_id FROM catalog_listings WHERE id=?2),?3,?4,?5) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload,hash=excluded.hash WHERE local_assets.path=excluded.path AND (local_assets.hash=excluded.hash OR json_extract(local_assets.payload,'$.track.provenance.publicationJobId') IS NULL)", params![asset.id,asset.track.id,asset.path,asset.hash,encode(asset)?]).map_err(err)?!=1{return Err("Asset changed during registration".into())}
+        if tx.execute("INSERT INTO local_assets(id,recording_id,path,hash,payload) VALUES(?1,(SELECT recording_id FROM catalog_listings WHERE id=?2),?3,?4,?5) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload,hash=excluded.hash WHERE local_assets.path=excluded.path AND json_extract(local_assets.payload,'$.track.provenance.fileRevision') IS json_extract(excluded.payload,'$.track.provenance.fileRevision') AND (local_assets.hash=excluded.hash OR json_extract(local_assets.payload,'$.track.provenance.publicationJobId') IS NULL)", params![asset.id,asset.track.id,asset.path,asset.hash,encode(asset)?]).map_err(err)?!=1{return Err("Asset changed during registration".into())}
         tx.commit().map_err(err)
     }
     pub fn save_autotag_record(
@@ -7553,12 +7596,14 @@ impl Store {
     }
     /// Lyrics-only publication updates the file hash without changing recording metadata or membership.
     pub fn save_lyric_asset(&self, asset: &LocalAsset, prior_hash: &str) -> Result<()> {
-        let conn = self.lock_connection()?;
+        let mut db = self.lock_connection()?;
+        let conn = db.transaction().map_err(err)?;
+        let asset = &Self::advance_managed_file(&conn, asset, &asset.path, prior_hash)?;
         let changed=conn.execute("UPDATE local_assets SET hash=?1,payload=?2 WHERE id=?3 AND hash=?4 AND path=?5 AND recording_id=(SELECT recording_id FROM catalog_listings WHERE id=?6)",params![asset.hash,encode(asset)?,asset.id,prior_hash,asset.path,asset.recording_id]).map_err(err)?;
         if changed != 1 {
             return Err("Audio asset changed before lyrics publication".into());
         }
-        Ok(())
+        conn.commit().map_err(err)
     }
     pub fn save_autotagged_asset(
         &self,
@@ -7579,6 +7624,7 @@ impl Store {
         if current_hash != prior_hash || path != asset.path || recording != asset.recording_id {
             return Err("Autotag cannot replace a changed asset or its identity".into());
         }
+        let asset = &Self::advance_managed_file(&tx, asset, &asset.path, prior_hash)?;
         tx.execute(
             "UPDATE local_assets SET hash=?1,payload=?2 WHERE id=?3",
             params![asset.hash, encode(asset)?, asset.id],
@@ -7601,7 +7647,7 @@ impl Store {
         if version.trim().is_empty() || asset.hash.trim().is_empty() {
             return Err("Analysis version and resulting asset hash are required".into());
         }
-        let encoded_asset = encode(asset)?;
+
         let encoded_payload = encode(payload)?;
         if encoded_payload.len() > 64 * 1024 {
             return Err("Analysis record is limited to 64 KB".into());
@@ -7640,6 +7686,8 @@ impl Store {
         if track_recording != recording_id {
             return Err("Analyzed asset cannot change its recording identity".into());
         }
+        let asset = &Self::advance_managed_file(&tx, asset, &asset.path, prior_hash)?;
+        let encoded_asset = encode(asset)?;
         tx.execute(
             "UPDATE asset_analyses SET status='superseded',updated_at=?1 WHERE asset_id=?2 AND file_hash=?3 AND version=?4",
             params![chrono::Utc::now().to_rfc3339(), asset.id, prior_hash, version],
