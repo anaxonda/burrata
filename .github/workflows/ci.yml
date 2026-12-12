@@ -372,6 +372,8 @@ jobs:
           runner_temp="$RUNNER_TEMP"
           if [[ "$RUNNER_OS" == Windows ]]; then runner_temp="$(cygpath -m "$runner_temp")"; fi
           fixture_dir="$runner_temp/burrata-native-playback"
+          # The daemon dependency test runs cargo tree --offline --target all.
+          cargo fetch --locked
           mkdir -p "$fixture_dir"
           trap 'rm -f -- "$fixture_dir/sine-440hz.wav"' EXIT
           python scripts/release/test-native-playback-contract.py --write-fixture "$fixture_dir/sine-440hz.wav"
@@ -398,7 +400,7 @@ jobs:
           if-no-files-found: warn
       - name: Decode native playback fixture without audio hardware
         shell: bash
-        if: ${{ !cancelled() && steps.native_suite.outcome != 'skipped' }}
+        if: ${{ !cancelled() && steps.native_suite.outcome == 'success' }}
         run: |
           runner_temp="$RUNNER_TEMP"
           if [[ "$RUNNER_OS" == Windows ]]; then runner_temp="$(cygpath -m "$runner_temp")"; fi
