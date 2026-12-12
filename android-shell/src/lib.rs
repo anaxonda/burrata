@@ -105,6 +105,7 @@ async fn start_embedded(app: tauri::AppHandle) -> Result<(), String> {
     config.speakers = true;
     let daemon = burrata_daemon::start(config).await?;
     let addr = daemon.addr;
+    let web = daemon.web.clone();
     // One-time owner code; the page redeems it synchronously before the UI boots.
     let (code, _) = daemon
         .web
@@ -137,9 +138,35 @@ async fn start_embedded(app: tauri::AppHandle) -> Result<(), String> {
     );
     let url: tauri::Url = dev_url.unwrap_or_else(|| format!("http://{addr}/")).parse().map_err(|e: url::ParseError| e.to_string())?;
     let handle = app.clone();
+    let allowed: Vec<String> = vec![format!("http://{addr}"), dev_origin.clone()];
     app.run_on_main_thread(move || {
         let built = WebviewWindowBuilder::new(&handle, "main", WebviewUrl::External(url))
             .initialization_script(&script)
+            // Session lost (cleared storage, expiry) while the process lives: the start-up code is
+            // single-use, so issue a fresh one for this document and re-pair once, then reload.
+            .on_page_load(move |window, payload| {
+                if !matches!(payload.event(), tauri::webview::PageLoadEvent::Finished) {
+                    return;
+                }
+                if !allowed.iter().any(|o| payload.url().origin().ascii_serialization() == *o) {
+                    return;
+                }
+                let (fresh, _) = web.invites.issue(burrata_daemon::web::Role::Owner, Duration::from_secs(120), false);
+                let _ = window.eval(format!(
+                    r#"(function () {{
+  try {{
+    var s = new XMLHttpRequest(); s.open("GET", "/v1/web/session", false); s.send();
+    if (s.status === 200) {{ sessionStorage.removeItem("burrata-repair"); return; }}
+    if (sessionStorage.getItem("burrata-repair") === "1") return;
+    sessionStorage.setItem("burrata-repair", "1");
+    var p = new XMLHttpRequest(); p.open("POST", "/v1/web/pair", false);
+    p.setRequestHeader("content-type", "application/json"); p.setRequestHeader("x-burrata-request", "1");
+    p.send(JSON.stringify({{ code: "{fresh}", name: "Android app" }}));
+    if (p.status === 200) location.reload(); else window.__BURRATA_PAIR_ERROR__ = "re-pair refused (" + p.status + ")";
+  }} catch (e) {{ window.__BURRATA_PAIR_ERROR__ = String(e); }}
+}})();"#
+                ));
+            })
             .build();
         if let Err(e) = built {
             log(&format!("window error: {e}"));

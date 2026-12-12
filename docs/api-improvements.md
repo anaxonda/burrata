@@ -24,6 +24,7 @@ Format: `- [area] problem → proposed fix (found by, date)`
 - [diagnostics] `get_playback_snapshot.diagnostics.lastSourceFailure.reason` is the only place the real failure (e.g. ffmpeg start) is visible; add a `resolver_route_report` tool/CLI command returning direct/yt-dlp/ffmpeg decisions for a track id (found by claude android-a2, 2026-12-11)
 - [android] pairing: the embedded shell redeems a single-use owner code from an init script; add a `local_session_bootstrap` tool for the trusted in-process host so reloads after session loss re-pair cleanly (found by claude android-a2, 2026-12-11)
 - [android] provider credentials: no Keystore-backed `CredentialStore`; the file store is plaintext (0600, backup disabled) → add a Keystore-wrapped store before any connector secret is saved on Android (found by codex review, 2026-12-11)
+- [android] helpers: no libfpcalc.so and no Keystore-backed credential store yet → build a small libav/chromaprint-based fpcalc CLI for arm64 and add a Keystore store before release (found by claude android-a2, 2026-12-11)
 
 ## Done
 
