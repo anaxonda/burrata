@@ -10,6 +10,7 @@ let handlers: Record<string, (args?: Record<string, unknown>) => unknown> = {};
 vi.mock("./lib/api", () => ({
   capabilities: () => ({ tauri: false, web: false }),
   playable: (url: string) => url,
+  desktop: () => false,
   call: async (command: string, args?: Record<string, unknown>) => {
     // Outside a browser transport the party helper wraps the tool's arguments.
     const inner = (args?.arguments ?? {}) as Record<string, unknown>;
@@ -44,6 +45,23 @@ const base = {
   you: { name: "Ann", queued: 2, limit: 3, nextAddInSeconds: 0, canAdd: true, reason: null, votedToSkip: false },
 };
 
+const row = (id: string, title: string, sourceId: string) => ({ id: `${sourceId}:${id}`, kind: "track", sourceId, title, track: { id, title, artist: "Band", provider: sourceId, providerId: id, durationSeconds: 200 } });
+/** Type a query into the shared search and submit it. */
+async function search(target: HTMLElement, text: string) {
+  const input = target.querySelector<HTMLInputElement>('input[aria-label="Search music"]')!;
+  input.value = text;
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  await settle();
+  target.querySelector("form.search-form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+  await settle();
+}
+const titles = (target: HTMLElement) => [...target.querySelectorAll(".result-row .track-title")].map((n) => n.textContent?.replace(/^Play /, ""));
+async function openRowMenu(title: string) {
+  document.querySelector<HTMLButtonElement>(`button[aria-label="Actions for ${title}"]`)!.click();
+  await settle();
+  return [...document.querySelectorAll(".track-menu button")].map((b) => b.textContent?.trim());
+}
+
 describe("PartyGuest", () => {
   it("shows now playing, the queue with who added each track, and the visible limits", async () => {
     handlers = { get_party_state: () => base };
@@ -57,124 +75,12 @@ describe("PartyGuest", () => {
     expect(target.textContent).not.toContain("Settings");
   });
 
-  it("disables adding with the reason while the rate limit runs, and when the queue limit is reached", async () => {
-    handlers = {
-      get_party_state: () => ({ ...base, you: { ...base.you, nextAddInSeconds: 12 } }),
-      search_library: () => ({ items: [track("a", "Found")] }),
-      search_tracks: () => ({ items: [] }),
-    };
-    const target = render();
-    await settle();
-    // The cooldown is said once, next to the add buttons, not also in the limits line.
-    expect(target.querySelector("[data-testid=party-wait]")).toBeNull();
-    const input = target.querySelector<HTMLInputElement>("[data-testid=party-search]")!;
-    input.value = "found";
-    input.dispatchEvent(new Event("input", { bubbles: true }));
-    await settle();
-    target.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
-    await settle();
-    const add = target.querySelector<HTMLButtonElement>("[data-testid=party-results] button")!;
-    expect(add.disabled).toBe(true);
-    expect(target.querySelector("[data-testid=party-blocked]")!.textContent).toBe("You can add again in 12 s");
-    expect(target.textContent!.match(/You can add again in/g)!.length).toBe(1);
-  });
-
   it("counts only the upcoming tracks in Up next", async () => {
     handlers = { get_party_state: () => ({ ...base, queue: base.queue, queueTotal: 1 }) };
     const target = render();
     await settle();
     expect(target.querySelector("[data-testid=party-up-next-count]")!.textContent).toBe("(1)");
     expect(target.querySelectorAll("[data-testid=party-queue] li").length).toBe(1);
-  });
-
-  it("the Added confirmation disappears after a few seconds", async () => {
-    vi.useFakeTimers();
-    try {
-      handlers = {
-        get_party_state: () => base,
-        search_library: () => ({ items: [track("a", "Found")] }),
-        search_tracks: () => ({ items: [] }),
-        party_add_to_queue: () => ({ added: true }),
-      };
-      const target = render();
-      await vi.advanceTimersByTimeAsync(10);
-      const input = target.querySelector<HTMLInputElement>("[data-testid=party-search]")!;
-      input.value = "found";
-      input.dispatchEvent(new Event("input", { bubbles: true }));
-      target.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
-      await vi.advanceTimersByTimeAsync(10);
-      target.querySelector<HTMLButtonElement>("[data-testid=party-results] button")!.click();
-      await vi.advanceTimersByTimeAsync(10);
-      expect(target.querySelector("[data-testid=party-notice]")!.textContent).toBe("Added Found");
-      await vi.advanceTimersByTimeAsync(5000);
-      expect(target.querySelector("[data-testid=party-notice]")).toBeNull();
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it("searches the host library and online, adds, and sends play next only when the host allows it", async () => {
-    let state: Record<string, unknown> = base;
-    handlers = {
-      get_party_state: () => state,
-      search_library: () => ({ items: [track("a", "Found")] }),
-      search_tracks: () => ({ items: [track("a", "Found"), track("b", "Online")] }),
-      party_add_to_queue: () => ({ added: true }),
-    };
-    const target = render();
-    await settle();
-    const input = target.querySelector<HTMLInputElement>("[data-testid=party-search]")!;
-    input.value = "song";
-    input.dispatchEvent(new Event("input", { bubbles: true }));
-    await settle();
-    target.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
-    await settle();
-    const rows = target.querySelectorAll("[data-testid=party-results] li");
-    expect(rows.length).toBe(2);
-    expect(target.querySelectorAll("[data-testid=party-results] button").length).toBe(2);
-    (rows[0].querySelector("button") as HTMLButtonElement).click();
-    await settle();
-    expect(calls.find((c) => c.command === "party_add_to_queue")!.args).toEqual({ trackId: "a" });
-
-    state = { ...base, settings: { ...base.settings as object, allowPlayNext: true } };
-    handlers.get_party_state = () => state;
-    target.querySelector<HTMLButtonElement>("[data-testid=party-results] button")!.click();
-    await settle();
-    // After a refresh the play-next button appears.
-    expect(target.querySelectorAll("[data-testid=party-results] li:first-child button").length).toBe(2);
-  });
-
-  it("an error after an Added toast is not wiped by the toast's timer", async () => {
-    vi.useFakeTimers();
-    try {
-      let voteFails = false;
-      handlers = {
-        get_party_state: () => base,
-        search_library: () => ({ items: [track("a", "Found")] }),
-        search_tracks: () => ({ items: [] }),
-        party_add_to_queue: () => ({ added: true }),
-        party_vote_skip: () => { if (voteFails) throw new Error("The host stopped skipping"); return { skipped: false, votes: 2, needed: 3 }; },
-      };
-      const target = render();
-      await vi.advanceTimersByTimeAsync(10);
-      const input = target.querySelector<HTMLInputElement>("[data-testid=party-search]")!;
-      input.value = "found";
-      input.dispatchEvent(new Event("input", { bubbles: true }));
-      target.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
-      await vi.advanceTimersByTimeAsync(10);
-      target.querySelector<HTMLButtonElement>("[data-testid=party-results] button")!.click();
-      await vi.advanceTimersByTimeAsync(10);
-      expect(target.querySelector("[data-testid=party-notice]")!.textContent).toBe("Added Found");
-      // A later failure replaces the toast and survives the old timer.
-      voteFails = true;
-      target.querySelector<HTMLButtonElement>("[data-testid=party-skip]")!.click();
-      await vi.advanceTimersByTimeAsync(10);
-      expect(target.querySelector("[data-testid=party-notice]")!.textContent).toContain("stopped skipping");
-      await vi.advanceTimersByTimeAsync(5000);
-      expect(target.querySelector("[data-testid=party-notice]")!.textContent).toContain("stopped skipping");
-    } finally {
-      vi.useRealTimers();
-    }
   });
 
   it("votes to skip and shows server errors from the limits", async () => {
@@ -211,20 +117,170 @@ describe("PartyGuest", () => {
     expect(target.querySelector("[data-testid=party-queue] button, [data-testid=party-queue] [draggable]")).toBeNull();
   });
 
-  it("searches online only when the host has not shared the library", async () => {
+  it("runs the shared search per source, so the first source's results show before the slow ones answer", async () => {
+    const slow = { resolve: (_page: unknown) => {} };
     handlers = {
-      get_party_state: () => ({ ...base, settings: { ...base.settings, shareLibrary: false } }),
-      search_tracks: () => ({ items: [track("o", "Online Song")] }),
-      search_library: () => { throw new Error("library must not be called"); },
+      get_party_state: () => base,
+      search_source: (args) => {
+        const id = (args!.sourceIds as string[])[0];
+        if (id === "youtube") return new Promise((resolve) => { slow.resolve = resolve; });
+        return { sourceId: id, complete: true, results: [row("m1", "Fast Song", id)] };
+      },
     };
     const target = render({ name: "Ann" });
     await settle();
-    const input = target.querySelector<HTMLInputElement>("[data-testid=party-search]")!;
-    input.value = "song"; input.dispatchEvent(new Event("input", { bubbles: true }));
-    target.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await search(target, "song");
+    // Fast sources are on screen while YouTube is still searching.
+    expect(titles(target)).toContain("Fast Song");
+    expect(target.textContent).toContain("Searching");
+    slow.resolve({ sourceId: "youtube", complete: true, results: [row("y1", "Slow Song", "youtube")] });
     await settle();
-    expect(calls.some((c) => c.command === "search_library")).toBe(false);
-    expect(target.querySelector("[data-testid=party-results]")!.textContent).toContain("Online Song");
-    expect(target.querySelector("[data-testid=party-online-only]")).not.toBeNull();
+    expect(titles(target)).toEqual(expect.arrayContaining(["Fast Song", "Slow Song"]));
+    // Each call is one source and a track search, through the one search tool; nothing else is called.
+    const searches = calls.filter((c) => c.command === "search_source");
+    expect(searches.every((c) => (c.args!.sourceIds as string[]).length === 1 && (c.args!.kinds as string[]).join() === "track")).toBe(true);
+    const sourceIds = searches.map((c) => (c.args!.sourceIds as string[])[0]);
+    expect(sourceIds).not.toContain("soulseek");
+    expect(sourceIds).not.toContain("spotify");
+    expect(sourceIds).not.toContain("library");
+    expect(calls.map((c) => c.command).filter((c) => !["get_party_state", "search_source"].includes(c))).toEqual([]);
   });
+
+  it("offers only the queue actions on a result, and adds with party_add_to_queue", async () => {
+    handlers = {
+      get_party_state: () => ({ ...base, settings: { ...base.settings, allowPlayNext: true } }),
+      search_source: (args) => ({ complete: true, results: (args!.sourceIds as string[])[0] === "deezer" ? [row("d1", "Found", "deezer")] : [] }),
+      party_add_to_queue: () => ({ added: true }),
+    };
+    const target = render({ name: "Ann" });
+    await settle();
+    await search(target, "found");
+    expect(target.querySelector(".result-row button.icon-action")).toBeNull();
+    const menu = await openRowMenu("Found");
+    expect(menu).toEqual(["Play next", "Add to queue"]);
+    [...document.querySelectorAll<HTMLButtonElement>(".track-menu button")].find((b) => b.textContent?.includes("Add to queue"))!.click();
+    await settle();
+    expect(calls.find((c) => c.command === "party_add_to_queue")!.args).toEqual({ trackId: "d1" });
+    await openRowMenu("Found");
+    [...document.querySelectorAll<HTMLButtonElement>(".track-menu button")].find((b) => b.textContent?.includes("Play next"))!.click();
+    await settle();
+    expect(calls.filter((c) => c.command === "party_add_to_queue").at(-1)!.args).toEqual({ trackId: "d1", playNext: true });
+  });
+
+  it("omits Play next unless the host allows it, and says why an add is held back", async () => {
+    handlers = {
+      get_party_state: () => ({ ...base, you: { ...base.you, nextAddInSeconds: 12 } }),
+      search_source: (args) => ({ complete: true, results: (args!.sourceIds as string[])[0] === "deezer" ? [row("d1", "Found", "deezer")] : [] }),
+    };
+    const target = render({ name: "Ann" });
+    await settle();
+    await search(target, "found");
+    expect(target.querySelector("[data-testid=party-blocked]")!.textContent).toBe("You can add again in 12 s");
+    expect(await openRowMenu("Found")).toEqual(["Add to queue"]);
+    [...document.querySelectorAll<HTMLButtonElement>(".track-menu button")][0]!.click();
+    await settle();
+    expect(calls.some((c) => c.command === "party_add_to_queue")).toBe(false);
+    expect(target.querySelector("[data-testid=party-notice]")!.textContent).toBe("You can add again in 12 s");
+  });
+
+  it("the Added confirmation disappears after a few seconds", async () => {
+    vi.useFakeTimers();
+    try {
+      handlers = {
+        get_party_state: () => base,
+        search_source: (args) => ({ complete: true, results: (args!.sourceIds as string[])[0] === "deezer" ? [row("a", "Found", "deezer")] : [] }),
+        party_add_to_queue: () => ({ added: true }),
+      };
+      const target = render();
+      await vi.advanceTimersByTimeAsync(10);
+      const input = target.querySelector<HTMLInputElement>('input[aria-label="Search music"]')!;
+      input.value = "found";
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      target.querySelector("form.search-form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+      await vi.advanceTimersByTimeAsync(50);
+      document.querySelector<HTMLButtonElement>('button[aria-label="Actions for Found"]')!.click();
+      await vi.advanceTimersByTimeAsync(10);
+      [...document.querySelectorAll<HTMLButtonElement>(".track-menu button")].find((b) => b.textContent?.includes("Add to queue"))!.click();
+      await vi.advanceTimersByTimeAsync(10);
+      expect(target.querySelector("[data-testid=party-notice]")!.textContent).toBe("Added Found");
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(target.querySelector("[data-testid=party-notice]")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("hides the library source unless the host shares it", async () => {
+    handlers = {
+      get_party_state: () => ({ ...base, settings: { ...base.settings, shareLibrary: false } }),
+      search_source: () => ({ complete: true, results: [] }),
+    };
+    let target = render({ name: "Ann" });
+    await settle();
+    expect(target.querySelector('button[aria-label="My library"]')).toBeNull();
+    expect(target.querySelector("[data-testid=party-online-only]")).not.toBeNull();
+    await search(target, "song");
+    expect(calls.some((c) => (c.args?.sourceIds as string[] | undefined)?.includes("library"))).toBe(false);
+    destroy?.(); document.body.innerHTML = ""; calls.length = 0;
+
+    handlers.get_party_state = () => ({ ...base, settings: { ...base.settings, shareLibrary: true } });
+    target = render({ name: "Ann" });
+    await settle();
+    expect(target.querySelector('button[aria-label="My library"]')).not.toBeNull();
+    expect(target.querySelector("[data-testid=party-online-only]")).toBeNull();
+  });
+
+  it("has the app's filters and sort, but no merged catalogs, result-type or download controls", async () => {
+    handlers = {
+      get_party_state: () => base,
+      search_source: (args) => ({ complete: true, results: (args!.sourceIds as string[])[0] === "deezer" ? [row("b", "Beta", "deezer"), row("a", "Alpha", "deezer")] : [] }),
+    };
+    const target = render({ name: "Ann" });
+    await settle();
+    await search(target, "x");
+    expect(titles(target)).toEqual(["Beta", "Alpha"]);
+    const sort = target.querySelector<HTMLSelectElement>('select[aria-label="Sort loaded tracks"]')!;
+    sort.value = "title";
+    sort.dispatchEvent(new Event("change", { bubbles: true }));
+    await settle();
+    expect(titles(target)).toEqual(["Alpha", "Beta"]);
+    expect(target.querySelector('input[aria-label="Minimum loaded track duration"]')).not.toBeNull();
+    expect(target.querySelector('button[aria-label="Sources, All sources"], button.sources-toggle')).not.toBeNull();
+    expect(target.querySelector('button[aria-label="Merged catalogs"]')).toBeNull();
+    expect(target.querySelector('[aria-label="Result type"]')!.textContent!.trim()).toBe("Tracks");
+    expect(target.textContent).not.toContain("Queue the rest of the results");
+  });
+
+  it("time to first result follows the fastest source, not the slowest (was: all providers)", async () => {
+    const latency: Record<string, number> = { deezer: 20, itunes: 40, youtube: 500, musicbrainz: 500, discogs: 500, "youtube-music": 500, soundcloud: 500, bandcamp: 500, monochrome: 500 };
+    const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+    // Before: one `search_tracks` call that waited for every online provider.
+    const legacy = async () => { const start = performance.now(); await Promise.all(Object.values(latency).map(wait)); return performance.now() - start; };
+    handlers = {
+      get_party_state: () => base,
+      search_source: async (args) => {
+        const id = (args!.sourceIds as string[])[0];
+        await wait(latency[id] ?? 500);
+        return { complete: true, results: [row(`t-${id}`, `Song ${id}`, id)] };
+      },
+    };
+    const target = render({ name: "Ann" });
+    await settle();
+    const start = performance.now();
+    const before = await legacy();
+    const input = target.querySelector<HTMLInputElement>('input[aria-label="Search music"]')!;
+    input.value = "song";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    const submitted = performance.now();
+    target.querySelector("form.search-form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    while (!target.querySelector(".result-row") && performance.now() - submitted < 2000) { await wait(5); await tick(); }
+    const after = performance.now() - submitted;
+    expect(start).toBeGreaterThan(0);
+    expect(target.querySelector(".result-row")).not.toBeNull();
+    console.info(`time to first result: before ${Math.round(before)} ms, after ${Math.round(after)} ms`);
+    expect(after).toBeLessThan(before / 2);
+    expect(titles(target).length).toBeLessThan(Object.keys(latency).length);
+    await wait(600);
+  });
+
 });

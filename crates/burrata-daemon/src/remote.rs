@@ -936,6 +936,7 @@ mod tests {
         "search_albums",
         "search_artists",
         "search_library",
+        "search_source",
         "search_tracks",
         "ui_list_library_entities",
         "ui_list_tracks_page",
