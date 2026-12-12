@@ -581,7 +581,9 @@
   .directory-browser :global(.playlist-selection-actions button) { box-sizing:border-box; height:34px; min-height:34px; padding:6px 8px; font-size:12px; }
   .directory-load-more { display:flex; justify-content:center; padding:8px; }
   .directory-empty,.directory-empty-state,.directory-loading,.directory-error,.directory-scan-note { margin:4px 0; color:var(--muted); }
-  .directory-empty-state { display:flex; align-items:center; justify-content:center; gap:12px; padding:28px 12px; }
+  .directory-empty-state { display:flex; flex-direction:column; align-items:center; justify-content:center; gap:12px; padding:28px 12px; text-align:center; }
+  .directory-add-path { display:flex; flex-wrap:wrap; align-items:center; justify-content:center; gap:8px; max-width:100%; }
+  .directory-add-path input { flex:1 1 200px; min-width:0; min-height:34px; }
   .directory-error { color:var(--danger); }.directory-scan-note { color:var(--muted); }
   .directory-scan-status { display:flex; justify-content:space-between; align-items:center; gap:10px; padding:8px 10px; background:var(--raised); border-radius:6px; font-size:.85rem; }
   @container folder-pane (max-width:600px) {
