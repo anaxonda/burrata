@@ -18,6 +18,12 @@ pub const KIND_PLAYLIST: &str = "playlist";
 pub const KIND_ENTRY: &str = "playlist_entry";
 pub const KIND_SAVED_ENTITY: &str = "saved_entity";
 pub const KIND_RADIO: &str = "radio_station";
+/// Play history events (a domain registered by the engine layer).
+pub const KIND_HISTORY: &str = "play_history";
+/// A saved (library) track from a provider; local files are not synced.
+pub const KIND_SAVED_TRACK: &str = "saved_track";
+/// Grant of a link to a hub for a new member (sealed to that member).
+pub const KIND_GRANT: &str = "link_grant";
 /// A device's public record: name, sync public key, hub flag, whether it wants connections.
 pub const KIND_DEVICE: &str = "device";
 /// A connection secret sealed to one recipient device (ciphertext only).
@@ -35,7 +41,7 @@ pub const ALL_CATEGORIES: [&str; 4] = [
 ];
 /// Deleted records stay recoverable (and are not purged) for this long.
 pub const TRASH_DAYS: i64 = 30;
-pub const LIBRARY_KINDS: [&str; 7] = [
+pub const LIBRARY_KINDS: [&str; 8] = [
     KIND_SETTING,
     KIND_BOOKMARK,
     KIND_NOTE,
@@ -43,6 +49,7 @@ pub const LIBRARY_KINDS: [&str; 7] = [
     KIND_ENTRY,
     KIND_SAVED_ENTITY,
     KIND_RADIO,
+    KIND_SAVED_TRACK,
 ];
 pub const MAX_KEY_BYTES: usize = 512;
 pub const MAX_PAYLOAD_BYTES: usize = 256 * 1024;
@@ -240,6 +247,7 @@ fn canonical(value: &Value) -> Value {
 fn fingerprint(kind: &str, payload: &Value) -> String {
     let basis = match kind {
         KIND_ENTRY => json!({"track": payload["trackId"], "pos": payload["pos"]}),
+        KIND_SAVED_TRACK => json!({"track": payload["trackId"]}),
         KIND_BOOKMARK | KIND_NOTE => {
             let mut p = payload.clone();
             if let Some(map) = p.as_object_mut() {
@@ -253,8 +261,25 @@ fn fingerprint(kind: &str, payload: &Value) -> String {
     canonical(&basis).to_string()
 }
 
+pub fn valid_kind_name(kind: &str) -> bool {
+    valid_kind(kind)
+}
+
 fn valid_kind(kind: &str) -> bool {
-    LIBRARY_KINDS.contains(&kind) || kind == KIND_DEVICE || kind == KIND_SEALED
+    if kind == KIND_HISTORY {
+        return true;
+    }
+    LIBRARY_KINDS.contains(&kind) || kind == KIND_DEVICE || kind == KIND_SEALED || kind == KIND_GRANT
+}
+
+/// A record kind owned by a crate above the store (play history).
+pub trait SyncDomain: Send + Sync {
+    fn kind(&self) -> &'static str;
+    fn category(&self) -> &'static str;
+    /// Everything that currently exists, by record key.
+    fn snapshot(&self) -> std::result::Result<Vec<(String, Value)>, String>;
+    /// Write the winning state of one record.
+    fn apply(&self, key: &str, deleted: bool, payload: &Value) -> std::result::Result<(), String>;
 }
 
 /// The category a link must include for this kind to travel. Device records
@@ -262,7 +287,8 @@ fn valid_kind(kind: &str) -> bool {
 pub fn kind_allowed(kind: &str, categories: &[String]) -> bool {
     let has = |c: &str| categories.iter().any(|x| x == c);
     match kind {
-        KIND_DEVICE => !categories.is_empty(),
+        KIND_DEVICE | KIND_GRANT => !categories.is_empty(),
+        KIND_HISTORY => has(CATEGORY_HISTORY),
         KIND_SEALED => has(CATEGORY_CONNECTIONS),
         KIND_SETTING => has(CATEGORY_SETTINGS),
         _ => has(CATEGORY_LIBRARY),
@@ -1081,6 +1107,33 @@ impl Store {
                 );
             }
         }
+        // saved single tracks (provider tracks only; files stay on their device)
+        snap.kinds.insert(KIND_SAVED_TRACK);
+        let saved_ids: Vec<String> = {
+            let conn = self.lock_read_connection()?;
+            let mut stmt = conn
+                .prepare("SELECT id FROM catalog_listings WHERE in_library=1 AND id=recording_id AND provider!='local' ORDER BY id")
+                .map_err(err)?;
+            let rows = stmt.query_map([], |r| r.get::<_, String>(0)).map_err(err)?;
+            rows.collect::<std::result::Result<Vec<_>, _>>().map_err(err)?
+        };
+        for id in saved_ids {
+            if let Some(track) = self.get_track(&id)? {
+                snap.put(
+                    KIND_SAVED_TRACK,
+                    id.clone(),
+                    json!({"trackId": id, "track": serde_json::to_value(&track).map_err(err)?}),
+                );
+            }
+        }
+        // domains owned by higher layers (play history)
+        let domains: Vec<Arc<dyn SyncDomain>> = self.sync_domains.lock().map_err(err)?.clone();
+        for domain in domains {
+            snap.kinds.insert(domain.kind());
+            for (key, payload) in domain.snapshot()? {
+                snap.put(domain.kind(), key, payload);
+            }
+        }
         self.snapshot_playlists(&mut snap)?;
         self.snapshot_notes(&mut snap)?;
         Ok(snap)
@@ -1254,6 +1307,15 @@ impl Store {
         for (_, key, dead, payload) in of(KIND_BOOKMARK) {
             self.apply_bookmark(key, *dead, payload)?;
         }
+        for (_, key, dead, payload) in of(KIND_SAVED_TRACK) {
+            self.apply_saved_track(key, *dead, payload)?;
+        }
+        let domains: Vec<Arc<dyn SyncDomain>> = self.sync_domains.lock().map_err(err)?.clone();
+        for domain in domains {
+            for (_, key, dead, payload) in of(domain.kind()) {
+                domain.apply(key, *dead, payload)?;
+            }
+        }
         for (_, key, dead, payload) in of(KIND_RADIO) {
             self.apply_radio(key, *dead, payload)?;
         }
@@ -1354,6 +1416,38 @@ impl Store {
             ],
         )
         .map_err(err)?;
+        Ok(())
+    }
+
+    /// Register a record kind owned by a higher layer (play history).
+    pub fn register_sync_domain(&self, domain: Arc<dyn SyncDomain>) -> Result<()> {
+        let mut domains = self.sync_domains.lock().map_err(err)?;
+        domains.retain(|d| d.kind() != domain.kind());
+        domains.push(domain);
+        Ok(())
+    }
+
+    fn apply_saved_track(&self, id: &str, dead: bool, p: &Value) -> Result<()> {
+        if !dead {
+            let Ok(track) = serde_json::from_value::<Track>(p["track"].clone()) else {
+                return Ok(());
+            };
+            if track.provider == "local" {
+                return Ok(());
+            }
+            self.save_library_tracks(&[track])?;
+            return Ok(());
+        }
+        // Never un-save something still in a playlist, favourited or backed by a file here.
+        self.lock_connection()?
+            .execute(
+                "UPDATE catalog_listings SET in_library=0 WHERE id=?1
+                 AND NOT EXISTS(SELECT 1 FROM local_assets a WHERE a.recording_id=catalog_listings.recording_id)
+                 AND NOT EXISTS(SELECT 1 FROM collection_members m WHERE m.recording_id=catalog_listings.recording_id)
+                 AND NOT EXISTS(SELECT 1 FROM recordings r WHERE r.id=catalog_listings.recording_id AND r.favorite=1)",
+                [id],
+            )
+            .map_err(err)?;
         Ok(())
     }
 
@@ -2126,5 +2220,65 @@ mod tests {
         assert!(a.sync_device_removed("dev-x").unwrap());
         push(&a, &b);
         assert!(b.sync_device_removed("dev-x").unwrap());
+    }
+
+    #[test]
+    fn saved_tracks_sync_and_a_removal_is_held_back_while_a_playlist_uses_the_track() {
+        let (_da, a) = open();
+        let (_db, b) = open();
+        a.save_library_tracks(&[track("s1"), track("s2")]).unwrap();
+        settle(&a, &b);
+        let has = |s: &Store, id: &str| s.recording_is_in_library(&format!("fixture:{id}")).unwrap();
+        assert!(has(&b, "s1") && has(&b, "s2"));
+        // b puts s2 in a playlist; a un-saves both: only s1 goes away on b.
+        let pid = b.create_collection("Keep").unwrap().id;
+        b.replace_playlist_entries(&pid, &[track("s2")]).unwrap();
+        {
+            let conn = a.lock_connection().unwrap();
+            conn.execute("UPDATE catalog_listings SET in_library=0 WHERE id IN ('fixture:s1','fixture:s2')", []).unwrap();
+        }
+        settle(&a, &b);
+        assert!(!has(&b, "s1"));
+        assert!(has(&b, "s2"));
+    }
+
+    struct Words(std::sync::Mutex<BTreeMap<String, Value>>);
+    impl SyncDomain for Words {
+        fn kind(&self) -> &'static str {
+            KIND_HISTORY
+        }
+        fn category(&self) -> &'static str {
+            CATEGORY_HISTORY
+        }
+        fn snapshot(&self) -> std::result::Result<Vec<(String, Value)>, String> {
+            Ok(self.0.lock().unwrap().iter().map(|(k, v)| (k.clone(), v.clone())).collect())
+        }
+        fn apply(&self, key: &str, deleted: bool, payload: &Value) -> std::result::Result<(), String> {
+            let mut map = self.0.lock().unwrap();
+            if deleted {
+                map.remove(key);
+            } else {
+                map.insert(key.to_owned(), payload.clone());
+            }
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_registered_domain_syncs_and_follows_its_category() {
+        let (_da, a) = open();
+        let (_db, b) = open();
+        let da = Arc::new(Words(Default::default()));
+        let db = Arc::new(Words(Default::default()));
+        a.register_sync_domain(da.clone()).unwrap();
+        b.register_sync_domain(db.clone()).unwrap();
+        da.0.lock().unwrap().insert("e1".into(), json!({"playedAt":"x"}));
+        db.0.lock().unwrap().insert("e2".into(), json!({"playedAt":"y"}));
+        settle(&a, &b);
+        assert!(da.0.lock().unwrap().contains_key("e2") && db.0.lock().unwrap().contains_key("e1"));
+        // A link without the history category carries none of it.
+        let library_only = vec![CATEGORY_LIBRARY.to_string()];
+        let (ops, _) = a.sync_ops_for(&BTreeMap::new(), &library_only, 100).unwrap();
+        assert!(!ops.iter().any(|o| o.kind == KIND_HISTORY));
     }
 }

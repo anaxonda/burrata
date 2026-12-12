@@ -954,7 +954,7 @@ data commands (read-only):
           [--sort newest|oldest|FIELD[:dir]] [--availability all|downloaded|not-downloaded]
           [--min-duration S] [--max-duration S]
   radio | radio search <q> [--country C] [--tag T] | radio info <id>
-  sync status | sync start <device> [--categories library,history,settings,connections] [--dry-run] | sync accept|decline [device] | sync confirm <device> <code> | sync now | sync stop <device> | sync remove <device> | sync restore <kind> <key> | sync use-connections <provider>...
+  sync status | sync pair <address> <code> [--fingerprint SHA256:..] | sync start <device> [--categories library,history,settings,connections] [--dry-run] | sync accept|decline [device] | sync confirm <device> <code> | sync now | sync stop <device> | sync remove <device> | sync restore <kind> <key> | sync use-connections <provider>...
   downloads                   download jobs
   settings get [key]          app settings (host paths hidden), or one setting
   note list [TEXT] [--kind artist|album|track|playlist|playlist_entry]   (also: notes)
@@ -3036,6 +3036,17 @@ fn parse_sync(rest: &[String]) -> Result<Action, String> {
                 return Err("sync confirm needs a device name and the code".into());
             };
             step("confirm", json!({"peer": peer, "code": code}))
+        }
+        Some("pair") => {
+            let o = parse_opts(tail, &["--fingerprint"], &[])?;
+            let (Some(address), Some(code)) = (o.pos.first(), o.pos.get(1)) else {
+                return Err("sync pair needs the other device's address and its pairing code".into());
+            };
+            let mut extra = json!({"address": address, "code": code});
+            if let Some(fp) = o.val("--fingerprint") {
+                extra["fingerprint"] = json!(fp);
+            }
+            step("pairPeer", extra)
         }
         Some("now") => step("syncNow", json!({})),
         Some("remove") => {

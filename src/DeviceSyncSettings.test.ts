@@ -166,3 +166,28 @@ describe("Sync with another device settings", () => {
     expect(target.querySelector("[data-testid=connection-outcomes]")?.textContent).toContain("new key");
   });
 });
+
+describe("pairing another device", () => {
+  it("redeems the address and code through the pairPeer action and clears the form", async () => {
+    handlers = {
+      get_device_sync_status: () => base,
+      start_device_sync: () => ({ peer: "p1" }),
+    };
+    const target = render();
+    await settle();
+    buttons(target).find((b) => b.textContent === "Pair another device")!.click();
+    await tick();
+    const address = target.querySelector<HTMLInputElement>('input[aria-label="Other device address"]')!;
+    const code = target.querySelector<HTMLInputElement>('input[aria-label="Pairing code"]')!;
+    address.value = "https://192.168.1.5:7878";
+    address.dispatchEvent(new Event("input", { bubbles: true }));
+    code.value = "ABCD-EFGH";
+    code.dispatchEvent(new Event("input", { bubbles: true }));
+    await tick();
+    buttons(target).find((b) => b.textContent === "Pair")!.click();
+    await settle();
+    const sent = calls.find((c) => c.command === "start_device_sync");
+    expect(sent?.args).toEqual({ action: "pairPeer", address: "https://192.168.1.5:7878", code: "ABCD-EFGH" });
+    expect(target.querySelector('input[aria-label="Pairing code"]')).toBeNull();
+  });
+});

@@ -1,11 +1,13 @@
 //! Paired devices this daemon can dial for device sync, and the sync private
-//! key. Tokens and the key live in owner-only files under `DATA_DIR/secrets/`
-//! (the headless equivalent of the desktop keyring / Android Keystore); the
-//! address list holds no secret. Nothing here is printed or logged.
+//! key. Tokens and the key live in the daemon's credential store (the OS
+//! keyring on the desktop, the Keystore-encrypted store on Android, the
+//! encrypted file on a headless server); the address list holds no secret.
+//! Nothing here is printed or logged, and no secret is a plaintext file.
 use burrata_remote::{Connection, Fingerprint};
 use burrata_service::device_sync::{DirPeer, PeerDirectory, SecretStore};
 use serde::{Deserialize, Serialize};
-use std::{path::PathBuf, sync::Mutex};
+use burrata_providers::connections::CredentialStore;
+use std::{path::PathBuf, sync::{Arc, Mutex}};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Entry {
@@ -15,15 +17,17 @@ struct Entry {
     fingerprint: Option<String>,
 }
 
-pub struct FilePeerDirectory {
+pub struct StoredPeerDirectory {
     data_dir: PathBuf,
+    creds: Arc<dyn CredentialStore>,
     write: Mutex<()>,
 }
 
-impl FilePeerDirectory {
-    pub fn open(data_dir: &std::path::Path) -> Self {
+impl StoredPeerDirectory {
+    pub fn new(data_dir: &std::path::Path, creds: Arc<dyn CredentialStore>) -> Self {
         Self {
             data_dir: data_dir.to_path_buf(),
+            creds,
             write: Mutex::new(()),
         }
     }
@@ -35,9 +39,10 @@ impl FilePeerDirectory {
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or_default()
     }
+}
 
-    /// Remember a device paired as a client of it (an owner-tier token).
-    pub fn add(
+impl PeerDirectory for StoredPeerDirectory {
+    fn add(
         &self,
         name: &str,
         address: &str,
@@ -45,7 +50,7 @@ impl FilePeerDirectory {
         token: &str,
     ) -> Result<String, String> {
         let id = uuid::Uuid::new_v4().simple().to_string();
-        crate::secrets::write_secret(&self.data_dir, &format!("sync-peer-{id}"), token.as_bytes())?;
+        self.creds.set(&format!("sync-peer:{id}"), token)?;
         let _guard = self.write.lock().map_err(|_| "busy".to_string())?;
         let mut entries = self.entries();
         entries.push(Entry {
@@ -61,9 +66,7 @@ impl FilePeerDirectory {
         .map_err(|e| e.to_string())?;
         Ok(id)
     }
-}
 
-impl PeerDirectory for FilePeerDirectory {
     fn list(&self) -> Vec<DirPeer> {
         self.entries()
             .iter()
@@ -76,11 +79,7 @@ impl PeerDirectory for FilePeerDirectory {
 
     fn connection(&self, id: &str) -> Option<Connection> {
         let entry = self.entries().into_iter().find(|e| e.id == id)?;
-        let token = String::from_utf8(crate::secrets::read_secret(
-            &self.data_dir,
-            &format!("sync-peer-{id}"),
-        )?)
-        .ok()?;
+        let token = self.creds.get(&format!("sync-peer:{id}")).ok()??;
         Some(Connection {
             address: entry.address,
             fingerprint: entry.fingerprint.and_then(|f| Fingerprint::parse(&f).ok()),
@@ -89,14 +88,24 @@ impl PeerDirectory for FilePeerDirectory {
     }
 }
 
-/// The sync private key as an owner-only file.
-pub struct FileSecrets(pub PathBuf);
+/// The sync private key in the credential store.
+pub struct CredentialSecrets(pub Arc<dyn CredentialStore>);
 
-impl SecretStore for FileSecrets {
+impl SecretStore for CredentialSecrets {
     fn get(&self, name: &str) -> Option<String> {
-        String::from_utf8(crate::secrets::read_secret(&self.0, name)?).ok()
+        self.0.get(&format!("device-sync:{name}")).ok().flatten()
     }
     fn set(&self, name: &str, value: &str) -> Result<(), String> {
-        crate::secrets::write_secret(&self.0, name, value.as_bytes())
+        self.0.set(&format!("device-sync:{name}"), value)
+    }
+}
+
+/// Lets a hub vouch a new member in: mints an owner-tier device token.
+pub struct OwnerMinter(pub Arc<crate::tokens::TokenStore>);
+
+impl burrata_service::device_sync::TokenMinter for OwnerMinter {
+    fn mint_owner(&self, name: &str) -> Result<(String, String), String> {
+        let (info, token) = self.0.create(name, crate::tokens::Tier::Manage)?;
+        Ok((info.id, token))
     }
 }

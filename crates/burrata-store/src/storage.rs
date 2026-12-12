@@ -264,6 +264,8 @@ pub struct Store {
     connection: Mutex<Connection>,
     read_connections: Vec<Mutex<Connection>>,
     next_reader: AtomicU64,
+    /// Extra device-sync record kinds owned by crates above the store (play history).
+    sync_domains: Mutex<Vec<Arc<dyn device_sync::SyncDomain>>>,
     library_barrier: LibraryWriteBarrier,
     connection_metrics_enabled: bool,
     connection_wait_metrics: ConnectionWaitMetrics,
@@ -1879,6 +1881,7 @@ impl Store {
             connection: Mutex::new(conn),
             read_connections,
             next_reader: AtomicU64::new(0),
+            sync_domains: Mutex::new(Vec::new()),
             library_barrier: Arc::new(RwLock::new(())),
             connection_metrics_enabled: db_wait_metrics_enabled(),
             connection_wait_metrics: ConnectionWaitMetrics::default(),

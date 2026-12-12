@@ -581,8 +581,11 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
     ));
     let device_sync = burrata_service::device_sync::DeviceSyncService::new(
         store.clone(),
-        Arc::new(sync_peers::FilePeerDirectory::open(&data_dir)),
-        Arc::new(sync_peers::FileSecrets(data_dir.clone())),
+        Arc::new(sync_peers::StoredPeerDirectory::new(
+            &data_dir,
+            credentials.clone(),
+        )),
+        Arc::new(sync_peers::CredentialSecrets(credentials.clone())),
         Arc::new(
             burrata_service::device_sync::connections::BuiltinConnections {
                 store: store.clone(),
@@ -595,6 +598,7 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         }),
         config.sync_hub.unwrap_or(!config.share_toggle),
     );
+    let _ = store.register_sync_domain(Arc::new(burrata_engine::playback_history::HistorySync(history.clone())));
     let sync_task = device_sync.spawn();
     let ctx = ServiceCtx {
         store,
@@ -644,6 +648,7 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
     let service = DaemonService::new(ctx, bus.clone(), &data_dir);
     let tokens = discovery::load_or_create_tokens(&data_dir);
     let devices = Arc::new(tokens::TokenStore::open(&data_dir)?);
+    device_sync.set_token_minter(Arc::new(sync_peers::OwnerMinter(devices.clone())));
     let ui_dir = config
         .web_ui
         .clone()

@@ -2,12 +2,12 @@
 //! sealed connection secrets, group removal, unlink.
 use burrata_core::models::Track;
 use burrata_daemon::{
-    start, sync_peers::FilePeerDirectory, tokens::Tier, DaemonConfig, RunningDaemon,
+    start, sync_peers::StoredPeerDirectory, tokens::Tier, DaemonConfig, RunningDaemon,
 };
 use burrata_providers::connections::CredentialStore;
 use burrata_service::device_sync::{
     connections::{jellyfin_create_key, BuiltinConnections, ConnItem, ConnectionsHost, SignInHost},
-    DeviceSyncService,
+    DeviceSyncService, PeerDirectory,
 };
 use serde_json::{json, Value};
 use std::{
@@ -71,7 +71,7 @@ impl Node {
             "https://127.0.0.1:{}",
             server.daemon.network_addr.unwrap().port()
         );
-        FilePeerDirectory::open(self.dir.path())
+        StoredPeerDirectory::new(self.dir.path(), self.keyring.clone())
             .add(
                 &server.name,
                 &address,
@@ -475,9 +475,9 @@ impl SignInHost for FakeSignIns {
     fn has(&self, p: &str) -> bool {
         self.stored.lock().unwrap().iter().any(|i| i.provider == p)
     }
-    fn store(&self, item: ConnItem) -> Result<(), String> {
+    fn store(&self, item: ConnItem) -> burrata_service::BoxFuture<'_, Result<(), String>> {
         self.stored.lock().unwrap().push(item);
-        Ok(())
+        Box::pin(async { Ok(()) })
     }
 }
 
@@ -646,4 +646,35 @@ async fn unlinking_stops_sync_deletes_nothing_and_removal_cuts_a_device_off_ever
         .get_note("artist", "name:after-removal")
         .unwrap()
         .is_none());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_member_that_joined_through_another_member_still_reaches_the_hub() {
+    let (desktop, phone, hub) = (
+        node("Desktop", false).await,
+        node("Phone", false).await,
+        node("Home server", true).await,
+    );
+    desktop.pair_to(&hub, Tier::Manage);
+    join(&desktop, &hub, all()).await;
+    // The phone only ever pairs with the desktop, never with the hub.
+    phone.pair_to(&desktop, Tier::Manage);
+    join(&phone, &desktop, all()).await;
+    assert_eq!(peer_state(&phone, "Home server"), "active");
+    assert_eq!(peer_state(&hub, "Phone"), "active");
+    assert_eq!(
+        phone.store().sync_group_id().unwrap(),
+        hub.store().sync_group_id().unwrap()
+    );
+    // With the desktop gone, an edit on the phone still reaches the hub.
+    desktop.daemon.shutdown().await;
+    phone
+        .store()
+        .set_note("artist", "name:z", "Z", "via the hub", None)
+        .unwrap();
+    phone.sync().sync_now(None).await.unwrap();
+    assert_eq!(
+        hub.store().get_note("artist", "name:z").unwrap().unwrap().body,
+        "via the hub"
+    );
 }

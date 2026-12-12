@@ -10445,6 +10445,26 @@ pub fn run() {
             acquisition.set_app_service_once(Arc::new(acquisition_host::SubsonicService(subsonic.clone())));
             let jellyfin = subsonic::Service::new_for(store.clone(), &dir, subsonic::Protocol::Jellyfin);
             acquisition.set_app_service_once(Arc::new(acquisition_host::JellyfinService(jellyfin.clone())));
+            {
+                // Device sync: the same service as the headless server. Only the
+                // key/token storage (OS keyring) and the app sign-ins are app-side.
+                let credentials = burrata_providers::connections::os_credential_store();
+                let sync_name = std::env::var("HOSTNAME").ok().filter(|name| !name.is_empty()).unwrap_or_else(|| "Burrata desktop".into());
+                let device_sync = burrata_service::device_sync::DeviceSyncService::new(
+                    store.clone(),
+                    Arc::new(burrata_daemon::sync_peers::StoredPeerDirectory::new(&dir, credentials.clone())),
+                    Arc::new(burrata_daemon::sync_peers::CredentialSecrets(credentials)),
+                    Arc::new(burrata_service::device_sync::connections::BuiltinConnections {
+                        store: store.clone(),
+                        manager: connections.clone(),
+                        sign_ins: Some(Arc::new(subsonic::DesktopSignIns { subsonic: subsonic.clone(), jellyfin: jellyfin.clone() })),
+                    }),
+                    sync_name,
+                    false,
+                );
+                { let sync = device_sync.clone(); tauri::async_runtime::block_on(async move { let _ = sync.spawn(); }); }
+                automation.set_device_sync(device_sync);
+            }
             let webview_audio_transport = webview_audio_transport::WebviewAudioTransport::new();
             let webview_audio_transcoder = webview_audio_transcode::WebviewAudioTranscoder::new();
             #[cfg(target_os = "linux")]

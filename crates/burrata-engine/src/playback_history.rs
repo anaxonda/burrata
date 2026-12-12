@@ -256,6 +256,57 @@ impl PlaybackHistory {
             .map_err(|e| e.to_string())?;
         Ok((connection.total_changes(), external))
     }
+    /// Every play as `(session id, payload)` for device sync.
+    pub fn sync_export(&self) -> Result<Vec<(String, Value)>, String> {
+        let connection = self.lock_connection()?;
+        let mut statement = connection
+            .prepare("SELECT session_id, played_at, provider, track_json, chapter_json FROM playback_history")
+            .map_err(|e| e.to_string())?;
+        let rows = statement
+            .query_map([], |row| {
+                let track: String = row.get(3)?;
+                let chapter: Option<String> = row.get(4)?;
+                Ok((
+                    row.get::<_, String>(0)?,
+                    serde_json::json!({
+                        "playedAt": row.get::<_, String>(1)?,
+                        "provider": row.get::<_, String>(2)?,
+                        "track": serde_json::from_str::<Value>(&track).unwrap_or(Value::Null),
+                        "chapter": chapter.and_then(|c| serde_json::from_str::<Value>(&c).ok()),
+                    }),
+                ))
+            })
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+    }
+
+    /// Insert or remove one synced play. Existing sessions are left as they are.
+    pub fn sync_apply(&self, session_id: &str, deleted: bool, payload: &Value) -> Result<(), String> {
+        let connection = self.lock_connection()?;
+        if deleted {
+            connection
+                .execute("DELETE FROM playback_history WHERE session_id = ?1", [session_id])
+                .map_err(|e| e.to_string())?;
+            return Ok(());
+        }
+        if payload["track"].is_null() {
+            return Ok(());
+        }
+        connection
+            .execute(
+                "INSERT OR IGNORE INTO playback_history(session_id, played_at, provider, track_json, chapter_json) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![
+                    session_id,
+                    payload["playedAt"].as_str().unwrap_or_default(),
+                    payload["provider"].as_str().unwrap_or_default(),
+                    payload["track"].to_string(),
+                    payload["chapter"].as_object().map(|_| payload["chapter"].to_string()),
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
     pub fn record(
         &self,
         session_id: &str,
@@ -2260,5 +2311,23 @@ mod tests {
                 .play_count,
             2
         );
+    }
+}
+
+/// Play history as a device-sync record kind: one record per session id.
+pub struct HistorySync(pub Arc<PlaybackHistory>);
+
+impl burrata_store::storage::device_sync::SyncDomain for HistorySync {
+    fn kind(&self) -> &'static str {
+        burrata_store::storage::device_sync::KIND_HISTORY
+    }
+    fn category(&self) -> &'static str {
+        burrata_store::storage::device_sync::CATEGORY_HISTORY
+    }
+    fn snapshot(&self) -> Result<Vec<(String, Value)>, String> {
+        self.0.sync_export()
+    }
+    fn apply(&self, key: &str, deleted: bool, payload: &Value) -> Result<(), String> {
+        self.0.sync_apply(key, deleted, payload)
     }
 }

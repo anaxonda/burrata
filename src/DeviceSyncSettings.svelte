@@ -18,6 +18,10 @@
   let settings = $state(true);
   let connections = $state(true);
   let codes = $state<Record<string, string>>({});
+  // Pair another device that is not in the list yet (its address and one-time code).
+  let pairing = $state(false);
+  let pairAddress = $state("");
+  let pairCode = $state("");
 
   const message = (failure: unknown, fallback: string) =>
     typeof failure === "string" ? failure : failure instanceof Error ? failure.message : fallback;
@@ -57,6 +61,11 @@
       busy = false;
       await refresh();
     }
+  }
+
+  async function pair(): Promise<void> {
+    await run({ action: "pairPeer", address: pairAddress.trim(), code: pairCode.trim() });
+    if (!error) { pairing = false; pairAddress = ""; pairCode = ""; }
   }
 
   const request = () => picking && run({ action: "request", peer: picking.peer, categories: chosen });
@@ -149,6 +158,17 @@
         </button>
       {/each}
     </div>
+  {/if}
+  {#if pairing}
+    <div class="sync-pair" role="group" aria-label="Pair another device">
+      <p class="settings-group-hint">On the other device choose Share on network, then create an owner pairing code, and enter its address and code here.</p>
+      <input aria-label="Other device address" placeholder="https://192.168.1.5:7878" bind:value={pairAddress} autocomplete="off" spellcheck="false" />
+      <input aria-label="Pairing code" placeholder="Pairing code" bind:value={pairCode} autocomplete="off" spellcheck="false" />
+      <button type="button" disabled={busy || !pairAddress.trim() || !pairCode.trim()} onclick={() => void pair()}>Pair</button>
+      <button type="button" onclick={() => (pairing = false)}>Cancel</button>
+    </div>
+  {:else}
+    <button type="button" onclick={() => (pairing = true)}>Pair another device</button>
   {/if}
   {#if error}<p class="settings-error" role="alert">{error}</p>{/if}
 </section>

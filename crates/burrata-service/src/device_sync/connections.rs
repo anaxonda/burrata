@@ -70,7 +70,8 @@ impl ConnectionsHost for NoConnections {
 pub trait SignInHost: Send + Sync {
     fn export(&self) -> Vec<ConnItem>;
     fn has(&self, provider: &str) -> bool;
-    fn store(&self, item: ConnItem) -> Result<(), String>;
+    /// Sign in on this device with the item (may call the server).
+    fn store(&self, item: ConnItem) -> BoxFuture<'_, Result<(), String>>;
 }
 
 const KEYED: [&str; 4] = ["slskd", "discogs", "lastfm", "acoustid"];
@@ -232,7 +233,7 @@ impl ConnectionsHost for BuiltinConnections {
                     }
                     let mut item = item;
                     let mut outcome = "copied";
-                    if item.provider == "jellyfin" {
+                    if item.provider == "jellyfin" && item.settings["secretKind"] != "password" {
                         if let Some(endpoint) = item.settings["endpoint"].as_str() {
                             match jellyfin_create_key(endpoint, &item.secret, &device).await {
                                 Ok(key) => {
@@ -246,7 +247,7 @@ impl ConnectionsHost for BuiltinConnections {
                         // Navidrome cannot mint a second credential from a token alone.
                         outcome = "copied-with-note";
                     }
-                    match host.store(item) {
+                    match host.store(item).await {
                         Ok(()) => outcome.into(),
                         Err(_) => "failed".into(),
                     }

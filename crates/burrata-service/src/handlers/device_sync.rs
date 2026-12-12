@@ -69,6 +69,24 @@ pub(super) fn call<'a>(
                     "restore" => {
                         service.restore(&str_arg(&a, "kind", 32)?, &str_arg(&a, "key", 512)?)
                     }
+                    "pairPeer" => {
+                        let mut addresses = Vec::new();
+                        if let Some(list) = a.get("addresses").and_then(Value::as_array) {
+                            addresses.extend(list.iter().filter_map(Value::as_str).map(str::to_owned));
+                        }
+                        if let Some(one) = optional_str_arg(&a, "address", 256)? {
+                            addresses.push(one);
+                        }
+                        addresses.truncate(8);
+                        service
+                            .pair_peer(
+                                &addresses,
+                                &str_arg(&a, "code", 64)?,
+                                optional_str_arg(&a, "fingerprint", 128)?.as_deref(),
+                            )
+                            .await
+                            .map_err(CommandError::failed)
+                    }
                     "syncNow" => {
                         service
                             .sync_now(optional_str_arg(&a, "peer", 128)?.as_deref())

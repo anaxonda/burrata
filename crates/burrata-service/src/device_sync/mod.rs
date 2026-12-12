@@ -51,6 +51,21 @@ pub struct DirPeer {
 pub trait PeerDirectory: Send + Sync {
     fn list(&self) -> Vec<DirPeer>;
     fn connection(&self, id: &str) -> Option<Connection>;
+    /// Remember a device this one is an owner-tier client of; returns its directory id.
+    fn add(
+        &self,
+        name: &str,
+        address: &str,
+        fingerprint: Option<&str>,
+        token: &str,
+    ) -> Result<String, String>;
+}
+
+/// Mints an owner-tier device token on a hub, so a member vouched for by an
+/// existing member can join without a pairing code. Headless servers only.
+pub trait TokenMinter: Send + Sync {
+    /// `(token id, token)`; the token is returned once and never stored here.
+    fn mint_owner(&self, name: &str) -> Result<(String, String), String>;
 }
 
 /// Platform secret storage for the device's sync private key.
@@ -87,6 +102,8 @@ struct Incoming {
     code: String,
     expires: Instant,
     accepted: bool,
+    /// Joined through a hub admission (the code step was vouched for by a member).
+    admitted: bool,
     attempts: u32,
 }
 
@@ -114,6 +131,7 @@ pub struct DeviceSyncService {
     connections: Arc<dyn ConnectionsHost>,
     name: String,
     hub: bool,
+    minter: std::sync::OnceLock<Arc<dyn TokenMinter>>,
     inner: Mutex<Inner>,
     /// One exchange at a time per process keeps merge and materialise atomic.
     gate: tokio::sync::Mutex<()>,
@@ -190,9 +208,15 @@ impl DeviceSyncService {
             connections,
             name: name.into(),
             hub,
+            minter: std::sync::OnceLock::new(),
             inner: Mutex::new(Inner::default()),
             gate: tokio::sync::Mutex::new(()),
         })
+    }
+
+    /// Let this device vouch new members into the group (headless servers).
+    pub fn set_token_minter(&self, minter: Arc<dyn TokenMinter>) {
+        let _ = self.minter.set(minter);
     }
 
     pub fn device_id(&self) -> Result<String, CommandError> {
@@ -326,6 +350,9 @@ impl DeviceSyncService {
             "request" => self.peer_request(&caller, &args),
             "confirm" => self.peer_confirm(&caller, &args),
             "exchange" => self.peer_exchange(&caller, &args).await,
+            "hubs" => self.peer_hubs(&caller, &args).await,
+            "admit" => self.peer_admit(&caller, &args),
+            "receive_hub" => self.peer_receive_hub(&caller, &args).await,
             "unlink" => {
                 let id = args["deviceId"].as_str().unwrap_or_default();
                 self.require_link_owner(&caller, id)?;
@@ -336,6 +363,239 @@ impl DeviceSyncService {
                 "unknown device sync operation",
             )),
         }
+    }
+
+    /// The peer id of the active link this caller's token is bound to.
+    fn caller_link(&self, caller: &Caller) -> Result<SyncPeer, CommandError> {
+        for p in self.store.sync_peers().map_err(fail)? {
+            if p.state == "active"
+                && self
+                    .store
+                    .sync_meta(&format!("link:{}", p.peer_id))
+                    .map_err(fail)?
+                    .as_deref()
+                    == Some(caller.device_id.as_str())
+            {
+                return Ok(p);
+            }
+        }
+        Err(denied("this device is not linked to any sync peer here"))
+    }
+
+    fn admission_ok(&self, peer_id: &str, token_device: &str) -> Result<bool, CommandError> {
+        let Some(grant) = self
+            .store
+            .sync_meta(&format!("admit:{peer_id}"))
+            .map_err(fail)?
+        else {
+            return Ok(false);
+        };
+        let (id, expires) = grant.split_once('|').unwrap_or((&grant, "0"));
+        let now = chrono::Utc::now().timestamp();
+        Ok(id == token_device && expires.parse::<i64>().unwrap_or(0) > now)
+    }
+
+    /// Hub side: a linked member vouches for a new member and gets a token for it.
+    fn peer_admit(&self, caller: &Caller, a: &Value) -> Result<Value, CommandError> {
+        self.caller_link(caller)?;
+        let minter = self
+            .minter
+            .get()
+            .ok_or_else(|| fail("this device cannot admit new members"))?;
+        let id = a["deviceId"]
+            .as_str()
+            .filter(|s| !s.is_empty() && s.len() <= 64)
+            .ok_or_else(|| CommandError::invalid_argument("invalid device"))?;
+        if self.store.sync_device_removed(id).map_err(fail)? {
+            return Err(denied("that device was removed from this group"));
+        }
+        let name: String = a["name"].as_str().unwrap_or("Device").chars().take(60).collect();
+        let (token_id, token) = minter.mint_owner(&format!("Sync: {name}")).map_err(fail)?;
+        let expires = chrono::Utc::now().timestamp() + 600;
+        self.store
+            .sync_set_meta(&format!("admit:{id}"), &format!("{token_id}|{expires}"))
+            .map_err(fail)?;
+        Ok(json!({"hubId": self.device_id()?, "hubName": self.name, "token": token}))
+    }
+
+    /// Member side: hubs this device could hand to a new member, minted now.
+    async fn peer_hubs(&self, caller: &Caller, a: &Value) -> Result<Value, CommandError> {
+        let link = self.caller_link(caller)?;
+        let new_id = link.peer_id.clone();
+        let new_name = link.name.clone();
+        let have: Vec<String> = serde_json::from_value(a["have"].clone()).unwrap_or_default();
+        let mut grants = Vec::new();
+        for (hub, dir_id, name) in self.hub_links()? {
+            if have.contains(&hub) || hub == new_id {
+                continue;
+            }
+            let Some(conn) = self.peers.connection(&dir_id) else {
+                continue;
+            };
+            let client = RemoteClient::new(&conn).map_err(remote_error)?;
+            let Ok(reply) = client
+                .call_tool(
+                    "device_sync_peer",
+                    json!({"op":"admit","deviceId": new_id,"name": new_name}),
+                )
+                .await
+            else {
+                continue;
+            };
+            grants.push(json!({"hubId": hub, "hubName": name, "address": conn.address,
+                "fingerprint": conn.fingerprint.map(|f| f.to_string()), "token": reply["token"]}));
+        }
+        let mine: Vec<String> = self
+            .hub_links()?
+            .into_iter()
+            .map(|(id, _, _)| id)
+            .collect();
+        Ok(json!({"grants": grants, "have": mine}))
+    }
+
+    /// A hub this device holds an initiator link to: `(hub id, directory id, name)`.
+    fn hub_links(&self) -> Result<Vec<(String, String, String)>, CommandError> {
+        let mut out = Vec::new();
+        for p in self.store.sync_peers().map_err(fail)? {
+            if p.state != "active" || p.role != "initiator" {
+                continue;
+            }
+            let hub = self
+                .store
+                .sync_record(KIND_DEVICE, &p.peer_id)
+                .map_err(fail)?
+                .is_some_and(|(_, v)| v["hub"].as_bool() == Some(true));
+            let dir = self
+                .store
+                .sync_meta(&format!("peer_ref:{}", p.peer_id))
+                .map_err(fail)?;
+            if let (true, Some(dir)) = (hub, dir) {
+                out.push((p.peer_id.clone(), dir, p.name.clone()));
+            }
+        }
+        Ok(out)
+    }
+
+    /// Member side: take a hub grant offered by a linked member and join it.
+    async fn peer_receive_hub(&self, caller: &Caller, a: &Value) -> Result<Value, CommandError> {
+        let link = self.caller_link(caller)?;
+        self.join_grant(a, &link.categories).await?;
+        Ok(json!({"ok": true}))
+    }
+
+    /// Join a hub with a grant (address, pin, minted token) without a code.
+    async fn join_grant(&self, grant: &Value, categories: &[String]) -> Result<(), CommandError> {
+        let address = burrata_remote::pairing::normalize_address(
+            grant["address"].as_str().unwrap_or_default(),
+        )
+        .map_err(fail)?;
+        let token = grant["token"].as_str().filter(|t| !t.is_empty()).ok_or_else(|| fail("bad grant"))?;
+        let hub_name = grant["hubName"].as_str().unwrap_or("Hub").to_owned();
+        let dir_id = self
+            .peers
+            .add(&hub_name, &address, grant["fingerprint"].as_str(), token)
+            .map_err(fail)?;
+        let client = self.dial(&dir_id)?;
+        let hello = client
+            .call_tool("device_sync_peer", json!({"op":"hello"}))
+            .await
+            .map_err(remote_error)?;
+        let hub_id = hello["deviceId"].as_str().ok_or_else(|| fail("bad reply"))?.to_owned();
+        if grant["hubId"].as_str().is_some_and(|g| g != hub_id) {
+            return Err(fail("the hub is not the device that was offered"));
+        }
+        let nonce = hex(&ring_random::<16>()?);
+        client
+            .call_tool(
+                "device_sync_peer",
+                json!({"op":"request","deviceId": self.device_id()?,"name": self.name,
+                    "categories": categories,"nonce": nonce,
+                    "groupId": self.store.sync_group_id_if_any().map_err(fail)?}),
+            )
+            .await
+            .map_err(remote_error)?;
+        let reply = client
+            .call_tool(
+                "device_sync_peer",
+                json!({"op":"confirm","deviceId": self.device_id()?,"proof":"admitted"}),
+            )
+            .await
+            .map_err(remote_error)?;
+        let agreed: Vec<String> =
+            serde_json::from_value(reply["categories"].clone()).unwrap_or_else(|_| categories.to_vec());
+        self.store
+            .sync_peer_activate(&hub_id, &hub_name, &agreed, "initiator")
+            .map_err(fail)?;
+        self.store
+            .sync_set_meta(&format!("peer_ref:{hub_id}"), &dir_id)
+            .map_err(fail)?;
+        self.sync_now(Some(&hub_id)).await?;
+        Ok(())
+    }
+
+    /// After a new member link: swap hubs both ways so every member can reach
+    /// every hub of the group, whichever member it joined through.
+    async fn bring_hubs(&self, member_id: &str, dir_id: &str, categories: &[String]) {
+        let _ = self.try_bring_hubs(member_id, dir_id, categories).await;
+    }
+
+    async fn try_bring_hubs(
+        &self,
+        member_id: &str,
+        dir_id: &str,
+        categories: &[String],
+    ) -> Result<(), CommandError> {
+        let client = self.dial(dir_id)?;
+        let mine = self.hub_links()?;
+        if self
+            .store
+            .sync_record(KIND_DEVICE, member_id)
+            .map_err(fail)?
+            .is_some_and(|(_, v)| v["hub"].as_bool() == Some(true))
+        {
+            return Ok(());
+        }
+        let have: Vec<String> = mine.iter().map(|(id, _, _)| id.clone()).collect();
+        let reply = client
+            .call_tool("device_sync_peer", json!({"op":"hubs","have": have}))
+            .await
+            .map_err(remote_error)?;
+        for grant in reply["grants"].as_array().cloned().unwrap_or_default() {
+            let _ = self.join_grant(&grant, categories).await;
+        }
+        let theirs: Vec<String> = serde_json::from_value(reply["have"].clone()).unwrap_or_default();
+        let member_name = self
+            .store
+            .sync_peer(member_id)
+            .map_err(fail)?
+            .map(|p| p.name)
+            .unwrap_or_default();
+        for (hub, hub_dir, _) in mine {
+            if theirs.contains(&hub) {
+                continue;
+            }
+            let Some(conn) = self.peers.connection(&hub_dir) else {
+                continue;
+            };
+            let hub_client = RemoteClient::new(&conn).map_err(remote_error)?;
+            let Ok(grant) = hub_client
+                .call_tool(
+                    "device_sync_peer",
+                    json!({"op":"admit","deviceId": member_id,"name": member_name}),
+                )
+                .await
+            else {
+                continue;
+            };
+            let mut grant = grant;
+            grant["address"] = json!(conn.address);
+            grant["fingerprint"] = json!(conn.fingerprint.map(|f| f.to_string()));
+            let _ = client
+                .call_tool("device_sync_peer", json!({"op":"receive_hub", "hubId": grant["hubId"], "hubName": grant["hubName"],
+                    "address": grant["address"], "fingerprint": grant["fingerprint"], "token": grant["token"]}))
+                .await;
+        }
+        Ok(())
     }
 
     fn require_link_owner(&self, caller: &Caller, peer_id: &str) -> Result<(), CommandError> {
@@ -384,6 +644,8 @@ impl DeviceSyncService {
             let n = u32::from_be_bytes(bytes.try_into().unwrap_or([0; 4])) % 1_000_000;
             format!("{n:06}")
         };
+        // A member already linked here vouched for this device (see `admit`).
+        let admitted = self.admission_ok(peer_id, &caller.device_id)?;
         let mut inner = self.inner.lock().map_err(|_| fail("busy"))?;
         inner.incoming.insert(
             peer_id.to_owned(),
@@ -397,7 +659,8 @@ impl DeviceSyncService {
                 narrowed: None,
                 code,
                 expires: Instant::now() + CODE_TTL,
-                accepted: false,
+                accepted: admitted,
+                admitted,
                 attempts: 0,
             },
         );
@@ -422,7 +685,8 @@ impl DeviceSyncService {
             return Err(fail("waiting for the other device to accept"));
         }
         req.attempts += 1;
-        if !proof_ok(&req.nonce, &req.code, &presented) {
+        let vouched = req.admitted && presented == "admitted";
+        if !vouched && !proof_ok(&req.nonce, &req.code, &presented) {
             return Err(fail("that code is wrong"));
         }
         let req = inner.incoming.remove(&id).expect("present");
@@ -522,6 +786,40 @@ impl DeviceSyncService {
             }));
         }
         out
+    }
+
+    /// Redeem a pairing code shown by another device and keep the owner-tier
+    /// connection (the same path on every host). The token goes straight to the
+    /// platform secret store.
+    pub async fn pair_peer(
+        &self,
+        addresses: &[String],
+        code: &str,
+        fingerprint: Option<&str>,
+    ) -> Result<Value, String> {
+        let code = burrata_remote::pairing::normalize_code(code)?;
+        let fingerprint = fingerprint
+            .map(burrata_remote::Fingerprint::parse)
+            .transpose()?;
+        let mut last = "Enter the other device's address.".to_owned();
+        for address in addresses {
+            let address = burrata_remote::pairing::normalize_address(address)?;
+            match burrata_remote::RemoteClient::pair(&address, fingerprint, &code, &self.name)
+                .await
+            {
+                Ok(device) => {
+                    let id = self.peers.add(
+                        &device.name,
+                        &address,
+                        fingerprint.map(|f| f.to_string()).as_deref(),
+                        &device.token,
+                    )?;
+                    return Ok(json!({"peer": id, "name": device.name, "tier": device.tier}));
+                }
+                Err(error) => last = error.to_string(),
+            }
+        }
+        Err(last)
     }
 
     pub async fn start(
@@ -644,6 +942,7 @@ impl DeviceSyncService {
             inner.outgoing.remove(&peer_id);
         }
         self.sync_now(Some(&peer_id)).await?;
+        self.bring_hubs(&peer_id, &dir_id, &agreed).await;
         Ok(json!({"state": "active", "peerId": peer_id, "categories": agreed}))
     }
 
