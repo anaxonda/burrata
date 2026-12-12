@@ -51,11 +51,13 @@ impl StorageExporter for MediaStoreExporter {
     }
 
     fn export(&self, source: &Path, relative_dir: &str, name: &str, mime: &str) -> Result<Exported, String> {
+        crate::log_line(&format!("export {} -> {relative_dir}/{name}", source.display()));
         let out = call(
             "export",
             "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
             &[&source.to_string_lossy(), relative_dir, name, mime],
         )?;
+        crate::log_line(&format!("export result: {out}"));
         if let Some(reason) = out.strip_prefix("ERR: ") {
             return Err(reason.to_string());
         }

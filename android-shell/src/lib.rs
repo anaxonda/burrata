@@ -276,6 +276,10 @@ async fn start_embedded(app: tauri::AppHandle) -> Result<(), String> {
     .map_err(|e| e.to_string())
 }
 
+pub(crate) fn log_line(line: &str) {
+    log(line)
+}
+
 fn log(line: &str) {
     #[cfg(target_os = "android")]
     log::info!("{line}");
