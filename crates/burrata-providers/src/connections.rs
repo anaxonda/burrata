@@ -101,54 +101,27 @@ impl CredentialStore for OsCredentialStore {
     }
 }
 
-/// Android has no desktop keyring. Secrets live in a 0600 JSON file inside the
+/// Android has no desktop keyring (see the impl below). Formerly a 0600 JSON file inside the
 /// app-private directory named by `BURRATA_FILES_DIR` (protected by the app
 /// sandbox). A hardware-backed Keystore store can replace this via
 /// `ConnectionManager::with_keyring` without touching callers.
 #[cfg(target_os = "android")]
 struct OsCredentialStore;
 
-#[cfg(target_os = "android")]
-impl OsCredentialStore {
-    fn path() -> Result<std::path::PathBuf, String> {
-        std::env::var_os("BURRATA_FILES_DIR")
-            .map(|d| std::path::PathBuf::from(d).join("credentials.json"))
-            .ok_or_else(|| "BURRATA_FILES_DIR is not set".to_string())
-    }
-    fn load() -> Result<HashMap<String, String>, String> {
-        match std::fs::read_to_string(Self::path()?) {
-            Ok(text) => serde_json::from_str(&text).map_err(|e| e.to_string()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(HashMap::new()),
-            Err(e) => Err(e.to_string()),
-        }
-    }
-    fn save(map: &HashMap<String, String>) -> Result<(), String> {
-        use std::os::unix::fs::PermissionsExt;
-        let path = Self::path()?;
-        let tmp = path.with_extension("tmp");
-        std::fs::write(&tmp, serde_json::to_vec(map).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600)).map_err(|e| e.to_string())?;
-        std::fs::rename(&tmp, &path).map_err(|e| e.to_string())
-    }
-}
-
+/// Android has no OS keyring and no plaintext fallback: the daemon's encrypted file store is
+/// injected (`AutoCredentialStore`); a Keystore-backed store can replace it later.
 #[cfg(target_os = "android")]
 impl CredentialStore for OsCredentialStore {
-    fn get(&self, provider: &str) -> Result<Option<String>, String> {
-        Ok(Self::load()?.get(provider).cloned())
+    fn get(&self, _provider: &str) -> Result<Option<String>, String> {
+        Ok(None)
     }
-    fn set(&self, provider: &str, secret: &str) -> Result<(), String> {
-        let mut map = Self::load()?;
-        map.insert(provider.to_string(), secret.to_string());
-        Self::save(&map)
+    fn set(&self, _provider: &str, _secret: &str) -> Result<(), String> {
+        Err("No OS credential store on Android; the encrypted file store is used".to_string())
     }
-    fn delete(&self, provider: &str) -> Result<(), String> {
-        let mut map = Self::load()?;
-        map.remove(provider);
-        Self::save(&map)
+    fn delete(&self, _provider: &str) -> Result<(), String> {
+        Ok(())
     }
 }
-
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct SlskdSettings {

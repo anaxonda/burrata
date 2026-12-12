@@ -48,7 +48,19 @@ pub fn target_triple() -> &'static str {
         .get()
         .map_or(env!("BURRATA_PROVIDERS_TARGET"), |env| env.target_triple)
 }
+/// Android ships helper executables as `lib<name>.so` in the app's nativeLibraryDir (the only
+/// app-private place Android 10+ lets a process exec from). Only these basenames resolve.
+pub fn android_native_executable(name: &str, native_dir: &std::path::Path) -> Option<PathBuf> {
+    matches!(name, "ffmpeg" | "ffprobe" | "fpcalc")
+        .then(|| native_dir.join(format!("lib{name}.so")))
+        .filter(|path| path.is_file())
+}
+
 pub fn bundled_executable(name: &str) -> Option<PathBuf> {
+    if cfg!(target_os = "android") {
+        let dir = std::env::var_os("BURRATA_NATIVE_LIB_DIR").map(PathBuf::from)?;
+        return android_native_executable(name, &dir);
+    }
     let name = if matches!(name, "songrec" | "SongRec") {
         "burrata-recognize"
     } else {
@@ -146,6 +158,19 @@ pub fn executable(configured: &str, default_name: &str) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn android_helpers_resolve_only_approved_native_library_basenames() {
+        let dir = std::env::temp_dir().join(format!("burrata-native-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in ["libffmpeg.so", "libevil.so"] {
+            std::fs::write(dir.join(name), b"\x7fELF").unwrap();
+        }
+        assert_eq!(android_native_executable("ffmpeg", &dir), Some(dir.join("libffmpeg.so")));
+        assert_eq!(android_native_executable("evil", &dir), None);
+        assert_eq!(android_native_executable("ffprobe", &dir), None, "approved name but not shipped");
+        let _ = std::fs::remove_dir_all(dir);
+    }
     #[test]
     fn explicit_tool_path_is_preserved() {
         assert_eq!(

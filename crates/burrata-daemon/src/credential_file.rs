@@ -165,6 +165,11 @@ impl CredentialStore for FileCredentialStore {
 /// Whether the OS keyring accepts a write and a read right now. A locked
 /// Secret Service, a missing D-Bus session or an absent keyring all say no.
 pub fn os_keyring_usable() -> bool {
+    // Android has no Secret Service; its plaintext app-file store must never be the auto choice.
+    // The encrypted file store is used until a Keystore-backed store exists.
+    if cfg!(target_os = "android") {
+        return false;
+    }
     let store = burrata_providers::connections::os_credential_store();
     const PROBE: &str = "daemon-keyring-probe";
     let ok = store.set(PROBE, "probe").is_ok() && matches!(store.get(PROBE), Ok(Some(_)));

@@ -65,6 +65,17 @@ async fn start_embedded(app: tauri::AppHandle) -> Result<(), String> {
     // acquisition finds it; kept current without an app release.
     let native = std::env::var_os("BURRATA_NATIVE_LIB_DIR").map(PathBuf::from).unwrap_or_default();
     let ytdlp = burrata_providers::android_ytdlp::AndroidYtdlp::new(&files, &native);
+    if cfg!(debug_assertions) {
+        std::env::set_var("BURRATA_ROUTE_LOG", "1");
+    }
+    // One CA bundle for every child process (yt-dlp's Python and ffmpeg's OpenSSL both read it).
+    match ytdlp.ensure_ca_bundle() {
+        Ok(n) => {
+            log(&format!("CA bundle: {n} certificates"));
+            std::env::set_var("SSL_CERT_FILE", files.join("youtube-support/cacert.pem"));
+        }
+        Err(e) => log(&format!("CA bundle unavailable: {e}")),
+    }
     burrata_providers::managed_youtube::initialize_global(ytdlp.clone())?;
     tokio::spawn(async move {
         match ytdlp.health_check().await {

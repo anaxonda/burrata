@@ -488,6 +488,15 @@ async fn plan_for(service: &Arc<DaemonService>, id: &str) -> Result<(Track, Plan
     // Kept alive for the resolver; cancelled never (the request future is
     // dropped instead when the client disconnects).
     let (_cancel_tx, cancel) = tokio::sync::watch::channel(false);
+    if std::env::var_os("BURRATA_ROUTE_LOG").is_some() {
+        // Why the direct YouTube route can or cannot be used (no URLs, no secrets).
+        eprintln!(
+            "burrata-daemon: stream {id}: route provider={} direct_enabled={} daemon_trace={}",
+            track.provider,
+            burrata_providers::playback_sources::direct_youtube_enabled(),
+            DIRECT_YOUTUBE_STREAMS.load(std::sync::atomic::Ordering::Relaxed)
+        );
+    }
     let resolved = tokio::time::timeout(
         RESOLVE_TIMEOUT,
         burrata_providers::playback_sources::resolve_with_trace_context(

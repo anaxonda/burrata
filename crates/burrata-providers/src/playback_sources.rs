@@ -6355,7 +6355,7 @@ async fn prefer_with_grace<T>(
     }
 }
 
-fn direct_youtube_enabled() -> bool {
+pub fn direct_youtube_enabled() -> bool {
     direct_youtube_policy(
         std::env::var("BURRATA_DIRECT_YOUTUBE")
             .ok()
