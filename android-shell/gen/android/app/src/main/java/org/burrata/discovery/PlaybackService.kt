@@ -19,6 +19,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.IBinder
+import android.os.Looper
 import android.os.PowerManager
 import org.json.JSONObject
 import java.io.File
@@ -54,6 +55,7 @@ class PlaybackService : Service() {
   private var title = ""
   private var artist = ""
   private var paused = true
+  @Volatile private var playingNow = false
   private var hasTrack = false
   private var started = false
   private var lastActive = System.currentTimeMillis()
@@ -107,7 +109,15 @@ class PlaybackService : Service() {
     return START_NOT_STICKY
   }
 
+  /** Swiped away from recents: keep playing (and sharing/downloading) like any music app; otherwise stop. */
+  override fun onTaskRemoved(rootIntent: Intent?) {
+    super.onTaskRemoved(rootIntent)
+    if (!playingNow && !busy) stopSelf()
+  }
+
   override fun onDestroy() {
+    // Without an activity nothing else holds this process: end it so no idle daemon lingers.
+    if (!MainActivity.alive) { Handler(Looper.getMainLooper()).postDelayed({ android.os.Process.killProcess(android.os.Process.myPid()) }, 500) }
     handler.removeCallbacksAndMessages(null)
     thread.quitSafely()
     try { unregisterReceiver(noisy) } catch (_: Exception) {}
@@ -222,6 +232,7 @@ class PlaybackService : Service() {
       )
     }
     val playing = !paused && (status == "playing" || status == "buffering" || status == "resolving")
+    playingNow = playing
     val state = when {
       status == "buffering" || status == "resolving" -> PlaybackState.STATE_BUFFERING
       playing -> PlaybackState.STATE_PLAYING

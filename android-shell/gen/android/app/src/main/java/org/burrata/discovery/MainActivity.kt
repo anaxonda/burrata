@@ -11,6 +11,16 @@ import java.io.File
 import java.util.zip.ZipInputStream
 
 class MainActivity : TauriActivity() {
+  companion object {
+    /** True while an activity exists; the playback service ends the process only when none does. */
+    @Volatile var alive = false
+  }
+
+  override fun onDestroy() {
+    alive = false
+    super.onDestroy()
+  }
+
   private var webView: android.webkit.WebView? = null
   private var pendingShare: String? = null
   private val ui = android.os.Handler(android.os.Looper.getMainLooper())
@@ -225,6 +235,7 @@ class MainActivity : TauriActivity() {
   }
 
   override fun onCreate(savedInstanceState: Bundle?) {
+    alive = true
     val bg = 0xFF101412.toInt() // Burrata background, shown behind the system bars
     enableEdgeToEdge(SystemBarStyle.dark(bg), SystemBarStyle.dark(bg))
     // The Rust side reads these (A1b diagnostics, later the engine data dirs).

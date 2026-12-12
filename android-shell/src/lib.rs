@@ -62,11 +62,15 @@ fn extract_ui(app: &tauri::AppHandle, ui_dir: &std::path::Path) -> Result<usize,
     Ok(n)
 }
 
-/// Start the embedded daemon, then open the main window on its loopback address.
-async fn start_embedded(app: tauri::AppHandle) -> Result<(), String> {
-    let files = diag::files_dir();
-    let ui_dir: PathBuf = files.join("ui");
-    let n = extract_ui(&app, &ui_dir)?;
+/// Everything that must exist once per process: the UI files, managed yt-dlp and the daemon with its engine.
+async fn start_daemon(
+    app: &tauri::AppHandle,
+    files: &std::path::Path,
+    ui_dir: PathBuf,
+) -> Result<Running, String> {
+    let files = files.to_path_buf();
+
+    let n = extract_ui(app, &ui_dir)?;
     log(&format!("ui extracted: {n} files"));
 
     // Managed yt-dlp (Python zipapp via the shipped launcher): registered before the daemon so
@@ -154,16 +158,35 @@ async fn start_embedded(app: tauri::AppHandle) -> Result<(), String> {
     let daemon = burrata_daemon::start(config).await?;
     let addr = daemon.addr;
     let web = daemon.web.clone();
+    log(&format!("daemon on {addr}"));
+    // Keep the daemon alive for the life of the process.
+    std::mem::forget(daemon);
+    Ok(Running { addr, web })
+}
+
+/// The running daemon of this process. The process outlives the activity (playback continues after the app is
+/// swiped away from recents), so a new activity attaches a new window to it instead of starting a second daemon.
+struct Running {
+    addr: std::net::SocketAddr,
+    web: Arc<burrata_daemon::web::Web>,
+}
+static DAEMON: tokio::sync::OnceCell<Running> = tokio::sync::OnceCell::const_new();
+
+/// Start the embedded daemon, then open the main window on its loopback address.
+async fn start_embedded(app: tauri::AppHandle) -> Result<(), String> {
+    let files = diag::files_dir();
+    let ui_dir: PathBuf = files.join("ui");
+    let running = DAEMON
+        .get_or_try_init(|| start_daemon(&app, &files, ui_dir.clone()))
+        .await?;
+    let addr = running.addr;
+    let web = running.web.clone();
     // One-time owner code; the page redeems it synchronously before the UI boots.
-    let (code, _) = daemon.web.invites.issue(
+    let (code, _) = web.invites.issue(
         burrata_daemon::web::Role::Owner,
         Duration::from_secs(300),
         false,
     );
-    log(&format!("daemon on {addr}"));
-    // Keep the daemon alive for the life of the process.
-    std::mem::forget(daemon);
-
     // Debug only: `scripts/dev/android-run dev` writes a Vite dev-server URL here for UI hot-reload.
     let dev_url = cfg!(debug_assertions)
         .then(|| std::fs::read_to_string(files.join("dev-ui-url")).ok())
@@ -322,14 +345,22 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building Burrata")
         .run(|_app, event| {
-            // The activity is gone (swiped away from recents or killed): the event loop is about to call
-            // `std::process::exit`, whose C++ static destructors crash (SIGSEGV on a destroyed mutex) while
-            // the audio, daemon and child-process threads are still running. End the process directly instead.
-            if matches!(event, tauri::RunEvent::Exit) {
-                #[cfg(target_os = "android")]
-                unsafe {
-                    libc::_exit(0)
+            // The activity is gone (swiped away from recents, or finished). The event loop is about to call
+            // `std::process::exit`, whose C++ static destructors crash (SIGSEGV on a destroyed mutex) while the
+            // audio, daemon and child-process threads still run, and exiting would also stop playback. Keep this
+            // thread parked instead: the foreground playback service keeps the process alive and a new activity
+            // starts a new event loop that attaches to the same daemon. The service ends the process itself
+            // when it stops with no activity.
+            match event {
+                tauri::RunEvent::ExitRequested { api, .. } => api.prevent_exit(),
+                tauri::RunEvent::Exit =>
+                {
+                    #[cfg(target_os = "android")]
+                    loop {
+                        std::thread::park();
+                    }
                 }
+                _ => {}
             }
         });
 }
