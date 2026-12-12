@@ -4565,9 +4565,15 @@ pub fn journaled_publish_with_layout(
             asset.track.provenance = serde_json::json!({});
         }
         asset.track.provenance["publicationJobId"] = serde_json::json!(job_id);
+        let seal = burrata_core::safe_copy::seal(path).ok();
+        let expected = seal
+            .as_ref()
+            .map(|s| s.linked_into(&directory))
+            .transpose()?;
+        asset.track.provenance["publicationSeal"] = serde_json::json!(expected);
         let journal = PublicationJournal {
             staged: Some(path.to_owned()),
-            seal: burrata_core::safe_copy::seal(path).ok(),
+            seal,
             job_id: job_id.into(),
             asset: asset.clone(),
             candidate: candidate.cloned(),
@@ -4591,9 +4597,14 @@ pub fn journaled_publish_with_layout(
                         )
                     })?;
                 burrata_core::safe_copy::durable(&target, &asset.hash)?;
-                if journal.seal.is_some()
-                    && burrata_core::safe_copy::seal(path).ok() == journal.seal
-                {
+                if let Some(expected) = &expected {
+                    if &burrata_core::safe_copy::seal(&target)? != expected
+                        || burrata_core::safe_copy::seal(path).ok() != journal.seal
+                    {
+                        return Err("Publication changed during link".into());
+                    }
+                }
+                if same_file::is_same_file(path, &target).unwrap_or(false) {
                     fs::remove_file(path).map_err(|e| e.to_string())?;
                     burrata_core::safe_copy::sync_dir(path.parent().unwrap())?;
                 }
@@ -4704,6 +4715,12 @@ pub fn recover_publications(settings: &Settings) -> Result<Vec<(String, LocalAss
         {
             return Err("Published file identity changed; review required".into());
         }
+        let binding = &journal.asset.track.provenance["publicationSeal"];
+        if !binding.is_null()
+            && *binding != serde_json::json!(burrata_core::safe_copy::seal(&canonical)?)
+        {
+            return Err("Publication directory changed".into());
+        }
         if hash_file(&canonical)? != journal.asset.hash {
             return Err(format!(
                 "Published file changed; recovery requires review: {}",
@@ -4732,13 +4749,14 @@ pub fn recover_download_publications(
                     current
                 }
                 Some(_) => return Err("Publication conflicts with an existing asset".into()),
-                None => store.commit_download_asset(&asset, &job.disposition)?,
+                None => asset,
             };
             if job.state != "completed" {
                 job.output_path = Some(asset.path.clone());
                 job.track = asset.track.clone();
                 job.progress = 100.0;
                 if job.output_profile == "mp3" && asset.final_codec != "mp3" {
+                    store.save_asset(&asset)?;
                     store.add_asset_to_downloads(&asset)?;
                     job.state = "failed".into();
                     job.error = Some("Source recovered. Create an MP3 export from Library.".into());
@@ -4746,7 +4764,12 @@ pub fn recover_download_publications(
                 } else {
                     job.state = "completed".into();
                     job.error = None;
-                    store.complete_download(&job, &asset)?;
+                    if matches!(&job.disposition,crate::models::ReplacementDisposition::Replace{target_asset_id,..} if target_asset_id==&asset.id)
+                    {
+                        store.complete_download(&job, &asset)?;
+                    } else {
+                        store.finish_download(&job, &asset)?;
+                    }
                 }
             }
         } else {
@@ -6734,6 +6757,27 @@ mod tests {
             None,
         )
         .unwrap();
+        #[cfg(unix)]
+        {
+            // Crash on either side of the hard link, before scratch removal.
+            fs::rename(&asset.path, &audio).unwrap();
+            assert_eq!(recover_publications(&settings).unwrap().len(), 1);
+            assert!(!audio.exists());
+            fs::hard_link(&asset.path, &audio).unwrap();
+            assert_eq!(recover_publications(&settings).unwrap().len(), 1);
+            assert!(!audio.exists());
+            let original = stage.join("original");
+            fs::rename(&asset.path, &original).unwrap();
+            fs::copy(&original, &asset.path).unwrap();
+            let mut completed = row.clone();
+            completed.state = "completed".into();
+            completed.output_path = Some(asset.path.clone());
+            assert!(store.complete_download(&completed, &asset).is_err());
+            assert!(recover_publications(&settings).is_err());
+            assert!(store.pending_download_imports().unwrap().is_empty());
+            fs::remove_file(&asset.path).unwrap();
+            fs::rename(original, &asset.path).unwrap();
+        }
         let recovered = recover_publications(&settings).unwrap();
         assert_eq!(recovered.len(), 1);
         assert_eq!(fs::read(sentinel).unwrap(), b"original");
@@ -6743,6 +6787,7 @@ mod tests {
         store.lock_connection().unwrap().execute_batch("CREATE TEMP TRIGGER fail_completion BEFORE UPDATE ON download_jobs WHEN NEW.state='completed' BEGIN SELECT RAISE(ABORT,'disk full'); END;").unwrap();
         assert!(recover_download_publications(&store, &settings).is_err());
         assert!(stage.join("publication.json").exists());
+        assert!(store.get_asset_by_path(&asset.path).unwrap().is_none());
         assert!(store.pending_download_imports().unwrap().is_empty());
         drop(store);
         for _ in 0..2 {

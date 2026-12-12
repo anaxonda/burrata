@@ -42,6 +42,33 @@ pub(super) fn initialize(conn: &Connection) -> Result<()> {
 }
 
 impl Store {
+    /// A cancelled or failed job must not leave a runnable watch behind.
+    pub fn defer_download(&self, job: &DownloadJob, watches: &serde_json::Value) -> Result<()> {
+        let mut conn = self.lock_connection()?;
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(err)?;
+        tx.execute(
+            "INSERT INTO settings(key,value) VALUES('soulseekDownloadWatches.v1',?1)
+                    ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            [encode(watches)?],
+        )
+        .map_err(err)?;
+        if job.state != "waiting_for_source"
+            || tx
+                .execute(
+                    "UPDATE download_jobs SET state=?2,payload=?3 WHERE id=?1
+             AND state NOT IN ('completed','failed','cancelled','interrupted')",
+                    params![job.id, job.state, encode(job)?],
+                )
+                .map_err(err)?
+                != 1
+        {
+            return Err("Download no longer eligible for deferral".into());
+        }
+        tx.commit().map_err(err)
+    }
+
     /// Never infer ownership from an audio basename, or allow two jobs to
     /// claim a batch. Submission includes both configured root identities.
     pub fn begin_transfer(
@@ -107,13 +134,30 @@ impl Store {
         if job.state != "completed" || job.output_path.as_deref() != Some(&asset.path) {
             return Err("Incomplete publication".into());
         }
-        let path = Path::new(&asset.path);
-        burrata_core::safe_copy::durable(path, &asset.hash)?;
+        burrata_core::safe_copy::durable(Path::new(&asset.path), &asset.hash)?;
         let mut conn = self.lock_connection()?;
         let tx = conn
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(err)?;
-        ensure_track(&tx, &asset.track)?;
+        Self::complete_in(&tx, job, asset)?;
+        tx.commit().map_err(err)
+    }
+
+    pub(super) fn complete_in(
+        tx: &Transaction<'_>,
+        job: &DownloadJob,
+        asset: &LocalAsset,
+    ) -> Result<()> {
+        if job.state != "completed" || job.output_path.as_deref() != Some(&asset.path) {
+            return Err("Incomplete publication".into());
+        }
+        let path = Path::new(&asset.path);
+        let binding = &asset.track.provenance["publicationSeal"];
+        if !binding.is_null() && *binding != serde_json::json!(burrata_core::safe_copy::seal(path)?)
+        {
+            return Err("Publication was replaced before registration".into());
+        }
+        ensure_track(tx, &asset.track)?;
         if tx.execute("INSERT INTO local_assets(id,recording_id,path,hash,payload) VALUES(?1,(SELECT recording_id FROM catalog_listings WHERE id=?2),?3,?4,?5)
             ON CONFLICT(id) DO UPDATE SET payload=excluded.payload WHERE local_assets.path=excluded.path AND local_assets.hash=excluded.hash",
             params![asset.id,asset.track.id,asset.path,asset.hash,encode(asset)?]).map_err(err)?!=1{return Err("Publication changed before commit".into())}
@@ -142,7 +186,15 @@ impl Store {
                 }
             }
         }
-        tx.commit().map_err(err)
+        // Reject a name swap between the asset write and the import trigger.
+        if !binding.is_null() {
+            let actual = encode(&burrata_core::safe_copy::seal(path)?)?;
+            if *binding != serde_json::from_str::<serde_json::Value>(&actual).map_err(err)? ||
+                tx.query_row("SELECT EXISTS(SELECT 1 FROM download_bindings WHERE job_id=?1 AND seal IS NOT ?2)",params![job.id,actual], |row|row.get::<_,bool>(0)).map_err(err)? {
+                return Err("Publication identity changed during completion".into());
+            }
+        }
+        Ok(())
     }
 
     /// Capture disposition before filesystem publication, including the

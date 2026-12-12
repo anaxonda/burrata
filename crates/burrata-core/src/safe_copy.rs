@@ -12,7 +12,15 @@ fn fail(e: io::Error) -> String {
     e.kind().to_string()
 }
 
+#[cfg(test)]
+thread_local! {
+    static FAIL_SYNC: std::cell::RefCell<Option<std::path::PathBuf>> = const { std::cell::RefCell::new(None) };
+}
 pub fn sync_dir(path: &Path) -> Result<(), String> {
+    #[cfg(test)]
+    if FAIL_SYNC.with(|p| p.borrow().as_deref() == Some(path)) {
+        return Err("Injected directory sync failure".into());
+    }
     #[cfg(unix)]
     File::open(path)
         .and_then(|dir| dir.sync_all())
@@ -79,6 +87,7 @@ pub fn publish(input: impl Read, target: &Path, expected: &str) -> Result<bool, 
             fd::AsRawFd,
             unix::{ffi::OsStrExt, fs::OpenOptionsExt},
         };
+        let initial_parent = dir_id(parent)?;
         // No named partial to swap, sweep or leak on ENOSPC / process death.
         match File::options()
             .read(true)
@@ -95,14 +104,22 @@ pub fn publish(input: impl Read, target: &Path, expected: &str) -> Result<bool, 
                 }
                 let src =
                     std::ffi::CString::new(format!("/proc/self/fd/{}", file.as_raw_fd())).unwrap();
-                let dst = std::ffi::CString::new(target.as_os_str().as_bytes())
-                    .map_err(|_| "Invalid target")?;
+                let pinned = File::open(parent).map_err(fail)?;
+                if identity(&pinned.metadata().map_err(fail)?) != dir_id(parent)?
+                    || dir_id(parent)? != initial_parent
+                {
+                    return Err("Publication directory changed".into());
+                }
+                let dst = std::ffi::CString::new(
+                    target.file_name().ok_or("Missing filename")?.as_bytes(),
+                )
+                .map_err(|_| "Invalid target")?;
                 // SAFETY: both C strings and the open file outlive linkat.
                 if unsafe {
                     libc::linkat(
                         libc::AT_FDCWD,
                         src.as_ptr(),
-                        libc::AT_FDCWD,
+                        pinned.as_raw_fd(),
                         dst.as_ptr(),
                         libc::AT_SYMLINK_FOLLOW,
                     )
@@ -115,9 +132,10 @@ pub fn publish(input: impl Read, target: &Path, expected: &str) -> Result<bool, 
                         Err(fail(e))
                     };
                 }
-                sync_dir(parent)?;
-                if identity(&regular(target)?.ok_or("Publication disappeared")?)
-                    != identity(&file.metadata().map_err(fail)?)
+                pinned.sync_all().map_err(fail)?;
+                if dir_id(parent)? != initial_parent
+                    || identity(&regular(target)?.ok_or("Publication disappeared")?)
+                        != identity(&file.metadata().map_err(fail)?)
                     || digest(target)? != expected
                 {
                     return Err("Published file changed".into());
@@ -237,6 +255,13 @@ pub struct Seal {
 }
 
 impl Seal {
+    /// Expected identity of a hard link before that name is visible.
+    pub fn linked_into(&self, directory: &Path) -> Result<Self, String> {
+        Ok(Self {
+            parent: dir_id(directory)?,
+            ..self.clone()
+        })
+    }
     pub fn same_inode(&self, path: &Path) -> bool {
         seal(path).is_ok_and(|s| self.file == s.file && self.born == s.born)
     }
@@ -345,7 +370,9 @@ impl Retirement {
             sync_dir(parent)?;
         }
         directory(&private, false)?;
-        let dir_meta = fs::metadata(&private).map_err(fail)?;
+        use std::os::fd::AsRawFd;
+        let pinned = File::open(&private).map_err(fail)?;
+        let dir_meta = pinned.metadata().map_err(fail)?;
         if dir_meta.mode() & 0o077 != 0 || dir_meta.dev() != self.owner.parent.0 {
             return Err("Unsafe retirement directory".into());
         }
@@ -385,8 +412,21 @@ impl Retirement {
                     return Err(error);
                 }
             };
-            fs::remove_file(&captured).map_err(fail)?;
-            sync_dir(&private)?;
+            if dir_id(&private)? != identity(&dir_meta)
+                || dir_id(parent)? != self.owner.parent
+                || seal(survivor)? != *proof
+                || !leased(&guard)
+                || !leased(&_exclusive)
+            {
+                return Err("Retirement directory or survivor changed".into());
+            }
+            // Resolve the final name against the held private directory,
+            // even if a parent is moved between verification and unlink.
+            // SAFETY: pinned is open and the literal is NUL terminated.
+            if unsafe { libc::unlinkat(pinned.as_raw_fd(), c"claimed".as_ptr(), 0) } != 0 {
+                return Err(fail(io::Error::last_os_error()));
+            }
+            pinned.sync_all().map_err(fail)?;
         }
         fs::remove_dir(&private).map_err(fail)?;
         sync_dir(parent)?;
@@ -505,6 +545,26 @@ mod tests {
         assert!(!private.exists());
         assert_eq!(fs::read(dst).unwrap(), b"audio");
     }
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn retirement_requires_every_survivor_ancestor_sync() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("original");
+        let dst = dir.path().join("artist/album/target");
+        fs::create_dir_all(dst.parent().unwrap()).unwrap();
+        fs::write(&src, b"audio").unwrap();
+        fs::write(&dst, b"audio").unwrap();
+        let hash = digest(&src).unwrap();
+        let ticket = Retirement::new(&src, &hash, seal(&src).unwrap());
+        for ancestor in dst.parent().unwrap().ancestors() {
+            FAIL_SYNC.with(|p| p.replace(Some(ancestor.to_owned())));
+            assert!(ticket.retire(&dst, &hash, &seal(&dst).unwrap()).is_err());
+            FAIL_SYNC.with(|p| p.replace(None));
+            assert_eq!(fs::read(&src).unwrap(), b"audio");
+            assert!(!ticket.quarantine().exists());
+        }
+    }
+
     #[test]
     fn collision_and_bad_bytes_never_publish_or_truncate() {
         let dir = tempfile::tempdir().unwrap();

@@ -11934,87 +11934,73 @@ impl AcquisitionManager {
             ),
             Err(_) => None,
         };
-        let result = result.and_then(|asset| self.commit_download_result(&job, &asset));
-        let mut completed = false;
+        let result = result.and_then(|mut asset| {
+            let _ = self
+                .inner
+                .host
+                .stamp_registered_asset_fingerprint(&self.inner.store, &mut asset);
+            job.output_path = Some(asset.path.clone());
+            job.state = "completed".into();
+            job.progress = 100.0;
+            job.error = None;
+            self.commit_download_result(&job, &asset)
+                .map_err(|e| format!("Published file retained. Completion requires recovery: {e}"))
+        });
+        let completed = result.is_ok();
         match result {
-            Ok(mut asset) => {
-                let _ = self
-                    .inner
-                    .host
-                    .stamp_registered_asset_fingerprint(&self.inner.store, &mut asset);
-                job.output_path = Some(asset.path.clone());
-                match self.inner.store.save_asset(&asset) {
-                    Ok(()) => {
-                        // Recompute the final fresh candidate assessment; only the
-                        // backend-owned retained record can later produce a notice.
-                        if job.chapter_ids.as_ref().is_none_or(|ids| ids.is_empty()) {
-                            let assessment = crate::recording_match_context::assess_with_context(
+            Ok(asset) => {
+                if job.candidate.provider == "slskd" || asset.track.provider == "slskd" {
+                    let _ = self
+                        .inner
+                        .store
+                        .merge_missing_listing_metadata(&asset.track);
+                }
+                // Recompute the final fresh candidate assessment; only the
+                // backend-owned retained record can later produce a notice.
+                if job.chapter_ids.as_ref().is_none_or(|ids| ids.is_empty()) {
+                    let assessment = crate::recording_match_context::assess_with_context(
                                 &self.inner.store, &job.track, &job.candidate,
                                 download_matching_level(&job.track), crate::recording_match::MatchStage::Resolved,
                                 &mut crate::recording_match_context::AssessmentContext::with_flexible_options(job.flexible_matching),
                             );
-                            if assessment.action == crate::recording_match::MatchAction::Accept
-                                && assessment.relationship
-                                    == crate::recording_match::MatchRelationship::Alternative
-                            {
-                                let meta = job
-                                    .candidate
-                                    .source_metadata
-                                    .as_ref()
-                                    .unwrap_or(&Value::Null);
-                                let title = meta["catalogTitle"]
-                                    .as_str()
-                                    .or(meta["track"].as_str())
-                                    .unwrap_or(&job.candidate.title);
-                                let _ = self.inner.store.save_local_alternative_notice(
-                                    &asset,
-                                    &job.track,
-                                    title,
-                                    &assessment,
-                                );
-                            }
-                        }
-                        let _ = self
-                            .inner
-                            .store
-                            .set_preferred_track_file(&asset.track.id, &asset.id);
-                        job.state = "completed".into();
-                        job.progress = 100.0;
-                        job.error = None;
-                        if let Err(e) = self.inner.store.complete_download(&job, &asset) {
-                            job.state = "failed".into();
-                            job.error = Some(format!(
-                                "Published file retained. Completion requires recovery: {e}"
-                            ));
-                        } else {
-                            completed = true;
-                            if let Err(error) = crate::slskd::resume_purges(
-                                &self.inner.store,
-                                &settings,
-                                Some(&job.id),
-                            )
-                            .await
-                            {
-                                eprintln!("Download cleanup retained for review: {error}");
-                            }
-                            if let Err(error) = media::acknowledge_publication(&settings, &job.id) {
-                                eprintln!("Publication acknowledgment pending: {error}");
-                            }
-                            self.emit_progress(&job);
-                            self.autotag_download(&asset);
-                            self.inner.host.queue_analysis(vec![asset.id.clone()]);
-                            self.remember_lossless_upgrade(&job, &asset, &settings)
-                                .await;
-                        }
-                    }
-                    Err(e) => {
-                        job.state = "failed".into();
-                        job.error = Some(format!(
-                            "File published at {} but library record failed: {e}",
-                            asset.path
-                        ));
+                    if assessment.action == crate::recording_match::MatchAction::Accept
+                        && assessment.relationship
+                            == crate::recording_match::MatchRelationship::Alternative
+                    {
+                        let meta = job
+                            .candidate
+                            .source_metadata
+                            .as_ref()
+                            .unwrap_or(&Value::Null);
+                        let title = meta["catalogTitle"]
+                            .as_str()
+                            .or(meta["track"].as_str())
+                            .unwrap_or(&job.candidate.title);
+                        let _ = self.inner.store.save_local_alternative_notice(
+                            &asset,
+                            &job.track,
+                            title,
+                            &assessment,
+                        );
                     }
                 }
+                let _ = self
+                    .inner
+                    .store
+                    .set_preferred_track_file(&asset.track.id, &asset.id);
+                if let Err(error) =
+                    crate::slskd::resume_purges(&self.inner.store, &settings, Some(&job.id)).await
+                {
+                    eprintln!("Download cleanup retained for review: {error}");
+                }
+                if let Err(error) = media::acknowledge_publication(&settings, &job.id) {
+                    eprintln!("Publication acknowledgment pending: {error}");
+                }
+                self.emit_progress(&job);
+                self.autotag_download(&asset);
+                self.inner.host.queue_analysis(vec![asset.id.clone()]);
+                self.remember_lossless_upgrade(&job, &asset, &settings)
+                    .await;
             }
             Err(e) => {
                 job.state = if e == "Waiting for Soulseek" {
@@ -12402,13 +12388,14 @@ impl AcquisitionManager {
                     .inner
                     .host
                     .stamp_registered_asset_fingerprint(&self.inner.store, &mut source);
-                self.inner.store.save_asset(&source).map_err(|error| {
-                    format!(
-                        "Verified copy was published at {} but library record failed: {error}",
-                        source.path
-                    )
-                })?;
-                self.inner
+                if job.output_profile == "mp3" {
+                    self.inner.store.save_asset(&source).map_err(|error| {
+                        format!(
+                            "Verified copy was published at {} but library record failed: {error}",
+                            source.path
+                        )
+                    })?;
+                    self.inner
                     .store
                     .add_asset_to_downloads(&source)
                     .map_err(|error| {
@@ -12417,6 +12404,7 @@ impl AcquisitionManager {
                             source.path
                         )
                     })?;
+                }
                 job.output_path = Some(source.path.clone());
                 job.track = source.track.clone();
                 if job.output_profile == "mp3" {
@@ -13154,7 +13142,9 @@ impl AcquisitionManager {
             &self.inner.host.key_analyzer(),
         )
         .await?;
-        if matches!(job.disposition, crate::models::ReplacementDisposition::Keep) {
+        if job.output_profile == "mp3"
+            && matches!(job.disposition, crate::models::ReplacementDisposition::Keep)
+        {
             let _ = self
                 .inner
                 .host

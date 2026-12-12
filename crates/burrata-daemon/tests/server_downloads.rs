@@ -55,6 +55,7 @@ struct SlskdState {
     /// Remote transfer removals requested (a user cancel, never a host stop).
     deletes: AtomicUsize,
     batches: Mutex<HashMap<String, String>>,
+    created: Mutex<std::collections::HashSet<String>>,
 }
 
 /// A small valid 8 kHz mono WAV of `seconds` of a sine tone.
@@ -106,6 +107,7 @@ async fn fake_slskd(
         holds: AtomicUsize::new(0),
         deletes: AtomicUsize::new(0),
         batches: Mutex::new(HashMap::new()),
+        created: Default::default(),
     });
     fn responses(state: &SlskdState) -> Value {
         json!([{
@@ -177,7 +179,8 @@ async fn fake_slskd(
                             let base = filename.rsplit('\\').next().unwrap();
                             let dir = s.downloads.join(&id);
                             std::fs::create_dir_all(&dir).unwrap();
-                            if let Ok(mut file)=std::fs::File::create_new(dir.join(base)){
+                            if s.created.lock().unwrap().insert(id.clone()) {
+                                let mut file=std::fs::File::create_new(dir.join(base)).unwrap();
                                 std::io::Write::write_all(&mut file,&bytes).unwrap();
                                 file.sync_all().unwrap();
                             }

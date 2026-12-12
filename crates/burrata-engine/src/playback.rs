@@ -3772,7 +3772,7 @@ impl PlaybackService {
     pub fn commit_background_upgrade(
         &self,
         asset: &burrata_core::models::LocalAsset,
-        disposition: &burrata_core::models::ReplacementDisposition,
+        job: &burrata_core::models::DownloadJob,
     ) -> Result<burrata_core::models::LocalAsset, String> {
         let state = self
             .inner
@@ -3784,7 +3784,7 @@ impl PlaybackService {
                 "Lossless upgrade needs review because this recording became active".into(),
             );
         }
-        self.inner.store.commit_download_asset(asset, disposition)
+        self.inner.store.finish_download(job, asset)
     }
     fn recording_in_use_locked(&self, state: &State, recording_id: &str) -> Result<bool, String> {
         if !self.native_enabled() {

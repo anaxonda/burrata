@@ -5,7 +5,7 @@
 
 use crate::{
     media::KeyAnalyzer,
-    models::{LocalAsset, ReplacementDisposition, Track},
+    models::{DownloadJob, LocalAsset, Track},
     preview_audio::PreviewAudio,
     recording_match::MatchLevel,
     storage::Store,
@@ -22,7 +22,7 @@ pub trait PlaybackOwnership: Send + Sync {
     fn commit_background_upgrade(
         &self,
         asset: &LocalAsset,
-        disposition: &ReplacementDisposition,
+        job: &DownloadJob,
     ) -> Result<LocalAsset, String>;
 }
 

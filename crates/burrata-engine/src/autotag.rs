@@ -340,6 +340,17 @@ impl AutoTagger {
         for task in tasks {
             let _ = task.await;
         }
+        // Direct commands and retry timers register a receiver before
+        // checking admission. A concurrent close either joins or rejects them.
+        self.stop.closed().await;
+    }
+
+    fn admit_writer(&self) -> Result<tokio::sync::watch::Receiver<bool>, String> {
+        let guard = self.stop.subscribe();
+        if *guard.borrow() {
+            return Err("AutoTag is stopping".into());
+        }
+        Ok(guard)
     }
 
     pub fn start_workers(self: &Arc<Self>) {
@@ -362,7 +373,7 @@ impl AutoTagger {
             loop {
                 let asset_id=tokio::select!{
                     biased;
-                    _=stop.changed()=>break,
+                    _=stop.wait_for(|s|*s)=>break,
                     _=pool.join_next(),if !pool.is_empty()=>continue,
                     next=receiver.recv()=>match next{Some(id)=>id,None=>break}
                 };
@@ -381,8 +392,8 @@ impl AutoTagger {
                                     .to_std()
                                     .unwrap_or_default();
                                 let delayed = worker.clone();
+                                let mut stop=delayed.stop.subscribe();
                                 burrata_core::rt::spawn(async move {
-                                    let mut stop=delayed.stop.subscribe();
                                     tokio::select!{_=stop.wait_for(|s|*s)=>return,_=tokio::time::sleep(delay)=>{}}
                                     delayed.schedule(&asset_id);
                                 });
@@ -415,8 +426,8 @@ impl AutoTagger {
                                 .to_std()
                                 .unwrap_or_default();
                             let delayed = manager.clone();
+                            let mut stop=delayed.stop.subscribe();
                             burrata_core::rt::spawn(async move {
-                                let mut stop=delayed.stop.subscribe();
                                 tokio::select!{_=stop.wait_for(|s|*s)=>return,_=tokio::time::sleep(delay)=>{}}
                                 delayed.schedule(&job.asset_id);
                             });
@@ -718,6 +729,7 @@ impl AutoTagger {
         asset: &LocalAsset,
         credentials: &burrata_providers::artists::ArtistCredentials,
     ) -> Result<(), String> {
+        let _writer = self.admit_writer()?;
         if job.asset_id != asset.id || job.input_hash != asset.hash || job.version != VERSION {
             return Err("Autotag job no longer matches the asset content hash".into());
         }
@@ -1055,6 +1067,7 @@ impl AutoTagger {
         &self,
         asset_id: &str,
     ) -> Result<DownloadSourceTagRepairResult, String> {
+        let _writer = self.admit_writer()?;
         let asset_id = asset_id.trim();
         if asset_id.is_empty() || asset_id.len() > 300 {
             return Err("Asset ID must be between 1 and 300 characters".into());
@@ -1763,6 +1776,7 @@ impl AutoTagger {
         candidate: &AutoTagCandidate,
         settings: &Settings,
     ) -> Result<LocalAsset, String> {
+        let _writer = self.admit_writer()?;
         if !["musicbrainz", "discogs"].contains(&candidate.provider.as_str()) {
             return Err("Unsupported catalog provider".into());
         }
@@ -1816,6 +1830,7 @@ impl AutoTagger {
         asset_id: &str,
         field_keys: &[String],
     ) -> Result<LocalAsset, String> {
+        let _writer = self.admit_writer()?;
         let _permit = self.workers.acquire().await.map_err(|e| e.to_string())?;
         let _library_write = self.store.try_library_write()?;
         let mut job = self
@@ -1937,6 +1952,7 @@ impl AutoTagger {
         asset_id: &str,
         field_keys: &[String],
     ) -> Result<LocalAsset, String> {
+        let _writer = self.admit_writer()?;
         let _permit = self.workers.acquire().await.map_err(|e| e.to_string())?;
         let _library_write = self.store.try_library_write()?;
         let mut job = self

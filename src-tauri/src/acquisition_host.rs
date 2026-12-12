@@ -4,7 +4,7 @@
 use crate::{
     analysis::AnalysisManager,
     autotag::AutoTagger,
-    models::{LocalAsset, ReplacementDisposition, Track},
+    models::{DownloadJob, LocalAsset, Track},
     playback_sources::SourceTrace,
     recording_match::MatchLevel,
     storage::Store,
@@ -205,12 +205,12 @@ impl PlaybackOwnership for AppPlaybackOwnership {
     fn commit_background_upgrade(
         &self,
         asset: &LocalAsset,
-        disposition: &ReplacementDisposition,
+        job: &DownloadJob,
     ) -> Result<LocalAsset, String> {
         self.state()
             .ok_or("Playback ownership is unavailable")?
             .playback
-            .commit_background_upgrade(asset, disposition)
+            .commit_background_upgrade(asset, job)
     }
 }
 

@@ -144,10 +144,23 @@ impl AcquisitionManager {
                 return Err("Cancelled".into());
             }
         }
-        let admit = |job: &mut DownloadJob, id: &str| -> Result<(), String> {
-            job.state = "waiting_for_source".into();
-            job.track.provenance["deferredSoulseekWatchId"] = serde_json::json!(id);
-            self.update(job)
+        let admit = |items: &[DownloadWatch], id: &str| -> Result<(), String> {
+            let Some(job) = deferred else {
+                return self.save_download_watches(items);
+            };
+            let mut waiting = job.clone();
+            waiting.state = "waiting_for_source".into();
+            waiting.track.provenance["deferredSoulseekWatchId"] = serde_json::json!(id);
+            self.inner.store.defer_download(
+                &waiting,
+                &serde_json::to_value(items).map_err(|e| e.to_string())?,
+            )?;
+            *job = waiting;
+            self.emit_progress(job);
+            if let Some(events) = &self.inner.events {
+                events.emit_json("download-watches-changed", serde_json::Value::Null);
+            }
+            Ok(())
         };
         let mut items = self.list_download_watches()?;
         let kind = if asset.is_some() {
@@ -171,10 +184,7 @@ impl AcquisitionManager {
                 existing.subscribers.push(subscriber.to_owned());
             }
             let existing = existing.clone();
-            self.save_download_watches(&items)?;
-            if let Some(job) = deferred {
-                admit(job, &existing.id)?;
-            }
+            admit(&items, &existing.id)?;
             return Ok(existing);
         }
         items.retain(active);
@@ -217,10 +227,7 @@ impl AcquisitionManager {
             matching_level: settings.matching_level,
         };
         items.push(item.clone());
-        self.save_download_watches(&items)?;
-        if let Some(job) = deferred {
-            admit(job, &item.id)?;
-        }
+        admit(&items, &item.id)?;
         self.inner.watch_notify.notify_one();
         Ok(item)
     }
@@ -530,12 +537,10 @@ impl AcquisitionManager {
     ) -> Result<LocalAsset, String> {
         if job.track.provenance["soulseekDownloadWatchKind"].as_str() == Some("upgrade") {
             if let Some(playback) = self.inner.host.playback_ownership() {
-                return playback.commit_background_upgrade(asset, &job.disposition);
+                return playback.commit_background_upgrade(asset, job);
             }
         }
-        self.inner
-            .store
-            .commit_download_asset(asset, &job.disposition)
+        self.inner.store.finish_download(job, asset)
     }
     pub(super) async fn wait_for_upgrade_playback(
         &self,
@@ -686,6 +691,12 @@ mod tests {
             ..Default::default()
         };
         let mut job:DownloadJob=serde_json::from_value(serde_json::json!({"id":"waiting","state":"downloading","progress":0.0,"createdAt":"","outputProfile":"source","track":Track{id:"fixture:track".into(),title:"Song".into(),artist:"Artist".into(),..Track::default()},"candidate":Candidate::default()})).unwrap();
+        let mut absent = job.clone();
+        absent.state = "waiting_for_source".into();
+        assert!(store
+            .defer_download(&absent, &serde_json::json!([{"id":"orphan"}]))
+            .is_err());
+        assert!(store.get_json_preference(KEY).unwrap().is_none());
         store.save_job(&job).unwrap();
         let (tx, _rx) = idle_cancel();
         manager.inner.active.lock().unwrap().insert(

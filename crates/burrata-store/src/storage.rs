@@ -9235,8 +9235,25 @@ impl Store {
         asset: &LocalAsset,
         disposition: &ReplacementDisposition,
     ) -> Result<LocalAsset> {
+        self.commit_download_asset_inner(asset, disposition, None)
+    }
+
+    pub fn finish_download(&self, job: &DownloadJob, asset: &LocalAsset) -> Result<LocalAsset> {
+        self.commit_download_asset_inner(asset, &job.disposition, Some(job))
+    }
+
+    fn commit_download_asset_inner(
+        &self,
+        asset: &LocalAsset,
+        disposition: &ReplacementDisposition,
+        job: Option<&DownloadJob>,
+    ) -> Result<LocalAsset> {
         if matches!(disposition, ReplacementDisposition::Keep) {
-            self.save_asset(asset)?;
+            if let Some(job) = job {
+                self.complete_download(job, asset)?;
+            } else {
+                self.save_asset(asset)?;
+            }
             return Ok(asset.clone());
         }
         let ReplacementDisposition::Replace {
@@ -9360,6 +9377,9 @@ impl Store {
         if tx.execute("UPDATE local_assets SET path=?1,hash=?2,payload=?3 WHERE id=?4 AND path=?5 AND hash=?6",
             params![committed.path,committed.hash,encode(&committed)?,target_asset_id,target_path,expected_hash]).map_err(err)?!=1{return Err("Replacement target changed".into())}
         promote_track(&tx, &asset.track.id)?;
+        if let Some(job) = job {
+            Self::complete_in(&tx, job, &committed)?;
+        }
         tx.commit().map_err(err)?;
         Ok(committed)
     }
