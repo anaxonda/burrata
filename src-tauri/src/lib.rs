@@ -8299,14 +8299,17 @@ fn playback_trace_is_enabled(value: Option<&str>) -> bool {
 /// Persist the user's explicit "Play anyway" choice of the source offered
 /// for a failed recording. The choice is user-chosen, not verified.
 #[tauri::command]
-fn choose_play_anyway_source(
+async fn choose_play_anyway_source(
     state: State<'_, AppState>,
     track_id: String,
     candidate_id: String,
 ) -> Result<serde_json::Value> {
-    let offer =
-        playback_sources::choose_play_anyway_source(&state.store, &track_id, &candidate_id)?;
-    serde_json::to_value(offer).map_err(|error| error.to_string())
+    shared_tool::<serde_json::Value>(
+        &state,
+        "choose_play_anyway_source",
+        serde_json::json!({"trackId": track_id, "candidateId": candidate_id}),
+    )
+    .await
 }
 
 /// Forget a "Play anyway" choice so the recording is searched again.
@@ -9628,11 +9631,16 @@ async fn get_loudness_settings(
 }
 
 #[tauri::command]
-fn set_loudness_settings(
+async fn set_loudness_settings(
     state: State<'_, AppState>,
     settings: loudness_manager::LoudnessSettings,
 ) -> Result<loudness_manager::LoudnessStatus> {
-    state.playback.set_loudness_settings(settings)
+    shared_tool::<loudness_manager::LoudnessStatus>(
+        &state,
+        "set_loudness_settings",
+        serde_json::json!({"settings": settings}),
+    )
+    .await
 }
 
 #[tauri::command]

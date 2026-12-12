@@ -47,6 +47,7 @@ pub(super) const NAMES: &[&str] = &[
     "set_radio_history_setting",
     "poll_radio_station",
     "identify_radio_station",
+    "load_youtube_transcript",
 ];
 
 const MAX_ROWS: usize = 200;
@@ -358,6 +359,16 @@ async fn run(ctx: &ServiceCtx, name: &str, a: Value) -> Result<Value, CommandErr
                 .await
                 .map_err(failed)?;
             Ok(json!(metadata))
+        }
+        "load_youtube_transcript" => {
+            let video_id = str_arg(&a, "videoId", 32)?;
+            let store = ctx.store.clone();
+            let settings = blocking(move || store.settings()).await?;
+            Ok(json!(burrata_providers::youtube_transcript::load(
+                &video_id, &settings
+            )
+            .await
+            .map_err(failed)?))
         }
         "get_chart" => {
             let provider = str_arg(&a, "providerId", 80)?;
