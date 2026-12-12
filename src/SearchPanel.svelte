@@ -2153,6 +2153,7 @@
       <ul>{#each searchHistory.slice(0, 12) as entry (entry.query.toLocaleLowerCase())}<li><button type="button" class="phone-recent-chip" onclick={() => restoreSearchHistory(entry)}>{entry.query}</button></li>{/each}</ul>
     </section>
   {/if}
+  {#if phone && !text.trim() && !submitted && !searchHistory.length}<p class="phone-recent-empty">Search tracks, artists, albums, videos and sets.</p>{/if}
   {#if filtersOpen}<button type="button" class="phone-sheet-scrim" aria-label="Close filters" onclick={() => filtersOpen = false}></button>{/if}
   {#if navigationNotice}<p role="status" class="navigation-notice">{navigationNotice}</p>{/if}
   {#snippet sourceCoverage()}

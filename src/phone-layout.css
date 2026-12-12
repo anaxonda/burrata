@@ -134,7 +134,7 @@
 
 /* ---- Track rows: two lines, 44px+ targets, swipe feedback --------------------------- */
 .app-shell.phone .track-list-viewport li[data-track-index] {
-  touch-action: pan-y; position: relative; min-height: 56px; gap: 10px; padding: 3px 0 3px 4px; box-sizing: border-box;
+  touch-action: pan-y; position: relative; min-height: 56px; gap: 10px; padding: 3px 4px 3px 12px; box-sizing: border-box;
   transform: translateX(var(--swipe-x, 0px)); transition: transform 220ms var(--snap-ease);
   -webkit-tap-highlight-color: transparent; user-select: none; -webkit-touch-callout: none;
 }
@@ -151,7 +151,7 @@
 .app-shell.phone .track-list-viewport li .position-slot .row-play { display: none; }
 /* Now-playing marker: a small badge on the artwork corner inside the row (animated while playing, still when paused). */
 .app-shell.phone .track-list-viewport li .playback-state:not(.status-buffering) {
-  position: absolute; left: 32px; bottom: 6px; top: auto; z-index: 1; width: 20px; height: 20px; padding: 0; margin: 0;
+  position: absolute; left: 40px; bottom: 6px; top: auto; z-index: 1; width: 20px; height: 20px; padding: 0; margin: 0;
   display: grid; place-items: center; border-radius: 6px; pointer-events: none;
   background: color-mix(in srgb, var(--bg, #000) 78%, transparent); color: var(--accent);
 }
@@ -166,7 +166,7 @@
 .app-shell.phone .track-list-viewport li .track-subtitle { position: relative; z-index: 1; pointer-events: none; display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; line-height: 1.35; margin: 0; }
 .app-shell.phone .track-list-viewport li .track-subtitle > * { white-space: nowrap; }
 /* Artist and album share the line; the album gives way first and ends in an ellipsis of its own. */
-.app-shell.phone .track-list-viewport li .track-subtitle { display: flex; align-items: baseline; }
+.app-shell.phone .track-list-viewport li .track-subtitle { display: flex; align-items: baseline; gap: 4px; }
 .app-shell.phone .track-list-viewport li .track-subtitle > .artist-link { flex: 0 1 auto; max-width: 60%; min-width: 0; overflow: hidden; text-overflow: ellipsis; display: block; }
 .app-shell.phone .track-list-viewport li .track-subtitle > .album { flex: 0 1 auto; min-width: 0; display: flex; gap: 4px; align-items: baseline; }
 .app-shell.phone .track-list-viewport li .track-subtitle > .album > .album-link { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: block; font: inherit; line-height: inherit; }
@@ -617,6 +617,7 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
    edge still lands on the button. Does not touch the tab bar, the Library section switcher or the play button. */
 .app-shell.phone > main > header .navigation-controls button,
 .app-shell.phone > main > header > button[aria-label="Page options"],
+.app-shell.phone > main > header .phone-tools-open,
 .app-shell.phone .track-list-viewport li .row-actions button {
   background: transparent; border-color: transparent; box-shadow: none;
 }
@@ -624,7 +625,6 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 .app-shell.phone > main > header > button[aria-label="Page options"]:active,
 .app-shell.phone .track-list-viewport li .row-actions button:active { background: color-mix(in srgb, var(--text, #fff) 12%, transparent); background-clip: padding-box; }
 .app-shell.phone .track-list-viewport li .row-actions button { font-size: 20px; border: 2px solid transparent; background-clip: padding-box; padding-inline: 0; }
-.app-shell.phone > main > header .phone-tools-open,
 .app-shell.phone .entity-card :is(button.primary, button.secondary),
 .app-shell.phone .entity-card .release-menu summary {
   min-height: 44px; box-sizing: border-box; border: 6px solid transparent; background-clip: padding-box; border-radius: 16px; font-size: 14px; padding-block: 0;
@@ -632,6 +632,8 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 .app-shell.phone .entity-card .release-menu summary { min-width: 44px; padding-inline: 0; }
 .app-shell.phone > main > header .navigation-controls button,
 .app-shell.phone > main > header > button[aria-label="Page options"] { font-size: 20px; }
+/* Header icon buttons are all plain with a 44px hit area. */
+.app-shell.phone > main > header .phone-tools-open { min-width: 44px; min-height: 44px; padding: 0; display: grid; place-items: center; border: 0; box-shadow: none; }
 
 /* ---- Library home: a compact list of sections, one row each (phone) --------------------------------- */
 .app-shell.phone > main { position: relative; }
@@ -703,3 +705,4 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 .app-shell.phone .library-browser .phone-list-tools button { display: grid; place-items: center; width: 44px; min-height: 44px; padding: 0; background: transparent; border: 0; border-radius: 50%; }
 .app-shell.phone .phone-actions.phone-sheet .controls { display: grid; gap: 10px; }
 .app-shell.phone .phone-actions.phone-sheet .controls > * { width: 100%; max-width: none; margin: 0; }
+.app-shell.phone .phone-recent-empty { margin: 0; padding: 16px 12px; color: var(--muted); font-size: 14px; }

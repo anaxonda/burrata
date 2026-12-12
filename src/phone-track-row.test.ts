@@ -57,3 +57,12 @@ describe("phone header layout", () => {
   });
 });
 
+describe("phone row polish", () => {
+  it("insets rows 12px, spaces the artist/album separator and keeps header icon buttons plain", () => {
+    expect(rule("li[data-track-index]")).toContain("padding: 3px 4px 3px 12px");
+    expect(rule(".track-subtitle { display: flex")).toBeDefined();
+    expect(css).toMatch(/\.track-subtitle \{ display: flex; align-items: baseline; gap: 4px; \}/);
+    expect(css).toMatch(/header \.phone-tools-open,\n\.app-shell\.phone \.track-list-viewport li \.row-actions button \{\n  background: transparent/);
+  });
+});
+
