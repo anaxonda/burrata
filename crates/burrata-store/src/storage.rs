@@ -9150,7 +9150,9 @@ impl Store {
             "DELETE FROM catalog_listings WHERE id LIKE 'local:%'
              AND NOT EXISTS(SELECT 1 FROM local_assets a WHERE a.recording_id=catalog_listings.recording_id)
              AND NOT EXISTS(SELECT 1 FROM playlist_ordered_entries WHERE listing_id=catalog_listings.id)
-             AND NOT EXISTS(SELECT 1 FROM collection_members m WHERE m.recording_id=catalog_listings.recording_id)",
+             AND NOT EXISTS(SELECT 1 FROM collection_members m WHERE m.recording_id=catalog_listings.recording_id)
+             AND NOT EXISTS(SELECT 1 FROM download_jobs j WHERE json_extract(j.payload,'$.track.id')=catalog_listings.id)
+             AND NOT EXISTS(SELECT 1 FROM download_operations o WHERE instr(o.payload,catalog_listings.id)>0)",
             [],
         )
         .map_err(err)

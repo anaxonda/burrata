@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { directStationLogo, radioCover } from "./lib/radio-station-art";
+  import { directStationLogo, radioCover, resolveStationLogo } from "./lib/radio-station-art";
   import PhoneListRow from "./PhoneListRow.svelte";
   import StationLogo from "./StationLogo.svelte";
   import { radioSecondary } from "./lib/phone-list";
@@ -8633,9 +8633,14 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     if (untrack(() => radioLargeArtwork?.stationId === station.id)) return;
     const stationId = station.id;
     radioLargeArtwork = { stationId, url: null };
-    void call<string | null>("resolve_radio_station_artwork_large", { stationId }).then(url => {
-      if (radioLargeArtwork?.stationId === stationId) radioLargeArtwork = { stationId, url: typeof url === "string" && url.startsWith("data:image/") ? url : null };
-    }).catch(() => {});
+    // A larger image when the station has one, else its regular logo (both resolved by the host, so a
+    // plain-http logo still shows); the player draws a placeholder only when neither exists.
+    void call<string | null>("resolve_radio_station_artwork_large", { stationId })
+      .then(url => (typeof url === "string" && url.startsWith("data:image/") ? url : resolveStationLogo(stationId)))
+      .catch(() => resolveStationLogo(stationId))
+      .then(url => {
+        if (radioLargeArtwork?.stationId === stationId) radioLargeArtwork = { stationId, url: typeof url === "string" && url.startsWith("data:image/") ? url : null };
+      }).catch(() => {});
   });
   const radioStationCover = $derived(playingRadioStation && radioLargeArtwork?.stationId === playingRadioStation.id && !currentRadioSong?.artworkUrl && !activeDetectedArtwork
     && !((playingTrack?.provenance as { radioMetadata?: { artworkUrl?: string | null } } | undefined)?.radioMetadata?.artworkUrl)
