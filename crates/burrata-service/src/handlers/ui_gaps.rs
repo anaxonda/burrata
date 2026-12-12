@@ -462,7 +462,11 @@ async fn run(ctx: &ServiceCtx, name: &str, a: Value) -> Result<Value, CommandErr
             .await?;
             let rows = rows
                 .into_iter()
-                .map(|t| strip_native_playback_fields(json!(t)))
+                .map(|t| {
+                    let mut row = json!(t);
+                    strip_native_playback_fields(&mut row);
+                    row
+                })
                 .collect::<Vec<_>>();
             Ok(json!({"rows": rows, "total": total, "limit": limit}))
         }
