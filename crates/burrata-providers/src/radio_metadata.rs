@@ -798,13 +798,21 @@ async fn recognize_station_track_uncached(
     // destination policy and piped in, and only audio containers are demuxed.
     let capture_failed =
         || "Could not capture a short audio excerpt from the selected radio stream.".to_string();
-    let Ok(Ok(mut response)) = tokio::time::timeout(
-        Duration::from_secs(10),
-        crate::radio::open_station_stream(&station.stream_url),
+    let builtin = crate::radio::get_radio_stations()
+        .iter()
+        .any(|s| s.id == station.id && s.stream_url == station.stream_url);
+    let trust = crate::radio::StationTrust::for_station(&station.id, &station.stream_url, builtin);
+    let Ok(Ok(opened)) = tokio::time::timeout(
+        Duration::from_secs(25),
+        crate::radio::open_station_capture(&station.stream_url, &trust),
     )
     .await
     else {
         return Err(capture_failed());
+    };
+    let (mut response, segments) = match opened {
+        crate::radio::StationCapture::Stream(response) => (Some(response), None),
+        crate::radio::StationCapture::Segments(bytes) => (None, Some(bytes)),
     };
     let mut capture =
         tokio::process::Command::new(tools::executable(&settings.ffmpeg_path, "ffmpeg"));
@@ -847,6 +855,14 @@ async fn recognize_station_track_uncached(
     let feed = async {
         use tokio::io::AsyncWriteExt;
         let mut total = 0usize;
+        if let Some(bytes) = segments {
+            if let Some(pipe) = stdin.as_mut() {
+                let _ = pipe.write_all(&bytes).await;
+            }
+            drop(stdin.take());
+            return;
+        }
+        let Some(mut response) = response else { return };
         while let Ok(Some(bytes)) = response.chunk().await {
             total += bytes.len();
             let Some(pipe) = stdin.as_mut() else { break };
