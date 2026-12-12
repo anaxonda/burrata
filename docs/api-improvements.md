@@ -5,6 +5,9 @@ registry served by the API, MCP and `burrata-cli`), found while building and
 testing. Every agent and the orchestrator add to it as they go. Items move to
 "Done" with the commit that fixed them.
 
+Add one bullet per line under Open. Git keeps both sides of concurrent additions.
+After moving an item to Done, check for duplicate or outdated copies.
+
 Format: `- [area] problem → proposed fix (found by, date)`
 
 ## Open

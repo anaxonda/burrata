@@ -1,0 +1,110 @@
+#!/usr/bin/env python3
+"""Regenerate tool snapshot and test counts. --merge handles parallel appends before staging."""
+import argparse
+import collections
+import json
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+COMMANDS = Path("crates/burrata-service/data/commands.json")
+CATALOG = Path("crates/burrata-service/src/catalog.rs")
+GOLDEN = Path("src-tauri/tests/fixtures/automation_tools.golden.json")
+
+
+def parse(text):
+    tools = json.loads(text)
+    if len({tool["name"] for tool in tools}) != len(tools):
+        raise ValueError("duplicate tool name")
+    if any(tool["scope"] not in ("read", "control", "manage") for tool in tools):
+        raise ValueError("unknown scope")
+    return tools
+
+
+def golden(tools):
+    rows = [{k: tool[k] for k in ("description", "inputSchema", "name", "scope")} for tool in tools]
+    return json.dumps(rows, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
+
+
+def repin(source, tools):
+    counts = collections.Counter(tool["scope"] for tool in tools)
+    pins = {"registry.len()": len(tools), "ui.len()": sum("UiBridge" in t["effects"] for t in tools)}
+    for scope in ("read", "control", "manage"):
+        pins[f'counts["{scope}"]'] = counts[scope]
+    for expr, count in pins.items():
+        prefix = f"assert_eq!({expr}, "
+        source, matches = re.subn(re.escape(prefix) + r"\d+\);", f"{prefix}{count});", source)
+        if matches != 1:
+            raise ValueError(f"expected one test pin for {expr}")
+    return source
+
+
+def git(*args):
+    return subprocess.check_output(["git", *args], text=True)
+
+
+def stages(path):
+    return [git("show", f":{i}:{path}") for i in (1, 2, 3)]
+
+
+def merge_appends(conflicts):
+    if COMMANDS not in conflicts:
+        raise ValueError("expected an unstaged commands.json conflict from parallel appends")
+    texts = stages(COMMANDS)
+    base, ours, theirs = versions = [parse(text) for text in texts]
+    for side in (ours, theirs):
+        if side[:len(base)] != base:
+            raise ValueError("existing tools changed or reordered, resolve manually")
+    if GOLDEN in conflicts and stages(GOLDEN) != [golden(v) for v in versions]:
+        raise ValueError("independent golden edits, resolve manually")
+    # Keep the original lines, including schema formatting and order.
+    rows = texts[1].strip()[1:-1].strip().splitlines()
+    incoming = texts[2].strip()[1:-1].strip().splitlines()
+    if len(rows) != len(ours) or len(incoming) != len(theirs):
+        raise ValueError("expected one tool per line")
+    merged = "[\n" + ",\n".join(line.rstrip().removesuffix(",") for line in rows + incoming[len(base):]) + "\n]\n"
+    if parse(merged) != ours + theirs[len(base):]:
+        raise ValueError("unexpected merged tool list")
+    return merged
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--check", action="store_true", help="fail on drift without writing")
+    mode.add_argument("--merge", action="store_true", help="combine append-only conflicts using Git index stages")
+    args = parser.parse_args()
+    paths = (COMMANDS, CATALOG, GOLDEN)
+    conflicts = {Path(p) for p in git("diff", "--name-only", "--diff-filter=U", "--", *paths).splitlines()}
+    if conflicts and not args.merge:
+        raise ValueError("unresolved registry conflicts, use --merge for parallel appends")
+    outputs = {}
+    if args.merge:
+        outputs[COMMANDS] = merge_appends(conflicts)
+        tools = parse(outputs[COMMANDS])
+    else:
+        tools = parse(COMMANDS.read_text())
+    if CATALOG in conflicts:
+        variants = {repin(source, tools) for source in stages(CATALOG)}
+        if len(variants) != 1:
+            raise ValueError("catalog conflict outside generated counts, resolve manually")
+        outputs[CATALOG] = variants.pop()
+    else:
+        outputs[CATALOG] = repin(CATALOG.read_text(), tools)
+    outputs[GOLDEN] = golden(tools)
+    changed = False
+    for path, content in outputs.items():
+        if path.read_bytes() != content.encode():
+            changed = True
+            print(f"{'stale' if args.check else 'updating'} {path}")
+            if not args.check:
+                path.write_bytes(content.encode())
+    return int(args.check and changed)
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except (OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError) as error:
+        sys.exit(f"regen-tool-golden: {error}")
