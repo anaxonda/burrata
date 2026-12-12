@@ -61,6 +61,24 @@ impl SyncKeys {
         hex(PublicKey::from(&self.secret).as_bytes())
     }
 
+    /// The Ed25519 signing key, derived from the sync secret (one secret to store).
+    fn signing(&self) -> ring::signature::Ed25519KeyPair {
+        let mut hasher = Sha256::new();
+        hasher.update(b"burrata-device-sync-sign-v1");
+        hasher.update(self.secret.to_bytes());
+        let seed: [u8; 32] = hasher.finalize().into();
+        ring::signature::Ed25519KeyPair::from_seed_unchecked(&seed).expect("32-byte seed")
+    }
+
+    pub fn sign_public_hex(&self) -> String {
+        use ring::signature::KeyPair;
+        hex(self.signing().public_key().as_ref())
+    }
+
+    pub fn sign(&self, message: &str) -> String {
+        hex(self.signing().sign(message.as_bytes()).as_ref())
+    }
+
     pub fn open(&self, sealed: &Value, aad: &str) -> Result<Vec<u8>, String> {
         let field = |k: &str| {
             sealed[k]
@@ -90,6 +108,16 @@ impl SyncKeys {
             .map_err(|_| "this secret is not sealed for this device".to_string())?;
         Ok(opened.to_vec())
     }
+}
+
+/// Verify a signature made by [`SyncKeys::sign`] against a hex public key.
+pub fn verify(public_hex: &str, message: &str, signature_hex: &str) -> bool {
+    let (Some(public), Some(sig)) = (unhex(public_hex), unhex(signature_hex)) else {
+        return false;
+    };
+    ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, public)
+        .verify(message.as_bytes(), &sig)
+        .is_ok()
 }
 
 fn derive(shared: &[u8], epk: &[u8], rpk: &[u8]) -> Result<LessSafeKey, String> {

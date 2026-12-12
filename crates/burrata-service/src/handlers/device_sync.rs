@@ -29,7 +29,7 @@ pub(super) fn call<'a>(
         match name {
             "device_sync_peer" => service.handle_peer(a).await,
             "get_device_sync_status" => {
-                let mut status = service.status()?;
+                let mut status = service.status_for(service.caller_is_local())?;
                 status["candidates"] = json!(service.candidates().await);
                 Ok(status)
             }
@@ -37,6 +37,20 @@ pub(super) fn call<'a>(
             _ => {
                 let action =
                     optional_str_arg(&a, "action", 32)?.unwrap_or_else(|| "request".into());
+                // Joining, removing and handing out connections need a person at
+                // this device, not a remote manage token.
+                if matches!(
+                    action.as_str(),
+                    "accept"
+                        | "confirm"
+                        | "pairPeer"
+                        | "removeDevice"
+                        | "useConnections"
+                        | "sendConnections"
+                        | "restore"
+                ) {
+                    service.require_local()?;
+                }
                 match action.as_str() {
                     "request" => {
                         let peer = str_arg(&a, "peer", 128)?;

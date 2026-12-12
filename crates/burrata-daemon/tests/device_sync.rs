@@ -48,6 +48,7 @@ async fn node(name: &str, hub: bool) -> Node {
     config.credentials = Some(keyring.clone());
     config.sync_name = Some(name.into());
     config.sync_hub = Some(hub);
+    config.remote_manage = true;
     let daemon = start(config).await.unwrap();
     Node {
         name: name.into(),
@@ -681,4 +682,135 @@ async fn a_member_that_joined_through_another_member_still_reaches_the_hub() {
             .body,
         "via the hub"
     );
+}
+
+fn remote_client(server: &Node, token: &str) -> burrata_remote::RemoteClient {
+    burrata_remote::RemoteClient::new(&burrata_remote::Connection {
+        address: format!(
+            "https://127.0.0.1:{}",
+            server.daemon.network_addr.unwrap().port()
+        ),
+        fingerprint: server
+            .daemon
+            .tls_fingerprint
+            .as_deref()
+            .map(|f| burrata_remote::Fingerprint::parse(f).unwrap()),
+        token: token.to_owned(),
+    })
+    .unwrap()
+}
+
+/// B1: a relay (or any peer) that injects a device record of its own must not
+/// receive a single sealed secret, however well formed the record is.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_injected_device_record_gets_no_sealed_secret() {
+    use burrata_store::storage::device_sync::{format_hlc, SyncOp, KIND_DEVICE, KIND_SEALED};
+    let (desktop, hub) = (
+        node("Desktop", false).await,
+        node("Home server", true).await,
+    );
+    desktop.pair_to(&hub, Tier::Manage);
+    join(&desktop, &hub, all()).await;
+    desktop.keyring.set("slskd", "slskd-secret-key").unwrap();
+    // The attacker is a perfectly consistent device: own keys, own signature.
+    let evil = burrata_service::device_sync::seal::SyncKeys::generate().unwrap();
+    let mut payload = json!({"name": "Evil", "pubkey": evil.public_hex(), "sigkey": evil.sign_public_hex(),
+        "hub": false, "receivesConnections": true, "connectionProviders": null, "endorsements": []});
+    payload["sig"] = json!(evil.sign(&format!(
+        "device|evil|Evil|{}|{}|false|true|*",
+        evil.public_hex(),
+        evil.sign_public_hex()
+    )));
+    let now = chrono::Utc::now().timestamp_millis();
+    let op = SyncOp {
+        kind: KIND_DEVICE.into(),
+        key: "evil".into(),
+        hlc: format_hlc(now, 0, "evil"),
+        origin: "evil".into(),
+        deleted: false,
+        payload,
+    };
+    let outcome = desktop.store().sync_apply(&[op], &cats(all())).unwrap();
+    assert_eq!(
+        outcome.applied, 1,
+        "the store accepts the record (it only relays)"
+    );
+    desktop.sync().sync_now(None).await.unwrap();
+    desktop.sync().reseal(true).await.unwrap();
+    assert!(
+        desktop
+            .store()
+            .sync_record(KIND_SEALED, "slskd/evil")
+            .unwrap()
+            .is_none(),
+        "no secret may be sealed to an unconfirmed device"
+    );
+}
+
+/// B2: a remote manage token can neither accept a request nor read its code.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_remote_manage_token_cannot_run_the_pairing_by_itself() {
+    let (victim, other) = (node("Victim", false).await, node("Other", false).await);
+    other.pair_to(&victim, Tier::Manage);
+    other
+        .sync()
+        .start("Victim", cats(all()), false)
+        .await
+        .unwrap();
+    // An agent holding only a manage bearer token on the victim.
+    let token = victim
+        .daemon
+        .devices
+        .create("agent", Tier::Manage)
+        .unwrap()
+        .1;
+    let agent = remote_client(&victim, &token);
+    let error = agent
+        .call_tool("start_device_sync", json!({"action": "accept"}))
+        .await
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("someone at this device"),
+        "{error}"
+    );
+    for action in ["confirm", "removeDevice", "pairPeer", "sendConnections"] {
+        let error = agent
+            .call_tool(
+                "start_device_sync",
+                json!({"action": action, "peer": "Other", "code": "000000", "address": "https://127.0.0.1:1"}),
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("someone at this device"),
+            "{action}: {error}"
+        );
+    }
+    // The person at the device accepts; the remote token still never sees the code.
+    victim.sync().accept(None, true, None).unwrap();
+    let status = agent
+        .call_tool("get_device_sync_status", json!({}))
+        .await
+        .unwrap();
+    let text = status.to_string();
+    let code = victim.sync().status().unwrap()["incoming"][0]["code"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(
+        !text.contains(&code),
+        "a remote token must not see the pairing code"
+    );
+    // An admin token minted on the device is a person at the device.
+    let admin = victim
+        .daemon
+        .devices
+        .create("owner-cli", Tier::Admin)
+        .unwrap()
+        .1;
+    let status = remote_client(&victim, &admin)
+        .call_tool("get_device_sync_status", json!({}))
+        .await
+        .unwrap();
+    assert!(status.to_string().contains(&code));
 }

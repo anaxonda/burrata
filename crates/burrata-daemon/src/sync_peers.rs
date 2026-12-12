@@ -95,8 +95,8 @@ impl PeerDirectory for StoredPeerDirectory {
 pub struct CredentialSecrets(pub Arc<dyn CredentialStore>);
 
 impl SecretStore for CredentialSecrets {
-    fn get(&self, name: &str) -> Option<String> {
-        self.0.get(&format!("device-sync:{name}")).ok().flatten()
+    fn get(&self, name: &str) -> Result<Option<String>, String> {
+        self.0.get(&format!("device-sync:{name}"))
     }
     fn set(&self, name: &str, value: &str) -> Result<(), String> {
         self.0.set(&format!("device-sync:{name}"), value)
@@ -107,6 +107,10 @@ impl SecretStore for CredentialSecrets {
 pub struct OwnerMinter(pub Arc<crate::tokens::TokenStore>);
 
 impl burrata_service::device_sync::TokenMinter for OwnerMinter {
+    fn revoke(&self, token_id: &str) -> Result<(), String> {
+        self.0.revoke(token_id).map(|_| ())
+    }
+
     fn mint_owner(&self, name: &str) -> Result<(String, String), String> {
         let (info, token) = self.0.create(name, crate::tokens::Tier::Manage)?;
         Ok((info.id, token))

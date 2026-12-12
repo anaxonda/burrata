@@ -34,6 +34,9 @@ pub struct Caller {
     pub name: String,
     /// Non-guest token of the manage tier or above.
     pub owner: bool,
+    /// A person at that device itself: its own browser session or an admin
+    /// token minted on it. A remote bearer manage token is not.
+    pub local: bool,
 }
 
 tokio::task_local! {
@@ -64,13 +67,16 @@ pub trait PeerDirectory: Send + Sync {
 /// Mints an owner-tier device token on a hub, so a member vouched for by an
 /// existing member can join without a pairing code. Headless servers only.
 pub trait TokenMinter: Send + Sync {
+    /// Revoke a device token (removal of a device, an admission never used).
+    fn revoke(&self, token_id: &str) -> Result<(), String>;
     /// `(token id, token)`; the token is returned once and never stored here.
     fn mint_owner(&self, name: &str) -> Result<(String, String), String>;
 }
 
 /// Platform secret storage for the device's sync private key.
 pub trait SecretStore: Send + Sync {
-    fn get(&self, name: &str) -> Option<String>;
+    /// `Ok(None)` only when the secret is really missing; a read error is an error.
+    fn get(&self, name: &str) -> Result<Option<String>, String>;
     fn set(&self, name: &str, value: &str) -> Result<(), String>;
 }
 
@@ -78,8 +84,13 @@ pub trait SecretStore: Send + Sync {
 pub struct MemorySecrets(Mutex<BTreeMap<String, String>>);
 
 impl SecretStore for MemorySecrets {
-    fn get(&self, name: &str) -> Option<String> {
-        self.0.lock().ok()?.get(name).cloned()
+    fn get(&self, name: &str) -> Result<Option<String>, String> {
+        Ok(self
+            .0
+            .lock()
+            .map_err(|_| "poisoned".to_string())?
+            .get(name)
+            .cloned())
     }
     fn set(&self, name: &str, value: &str) -> Result<(), String> {
         self.0
@@ -100,6 +111,8 @@ struct Incoming {
     /// Categories the owner of this device kept on when accepting.
     narrowed: Option<Vec<String>>,
     code: String,
+    pubkey: String,
+    sigkey: String,
     expires: Instant,
     accepted: bool,
     /// Joined through a hub admission (the code step was vouched for by a member).
@@ -114,6 +127,8 @@ struct Outgoing {
     categories: Vec<String>,
     nonce: String,
     hub: bool,
+    pubkey: String,
+    sigkey: String,
 }
 
 #[derive(Default)]
@@ -160,6 +175,69 @@ fn proof_ok(nonce: &str, code: &str, presented: &str) -> bool {
     };
     let key = hmac::Key::new(hmac::HMAC_SHA256, nonce.as_bytes());
     hmac::verify(&key, code.as_bytes(), &bytes).is_ok()
+}
+
+/// What a sender signs over one sealed secret.
+fn sealed_message(from: &str, to: &str, provider: &str, body: &Value) -> String {
+    format!(
+        "sealed|{from}|{to}|{provider}|{}|{}|{}",
+        body["epk"].as_str().unwrap_or_default(),
+        body["nonce"].as_str().unwrap_or_default(),
+        body["ct"].as_str().unwrap_or_default()
+    )
+}
+
+/// What a member signs to vouch for another device's keys after confirming it.
+fn endorse_message(id: &str, pubkey: &str, sigkey: &str) -> String {
+    format!("endorse|{id}|{pubkey}|{sigkey}")
+}
+
+/// The text a device signs to authenticate its own record.
+fn record_message(id: &str, p: &Value) -> String {
+    let providers = match p["connectionProviders"].as_array() {
+        None => "*".to_owned(),
+        Some(list) => list
+            .iter()
+            .filter_map(Value::as_str)
+            .collect::<Vec<_>>()
+            .join(","),
+    };
+    format!(
+        "device|{id}|{}|{}|{}|{}|{}|{providers}",
+        p["name"].as_str().unwrap_or_default(),
+        p["pubkey"].as_str().unwrap_or_default(),
+        p["sigkey"].as_str().unwrap_or_default(),
+        p["hub"].as_bool().unwrap_or(false),
+        p["receivesConnections"].as_bool().unwrap_or(false),
+    )
+}
+
+/// The keys a device claims in `hello`, after it proved it holds the signing key.
+fn verified_hello(hello: &Value, challenge: &str) -> Result<(String, String), CommandError> {
+    let (Some(id), Some(pubkey), Some(sigkey), Some(proof)) = (
+        hello["deviceId"].as_str(),
+        hello["pubkey"].as_str(),
+        hello["sigkey"].as_str(),
+        hello["proof"].as_str(),
+    ) else {
+        return Err(fail(
+            "the other device runs an older sync version; update it",
+        ));
+    };
+    if !seal::verify(sigkey, &format!("hello|{challenge}|{id}"), proof) {
+        return Err(fail("the other device could not prove its identity"));
+    }
+    Ok((pubkey.to_owned(), sigkey.to_owned()))
+}
+
+/// A device whose keys this one trusts, and what it asked to receive.
+#[derive(Debug, Clone)]
+struct Trusted {
+    pubkey: String,
+    sigkey: String,
+    hub: bool,
+    receives: bool,
+    providers: Option<Vec<String>>,
 }
 
 fn clean_categories(value: &Value) -> Result<Vec<String>, CommandError> {
@@ -219,17 +297,143 @@ impl DeviceSyncService {
         let _ = self.minter.set(minter);
     }
 
+    /// Run only for a person at this device (its own UI, or an admin token
+    /// minted on it), never for a remote manage token.
+    pub fn require_local(&self) -> Result<(), CommandError> {
+        match CALLER.try_with(|c| c.local) {
+            Ok(false) => Err(denied(
+                "this action needs someone at this device: use its own app, or an admin token created on it",
+            )),
+            _ => Ok(()),
+        }
+    }
+
+    /// Is the current caller allowed to see pairing codes?
+    pub fn caller_is_local(&self) -> bool {
+        CALLER.try_with(|c| c.local).unwrap_or(true)
+    }
+
+    fn pin_member(&self, id: &str, pubkey: &str, sigkey: &str) -> Result<(), CommandError> {
+        self.store
+            .sync_set_meta(&format!("member:{id}"), &format!("{pubkey}|{sigkey}"))
+            .map_err(fail)
+    }
+
+    fn pinned(&self, id: &str) -> Option<(String, String)> {
+        let v = self
+            .store
+            .sync_meta(&format!("member:{id}"))
+            .ok()
+            .flatten()?;
+        let (a, b) = v.split_once('|')?;
+        Some((a.to_owned(), b.to_owned()))
+    }
+
+    /// Keep a vouch that another member signed for this device's keys.
+    fn add_endorsement(&self, by: &str, sig: &str) -> Result<(), CommandError> {
+        let mut list: Vec<Value> = self
+            .store
+            .sync_meta("endorsements")
+            .map_err(fail)?
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
+        list.retain(|e| e["by"].as_str() != Some(by));
+        list.push(json!({"by": by, "sig": sig}));
+        self.store
+            .sync_set_meta("endorsements", &Value::Array(list).to_string())
+            .map_err(fail)
+    }
+
+    /// Initiator: check the responder's confirm reply and pin its keys.
+    fn accept_confirm_reply(
+        &self,
+        peer_id: &str,
+        pubkey: &str,
+        sigkey: &str,
+        reply: &Value,
+    ) -> Result<(), CommandError> {
+        let keys = self.keys()?;
+        let mine = endorse_message(
+            &self.device_id()?,
+            &keys.public_hex(),
+            &keys.sign_public_hex(),
+        );
+        let sig = reply["endorsement"].as_str().unwrap_or_default();
+        if !seal::verify(sigkey, &mine, sig) {
+            return Err(fail("the other device did not vouch for this one's keys"));
+        }
+        self.add_endorsement(peer_id, sig)?;
+        self.pin_member(peer_id, pubkey, sigkey)
+    }
+
+    /// Devices whose keys are authentic: confirmed directly, or vouched for by
+    /// a trusted member, and whose own record carries a valid self-signature.
+    /// A relay (the hub) can store and forward records but can not introduce
+    /// a device: it holds no trusted key to vouch with.
+    fn trusted_devices(&self) -> Result<BTreeMap<String, Trusted>, CommandError> {
+        let records = self.store.sync_records_of_kind(KIND_DEVICE).map_err(fail)?;
+        let parse = |id: &str, p: &Value| -> Option<Trusted> {
+            let pubkey = p["pubkey"].as_str()?;
+            let sigkey = p["sigkey"].as_str()?;
+            if !seal::verify(sigkey, &record_message(id, p), p["sig"].as_str()?) {
+                return None;
+            }
+            Some(Trusted {
+                pubkey: pubkey.to_owned(),
+                sigkey: sigkey.to_owned(),
+                hub: p["hub"].as_bool().unwrap_or(false),
+                receives: p["receivesConnections"].as_bool().unwrap_or(false),
+                providers: serde_json::from_value(p["connectionProviders"].clone()).ok(),
+            })
+        };
+        let mut trusted: BTreeMap<String, Trusted> = BTreeMap::new();
+        let mut rest: Vec<(&String, Trusted, &Value)> = Vec::new();
+        for (id, _, p) in &records {
+            let Some(t) = parse(id, p) else { continue };
+            match self.pinned(id) {
+                Some((pk, sk)) if pk == t.pubkey && sk == t.sigkey => {
+                    trusted.insert(id.clone(), t);
+                }
+                Some(_) => {} // the record's keys differ from the confirmed ones
+                None => rest.push((id, t, p)),
+            }
+        }
+        loop {
+            let mut grew = false;
+            rest.retain(|(id, t, p)| {
+                let vouched = p["endorsements"].as_array().is_some_and(|list| {
+                    list.iter().any(|e| {
+                        let (Some(by), Some(sig)) = (e["by"].as_str(), e["sig"].as_str()) else {
+                            return false;
+                        };
+                        trusted.get(by).is_some_and(|m| {
+                            seal::verify(&m.sigkey, &endorse_message(id, &t.pubkey, &t.sigkey), sig)
+                        })
+                    })
+                });
+                if vouched {
+                    trusted.insert((*id).clone(), t.clone());
+                    grew = true;
+                }
+                !vouched
+            });
+            if !grew {
+                break;
+            }
+        }
+        Ok(trusted)
+    }
+
     pub fn device_id(&self) -> Result<String, CommandError> {
         self.store.sync_device_id().map_err(fail)
     }
 
     fn keys(&self) -> Result<SyncKeys, CommandError> {
-        if let Some(keys) = self
-            .secrets
-            .get("device-sync-key")
-            .and_then(|s| SyncKeys::from_hex(&s))
-        {
-            return Ok(keys);
+        // A read error must never look like "no key": that would replace the key.
+        if let Some(text) = self.secrets.get("device-sync-key").map_err(fail)? {
+            return SyncKeys::from_hex(&text).ok_or_else(|| {
+                fail("the stored device sync key is unreadable; it was not replaced")
+            });
         }
         let keys = SyncKeys::generate().map_err(fail)?;
         self.secrets
@@ -310,9 +514,59 @@ impl DeviceSyncService {
             }
         }
         self.store.sync_peer_stop(&id).map_err(fail)?;
+        // Cut its access, not only its sync: its owner tokens here stop working.
+        let mut revoked = 0;
+        if let Some(minter) = self.minter.get() {
+            if let Some(token) = self.store.sync_meta(&format!("link:{id}")).map_err(fail)? {
+                revoked += usize::from(minter.revoke(&token).is_ok());
+            }
+            if let Some(grant) = self.store.sync_meta(&format!("admit:{id}")).map_err(fail)? {
+                if let Some((token, _)) = grant.split_once('|') {
+                    revoked += usize::from(minter.revoke(token).is_ok());
+                }
+            }
+        }
         self.apply_removals();
         let _ = self.sync_now(None).await;
-        Ok(json!({"state": "removed", "deviceId": id}))
+        Ok(
+            json!({"state": "removed", "deviceId": id, "tokensRevoked": revoked,
+            "note": "Its sync stopped everywhere. Secrets it already received are not recalled: change the passwords or keys of its connections if it is lost."}),
+        )
+    }
+
+    /// Revoke hub admissions that were never redeemed within their window.
+    fn sweep_admissions(&self) {
+        let Some(minter) = self.minter.get() else {
+            return;
+        };
+        let Ok(Some(text)) = self.store.sync_meta("admit_pending") else {
+            return;
+        };
+        let list: Vec<Value> = serde_json::from_str(&text).unwrap_or_default();
+        let now = chrono::Utc::now().timestamp();
+        let mut keep = Vec::new();
+        for entry in list {
+            let device = entry["device"].as_str().unwrap_or_default().to_owned();
+            let redeemed = self
+                .store
+                .sync_meta(&format!("admit-redeemed:{device}"))
+                .ok()
+                .flatten()
+                .is_some();
+            if redeemed {
+                continue;
+            }
+            if entry["expires"].as_i64().unwrap_or(0) < now {
+                if let Some(token) = entry["token"].as_str() {
+                    let _ = minter.revoke(token);
+                }
+                continue;
+            }
+            keep.push(entry);
+        }
+        let _ = self
+            .store
+            .sync_set_meta("admit_pending", &Value::Array(keep).to_string());
     }
 
     /// Stop links to devices the group has removed.
@@ -343,10 +597,22 @@ impl DeviceSyncService {
         }
         let op = args["op"].as_str().unwrap_or_default().to_owned();
         match op.as_str() {
-            "hello" => Ok(json!({
-                "deviceId": self.device_id()?, "name": self.name, "protocol": PROTOCOL, "hub": self.hub,
-                "groupId": self.store.sync_group_id_if_any().map_err(fail)?,
-            })),
+            "hello" => {
+                let keys = self.keys()?;
+                let id = self.device_id()?;
+                let challenge = args["challenge"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .chars()
+                    .take(64)
+                    .collect::<String>();
+                Ok(json!({
+                    "deviceId": id, "name": self.name, "protocol": PROTOCOL, "hub": self.hub,
+                    "groupId": self.store.sync_group_id_if_any().map_err(fail)?,
+                    "pubkey": keys.public_hex(), "sigkey": keys.sign_public_hex(),
+                    "proof": keys.sign(&format!("hello|{challenge}|{id}")),
+                }))
+            }
             "request" => self.peer_request(&caller, &args),
             "confirm" => self.peer_confirm(&caller, &args),
             "exchange" => self.peer_exchange(&caller, &args).await,
@@ -415,10 +681,45 @@ impl DeviceSyncService {
             .chars()
             .take(60)
             .collect();
+        // One live grant per device: a repeated call replaces (and revokes) the old one.
+        let prior = self.store.sync_meta(&format!("admit:{id}")).map_err(fail)?;
+        let mut pending: Vec<Value> = self
+            .store
+            .sync_meta("admit_pending")
+            .map_err(fail)?
+            .and_then(|v| serde_json::from_str(&v).ok())
+            .unwrap_or_default();
+        if let Some(old) = prior
+            .as_deref()
+            .and_then(|g| g.split_once('|'))
+            .map(|(t, _)| t.to_owned())
+        {
+            if self
+                .store
+                .sync_meta(&format!("admit-redeemed:{id}"))
+                .map_err(fail)?
+                .is_none()
+            {
+                let _ = minter.revoke(&old);
+            }
+            pending.retain(|p| p["device"].as_str() != Some(id));
+        }
+        if pending.len() >= 8 {
+            return Err(fail(
+                "too many pending admissions on this hub; try again in a few minutes",
+            ));
+        }
         let (token_id, token) = minter.mint_owner(&format!("Sync: {name}")).map_err(fail)?;
         let expires = chrono::Utc::now().timestamp() + 600;
         self.store
             .sync_set_meta(&format!("admit:{id}"), &format!("{token_id}|{expires}"))
+            .map_err(fail)?;
+        self.store
+            .sync_delete_meta(&format!("admit-redeemed:{id}"))
+            .map_err(fail)?;
+        pending.push(json!({"device": id, "token": token_id, "expires": expires}));
+        self.store
+            .sync_set_meta("admit_pending", &Value::Array(pending).to_string())
             .map_err(fail)?;
         Ok(json!({"hubId": self.device_id()?, "hubName": self.name, "token": token}))
     }
@@ -497,20 +798,33 @@ impl DeviceSyncService {
             .filter(|t| !t.is_empty())
             .ok_or_else(|| fail("bad grant"))?;
         let hub_name = grant["hubName"].as_str().unwrap_or("Hub").to_owned();
+        // Only a hub the group already knows (and a trusted member vouches for)
+        // may be joined; nothing is dialled for anything else.
+        let offered = grant["hubId"].as_str().unwrap_or_default();
+        let known = self.trusted_devices()?.get(offered).cloned();
+        if !known.as_ref().is_some_and(|t| t.hub) {
+            return Err(fail("that hub is not a device of this group"));
+        }
         let dir_id = self
             .peers
             .add(&hub_name, &address, grant["fingerprint"].as_str(), token)
             .map_err(fail)?;
         let client = self.dial(&dir_id)?;
+        let challenge = hex(&ring_random::<16>()?);
         let hello = client
-            .call_tool("device_sync_peer", json!({"op":"hello"}))
+            .call_tool(
+                "device_sync_peer",
+                json!({"op":"hello","challenge": challenge}),
+            )
             .await
             .map_err(remote_error)?;
+        let (hub_pubkey, hub_sigkey) = verified_hello(&hello, &challenge)?;
         let hub_id = hello["deviceId"]
             .as_str()
             .ok_or_else(|| fail("bad reply"))?
             .to_owned();
-        if grant["hubId"].as_str().is_some_and(|g| g != hub_id) {
+        let known = known.expect("checked above");
+        if hub_id != offered || known.pubkey != hub_pubkey || known.sigkey != hub_sigkey {
             return Err(fail("the hub is not the device that was offered"));
         }
         let nonce = hex(&ring_random::<16>()?);
@@ -519,6 +833,7 @@ impl DeviceSyncService {
                 "device_sync_peer",
                 json!({"op":"request","deviceId": self.device_id()?,"name": self.name,
                     "categories": categories,"nonce": nonce,
+                    "pubkey": self.keys()?.public_hex(), "sigkey": self.keys()?.sign_public_hex(),
                     "groupId": self.store.sync_group_id_if_any().map_err(fail)?}),
             )
             .await
@@ -526,10 +841,12 @@ impl DeviceSyncService {
         let reply = client
             .call_tool(
                 "device_sync_peer",
-                json!({"op":"confirm","deviceId": self.device_id()?,"proof":"admitted"}),
+                json!({"op":"confirm","deviceId": self.device_id()?,"proof":"admitted",
+                    "endorsement": self.keys()?.sign(&endorse_message(&hub_id, &hub_pubkey, &hub_sigkey))}),
             )
             .await
             .map_err(remote_error)?;
+        self.accept_confirm_reply(&hub_id, &hub_pubkey, &hub_sigkey, &reply)?;
         let agreed: Vec<String> = serde_json::from_value(reply["categories"].clone())
             .unwrap_or_else(|_| categories.to_vec());
         self.store
@@ -629,6 +946,23 @@ impl DeviceSyncService {
             return Err(CommandError::invalid_argument("invalid request"));
         };
         let categories = clean_categories(&a["categories"])?;
+        let (pubkey, sigkey) = (
+            a["pubkey"]
+                .as_str()
+                .filter(|k| k.len() == 64)
+                .unwrap_or_default()
+                .to_owned(),
+            a["sigkey"]
+                .as_str()
+                .filter(|k| k.len() == 64)
+                .unwrap_or_default()
+                .to_owned(),
+        );
+        if pubkey.is_empty() || sigkey.is_empty() {
+            return Err(CommandError::invalid_argument(
+                "the request carries no device keys",
+            ));
+        }
         if self.store.sync_device_removed(peer_id).map_err(fail)? {
             return Err(denied("that device was removed from this group"));
         }
@@ -656,6 +990,17 @@ impl DeviceSyncService {
         // A member already linked here vouched for this device (see `admit`).
         let admitted = self.admission_ok(peer_id, &caller.device_id)?;
         let mut inner = self.inner.lock().map_err(|_| fail("busy"))?;
+        inner.incoming.retain(|_, r| r.expires > Instant::now());
+        if let Some(existing) = inner.incoming.get(peer_id) {
+            if existing.token_device != caller.device_id {
+                return Err(denied(
+                    "another device already has a pending request for that id",
+                ));
+            }
+        }
+        if inner.incoming.len() >= 16 && !inner.incoming.contains_key(peer_id) {
+            return Err(fail("too many pending sync requests"));
+        }
         inner.incoming.insert(
             peer_id.to_owned(),
             Incoming {
@@ -667,6 +1012,8 @@ impl DeviceSyncService {
                 group: a["groupId"].as_str().map(str::to_owned),
                 narrowed: None,
                 code,
+                pubkey,
+                sigkey,
                 expires: Instant::now() + CODE_TTL,
                 accepted: admitted,
                 admitted,
@@ -695,11 +1042,30 @@ impl DeviceSyncService {
         }
         req.attempts += 1;
         let vouched = req.admitted && presented == "admitted";
+        if vouched {
+            let _ = self
+                .store
+                .sync_set_meta(&format!("admit-redeemed:{}", req.peer_id), "1");
+        }
         if !vouched && !proof_ok(&req.nonce, &req.code, &presented) {
             return Err(fail("that code is wrong"));
         }
         let req = inner.incoming.remove(&id).expect("present");
         drop(inner);
+        let keys = self.keys()?;
+        // The initiator vouches for this device's keys; we vouch for theirs.
+        let their_endorsement = a["endorsement"].as_str().unwrap_or_default();
+        let my_id = self.device_id()?;
+        if !seal::verify(
+            &req.sigkey,
+            &endorse_message(&my_id, &keys.public_hex(), &keys.sign_public_hex()),
+            their_endorsement,
+        ) {
+            return Err(fail("the other device did not vouch for this one's keys"));
+        }
+        self.add_endorsement(&req.peer_id, their_endorsement)?;
+        self.pin_member(&req.peer_id, &req.pubkey, &req.sigkey)?;
+        let endorsement = keys.sign(&endorse_message(&req.peer_id, &req.pubkey, &req.sigkey));
         // Joining adds the device to this one's group (or founds it).
         let group = match (&req.group, self.store.sync_group_id_if_any().map_err(fail)?) {
             (_, Some(ours)) => ours,
@@ -720,7 +1086,8 @@ impl DeviceSyncService {
             .sync_set_meta(&format!("link:{}", req.peer_id), &req.token_device)
             .map_err(fail)?;
         Ok(
-            json!({"ok": true, "name": self.name, "deviceId": self.device_id()?, "categories": categories, "groupId": group}),
+            json!({"ok": true, "name": self.name, "deviceId": self.device_id()?, "categories": categories, "groupId": group,
+                "endorsement": endorsement, "endorser": my_id}),
         )
     }
 
@@ -838,10 +1205,15 @@ impl DeviceSyncService {
     ) -> Result<Value, CommandError> {
         let dir = self.resolve_directory(peer)?;
         let client = self.dial(&dir.id)?;
+        let challenge = hex(&ring_random::<16>()?);
         let hello = client
-            .call_tool("device_sync_peer", json!({"op":"hello"}))
+            .call_tool(
+                "device_sync_peer",
+                json!({"op":"hello","challenge": challenge}),
+            )
             .await
             .map_err(remote_error)?;
+        let (peer_pubkey, peer_sigkey) = verified_hello(&hello, &challenge)?;
         if hello["protocol"].as_u64() != Some(PROTOCOL as u64) {
             return Err(fail(
                 "the other device runs an incompatible sync version; update it",
@@ -881,6 +1253,7 @@ impl DeviceSyncService {
             .call_tool(
                 "device_sync_peer",
                 json!({"op":"request","deviceId": self.device_id()?,"name": self.name,"categories": categories,"nonce": nonce,
+                    "pubkey": self.keys()?.public_hex(), "sigkey": self.keys()?.sign_public_hex(),
                     "groupId": self.store.sync_group_id_if_any().map_err(fail)?}),
             )
             .await
@@ -899,6 +1272,8 @@ impl DeviceSyncService {
                     categories,
                     nonce,
                     hub,
+                    pubkey: peer_pubkey,
+                    sigkey: peer_sigkey,
                 },
             );
         Ok(
@@ -921,20 +1296,24 @@ impl DeviceSyncService {
                         o.name.clone(),
                         o.categories.clone(),
                         o.nonce.clone(),
+                        o.pubkey.clone(),
+                        o.sigkey.clone(),
                     )
                 })
         };
-        let Some((dir_id, peer_id, name, categories, nonce)) = out else {
+        let Some((dir_id, peer_id, name, categories, nonce, peer_pubkey, peer_sigkey)) = out else {
             return Err(fail("no sync request is waiting for a code"));
         };
         let client = self.dial(&dir_id)?;
         let reply = client
             .call_tool(
                 "device_sync_peer",
-                json!({"op":"confirm","deviceId": self.device_id()?,"proof": proof(&nonce, code.trim())}),
+                json!({"op":"confirm","deviceId": self.device_id()?,"proof": proof(&nonce, code.trim()),
+                    "endorsement": self.keys()?.sign(&endorse_message(&peer_id, &peer_pubkey, &peer_sigkey))}),
             )
             .await
             .map_err(remote_error)?;
+        self.accept_confirm_reply(&peer_id, &peer_pubkey, &peer_sigkey, &reply)?;
         let agreed: Vec<String> =
             serde_json::from_value(reply["categories"].clone()).unwrap_or(categories);
         if let Some(group) = reply["groupId"].as_str() {
@@ -1065,6 +1444,7 @@ impl DeviceSyncService {
     /// Publish this device, seal secrets for new devices, open ones sealed for
     /// this device, and drop acknowledged tombstones.
     async fn after_exchange(&self) {
+        self.sweep_admissions();
         self.apply_removals();
         let _ = self.publish_device();
         let _ = self.reseal(false).await;
@@ -1074,15 +1454,25 @@ impl DeviceSyncService {
 
     fn publish_device(&self) -> Result<(), CommandError> {
         let keys = self.keys()?;
+        let id = self.device_id()?;
+        if self.store.sync_device_removed(&id).map_err(fail)? {
+            return Ok(()); // a removed device does not publish itself back in
+        }
+        let endorsements: Value = self
+            .store
+            .sync_meta("endorsements")
+            .map_err(fail)?
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_else(|| json!([]));
+        let mut record = json!({"name": self.name, "pubkey": keys.public_hex(),
+            "sigkey": keys.sign_public_hex(), "hub": self.hub,
+            "receivesConnections": self.receives_connections(),
+            "connectionProviders": self.connection_providers(),
+            "endorsements": endorsements,
+            "groupId": self.store.sync_group_id_if_any().map_err(fail)?});
+        record["sig"] = json!(keys.sign(&record_message(&id, &record)));
         self.store
-            .sync_put_local(
-                KIND_DEVICE,
-                &self.device_id()?,
-                &json!({"name": self.name, "pubkey": keys.public_hex(), "hub": self.hub,
-                        "receivesConnections": self.receives_connections(),
-                        "connectionProviders": self.connection_providers(),
-                        "groupId": self.store.sync_group_id_if_any().map_err(fail)?}),
-            )
+            .sync_put_local(KIND_DEVICE, &id, &record)
             .map_err(fail)?;
         Ok(())
     }
@@ -1110,15 +1500,18 @@ impl DeviceSyncService {
             return Ok(0);
         }
         let mut sealed = 0;
-        for (device, _, payload) in self.store.sync_records_of_kind(KIND_DEVICE).map_err(fail)? {
-            if device == me || payload["receivesConnections"].as_bool() != Some(true) {
+        let keys = self.keys()?;
+        // Only devices whose keys were confirmed here or vouched for by a
+        // confirmed member (see `trusted_devices`) can receive secrets.
+        for (device, member) in self.trusted_devices()? {
+            if device == me
+                || !member.receives
+                || self.store.sync_device_removed(&device).map_err(fail)?
+            {
                 continue;
             }
-            let allowed: Option<Vec<String>> =
-                serde_json::from_value(payload["connectionProviders"].clone()).ok();
-            let Some(pubkey) = payload["pubkey"].as_str() else {
-                continue;
-            };
+            let allowed = member.providers.clone();
+            let pubkey = member.pubkey.as_str();
             for item in &items {
                 if item.provider == "youtube" {
                     continue; // never copied
@@ -1136,11 +1529,12 @@ impl DeviceSyncService {
                 }
                 let aad = format!("{me}>{device}|{}", item.provider);
                 let body = seal::seal(&item.to_plain_json(), pubkey, &aad).map_err(fail)?;
+                let sig = keys.sign(&sealed_message(&me, &device, &item.provider, &body));
                 self.store
                     .sync_put_local(
                         KIND_SEALED,
                         &key,
-                        &json!({"from": me, "provider": item.provider, "sealed": body, "forced": force}),
+                        &json!({"from": me, "provider": item.provider, "sealed": body, "sig": sig}),
                     )
                     .map_err(fail)?;
                 sealed += 1;
@@ -1156,6 +1550,7 @@ impl DeviceSyncService {
         }
         let me = self.device_id()?;
         let keys = self.keys()?;
+        let trusted = self.trusted_devices()?;
         let mut applied = 0;
         for (key, hlc, payload) in self.store.sync_records_of_kind(KIND_SEALED).map_err(fail)? {
             if !key.ends_with(&format!("/{me}")) {
@@ -1167,16 +1562,25 @@ impl DeviceSyncService {
             }
             let provider = payload["provider"].as_str().unwrap_or_default().to_owned();
             let from = payload["from"].as_str().unwrap_or_default();
-            let outcome = match keys
-                .open(&payload["sealed"], &format!("{from}>{me}|{provider}"))
-                .and_then(|plain| ConnItem::from_plain_json(&plain))
-            {
-                Ok(item) => {
-                    self.connections
-                        .import(item, &self.name, payload["forced"].as_bool() == Some(true))
-                        .await
+            // Only a secret signed by a trusted member is opened at all.
+            let signed = trusted.get(from).is_some_and(|sender| {
+                seal::verify(
+                    &sender.sigkey,
+                    &sealed_message(from, &me, &provider, &payload["sealed"]),
+                    payload["sig"].as_str().unwrap_or_default(),
+                )
+            });
+            let outcome = if !signed {
+                "rejected".to_owned()
+            } else {
+                match keys
+                    .open(&payload["sealed"], &format!("{from}>{me}|{provider}"))
+                    .and_then(|plain| ConnItem::from_plain_json(&plain))
+                {
+                    // Never overwrites a sign-in this device already has.
+                    Ok(item) => self.connections.import(item, &self.name, false).await,
+                    Err(_) => "unreadable".to_owned(),
                 }
-                Err(_) => "unreadable".to_owned(),
             };
             self.store.sync_set_meta(&marker, &hlc).map_err(fail)?;
             if let Ok(mut inner) = self.inner.lock() {
@@ -1227,6 +1631,12 @@ impl DeviceSyncService {
 
     /// Status for `get_device_sync_status`. Never carries secrets.
     pub fn status(&self) -> Result<Value, CommandError> {
+        self.status_for(true)
+    }
+
+    /// `show_codes` is false for remote callers: a pairing code is shown to a
+    /// person at the device, never to a remote token.
+    pub fn status_for(&self, show_codes: bool) -> Result<Value, CommandError> {
         let inner = self.inner.lock().map_err(|_| fail("busy"))?;
         let devices: BTreeMap<String, Value> = self
             .store
@@ -1276,7 +1686,7 @@ impl DeviceSyncService {
             "incoming": inner.incoming.values().map(|i| json!({
                 "peerId": i.peer_id, "name": i.name, "categories": i.categories,
                 "accepted": i.accepted,
-                "code": i.accepted.then_some(i.code.clone()),
+                "code": (i.accepted && show_codes).then_some(i.code.clone()),
                 "expiresInSeconds": i.expires.saturating_duration_since(Instant::now()).as_secs(),
             })).collect::<Vec<_>>(),
             "outgoing": inner.outgoing.values().map(|o| json!({

@@ -197,3 +197,29 @@ pinned-TLS owner channels and are stored in the credential store.
 
 Still open: the "on <device>" row and the cross-device stream proxy; an account-based group;
 Spotify copy; an API-key sign-in mode for Jellyfin in the desktop app.
+
+## 12. Security hardening (review round 1)
+
+- Device keys. Each device has an X25519 sealing key and an Ed25519 signing key (derived from the
+  one stored secret). Both public keys are exchanged inside the confirmed link and pinned
+  (`member:<id>`). Each side signs an endorsement of the other's keys at confirmation. A device
+  record is accepted for sealing only if it carries a valid self-signature and is pinned here or
+  endorsed by a trusted member (chain). A hub stores and relays records but cannot introduce one.
+- Sealed secrets are signed by the sender and opened only when the sender is trusted. The `forced`
+  overwrite is gone: an existing sign-in is never replaced. The Jellyfin endpoint must be an
+  http(s) URL without credentials.
+- Pairing steps (`accept`, `confirm`, `pairPeer`, `removeDevice`, `useConnections`,
+  `sendConnections`, `restore`) and the pairing code in status need a person at the device: the
+  device's own browser/app session or an admin token minted on it. A remote bearer manage token
+  gets a refusal and never sees the code.
+- Removal revokes the removed device's owner tokens on this device and says which secrets it
+  already holds. A removed device cannot republish its record.
+- Hub admission: one live grant per device (a repeat revokes the previous), at most 8 pending,
+  unredeemed grants revoked after 10 minutes, a grant is only offered for a hub the group already
+  vouches for, and the hub must prove its identity with a signed challenge before anything is sent.
+- Replication: forward clock skew 5 minutes, counter bounded, peer acknowledgements from the
+  future ignored, batches also cut at 512 KiB, a record that cannot be written locally is held and
+  never turned into a tombstone, a stopped link keeps holding tombstones until the device is removed.
+- A credential store read error is an error: the sync key is never regenerated on a failed read.
+- Known limits: op origins are not individually signed (a peer can still claim another origin
+  within the 5 minute skew); secrets are not zeroized in memory; the CLI takes codes as arguments.

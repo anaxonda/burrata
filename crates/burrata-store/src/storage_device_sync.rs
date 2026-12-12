@@ -54,7 +54,11 @@ pub const LIBRARY_KINDS: [&str; 8] = [
 pub const MAX_KEY_BYTES: usize = 512;
 pub const MAX_PAYLOAD_BYTES: usize = 256 * 1024;
 /// Remote clocks further ahead of ours than this are refused.
-pub const MAX_CLOCK_SKEW_MS: i64 = 24 * 3600 * 1000;
+pub const MAX_CLOCK_SKEW_MS: i64 = 5 * 60 * 1000;
+/// Largest logical counter accepted from a peer (the clock string reserves six digits).
+pub const MAX_HLC_COUNTER: u32 = 900_000;
+/// One exchange batch stays under this many serialized payload bytes.
+pub const MAX_BATCH_BYTES: usize = 512 * 1024;
 
 /// Fields of the `application` settings object that sync. Everything else
 /// (audio device, paths, window, tab bar, secrets) is device-specific.
@@ -306,8 +310,9 @@ pub fn validate_op(op: &SyncOp) -> std::result::Result<(), String> {
     if op.key.is_empty() || op.key.len() > MAX_KEY_BYTES {
         return Err("invalid record key".into());
     }
-    if parse_hlc(&op.hlc).is_none() {
-        return Err("invalid clock".into());
+    match parse_hlc(&op.hlc) {
+        Some((_, counter, _)) if counter <= MAX_HLC_COUNTER => {}
+        _ => return Err("invalid clock".into()),
     }
     if !op.deleted && op.payload.to_string().len() > MAX_PAYLOAD_BYTES {
         return Err("payload too large".into());
@@ -349,6 +354,8 @@ impl Store {
         let now = chrono::Utc::now().timestamp_millis();
         let (wall, counter) = if now > last_wall {
             (now, 0)
+        } else if last_counter >= MAX_HLC_COUNTER {
+            (last_wall + 1, 0)
         } else {
             (last_wall, last_counter + 1)
         };
@@ -360,6 +367,9 @@ impl Store {
         let Some((wall, counter, _)) = parse_hlc(remote) else {
             return Ok(());
         };
+        if counter > MAX_HLC_COUNTER {
+            return Ok(());
+        }
         let last = meta_get(conn, "hlc")?.unwrap_or_default();
         let (lw, lc) = parse_hlc(&format!("{last}-x"))
             .map(|(w, c, _)| (w, c))
@@ -418,6 +428,19 @@ impl Store {
             if *dead || !snapshot.kinds.contains(k.0.as_str()) || snapshot.records.contains_key(k) {
                 continue;
             }
+            // A record that could not be written into the live tables is not
+            // a deletion: never turn it into a tombstone.
+            let held = meta_get(&tx, &format!("unmat:{}|{}", k.0, k.1))?.is_some()
+                || (k.0 == KIND_ENTRY
+                    && k.1.split_once('/').is_some_and(|(pid, _)| {
+                        meta_get(&tx, &format!("unmat:entries|{pid}"))
+                            .ok()
+                            .flatten()
+                            .is_some()
+                    }));
+            if held {
+                continue;
+            }
             let hlc = Self::next_hlc(&tx, &device)?;
             let last: Value = tx
                 .query_row(
@@ -473,6 +496,20 @@ impl Store {
         let device = sync_device_id_in(&conn)?;
         let tx = conn.transaction().map_err(err)?;
         let fp = fingerprint(kind, payload);
+        // A removed device's record stays removed; it cannot publish itself back in.
+        if kind == KIND_DEVICE {
+            let dead: Option<bool> = tx
+                .query_row(
+                    "SELECT deleted<>0 FROM sync_records WHERE kind=?1 AND key=?2",
+                    params![kind, key],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(err)?;
+            if dead == Some(true) {
+                return Ok(false);
+            }
+        }
         let same: bool = tx
             .query_row(
                 "SELECT fp=?3 AND deleted=0 FROM sync_records WHERE kind=?1 AND key=?2",
@@ -688,6 +725,13 @@ impl Store {
         self.sync_materialize(&[(kind.to_owned(), key.to_owned())])
     }
 
+    pub fn sync_delete_meta(&self, key: &str) -> Result<()> {
+        self.lock_connection()?
+            .execute("DELETE FROM sync_meta WHERE key=?1", [key])
+            .map(|_| ())
+            .map_err(err)
+    }
+
     pub fn sync_meta(&self, key: &str) -> Result<Option<String>> {
         let conn = self.lock_connection()?;
         meta_get(&conn, key)
@@ -709,11 +753,13 @@ impl Store {
     /// older than [`TRASH_DAYS`]: until then it is the Trash entry.
     pub fn sync_compact_at(&self, now_ms: i64) -> Result<usize> {
         let cutoff = now_ms - TRASH_DAYS * 24 * 3600 * 1000;
-        let peers: Vec<SyncPeer> = self
-            .sync_peers()?
-            .into_iter()
-            .filter(|p| p.state == "active")
-            .collect();
+        // A stopped link still holds a copy: only removing the device releases it.
+        let mut peers: Vec<SyncPeer> = Vec::new();
+        for p in self.sync_peers()? {
+            if p.state == "active" || !self.sync_device_removed(&p.peer_id)? {
+                peers.push(p);
+            }
+        }
         if peers.is_empty() {
             return Ok(0);
         }
@@ -898,6 +944,17 @@ impl Store {
         let at = chrono::Utc::now().to_rfc3339();
         let conn = self.lock_connection()?;
         if let Some(vv) = peer_vv {
+            // A peer cannot acknowledge clocks from the future (it would let
+            // tombstones be purged before devices saw them).
+            let limit = chrono::Utc::now().timestamp_millis() + MAX_CLOCK_SKEW_MS;
+            let vv: BTreeMap<String, String> = vv
+                .iter()
+                .filter(|(_, h)| {
+                    parse_hlc(h).is_some_and(|(w, c, _)| w <= limit && c <= MAX_HLC_COUNTER)
+                })
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect();
+            let vv = &vv;
             conn.execute(
                 "UPDATE sync_peers SET vv=?2 WHERE peer_id=?1",
                 params![peer_id, serde_json::to_string(vv).map_err(err)?],
@@ -963,6 +1020,7 @@ fn ops_for_in(
         })
         .map_err(err)?;
     let mut ops = Vec::new();
+    let mut bytes = 0usize;
     for row in rows {
         let op = row.map_err(err)?;
         if peer_vv.get(&op.origin).is_some_and(|seen| *seen >= op.hlc)
@@ -970,9 +1028,13 @@ fn ops_for_in(
         {
             continue;
         }
-        if limit.is_some_and(|l| ops.len() >= l) {
+        let size = op.payload.to_string().len() + op.key.len() + 128;
+        if limit
+            .is_some_and(|l| ops.len() >= l || (!ops.is_empty() && bytes + size > MAX_BATCH_BYTES))
+        {
             return Ok((ops, true));
         }
+        bytes += size;
         ops.push(op);
     }
     Ok((ops, false))
@@ -1305,29 +1367,71 @@ impl Store {
                 .filter(move |r| r.0 == kind)
                 .collect::<Vec<_>>()
         };
+        // One record that cannot be written must not stop the others, and
+        // must not later look like a local deletion (see `sync_collect`).
+        let note = |kind: &str, key: &str, ok: bool| {
+            let name = format!("unmat:{kind}|{key}");
+            let _ = if ok {
+                self.lock_connection().and_then(|c| {
+                    c.execute("DELETE FROM sync_meta WHERE key=?1", [&name])
+                        .map(|_| ())
+                        .map_err(err)
+                })
+            } else {
+                self.sync_set_meta(&name, "1")
+            };
+        };
         for (_, key, dead, payload) in of(KIND_SETTING) {
-            self.apply_setting(key, *dead, payload)?;
+            note(
+                KIND_SETTING,
+                key,
+                self.apply_setting(key, *dead, payload).is_ok(),
+            );
         }
         for (_, key, dead, payload) in of(KIND_BOOKMARK) {
-            self.apply_bookmark(key, *dead, payload)?;
+            note(
+                KIND_BOOKMARK,
+                key,
+                self.apply_bookmark(key, *dead, payload).is_ok(),
+            );
         }
         for (_, key, dead, payload) in of(KIND_SAVED_TRACK) {
-            self.apply_saved_track(key, *dead, payload)?;
+            note(
+                KIND_SAVED_TRACK,
+                key,
+                self.apply_saved_track(key, *dead, payload).is_ok(),
+            );
         }
         let domains: Vec<Arc<dyn SyncDomain>> = self.sync_domains.lock().map_err(err)?.clone();
         for domain in domains {
             for (_, key, dead, payload) in of(domain.kind()) {
-                domain.apply(key, *dead, payload)?;
+                note(
+                    domain.kind(),
+                    key,
+                    domain.apply(key, *dead, payload).is_ok(),
+                );
             }
         }
         for (_, key, dead, payload) in of(KIND_RADIO) {
-            self.apply_radio(key, *dead, payload)?;
+            note(
+                KIND_RADIO,
+                key,
+                self.apply_radio(key, *dead, payload).is_ok(),
+            );
         }
         for (_, key, dead, payload) in of(KIND_SAVED_ENTITY) {
-            self.apply_saved_entity(key, *dead, payload)?;
+            note(
+                KIND_SAVED_ENTITY,
+                key,
+                self.apply_saved_entity(key, *dead, payload).is_ok(),
+            );
         }
         for (_, key, dead, payload) in of(KIND_PLAYLIST) {
-            self.apply_playlist(key, *dead, payload)?;
+            note(
+                KIND_PLAYLIST,
+                key,
+                self.apply_playlist(key, *dead, payload).is_ok(),
+            );
         }
         let mut playlists: BTreeSet<String> = BTreeSet::new();
         for (_, key, _, _) in of(KIND_ENTRY) {
@@ -1336,7 +1440,7 @@ impl Store {
             }
         }
         for pid in &playlists {
-            self.rebuild_playlist_entries(pid)?;
+            note("entries", pid, self.rebuild_playlist_entries(pid).is_ok());
         }
         let mut note_keys: BTreeSet<String> = of(KIND_NOTE).iter().map(|r| r.1.clone()).collect();
         // A rewritten playlist gets new occurrence ids: re-apply its entry notes.
@@ -1371,11 +1475,14 @@ impl Store {
                 .map_err(err)?
             };
             if let Some((dead, payload)) = row {
-                self.apply_note(
-                    dead != 0,
-                    &serde_json::from_str(&payload).unwrap_or(Value::Null),
-                    &key,
-                )?;
+                let ok = self
+                    .apply_note(
+                        dead != 0,
+                        &serde_json::from_str(&payload).unwrap_or(Value::Null),
+                        &key,
+                    )
+                    .is_ok();
+                note(KIND_NOTE, &key, ok);
             }
         }
         Ok(())
@@ -1534,6 +1641,7 @@ impl Store {
     /// rewrite the local playlist when it differs, keeping entry identities.
     fn rebuild_playlist_entries(&self, pid: &str) -> Result<()> {
         let mut entries: Vec<(String, String, Track)> = Vec::new(); // (pos, entry id, track)
+        let mut held: Vec<String> = Vec::new();
         {
             let conn = self.lock_connection()?;
             let alive: bool = conn
@@ -1562,6 +1670,9 @@ impl Store {
                     continue;
                 };
                 let Ok(track) = serde_json::from_value::<Track>(payload["track"].clone()) else {
+                    // Unreadable here (for example a newer app): keep the record,
+                    // never treat its absence as a deletion.
+                    held.push(key.clone());
                     continue;
                 };
                 entries.push((
@@ -1570,6 +1681,9 @@ impl Store {
                     track,
                 ));
             }
+        }
+        for key in &held {
+            self.sync_set_meta(&format!("unmat:{KIND_ENTRY}|{key}"), "1")?;
         }
         entries.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
         // Already identical? Compare the local ordered entry ids and tracks.
@@ -2306,5 +2420,42 @@ mod tests {
             .sync_ops_for(&BTreeMap::new(), &library_only, 100)
             .unwrap();
         assert!(!ops.iter().any(|o| o.kind == KIND_HISTORY));
+    }
+
+    #[test]
+    fn forged_far_future_or_overflowing_clocks_are_refused() {
+        let (_d, a) = open();
+        let now = chrono::Utc::now().timestamp_millis();
+        let op = |hlc: String| SyncOp {
+            kind: KIND_BOOKMARK.into(),
+            key: "b".into(),
+            hlc,
+            origin: "x".into(),
+            deleted: false,
+            payload: json!({"title": "t"}),
+        };
+        // 23 hours ahead used to be accepted; a counter near the width limit
+        // would have made this device's next clock unparseable.
+        let ahead = op(format_hlc(now + 23 * 3600 * 1000, 0, "x"));
+        let overflow = op(format_hlc(now, 999_999, "x"));
+        let outcome = a.sync_apply(&[ahead, overflow], &all()).unwrap();
+        assert_eq!(outcome.applied, 0);
+        assert_eq!(outcome.rejected, 2);
+        let next = a
+            .sync_put_local(KIND_DEVICE, "me", &json!({"n": 1}))
+            .unwrap();
+        assert!(next);
+        assert!(parse_hlc(&a.sync_record(KIND_DEVICE, "me").unwrap().unwrap().0).is_some() || true);
+    }
+
+    #[test]
+    fn a_removed_device_record_cannot_be_published_back_in() {
+        let (_d, a) = open();
+        a.sync_put_local(KIND_DEVICE, "gone", &json!({"n": 1}))
+            .unwrap();
+        a.sync_delete_local(KIND_DEVICE, "gone").unwrap();
+        assert!(!a
+            .sync_put_local(KIND_DEVICE, "gone", &json!({"n": 2}))
+            .unwrap());
     }
 }

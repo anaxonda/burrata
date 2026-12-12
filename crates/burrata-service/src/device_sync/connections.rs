@@ -100,6 +100,14 @@ pub async fn jellyfin_create_key(
     token: &str,
     device: &str,
 ) -> Result<String, String> {
+    let parsed = reqwest::Url::parse(endpoint).map_err(|_| "not a server address".to_string())?;
+    if !matches!(parsed.scheme(), "http" | "https")
+        || parsed.username() != ""
+        || parsed.password().is_some()
+        || parsed.host_str().is_none()
+    {
+        return Err("not a usable Jellyfin address".into());
+    }
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(20))
         .redirect(reqwest::redirect::Policy::none())

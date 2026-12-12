@@ -248,6 +248,7 @@ async fn gated_call(
     call: &ToolCall,
     dry_run: bool,
     idempotency_key: Option<String>,
+    local: bool,
 ) -> Result<Value, CommandError> {
     let confirmation = call.confirmation()?;
     if idempotency_key
@@ -354,6 +355,7 @@ async fn gated_call(
         name: device.name.clone(),
         // Owner tier: a manage or admin token that is not a guest session.
         owner: device.tier >= Tier::Manage && !device.is_guest(),
+        local: local && !device.is_guest(),
     };
     let mut result = burrata_service::device_sync::CALLER
         .scope(
@@ -475,7 +477,10 @@ pub async fn call_response(
             );
         }
     };
-    let outcome = gated_call(&state, &device, &call, dry_run, key).await;
+    // The device's own browser session (cookie) or an admin token minted on the
+    // device is a person at that device; a bearer manage token is a remote client.
+    let local = bearer(headers).is_none() || device.tier >= Tier::Admin;
+    let outcome = gated_call(&state, &device, &call, dry_run, key, local).await;
     let (code, durable) = match &outcome {
         Ok(value) if value["requiresConfirmation"] == json!(true) => ("CONFIRMATION_ISSUED", true),
         Ok(_) => (
