@@ -289,6 +289,7 @@
   let review = $state<MetadataReview | null>(null);
   let selectedFields = $state<MetadataFieldKey[]>([]);
   let requestGeneration = 0;
+  let pagingGeneration = $state(0);
   let initialTrackRead: {
     artistKey: string;
     query: string;
@@ -1401,7 +1402,7 @@
   }
 
   function advanceRequestGeneration() {
-    requestGeneration++;
+    pagingGeneration = ++requestGeneration;
     initialTrackRead = undefined;
     releaseIdentityRequest?.abort();
     releaseIdentityRequest = undefined;
@@ -1903,7 +1904,7 @@
         sources.push({ id, progress: String(page.items.length), load: () => loadLinkedReleasePage(artist, cursor) });
       }
     }
-    return releasePages(requestGeneration, sources, !busy && !restoringNavigationSnapshot && !loadingReleaseOrder
+    return releasePages(pagingGeneration, sources, !busy && !restoringNavigationSnapshot && !loadingReleaseOrder
       && !Object.values(linkedReleaseLoading).some(Boolean));
   });
 
@@ -2072,7 +2073,7 @@
         </button>
       {/each}
     </div>
-    {#if searchHasMore}<button class="secondary" use:autoPage={{key:`${requestGeneration}:${results.length}`,enabled:!busy && query.trim() === searchTerm && !restoringNavigationSnapshot,onMore:moreSearchResults}} onclick={() => void moreSearchResults()} disabled={busy}>Load more artists</button>{/if}
+    {#if searchHasMore}<button class="secondary" use:autoPage={{key:`${pagingGeneration}:${results.length}`,enabled:!busy && query.trim() === searchTerm && !restoringNavigationSnapshot,onMore:moreSearchResults}} onclick={() => void moreSearchResults()} disabled={busy}>Load more artists</button>{/if}
   {:else}
     {#if showSearchResultsButton}<button class="back" onclick={backToResults}>← Search results</button>{/if}
     {@const display = artistDisplayName(selectedArtist, profile?.aliases, navigator.language)}
@@ -2448,7 +2449,7 @@
             </li>{/each}</ul>
         </section>
       {/each}
-      {#if collaborations?.nextCursor}<button class="secondary" use:autoPage={{key:`${requestGeneration}:${collaborations.items.length}`,enabled:!busy && !restoringNavigationSnapshot,onMore:moreCollaborations}} onclick={() => void moreCollaborations()} disabled={busy}>Load more collaborations</button>{/if}
+      {#if collaborations?.nextCursor}<button class="secondary" use:autoPage={{key:`${pagingGeneration}:${collaborations.items.length}`,enabled:!busy && !restoringNavigationSnapshot,onMore:moreCollaborations}} onclick={() => void moreCollaborations()} disabled={busy}>Load more collaborations</button>{/if}
       {#if collaborations?.warnings.length}<p class="muted">Some relationships are unavailable.</p>{/if}
       {#if collaborations && !collaborations.items.length && !collaborations.nextCursor}<p class="muted">No relationships are listed by the available sources.</p>{/if}
     {:else if section === "history"}
