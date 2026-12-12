@@ -138,6 +138,7 @@ async fn start_embedded(app: tauri::AppHandle) -> Result<(), String> {
     config.direct_youtube_streams = true;
     config.youtube_support_host = Some(support_host);
     config.own_device_label = Some("This phone".into());
+    config.default_music_directory = Some(diag::files_dir().join("Music"));
     // The only web owner is this app (loopback listener, in-process pairing): it manages its own
     // device. Devices paired over the network never manage it (the share listener has its own policy).
     config.remote_manage = true;
@@ -256,6 +257,32 @@ fn log(line: &str) {
     eprintln!("{line}");
 }
 
+/// Burrata's own crates log at INFO; every dependency only at WARN (the stream cache alone writes a line
+/// per 4 KB chunk at INFO, which costs CPU and battery while a track streams).
+#[cfg(target_os = "android")]
+fn log_filter() -> android_logger::Filter {
+    let mut filter = android_logger::FilterBuilder::new();
+    filter.filter_level(log::LevelFilter::Warn);
+    for module in BURRATA_LOG_MODULES {
+        filter.filter_module(module, log::LevelFilter::Info);
+    }
+    filter.build()
+}
+
+/// The workspace crates that keep INFO logging.
+#[cfg(any(target_os = "android", test))]
+const BURRATA_LOG_MODULES: &[&str] = &[
+    "burrata_android",
+    "burrata_core",
+    "burrata_daemon",
+    "burrata_engine",
+    "burrata_keyfinder_sys",
+    "burrata_providers",
+    "burrata_remote",
+    "burrata_service",
+    "burrata_store",
+];
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     if std::env::var_os("BURRATA_FILES_DIR").is_none() {
@@ -266,6 +293,7 @@ pub fn run() {
     android_logger::init_once(
         android_logger::Config::default()
             .with_max_level(log::LevelFilter::Info)
+            .with_filter(log_filter())
             .with_tag("burrata"),
     );
     tauri::Builder::default()

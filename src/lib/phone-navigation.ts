@@ -6,7 +6,7 @@ export const sections = {
 export type Section = keyof typeof sections;
 export const sectionIds = Object.keys(sections) as Section[];
 export const defaults = [
-  { id: "library", label: "Library" }, { id: "search", label: "Search" }, { id: "more", label: "More" },
+  { id: "library", label: "Library" }, { id: "search", label: "Search" }, { id: "settings", label: "Settings" },
 ];
 export type PhoneTab = { id: string; label: string };
 export const fixed = (id: string) => defaults.some(tab => tab.id === id);
@@ -19,9 +19,11 @@ export function readTabs(): PhoneTab[] {
     if (!Array.isArray(saved) || saved.length > 5) return defaults;
     const seen = new Set<string>();
     const tabs = saved.map(({ id, label }) => {
-      if (typeof id !== "string" || seen.has(id)) throw Error();
-      seen.add(id);
-      const base = defaults.find(tab => tab.id === id);
+      if (typeof id !== "string") throw Error();
+      const key = id === "more" ? "settings" : id;
+      if (seen.has(key)) throw Error();
+      seen.add(key);
+      const base = defaults.find(tab => tab.id === (id === "more" ? "settings" : id));
       if (base) return base;
       if (typeof label !== "string" || !label.trim() ||
           !(sectionIds.includes(id as Section) || id === "queue" || /^(playlist|station):.+/.test(id))) throw Error();

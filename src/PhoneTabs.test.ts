@@ -17,21 +17,21 @@ function render(props: Record<string, unknown>) {
 }
 
 describe("PhoneTabs", () => {
-  it("offers Library, Search and More (no Home) and reports the tapped tab", async () => {
+  it("offers Library, Search and Settings (no Home) and reports the tapped tab", async () => {
     const onSelect = vi.fn();
     const target = render({ active: "library", onSelect });
     await tick();
     const labels = [...target.querySelectorAll("button")].map(button => button.getAttribute("aria-label"));
-    expect(labels).toEqual(["Library", "Search", "More"]);
+    expect(labels).toEqual(["Library", "Search", "Settings"]);
     target.querySelector<HTMLButtonElement>('[aria-label="Search"]')!.click();
     expect(onSelect).toHaveBeenCalledWith("search");
     expect(target.querySelector('[aria-current="page"]')?.getAttribute("aria-label")).toBe("Library");
   });
 
   it("marks the sheet tab current and shows the update badge", async () => {
-    const target = render({ active: "more", badge: true, onSelect: vi.fn() });
+    const target = render({ active: "settings", badge: true, onSelect: vi.fn() });
     await tick();
-    expect(target.querySelector('[aria-current="page"]')?.getAttribute("aria-label")).toBe("More");
+    expect(target.querySelector('[aria-current="page"]')?.getAttribute("aria-label")).toBe("Settings");
     expect(target.querySelector(".phone-tab-badge")).not.toBeNull();
   });
 
@@ -49,7 +49,7 @@ it("restores a reordered five-tab bar and only removes pins", () => {
   const tabs = [...defaults, { id: "queue", label: "Queue" }, { id: "station:abc", label: "Local" }];
   const moved = editTabs(tabs, 4, -1);
   savePreference(tabKey, JSON.stringify(moved));
-  expect(readTabs().map(tab => tab.id)).toEqual(["library", "search", "more", "station:abc", "queue"]);
+  expect(readTabs().map(tab => tab.id)).toEqual(["library", "search", "settings", "station:abc", "queue"]);
   expect(editTabs(moved, 0, 0)).toEqual(moved);
   expect(editTabs(moved, 3, 0)).toEqual(tabs.slice(0, 4));
   savePreference(tabKey, JSON.stringify([...tabs, { id: "history", label: "History" }]));

@@ -81,6 +81,9 @@ pub struct DaemonConfig {
     pub direct_youtube_streams: bool,
     /// The label for this host when the UI runs on the same device (Android: "This phone").
     pub own_device_label: Option<String>,
+    /// Where downloads go until the user picks a music folder: created and saved when the setting is
+    /// empty (the Android app uses a folder in its own storage so a download works out of the box).
+    pub default_music_directory: Option<PathBuf>,
     /// Replaces the desktop yt-dlp support host (Android's managed zipapp).
     pub youtube_support_host: Option<Arc<dyn burrata_service::YouTubeSupportHost>>,
     /// Let the owner switch the LAN listener on and off at runtime (`set_network_share`),
@@ -127,6 +130,7 @@ impl DaemonConfig {
             start_playback: true,
             direct_youtube_streams: false,
             own_device_label: None,
+            default_music_directory: None,
             youtube_support_host: None,
             share_toggle: false,
             speakers: true,
@@ -835,7 +839,19 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
     }
 
     // Restore only after every fallible startup step, under the host lease.
-    let settings = service.ctx.store.settings()?;
+    let mut settings = service.ctx.store.settings()?;
+    if let Some(default_dir) = &config.default_music_directory {
+        if settings.music_directory.trim().is_empty() {
+            std::fs::create_dir_all(default_dir)
+                .map_err(|e| format!("cannot create {}: {e}", default_dir.display()))?;
+            settings.music_directory = default_dir.to_string_lossy().into_owned();
+            service
+                .ctx
+                .store
+                .save_settings(&settings)
+                .map_err(|e| e.to_string())?;
+        }
+    }
     burrata_providers::media::recover_download_publications(&service.ctx.store, &settings)?;
     burrata_providers::verification_staging::inventory_interrupted(
         &service.ctx.store,

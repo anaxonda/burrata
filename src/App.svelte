@@ -1088,7 +1088,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     add("queue", { id: "queue", icon: "☰", label: "Queue and chapters", pressed: showQueue, onSelect: () => openPlayerPanel(showQueue ? null : "queue") });
     add("lyrics", { id: "lyrics", icon: "🎤", label: "Fullscreen lyrics", disabled: !playingTrack, onSelect: () => { showFullscreenLyrics = true; } });
     add("info", { id: "info", icon: "ⓘ", label: "Track details", disabled: !playingTrack, onSelect: () => openPlayerPanel("info") });
-    if (webDevice.active && playingTrack && !playingRadioStation) { const id = playingTrack.id; items.push({ id: "downloadHere", icon: "↓", label: "Download to this device", onSelect: () => { void webDevice.downloadTrack(id); } }); }
+    if (webDevice.active && !inAndroidApp() && playingTrack && !playingRadioStation) { const id = playingTrack.id; items.push({ id: "downloadHere", icon: "↓", label: "Download to this device", onSelect: () => { void webDevice.downloadTrack(id); } }); }
     return items;
   });
   function readLayoutWidth(kind: "sidebar" | "info", fallback: number) {
@@ -10303,8 +10303,8 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
   import PhoneOutput from "./PhoneOutput.svelte";
   import { WEB_CLIENT } from "./lib/server-version";
   import { defaults, editTabs, fixed, readSection, readTabs, savePreference, sectionIds, sectionKey, sections, tabKey, type PhoneTab, type Section } from "./lib/phone-navigation";
-  type PhoneTabId = "library" | "search" | "more";
-  let phoneSheetMode = $state<"more" | "playlists">("more");
+  type PhoneTabId = "library" | "search" | "settings";
+  let phoneSheetMode = $state<"more" | "playlists">("playlists");
   let lastPhoneTab = $state<PhoneTabId>("library");
   let phoneTabs = $state<PhoneTab[]>(defaults);
   let phoneSection = $state<Section>("playlists");
@@ -10323,7 +10323,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
   const failedDownloads = $derived(webDownloads
     ? serverDownloads.items.filter(item => item.phase === "failed" || item.phase === "partial")
     : jobs.filter(job => job.state === "failed"));
-  const phoneViewTab = $derived<PhoneTabId | null>(view === "search" ? "search" : view === "settings" ? "more"
+  const phoneViewTab = $derived<PhoneTabId | null>(view === "search" ? "search" : view === "settings" ? "settings"
     : ["library","directory-browser","radio","history","favorites","collections","downloads"].includes(view) ? "library" : null);
   const phoneRoot = $derived.by((): Section | null => {
     if (view === "history") return "history";
@@ -10356,7 +10356,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     }
     return null;
   });
-  const phoneTab = $derived(phoneMoreOpen ? (phoneSheetMode === "more" ? "more" : "library")
+  const phoneTab = $derived(phoneMoreOpen ? "library"
     : phoneTabs.find(tab => tab.id === phonePage?.id)?.id ?? phoneViewTab ?? lastPhoneTab);
   $effect(() => { if (phoneViewTab) lastPhoneTab = phoneViewTab; });
   function setPhoneTabs(next: PhoneTab[]) {
@@ -10402,7 +10402,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     });
   });
   async function phoneSettings(category: SettingsCategory = "general", target?: string) {
-    await phoneOpen("more", async () => { await navigate("settings"); await openSettingsCategory(category, target); });
+    await phoneOpen("settings", async () => { await navigate("settings"); await openSettingsCategory(category, target); });
   }
   function phoneSharing(startParty = false) {
     if (showFullNowPlaying) closePhonePlayer();
@@ -10440,10 +10440,12 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
   }
   async function selectPhoneTab(tab: string) {
     if (restoringRoute) return;
-    if (tab === "more") {
-      const same = phoneMoreOpen && phoneSheetMode === tab;
-      phoneSheetMode = tab;
-      phoneMoreOpen = !same;
+    if (tab === "settings") {
+      phoneMoreOpen = false;
+      if (showFullNowPlaying) showFullNowPlaying = false;
+      if (showQueue || showPlayingInfo) openPlayerPanel(null);
+      if (untrack(() => view) === "settings" && scrollPhoneTabToTop()) return;
+      await phoneSettings();
       return;
     }
     const wasOpen = phoneMoreOpen;
@@ -10538,6 +10540,15 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     const action = pullToRefresh(main, { onRefresh: refreshCurrentList, enabled: () => !phoneMoreOpen && !showFullNowPlaying && (view === "library" || view === "history" || view === "collections" || view === "favorites") });
     return () => action.destroy();
   });
+  /** Back from a tab's first page: Settings returns to the tab it was opened from; other tabs have nothing behind them. */
+  const canPageBack = $derived(backRoutes.length > 0 || (phone && (view === "settings" || (phoneViewTab === "library" && phoneRoot !== null && !phoneHome))));
+  async function pageBack(): Promise<void> {
+    if (backRoutes.length) { await travelRoute("back"); return; }
+    if (phone && view === "settings") await selectPhoneTab(lastBeforeSettings);
+    else if (phone && phoneViewTab === "library") await selectPhoneTab("library");
+  }
+  let lastBeforeSettings = $state<"library" | "search">("library");
+  $effect(() => { if (phoneViewTab === "library" || phoneViewTab === "search") lastBeforeSettings = phoneViewTab; });
   /** One history entry per open sheet, so the back gesture closes the top sheet first. */
   function backLayer(open: () => boolean, close: () => void) {
     $effect(() => {
@@ -10551,9 +10562,9 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
   backLayer(() => showFullNowPlaying, closePhonePlayer);
   $effect(() => {
     if (!phone) return;
-    installBackStack({ canGoBack: () => backRoutes.length > 0 && !restoringRoute, goBack: () => void travelRoute("back") });
+    installBackStack({ canGoBack: () => canPageBack && !restoringRoute, goBack: () => void pageBack() });
   });
-  $effect(() => { if (phone && backRoutes.length) armPageBack(); });
+  $effect(() => { if (phone && canPageBack) armPageBack(); });
   $effect(() => { if (!phone) { phoneMoreOpen = false; phoneToolsOpen = false; pinPage = null; } });
   // Opening a page from the More sheet or the tools sheet leaves the sheet behind.
   $effect(() => { void view; untrack(() => { phoneMoreOpen = false; phoneToolsOpen = false; }); });
@@ -10661,7 +10672,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     onNavigate={(next) => { if (next === "library") { if (view === "library" && (libraryBrowser.tab !== "tracks" || libraryBrowser.entity)) navigateLibraryBrowser(initialLibraryBrowserState()); if (view !== "library" || librarySource !== "all") void chooseLibrarySource("all"); } else if (view !== next || (next === "search" && searchRelease)) void navigate(next as View); }}
     onPlaylist={(id) => { if (id === DOWNLOADS_PLAYLIST_ID && webDownloads) { openPlayerPanel("downloads"); void refreshJobs(); } else void phoneOpen("library", () => openPlaylist(id)); }} onPlaylistContext={(id, event) => { const collection = namedCollections.find(item => item.id === id)??(["favorites","history"].includes(id)?{id,name:sidebarLayout.names?.[id]??(id==="favorites"?"Liked Songs":"History"),trackCount:0}:null); if (collection) playlistActions = { collection, anchor: { x: event.clientX, y: event.clientY } }; }} onSource={(source) => source === "spotify" || source === "youtube" ? void searchProviderPlaylists(source) : void browseProviderCharts(source)}
     sections={sidebarLayout.sections} assignments={sidebarLayout.assignments} onCreateSection={createSection} onRenameSection={renameSection} onDeleteSection={deleteSection} onMovePlaylist={movePlaylistToSection} onCreatePlaylist={(sectionId)=>void createNewPlaylist(sectionId)}
-    onImport={() => void createNewPlaylist()} onSettings={() => phone ? void phoneSettings() : void phoneOpen("more", () => navigate("settings"))} settingsBadge={ytSupportBadge} onDownloads={() => { openPlayerPanel("downloads"); void refreshJobs(); }}
+    onImport={() => void createNewPlaylist()} onSettings={() => phone ? void phoneSettings() : void phoneOpen("settings", () => navigate("settings"))} settingsBadge={ytSupportBadge} onDownloads={() => { openPlayerPanel("downloads"); void refreshJobs(); }}
     activeJobs={runningDownloads} />
   <main id="main-content" data-view={view} tabindex="-1" inert={showFullNowPlaying}>
     {#if workspaceTabs.length > 1}
@@ -10670,7 +10681,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     {/if}
     {#key activeWorkspaceTab}
     <header class:compact-playlist-heading={playlistHeroVisible && !phone} class:phone-home-header={phoneHomeShown} use:touchGestures={{ accepts: () => phone && Boolean(phonePage) && !phoneHomeShown, onLongPress: requestPin }}>
-      <div class="navigation-controls"><button aria-label="Go back" disabled={restoringRoute || !backRoutes.length} onclick={() => void travelRoute("back")}>←</button><button aria-label="Go forward" disabled={restoringRoute || !forwardRoutes.length} onclick={() => void travelRoute("forward")}>→</button>
+      <div class="navigation-controls"><button aria-label="Go back" disabled={restoringRoute || !canPageBack} onclick={() => void pageBack()}>←</button><button aria-label="Go forward" disabled={restoringRoute || !forwardRoutes.length} onclick={() => void travelRoute("forward")}>→</button>
         {#if workspaceTabs.length === 1}<button type="button" class="open-workspace-tab" aria-label="New tab" title="New tab" disabled={restoringRoute} onclick={() => void createWorkspaceTab()}>＋</button>{/if}
       </div>
       {#if phone && phoneRoot}
@@ -11864,6 +11875,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
           <button aria-label="Close download chooser" onclick={() => { downloadRequest++; downloadTrack = null; downloadPlaylistContext = null; downloadCandidates = []; downloadCandidate = null; }}>✕</button>
         </header>
         <DownloadDestination bind:value={downloadDestination} />
+        {#if error}<p class="banner error download-error" role="alert" data-testid="download-error">{error}</p>{/if}
         {#if downloadLoading}<p role="status">{downloadCandidate ? "Checking quality and additional sources…" : "Finding a source…"}</p>{/if}
         <DownloadSourceChooser candidates={downloadCandidates} selected={downloadCandidate} selectedFormatId={downloadCandidate ? candidateFormats[candidateKey(downloadCandidate)] : undefined} soulseekStatus={downloadSoulseekStatus} loading={downloadLoading} preferredProvider={preferredSource(settings)} providerOrder={downloadProviderOrder(preferredSource(settings),true,settings.downloadFallbackSources??defaultDownloadFallbackSources)} existingFiles={downloadFiles} onSelect={(candidate)=>void inspectDownloadCandidate(candidate)} onPreferred={(assetId)=>downloadTrack&&void preferTrackFile(downloadTrack,assetId)} onReplace={(assetId)=>{const file=downloadFiles.find(item=>item.id===assetId);if(file)downloadDisposition={mode:"replace",targetAssetId:file.id,expectedHash:file.hash};}} />
         {#if downloadDisposition.mode==="replace"}<div class="download-replacement" role="status">Replace selected file after validation. A recoverable backup will be kept. <button onclick={()=>downloadDisposition={mode:"keep"}}>Keep existing files instead</button></div>{/if}
@@ -11941,7 +11953,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
         {#if !settings.musicDirectory}<button onclick={() => { downloadTrack = null; void navigate("settings"); }}>Open Settings</button>{/if}{/if}
         <footer>
           <button onclick={() => { downloadRequest++; downloadTrack = null; downloadPlaylistContext = null; downloadCandidates = []; downloadCandidate = null; }}>Cancel</button>
-          <button class="primary" disabled={!downloadCandidate || downloadSubmitting || downloadCandidate.permission === "restricted" || (splitChapters && !focusedDownloadChapterId && !selectedChapterIds.length)} onclick={() => void queueDownloadChoice()}>{downloadDestination === "server" ? "Download on the server" : "Download"}</button>
+          <button class="primary" disabled={!downloadCandidate || downloadSubmitting || downloadCandidate.permission === "restricted" || (splitChapters && !focusedDownloadChapterId && !selectedChapterIds.length)} onclick={() => void queueDownloadChoice()}>{downloadDestination === "server" ? (inAndroidApp() ? "Download" : "Download on the server") : "Download"}</button>
         </footer>
       </dialog>
     </div>{/if}

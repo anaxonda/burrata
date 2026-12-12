@@ -13995,12 +13995,17 @@ describe("narrow phone navigation", () => {
     await settle();
     expect(document.querySelector(".phone-library-home")).not.toBeNull();
     expect(homeRow("Tracks").classList.contains("last-opened")).toBe(true);
-    document.querySelector<HTMLButtonElement>('.phone-tabs [aria-label="More"]')!.click();
+    expect(document.querySelector('.phone-tabs [aria-label="More"]')).toBeNull();
+    document.querySelector<HTMLButtonElement>('.phone-tabs [aria-label="Settings"]')!.click();
     await settle();
-    const more = document.querySelector(".drawer-open .phone-more-groups")!;
-    expect(more.querySelector("h3")).toBeNull();
-    expect([...more.querySelectorAll("button")].map(b => b.children[1].textContent)).toEqual(["Settings", "Connections", "Share on network · Off", "Party", "About / updates"]);
-    more.querySelector<HTMLButtonElement>(".phone-more-settings")!.click();
+    expect(document.querySelector(".settings")).not.toBeNull();
+    // The top-left arrow is available in Settings (it returns to the tab Settings was opened from).
+    const back = document.querySelector<HTMLButtonElement>('main > header [aria-label="Go back"]')!;
+    expect(back.disabled).toBe(false);
+    document.querySelector<HTMLButtonElement>('.phone-tabs [aria-label="Library"]')!.click();
+    await settle();
+    expect(document.querySelector(".settings")).toBeNull();
+    document.querySelector<HTMLButtonElement>('.phone-tabs [aria-label="Settings"]')!.click();
     await settle();
     document.querySelector<HTMLButtonElement>('[aria-label="Remove Radio stations"]')!.click();
     await tick();
@@ -14022,7 +14027,7 @@ describe("narrow phone navigation", () => {
     eventHandlers.get("youtube-support-state")!({ event: "youtube-support-state", id: 1, payload: { updateAvailable: true } });
     await tick();
     expect(document.querySelector(".phone-notice")?.textContent).toContain("Update ready");
-    expect(document.querySelector(".phone-more-about .settings-badge")).not.toBeNull();
+    expect(document.querySelector('.phone-tabs [aria-label="Settings"] .phone-tab-badge')).not.toBeNull();
   });
   it("swipes between recordings and opens the player with a heart beside the title", async () => {
     nativePlaybackSnapshot = makeNativeSnapshot({

@@ -221,6 +221,7 @@ describe("command to tool table", () => {
     expect(toolFor("find_download_candidates")!.args!(UI_REQUESTS.find_download_candidates)).toEqual({ trackId: "t1", providers: ["youtube"] });
     expect(toolFor("find_candidates")!.result!(rows)).toEqual([{ id: "a" }, { id: "b" }]);
     expect(toolFor("inspect_candidate")!.args!(UI_REQUESTS.inspect_candidate)).toMatchObject({ trackId: "t1" });
+    expect(toolFor("inspect_candidate")!.result!({ candidate: { id: "youtube:abc", provider: "youtube" } })).toEqual({ id: "youtube:abc", provider: "youtube" });
     expect(supportsOnWeb("list_jobs")).toBe(true);
   });
 

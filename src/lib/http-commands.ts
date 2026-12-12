@@ -184,6 +184,8 @@ export const COMMAND_TOOLS: Readonly<Record<string, ToolMapping>> = Object.freez
     tool: "inspect_audio_source",
     shape: "adapted",
     args: (a) => ({ trackId: (a.track as { id?: string } | undefined)?.id, candidate: a.candidate }),
+    // The tool wraps the inspected source in `{candidate}`; the picker reads the candidate itself.
+    result: (result) => (result as { candidate?: unknown } | null)?.candidate ?? result,
   },
   cancel_download: { tool: "cancel_download", shape: "exact" },
   retry_download: { tool: "retry_download", shape: "exact" },
