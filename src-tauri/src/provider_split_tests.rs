@@ -263,11 +263,6 @@ async fn completed_batch_file_is_confined_and_copied_into_staging() {
     let batch_id = "00000000-0000-0000-0000-000000000001";
     let transfer_id = "00000000-0000-0000-0000-000000000002";
     let search_id = "00000000-0000-0000-0000-000000000003";
-    let completed = json!({"batch":{"transfers":[{
-        "id":transfer_id,
-        "state":"Succeeded",
-        "percentComplete":100
-    }]}});
     let temporary = tempfile::tempdir().unwrap();
     let downloads = temporary.path().join("downloads");
     let staging = temporary.path().join("staging");
@@ -289,6 +284,18 @@ async fn completed_batch_file_is_confined_and_copied_into_staging() {
     audio_fixture.extend_from_slice(b"data");
     audio_fixture.extend_from_slice(&data_size.to_le_bytes());
     audio_fixture.resize(audio_fixture.len() + data_size as usize, 0);
+    // Data-loss round 3 validates a completed transfer's peer, filename and
+    // size against the submission (see slskd::validate_completed), so the
+    // mocked completed batch must carry them.
+    let completed = json!({"batch":{"transfers":[{
+        "id":transfer_id,
+        "username":"peer-account",
+        "filename":r"House\Night Drive.wav",
+        "size":audio_fixture.len() as u64,
+        "bytesTransferred":audio_fixture.len() as u64,
+        "state":"Succeeded",
+        "percentComplete":100
+    }]}});
     let submissions = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let app = Router::new()
         .route(

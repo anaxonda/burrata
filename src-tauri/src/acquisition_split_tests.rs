@@ -207,11 +207,12 @@ printf 'BURRATA_FILE "%s"\n' "$destination"
             .await;
             let success = ["success", "strong"].contains(&scenario);
             assert_eq!(result.is_ok(), success, "{scenario}: {result:?}");
-            assert_eq!(
-                store.list_assets().unwrap().len(),
-                usize::from(success),
-                "{scenario}"
-            );
+            // Data-loss round 3 moved the library record out of `acquire`: the
+            // verified file is published, but the asset row is committed
+            // atomically with job completion by `work` (commit_download_result).
+            // So `acquire` alone never leaves an asset record, success or not;
+            // the published file itself is checked by hash below.
+            assert!(store.list_assets().unwrap().is_empty(), "{scenario}");
             let expected_calls = if ["strong", "disabled", "queued-disabled"].contains(&scenario) {
                 0
             } else if ["unrecognized", "revoked", "cancelled"].contains(&scenario) {
