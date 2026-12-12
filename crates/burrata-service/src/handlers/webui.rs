@@ -38,6 +38,7 @@ pub(super) const NAMES: &[&str] = &[
     "get_sidebar_layout",
     "get_settings",
     "get_loudness_settings",
+    "set_loudness_settings",
     "get_connections",
     "get_playback_snapshot",
     "get_live_playback_estimates",
@@ -712,6 +713,16 @@ pub(super) fn call<'a>(
                     }
                 }
                 Ok(settings)
+            }
+            "set_loudness_settings" => {
+                let settings: burrata_engine::loudness_manager::LoudnessSettings =
+                    parse(a.get("settings").unwrap_or(&Value::Null))?;
+                let _guard = ctx.mutations.lock().await;
+                to_json(
+                    native_or_any(ctx)?
+                        .set_loudness_settings(settings)
+                        .map_err(failed)?,
+                )
             }
             "get_loudness_settings" => {
                 to_json(native_or_any(ctx)?.loudness_settings().map_err(failed)?)

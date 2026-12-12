@@ -3211,6 +3211,7 @@ const PURE_READ_TOOLS: &[&str] = &[
     "list_tracks",
     "list_tracks_page",
     "load_snapshot",
+    "load_youtube_transcript",
     "load_youtube_video_description",
     "local_ownership",
     "match_artist_playback_sources",

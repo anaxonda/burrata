@@ -63,6 +63,10 @@ export const PARITY_EXACT_TOOLS = [
   "save_autotag_settings",
   "migrate_radio_songs",
   "get_chart",
+  "identify_playing_track",
+  "cancel_playing_track_identification",
+  "set_loudness_settings",
+  "choose_play_anyway_source",
   "get_release_setup",
   "set_radio_recognition",
   "get_radio_history_setting",
@@ -208,6 +212,7 @@ export const PARITY_COMMAND_TOOLS: Readonly<Record<string, ToolMapping>> = Objec
   // A radio song resolves to its catalog recording; the server uses a stored id or the visible names.
   complete_release_setup: adapted("complete_release_setup", (a) => ({ radioRecognition: a.radioRecognition })),
   identify_radio_station: adapted("identify_radio_station", (a) => ({ stationId: a.stationId })),
+  get_current_youtube_transcript: adapted("load_youtube_transcript", (a) => ({ videoId: a.videoId })),
   resolve_radio_song: adapted("resolve_radio_song", (a) => listingRef(a.track)),
 
   // --- search results and library saves: the server holds the rows its searches cached, so the app sends ids ---
@@ -287,6 +292,11 @@ export const PARITY_COMMAND_TOOLS: Readonly<Record<string, ToolMapping>> = Objec
   get_local_waveform_analysis: adapted("get_waveform_analysis", (a) => pickKeys(a, ["assetId", "expectedHash", "binCount"]), (r) => ((r as { cached?: boolean } | null)?.cached === false ? null : r)),
   get_local_waveform_analysis_status: adapted("get_waveform_analysis", (a) => pickKeys(a, ["jobId"])),
   cancel_local_waveform_analysis: adapted("cancel_waveform_analysis", (a) => pickKeys(a, ["jobId"])),
+  get_playing_track_detections: adapted("get_track_detections", (a) => ({ trackId: a.trackId })),
+  set_playing_track_detection_enabled: adapted("set_track_detection_enabled", (a) => ({ trackId: a.trackId, enabled: a.enabled })),
+  start_selected_stream_analysis: adapted("start_selected_analysis", (a) => ({ kind: "stream", ids: a.trackIds, fields: [...((a.fields as Iterable<string>) ?? [])] })),
+  get_selected_stream_analysis: adapted("get_selected_analysis", (a) => ({ kind: "stream", jobId: a.jobId })),
+  cancel_selected_stream_analysis: adapted("cancel_selected_analysis", (a) => ({ kind: "stream", jobId: a.jobId })),
   start_selected_asset_analysis: adapted("start_selected_analysis", (a) => ({ kind: "asset", ids: a.assetIds, fields: [...((a.fields as Iterable<string>) ?? [])] })),
   get_selected_asset_analysis: adapted("get_selected_analysis", (a) => ({ kind: "asset", jobId: a.jobId })),
   cancel_selected_asset_analysis: adapted("cancel_selected_analysis", (a) => ({ kind: "asset", jobId: a.jobId })),
@@ -368,14 +378,12 @@ export const DESKTOP_ONLY_BY_REASON: Readonly<Record<string, readonly string[]>>
     "review_restored_automatic_work", "set_network_share", "submit_backup_checkpoint",
   ],
   "desktop playback, capture and live recognition": [
-    "cancel_playing_track_identification", "cancel_selected_stream_analysis", "choose_play_anyway_source",
-    "detect_playing_track_segment", "enrich_chapters", "get_browser_status",
-    "get_cached_stream_analysis", "get_cached_stream_media_analysis", "get_current_youtube_transcript",
-    "get_playing_track_detections", "get_selected_stream_analysis", "identify_playing_track", "redownload_legacy_chapters", "register_chapter_track", "set_loudness_settings",
-    "set_playing_track_detection_enabled", "start_selected_stream_analysis",
-    "start_stream_media_analysis", ],
+    "detect_playing_track_segment", "enrich_chapters", "get_cached_stream_analysis", "get_cached_stream_media_analysis", "redownload_legacy_chapters", "register_chapter_track", "start_stream_media_analysis", ],
   "uses file paths of the machine running Burrata (a web client never holds them)": [
     "list_assets_for_paths", "list_asset_presence_for_paths",
+  ],
+  "watches the machine running Burrata (browser companion, playlist folder watcher); the UI asks only when supported": [
+    "get_browser_status", "playlist_watcher_running",
   ],
   "opens a provider sign-in window on the machine running Burrata": [
     "confirm_managed_provider_account", "start_managed_provider_background", "start_managed_provider_login",
@@ -384,8 +392,7 @@ export const DESKTOP_ONLY_BY_REASON: Readonly<Record<string, readonly string[]>>
   "local library and folder management (host paths)": [
     "cancel_directory_browser_sort_availability",
     "cancel_organize_downloads", "check_downloads_page", "get_directory_browser_sort_availability", "get_organize_downloads",
-    "list_local_album_matches", "load_browser_import", "playlist_watcher_running",
-    "preview_organize_downloads", "preview_unsorted_library_entries", "remove_unsorted_library_entries", "set_local_album_match",
+    "list_local_album_matches", "load_browser_import", "preview_organize_downloads", "preview_unsorted_library_entries", "remove_unsorted_library_entries", "set_local_album_match",
     "start_directory_browser_sort_availability", "start_organize_downloads",
     ],
   "not done: a registry tool exists but its request or result shape differs from the app command": [

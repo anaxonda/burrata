@@ -370,7 +370,7 @@ describe("web parity adapters", () => {
 
 describe("one path: every UI command reaches a shared tool or is desktop-only by nature", () => {
   const ui = uiCommands();
-  const nature = ["uses file paths of the machine running Burrata (a web client never holds them)", "opens a provider sign-in window on the machine running Burrata", "native file or folder dialogs", "operating system integration", "test and automation hooks of the desktop app", "desktop remote mode plumbing (a browser is already a remote client)", "destructive or local-only (the server refuses them from the network)"];
+  const nature = ["watches the machine running Burrata (browser companion, playlist folder watcher); the UI asks only when supported", "uses file paths of the machine running Burrata (a web client never holds them)", "opens a provider sign-in window on the machine running Burrata", "native file or folder dialogs", "operating system integration", "test and automation hooks of the desktop app", "desktop remote mode plumbing (a browser is already a remote client)", "destructive or local-only (the server refuses them from the network)"];
   /** Adapters that still reduce a track to its id and so lose a name-only row. The list may only shrink. */
   const LOSSY_ADAPTERS: string[] = [];
 
