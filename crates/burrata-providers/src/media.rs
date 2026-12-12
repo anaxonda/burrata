@@ -7113,7 +7113,7 @@ mod tests {
         assert!(recover_publications(&settings).unwrap().is_empty());
         assert!(!journal.exists());
 
-        let retry_audio = stage.join("retry.m4a");
+        let retry_audio = staging(&settings, job).unwrap().join("retry.m4a");
         fs::write(&retry_audio, b"retry attempt").unwrap();
         let mut retry_asset = LocalAsset {
             id: "retry-asset".into(),

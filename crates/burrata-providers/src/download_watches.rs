@@ -694,7 +694,7 @@ mod tests {
             soulseek_wait_for_source: true,
             ..Default::default()
         };
-        let mut job:DownloadJob=serde_json::from_value(serde_json::json!({"id":"waiting","state":"downloading","progress":0.0,"createdAt":"","outputProfile":"source","track":Track{id:"fixture:track".into(),title:"Song".into(),artist:"Artist".into(),..Track::default()},"candidate":Candidate::default()})).unwrap();
+        let mut job:DownloadJob=serde_json::from_value(serde_json::json!({"id":"waiting","state":"downloading","progress":0.0,"createdAt":"","outputProfile":"source","track":Track{id:"fixture:track".into(),provider:"fixture".into(),provider_id:"track".into(),title:"Song".into(),artist:"Artist".into(),..Track::default()},"candidate":Candidate::default()})).unwrap();
         let mut absent = job.clone();
         absent.state = "waiting_for_source".into();
         assert!(store

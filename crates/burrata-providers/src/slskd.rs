@@ -1924,78 +1924,161 @@ pub async fn resume_purges(
 ) -> Result<(), String> {
     let mut blocked = None;
     for (job, batch, evidence, survivor, mut step) in store.pending_purges(only)? {
-        let result:Result<(),String>=async {
-            let (transfer,original,recovery):(String,safe_copy::Retirement,safe_copy::Retirement)=serde_json::from_str(&evidence).map_err(|_|"Invalid transfer evidence")?;
-            let (asset,path,hash,seal):(String,String,String,safe_copy::Seal)=serde_json::from_str(&survivor).map_err(|_|"Invalid survivor proof")?;
-            let _lock=if only.is_none(){Some(crate::media::lock_asset_retag(&asset).await)}else{None};
-            let target=Path::new(&path);
-            let submission=store.transfer_submission(&batch)?;
-            let root=Path::new(submission["root"].as_str().ok_or("Missing transfer root")?);
-            let music=Path::new(&settings.music_directory);
-            if submission["job"]!=job || submission["batch"]!=batch ||
-                submission["rootId"]!=serde_json::json!(safe_copy::dir_id(root)?) ||
-                submission["music"]!=serde_json::json!(music) ||
-                submission["musicId"]!=serde_json::json!(safe_copy::dir_id(music)?) ||
-                !original.path.starts_with(root.join(&batch)) ||
-                store.get_json_preference("connections")?.is_some_and(|c|c["slskd"]["downloadsPath"].as_str().is_some_and(|p|Path::new(p)!=root)) {
-                return Err("Download root changed; retained for review".into())
-            }
-            if !target.starts_with(&settings.music_directory) || target.starts_with(Path::new(&settings.music_directory).join(".burrata-staging")) ||
-                !recovery.path.starts_with(transfer_root(&settings.music_directory).join(&batch)) || original.hash!=recovery.hash{return Err("Download roots or receipt changed".into())}
-            for ticket in [&original,&recovery].into_iter().skip(step as usize){
-                let current=store.get_job(&job)?;
-                let registered_output = if current.output_profile=="mp3" {
-                    match current.output_path.as_deref() {
-                        Some(output)=>store.get_asset_by_path(output)?.is_some_and(|a|
-                            a.track.provenance["derivedFromAssetId"]==asset && a.track.provenance["exportJobId"]==job),
-                        None=>false,
-                    }
-                } else {current.output_path.as_deref()==Some(path.as_str())};
-                if !matches!(&current.candidate.source,Some(crate::models::CandidateSource::Soulseek{batch_id:Some(b),transfer_id:Some(t),username,filename,size_bytes,..})
-                    if b==&batch && t==&transfer && submission["peer"]==*username && submission["filename"]==*filename && submission["size"]==*size_bytes)
-                    || current.state!="completed" || !registered_output ||
-                    !store.get_asset_by_id(&asset)?.is_some_and(|a|a.path==path && a.hash==hash && a.track.provenance["publicationJobId"]==job)
-                    || store.get_asset_by_path(ticket.path.to_str().ok_or("Invalid transfer name")?)?.is_some()
-                    || store.list_jobs()?.iter().any(|j|j.id!=job && (j.output_path.as_deref()==ticket.path.to_str() ||
-                        matches!(&j.candidate.source,Some(crate::models::CandidateSource::Soulseek{batch_id:Some(id),..}) if id==&batch))){
-                    return Err("Download registration or ownership changed".into())
-                }
-                safe_copy::durable(target,&hash)?;
-                if safe_copy::seal(target)?!=seal{return Err("Library file changed".into())}
-                if ticket.path.try_exists().map_err(|_|"Cannot inspect transfer")?{
-                    if safe_copy::digest(&ticket.path)?!=ticket.hash{return Err("Transfer was edited".into())}
-                    if ticket.hash!=hash{crate::media::same_audio(&ticket.path,target,settings).await?;}
-                }else if ticket.hash!=hash && ticket.quarantine().join("claimed").try_exists().map_err(|_|"Cannot inspect claim")? {
-                    crate::media::same_audio(&ticket.quarantine().join("claimed"),target,settings).await?;
-                }
-                if step==0 {
-                    safe_copy::durable(&recovery.path,&recovery.hash)?;
-                    if safe_copy::seal(&recovery.path)? != recovery.owner {return Err("Recovery file changed".into());}
-                } else {
-                    for scratch in store.transfer_scratch(&batch)? {
-                        let parent=scratch.path.parent().ok_or("Invalid attempt")?;
-                        if parent.parent()!=Some(music.join(".burrata-staging").as_path()) ||
-                            scratch.hash!=recovery.hash || scratch.path==recovery.path {
-                            return Err("Unexpected attempt path".into());
-                        }
-                        if parent.try_exists().map_err(|_|"Cannot inspect attempt")? {
-                            scratch.retire(target,&hash,&seal)?;
-                            let _=fs::remove_dir(parent);
-                        }
-                    }
-                }
-                ticket.retire(target,&hash,&seal)?;
-                step+=1;
-                store.checkpoint_purge(&batch,step,None)?;
-            }
-            Ok(())
-        }.await;
+        let result = purge_attempt(
+            store,
+            settings,
+            only.is_none(),
+            &job,
+            &batch,
+            &evidence,
+            &survivor,
+            &mut step,
+        )
+        .await;
         if let Err(error) = result {
             store.checkpoint_purge(&batch, step, Some(&error))?;
             blocked = Some(error);
         }
     }
     blocked.map_or(Ok(()), Err)
+}
+
+async fn purge_attempt(
+    store: &crate::Store,
+    settings: &crate::models::Settings,
+    lock: bool,
+    job: &str,
+    batch: &str,
+    evidence: &str,
+    survivor: &str,
+    step: &mut u32,
+) -> Result<(), String> {
+    let (transfer, original, recovery): (String, safe_copy::Retirement, safe_copy::Retirement) =
+        serde_json::from_str(evidence).map_err(|_| "Invalid transfer evidence")?;
+    let (asset, path, hash, seal): (String, String, String, safe_copy::Seal) =
+        serde_json::from_str(survivor).map_err(|_| "Invalid survivor proof")?;
+    let _lock = if lock {
+        Some(crate::media::lock_asset_retag(&asset).await)
+    } else {
+        None
+    };
+    let target = Path::new(&path);
+    let submission = store.transfer_submission(batch)?;
+    let root = Path::new(submission["root"].as_str().ok_or("Missing transfer root")?);
+    let music = Path::new(&settings.music_directory);
+    if submission["job"] != job
+        || submission["batch"] != batch
+        || submission["rootId"] != serde_json::json!(safe_copy::dir_id(root)?)
+        || submission["music"] != serde_json::json!(music)
+        || submission["musicId"] != serde_json::json!(safe_copy::dir_id(music)?)
+        || !original.path.starts_with(root.join(batch))
+        || store.get_json_preference("connections")?.is_some_and(|c| {
+            c["slskd"]["downloadsPath"]
+                .as_str()
+                .is_some_and(|p| Path::new(p) != root)
+        })
+    {
+        return Err("Download root changed; retained for review".into());
+    }
+    // A verified Move can transfer the lease to a managed location
+    // on a different volume. Only the Move transaction writes its
+    // new seal, asset revision and survivor together.
+    let relocated = store.get_asset_by_id(&asset)?.is_some_and(|a| {
+        a.track.provenance["fileRevision"].is_string()
+            && a.track.provenance["publicationSeal"] == serde_json::json!(seal)
+            && a.path == path
+            && a.hash == hash
+    });
+    if (!target.starts_with(&settings.music_directory) && !relocated)
+        || target.starts_with(Path::new(&settings.music_directory).join(".burrata-staging"))
+        || !recovery
+            .path
+            .starts_with(transfer_root(&settings.music_directory).join(batch))
+        || original.hash != recovery.hash
+    {
+        return Err("Download roots or receipt changed".into());
+    }
+    for ticket in [&original, &recovery].into_iter().skip(*step as usize) {
+        let current = store.get_job(job)?;
+        let registered_output = if current.output_profile == "mp3" {
+            match current.output_path.as_deref() {
+                Some(output) => store.get_asset_by_path(output)?.is_some_and(|a| {
+                    a.track.provenance["derivedFromAssetId"] == asset
+                        && a.track.provenance["exportJobId"] == job
+                }),
+                None => false,
+            }
+        } else {
+            current.output_path.as_deref() == Some(path.as_str())
+        };
+        if !matches!(&current.candidate.source,Some(crate::models::CandidateSource::Soulseek{batch_id:Some(b),transfer_id:Some(t),username,filename,size_bytes,..})
+                    if b==batch && t==&transfer && submission["peer"]==*username && submission["filename"]==*filename && submission["size"]==*size_bytes)
+                    || current.state!="completed" || !registered_output ||
+                    !store.get_asset_by_id(&asset)?.is_some_and(|a|a.path==path && a.hash==hash && a.track.provenance["publicationJobId"]==job)
+                    || store.get_asset_by_path(ticket.path.to_str().ok_or("Invalid transfer name")?)?.is_some()
+                    || store.list_jobs()?.iter().any(|j|j.id!=job && (j.output_path.as_deref()==ticket.path.to_str() ||
+                        matches!(&j.candidate.source,Some(crate::models::CandidateSource::Soulseek{batch_id:Some(id),..}) if id==batch))){
+                    return Err("Download registration or ownership changed".into())
+                }
+        safe_copy::durable(target, &hash)?;
+        if safe_copy::seal(target)? != seal {
+            return Err("Library file changed".into());
+        }
+        if ticket
+            .path
+            .try_exists()
+            .map_err(|_| "Cannot inspect transfer")?
+        {
+            if safe_copy::digest(&ticket.path)? != ticket.hash {
+                return Err("Transfer was edited".into());
+            }
+            if ticket.hash != hash {
+                crate::media::same_audio(&ticket.path, target, settings).await?;
+            }
+        } else if ticket.hash != hash
+            && ticket
+                .quarantine()
+                .join("claimed")
+                .try_exists()
+                .map_err(|_| "Cannot inspect claim")?
+        {
+            crate::media::same_audio(&ticket.quarantine().join("claimed"), target, settings)
+                .await?;
+        }
+        // An async media probe cannot confer ownership after a
+        // concurrent edit or replacement of either database row.
+        if !store
+            .get_asset_by_id(&asset)?
+            .is_some_and(|a| a.path == path && a.hash == hash)
+            || store.get_job(job)?.output_path != current.output_path
+        {
+            return Err("Download changed during verification".into());
+        }
+        if *step == 0 {
+            safe_copy::durable(&recovery.path, &recovery.hash)?;
+            if safe_copy::seal(&recovery.path)? != recovery.owner {
+                return Err("Recovery file changed".into());
+            }
+        } else {
+            for scratch in store.transfer_scratch(batch)? {
+                let parent = scratch.path.parent().ok_or("Invalid attempt")?;
+                if parent.parent() != Some(music.join(".burrata-staging").as_path())
+                    || scratch.hash != recovery.hash
+                    || scratch.path == recovery.path
+                {
+                    return Err("Unexpected attempt path".into());
+                }
+                if parent.try_exists().map_err(|_| "Cannot inspect attempt")? {
+                    scratch.retire(target, &hash, &seal)?;
+                    let _ = fs::remove_dir(parent);
+                }
+            }
+        }
+        ticket.retire(target, &hash, &seal)?;
+        *step += 1;
+        store.checkpoint_purge(batch, *step, None)?;
+    }
+    Ok(())
 }
 
 fn transfer_phase(state: &str, without_bytes: Duration) -> &str {
@@ -2594,6 +2677,21 @@ mod tests {
             job.state = "completed".into();
             job.output_path = Some(asset.path.clone());
             store.complete_download(&job, &asset).unwrap();
+            if cut == 0 {
+                let saved = tmp.path().join("previous-root");
+                fs::rename(remote.parent().unwrap(), &saved).unwrap();
+                fs::create_dir_all(&remote).unwrap();
+                fs::write(&original, b"audio").unwrap();
+                assert!(resume_purges(&store, &settings, None).await.is_err());
+                assert_eq!(fs::read(&original).unwrap(), b"audio");
+                assert_eq!(fs::read(&recovery).unwrap(), b"audio");
+                fs::rename(remote.parent().unwrap(), tmp.path().join("other-root")).unwrap();
+                fs::rename(saved, remote.parent().unwrap()).unwrap();
+                fs::write(&target, b"edits").unwrap();
+                assert!(resume_purges(&store, &settings, None).await.is_err());
+                assert!(original.exists() && recovery.exists());
+                fs::write(&target, b"audio").unwrap();
+            }
             for (n, ticket) in [&first, &last].into_iter().enumerate() {
                 if cut > 2 * n {
                     use std::os::unix::fs::DirBuilderExt;
@@ -2606,6 +2704,9 @@ mod tests {
                     if cut > 2 * n + 1 {
                         fs::remove_file(captured).unwrap();
                         if cut > 2 * n + 2 {
+                            // A durable step follows unlink, rmdir and parent sync.
+                            fs::remove_dir(ticket.quarantine()).unwrap();
+                            safe_copy::sync_dir(ticket.path.parent().unwrap()).unwrap();
                             store
                                 .checkpoint_purge(&batch, (n + 1) as u32, None)
                                 .unwrap();

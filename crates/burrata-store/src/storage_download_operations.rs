@@ -410,7 +410,7 @@ mod tests {
     fn stale_retry_cannot_replace_a_new_generation() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open_for_test(&dir.path().join("jobs.sqlite")).unwrap();
-        let old:DownloadJob=serde_json::from_value(serde_json::json!({"id":"retry","state":"failed","progress":0.0,"outputProfile":"source","createdAt":"","candidate":burrata_core::models::Candidate::default(),"track":Track{id:"fixture:one".into(),..Default::default()}})).unwrap();
+        let old:DownloadJob=serde_json::from_value(serde_json::json!({"id":"retry","state":"failed","progress":0.0,"outputProfile":"source","createdAt":"","candidate":burrata_core::models::Candidate::default(),"track":Track{id:"fixture:one".into(),provider:"fixture".into(),provider_id:"one".into(),..Default::default()}})).unwrap();
         store.save_job(&old).unwrap();
         let mut new = old.clone();
         new.state = "queued".into();
