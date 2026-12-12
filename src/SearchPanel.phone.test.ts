@@ -153,7 +153,7 @@ async function searchCards(kind: string, count: number, onAlbum = vi.fn()) {
 it.each([true, false])("uses provider order when switching from reversed All to Artists (phone=%s)", async phone => {
   layout.phone = phone;
   const { target } = await searchCards("artist", 3);
-  const titles = () => [...target.querySelectorAll(".result-title strong")].map(node => node.textContent);
+  const titles = () => [...target.querySelectorAll(".result-title strong, .phone-row-title")].map(node => node.textContent);
   target.querySelector<HTMLButtonElement>('[aria-label="Toggle loaded track sort direction"]')!.click();
   await settle();
   expect(titles()).toEqual(["artist3", "artist2", "artist1"]);

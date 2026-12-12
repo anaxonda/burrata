@@ -33,3 +33,22 @@ export function scrubberLetterAt(letters: readonly string[], fraction: number): 
   const clamped = Math.min(1, Math.max(0, Number.isFinite(fraction) ? fraction : 0));
   return letters[Math.min(letters.length - 1, Math.floor(clamped * letters.length))];
 }
+
+/** "2 h 10 min" / "45 min" for a duration in seconds; empty when unknown. */
+export function longDuration(seconds: number | null | undefined): string {
+  if (!seconds || seconds < 60) return "";
+  const minutes = Math.round(seconds / 60);
+  const h = Math.floor(minutes / 60), m = minutes % 60;
+  return h ? (m ? `${h} h ${m} min` : `${h} h`) : `${m} min`;
+}
+
+/** Playlist secondary line: "34 tracks · 2 h 10 min". */
+export function playlistSecondary(trackCount: number, durationSeconds?: number | null): string {
+  return [`${trackCount} ${trackCount === 1 ? "track" : "tracks"}`, longDuration(durationSeconds)].filter(Boolean).join(" · ");
+}
+
+/** Radio secondary line: "genre · country" (first tag only). */
+export function radioSecondary(station: { tags?: string | null; country?: string | null }): string {
+  const genre = (station.tags ?? "").split(/[,;|]/).map(tag => tag.trim()).find(Boolean);
+  return [genre, station.country].filter(Boolean).join(" · ");
+}

@@ -756,3 +756,31 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 .app-shell.phone .library-browser .entity-list .release-menu summary { width: 44px; height: 44px; border: 0; background: transparent; }
 .app-shell.phone .library-browser .phone-letter-head { position: sticky; top: 0; z-index: 2; margin: 0; padding: 6px 4px; font-size: 13px; font-weight: 700; color: var(--accent); background: var(--base, var(--surface)); }
 .app-shell.phone .library-browser .entity-list:has(.phone-letter-head) { padding-right: 22px; }
+
+/* ---- Now Playing cover view (portrait): handle, artwork, title, seek, transport, slim bottom row ----------------
+   The Queue / Lyrics / Info tabs sit in the bottom row between the output icon and the overflow menu. Opening one
+   still goes full screen (the .np-expanded rules above); landscape keeps its two-column layout. */
+@media not ((orientation: landscape) and (max-height: 500px)) {
+  .app-shell.phone { --np-art: max(120px, min(calc(100vw - 24px), 100dvh - 392px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px))); }
+  .app-shell.phone.phone-np:not(.np-expanded) > footer.player {
+    top: var(--np-stage); grid-template-rows: auto auto auto; align-content: space-evenly;
+    padding-bottom: calc(56px + env(safe-area-inset-bottom, 0px));
+  }
+  .app-shell.phone.phone-np:not(.np-expanded) .phone-player-tabs {
+    z-index: 60; inset: auto 48px env(safe-area-inset-bottom, 0px) 48px; height: 48px; background: transparent;
+  }
+  .app-shell.phone.phone-np:not(.np-expanded) .phone-player-tabs button { font-size: 13px; color: var(--muted); }
+  .app-shell.phone.phone-np:not(.np-expanded) > footer.player .device-chip { position: absolute; left: 4px; bottom: env(safe-area-inset-bottom, 0px); width: 44px; height: 48px; background: transparent; color: var(--muted); }
+  .app-shell.phone.phone-np:not(.np-expanded) > footer.player .device-chip.sharing { background: transparent; color: var(--accent); }
+  .app-shell.phone.phone-np:not(.np-expanded) > footer.player .player-overflow { position: absolute; right: 4px; bottom: env(safe-area-inset-bottom, 0px); }
+  .app-shell.phone.phone-np > footer.player .player-live-pill { display: flex; grid-column: 1 / -1; min-height: 48px; align-items: center; justify-content: center; gap: 8px; }
+}
+/* Heart: a plain icon, no box. */
+.app-shell.phone.phone-np .now-playing .player-heart { background: transparent; border: 0; box-shadow: none; }
+/* Artist and album links read as plain text on the phone. */
+.app-shell.phone .phone-recording-links :is(.artist-link, .album-link),
+.app-shell.phone.phone-np > footer.player .phone-recording-links button { text-decoration: none; }
+.app-shell.phone :is(.artist-link, .album-link, .artist-credit, .album-artist) { text-decoration: none; }
+.app-shell.phone .library-browser .entity-list .album-copy { align-content: center; row-gap: 1px; }
+.app-shell.phone .library-browser .entity-list .album-copy .album-title { min-height: 0; height: auto; line-height: 1.3; }
+.app-shell.phone .library-browser .entity-list .album-copy > .album-artist { min-height: 0; line-height: 1.3; }

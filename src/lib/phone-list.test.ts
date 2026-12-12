@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { groupByLetter, scrubberLetterAt, sectionLetter, showLetterIndex } from "./phone-list";
+import { longDuration, playlistSecondary, radioSecondary, groupByLetter, scrubberLetterAt, sectionLetter, showLetterIndex } from "./phone-list";
 
 describe("phone list helpers", () => {
   it("derives section letters", () => {
@@ -42,5 +42,16 @@ describe("list/grid preference persistence", () => {
       saveLibraryEntityLayouts({ artistLayout: "list", albumLayout: "grid" });
       expect(readLibraryEntityLayouts()).toEqual({ artistLayout: "list", albumLayout: "grid" });
     } finally { Object.defineProperty(globalThis, "localStorage", { configurable: true, value: original }); }
+  });
+});
+
+describe("phone row secondary lines", () => {
+  it("formats playlists and radio", () => {
+    expect(playlistSecondary(34, 7800)).toBe("34 tracks · 2 h 10 min");
+    expect(playlistSecondary(1)).toBe("1 track");
+    expect(longDuration(2700)).toBe("45 min");
+    expect(longDuration(7200)).toBe("2 h");
+    expect(radioSecondary({ tags: "jazz,smooth", country: "France" })).toBe("jazz · France");
+    expect(radioSecondary({})).toBe("");
   });
 });
