@@ -115,3 +115,49 @@ describe("joining a party link", () => {
     expect(target.querySelector("[data-testid=party-notice]")!.textContent).toContain("The party has ended");
   });
 });
+
+describe("pairing a browser with the numeric code", () => {
+  function type(target: HTMLElement, value: string) {
+    const input = target.querySelector<HTMLInputElement>("[data-testid=pair-code]")!;
+    input.value = value;
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  }
+
+  it("takes numbers only and pairs on the last digit, with nothing to press", async () => {
+    const { target, onPaired } = render();
+    await settle();
+    expect(target.querySelector("form")).toBeNull();
+    expect([...target.querySelectorAll("button")].some((b) => /^pair$/i.test(b.textContent ?? ""))).toBe(false);
+    type(target, "1234 567");
+    await settle();
+    expect(pair).not.toHaveBeenCalled();
+    // Letters and spaces are dropped as they are typed.
+    type(target, "12a34 5678");
+    await settle();
+    expect(pair).toHaveBeenCalledTimes(1);
+    expect((pair.mock.calls[0] as unknown as [{ code: string }])[0].code).toBe("12345678");
+    expect(onPaired).toHaveBeenCalled();
+    expect(target.querySelector<HTMLInputElement>("[data-testid=pair-code]")!.inputMode).toBe("numeric");
+  });
+
+  it("clears a wrong number so it can be typed again", async () => {
+    pair.mockRejectedValueOnce(new Error("that code is wrong or has expired"));
+    const { target } = render();
+    await settle();
+    type(target, "11112222");
+    await settle();
+    expect(target.querySelector("[role=alert]")!.textContent).toContain("wrong");
+    expect(target.querySelector<HTMLInputElement>("[data-testid=pair-code]")!.value).toBe("");
+    type(target, "33334444");
+    await settle();
+    expect(pair).toHaveBeenCalledTimes(2);
+  });
+
+  it("pairs at once from a scanned link (code and pinned fingerprint in the address)", async () => {
+    location.hash = "#pair=12345678&fp=SHA256:AA:BB";
+    const { onPaired } = render();
+    await settle();
+    expect((pair.mock.calls[0] as unknown as [{ code: string }])[0].code).toBe("12345678");
+    expect(onPaired).toHaveBeenCalled();
+  });
+});

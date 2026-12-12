@@ -64,6 +64,36 @@ pub fn is_guest_tool(name: &str) -> bool {
     GUEST_TOOLS.contains(&name)
 }
 
+/// Everything a party guest may call besides the library reads of
+/// [`LIBRARY_READ_TOOLS`] (which the host's `shareLibrary` setting gates): the
+/// party tools, the playback state, and searching and browsing online
+/// catalogs. This is an allow-list: a tool not named here (or in
+/// [`LIBRARY_READ_TOOLS`]) is refused to party guests, so a new tool is denied
+/// until someone decides. The `party_guest_policy` test pins the whole set.
+pub const PARTY_GUEST_TOOLS: &[&str] = &[
+    "get_artist_discography",
+    "get_artist_top_tracks",
+    "get_capabilities",
+    "get_party_state",
+    "get_playback_snapshot",
+    "get_remote_album_tracks",
+    "get_remote_artist",
+    "get_remote_track",
+    "party_add_to_queue",
+    "party_vote_skip",
+    "playback_state",
+    "search_albums",
+    "search_artists",
+    "search_tracks",
+];
+
+/// Whether a party guest may call `spec` at all (before the sharing check of
+/// [`check_library_access`]).
+pub fn party_guest_allows(spec: &burrata_service::CommandSpec) -> bool {
+    PARTY_GUEST_TOOLS.contains(&spec.name.as_str())
+        || (is_library_read_tool(&spec.name) && crate::remote::guest_allows(spec))
+}
+
 /// Read tools that expose the host's own library (tracks, albums, artists in
 /// it, playlists, favourites). A party guest may call them only while the host
 /// shares the library (`shareLibrary`); by default guests search online only.
@@ -116,6 +146,17 @@ pub fn check_library_access(
         ));
     }
     Ok(())
+}
+
+/// Whether a party guest may stream (or get a signed link for) `track_id`: a
+/// track in the party queue, or any track while the host shares the library.
+/// Everything else in the host's library stays unreachable by id.
+pub fn guest_may_stream(ctx: &ServiceCtx, track_id: &str) -> bool {
+    current_settings(ctx).share_library
+        || ctx
+            .playback
+            .as_ref()
+            .is_some_and(|playback| playback.queue_contains_track(track_id))
 }
 
 /// The party settings as the gate needs them (the stored ones, else defaults).
@@ -668,7 +709,7 @@ impl Party {
             active.code = code;
             active.code_expires_at = now + ttl.as_secs();
         }
-        let (base, pending) = web.browser_endpoint();
+        let (base, pending, plain) = web.party_endpoint();
         let link = base
             .as_ref()
             .map(|base| format!("{base}/#party={}", active.code));
@@ -683,6 +724,13 @@ impl Party {
             "url": base,
             "link": link,
             "pending": pending,
+            "plainHttp": plain,
+            // The guest listener is running (a trusted certificate may still
+            // be preferred for the link) / the certificate needs no trust step.
+            "plainHttpEnabled": web.plain_url().is_some(),
+            // Why guests get no plain link although it was asked for.
+            "plainHttpReason": web.plain_note(),
+            "browserTrusted": web.setup()["state"] == "ready",
             "links": base.iter().map(|url| format!("{url}/#party={}", active.code)).collect::<Vec<_>>(),
             "qrSvg": qr,
             "expiresAt": active.code_expires_at,
@@ -755,6 +803,8 @@ impl Party {
             })
             .collect();
         let playing = !entries.is_empty() && !matches!(status.as_str(), "idle");
+        let total = snapshot["queueTotal"].as_u64().unwrap_or(0) as usize;
+        let upcoming = upcoming_total(total, offset, playing);
         let mut items = items.into_iter();
         let now_playing = if playing { items.next() } else { None };
         Ok(json!({
@@ -766,7 +816,9 @@ impl Party {
                 item
             }),
             "queue": items.collect::<Vec<_>>(),
-            "queueTotal": snapshot["queueTotal"],
+            // Only what is still to come: not tracks already played, nor the
+            // one playing now.
+            "queueTotal": upcoming,
             "currentEntryId": playing.then(|| entries.get(index).cloned()).flatten(),
         }))
     }
@@ -1304,6 +1356,12 @@ impl Party {
 }
 
 /// The few track fields a guest needs (never paths or provenance).
+/// Tracks still to come: the queue's `total` entries less the `offset`
+/// already behind the current one and the one playing now.
+fn upcoming_total(total: usize, offset: usize, playing: bool) -> usize {
+    total.saturating_sub(offset + usize::from(playing))
+}
+
 fn compact_track(track: &Value) -> Value {
     let mut out = Map::new();
     for key in [
@@ -1549,6 +1607,17 @@ mod tests {
 
     fn settings() -> PartySettings {
         PartySettings::default()
+    }
+
+    #[test]
+    fn up_next_counts_only_upcoming_tracks() {
+        // Five queued, the third playing: two are still to come.
+        assert_eq!(upcoming_total(5, 2, true), 2);
+        // Idle at the third entry: it and the rest are all still to come.
+        assert_eq!(upcoming_total(5, 2, false), 3);
+        // The last one playing: nothing is next; never underflows.
+        assert_eq!(upcoming_total(5, 4, true), 0);
+        assert_eq!(upcoming_total(0, 0, false), 0);
     }
 
     #[test]

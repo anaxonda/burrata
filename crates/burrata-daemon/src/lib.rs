@@ -22,6 +22,7 @@ pub mod hosts;
 pub mod http;
 pub mod net_policy;
 pub mod party;
+pub mod plain_http;
 pub mod playback;
 pub mod remote;
 pub mod remote_http;

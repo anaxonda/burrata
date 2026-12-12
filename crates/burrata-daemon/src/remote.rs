@@ -178,6 +178,14 @@ impl RemotePolicy {
                 ))
             };
         }
+        // A party guest is held to an explicit allow-list (a new tool is
+        // denied by default), on top of the browser-guest rule below.
+        if device.is_party_guest() && !crate::party::party_guest_allows(spec) {
+            return Err(CommandError::new(
+                ErrorCode::TokenScopeDenied,
+                format!("party guests cannot call {}", spec.name),
+            ));
+        }
         if device.is_guest() && !guest_allows(spec) {
             return Err(CommandError::new(
                 ErrorCode::TokenScopeDenied,
@@ -883,6 +891,111 @@ mod tests {
                 assert!(
                     !name.contains(word),
                     "{name} is guest-allowed but looks server-private ({word})"
+                );
+            }
+        }
+    }
+
+    /// Every tool a party guest sees or may call: an allow-list, so a new
+    /// tool is denied until it is named in `PARTY_GUEST_TOOLS`.
+    const PARTY_GUEST_ALLOWED: &[&str] = &[
+        "count_assets",
+        "get_artist_discography",
+        "get_artist_top_tracks",
+        "get_asset_by_id",
+        "get_capabilities",
+        "get_library_entity",
+        "get_party_state",
+        "get_playback_snapshot",
+        "get_playlist",
+        "get_playlist_artwork",
+        "get_playlist_enrichment_status",
+        "get_playlist_hierarchy",
+        "get_playlist_preferences",
+        "get_remote_album_tracks",
+        "get_remote_artist",
+        "get_remote_track",
+        "get_track",
+        "get_tracks",
+        "library_stats",
+        "list_assets",
+        "list_assets_by_ids",
+        "list_collections",
+        "list_deleted_collections",
+        "list_favorite_track_ids",
+        "list_library_albums_for_track",
+        "list_library_entities",
+        "list_library_entity_tracks",
+        "list_playlists",
+        "list_tracks",
+        "list_tracks_page",
+        "party_add_to_queue",
+        "party_vote_skip",
+        "playback_state",
+        "query_tracks",
+        "search_albums",
+        "search_artists",
+        "search_library",
+        "search_tracks",
+        "ui_list_library_entities",
+        "ui_list_tracks_page",
+    ];
+
+    #[test]
+    fn party_guest_policy_pins_the_allowed_tool_set() {
+        let registry = burrata_service::catalog::registry();
+        let party = Device {
+            id: "g1".into(),
+            name: format!("{}x", crate::tokens::PARTY_GUEST_PREFIX),
+            tier: Tier::Read,
+        };
+        assert!(party.is_party_guest());
+        let policy = RemotePolicy {
+            remote_manage: false,
+        };
+        let mut got: Vec<&str> = registry
+            .list()
+            .iter()
+            .filter(|spec| !spec.drives_ui() && policy.visible_to(&party, spec))
+            .map(|spec| spec.name.as_str())
+            .collect();
+        got.sort_unstable();
+        let mut expected = PARTY_GUEST_ALLOWED.to_vec();
+        expected.sort_unstable();
+        assert_eq!(got, expected);
+        // Every allow-listed name is a real tool, and nothing outside the
+        // lists is reachable: a tool absent from both is denied.
+        for name in crate::party::PARTY_GUEST_TOOLS {
+            assert!(registry.lookup(name).is_some(), "{name}");
+        }
+        for spec in registry.list() {
+            let named = crate::party::PARTY_GUEST_TOOLS.contains(&spec.name.as_str())
+                || crate::party::is_library_read_tool(&spec.name);
+            if !named {
+                assert!(
+                    !policy.visible_to(&party, spec),
+                    "{} must be denied to party guests",
+                    spec.name
+                );
+            }
+        }
+        // Server-private tools and the owner's party controls stay denied.
+        for name in [
+            "get_party",
+            "party_start",
+            "party_end",
+            "set_party_settings",
+            "get_settings",
+            "get_network_share",
+            "create_share_invite",
+            "get_artist_overrides",
+            "list_track_info_files",
+            "catalog_artist_suggestions",
+        ] {
+            if let Some(spec) = registry.lookup(name) {
+                assert!(
+                    policy.check_device(&party, spec).is_err(),
+                    "{name} must be denied to party guests"
                 );
             }
         }

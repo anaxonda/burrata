@@ -754,6 +754,20 @@ async fn serve(
             };
         }
     }
+    // A party guest streams queued tracks only (any track while the host
+    // shares the library), whether by session or by signed link.
+    if caller
+        .device
+        .as_ref()
+        .is_some_and(|device| device.is_party_guest())
+        && !crate::party::guest_may_stream(&state.service.ctx, &id)
+    {
+        return error(
+            StatusCode::FORBIDDEN,
+            "TOKEN_SCOPE_DENIED",
+            "party guests can stream tracks in the party queue only",
+        );
+    }
     let device = caller.device.clone();
     let devices = state.signer.devices.clone();
     let response = serve_authorized(state, caller, id, query, method, headers, download).await;

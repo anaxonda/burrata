@@ -14,6 +14,7 @@
 //!   `set_network_share` and `create_share_invite` (CLI parity).
 use burrata_daemon::{
     embedded::{self, EmbeddedConfig, EmbeddedHost, InviteRequest, DEFAULT_SHARE_PORT},
+    plain_http::DEFAULT_PLAIN_PORT,
     web::{Role, UiAssets},
     FileConfig,
 };
@@ -27,14 +28,27 @@ use std::{
 use tauri::{AppHandle, Manager};
 
 const CONFIG_FILE: &str = "network-share.json";
+/// How many following ports are tried when the preferred one is busy.
+const PORT_SEARCH: u16 = 50;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ShareConfig {
     pub enabled: bool,
+    /// The port in use, or the one to try first: chosen automatically (8787,
+    /// else the next free one) and remembered here.
     pub port: u16,
+    /// The user picked `port` under Advanced: it is never changed, and a
+    /// conflict is an error instead of moving to a free port.
+    pub port_chosen: bool,
     /// The user has read what is exposed and confirmed it once.
     pub acknowledged: bool,
+    /// Party guest links use plain HTTP on the local network (on by default;
+    /// off: HTTPS links).
+    pub plain_http: bool,
+    /// The port of the plain-HTTP guest listener, chosen automatically and
+    /// remembered.
+    pub plain_port: u16,
 }
 
 impl Default for ShareConfig {
@@ -42,7 +56,10 @@ impl Default for ShareConfig {
         Self {
             enabled: false,
             port: DEFAULT_SHARE_PORT,
+            port_chosen: false,
             acknowledged: false,
+            plain_http: true,
+            plain_port: DEFAULT_PLAIN_PORT,
         }
     }
 }
@@ -123,10 +140,20 @@ impl NetworkShare {
     }
 }
 
+/// The ports a started server actually listens on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Ports {
+    https: u16,
+    plain: Option<u16>,
+}
+
 trait ShareRuntime {
     fn save(&self, config: &ShareConfig) -> Result<(), String>;
     async fn running(&self) -> bool;
-    async fn start(&self, config: &ShareConfig) -> Result<(), String>;
+    /// Start serving (no-op when running); the ports in use.
+    async fn start(&self, config: &ShareConfig) -> Result<Ports, String>;
+    /// Switch the plain-HTTP guest listener of a running server.
+    async fn set_plain_http(&self, config: &ShareConfig) -> Result<Option<u16>, String>;
     async fn stop(&self);
 }
 
@@ -140,10 +167,13 @@ impl ShareRuntime for NetworkShare {
     }
 
     /// Start serving (no-op when running). Errors are for the user.
-    async fn start(&self, config: &ShareConfig) -> Result<(), String> {
+    async fn start(&self, config: &ShareConfig) -> Result<Ports, String> {
         let mut slot = self.host.lock().await;
-        if slot.is_some() {
-            return Ok(());
+        if let Some(host) = slot.as_ref() {
+            return Ok(Ports {
+                https: host.addr().port(),
+                plain: host.plain_addr().await.map(|addr| addr.port()),
+            });
         }
         let automation = self
             .app
@@ -153,6 +183,9 @@ impl ShareRuntime for NetworkShare {
         let bus = crate::app_context::event_bus().ok_or("The event bus is not ready")?;
         let file = FileConfig::load(&self.dir)?;
         let mut options = EmbeddedConfig::new(self.dir.clone(), config.port);
+        options.port_search = if config.port_chosen { 0 } else { PORT_SEARCH };
+        options.plain_http = config.plain_http;
+        options.plain_port = config.plain_port;
         options.remote_manage = file.remote_manage;
         options.chain = file.chain();
         options.tls_sans = file.tls_sans.clone();
@@ -169,8 +202,23 @@ impl ShareRuntime for NetworkShare {
                 .or_else(burrata_daemon::web::default_ui_dir);
         }
         let host = embedded::start_embedded(automation.service_ctx(), bus, options).await?;
+        let ports = Ports {
+            https: host.addr().port(),
+            plain: host.plain_addr().await.map(|addr| addr.port()),
+        };
         *slot = Some(host);
-        Ok(())
+        Ok(ports)
+    }
+
+    async fn set_plain_http(&self, config: &ShareConfig) -> Result<Option<u16>, String> {
+        let slot = self.host.lock().await;
+        match slot.as_ref() {
+            Some(host) => {
+                host.set_plain_http(config.plain_http, config.plain_port)
+                    .await
+            }
+            None => Ok(None),
+        }
     }
 
     async fn stop(&self) {
@@ -207,6 +255,8 @@ impl NetworkShare {
         let map = status.as_object_mut().expect("status is an object");
         map.insert("enabled".into(), json!(config.enabled));
         map.insert("configuredPort".into(), json!(config.port));
+        map.insert("portChosen".into(), json!(config.port_chosen));
+        map.insert("plainHttpEnabled".into(), json!(config.plain_http));
         map.insert("acknowledged".into(), json!(config.acknowledged));
         map.insert("offSavePending".into(), json!(transition.off_save_pending));
         if let Some(error) = &transition.error {
@@ -220,10 +270,11 @@ impl NetworkShare {
         enabled: bool,
         port: Option<u16>,
         acknowledged: bool,
+        plain_http: Option<bool>,
     ) -> Result<Value, String> {
         let mut transition = self.transition.lock().await;
         transition
-            .apply(self, self.config(), enabled, port, acknowledged)
+            .apply(self, self.config(), enabled, port, acknowledged, plain_http)
             .await?;
         Ok(self.status_locked(&transition).await)
     }
@@ -269,13 +320,30 @@ struct Transition {
     explicit: bool,
 }
 
+/// The ports the server really got become the remembered ones (a busy
+/// preferred port moves it to the next free one).
+fn remember(mut config: ShareConfig, ports: Ports) -> ShareConfig {
+    config.port = ports.https;
+    if let Some(plain) = ports.plain {
+        config.plain_port = plain;
+    }
+    config
+}
+
 impl Transition {
     async fn resume(&mut self, runtime: &impl ShareRuntime, config: &ShareConfig) {
         // A delayed startup task must never undo an explicit Stop, even if
         // the old enabled file survived a failed rename.
         if !self.explicit && config.enabled {
-            if let Err(error) = runtime.start(config).await {
-                self.error = Some(error);
+            match runtime.start(config).await {
+                // A busy port moved the server: remember where it went.
+                Ok(ports) => {
+                    let moved = remember(config.clone(), ports);
+                    if moved != *config {
+                        let _ = runtime.save(&moved);
+                    }
+                }
+                Err(error) => self.error = Some(error),
             }
         }
     }
@@ -287,16 +355,25 @@ impl Transition {
         enabled: bool,
         port: Option<u16>,
         acknowledged: bool,
+        plain_http: Option<bool>,
     ) -> Result<(), String> {
         if let Some(port) = port {
-            if port < 1024 {
-                return Err("Choose a port from 1024 to 65535".into());
-            }
-            if port != config.port && runtime.running().await {
+            // 0: back to choosing automatically (8787, else the next free port).
+            let (port, chosen) = match port {
+                0 => (DEFAULT_SHARE_PORT, false),
+                1..=1023 => return Err("Choose a port from 1024 to 65535".into()),
+                port => (port, true),
+            };
+            if (port != config.port || chosen != config.port_chosen) && runtime.running().await {
                 // A running server keeps its port until it is restarted.
                 runtime.stop().await;
             }
             config.port = port;
+            config.port_chosen = chosen;
+        }
+        let plain_changed = plain_http.is_some_and(|plain| plain != config.plain_http);
+        if let Some(plain) = plain_http {
+            config.plain_http = plain;
         }
         if enabled {
             if !config.acknowledged && !acknowledged {
@@ -308,12 +385,27 @@ impl Transition {
             let was_running = runtime.running().await;
             // Start first: a failure (port in use, a burrata-daemon owns the
             // data directory) leaves the share off and the setting unchanged.
-            if let Err(error) = runtime.start(&config).await {
-                self.error = Some(error.clone());
-                config.enabled = false;
-                let _ = runtime.save(&config);
-                return Err(error);
+            let ports = match runtime.start(&config).await {
+                Ok(ports) => ports,
+                Err(error) => {
+                    self.error = Some(error.clone());
+                    config.enabled = false;
+                    let _ = runtime.save(&config);
+                    return Err(error);
+                }
+            };
+            let mut ports = ports;
+            if was_running && plain_changed {
+                match runtime.set_plain_http(&config).await {
+                    Ok(plain) => ports.plain = plain,
+                    // Guest links fall back to HTTPS; say why.
+                    Err(error) => {
+                        self.error = Some(error);
+                        ports.plain = None;
+                    }
+                }
             }
+            config = remember(config, ports);
             config.enabled = true;
             if let Err(error) = runtime.save(&config) {
                 // Never leave a listener running that the setting does not
@@ -399,15 +491,25 @@ pub(crate) async fn tool(
                     value
                         .as_u64()
                         .and_then(|p| u16::try_from(p).ok())
-                        .ok_or_else(|| ToolError::bad("port must be 1024 to 65535"))?,
+                        .ok_or_else(|| {
+                            ToolError::bad("port must be 0 (automatic) or 1024 to 65535")
+                        })?,
                 ),
             };
             let acknowledged = object
                 .get("acknowledged")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
+            let plain_http = match object.get("plainHttp") {
+                None | Some(Value::Null) => None,
+                Some(value) => Some(
+                    value
+                        .as_bool()
+                        .ok_or_else(|| ToolError::bad("plainHttp must be a boolean"))?,
+                ),
+            };
             share
-                .set_enabled(enabled, port, acknowledged)
+                .set_enabled(enabled, port, acknowledged, plain_http)
                 .await
                 .map_err(ToolError::failed)
         }
@@ -454,9 +556,10 @@ pub async fn set_network_share(
     enabled: bool,
     port: Option<u16>,
     acknowledged: Option<bool>,
+    plain_http: Option<bool>,
 ) -> Result<Value, String> {
     share
-        .set_enabled(enabled, port, acknowledged.unwrap_or(false))
+        .set_enabled(enabled, port, acknowledged.unwrap_or(false), plain_http)
         .await
 }
 
@@ -583,10 +686,16 @@ mod persistence_tests {
             async fn running(&self) -> bool {
                 self.running.get()
             }
-            async fn start(&self, _: &ShareConfig) -> Result<(), String> {
+            async fn start(&self, config: &ShareConfig) -> Result<Ports, String> {
                 self.starts.set(self.starts.get() + 1);
                 self.running.set(true);
-                Ok(())
+                Ok(Ports {
+                    https: config.port,
+                    plain: Some(config.plain_port),
+                })
+            }
+            async fn set_plain_http(&self, _: &ShareConfig) -> Result<Option<u16>, String> {
+                Ok(None)
             }
             async fn stop(&self) {
                 self.running.set(false);
@@ -597,30 +706,218 @@ mod persistence_tests {
         let mut state = Transition::default();
         runtime.fail.set(true);
         assert!(state
-            .apply(&runtime, read(), true, None, true)
+            .apply(&runtime, read(), true, None, true, None)
             .await
             .is_err());
         assert!(!runtime.running.get() && !read().enabled);
         runtime.fail.set(false);
         state
-            .apply(&runtime, read(), true, None, true)
+            .apply(&runtime, read(), true, None, true, None)
             .await
             .unwrap();
         assert!(runtime.running.get() && read().enabled);
         runtime.fail.set(true);
         assert!(state
-            .apply(&runtime, read(), false, None, false)
+            .apply(&runtime, read(), false, None, false, None)
             .await
             .is_err());
         assert!(!runtime.running.get() && read().enabled && state.off_save_pending);
         state.resume(&runtime, &read()).await;
         runtime.fail.set(false);
         state
-            .apply(&runtime, read(), false, None, false)
+            .apply(&runtime, read(), false, None, false, None)
             .await
             .unwrap();
         assert!(!read().enabled && !state.off_save_pending && state.error.is_none());
         Transition::default().resume(&runtime, &read()).await;
         assert_eq!(runtime.starts.get(), 2);
+    }
+
+    /// A runtime whose ports 8787 and 8788 are busy.
+    #[derive(Default)]
+    struct Busy {
+        disk: std::cell::RefCell<ShareConfig>,
+        running: std::cell::Cell<bool>,
+        plain_calls: std::cell::RefCell<Vec<bool>>,
+        plain_fails: std::cell::Cell<bool>,
+    }
+    impl ShareRuntime for Busy {
+        fn save(&self, config: &ShareConfig) -> Result<(), String> {
+            self.disk.replace(config.clone());
+            Ok(())
+        }
+        async fn running(&self) -> bool {
+            self.running.get()
+        }
+        async fn start(&self, config: &ShareConfig) -> Result<Ports, String> {
+            let busy = [8787u16, 8788];
+            let mut port = config.port;
+            if config.port_chosen && busy.contains(&port) {
+                return Err(format!(
+                    "port {port} is already in use; choose another port"
+                ));
+            }
+            while busy.contains(&port) {
+                port += 1;
+            }
+            let mut plain = config.plain_port;
+            while plain == port || busy.contains(&plain) {
+                plain += 1;
+            }
+            self.running.set(true);
+            Ok(Ports {
+                https: port,
+                plain: config.plain_http.then_some(plain),
+            })
+        }
+        async fn set_plain_http(&self, config: &ShareConfig) -> Result<Option<u16>, String> {
+            self.plain_calls.borrow_mut().push(config.plain_http);
+            if self.plain_fails.get() {
+                return Err("cannot open the guest link listener: address in use".into());
+            }
+            Ok(config.plain_http.then_some(config.plain_port))
+        }
+        async fn stop(&self) {
+            self.running.set(false);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_busy_port_moves_the_server_and_the_new_port_is_remembered() {
+        let runtime = Busy::default();
+        let read = || runtime.disk.borrow().clone();
+        let mut state = Transition::default();
+        state
+            .apply(&runtime, ShareConfig::default(), true, None, true, None)
+            .await
+            .unwrap();
+        // 8787 and 8788 are busy: HTTPS took 8789, the guest listener 8790.
+        let saved = read();
+        assert_eq!((saved.port, saved.plain_port), (8789, 8790));
+        assert!(saved.enabled && !saved.port_chosen && saved.plain_http);
+        // A restart (resume) starts at the remembered port, not at 8787 again.
+        runtime.running.set(false);
+        Transition::default().resume(&runtime, &saved).await;
+        assert_eq!(read().port, 8789);
+    }
+
+    #[tokio::test]
+    async fn a_chosen_port_is_never_moved_and_zero_returns_to_automatic() {
+        let runtime = Busy::default();
+        let read = || runtime.disk.borrow().clone();
+        let mut state = Transition::default();
+        // An explicit busy port is an error (the choice is respected).
+        let error = state
+            .apply(
+                &runtime,
+                ShareConfig::default(),
+                true,
+                Some(8787),
+                true,
+                None,
+            )
+            .await
+            .unwrap_err();
+        assert!(error.contains("already in use"), "{error}");
+        assert!(!read().enabled);
+        state
+            .apply(
+                &runtime,
+                ShareConfig::default(),
+                true,
+                Some(9443),
+                true,
+                None,
+            )
+            .await
+            .unwrap();
+        assert!(read().port_chosen && read().port == 9443 && read().enabled);
+        assert!(runtime.running.get());
+        // Back to automatic: restarts on the first free port.
+        state
+            .apply(&runtime, read(), true, Some(0), false, None)
+            .await
+            .unwrap();
+        assert!(!read().port_chosen && read().port == 8789);
+        assert!(state
+            .apply(&runtime, read(), true, Some(80), false, None)
+            .await
+            .is_err());
+    }
+
+    #[tokio::test]
+    async fn the_plain_http_toggle_is_remembered_and_applied_to_a_running_share() {
+        let runtime = Busy::default();
+        let read = || runtime.disk.borrow().clone();
+        let mut state = Transition::default();
+        state
+            .apply(&runtime, ShareConfig::default(), true, None, true, None)
+            .await
+            .unwrap();
+        state
+            .apply(&runtime, read(), true, None, false, Some(false))
+            .await
+            .unwrap();
+        assert!(!read().plain_http);
+        assert_eq!(*runtime.plain_calls.borrow(), vec![false]);
+        // Unchanged: nothing to do.
+        state
+            .apply(&runtime, read(), true, None, false, Some(false))
+            .await
+            .unwrap();
+        assert_eq!(runtime.plain_calls.borrow().len(), 1);
+        state
+            .apply(&runtime, read(), true, None, false, Some(true))
+            .await
+            .unwrap();
+        assert!(read().plain_http);
+    }
+
+    #[tokio::test]
+    async fn a_plain_listener_that_cannot_bind_is_reported_and_sharing_stays_on() {
+        let runtime = Busy::default();
+        let read = || runtime.disk.borrow().clone();
+        let mut state = Transition::default();
+        state
+            .apply(
+                &runtime,
+                ShareConfig::default(),
+                true,
+                None,
+                true,
+                Some(false),
+            )
+            .await
+            .unwrap();
+        runtime.plain_fails.set(true);
+        state
+            .apply(&runtime, read(), true, None, false, Some(true))
+            .await
+            .unwrap();
+        // The HTTPS share keeps running and the failure is in the status.
+        assert!(runtime.running.get() && read().enabled);
+        assert!(state
+            .error
+            .as_deref()
+            .is_some_and(|error| error.contains("guest link listener")));
+        // A later successful change clears it.
+        runtime.plain_fails.set(false);
+        state
+            .apply(&runtime, read(), true, None, false, Some(false))
+            .await
+            .unwrap();
+        state
+            .apply(&runtime, read(), true, None, false, Some(true))
+            .await
+            .unwrap();
+        assert!(state.error.is_none());
+    }
+
+    #[test]
+    fn older_settings_files_get_the_new_defaults() {
+        let config: ShareConfig =
+            serde_json::from_str(r#"{"enabled":true,"port":8443,"acknowledged":true}"#).unwrap();
+        assert!(config.enabled && config.port == 8443 && config.acknowledged);
+        assert!(!config.port_chosen && config.plain_http && config.plain_port == 8788);
     }
 }

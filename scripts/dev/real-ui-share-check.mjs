@@ -108,7 +108,7 @@ try {
 
   // 2. Owner pairing through the tool, then a headless browser on the embedded server.
   const owner = await auto("create_share_invite", { role: "owner" });
-  check("owner invite has code, link, app link and QR svgs", !!owner.code && /#pair=/.test(owner.link || "") && /^burrata:\/\/pair\?/.test(owner.appLink || "") && owner.qrSvg?.startsWith("<svg") && owner.expiresInSeconds === 300);
+  check("owner invite has a numeric code, one link with the pinned fingerprint, app link and QR svgs", /^\d{8}$/.test(owner.code || "") && /#pair=\d{8}&fp=SHA256:/.test(owner.link || "") && /^burrata:\/\/pair\?/.test(owner.appLink || "") && owner.qrSvg?.startsWith("<svg") && owner.expiresInSeconds === 300);
   const A = await browser("owner");
   await A.goto(`${lan}/#pair=${owner.code}`);
   await A.waitFor("!!window.__burrataWebPlayer", "web UI paired and loaded from the desktop app");
@@ -121,14 +121,7 @@ try {
   await A.waitFor("!!document.querySelector('.share-panel')", "panel");
   await A.shot("web-owner-indicator-panel");
   const panel = await A.eval("document.querySelector('.share-panel').innerText");
-  check("the panel shows address, fingerprint, connected devices (no stop button on the web)", /Address/.test(panel) && /Fingerprint/.test(panel) && /Connected/.test(panel) && !/Stop sharing/.test(panel), panel.replace(/\n/g, " | ").slice(0, 160));
-  await A.click(byText("button", "/^Show QR$/"));
-  await A.waitFor("!!document.querySelector('.share-qr svg')", "QR view");
-  const qrText = await A.eval("document.querySelector('.share-qr').innerText");
-  await maskInvite(A);
-  await A.shot("web-owner-show-qr-guest");
-  check("full-screen QR shows the link and code as text with an expiry", /#pair=/.test(qrText) && /[A-Z0-9]{4}-[A-Z0-9]{4}/.test(qrText) && /Expires in/.test(qrText), "text, code and link read (not printed)");
-  await A.click("document.querySelector('.share-qr-close')");
+  check("the panel shows connected devices and no address, fingerprint or pairing entry (no stop button on the web)", /Connected/.test(panel) && !/Address|Fingerprint|Pair|Show QR/.test(panel) && !/Stop sharing/.test(panel), panel.replace(/\n/g, " | ").slice(0, 160));
 
   // 3. A web client drives the desktop's own playback and queue.
   const ids = ["local:s1", "local:s2"];
