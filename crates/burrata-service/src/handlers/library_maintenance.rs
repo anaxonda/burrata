@@ -22,15 +22,22 @@ pub(super) fn call<'a>(
     Box::pin(async move {
         match name {
             "prepare_download_match_identity" => {
-                let track =
-                    crate::tracks::required_track(&ctx.store, &str_arg(&a, "trackId", 300)?)?;
+                let track = crate::tracks::track_arg(&ctx.store, &a)?;
                 let eligible =
                     burrata_providers::artist_alias_lookup::download_identity_eligible(&track)
                         && burrata_providers::artist_alias_lookup::enabled();
-                let (_stop, cancel) = tokio::sync::watch::channel(false);
-                download_ops::prepare_identity(ctx, &track, cancel)
-                    .await
-                    .map_err(CommandError::failed)?;
+                let request_id = crate::args::optional_str_arg(&a, "requestId", 64)?;
+                let (guard, cancel) = match (&ctx.provider_reads, request_id) {
+                    (Some(reads), Some(id)) => {
+                        let guard = reads.begin(id).map_err(CommandError::failed)?;
+                        let cancel = guard.cancellation();
+                        (Some(guard), cancel)
+                    }
+                    _ => (None, tokio::sync::watch::channel(false).1),
+                };
+                let outcome = download_ops::prepare_identity(ctx, &track, cancel).await;
+                drop(guard);
+                outcome.map_err(CommandError::failed)?;
                 Ok(json!({"trackId": track.id, "aliasLookup": eligible}))
             }
             "repair_soulseek_metadata" => {

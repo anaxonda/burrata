@@ -164,7 +164,7 @@ class Schema(unittest.TestCase):
         self.assertEqual(len(occurrence_ids),2)
         self.assertEqual(len({row[0] for row in occurrence_ids}),2)
         self.assertTrue(all(uuid.UUID(row[0]) for row in occurrence_ids))
-        merge=storage.split('pub fn merge_recordings',1)[1].split('pub fn save_chart',1)[0]
+        merge=re.split(r'\n    (?:pub )?fn ',storage.split('pub fn merge_recordings',1)[1],1)[0]
         sqls=[json.loads(s) for s in re.findall(r'"(?:[^"\\]|\\.)*"',merge) if s.startswith(('"UPDATE','"INSERT','"DELETE'))]
         for sql in sqls:
             count=max((int(n) for n in re.findall(r'\?(\d+)',sql)),default=0)

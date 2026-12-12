@@ -135,9 +135,7 @@ mod playback_policy;
 pub use burrata_engine::playback_radio;
 pub use burrata_providers::playback_sources;
 pub use burrata_providers::playing_track_detections;
-use playing_track_detections::{
-    detection_resource_key, saved_track_detection_key, track_bookmark_source_key,
-};
+use playing_track_detections::{detection_resource_key, saved_track_detection_key};
 #[cfg(test)]
 mod acquisition_split_tests;
 pub(crate) use burrata_engine::playing_track_identification;
@@ -1556,10 +1554,14 @@ async fn save_connections(
     state: State<'_, AppState>,
     update: connections::ConnectionUpdate,
 ) -> Result<connections::ConnectionStatus> {
-    let manager = state.connections.clone();
-    tokio::task::spawn_blocking(move || manager.update(update))
-        .await
-        .map_err(|e| e.to_string())?
+    let value = burrata_service::handlers::call(
+        &state.automation.service_ctx(),
+        "save_connections",
+        serde_json::json!({"update": update}),
+    )
+    .await
+    .map_err(|error| error.message)?;
+    serde_json::from_value(value).map_err(|error| error.to_string())
 }
 #[tauri::command]
 async fn import_onetagger_discogs(
@@ -3000,34 +3002,16 @@ async fn save_library_album(
 #[tauri::command]
 async fn save_library_tracks(
     state: State<'_, AppState>,
-    mut tracks: Vec<Track>,
+    tracks: Vec<Track>,
 ) -> Result<SaveLibraryTracksResult> {
-    for track in tracks.iter_mut() {
-        if let burrata_service::radio_song::Resolution::Resolved(catalog) =
-            burrata_service::radio_song::resolve(
-                &state.store,
-                &state.artists,
-                &state.acquisition,
-                &state.connections,
-                track,
-            )
-            .await
-        {
-            *track = *catalog;
-        }
-    }
-    let store = state.store.clone();
-    let to_prepare = tracks.clone();
-    let saved_track_ids = tokio::task::spawn_blocking(move || store.save_library_tracks(&tracks))
-        .await
-        .map_err(|error| error.to_string())??;
-    for track in to_prepare
-        .iter()
-        .filter(|track| youtube_enrichment::needs_enrichment(track))
-    {
-        youtube_enrichment_runner::request(&track.id);
-    }
-    source_preparation::schedule(state.acquisition.clone(), to_prepare);
+    let saved_track_ids = burrata_service::shared::save_library_tracks(
+        &state.store,
+        &state.artists,
+        &state.acquisition,
+        &state.connections,
+        tracks,
+    )
+    .await?;
     Ok(SaveLibraryTracksResult {
         saved_count: saved_track_ids.len(),
         saved_track_ids,
@@ -4839,8 +4823,7 @@ async fn preview_collection_import(
     collection_imports::preview(&state.store, snapshot)
 }
 #[tauri::command]
-fn apply_collection_import(
-    app: tauri::AppHandle,
+async fn apply_collection_import(
     state: State<'_, AppState>,
     preview_id: String,
     destination_collection_id: Option<String>,
@@ -4848,16 +4831,20 @@ fn apply_collection_import(
     folder_path: Option<String>,
     section_name: Option<String>,
 ) -> Result<browser_bridge::BrowserImportResult> {
-    let result = collection_imports::apply_with_destination(
-        &state.store,
-        &preview_id,
-        destination_collection_id.as_deref(),
-        duplicate_policy.as_deref(),
-        folder_path.as_deref(),
-        section_name.as_deref(),
-    )?;
-    let _ = app.emit("browser-imported", &result);
-    Ok(result)
+    // The tool also emits `browser-imported`, as this command did.
+    let result = service_tool(
+        &state,
+        "apply_collection_import",
+        serde_json::json!({
+            "previewId": preview_id,
+            "destinationCollectionId": destination_collection_id,
+            "duplicatePolicy": duplicate_policy,
+            "folderPath": folder_path,
+            "sectionName": section_name,
+        }),
+    )
+    .await?;
+    serde_json::from_value(result).map_err(|error| error.to_string())
 }
 #[tauri::command]
 async fn retry_import_failures(
@@ -4884,7 +4871,7 @@ async fn list_enrichment_suggestions(
     let store = state.store.clone();
     let mut args = serde_json::json!({});
     if let Some(status) = status {
-        args["state"] = status.into();
+        args["status"] = status.into();
     }
     if let Some(track_id) = track_id {
         args["trackId"] = track_id.into();
@@ -7196,8 +7183,7 @@ async fn list_track_bookmarks(
 ) -> Result<Vec<storage::bookmarks::TrackBookmark>> {
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
-        let key = track_bookmark_source_key(&state.store, &track)?;
-        state.store.list_track_bookmarks(&key)
+        burrata_service::shared::list_track_bookmarks(&state.store, &track)
     })
     .await
     .map_err(|error| error.to_string())?
@@ -7231,9 +7217,12 @@ async fn update_track_bookmark(
     note: String,
 ) -> Result<storage::bookmarks::TrackBookmark> {
     tauri::async_runtime::spawn_blocking(move || {
-        app.state::<AppState>()
-            .store
-            .update_track_bookmark(&id, &name, &note)
+        burrata_service::shared::update_track_bookmark(
+            &app.state::<AppState>().store,
+            &id,
+            Some(name),
+            Some(note),
+        )
     })
     .await
     .map_err(|error| error.to_string())?
@@ -7478,29 +7467,22 @@ async fn remove_unsorted_library_entries(
         .map_err(|e| e.to_string())?
 }
 #[tauri::command]
-fn update_track(
+async fn update_track(
     state: State<'_, AppState>,
     track: Track,
     library_artist_credits: Option<Vec<storage::library::LibraryArtistCredit>>,
 ) -> Result<Track> {
-    if let Some(credits) = library_artist_credits {
-        return state
-            .store
-            .update_library_artist_credits(&track.id, credits);
-    }
-    let updated = state.store.update_track(&track)?;
-    let recording = state.store.recording_id(&updated.id)?;
-    let ids = state
+    service_tool(
+        &state,
+        "update_track",
+        serde_json::json!({"track": track, "libraryArtistCredits": library_artist_credits}),
+    )
+    .await?;
+    // The editor keeps the file path the web copy hides.
+    state
         .store
-        .list_track_files(&updated.id)?
-        .into_iter()
-        .filter(|asset| asset.recording_id == recording && asset.processing != "external-readonly")
-        .map(|asset| asset.id)
-        .collect::<Vec<_>>();
-    if !ids.is_empty() {
-        state.analysis.queue(Some(ids), true)?;
-    }
-    Ok(updated)
+        .get_track(&track.id)?
+        .ok_or_else(|| "Track was not found".to_string())
 }
 #[tauri::command]
 async fn list_collections(state: State<'_, AppState>) -> Result<Vec<Collection>> {
@@ -7569,10 +7551,14 @@ async fn add_to_collection(
 ) -> Result<()> {
     let store = state.store.clone();
     tokio::task::spawn_blocking(move || {
-        let _library_write = store.try_library_write()?;
-        let target_id = playlist_sync::ensure_editable_collection(&store, &collection_id)?;
-        store.add_to_collection(&target_id, &tracks)?;
-        playlist_preferences::resync_favorite_flags_after_collection_change(&store, &target_id)
+        burrata_service::shared::edit_collection_entries(
+            &store,
+            Some(&crate::automation::PlaylistEdit),
+            &collection_id,
+            &tracks,
+            true,
+        )
+        .map(|_| ())
     })
     .await
     .map_err(|error| error.to_string())?
@@ -7585,9 +7571,14 @@ async fn append_playlist_entries(
 ) -> Result<()> {
     let store = state.store.clone();
     tokio::task::spawn_blocking(move || {
-        let _library_write = store.try_library_write()?;
-        let target_id = playlist_sync::ensure_editable_collection(&store, &collection_id)?;
-        store.append_playlist_entries(&target_id, &tracks)
+        burrata_service::shared::edit_collection_entries(
+            &store,
+            Some(&crate::automation::PlaylistEdit),
+            &collection_id,
+            &tracks,
+            false,
+        )
+        .map(|_| ())
     })
     .await
     .map_err(|error| error.to_string())?
@@ -7788,6 +7779,17 @@ async fn search_tracks(
     }
     Ok(result)
 }
+/// Runs a shared tool in-process, as the HTTP route does, and returns its result.
+async fn service_tool(
+    state: &AppState,
+    tool: &str,
+    args: serde_json::Value,
+) -> Result<serde_json::Value> {
+    burrata_service::handlers::call(&state.automation.service_ctx(), tool, args)
+        .await
+        .map_err(|error| error.message)
+}
+
 #[tauri::command]
 async fn find_candidates(
     state: State<'_, AppState>,
@@ -7802,10 +7804,13 @@ async fn find_candidates(
             .find_preview_candidates(&track, &provider_ids, &state.store.settings()?, generation)
             .await;
     }
-    state
-        .acquisition
-        .find_candidates(&track, &provider_ids, &state.store.settings()?)
-        .await
+    let found = service_tool(
+        &state,
+        "search_audio_sources",
+        serde_json::json!({"track": track, "providerIds": provider_ids}),
+    )
+    .await?;
+    serde_json::from_value(found["items"].clone()).map_err(|error| error.to_string())
 }
 
 #[tauri::command]
@@ -7841,15 +7846,14 @@ async fn prepare_download_match_identity(
     track: Track,
     request_id: String,
 ) -> Result<()> {
-    let guard = state.provider_reads.begin(request_id.clone())?;
-    let trace = playback_sources::SourceTrace::new(Some(request_id), None, None);
-    crate::artist_alias_lookup::prepare_download_match_identity(
-        &state.acquisition,
-        &track,
-        guard.cancellation(),
-        &trace,
+    burrata_service::handlers::call(
+        &state.automation.service_ctx(),
+        "prepare_download_match_identity",
+        serde_json::json!({"track": track, "requestId": request_id}),
     )
     .await
+    .map(|_| ())
+    .map_err(|error| error.message)
 }
 
 #[tauri::command]
@@ -7859,18 +7863,18 @@ async fn find_download_candidates(
     provider_id: String,
     request_id: String,
 ) -> Result<Vec<Candidate>> {
-    let guard = state.provider_reads.begin(request_id)?;
-    let deadline = playback_sources::PlaybackDeadline::after(std::time::Duration::from_secs(22));
-    state
-        .acquisition
-        .find_download_candidates_with_cached_aliases(
-            &track,
-            &provider_id,
-            &state.store.settings()?,
-            guard.cancellation(),
-            deadline,
-        )
-        .await
+    let found = service_tool(
+        &state,
+        "find_download_candidates",
+        serde_json::json!({"track": track, "providerId": provider_id, "requestId": request_id}),
+    )
+    .await?;
+    let rows = found["items"].as_array().cloned().unwrap_or_default();
+    rows.into_iter()
+        .map(|row| {
+            serde_json::from_value(row["candidate"].clone()).map_err(|error| error.to_string())
+        })
+        .collect()
 }
 
 #[tauri::command]
@@ -8354,10 +8358,13 @@ async fn inspect_candidate(
     track: Track,
     candidate: Candidate,
 ) -> Result<Candidate> {
-    state
-        .acquisition
-        .inspect_formats(&track, &candidate, &state.store.settings()?)
-        .await
+    let inspected = service_tool(
+        &state,
+        "inspect_audio_source",
+        serde_json::json!({"track": track, "candidate": candidate}),
+    )
+    .await?;
+    serde_json::from_value(inspected["candidate"].clone()).map_err(|error| error.to_string())
 }
 #[tauri::command]
 fn assess_download_candidate(
@@ -8365,14 +8372,7 @@ fn assess_download_candidate(
     track: Track,
     candidate: Candidate,
 ) -> Result<download_verification::DownloadAssessment> {
-    let assessment = download_verification::assess_with_saved_matching_settings(
-        &state.store,
-        &track,
-        &candidate,
-    )?;
-    Ok(download_verification::DownloadAssessment::new(
-        assessment, &track, &candidate,
-    ))
+    burrata_service::support::assess_download_source(&state.store, &track, &candidate)
 }
 #[tauri::command]
 async fn enqueue_download(
@@ -9126,15 +9126,8 @@ async fn list_remote_playlists(
     cursor: Option<String>,
     request_id: Option<String>,
 ) -> Result<remote_playlists::RemotePlaylistPage> {
-    state
-        .provider_reads
-        .run(request_id, || async {
-            state
-                .remote_playlists
-                .list_playlists(&provider, owner_id.as_deref(), cursor.as_deref())
-                .await
-        })
-        .await
+    let page = service_tool(&state, "list_remote_playlists", serde_json::json!({"provider": provider, "ownerId": owner_id, "cursor": cursor, "requestId": request_id})).await?;
+    serde_json::from_value(page).map_err(|error| error.to_string())
 }
 #[tauri::command]
 async fn browse_remote_playlist(
@@ -9144,15 +9137,8 @@ async fn browse_remote_playlist(
     cursor: Option<String>,
     request_id: Option<String>,
 ) -> Result<remote_playlists::RemotePlaylistBrowsePage> {
-    state
-        .provider_reads
-        .run(request_id, || async {
-            state
-                .remote_playlists
-                .browse_playlist(&provider, &playlist_id, cursor.as_deref())
-                .await
-        })
-        .await
+    let page = service_tool(&state, "get_remote_playlist", serde_json::json!({"provider": provider, "playlistId": playlist_id, "cursor": cursor, "requestId": request_id})).await?;
+    serde_json::from_value(page).map_err(|error| error.to_string())
 }
 #[tauri::command]
 async fn browse_youtube_channel_videos(
@@ -9183,15 +9169,13 @@ async fn browse_remote_artist(
     cursor: Option<String>,
     request_id: Option<String>,
 ) -> Result<remote_playlists::RemoteArtistBrowsePage> {
-    state
-        .provider_reads
-        .run(request_id, || async {
-            state
-                .remote_playlists
-                .browse_artist(&artist_id, cursor.as_deref())
-                .await
-        })
-        .await
+    let page = service_tool(
+        &state,
+        "get_remote_artist",
+        serde_json::json!({"artistId": artist_id, "cursor": cursor, "requestId": request_id}),
+    )
+    .await?;
+    serde_json::from_value(page).map_err(|error| error.to_string())
 }
 #[tauri::command]
 async fn browse_remote_artist_tracks(
@@ -9200,15 +9184,13 @@ async fn browse_remote_artist_tracks(
     cursor: Option<String>,
     request_id: Option<String>,
 ) -> Result<remote_playlists::RemoteArtistTracksPage> {
-    state
-        .provider_reads
-        .run(request_id, || async {
-            state
-                .remote_playlists
-                .browse_artist_tracks(&artist_id, cursor.as_deref())
-                .await
-        })
-        .await
+    let page = service_tool(
+        &state,
+        "browse_remote_artist_tracks",
+        serde_json::json!({"artistId": artist_id, "cursor": cursor, "requestId": request_id}),
+    )
+    .await?;
+    serde_json::from_value(page).map_err(|error| error.to_string())
 }
 #[tauri::command]
 async fn browse_spotify_track(
@@ -9328,15 +9310,13 @@ async fn search_remote_playlists(
     cursor: Option<String>,
     request_id: Option<String>,
 ) -> Result<remote_playlists::RemotePlaylistPage> {
-    state
-        .provider_reads
-        .run(request_id, || async {
-            state
-                .remote_playlists
-                .search(&provider, &query, kind.as_deref(), cursor.as_deref())
-                .await
-        })
-        .await
+    let page = service_tool(
+        &state,
+        "search_remote_playlists",
+        serde_json::json!({"provider": provider, "query": query, "kind": kind, "cursor": cursor, "requestId": request_id}),
+    )
+    .await?;
+    serde_json::from_value(page).map_err(|error| error.to_string())
 }
 #[tauri::command]
 fn cancel_remote_read(state: State<'_, AppState>, request_id: String) -> Result<bool> {

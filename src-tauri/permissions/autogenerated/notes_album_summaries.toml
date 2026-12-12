@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-notes-album-summaries"
+description = "Enables the notes_album_summaries command without any pre-configured scope."
+commands.allow = ["notes_album_summaries"]
+
+[[permission]]
+identifier = "deny-notes-album-summaries"
+description = "Denies the notes_album_summaries command without any pre-configured scope."
+commands.deny = ["notes_album_summaries"]

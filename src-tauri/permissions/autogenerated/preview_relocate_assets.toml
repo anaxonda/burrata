@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-preview-relocate-assets"
+description = "Enables the preview_relocate_assets command without any pre-configured scope."
+commands.allow = ["preview_relocate_assets"]
+
+[[permission]]
+identifier = "deny-preview-relocate-assets"
+description = "Denies the preview_relocate_assets command without any pre-configured scope."
+commands.deny = ["preview_relocate_assets"]

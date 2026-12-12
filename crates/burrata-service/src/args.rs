@@ -50,7 +50,7 @@ pub fn optional_u32_arg(a: &Value, k: &str) -> Result<Option<u32>, CommandError>
 }
 
 pub fn optional_str_arg(a: &Value, k: &str, max: usize) -> Result<Option<String>, CommandError> {
-    let Some(value) = a.get(k) else {
+    let Some(value) = a.get(k).filter(|value| !value.is_null()) else {
         return Ok(None);
     };
     let value = value

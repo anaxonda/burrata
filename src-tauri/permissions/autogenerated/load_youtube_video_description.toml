@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-load-youtube-video-description"
+description = "Enables the load_youtube_video_description command without any pre-configured scope."
+commands.allow = ["load_youtube_video_description"]
+
+[[permission]]
+identifier = "deny-load-youtube-video-description"
+description = "Denies the load_youtube_video_description command without any pre-configured scope."
+commands.deny = ["load_youtube_video_description"]

@@ -1,0 +1,281 @@
+{
+  "_comment": "Shared by the dual-path tests: src/lib/one-path.test.ts (HTTP mapping) and crates/burrata-daemon/tests/one_path.rs (service). \"$track\" expands to each track kind. Arguments are exactly what the UI sends to the desktop command.",
+  "tracks": {
+    "library": {
+      "id": "youtube:libvid",
+      "provider": "youtube",
+      "providerId": "libvid",
+      "sourceUrl": "https://example.test/lib",
+      "artist": "Fixture Artist",
+      "title": "Library Song",
+      "durationSeconds": 200.0,
+      "provenance": {},
+      "album": "Record",
+      "favorite": false,
+      "localAvailability": "none"
+    },
+    "catalog": {
+      "id": "bandcamp:cat1",
+      "provider": "bandcamp",
+      "providerId": "cat1",
+      "sourceUrl": "https://band.example.test/track/cat",
+      "artist": "Catalog Artist",
+      "title": "Catalog Song",
+      "durationSeconds": 180.0,
+      "provenance": {},
+      "album": "Catalog Record",
+      "isrc": "USRC17607839",
+      "favorite": false,
+      "localAvailability": "none"
+    },
+    "radio": {
+      "id": "radio_song:abc",
+      "provider": "radio_song",
+      "providerId": "abc",
+      "sourceUrl": "https://radio.example.test/stream",
+      "artist": "Natalie Merchant",
+      "title": "Thick As Thieves",
+      "durationSeconds": null,
+      "provenance": {
+        "radioMetadata": {
+          "stationId": "main"
+        }
+      },
+      "album": "Ophelia",
+      "favorite": false,
+      "localAvailability": "none"
+    },
+    "local": {
+      "id": "local:a1",
+      "provider": "local",
+      "providerId": "a1",
+      "sourceUrl": "",
+      "artist": "Local Artist",
+      "title": "Local Song",
+      "durationSeconds": 150.0,
+      "assetId": "a1",
+      "provenance": {},
+      "album": "Local Record",
+      "localPath": "/music/Local.flac",
+      "localAvailability": "available",
+      "favorite": false
+    }
+  },
+  "candidate": {
+    "id": "youtube:abc",
+    "provider": "youtube",
+    "url": "https://www.youtube.com/watch?v=abc",
+    "title": "Song",
+    "uploader": null,
+    "durationSeconds": 200.0,
+    "artworkUrl": null,
+    "formats": [],
+    "permission": "allowed",
+    "confidence": "high",
+    "score": 1.0,
+    "reasons": [],
+    "official": false
+  },
+  "commands": {
+    "create_track_bookmark": {
+      "tool": "create_track_bookmark",
+      "perTrack": true,
+      "args": {
+        "track": "$track",
+        "positionSeconds": 5.0,
+        "name": null
+      }
+    },
+    "list_track_bookmarks": {
+      "tool": "list_track_bookmarks",
+      "perTrack": true,
+      "args": {
+        "track": "$track"
+      }
+    },
+    "list_all_track_bookmarks": {
+      "tool": "list_track_bookmarks",
+      "perTrack": false,
+      "args": {
+        "query": null,
+        "limit": 500,
+        "offset": 0
+      }
+    },
+    "assess_download_candidate": {
+      "tool": "assess_download_source",
+      "perTrack": true,
+      "args": {
+        "track": "$track",
+        "candidate": "$candidate"
+      }
+    },
+    "prepare_download_match_identity": {
+      "tool": "prepare_download_match_identity",
+      "perTrack": true,
+      "args": {
+        "track": "$track",
+        "requestId": "r1"
+      },
+      "network": true
+    },
+    "add_to_collection": {
+      "tool": "add_to_collection",
+      "perTrack": true,
+      "args": {
+        "collectionId": "$playlist",
+        "tracks": [
+          "$track"
+        ]
+      }
+    },
+    "append_playlist_entries": {
+      "tool": "append_playlist_entries",
+      "perTrack": true,
+      "args": {
+        "collectionId": "$playlist",
+        "tracks": [
+          "$track",
+          "$track"
+        ]
+      }
+    },
+    "queue_download_watch": {
+      "tool": "queue_download_watch",
+      "perTrack": true,
+      "args": {
+        "request": {
+          "track": "$track",
+          "outputProfile": "source",
+          "requiresLossless": false,
+          "playlistContext": null
+        }
+      }
+    },
+    "save_connections": {
+      "tool": "save_connections",
+      "perTrack": false,
+      "args": {
+        "update": {
+          "settings": {
+            "slskd": {
+              "downloadSubfolder": "test/albums"
+            }
+          },
+          "slskdApiKey": null,
+          "discogsToken": "fake-example-token",
+          "lastfmApiKey": null,
+          "acoustidApiKey": null,
+          "lyricsTranslationApiKey": null,
+          "sessionOnly": true
+        }
+      }
+    },
+    "list_enrichment_suggestions": {
+      "tool": "list_enrichment_suggestions",
+      "perTrack": false,
+      "args": {
+        "status": "suggested",
+        "limit": 50,
+        "offset": 0
+      }
+    },
+    "find_candidates": {
+      "tool": "search_audio_sources",
+      "perTrack": true,
+      "network": true,
+      "args": {
+        "track": "$track",
+        "providerIds": [
+          "youtube"
+        ]
+      }
+    },
+    "find_download_candidates": {
+      "tool": "find_download_candidates",
+      "perTrack": true,
+      "network": true,
+      "args": {
+        "track": "$track",
+        "providerId": "youtube",
+        "requestId": "r2"
+      }
+    },
+    "inspect_candidate": {
+      "tool": "inspect_audio_source",
+      "perTrack": true,
+      "network": true,
+      "args": {
+        "track": "$track",
+        "candidate": "$candidate"
+      }
+    },
+    "save_library_tracks": {
+      "tool": "save_library_tracks",
+      "perTrack": true,
+      "args": {
+        "tracks": [
+          "$track"
+        ]
+      }
+    },
+    "save_library_album": {
+      "tool": "save_library_album",
+      "perTrack": true,
+      "args": {
+        "entry": {
+          "id": "album:fx",
+          "kind": "album",
+          "name": "Record",
+          "artist": "Fixture Artist",
+          "provider": "musicbrainz",
+          "providerId": "fx"
+        },
+        "tracks": [
+          "$track"
+        ],
+        "expectedCount": 1
+      },
+      "expectError": true
+    },
+    "update_track": {
+      "tool": "update_track",
+      "perTrack": true,
+      "args": {
+        "track": "$track",
+        "libraryArtistCredits": null
+      }
+    },
+    "enqueue_download": {
+      "tool": "enqueue_download",
+      "perTrack": true,
+      "network": true,
+      "args": {
+        "request": {
+          "track": "$track",
+          "candidate": "$candidate",
+          "formatId": null,
+          "outputProfile": "source"
+        }
+      }
+    }
+  },
+  "kinds": {
+    "library": {
+      "name": "library track",
+      "stored": true
+    },
+    "catalog": {
+      "name": "catalog-only track",
+      "stored": false
+    },
+    "radio": {
+      "name": "radio song",
+      "stored": false
+    },
+    "local": {
+      "name": "local file",
+      "stored": false
+    }
+  }
+}
