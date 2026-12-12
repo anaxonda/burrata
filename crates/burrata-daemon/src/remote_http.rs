@@ -218,6 +218,14 @@ async fn gated_call(
     let mut preview_needed = false;
     if let Some(spec) = spec {
         let verdict = state.policy.check_device(device, spec)?;
+        // A party guest sees the host's library only when the host shares it.
+        if device.is_party_guest() && crate::party::is_library_read_tool(&spec.name) {
+            crate::party::check_library_access(
+                &crate::party::current_settings(&state.service.ctx),
+                true,
+                &spec.name,
+            )?;
+        }
         // Network clients never get local paths or provenance, whatever tier.
         if spec.name == "query_tracks" {
             burrata_service::policy::check_query_tracks(Principal::ReadOnly, &call.arguments)?;

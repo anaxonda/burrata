@@ -64,6 +64,65 @@ pub fn is_guest_tool(name: &str) -> bool {
     GUEST_TOOLS.contains(&name)
 }
 
+/// Read tools that expose the host's own library (tracks, albums, artists in
+/// it, playlists, favourites). A party guest may call them only while the host
+/// shares the library (`shareLibrary`); by default guests search online only.
+pub const LIBRARY_READ_TOOLS: &[&str] = &[
+    "count_assets",
+    "get_asset_by_id",
+    "get_library_entity",
+    "get_playlist",
+    "get_playlist_artwork",
+    "get_playlist_enrichment_status",
+    "get_playlist_hierarchy",
+    "get_playlist_preferences",
+    "get_track",
+    "get_track_library_summary",
+    "get_tracks",
+    "library_stats",
+    "list_assets",
+    "list_assets_by_ids",
+    "list_collections",
+    "list_deleted_collections",
+    "list_favorite_track_ids",
+    "list_library_albums_for_track",
+    "list_library_entities",
+    "list_library_entity_tracks",
+    "list_playlists",
+    "list_tracks",
+    "list_tracks_page",
+    "query_tracks",
+    "search_library",
+    "ui_list_library_entities",
+    "ui_list_tracks_page",
+];
+
+/// Whether `tool` reads the host's library (see [`LIBRARY_READ_TOOLS`]).
+pub fn is_library_read_tool(name: &str) -> bool {
+    LIBRARY_READ_TOOLS.contains(&name)
+}
+
+/// The server-side library restriction: a party guest is refused a library
+/// read tool unless the host shares the library. Other callers are unaffected.
+pub fn check_library_access(
+    settings: &PartySettings,
+    is_party_guest: bool,
+    tool: &str,
+) -> Result<(), CommandError> {
+    if is_party_guest && !settings.share_library && is_library_read_tool(tool) {
+        return Err(CommandError::new(
+            ErrorCode::TokenScopeDenied,
+            "The host has not shared their library with party guests; search online instead",
+        ));
+    }
+    Ok(())
+}
+
+/// The party settings as the gate needs them (the stored ones, else defaults).
+pub fn current_settings(ctx: &ServiceCtx) -> PartySettings {
+    load_settings(ctx).unwrap_or_default()
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum SkipMode {
@@ -88,6 +147,9 @@ pub struct PartySettings {
     pub explicit_filter: bool,
     /// Start playback when the first guest adds to an idle, empty queue.
     pub auto_start: bool,
+    /// Guests may browse the host's library. Off by default: guests search
+    /// online only, and the server refuses library reads from them.
+    pub share_library: bool,
 }
 
 impl Default for PartySettings {
@@ -100,6 +162,7 @@ impl Default for PartySettings {
             rate_limit_seconds: 20,
             explicit_filter: false,
             auto_start: true,
+            share_library: false,
         }
     }
 }
@@ -113,6 +176,7 @@ impl PartySettings {
                 "allowPlayNext" => self.allow_play_next = boolean(key, value)?,
                 "explicitFilter" => self.explicit_filter = boolean(key, value)?,
                 "autoStart" => self.auto_start = boolean(key, value)?,
+                "shareLibrary" => self.share_library = boolean(key, value)?,
                 "skipMode" => {
                     self.skip_mode = match value.as_str() {
                         Some("off") => SkipMode::Off,
@@ -152,6 +216,7 @@ impl PartySettings {
             "queueLimit": self.queue_limit,
             "rateLimitSeconds": self.rate_limit_seconds,
             "explicitFilter": self.explicit_filter,
+            "shareLibrary": self.share_library,
         })
     }
 }
@@ -446,6 +511,7 @@ const SETTING_KEYS: &[&str] = &[
     "rateLimitSeconds",
     "explicitFilter",
     "autoStart",
+    "shareLibrary",
 ];
 
 impl Party {
@@ -1219,6 +1285,18 @@ mod tests {
         assert_eq!(s.rate_limit_seconds, 20);
         assert_eq!(s.skip_mode, SkipMode::Vote);
         assert!(!s.explicit_filter);
+        assert!(!s.share_library, "guests search online only until the host shares the library");
+    }
+
+    #[test]
+    fn library_reads_are_refused_to_party_guests_unless_shared() {
+        let mut s = settings();
+        assert!(check_library_access(&s, true, "search_library").is_err());
+        assert!(check_library_access(&s, true, "list_tracks_page").is_err());
+        assert!(check_library_access(&s, true, "search_source").is_ok(), "online search stays open");
+        assert!(check_library_access(&s, false, "search_library").is_ok(), "only party guests are restricted");
+        s.share_library = true;
+        assert!(check_library_access(&s, true, "search_library").is_ok());
     }
 
     #[test]
