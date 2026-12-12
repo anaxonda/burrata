@@ -20,6 +20,8 @@ class MainActivity : TauriActivity() {
     // Android has no writable /tmp or $HOME; std::env::temp_dir() would be /data/local/tmp.
     Os.setenv("TMPDIR", cacheDir.absolutePath, true)
     Os.setenv("HOME", filesDir.absolutePath, true)
+    // Connector credentials: the daemon encrypts them under this Keystore-wrapped key.
+    KeystoreVault.dataKeyHex(this)?.let { Os.setenv("BURRATA_CREDENTIAL_KEY", it, true) }
     extractPythonBundle()
     super.onCreate(savedInstanceState)
     if (android.os.Build.VERSION.SDK_INT >= 33 &&

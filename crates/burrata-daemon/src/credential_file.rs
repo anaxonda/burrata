@@ -27,7 +27,21 @@ const MAGIC: &[u8] = b"BRCF1";
 pub struct FileCredentialStore {
     path: PathBuf,
     key_path: PathBuf,
+    /// A key held outside the data directory (Android: unwrapped from the Keystore by the app).
+    /// When present it replaces the key file, and an existing key file is migrated away.
+    external_key: Option<Vec<u8>>,
     lock: Mutex<()>,
+}
+
+/// 32 bytes as 64 hex characters (the Android activity passes its Keystore-unwrapped key this way).
+pub fn parse_hex_key(text: &str) -> Option<Vec<u8>> {
+    let text = text.trim();
+    if text.len() != 64 || !text.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    (0..32)
+        .map(|i| u8::from_str_radix(&text[i * 2..i * 2 + 2], 16).ok())
+        .collect()
 }
 
 /// `DATA_DIR/secrets/credentials.enc`.
@@ -45,8 +59,15 @@ impl FileCredentialStore {
         Self {
             path,
             key_path,
+            external_key: None,
             lock: Mutex::new(()),
         }
+    }
+
+    /// Use `key` (32 bytes) instead of the key file; a legacy key file is migrated on first load.
+    pub fn with_external_key(mut self, key: Vec<u8>) -> Self {
+        self.external_key = Some(key);
+        self
     }
 
     pub fn path(&self) -> &Path {
@@ -66,6 +87,11 @@ impl FileCredentialStore {
     }
 
     fn key(&self, create: bool) -> Result<Option<LessSafeKey>, String> {
+        if let Some(bytes) = &self.external_key {
+            let unbound = UnboundKey::new(&CHACHA20_POLY1305, bytes)
+                .map_err(|_| "the external credential key is not a valid 32-byte key".to_owned())?;
+            return Ok(Some(LessSafeKey::new(unbound)));
+        }
         let bytes = match std::fs::read(&self.key_path) {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound && create => {
@@ -102,12 +128,29 @@ impl FileCredentialStore {
         let key = self.key(false)?.ok_or(
             "the credentials file exists but its key file is missing; the stored credentials cannot be read",
         )?;
+        match Self::decrypt(&data, &key) {
+            Ok(map) => Ok(map),
+            Err(error) if self.external_key.is_some() => {
+                // Migration: the file may still be under the legacy key file.
+                let legacy = std::fs::read(&self.key_path).map_err(|_| error.clone())?;
+                let unbound = UnboundKey::new(&CHACHA20_POLY1305, &legacy).map_err(|_| error.clone())?;
+                let map = Self::decrypt(&data, &LessSafeKey::new(unbound)).map_err(|_| error)?;
+                self.save(&map)?;
+                let _ = std::fs::remove_file(&self.key_path);
+                Ok(map)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    fn decrypt(data: &[u8], key: &LessSafeKey) -> Result<BTreeMap<String, String>, String> {
+        let header = MAGIC.len() + NONCE_LEN;
         let nonce = Nonce::try_assume_unique_for_key(&data[MAGIC.len()..header])
-            .map_err(|_| "the credentials file is damaged")?;
+            .map_err(|_| "the credentials file is damaged".to_owned())?;
         let mut buffer = data[header..].to_vec();
         let plain = key
             .open_in_place(nonce, Aad::from(MAGIC), &mut buffer)
-            .map_err(|_| "the credentials file cannot be decrypted (wrong key or damaged file)")?;
+            .map_err(|_| "the credentials file cannot be decrypted (wrong key or damaged file)".to_owned())?;
         serde_json::from_slice(plain).map_err(|_| "the credentials file is damaged".to_owned())
     }
 
@@ -204,7 +247,14 @@ impl AutoCredentialStore {
                     "burrata-daemon: the OS keyring is not usable; connector credentials are kept encrypted in {} (key in a separate owner-only file)",
                     path.display()
                 );
-                std::sync::Arc::new(FileCredentialStore::new(path))
+                let mut store = FileCredentialStore::new(path);
+                if let Some(key) = std::env::var("BURRATA_CREDENTIAL_KEY")
+                    .ok()
+                    .and_then(|hex| parse_hex_key(&hex))
+                {
+                    store = store.with_external_key(key);
+                }
+                std::sync::Arc::new(store)
             })
             .as_ref()
     }
@@ -225,6 +275,41 @@ impl CredentialStore for AutoCredentialStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_only_64_hex_characters() {
+        assert_eq!(parse_hex_key(&"ab".repeat(32)).map(|k| k.len()), Some(32));
+        assert_eq!(parse_hex_key("abc"), None);
+        assert_eq!(parse_hex_key(&"zz".repeat(32)), None);
+    }
+
+    #[test]
+    fn an_external_key_migrates_a_legacy_key_file_store() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("secrets").join(DEFAULT_FILE);
+        let legacy = FileCredentialStore::new(path.clone());
+        legacy.set("lidarr", "legacy-secret").unwrap();
+        assert!(legacy.key_path.exists());
+        let external = FileCredentialStore::new(path.clone()).with_external_key(vec![7u8; 32]);
+        assert_eq!(external.get("lidarr").unwrap().as_deref(), Some("legacy-secret"));
+        assert!(!legacy.key_path.exists(), "the key file is removed after migration");
+        // Now readable only with the external key.
+        let again = FileCredentialStore::new(path.clone()).with_external_key(vec![7u8; 32]);
+        assert_eq!(again.get("lidarr").unwrap().as_deref(), Some("legacy-secret"));
+        let wrong = FileCredentialStore::new(path).with_external_key(vec![8u8; 32]);
+        assert!(wrong.get("lidarr").is_err());
+        external.set("jellyfin", "x").unwrap();
+        assert_eq!(again.get("jellyfin").unwrap().as_deref(), Some("x"));
+    }
+
+    #[test]
+    fn a_fresh_external_key_store_writes_no_key_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("secrets").join(DEFAULT_FILE);
+        let store = FileCredentialStore::new(path).with_external_key(vec![9u8; 32]);
+        store.set("a", "b").unwrap();
+        assert!(!store.key_path.exists());
+    }
 
     #[test]
     fn round_trips_encrypted_and_owner_only() {
