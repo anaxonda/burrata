@@ -40,7 +40,19 @@ async function startWeb(): Promise<boolean> {
     },
   });
   setTransport(http);
-  const session = await fetchSession().catch(() => null);
+  let session;
+  try {
+    session = await fetchSession();
+  } catch {
+    const message = document.createElement("p");
+    message.setAttribute("role", "alert");
+    message.textContent = "Could not check your browser session.";
+    const retry = document.createElement("button");
+    retry.textContent = "Retry";
+    retry.onclick = () => location.reload();
+    target.replaceChildren(message, retry);
+    return false;
+  }
   if (!session || partyCodeFromHash(location.hash)) {
     const { default: PairBrowser } = await import("./PairBrowser.svelte");
     mount(PairBrowser, {

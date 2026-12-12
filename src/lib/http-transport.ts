@@ -375,7 +375,12 @@ export interface WebStatus {
 
 export async function fetchSession(base = "", fetchImpl: typeof fetch = (...a) => fetch(...a)): Promise<WebSession | null> {
   const response = await fetchImpl(`${base}/v1/web/session`, { credentials: "same-origin" });
-  return response.ok ? ((await response.json()) as WebSession) : null;
+  // Only a definitive 401 allows a saved party name to trigger automatic pairing.
+  if (response.status === 401) return null;
+  if (!response.ok) throw new Error("Session check failed");
+  const session = (await response.json()) as WebSession | null;
+  if (session?.role !== "owner" && session?.role !== "guest") throw new Error("Invalid session");
+  return session;
 }
 
 export async function fetchStatus(base = "", fetchImpl: typeof fetch = (...a) => fetch(...a)): Promise<WebStatus> {
