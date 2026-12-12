@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { modalDialog } from "./lib/modal-dialog";
+  let selecting = $state(false);
   let queueToolsOpen = $state(false);
   import { dragToDismiss, touchGestures } from "./lib/touch-gestures";
   import HeartIcon from "./HeartIcon.svelte";
@@ -22,6 +24,7 @@
   import QueueRow from "./QueueRow.svelte";
 
   let {
+    phone = false, inline = false,
     tracks,
     entryIds = undefined,
     partyItems = {},
@@ -81,6 +84,8 @@
     onInfoTrack,
     onAddToPlaylist,
   }: {
+    phone?: boolean;
+    inline?: boolean;
     tracks: Track[];
     /** Occurrence IDs aligned with `tracks`. */
     entryIds?: string[];
@@ -169,10 +174,11 @@
   $effect(() => { const rows=tracks;const revision=queueRevision; untrack(()=>{if(!movingRows){selectedRows=[];selectionAnchor=-1;draggedRows=[];}}); });
   function selectQueueRow(index: number, event: MouseEvent) {
     if (movingRows) return;
+    if (phone) selecting = true;
     if (event.shiftKey && selectionAnchor >= 0) {
       const low=Math.min(index,selectionAnchor),high=Math.max(index,selectionAnchor);
       selectedRows=visibleQueueRows.filter(row=>row.index>=low && row.index<=high).map(row=>row.index);
-    } else if (event.ctrlKey || event.metaKey) {
+    } else if (phone || event.ctrlKey || event.metaKey) {
       selectedRows=selectedRows.includes(index)?selectedRows.filter(at=>at!==index):[...selectedRows,index].sort((a,b)=>a-b);
       selectionAnchor=index;
     } else { selectedRows=[index]; selectionAnchor=index; }
@@ -214,7 +220,14 @@
     catch { moveFailureSerial++;selectedRows=[];selectionAnchor=-1;moveError="Could not finish moving queue tracks."; }
     finally { movingRows=false; }
   }
+  async function openPinOptions() {
+    queueToolsOpen = false;
+    // Restore focus to the persistent trigger before the pin dialog records its opener.
+    await tick();
+    onPin?.();
+  }
   function clearSelection() {
+    selecting = false;
     const position = visibleQueueRows.findIndex(row => row.index === selectionAnchor);
     const rowButtons = panel?.querySelectorAll<HTMLButtonElement>(".queue-list .queue-drag-select");
     (rowButtons?.[position] ?? rowButtons?.[0] ?? panel?.querySelector<HTMLButtonElement>(".close"))?.focus();
@@ -222,7 +235,7 @@
     selectionAnchor = -1;
   }
   function selectionKey(event: KeyboardEvent) {
-    if (!["Delete", "Escape"].includes(event.key) || !selectedRows.length || movingRows || event.altKey || event.ctrlKey || event.metaKey || event.defaultPrevented) return;
+    if (!["Delete", "Escape"].includes(event.key) || (!selectedRows.length && !selecting) || movingRows || event.altKey || event.ctrlKey || event.metaKey || event.defaultPrevented) return;
     const target = event.target;
     if (!(target instanceof HTMLElement) || !panel?.contains(target) || target.closest('input,textarea,select,[contenteditable="true"],[role="dialog"]')) return;
     event.preventDefault();
@@ -239,10 +252,15 @@
     if(event.key==="ArrowUp"&&first>0)void moveSelection(rows,first-1,event.currentTarget as HTMLElement,!event.isTrusted);
     if(event.key==="ArrowDown"&&last<tracks.length-1)void moveSelection(rows,first+1,event.currentTarget as HTMLElement,!event.isTrusted);
   }
-  /** Phone: swipe left removes a queued row (never the current one); long press opens the row menu. */
+  /** Phone: swipe left removes a queued row (never the current one); long press selects an occurrence. */
   function rowGestures(index: number) {
     return {
-      onSwipeLeft: index === currentIndex || movingRows ? undefined : () => removeQueueRows([index]),
+      onLongPress: phone && !movingRows ? () => {
+        selecting = true;
+        if (!selectedRows.includes(index)) selectedRows = [...selectedRows, index];
+        selectionAnchor = index;
+      } : undefined,
+      onSwipeLeft: (phone && selecting) || index === currentIndex || movingRows ? undefined : () => removeQueueRows([index]),
       accepts: (target: EventTarget | null) => !(target instanceof Element && target.closest(".queue-drag-select, details, input, select")),
     };
   }
@@ -352,6 +370,10 @@
   }
   function openRowMenu(event: MouseEvent | KeyboardEvent, key: string) {
     if (event.defaultPrevented) return;
+    if (phone && event instanceof MouseEvent && "pointerType" in event && event.pointerType === "touch") {
+      event.preventDefault();
+      return;
+    }
     if (event instanceof KeyboardEvent && event.key !== "ContextMenu" && !(event.shiftKey && event.key === "F10")) return;
     if (!(event.target instanceof Element) || event.target.closest("dialog")) return;
     const row = event.currentTarget as HTMLElement;
@@ -394,21 +416,65 @@
 
 <svelte:window onkeydown={selectionKey} />
 
-<aside class:tools-open={queueToolsOpen} class:has-selection={selectedRows.length > 0} bind:this={panel} aria-busy={movingRows} data-queue-move-failures={moveFailureSerial} class="playback-queue-panel" aria-label="Playback queue">
+<aside bind:this={panel} aria-busy={movingRows} data-queue-move-failures={moveFailureSerial} class="playback-queue-panel" aria-label="Playback queue">
   <div class="phone-sheet-handle" use:dragToDismiss={{ onDismiss: onClose, sheetSelector: ".playback-queue-panel" }}><span aria-hidden="true"></span></div>
   <header class="queue-header" use:touchGestures={{ accepts: () => Boolean(onPin), onLongPress: onPin }}>
-    <div><p class="eyebrow">PLAYER</p><h2>Queue <span>{tracks.length}</span></h2></div>
-    <button class="queue-tools-toggle" aria-label="Queue actions and filters" aria-expanded={queueToolsOpen} onclick={() => queueToolsOpen = !queueToolsOpen}>Filters</button>
-    {#if onIdentifyCurrent}<button class="identify" aria-label={identifyingCurrentAudio ? "Cancel current audio capture" : "Identify currently playing audio"} disabled={identifyingCurrentAudio && !onCancelIdentifyCurrent} onclick={identifyingCurrentAudio ? onCancelIdentifyCurrent ?? onIdentifyCurrent : onIdentifyCurrent}>{identifyingCurrentAudio ? onCancelIdentifyCurrent ? `Cancel capture · ${Math.floor(radioIdentifyProgress)} / 8 s` : "Identifying…" : "Identify audio"}</button>{/if}
-    {#if selectedRows.length}
-      <button type="button" class="clear-queue" disabled={movingRows} onclick={clearSelection}>Clear selection</button>
-    {:else if tracks.length}
-      <button type="button" class="clear-queue" title="Keeps the currently playing track" disabled={movingRows || !tracks.some((_, index) => index !== currentIndex)} onclick={() => removeQueueRows(tracks.map((_, index) => index))}>Clear queue</button>
+    {#if phone}
+      <strong>{inline ? "" : "Queue · "}{visibleQueueRows.length}{downloadAvailability === "all" ? "" : " of " + tracks.length} {tracks.length === 1 ? "track" : "tracks"}</strong>
+      <button class="queue-tools-toggle" aria-label="Queue actions and filters" aria-haspopup="dialog" onclick={() => queueToolsOpen = true}>⋯</button>
+    {:else}
+      <div><p class="eyebrow">PLAYER</p><h2>Queue <span>{tracks.length}</span></h2></div>
+      {@render identifyControl()}
+      {#if selectedRows.length}
+        <button type="button" class="clear-queue" disabled={movingRows} onclick={clearSelection}>Clear selection</button>
+      {:else if tracks.length}
+        <button type="button" class="clear-queue" title="Keeps the currently playing track" disabled={movingRows || !tracks.some((_, index) => index !== currentIndex)} onclick={() => removeQueueRows(tracks.map((_, index) => index))}>Clear queue</button>
+      {/if}
+      {#if onPin}<button type="button" aria-label="Queue options" aria-haspopup="dialog" onclick={onPin}>…</button>{/if}
     {/if}
-    {#if onPin}<button type="button" aria-label="Queue options" aria-haspopup="dialog" onclick={onPin}>…</button>{/if}
-    <button class="close" aria-label="Close playback queue" onclick={onClose}>✕</button>
+    {#if !inline}<button class="close" aria-label="Close playback queue" onclick={onClose}>✕</button>{/if}
   </header>
 
+  {#snippet identifyControl()}
+    {#if onIdentifyCurrent}<button class="identify" aria-label={identifyingCurrentAudio ? "Cancel current audio capture" : "Identify currently playing audio"} disabled={identifyingCurrentAudio && !onCancelIdentifyCurrent} onclick={identifyingCurrentAudio ? onCancelIdentifyCurrent ?? onIdentifyCurrent : onIdentifyCurrent}>{identifyingCurrentAudio ? onCancelIdentifyCurrent ? `Cancel capture · ${Math.floor(radioIdentifyProgress)} / 8 s` : "Identifying…" : "Identify audio"}</button>{/if}
+  {/snippet}
+  {#snippet sortControls()}
+    {#if onSortUpcoming && upcomingTracks.length > 1}
+      <div class="queue-sort-upcoming" role="group" aria-label="Sort upcoming tracks">
+        <span class="queue-sort-label" aria-hidden="true">Sort upcoming</span>
+          <select aria-label="Sort upcoming by" title="Sort upcoming by" bind:value={sortField}>
+            <option value="title" disabled={!sortAvailability.title}>{trackSortOptionLabel(sortAvailability, "title", "Title")}</option>
+            <option value="artist" disabled={!sortAvailability.artist}>{trackSortOptionLabel(sortAvailability, "artist", "Artist")}</option>
+            <option value="album" disabled={!sortAvailability.album}>{trackSortOptionLabel(sortAvailability, "album", "Album")}</option>
+            <option value="duration" disabled={!sortAvailability.duration}>{trackSortOptionLabel(sortAvailability, "duration", "Duration")}</option>
+            <option value="releaseDate" disabled={!sortAvailability.releaseDate}>{trackSortOptionLabel(sortAvailability, "releaseDate", "Release date")}</option>
+            <option value="dateAdded" disabled={!sortAvailability.dateAdded}>{trackSortOptionLabel(sortAvailability, "dateAdded", "Date added")}</option>
+            <option value="bpm" disabled={!sortAvailability.bpm}>{trackSortOptionLabel(sortAvailability, "bpm", "BPM")}</option>
+            <option value="key" disabled={!sortAvailability.key}>{trackSortOptionLabel(sortAvailability, "key", "Key")}</option>
+            <option value="plays" disabled={!sortAvailability.plays}>{trackSortOptionLabel(sortAvailability, "plays", "Plays")}</option>
+            <option value="views" disabled={!sortAvailability.views}>{trackSortOptionLabel(sortAvailability, "views", "Views")}</option>
+          </select>
+        <select class="queue-sort-direction" aria-label="Sort direction" title="Sort direction" bind:value={sortDirection}>
+          <option value="asc">↑ Asc</option>
+          <option value="desc">↓ Desc</option>
+        </select>
+        <button type="button" onclick={() => onSortUpcoming?.(sortField, sortDirection)}>Sort</button>
+      </div>
+    {/if}
+  {/snippet}
+  {#if phone && queueToolsOpen}
+    <dialog class="phone-actions" aria-label="Queue actions and filters" use:modalDialog={() => queueToolsOpen = false}>
+      <h2>Queue</h2>
+      <TrackDownloadFilter bind:value={downloadAvailability} />
+      <button disabled={!tracks.length || movingRows} onclick={() => { selecting = true; queueToolsOpen = false; }}>Select</button>
+      {@render sortControls()}
+      {@render identifyControl()}
+      {#if onPin}<button onclick={openPinOptions}>Queue options</button>{/if}
+      <button class="clear-queue" disabled={movingRows || !tracks.some((_, index) => index !== currentIndex)}
+        onclick={() => { queueToolsOpen = false; selecting = false; removeQueueRows(tracks.map((_, index) => index)); }}>Clear queue</button>
+      <button onclick={() => queueToolsOpen = false}>Done</button>
+    </dialog>
+  {/if}
   {#if undoNotice}
     <div class="queue-undo-notice" role="status" onmouseenter={() => onHoldUndoNotice?.(true)} onmouseleave={() => onHoldUndoNotice?.(false)} onfocusin={() => onHoldUndoNotice?.(true)} onfocusout={() => onHoldUndoNotice?.(false)}>
       <span>{undoNotice.message}</span>
@@ -416,38 +482,20 @@
       <button type="button" class="queue-undo-dismiss" aria-label="Dismiss notice" onclick={() => onDismissUndoNotice?.()}>×</button>
     </div>
   {/if}
-  <TrackDownloadFilter bind:value={downloadAvailability} />
+  {#if !phone}<TrackDownloadFilter bind:value={downloadAvailability} />{/if}
   <div class="queue-content">
     {#if tracks.length}
       <section class="queue-list" aria-label="Queued tracks">
         {#if moveError}<p role="alert">{moveError}</p>{/if}
-        <div class="queue-selection" aria-label="Queue selection actions">
-          <span>{selectedRows.length} selected</span>
-          <button type="button" onclick={invertQueueRows} disabled={movingRows}>Invert selection</button>
-          <button type="button" onclick={() => removeQueueRows(selectedRows)} title="Keeps the currently playing track" disabled={movingRows || !selectedRows.some(index=>index!==currentIndex)}>Remove selected</button>
-        </div>
-        {#if onSortUpcoming && upcomingTracks.length > 1}
-          <div class="queue-sort-upcoming" role="group" aria-label="Sort upcoming tracks">
-            <span class="queue-sort-label" aria-hidden="true">Sort upcoming</span>
-              <select aria-label="Sort upcoming by" title="Sort upcoming by" bind:value={sortField}>
-                <option value="title" disabled={!sortAvailability.title}>{trackSortOptionLabel(sortAvailability, "title", "Title")}</option>
-                <option value="artist" disabled={!sortAvailability.artist}>{trackSortOptionLabel(sortAvailability, "artist", "Artist")}</option>
-                <option value="album" disabled={!sortAvailability.album}>{trackSortOptionLabel(sortAvailability, "album", "Album")}</option>
-                <option value="duration" disabled={!sortAvailability.duration}>{trackSortOptionLabel(sortAvailability, "duration", "Duration")}</option>
-                <option value="releaseDate" disabled={!sortAvailability.releaseDate}>{trackSortOptionLabel(sortAvailability, "releaseDate", "Release date")}</option>
-                <option value="dateAdded" disabled={!sortAvailability.dateAdded}>{trackSortOptionLabel(sortAvailability, "dateAdded", "Date added")}</option>
-                <option value="bpm" disabled={!sortAvailability.bpm}>{trackSortOptionLabel(sortAvailability, "bpm", "BPM")}</option>
-                <option value="key" disabled={!sortAvailability.key}>{trackSortOptionLabel(sortAvailability, "key", "Key")}</option>
-                <option value="plays" disabled={!sortAvailability.plays}>{trackSortOptionLabel(sortAvailability, "plays", "Plays")}</option>
-                <option value="views" disabled={!sortAvailability.views}>{trackSortOptionLabel(sortAvailability, "views", "Views")}</option>
-              </select>
-            <select class="queue-sort-direction" aria-label="Sort direction" title="Sort direction" bind:value={sortDirection}>
-              <option value="asc">↑ Asc</option>
-              <option value="desc">↓ Desc</option>
-            </select>
-            <button type="button" onclick={() => onSortUpcoming?.(sortField, sortDirection)}>Sort</button>
+        {#if !phone || selecting}
+          <div class="queue-selection" aria-label="Queue selection actions">
+            <span>{selectedRows.length} selected</span>
+            <button type="button" onclick={invertQueueRows} disabled={movingRows}>Invert selection</button>
+            <button type="button" onclick={() => removeQueueRows(selectedRows)} title="Keeps the currently playing track" disabled={movingRows || !selectedRows.some(index=>index!==currentIndex)}>Remove selected</button>
+            {#if phone}<button disabled={movingRows} onclick={clearSelection}>Done</button>{/if}
           </div>
         {/if}
+        {#if !phone}{@render sortControls()}{/if}
         {#each visibleQueueRows as {track,index} (track.id + ":" + index)}
           {@const heading = queueSectionHeadings.get(index)}
           {@const trackChapters = chaptersByTrack[track.id] ?? []}
@@ -460,7 +508,7 @@
             <button onkeydown={event=>moveSelectionKey(event,index)} use:touchReorder={index} class="queue-drag-select" draggable={!movingRows} aria-label={`Select queue occurrence ${index+1}: ${track.title}`} aria-pressed={selectedRows.includes(index)} title="Drag to reorder; Ctrl or Shift click to select; arrow keys move selection" onclick={event=>selectQueueRow(index,event)} ondragstart={event=>{if(movingRows){event.preventDefault();return;}draggedRevision=queueRevision;draggedRows=selectedRows.includes(index)?[...selectedRows]:[index];selectedRows=draggedRows;event.dataTransfer?.setData("text/plain","burrata-queue-row");if(event.dataTransfer)event.dataTransfer.effectAllowed="move";}} ondragend={()=>draggedRows=[]}>⠿</button>
             <QueueRow {track} current={index === currentIndex} addedBy={partyAdd?.addedBy}
               playback={{ index, paused, buffering, onKey: event => moveSelectionKey(event, index),
-                onClick: event => event.ctrlKey || event.metaKey || event.shiftKey ? selectQueueRow(index, event) : onPlay(index) }}>
+                onClick: event => (phone && selecting) || event.ctrlKey || event.metaKey || event.shiftKey ? selectQueueRow(index, event) : onPlay(index) }}>
               {#snippet actions()}
                 {#if favoriteIds ? favoriteIds.has(track.id) : track.favorite}<span class="queue-favorite" role="img" aria-label="Favorited" title="In Liked Songs"><HeartIcon filled /></span>{/if}
                 {#if duration!==null}<span class="track-duration">{time(duration)}</span>{/if}
@@ -570,7 +618,7 @@
 </aside>
 
 <style>
-  .queue-tools-toggle { display: none; }
+
   .playback-queue-panel {
     position: fixed;
     z-index: 40;

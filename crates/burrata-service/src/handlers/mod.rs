@@ -25,6 +25,7 @@ mod library_maintenance;
 pub(crate) mod lidarr;
 mod lyrics;
 mod misc;
+mod navigation;
 mod notes;
 mod organize;
 mod playback;
@@ -81,6 +82,7 @@ const GROUPS: &[(&[&str], Call)] = &[
     (connections::NAMES, connections::call),
     (lidarr::NAMES, lidarr::call),
     (ui::NAMES, ui::call),
+    (navigation::NAMES, navigation::call),
     (webui::NAMES, webui::call),
     (speakers::NAMES, speakers::call),
 ];

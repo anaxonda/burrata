@@ -533,6 +533,8 @@ pub mod test_support {
     }
 }
 
+pub mod album_ranking;
+pub mod catalog_links;
 #[cfg(test)]
 #[path = "../../burrata-core/src/spotify_catalog_identity_test_fixtures.rs"]
 pub(crate) mod spotify_catalog_identity_test_fixtures;
