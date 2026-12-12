@@ -61,6 +61,7 @@ pub(super) const NAMES: &[&str] = &[
     "notes_album_summaries",
     "get_library_track_membership",
     "append_playlist_entries",
+    "add_to_collection",
 ];
 
 const SESSIONS_KEY: &str = "clientSessions.v1";
@@ -603,31 +604,49 @@ pub(super) fn call<'a>(
                         .map_err(failed)?;
                 Ok(json!(saved))
             }
-            "append_playlist_entries" => {
-                let playlist_id = crate::args::str_arg(&a, "playlistId", 300)?;
-                let ids = crate::args::string_array(&a, "trackIds", 500)?;
-                if ids.is_empty() {
-                    return Err(CommandError::invalid_argument("trackIds must not be empty"));
+            "append_playlist_entries" | "add_to_collection" => {
+                // The UI's own arguments: `collectionId` and `tracks`. The
+                // older `playlistId` and `trackIds` still work.
+                let playlist_id = match crate::args::optional_str_arg(&a, "collectionId", 300)? {
+                    Some(id) => id,
+                    None => crate::args::str_arg(&a, "playlistId", 300)?,
+                };
+                let tracks: Vec<Track> = match a.get("tracks") {
+                    Some(value) => parse(value)?,
+                    None => {
+                        let ids = crate::args::string_array(&a, "trackIds", 500)?;
+                        let mut found = Vec::with_capacity(ids.len());
+                        for id in &ids {
+                            found.push(ctx.store.get_track(id).map_err(failed)?.ok_or_else(|| {
+                                CommandError::new(
+                                    ErrorCode::NotFound,
+                                    format!("Track was not found: {id}"),
+                                )
+                            })?);
+                        }
+                        found
+                    }
+                };
+                if tracks.is_empty() {
+                    return Err(CommandError::invalid_argument("tracks must not be empty"));
+                }
+                if tracks.len() > 500 {
+                    return Err(CommandError::invalid_argument("At most 500 tracks at a time"));
                 }
                 // The app supplies the rule that edits a synced playlist through a personal copy; a headless host edits in place.
                 let edit = ctx.playlist_edit.clone();
+                let unique = name == "add_to_collection";
                 let _guard = ctx.mutations.lock().await;
-                let mut tracks = Vec::with_capacity(ids.len());
-                for id in &ids {
-                    tracks.push(ctx.store.get_track(id).map_err(failed)?.ok_or_else(|| {
-                        CommandError::new(ErrorCode::NotFound, format!("Track was not found: {id}"))
-                    })?);
-                }
                 let store = ctx.store.clone();
                 let appended = tracks.len();
                 let target = tokio::task::spawn_blocking(move || {
-                    let _writer = store.try_library_write()?;
-                    let target = match edit {
-                        Some(edit) => edit.ensure_editable_collection(&store, &playlist_id)?,
-                        None => playlist_id,
-                    };
-                    store.append_playlist_entries(&target, &tracks)?;
-                    Ok::<String, String>(target)
+                    crate::shared::edit_collection_entries(
+                        &store,
+                        edit.as_deref(),
+                        &playlist_id,
+                        &tracks,
+                        unique,
+                    )
                 })
                 .await
                 .map_err(|_| CommandError::failed("The operation did not finish"))?

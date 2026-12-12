@@ -3,7 +3,7 @@
 use crate::{
     args::{require_no_arguments, str_arg},
     support::{download_playlist_context, dry_run_requested, planned_change},
-    tracks::{required_track, strip_file_fields},
+    tracks::strip_file_fields,
     BoxFuture, CommandError, ErrorCode, ServiceCtx,
 };
 use burrata_providers::acquisition::{DownloadWatch, DownloadWatchRequest};
@@ -45,7 +45,22 @@ pub(super) fn call<'a>(
                 }))
             }
             "queue_download_watch" => {
-                let track_id = str_arg(&a, "trackId", 300)?;
+                // The app sends `{request: {track, outputProfile, requiresLossless, playlistContext}}`;
+                // the tool also takes the same fields flat, with `trackId` for a saved track.
+                let a = match a.get("request") {
+                    Some(request) if request.is_object() => {
+                        let mut flat = request.clone();
+                        if let (Some(map), Some(top)) = (flat.as_object_mut(), a.as_object()) {
+                            for key in ["dryRun", "idempotencyKey"] {
+                                if let Some(value) = top.get(key) {
+                                    map.insert(key.into(), value.clone());
+                                }
+                            }
+                        }
+                        flat
+                    }
+                    _ => a,
+                };
                 let output_profile = str_arg(&a, "outputProfile", 16)?;
                 if !matches!(output_profile.as_str(), "source" | "mp3") {
                     return Err(CommandError::invalid_argument(
@@ -61,7 +76,8 @@ pub(super) fn call<'a>(
                         ))
                     }
                 };
-                let track = required_track(&ctx.store, &track_id)?;
+                let track = crate::tracks::track_arg(&ctx.store, &a)?;
+                let track_id = track.id.clone();
                 let request = DownloadWatchRequest {
                     track,
                     output_profile,

@@ -22,6 +22,8 @@ const adapted = (tool: string, args?: (a: Args) => Args, result?: (r: unknown) =
   ...(args ? { args } : {}),
   ...(result ? { result } : {}),
 });
+/** The arguments are the UI's own; only the result is unwrapped to what the UI reads. */
+const resultOnly = (tool: string, result: (r: unknown) => unknown): ToolMapping => ({ tool, shape: "result", result });
 const field = (name: string) => (result: unknown) => (result as Record<string, unknown> | null)?.[name];
 const pickKeys = (value: unknown, keys: readonly string[]): Args => {
   const source = (value ?? {}) as Args;
@@ -205,69 +207,57 @@ export const PARITY_COMMAND_TOOLS: Readonly<Record<string, ToolMapping>> = Objec
   apply_recognition_review: adapted("review_recognition", (a) => ({ assetId: a.assetId, fieldKeys: a.fieldKeys ?? [] })),
 
   // --- imports, playlist sync and download assessment ---
-  request_browser_import: adapted("request_browser_import", undefined, field("requestId")),
-  preview_portable_playlist_import: adapted("preview_portable_playlist_import", (a) => pickKeys(a, ["text", "options"])),
-  apply_portable_playlist_import: adapted("apply_portable_playlist_import", (a) => pickKeys(a, ["text", "previewId", "expectedSourceHash", "destinationName", "destinationFolderPath", "providerSelections"])),
-  get_remote_playlist_sync_preview: adapted("get_playlist_sync_preview", (a) => pickKeys(a, ["bindingId", "reviewedMatches"])),
-  apply_remote_playlist_sync_preview: adapted("apply_playlist_sync_preview", (a) => pickKeys(a, ["previewId", "changes"])),
-  refresh_remote_playlist_binding: adapted("refresh_remote_playlist", (a) => pickKeys(a, ["bindingId"])),
-  assess_download_candidate: adapted("assess_download_source", (a) => ({ trackId: idOf(a.track), candidate: a.candidate })),
-  // --- bookmarks (the tools list a saved track by id and page at 100) ---
-  create_track_bookmark: adapted("create_track_bookmark", (a) => ({ trackId: idOf(a.track), positionSeconds: a.positionSeconds, name: a.name })),
-  delete_track_bookmark: adapted("delete_track_bookmark", undefined, field("deleted")),
-  list_track_bookmarks: adapted("list_track_bookmarks", (a) => ({ trackId: idOf(a.track), limit: MAX_PAGE }), field("items")),
-  list_all_track_bookmarks: adapted(
-    "list_track_bookmarks",
-    (a) => ({ query: a.query, limit: Math.min(Number(a.limit ?? 25), MAX_PAGE), offset: a.offset }),
-    (r) => ({ items: (r as { items?: unknown[] }).items ?? [], total: (r as { total?: number }).total ?? 0 }),
-  ),
+  request_browser_import: resultOnly("request_browser_import", field("requestId")),
+  preview_portable_playlist_import: exact("preview_portable_playlist_import"),
+  apply_portable_playlist_import: exact("apply_portable_playlist_import"),
+  get_remote_playlist_sync_preview: exact("get_playlist_sync_preview"),
+  apply_remote_playlist_sync_preview: exact("apply_playlist_sync_preview"),
+  refresh_remote_playlist_binding: exact("refresh_remote_playlist"),
+  assess_download_candidate: exact("assess_download_source"),
+  // --- bookmarks (the tools take the UI's own track object and page like the UI) ---
+  create_track_bookmark: exact("create_track_bookmark"),
+  delete_track_bookmark: resultOnly("delete_track_bookmark", field("deleted")),
+  list_track_bookmarks: resultOnly("list_track_bookmarks", field("items")),
+  list_all_track_bookmarks: exact("list_track_bookmarks"),
 
   // --- radio: the tools wrap the station list in `{stations}`; the UI reads the array ---
-  add_custom_radio_station: adapted("add_custom_radio_station", undefined, field("stations")),
-  add_radio_station: adapted("add_radio_station", undefined, field("stations")),
-  edit_radio_station_url: adapted("edit_radio_station_url", undefined, field("stations")),
-  remove_radio_station: adapted("remove_radio_station", undefined, field("stations")),
-  rename_radio_station: adapted("rename_radio_station", undefined, field("stations")),
+  add_custom_radio_station: resultOnly("add_custom_radio_station", field("stations")),
+  add_radio_station: resultOnly("add_radio_station", field("stations")),
+  edit_radio_station_url: resultOnly("edit_radio_station_url", field("stations")),
+  remove_radio_station: resultOnly("remove_radio_station", field("stations")),
+  rename_radio_station: resultOnly("rename_radio_station", field("stations")),
 
   // --- radio recommendations (the tools take a saved track's id, not the whole track) ---
   get_song_radio: adapted("get_song_radio", (a) => ({ trackId: idOf(a.track), candidate: a.candidate, limit: a.limit })),
-  get_chart_memberships: adapted("get_chart_memberships", undefined, field("memberships")),
+  get_chart_memberships: resultOnly("get_chart_memberships", field("memberships")),
   resolve_portable_playback_candidate: adapted("resolve_portable_playback_candidate", (a) => ({ trackId: idOf(a.track) }), field("candidate")),
-  prepare_download_match_identity: adapted("prepare_download_match_identity", (a) => ({ trackId: idOf(a.track) })),
+  prepare_download_match_identity: exact("prepare_download_match_identity"),
 
   // --- Soulseek, downloads and watches ---
-  save_connections: adapted("save_connections", (a) => (a.update ?? {}) as Args),
-  start_slskd_search: adapted("start_slskd_search", undefined, (r) => ({ id: (r as { searchId?: string }).searchId })),
-  list_download_watches: adapted("list_download_watches", undefined, field("items")),
-  queue_download_watch: adapted("queue_download_watch", (a) => {
-    const request = (a.request ?? {}) as Args;
-    return {
-      trackId: idOf(request.track),
-      outputProfile: request.outputProfile,
-      requiresLossless: request.requiresLossless,
-      playlistContext: request.playlistContext,
-    };
-  }),
+  save_connections: exact("save_connections"),
+  start_slskd_search: resultOnly("start_slskd_search", (r) => ({ id: (r as { searchId?: string }).searchId })),
+  list_download_watches: resultOnly("list_download_watches", field("items")),
+  queue_download_watch: resultOnly("queue_download_watch", field("watch")),
 
   // --- playlists and imports ---
   // `add_to_collection` skips tracks already in the playlist (as `add_tracks_to_playlist` does); `append_playlist_entries` allows repeats.
-  add_to_collection: adapted("add_tracks_to_playlist", (a) => ({ playlistId: a.collectionId, trackIds: trackIds(a.tracks) })),
-  append_playlist_entries: adapted("append_playlist_entries", (a) => ({ playlistId: a.collectionId, trackIds: trackIds(a.tracks) })),
+  add_to_collection: exact("add_to_collection"),
+  append_playlist_entries: exact("append_playlist_entries"),
   // The provider browse commands carry a `requestId` for cancelling a read; the tools take none.
   list_remote_playlists: adapted("list_remote_playlists", (a) => pickKeys(a, ["provider", "ownerId", "cursor"])),
   browse_remote_album_tracks: adapted("get_remote_album_tracks", (a) => pickKeys(a, ["albumId", "cursor"])),
   browse_remote_playlist: adapted("get_remote_playlist", (a) => pickKeys(a, ["provider", "playlistId", "cursor"])),
   browse_remote_artist: adapted("get_remote_artist", (a) => pickKeys(a, ["artistId", "cursor"])),
-  public_spotify_duration_repair_running: adapted("public_spotify_duration_repair_running", undefined, field("running")),
-  cancel_public_spotify_duration_repair: adapted("cancel_public_spotify_duration_repair", undefined, field("cancelled")),
-  remove_missing_downloads: adapted("remove_missing_downloads", undefined, field("removed")),
-  get_active_backup_job: adapted("get_backup_job", () => ({}), field("job")),
-  list_deleted_collections: adapted("list_deleted_collections", undefined, field("items")),
-  list_remote_playlist_bindings: adapted("list_remote_playlist_bindings", undefined, field("bindings")),
+  public_spotify_duration_repair_running: resultOnly("public_spotify_duration_repair_running", field("running")),
+  cancel_public_spotify_duration_repair: resultOnly("cancel_public_spotify_duration_repair", field("cancelled")),
+  remove_missing_downloads: resultOnly("remove_missing_downloads", field("removed")),
+  get_active_backup_job: resultOnly("get_backup_job", field("job")),
+  list_deleted_collections: resultOnly("list_deleted_collections", field("items")),
+  list_remote_playlist_bindings: resultOnly("list_remote_playlist_bindings", field("bindings")),
   browse_remote_artist_tracks: adapted("browse_remote_artist_tracks", (a) => pickKeys(a, ["artistId", "cursor"])),
-  render_portable_playlist_export: adapted("render_portable_playlist_export", undefined, field("text")),
-  render_history_playlist_export: adapted("render_history_playlist_export", undefined, field("text")),
-  list_enrichment_suggestions: adapted("list_enrichment_suggestions", (a) => ({ state: a.status, trackId: a.trackId, limit: a.limit, offset: a.offset })),
+  render_portable_playlist_export: resultOnly("render_portable_playlist_export", field("text")),
+  render_history_playlist_export: resultOnly("render_history_playlist_export", field("text")),
+  list_enrichment_suggestions: exact("list_enrichment_suggestions"),
 
   // --- loudness, waveform and selected analysis ---
   start_loudness_analysis: adapted("start_loudness_analysis", (a) => pickKeys(a, ["assetIds", "interTrackGapsSeconds"]), field("jobId")),
@@ -282,22 +272,22 @@ export const PARITY_COMMAND_TOOLS: Readonly<Record<string, ToolMapping>> = Objec
 
   // --- backups (owner): the folder picker and restore stay on the desktop ---
   create_backup: adapted("create_backup", (a) => ({ includeMedia: (a.options as { includeMedia?: boolean } | undefined)?.includeMedia })),
-  get_backup_job: adapted("get_backup_job", undefined, field("job")),
+  get_backup_job: resultOnly("get_backup_job", field("job")),
 
   // --- YouTube support (owner) ---
-  youtube_support_status: adapted("get_youtube_support_status", () => ({})),
-  youtube_support_check: adapted("check_youtube_support_update", (a) => pickKeys(a, ["channel"])),
+  youtube_support_status: exact("get_youtube_support_status"),
+  youtube_support_check: exact("check_youtube_support_update"),
   youtube_support_update: adapted("update_youtube_support", (a) => pickKeys(a, ["channel"])),
-  youtube_support_rollback: adapted("rollback_youtube_support", () => ({})),
-  youtube_support_set_auto_update: adapted("set_youtube_support_auto_update", (a) => pickKeys(a, ["enabled"])),
-  youtube_support_diagnose: adapted("diagnose_youtube_support", (a) => pickKeys(a, ["url"])),
+  youtube_support_rollback: exact("rollback_youtube_support"),
+  youtube_support_set_auto_update: exact("set_youtube_support_auto_update"),
+  youtube_support_diagnose: exact("diagnose_youtube_support"),
 
   // --- music folders: the owner registers, scans and imports by root id (host paths never come back) ---
   add_directory_browser_root: adapted("add_directory_root", (a) => pickKeys(a, ["path"]), (r) => ({ ...((r as { root?: object })?.root ?? {}), path: "" })),
-  remove_directory_browser_root: adapted("remove_directory_root", (a) => pickKeys(a, ["rootId"])),
-  start_directory_browser_scan: adapted("start_directory_scan", (a) => pickKeys(a, ["rootId"])),
-  get_directory_browser_scan: adapted("get_directory_scan", (a) => pickKeys(a, ["jobId"])),
-  cancel_directory_browser_scan: adapted("cancel_directory_scan", (a) => pickKeys(a, ["jobId"])),
+  remove_directory_browser_root: exact("remove_directory_root"),
+  start_directory_browser_scan: exact("start_directory_scan"),
+  get_directory_browser_scan: exact("get_directory_scan"),
+  cancel_directory_browser_scan: exact("cancel_directory_scan"),
 
   // --- lyrics: device playback supplies visibleTrack; omission follows daemon playback ---
   get_current_track_lyrics: adapted("get_lyrics", visibleTrack),

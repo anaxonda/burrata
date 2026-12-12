@@ -2,11 +2,11 @@
 use crate::{
     args::{require_no_arguments, str_arg, string_array, usize_arg, MAX_PAGE},
     support::{
-        acquisition_preferences, assess_download_source_with_saved_settings,
+        acquisition_preferences,
         download_playlist_context, dry_run_requested, idempotent_id, planned_change, safe_job,
         IDEMPOTENCY_KEY,
     },
-    tracks::{required_track, safe_track},
+    tracks::{required_track, safe_track, track_arg},
     BoxFuture, CommandError, ErrorCode, ServiceCtx,
 };
 use burrata_core::models::{Candidate, DownloadRequest};
@@ -89,15 +89,14 @@ pub(super) fn call<'a>(
                 json!({"candidate":inspected})
             }
             "assess_download_source" => {
-                let track_id = str_arg(&a, "trackId", 300)?;
+                let track = track_arg(&ctx.store, &a)?;
                 let candidate: Candidate =
                     serde_json::from_value(a.get("candidate").cloned().ok_or_else(|| {
                         CommandError::invalid_argument("An explicit candidate is required")
                     })?)
                     .map_err(|e| CommandError::invalid_argument(e.to_string()))?;
-                json!(assess_download_source_with_saved_settings(
-                    &ctx.store, &track_id, &candidate,
-                )?)
+                json!(crate::support::assess_download_source(&ctx.store, &track, &candidate)
+                    .map_err(CommandError::failed)?)
             }
             "browse_soulseek_directory" => {
                 let (_cancel, receiver) = tokio::sync::watch::channel(false);

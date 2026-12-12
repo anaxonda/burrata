@@ -26,7 +26,12 @@ export interface ToolMapping {
   args?: (args: Record<string, unknown>) => Record<string, unknown>;
   /** Rewrite the tool's result into the shape the UI reads (default: verbatim). */
   result?: (result: unknown) => unknown;
-  shape: "exact" | "adapted";
+  /**
+   * `exact`: the UI's arguments and result pass through unchanged.
+   * `result`: the arguments pass through unchanged; only the result is projected (a page wrapper the UI does not read).
+   * `adapted`: the arguments are reshaped (tracked for removal in docs/one-path.md).
+   */
+  shape: "exact" | "result" | "adapted";
 }
 
 /** Commands the web client answers itself (never sent to the server). */
@@ -126,18 +131,13 @@ export const COMMAND_TOOLS: Readonly<Record<string, ToolMapping>> = Object.freez
     return page && Array.isArray(page.files) ? { ...page, files: page.files.map((file) => ({ ...file, path: file.path ?? file.relativePath ?? "" })) } : r;
   } },
   list_library_entities: exact("ui_list_library_entities"),
-  // The notes tools take the arguments object itself; the UI wraps it as {args}.
-  notes_get: { tool: "get_notes", shape: "adapted", args: (a) => (a.args ?? {}) as Record<string, unknown> },
-  notes_list: { tool: "list_notes", shape: "adapted", args: (a) => (a.args ?? {}) as Record<string, unknown> },
-  notes_set: { tool: "set_note", shape: "adapted", args: (a) => (a.args ?? {}) as Record<string, unknown> },
-  notes_delete: { tool: "delete_note", shape: "adapted", args: (a) => (a.args ?? {}) as Record<string, unknown> },
-  // The tool names the playlist `playlistId` and answers with an object.
-  move_playlist_entry: {
-    tool: "move_playlist_entry",
-    shape: "adapted",
-    args: (a) => ({ playlistId: a.collectionId, from: a.from, to: a.to }),
-    result: field("playlistId"),
-  },
+  // The notes tools take the UI's `{args}` wrapper (or the arguments flat).
+  notes_get: exact("get_notes"),
+  notes_list: exact("list_notes"),
+  notes_set: exact("set_note"),
+  notes_delete: exact("delete_note"),
+  // The tool takes the UI's arguments and answers with an object; the UI reads the edited playlist's id.
+  move_playlist_entry: { tool: "move_playlist_entry", shape: "result", result: field("playlistId") },
   // The tool has no page size (it uses its own default of 25).
   search_artists: { tool: "search_artists", shape: "adapted", args: (a) => pick(a, ["query", "page"]) },
   // The app's release objects carry extra fields (artwork URLs, identity links).

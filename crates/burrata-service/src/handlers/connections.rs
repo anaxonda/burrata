@@ -80,6 +80,19 @@ pub(crate) async fn save_connections_value(
     connections: &std::sync::Arc<burrata_providers::connections::ConnectionManager>,
     a: &Value,
 ) -> Result<Value, CommandError> {
+    // The app sends its whole `ConnectionUpdate` as `{update}`; the tool also takes it flat.
+    let mut flat_args = a.clone();
+    if let Some(inner) = a.get("update").filter(|inner| inner.is_object()) {
+        flat_args = inner.clone();
+        if let (Some(map), Some(top)) = (flat_args.as_object_mut(), a.as_object()) {
+            for key in ["dryRun", "idempotencyKey"] {
+                if let Some(value) = top.get(key) {
+                    map.insert(key.into(), value.clone());
+                }
+            }
+        }
+    }
+    let a = &flat_args;
     let mut update = ConnectionUpdate::default();
     let current = connections.settings().map_err(fail)?;
     let before = serde_json::to_value(&current).map_err(fail)?;
@@ -99,7 +112,9 @@ pub(crate) async fn save_connections_value(
     next.validate_lyrics_translation().map_err(invalid)?;
     let mut credentials = Vec::new();
     for (arg, label) in CREDENTIAL_ARGS {
-        let Some(value) = a.get(*arg) else { continue };
+        let Some(value) = a.get(*arg).filter(|value| !value.is_null()) else {
+            continue;
+        };
         let text = value
             .as_str()
             .filter(|text| text.len() <= 4096 && !text.chars().any(char::is_control))

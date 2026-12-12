@@ -71,6 +71,61 @@ pub fn create_track_bookmark(
     store.create_track_bookmark(&key, recording_id, track, position_seconds, name)
 }
 
+/// Adds tracks to the end of a playlist, the way the playlist menus do. A
+/// synced or protected playlist is edited through its personal copy (`edit`
+/// supplies that rule; without it the playlist is edited in place). With
+/// `unique` tracks already in the playlist are skipped; otherwise repeats are
+/// kept. Returns the id of the playlist that was edited.
+pub fn edit_collection_entries(
+    store: &Store,
+    edit: Option<&dyn crate::PlaylistEditHost>,
+    collection_id: &str,
+    tracks: &[Track],
+    unique: bool,
+) -> Result<String, String> {
+    let _writer = store.try_library_write()?;
+    let target = match edit {
+        Some(edit) => edit.ensure_editable_collection(store, collection_id)?,
+        None => collection_id.to_owned(),
+    };
+    if unique {
+        store.add_to_collection(&target, tracks)?;
+        burrata_providers::playlist_preferences::resync_favorite_flags_after_collection_change(
+            store, &target,
+        )?;
+    } else {
+        store.append_playlist_entries(&target, tracks)?;
+    }
+    Ok(target)
+}
+
+/// The bookmarks of one track, in position order.
+pub fn list_track_bookmarks(
+    store: &Store,
+    track: &Track,
+) -> Result<Vec<burrata_store::storage::bookmarks::TrackBookmark>, String> {
+    let key = burrata_providers::playing_track_detections::track_bookmark_source_key(store, track)?;
+    store.list_track_bookmarks(&key)
+}
+
+/// Renames or annotates a bookmark. A missing name or note keeps the current
+/// one; an empty note clears it.
+pub fn update_track_bookmark(
+    store: &Store,
+    id: &str,
+    name: Option<String>,
+    note: Option<String>,
+) -> Result<burrata_store::storage::bookmarks::TrackBookmark, String> {
+    let current = store
+        .get_track_bookmark(id)?
+        .ok_or_else(|| "Bookmark was not found".to_owned())?;
+    let next_name = name
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or_else(|| current.name.clone());
+    let next_note = note.unwrap_or_else(|| current.note.clone());
+    store.update_track_bookmark(id, &next_name, &next_note)
+}
+
 /// Re-queues a failed, cancelled or interrupted download job.
 pub async fn retry_download(
     acquisition: &AcquisitionManager,

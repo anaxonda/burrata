@@ -1,0 +1,165 @@
+{
+  "_comment": "Shared by the dual-path tests: src/lib/one-path.test.ts (HTTP mapping) and crates/burrata-daemon/tests/one_path.rs (service). \"$track\" expands to each track kind. Arguments are exactly what the UI sends to the desktop command.",
+  "tracks": {
+    "library": {
+      "id": "youtube:libvid",
+      "provider": "youtube",
+      "providerId": "libvid",
+      "sourceUrl": "https://example.test/lib",
+      "artist": "Fixture Artist",
+      "title": "Library Song",
+      "durationSeconds": 200.0,
+      "provenance": {}
+    },
+    "catalog": {
+      "id": "bandcamp:cat1",
+      "provider": "bandcamp",
+      "providerId": "cat1",
+      "sourceUrl": "https://band.example.test/track/cat",
+      "artist": "Catalog Artist",
+      "title": "Catalog Song",
+      "durationSeconds": 180.0,
+      "provenance": {}
+    },
+    "radio": {
+      "id": "radio:r1",
+      "provider": "radio",
+      "providerId": "r1",
+      "sourceUrl": "https://radio.example.test/stream",
+      "artist": "Internet Radio",
+      "title": "On Air Song",
+      "durationSeconds": null,
+      "provenance": {}
+    },
+    "local": {
+      "id": "local:a1",
+      "provider": "local",
+      "providerId": "a1",
+      "sourceUrl": "",
+      "artist": "Local Artist",
+      "title": "Local Song",
+      "durationSeconds": 150.0,
+      "assetId": "a1",
+      "provenance": {}
+    }
+  },
+  "candidate": {
+    "id": "youtube:abc",
+    "provider": "youtube",
+    "url": "https://www.youtube.com/watch?v=abc",
+    "title": "Song",
+    "uploader": null,
+    "durationSeconds": 200.0,
+    "artworkUrl": null,
+    "formats": [],
+    "permission": "allowed",
+    "confidence": "high",
+    "score": 1.0,
+    "reasons": [],
+    "official": false
+  },
+  "commands": {
+    "create_track_bookmark": {
+      "tool": "create_track_bookmark",
+      "perTrack": true,
+      "args": {
+        "track": "$track",
+        "positionSeconds": 5.0,
+        "name": null
+      }
+    },
+    "list_track_bookmarks": {
+      "tool": "list_track_bookmarks",
+      "perTrack": true,
+      "args": {
+        "track": "$track"
+      }
+    },
+    "list_all_track_bookmarks": {
+      "tool": "list_track_bookmarks",
+      "perTrack": false,
+      "args": {
+        "query": null,
+        "limit": 500,
+        "offset": 0
+      }
+    },
+    "assess_download_candidate": {
+      "tool": "assess_download_source",
+      "perTrack": true,
+      "args": {
+        "track": "$track",
+        "candidate": "$candidate"
+      }
+    },
+    "prepare_download_match_identity": {
+      "tool": "prepare_download_match_identity",
+      "perTrack": true,
+      "args": {
+        "track": "$track",
+        "requestId": "r1"
+      }
+    },
+    "add_to_collection": {
+      "tool": "add_to_collection",
+      "perTrack": true,
+      "args": {
+        "collectionId": "$playlist",
+        "tracks": [
+          "$track"
+        ]
+      }
+    },
+    "append_playlist_entries": {
+      "tool": "append_playlist_entries",
+      "perTrack": true,
+      "args": {
+        "collectionId": "$playlist",
+        "tracks": [
+          "$track",
+          "$track"
+        ]
+      }
+    },
+    "queue_download_watch": {
+      "tool": "queue_download_watch",
+      "perTrack": true,
+      "args": {
+        "request": {
+          "track": "$track",
+          "outputProfile": "source",
+          "requiresLossless": false,
+          "playlistContext": null
+        }
+      }
+    },
+    "save_connections": {
+      "tool": "save_connections",
+      "perTrack": false,
+      "args": {
+        "update": {
+          "settings": {
+            "slskd": {
+              "downloadSubfolder": "test/albums"
+            }
+          },
+          "slskdApiKey": null,
+          "discogsToken": "fake-example-token",
+          "lastfmApiKey": null,
+          "acoustidApiKey": null,
+          "lyricsTranslationApiKey": null,
+          "sessionOnly": true
+        }
+      }
+    },
+    "list_enrichment_suggestions": {
+      "tool": "list_enrichment_suggestions",
+      "perTrack": false,
+      "args": {
+        "status": "suggested",
+        "limit": 50,
+        "offset": 0
+      }
+    }
+  }
+}

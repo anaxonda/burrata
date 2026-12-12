@@ -46,6 +46,28 @@ pub fn required_track(store: &Store, id: &str) -> Result<Track, CommandError> {
         .ok_or_else(|| CommandError::new(ErrorCode::NotFound, "Track was not found"))
 }
 
+/// The track a tool call names: the UI's own `track` object, exactly as the
+/// desktop command receives it (a catalog or radio row need not be saved), or
+/// a saved track's `trackId`. One rule for the desktop wrapper and the HTTP
+/// call, so both hand the service the same track.
+pub fn track_arg(store: &Store, a: &Value) -> Result<Track, CommandError> {
+    match a.get("track") {
+        Some(Value::Null) | None => {}
+        Some(value) => {
+            if !value.is_object() {
+                return Err(CommandError::invalid_argument("track must be an object"));
+            }
+            let track: Track = serde_json::from_value(value.clone())
+                .map_err(|_| CommandError::invalid_argument("Invalid track"))?;
+            return Ok(track);
+        }
+    }
+    match crate::args::optional_str_arg(a, "trackId", 512)? {
+        Some(id) => required_track(store, &id),
+        None => Err(CommandError::invalid_argument("Give a track or a trackId")),
+    }
+}
+
 pub fn safe_track(track: Track) -> Value {
     let mut value = serde_json::to_value(track).unwrap_or_else(|_| json!({}));
     strip_file_fields(&mut value);
