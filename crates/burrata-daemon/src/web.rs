@@ -122,6 +122,11 @@ pub(crate) fn guard_host(
 }
 
 pub const COOKIE: &str = "burrata_session";
+/// The session cookie of the plain-HTTP party listener. A different name from
+/// [`COOKIE`], so cookies never cross between the listeners (browsers share
+/// cookies across ports): the plain listener never sees an HTTPS session and
+/// the HTTPS listener never sees a plain one.
+pub const PLAIN_COOKIE: &str = "burrata_party";
 pub const CSRF_HEADER: &str = "x-burrata-request";
 pub const DEFAULT_PAIR_TTL: Duration = Duration::from_secs(5 * 60);
 pub const DEFAULT_GUEST_TTL: Duration = Duration::from_secs(60 * 60);
@@ -179,14 +184,43 @@ struct PeerFailures {
     locked_until: Option<Instant>,
 }
 
+/// The guessing limits of one budget.
 #[derive(Default)]
-struct InviteState {
-    invites: Vec<Invite>,
+struct Limits {
     /// Per-peer budgets: one device guessing codes locks only itself.
     peers: HashMap<Option<IpAddr>, PeerFailures>,
     /// Aggregate guessing limit across every peer.
     global_failures: VecDeque<Instant>,
     global_locked_until: Option<Instant>,
+}
+
+/// Which guessing budget a redemption counts against. They are separate so a
+/// flood of wrong codes on one door (guests on the plain-HTTP party listener,
+/// say) never locks another (the owner pairing a device over HTTPS).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Budget {
+    /// Owner pairing of a Burrata app (`/v1/pair/device`).
+    Owner,
+    /// Browser joins and pairing on the HTTPS listener (`/v1/web/pair`).
+    Web,
+    /// The plain-HTTP party listener (party codes only).
+    Plain,
+}
+
+impl Budget {
+    fn index(self) -> usize {
+        match self {
+            Budget::Owner => 0,
+            Budget::Web => 1,
+            Budget::Plain => 2,
+        }
+    }
+}
+
+#[derive(Default)]
+struct InviteState {
+    invites: Vec<Invite>,
+    limits: [Limits; 3],
     open_guest_until: Option<Instant>,
 }
 
@@ -387,23 +421,24 @@ impl Invitations {
     }
 
     pub fn redeem_at(&self, text: &str, now: Instant) -> Result<Role, RedeemError> {
-        self.redeem_from(None, text, now)
+        self.redeem_budget(Budget::Web, None, text, now, None)
     }
 
-    /// Redeem a code on behalf of `peer`. Wrong codes count against that peer
-    /// (and the aggregate limit), so one noisy source cannot lock out others.
+    /// Redeem a code on behalf of `peer` against the owner pairing budget.
+    /// Wrong codes count against that peer (and the budget's aggregate
+    /// limit), so one noisy source cannot lock out others.
     pub fn redeem_from(
         &self,
         peer: Option<IpAddr>,
         text: &str,
         now: Instant,
     ) -> Result<Role, RedeemError> {
-        self.redeem_scoped(peer, text, now, None)
+        self.redeem_budget(Budget::Owner, peer, text, now, None)
     }
 
-    /// [`Self::redeem_from`] for a listener that may only mint some roles (the
-    /// plain-HTTP party listener): a code of another role is refused as
-    /// invalid, counts as a wrong guess and is not consumed.
+    /// [`Self::redeem_budget`] for a listener that may only mint some roles (the
+    /// plain-HTTP party listener, with its own budget): a code of another role
+    /// is refused as invalid, counts as a wrong guess and is not consumed.
     pub fn redeem_scoped(
         &self,
         peer: Option<IpAddr>,
@@ -411,10 +446,43 @@ impl Invitations {
         now: Instant,
         allowed: Option<&[Role]>,
     ) -> Result<Role, RedeemError> {
+        let budget = if allowed.is_some() {
+            Budget::Plain
+        } else {
+            Budget::Web
+        };
+        self.redeem_budget(budget, peer, text, now, allowed)
+    }
+
+    /// Seconds until `peer` may try again on `budget` (0 when not locked).
+    pub fn retry_after(&self, budget: Budget, peer: Option<IpAddr>, now: Instant) -> u64 {
+        let state = self.lock();
+        let limits = &state.limits[budget.index()];
+        let peer_lock = limits.peers.get(&peer).and_then(|p| p.locked_until);
+        [limits.global_locked_until, peer_lock]
+            .into_iter()
+            .flatten()
+            .filter(|until| *until > now)
+            .map(|until| (until - now).as_secs_f64().ceil() as u64)
+            .max()
+            .unwrap_or(0)
+    }
+
+    pub fn redeem_budget(
+        &self,
+        budget: Budget,
+        peer: Option<IpAddr>,
+        text: &str,
+        now: Instant,
+        allowed: Option<&[Role]>,
+    ) -> Result<Role, RedeemError> {
         let code = normalize_code(text);
         let mut state = self.lock();
-        if state.global_locked_until.is_some_and(|until| until > now)
-            || state
+        state.invites.retain(|invite| invite.expires > now);
+        let state = &mut *state;
+        let limits = &mut state.limits[budget.index()];
+        if limits.global_locked_until.is_some_and(|until| until > now)
+            || limits
                 .peers
                 .get(&peer)
                 .and_then(|p| p.locked_until)
@@ -422,7 +490,6 @@ impl Invitations {
         {
             return Err(RedeemError::Locked);
         }
-        state.invites.retain(|invite| invite.expires > now);
         let found = state.invites.iter().position(|invite| {
             code.len() == CODE_LEN
                 && allowed.is_none_or(|roles| roles.contains(&invite.role))
@@ -438,31 +505,31 @@ impl Invitations {
             }
             None => {
                 let recent = |at: &Instant| now.duration_since(*at) <= FAILURE_WINDOW;
-                state.global_failures.retain(recent);
-                state.global_failures.push_back(now);
-                if state.global_failures.len() >= MAX_GLOBAL_FAILURES {
-                    state.global_locked_until = Some(now + LOCKOUT);
-                    state.global_failures.clear();
+                limits.global_failures.retain(recent);
+                limits.global_failures.push_back(now);
+                if limits.global_failures.len() >= MAX_GLOBAL_FAILURES {
+                    limits.global_locked_until = Some(now + LOCKOUT);
+                    limits.global_failures.clear();
                     return Err(RedeemError::Locked);
                 }
-                if state.peers.len() >= MAX_TRACKED_PEERS && !state.peers.contains_key(&peer) {
-                    state.peers.retain(|_, p| {
+                if limits.peers.len() >= MAX_TRACKED_PEERS && !limits.peers.contains_key(&peer) {
+                    limits.peers.retain(|_, p| {
                         p.locked_until.is_some_and(|until| until > now)
                             || p.failures.iter().any(recent)
                     });
-                    if state.peers.len() >= MAX_TRACKED_PEERS {
+                    if limits.peers.len() >= MAX_TRACKED_PEERS {
                         // Still full of live entries: drop the quietest one.
-                        let quietest = state
+                        let quietest = limits
                             .peers
                             .iter()
                             .min_by_key(|(_, p)| p.failures.back().copied())
                             .map(|(key, _)| *key);
                         if let Some(key) = quietest {
-                            state.peers.remove(&key);
+                            limits.peers.remove(&key);
                         }
                     }
                 }
-                let entry = state.peers.entry(peer).or_default();
+                let entry = limits.peers.entry(peer).or_default();
                 entry.failures.retain(recent);
                 entry.failures.push_back(now);
                 if entry.failures.len() >= MAX_FAILURES {
@@ -499,6 +566,8 @@ pub struct Web {
     setup: std::sync::RwLock<Value>,
     /// The LAN plain-HTTP address of the party guest listener, while it runs.
     plain_url: std::sync::RwLock<Option<String>>,
+    /// Why there is no plain-HTTP guest link although it was asked for.
+    plain_note: std::sync::RwLock<Option<String>>,
     /// HMAC key for signed artwork URLs.
     url_key: Vec<u8>,
     /// Signed stream links (same key, its own context).
@@ -538,6 +607,7 @@ impl Web {
             fingerprint: OnceLock::new(),
             setup: std::sync::RwLock::new(json!({"state":"pending"})),
             plain_url: std::sync::RwLock::new(None),
+            plain_note: std::sync::RwLock::new(None),
             url_key,
         })
     }
@@ -635,6 +705,17 @@ impl Web {
 
     pub fn set_plain_url(&self, url: Option<String>) {
         *self.plain_url.write().unwrap_or_else(|p| p.into_inner()) = url;
+    }
+
+    pub fn set_plain_note(&self, note: Option<String>) {
+        *self.plain_note.write().unwrap_or_else(|p| p.into_inner()) = note;
+    }
+
+    pub fn plain_note(&self) -> Option<String> {
+        self.plain_note
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
     }
 
     pub fn plain_url(&self) -> Option<String> {
@@ -839,16 +920,26 @@ pub(crate) fn same_origin_strict(headers: &HeaderMap, secure: Option<bool>) -> b
     same_origin(headers)
 }
 
-fn set_cookie(token: &str, secure: bool, max_age: u64) -> HeaderValue {
+fn set_cookie(name: &str, token: &str, secure: bool, max_age: u64) -> HeaderValue {
     let secure = if secure { "; Secure" } else { "" };
     HeaderValue::from_str(&format!(
-        "{COOKIE}={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age={max_age}{secure}"
+        "{name}={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age={max_age}{secure}"
     ))
     .expect("token is ASCII")
 }
 
-fn clear_cookie(secure: bool) -> HeaderValue {
-    set_cookie("", secure, 0)
+fn clear_cookie(name: &str, secure: bool) -> HeaderValue {
+    set_cookie(name, "", secure, 0)
+}
+
+impl WebState {
+    fn cookie_name(&self) -> &'static str {
+        if self.party_only {
+            PLAIN_COOKIE
+        } else {
+            COOKIE
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -1051,6 +1142,26 @@ fn browser_request_ok(headers: &HeaderMap, secure: bool) -> Result<(), Response>
     Ok(())
 }
 
+/// `429 PAIRING_LOCKED` with `Retry-After`: the wait is this peer's or the
+/// budget's own, never another door's.
+fn locked_response(
+    invites: &Invitations,
+    budget: Budget,
+    peer: Option<IpAddr>,
+    now: Instant,
+) -> Response {
+    let wait = invites.retry_after(budget, peer, now).max(1);
+    let mut response = error_response(
+        StatusCode::TOO_MANY_REQUESTS,
+        "PAIRING_LOCKED",
+        &format!("too many wrong codes; try again in {wait} seconds"),
+    );
+    response
+        .headers_mut()
+        .insert(header::RETRY_AFTER, HeaderValue::from(wait));
+    response
+}
+
 async fn pair(
     State(state): State<WebState>,
     Peer(peer): Peer,
@@ -1070,8 +1181,15 @@ async fn pair(
     let party = &state.remote.service().party;
     let generation = party.generation();
     let now = Instant::now();
+    // Each door has its own guessing budget (see [`Budget`]).
+    let budget = if state.party_only {
+        Budget::Plain
+    } else {
+        Budget::Web
+    };
     let role = match body.code.as_deref().filter(|code| !code.trim().is_empty()) {
-        Some(code) => match state.web.invites.redeem_scoped(
+        Some(code) => match state.web.invites.redeem_budget(
+            budget,
             peer,
             code,
             now,
@@ -1079,11 +1197,7 @@ async fn pair(
         ) {
             Ok(role) => role,
             Err(RedeemError::Locked) => {
-                return error_response(
-                    StatusCode::TOO_MANY_REQUESTS,
-                    "PAIRING_LOCKED",
-                    "too many wrong codes; wait a minute and try again",
-                )
+                return locked_response(&state.web.invites, budget, peer, now)
             }
             Err(RedeemError::Invalid) => {
                 return error_response(
@@ -1136,7 +1250,7 @@ async fn pair(
     );
     response.headers_mut().insert(
         header::SET_COOKIE,
-        set_cookie(&token, state.secure, max_age),
+        set_cookie(state.cookie_name(), &token, state.secure, max_age),
     );
     response
         .headers_mut()
@@ -1173,7 +1287,12 @@ async fn pair_device(
             "enter the pairing code",
         );
     };
-    match state.web.invites.redeem_from(peer, code, Instant::now()) {
+    let now = Instant::now();
+    match state
+        .web
+        .invites
+        .redeem_budget(Budget::Owner, peer, code, now, None)
+    {
         Ok(Role::Owner) => {}
         Ok(Role::Guest | Role::Party) => {
             return error_response(
@@ -1183,11 +1302,7 @@ async fn pair_device(
             )
         }
         Err(RedeemError::Locked) => {
-            return error_response(
-                StatusCode::TOO_MANY_REQUESTS,
-                "PAIRING_LOCKED",
-                "too many wrong codes; wait a minute and try again",
-            )
+            return locked_response(&state.web.invites, Budget::Owner, peer, now)
         }
         Err(RedeemError::Invalid) => {
             return error_response(
@@ -1245,9 +1360,10 @@ async fn logout(State(state): State<WebState>, headers: HeaderMap) -> Response {
             "signed out here, but the server could not save the revocation yet; it will retry",
         )
     };
-    response
-        .headers_mut()
-        .insert(header::SET_COOKIE, clear_cookie(state.secure));
+    response.headers_mut().insert(
+        header::SET_COOKIE,
+        clear_cookie(state.cookie_name(), state.secure),
+    );
     response
 }
 
@@ -1475,7 +1591,21 @@ async fn sign_stream(
     }
     // A loopback discovery token has no device: its links are bound to a
     // fixed marker; every other caller is its own device.
-    let device_id = match state.remote.device(&headers) {
+    let device = state.remote.device(&headers);
+    // A party guest gets links for queued tracks only (any track while the
+    // host shares the library); the stream endpoint checks the same rule.
+    if device
+        .as_ref()
+        .is_some_and(|device| device.is_party_guest())
+        && !crate::party::guest_may_stream(&state.remote.service().ctx, &body.track_id)
+    {
+        return error_response(
+            StatusCode::FORBIDDEN,
+            "TOKEN_SCOPE_DENIED",
+            "party guests can stream tracks in the party queue only",
+        );
+    }
+    let device_id = match device {
         Some(device) => device.id,
         None => crate::stream::LOOPBACK_DEVICE.to_owned(),
     };
@@ -1997,6 +2127,86 @@ mod tests {
         assert_eq!(
             invites.redeem_from(peer(60), &owner, after),
             Ok(Role::Owner)
+        );
+    }
+
+    #[test]
+    fn a_flood_on_one_budget_never_locks_another() {
+        let invites = Invitations::default();
+        let now = Instant::now();
+        let peer = |n: u8| Some(IpAddr::from([192, 168, 1, n]));
+        // 64 wrong codes from eight peers on the plain-listener budget lock it ...
+        for n in 1..=8u8 {
+            for _ in 0..MAX_FAILURES {
+                let _ = invites.redeem_budget(Budget::Plain, peer(n), "00000000", now, None);
+            }
+        }
+        assert_eq!(
+            invites.redeem_budget(Budget::Plain, peer(99), "00000000", now, None),
+            Err(RedeemError::Locked)
+        );
+        assert!(invites.retry_after(Budget::Plain, peer(99), now) >= 59);
+        // ... but owner pairing and HTTPS joins, even from the same peers, are open.
+        for budget in [Budget::Owner, Budget::Web] {
+            assert_eq!(invites.retry_after(budget, peer(1), now), 0);
+            let (code, _) = invites.issue_at(Role::Owner, DEFAULT_PAIR_TTL, false, now);
+            assert_eq!(
+                invites.redeem_budget(budget, peer(1), &code, now, None),
+                Ok(Role::Owner),
+                "{budget:?}"
+            );
+        }
+        // A locked peer is told how long to wait; the code is not consumed.
+        let (code, _) = invites.issue_at(Role::Owner, DEFAULT_PAIR_TTL, false, now);
+        for _ in 0..MAX_FAILURES {
+            let _ = invites.redeem_budget(Budget::Web, peer(5), "11111111", now, None);
+        }
+        assert_eq!(
+            invites.redeem_budget(Budget::Web, peer(5), &code, now, None),
+            Err(RedeemError::Locked)
+        );
+        assert_eq!(invites.retry_after(Budget::Web, peer(5), now), 60);
+        assert_eq!(
+            invites.retry_after(Budget::Web, peer(5), now + Duration::from_secs(45)),
+            15
+        );
+        assert_eq!(invites.retry_after(Budget::Web, peer(6), now), 0);
+        let after = now + LOCKOUT + Duration::from_secs(1);
+        assert_eq!(
+            invites.redeem_budget(Budget::Web, peer(5), &code, after, None),
+            Ok(Role::Owner)
+        );
+    }
+
+    #[test]
+    fn concurrent_redemptions_of_one_code_have_a_single_winner() {
+        let invites = Arc::new(Invitations::default());
+        let now = Instant::now();
+        let (code, _) = invites.issue_at(Role::Owner, DEFAULT_PAIR_TTL, false, now);
+        let barrier = Arc::new(std::sync::Barrier::new(16));
+        let handles: Vec<_> = (0..16u8)
+            .map(|n| {
+                let (invites, code, barrier) = (invites.clone(), code.clone(), barrier.clone());
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    invites.redeem_budget(
+                        Budget::Owner,
+                        Some(IpAddr::from([10, 0, 0, n])),
+                        &code,
+                        now,
+                        None,
+                    )
+                })
+            })
+            .collect();
+        let results: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+        assert_eq!(results.iter().filter(|r| **r == Ok(Role::Owner)).count(), 1);
+        assert_eq!(
+            results
+                .iter()
+                .filter(|r| **r == Err(RedeemError::Invalid))
+                .count(),
+            15
         );
     }
 

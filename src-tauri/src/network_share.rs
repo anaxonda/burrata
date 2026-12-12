@@ -716,6 +716,7 @@ mod persistence_tests {
         disk: std::cell::RefCell<ShareConfig>,
         running: std::cell::Cell<bool>,
         plain_calls: std::cell::RefCell<Vec<bool>>,
+        plain_fails: std::cell::Cell<bool>,
     }
     impl ShareRuntime for Busy {
         fn save(&self, config: &ShareConfig) -> Result<(), String> {
@@ -748,6 +749,9 @@ mod persistence_tests {
         }
         async fn set_plain_http(&self, config: &ShareConfig) -> Result<Option<u16>, String> {
             self.plain_calls.borrow_mut().push(config.plain_http);
+            if self.plain_fails.get() {
+                return Err("cannot open the guest link listener: address in use".into());
+            }
             Ok(config.plain_http.then_some(config.plain_port))
         }
         async fn stop(&self) {
@@ -844,6 +848,46 @@ mod persistence_tests {
             .await
             .unwrap();
         assert!(read().plain_http);
+    }
+
+    #[tokio::test]
+    async fn a_plain_listener_that_cannot_bind_is_reported_and_sharing_stays_on() {
+        let runtime = Busy::default();
+        let read = || runtime.disk.borrow().clone();
+        let mut state = Transition::default();
+        state
+            .apply(
+                &runtime,
+                ShareConfig::default(),
+                true,
+                None,
+                true,
+                Some(false),
+            )
+            .await
+            .unwrap();
+        runtime.plain_fails.set(true);
+        state
+            .apply(&runtime, read(), true, None, false, Some(true))
+            .await
+            .unwrap();
+        // The HTTPS share keeps running and the failure is in the status.
+        assert!(runtime.running.get() && read().enabled);
+        assert!(state
+            .error
+            .as_deref()
+            .is_some_and(|error| error.contains("guest link listener")));
+        // A later successful change clears it.
+        runtime.plain_fails.set(false);
+        state
+            .apply(&runtime, read(), true, None, false, Some(false))
+            .await
+            .unwrap();
+        state
+            .apply(&runtime, read(), true, None, false, Some(true))
+            .await
+            .unwrap();
+        assert!(state.error.is_none());
     }
 
     #[test]

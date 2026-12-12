@@ -5,11 +5,18 @@
 //! that speaks plain HTTP. It exists for one purpose only and is fenced in:
 //!
 //! - **LAN only**: it accepts connections from private, link-local and
-//!   unique-local addresses (and loopback), never from public addresses, and
-//!   not the Tailscale range either (a tailnet has HTTPS names instead);
+//!   unique-local addresses, never from public addresses, not the Tailscale
+//!   range (a tailnet has HTTPS names instead) and not loopback (a local
+//!   reverse proxy or tunnel would otherwise forward the internet to it), and
+//!   it refuses any request that carries `Forwarded` / `X-Forwarded-*` style
+//!   headers, which a proxy adds;
 //! - **Host checked**: the `Host` header must be the very interface address
 //!   the connection arrived on ([`crate::web::guard_host`] without names), so a
 //!   DNS-rebinding page cannot reach it under another name;
+//! - **its own cookie**: the session cookie has a different name from the
+//!   HTTPS listener's, so a cookie set by one is never read by the other;
+//! - **bounded**: a cap on open connections (overall and per peer) and a
+//!   header read timeout;
 //! - **party scope only**: it serves the web UI files and the party guest API
 //!   ([`scope`]). Pairing redeems party codes only; every other request
 //!   needs a party guest session. Bearer tokens, owner and paired-device
@@ -28,25 +35,46 @@ use axum::{
 };
 use hyper_util::{rt::TokioIo, service::TowerToHyperService};
 use serde_json::json;
-use std::{net::IpAddr, time::Duration};
+use std::{
+    collections::HashMap,
+    net::IpAddr,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 use tokio::{net::TcpListener, sync::watch};
+
+/// Open connections at once on the plain listener, and per peer.
+const MAX_CONNECTIONS: usize = 128;
+const MAX_CONNECTIONS_PER_PEER: usize = 16;
+/// A client has this long to send a request head (slowloris).
+const HEADER_READ_TIMEOUT: Duration = Duration::from_secs(10);
+/// Headers a reverse proxy or tunnel adds; a request with one did not come
+/// straight from a guest's phone.
+const PROXY_HEADERS: &[&str] = &[
+    "forwarded",
+    "x-forwarded-for",
+    "x-forwarded-host",
+    "x-forwarded-proto",
+    "x-forwarded-port",
+    "x-forwarded-server",
+    "x-real-ip",
+    "via",
+];
 
 /// First port tried for the plain listener (the HTTPS one is 8787).
 pub const DEFAULT_PLAIN_PORT: u16 = 8788;
 
 /// "Local network" for the plain listener: private, link-local and
-/// unique-local addresses, and loopback (the same machine). Public
-/// addresses, and the Tailscale CGNAT range, are not.
+/// unique-local addresses. Loopback (a local proxy or tunnel), public
+/// addresses and the Tailscale CGNAT range are not.
 pub fn is_private_peer(ip: IpAddr) -> bool {
     match ip {
-        IpAddr::V4(v4) => v4.is_loopback() || v4.is_private() || v4.is_link_local(),
+        IpAddr::V4(v4) => v4.is_private() || v4.is_link_local(),
         IpAddr::V6(v6) => {
             if let Some(v4) = v6.to_ipv4_mapped() {
                 return is_private_peer(IpAddr::V4(v4));
             }
-            v6.is_loopback()
-                || (v6.segments()[0] & 0xfe00) == 0xfc00
-                || (v6.segments()[0] & 0xffc0) == 0xfe80
+            (v6.segments()[0] & 0xfe00) == 0xfc00 || (v6.segments()[0] & 0xffc0) == 0xfe80
         }
     }
 }
@@ -96,6 +124,31 @@ fn classify(method: &Method, path: &str) -> Access {
     }
 }
 
+/// Make the plain listener's own session cookie ([`crate::web::PLAIN_COOKIE`])
+/// the only one the handlers see, under the usual name. The HTTPS listener's
+/// cookie, which a browser also sends to this host, is dropped.
+fn own_cookie(headers: &mut axum::http::HeaderMap) {
+    let mut kept = Vec::new();
+    for value in headers.get_all(header::COOKIE) {
+        let Ok(text) = value.to_str() else { continue };
+        for pair in text.split(';') {
+            let pair = pair.trim();
+            match pair.split_once('=') {
+                Some((name, value)) if name == crate::web::PLAIN_COOKIE => {
+                    kept.push(format!("{}={value}", crate::web::COOKIE))
+                }
+                _ => {}
+            }
+        }
+    }
+    headers.remove(header::COOKIE);
+    if !kept.is_empty() {
+        if let Ok(value) = header::HeaderValue::from_str(&kept.join("; ")) {
+            headers.insert(header::COOKIE, value);
+        }
+    }
+}
+
 /// Fence `app` to the party guest scope (see the module docs). The caller
 /// layers the host check around the result.
 pub(crate) fn scope(app: Router, remote: RemoteState) -> Router {
@@ -103,6 +156,18 @@ pub(crate) fn scope(app: Router, remote: RemoteState) -> Router {
         move |request: Request, next: Next| {
             let remote = remote.clone();
             async move {
+                let mut request = request;
+                if PROXY_HEADERS
+                    .iter()
+                    .any(|name| request.headers().contains_key(*name))
+                {
+                    return refuse(
+                        StatusCode::FORBIDDEN,
+                        "PLAIN_HTTP_SCOPE",
+                        "proxied requests are not accepted over plain HTTP",
+                    );
+                }
+                own_cookie(request.headers_mut());
                 let headers = request.headers();
                 // Tokens sent in the clear would be sniffable: never accepted.
                 if headers.contains_key(header::AUTHORIZATION) {
@@ -141,6 +206,42 @@ pub(crate) fn scope(app: Router, remote: RemoteState) -> Router {
     ))
 }
 
+/// One open connection of a peer, released on drop.
+struct PeerSlot {
+    peers: Arc<Mutex<HashMap<IpAddr, usize>>>,
+    ip: IpAddr,
+}
+
+impl PeerSlot {
+    fn take(peers: &Arc<Mutex<HashMap<IpAddr, usize>>>, ip: IpAddr, open: usize) -> Option<Self> {
+        if open >= MAX_CONNECTIONS {
+            return None;
+        }
+        let mut map = peers.lock().unwrap_or_else(|e| e.into_inner());
+        let count = map.entry(ip).or_default();
+        if *count >= MAX_CONNECTIONS_PER_PEER {
+            return None;
+        }
+        *count += 1;
+        Some(Self {
+            peers: peers.clone(),
+            ip,
+        })
+    }
+}
+
+impl Drop for PeerSlot {
+    fn drop(&mut self) {
+        let mut map = self.peers.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(count) = map.get_mut(&self.ip) {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                map.remove(&self.ip);
+            }
+        }
+    }
+}
+
 /// Accept plain-HTTP connections until `stop` turns true.
 pub(crate) async fn serve(
     listener: TcpListener,
@@ -149,6 +250,7 @@ pub(crate) async fn serve(
     lan_only: bool,
 ) {
     let mut connections = tokio::task::JoinSet::new();
+    let per_peer: Arc<Mutex<HashMap<IpAddr, usize>>> = Default::default();
     loop {
         tokio::select! {
             accepted = listener.accept() => {
@@ -159,18 +261,25 @@ pub(crate) async fn serve(
                 if lan_only && !is_private_peer(peer.ip()) {
                     continue;
                 }
+                while connections.try_join_next().is_some() {}
+                // Over the cap the connection is dropped, not queued.
+                let Some(slot) = PeerSlot::take(&per_peer, peer.ip(), connections.len()) else {
+                    continue;
+                };
                 let Ok(local) = tcp.local_addr() else { continue };
                 let app = app
                     .clone()
                     .layer(axum::Extension(crate::web::LocalIp(local.ip())))
                     .layer(axum::Extension(crate::web::PeerAddr(peer.ip())));
                 connections.spawn(async move {
+                    let _slot = slot;
                     let connection = hyper::server::conn::http1::Builder::new()
+                        .timer(hyper_util::rt::TokioTimer::new())
+                        .header_read_timeout(HEADER_READ_TIMEOUT)
                         .serve_connection(TokioIo::new(tcp), TowerToHyperService::new(app))
                         .with_upgrades();
                     let _ = connection.await;
                 });
-                while connections.try_join_next().is_some() {}
             }
             _ = async { let _ = stop.wait_for(|stopped| *stopped).await; } => break,
         }
@@ -220,16 +329,17 @@ mod tests {
             "10.0.0.2",
             "172.16.5.5",
             "169.254.1.1",
-            "127.0.0.1",
             "fd00::5",
             "fe80::1",
-            "::1",
             "::ffff:192.168.1.4",
         ] {
             assert!(is_private_peer(ok.parse().unwrap()), "{ok}");
         }
         for bad in [
             "8.8.8.8",
+            "127.0.0.1",
+            "::1",
+            "::ffff:127.0.0.1",
             "100.100.1.1",
             "172.32.0.1",
             "2001:db8::1",
@@ -262,6 +372,44 @@ mod tests {
         ] {
             assert_eq!(classify(never.0, never.1), Access::Never, "{}", never.1);
         }
+    }
+
+    #[test]
+    fn only_the_plain_cookie_survives_and_is_renamed() {
+        let mut headers = axum::http::HeaderMap::new();
+        headers.append(
+            header::COOKIE,
+            "burrata_session=https-token; a=b; burrata_party=plain-token"
+                .parse()
+                .unwrap(),
+        );
+        own_cookie(&mut headers);
+        assert_eq!(
+            crate::web::session_cookie(&headers).as_deref(),
+            Some("plain-token")
+        );
+        let mut headers = axum::http::HeaderMap::new();
+        headers.append(
+            header::COOKIE,
+            "burrata_session=https-token".parse().unwrap(),
+        );
+        own_cookie(&mut headers);
+        assert!(crate::web::session_cookie(&headers).is_none());
+    }
+
+    #[test]
+    fn connections_are_capped_per_peer_and_released() {
+        let peers: Arc<Mutex<HashMap<IpAddr, usize>>> = Default::default();
+        let a: IpAddr = "192.168.1.5".parse().unwrap();
+        let b: IpAddr = "192.168.1.6".parse().unwrap();
+        let held: Vec<_> = (0..MAX_CONNECTIONS_PER_PEER)
+            .map(|_| PeerSlot::take(&peers, a, 0).expect("under the cap"))
+            .collect();
+        assert!(PeerSlot::take(&peers, a, 0).is_none());
+        assert!(PeerSlot::take(&peers, b, 0).is_some());
+        assert!(PeerSlot::take(&peers, b, MAX_CONNECTIONS).is_none());
+        drop(held);
+        assert!(PeerSlot::take(&peers, a, 0).is_some());
     }
 
     #[tokio::test]

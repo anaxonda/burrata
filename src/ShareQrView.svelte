@@ -2,7 +2,7 @@
   import { untrack } from "svelte";
   import { call, capabilities } from "./lib/api";
   import { errorText, partyTool, type PartyHostState } from "./lib/party";
-  import { remaining, type ShareInvite, type ShareStatus } from "./lib/network-share";
+  import { remaining, shortFingerprint, type ShareInvite, type ShareStatus } from "./lib/network-share";
 
   /** `owner`: pair a device (one QR and one number). `party`: the party's guest link. */
   let { role = "owner", onclose }: { role?: "owner" | "party"; onclose: () => void } = $props();
@@ -15,6 +15,8 @@
   let plainLink = $state(false);
   let plainEnabled = $state(true);
   let trusted = $state(false);
+  /** Why guests get no plain-HTTP link although it is switched on. */
+  let plainReason = $state("");
   let closed = false;
   let pending = false;
 
@@ -45,6 +47,7 @@
         };
         plainEnabled = link.plainHttpEnabled === true;
         trusted = link.browserTrusted === true;
+        plainReason = typeof link.plainHttpReason === "string" ? link.plainHttpReason : "";
       } else {
         if (initialize) {
           const status = await call<ShareStatus>("get_network_share", {});
@@ -107,10 +110,15 @@
     </div>
     {#if role === "owner"}<p class="share-qr-code-text"><strong data-testid="share-code">{invite.display}</strong></p>{/if}
     {#if role === "party"}<p class="share-qr-url" data-testid="share-link">{invite.link}</p>{/if}
+    {#if role === "owner" && invite.fingerprint}
+      <p class="share-qr-fp" data-testid="share-fingerprint">Certificate <code>{shortFingerprint(invite.fingerprint)}</code>. If a browser warns about the certificate, continue only when it shows this fingerprint.</p>
+    {/if}
     {#if role === "owner"}<p class="share-qr-expiry">{expired ? "This code has expired." : `Works once, expires in ${left}`}</p>{/if}
     {#if expired}<button type="button" disabled={busy} onclick={() => void create()}>Make a new code</button>{/if}
     {#if role === "party" && plainLink}
       <p class="share-qr-note" data-testid="plain-http-note">Guest links use plain HTTP on your local network.</p>
+    {:else if role === "party" && plainReason && !trusted}
+      <p class="share-qr-note" data-testid="plain-http-note">{plainReason.charAt(0).toUpperCase()}{plainReason.slice(1)}. Guest links use HTTPS.</p>
     {:else if role === "party" && canToggle && !plainEnabled && !trusted}
       <p class="share-qr-note" data-testid="plain-http-note">Guest links use HTTPS; guests' phones will warn about the certificate.</p>
     {/if}
@@ -133,6 +141,7 @@
   .share-qr-code-text strong { font-size: 1.8rem; letter-spacing: 0.15em; }
   .share-qr-url { max-width: 90vw; word-break: break-all; opacity: 0.8; font-family: monospace; }
   .share-qr-note { font-size: 0.85rem; opacity: 0.8; margin: 0; }
+  .share-qr-fp { font-size: 0.85rem; opacity: 0.8; margin: 0; max-width: 32rem; }
   .share-qr-plain { font-size: 0.85rem; opacity: 0.8; }
   .share-qr-error { color: #ff8a80; }
 </style>

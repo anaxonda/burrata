@@ -45,7 +45,9 @@ pub struct EmbeddedConfig {
     pub chain: chain::ChainConfig,
     pub ui_assets: Option<Arc<dyn UiAssets>>,
     pub ui_dir: Option<PathBuf>,
-    /// Accept only LAN/tailnet peers (default true; tests turn it off).
+    /// Accept only LAN/tailnet peers (default true; tests turn it off). The
+    /// plain-HTTP listener is stricter and never takes loopback peers unless
+    /// this is off (a local proxy or tunnel would arrive from loopback).
     pub lan_only: bool,
     /// When `port` is busy, try up to this many following ports (0: only
     /// `port`, and a conflict is an error). The bound port is reported by
@@ -238,7 +240,22 @@ struct Inner {
     bus: Arc<EventBus>,
     remote: RemoteState,
     bind_ip: IpAddr,
+    identity: Arc<tls::TlsIdentity>,
     plain: tokio::sync::Mutex<Plain>,
+    /// What the status shows about the plain listener (readable without the
+    /// async lock that serialises changes).
+    plain_status: std::sync::Mutex<PlainStatus>,
+}
+
+/// The plain listener as the status reports it.
+#[derive(Default, Clone)]
+struct PlainStatus {
+    /// The port it listens on, while it runs.
+    port: Option<u16>,
+    /// Why it could not start (bind failure).
+    error: Option<String>,
+    /// Why it runs without a guest link, or does not run.
+    note: Option<String>,
 }
 
 /// The running plain-HTTP party listener, when there is one.
@@ -251,21 +268,34 @@ struct Plain {
 
 impl Inner {
     /// The address guests use for the plain listener: this machine's LAN
-    /// address (a bare host name does not resolve on phones).
-    fn plain_url(&self, addr: SocketAddr) -> String {
+    /// address (a bare host name does not resolve on phones). Never loopback
+    /// or the unspecified address: no phone can open those, so there is then
+    /// no plain link at all.
+    fn plain_host(&self) -> Option<IpAddr> {
         let ip = if self.bind_ip.is_unspecified() {
-            chain::primary_lan_ip().unwrap_or(IpAddr::from([127, 0, 0, 1]))
+            chain::primary_lan_ip()?
         } else {
             self.bind_ip
         };
+        // `lan_only == false` is the test setting that also serves loopback
+        // peers; only then is a loopback link meaningful.
+        (!ip.is_unspecified() && (!self.lan_only || !ip.is_loopback())).then_some(ip)
+    }
+
+    fn plain_url(ip: IpAddr, addr: SocketAddr) -> String {
         match ip {
             IpAddr::V6(v6) => format!("http://[{v6}]:{}", addr.port()),
             IpAddr::V4(v4) => format!("http://{v4}:{}", addr.port()),
         }
     }
 
-    async fn stop_plain(&self) {
-        let mut plain = self.plain.lock().await;
+    fn set_plain_status(&self, status: PlainStatus) {
+        self.web
+            .set_plain_note(status.error.clone().or_else(|| status.note.clone()));
+        *self.plain_status.lock().unwrap_or_else(|e| e.into_inner()) = status;
+    }
+
+    async fn stop_locked(&self, plain: &mut Plain) {
         self.web.set_plain_url(None);
         plain.addr = None;
         if let Some(stop) = plain.stop.take() {
@@ -274,19 +304,51 @@ impl Inner {
         if let Some(task) = plain.task.take() {
             let _ = task.await;
         }
+        self.set_plain_status(PlainStatus::default());
+    }
+
+    async fn stop_plain(&self) {
+        let mut plain = self.plain.lock().await;
+        self.stop_locked(&mut plain).await;
     }
 
     /// Start (or restart) the plain listener, or stop it. Returns its port.
+    /// One call at a time: the whole change happens under the lock, so two
+    /// concurrent calls can never leave a listener running that nothing owns.
     async fn set_plain_http(&self, enabled: bool, preferred: u16) -> Result<Option<u16>, String> {
-        self.stop_plain().await;
+        let mut plain = self.plain.lock().await;
+        self.stop_locked(&mut plain).await;
         if !enabled {
             return Ok(None);
         }
-        let listener = plain_http::bind_searching(self.bind_ip, preferred, 50, Some(self.port))
-            .await
-            .map_err(|error| format!("cannot open the guest link listener: {error}"))?;
+        let host = self.plain_host();
+        if host.is_none() && self.bind_ip.is_unspecified() {
+            // Nothing a phone could open: do not listen at all.
+            self.set_plain_status(PlainStatus {
+                note: Some(
+                    "no local network address was found, so there is no plain-HTTP guest link; party links use HTTPS"
+                        .into(),
+                ),
+                ..Default::default()
+            });
+            return Ok(None);
+        }
+        let listener =
+            match plain_http::bind_searching(self.bind_ip, preferred, 50, Some(self.port)).await {
+                Ok(listener) => listener,
+                Err(error) => {
+                    let message = format!("cannot open the guest link listener: {error}");
+                    self.set_plain_status(PlainStatus {
+                        error: Some(message.clone()),
+                        ..Default::default()
+                    });
+                    return Err(message);
+                }
+            };
         let addr = listener.local_addr().map_err(|error| error.to_string())?;
         let (stop_tx, stop_rx) = watch::channel(false);
+        // Its own RemoteState view of the same devices; the session cookie
+        // is a different one (see [`plain_http::scope`]).
         let app = remote_http::router_with_shutdown(
             self.bus.clone(),
             self.remote.clone(),
@@ -297,11 +359,18 @@ impl Inner {
         let app = plain_http::scope(app, self.remote.clone());
         let app = web::guard_host(app, addr, None);
         let task = tokio::spawn(plain_http::serve(listener, app, stop_rx, self.lan_only));
-        let mut plain = self.plain.lock().await;
         plain.addr = Some(addr);
         plain.stop = Some(stop_tx);
         plain.task = Some(task);
-        self.web.set_plain_url(Some(self.plain_url(addr)));
+        self.web
+            .set_plain_url(host.map(|ip| Self::plain_url(ip, addr)));
+        self.set_plain_status(PlainStatus {
+            port: Some(addr.port()),
+            error: None,
+            note: host.is_none().then(|| {
+                "listening on this machine only, so there is no plain-HTTP guest link".to_owned()
+            }),
+        });
         Ok(Some(addr.port()))
     }
 }
@@ -327,6 +396,18 @@ impl ShareControl for Inner {
             })
             .collect();
         let connected = clients.iter().filter(|c| c["connected"] == true).count();
+        struct PlainView {
+            url: Option<String>,
+            status: PlainStatus,
+        }
+        let plain = PlainView {
+            url: self.web.plain_url(),
+            status: self
+                .plain_status
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone(),
+        };
         json!({
             "running": true,
             "port": self.port,
@@ -343,9 +424,15 @@ impl ShareControl for Inner {
             },
             "lanOnly": self.lan_only,
             "plainHttp": {
-                "enabled": self.web.plain_url().is_some(),
-                "url": self.web.plain_url(),
-                "port": self.web.plain_url().and_then(|url| url::Url::parse(&url).ok()).and_then(|url| url.port()),
+                // `enabled`: guests are given a plain link (it is running and
+                // has an address phones can open).
+                "enabled": plain.url.is_some(),
+                "running": plain.status.port.is_some(),
+                "url": plain.url,
+                "port": plain.status.port,
+                // A bind failure, or why there is no plain link.
+                "error": plain.status.error,
+                "reason": plain.status.note,
             },
             "guestOpenUntil": self.web.invites.guest_expiry(),
             "guestOpen": self.web.invites.guest_open(std::time::Instant::now()),
@@ -361,6 +448,25 @@ impl ShareControl for Inner {
     }
 
     fn invite(&self, request: InviteRequest) -> Result<Value, String> {
+        self.invite_inner(request)
+    }
+}
+
+impl Inner {
+    /// The fingerprint of the certificate served to a client that opens `base`.
+    fn served_fingerprint(&self, base: Option<&str>) -> String {
+        let host = base
+            .and_then(|base| url::Url::parse(base).ok())
+            .and_then(|url| {
+                url.host_str()
+                    .map(|host| host.trim_matches(['[', ']']).to_owned())
+            });
+        // An IP address carries no SNI: the pinned certificate.
+        let sni = host.filter(|host| host.parse::<IpAddr>().is_err());
+        self.identity.served_fingerprint(sni.as_deref())
+    }
+
+    fn invite_inner(&self, request: InviteRequest) -> Result<Value, String> {
         // A remote device may not mint an owner invitation that would confer
         // more authority than it holds (a Control device paired before
         // remote management was enabled must not obtain a Manage owner).
@@ -392,8 +498,11 @@ impl ShareControl for Inner {
         // One link for browsers and the Burrata apps: a browser opens the web
         // UI and pairs; an app reads the code and the certificate fingerprint
         // it must pin (`fp`) from the same link.
+        // `fp` is the certificate the link's own address serves: the
+        // browser-trusted chain's for its names, else the pinned one.
+        let served_fp = self.served_fingerprint(base.as_deref());
         let fragment = match request.role {
-            Role::Owner => format!("pair={code}&fp=SHA256:{}", self.fingerprint),
+            Role::Owner => format!("pair={code}&fp=SHA256:{served_fp}"),
             Role::Guest | Role::Party => format!("pair={code}"),
         };
         let link = base.as_ref().map(|base| format!("{base}/#{fragment}"));
@@ -420,7 +529,7 @@ impl ShareControl for Inner {
             "link": link,
             "links": base.iter().map(|url| format!("{url}/#{fragment}")).collect::<Vec<_>>(),
             "appLink": app_link,
-            "fingerprint": format!("SHA256:{}", self.fingerprint),
+            "fingerprint": format!("SHA256:{served_fp}"),
             "qrSvg": qr,
             "appQrSvg": app_qr,
             "setup": self.web.setup(),
@@ -672,12 +781,15 @@ pub async fn start_embedded(
         bus: bus_for_plain,
         remote: remote_for_plain,
         bind_ip: config.bind_ip,
+        identity: identity.clone(),
         plain: Default::default(),
+        plain_status: Default::default(),
     });
     let _ = service.share.set(inner.clone());
     if config.plain_http {
         // A guest-link listener that cannot start must not stop sharing:
-        // party links fall back to HTTPS.
+        // party links fall back to HTTPS. The failure is kept in the status
+        // (`plainHttp.error`) for the host to see.
         let _ = inner.set_plain_http(true, config.plain_port).await;
     }
     Ok(EmbeddedHost {

@@ -20,7 +20,17 @@ export interface ShareStatus {
   portChosen?: boolean;
   /** Party guest links over plain HTTP on the local network are switched on. */
   plainHttpEnabled?: boolean;
-  plainHttp?: { enabled?: boolean; url?: string | null; port?: number | null };
+  plainHttp?: {
+    /** Guests are given a plain-HTTP link (running, with an address phones can open). */
+    enabled?: boolean;
+    running?: boolean;
+    url?: string | null;
+    port?: number | null;
+    /** The guest listener could not start (for example every port was busy). */
+    error?: string | null;
+    /** Why it runs without a guest link (no local network address). */
+    reason?: string | null;
+  };
   url?: string | null;
   urls?: string[];
   fingerprint?: string;
@@ -71,6 +81,25 @@ export function shareStatusLine(status: ShareStatus): string | null {
     default:
       return null;
   }
+}
+
+/**
+ * A plain-HTTP guest link that was asked for but cannot be given, and why;
+ * null when it works or was not asked for. Party links then use HTTPS.
+ */
+export function plainHttpLine(status: ShareStatus): string | null {
+  if (!status.running || status.plainHttpEnabled === false) return null;
+  const plain = status.plainHttp;
+  if (plain?.error) return `${plain.error}. Guest links use HTTPS.`;
+  if (plain?.enabled === false && plain.reason) return `${plain.reason.charAt(0).toUpperCase()}${plain.reason.slice(1)}.`;
+  return null;
+}
+
+/** The first bytes of a certificate fingerprint ("SHA256:AB:CD:..."), for comparing by eye. */
+export function shortFingerprint(fingerprint: string | undefined | null): string {
+  const hex = (fingerprint ?? "").replace(/^SHA256:/i, "");
+  const parts = hex.split(":").filter(Boolean);
+  return parts.length > 6 ? `${parts.slice(0, 6).join(":")}…` : parts.join(":");
 }
 
 export type ShareIndicatorState = "off" | "sharing" | "party";

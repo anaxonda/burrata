@@ -64,6 +64,36 @@ pub fn is_guest_tool(name: &str) -> bool {
     GUEST_TOOLS.contains(&name)
 }
 
+/// Everything a party guest may call besides the library reads of
+/// [`LIBRARY_READ_TOOLS`] (which the host's `shareLibrary` setting gates): the
+/// party tools, the playback state, and searching and browsing online
+/// catalogs. This is an allow-list: a tool not named here (or in
+/// [`LIBRARY_READ_TOOLS`]) is refused to party guests, so a new tool is denied
+/// until someone decides. The `party_guest_policy` test pins the whole set.
+pub const PARTY_GUEST_TOOLS: &[&str] = &[
+    "get_artist_discography",
+    "get_artist_top_tracks",
+    "get_capabilities",
+    "get_party_state",
+    "get_playback_snapshot",
+    "get_remote_album_tracks",
+    "get_remote_artist",
+    "get_remote_track",
+    "party_add_to_queue",
+    "party_vote_skip",
+    "playback_state",
+    "search_albums",
+    "search_artists",
+    "search_tracks",
+];
+
+/// Whether a party guest may call `spec` at all (before the sharing check of
+/// [`check_library_access`]).
+pub fn party_guest_allows(spec: &burrata_service::CommandSpec) -> bool {
+    PARTY_GUEST_TOOLS.contains(&spec.name.as_str())
+        || (is_library_read_tool(&spec.name) && crate::remote::guest_allows(spec))
+}
+
 /// Read tools that expose the host's own library (tracks, albums, artists in
 /// it, playlists, favourites). A party guest may call them only while the host
 /// shares the library (`shareLibrary`); by default guests search online only.
@@ -116,6 +146,17 @@ pub fn check_library_access(
         ));
     }
     Ok(())
+}
+
+/// Whether a party guest may stream (or get a signed link for) `track_id`: a
+/// track in the party queue, or any track while the host shares the library.
+/// Everything else in the host's library stays unreachable by id.
+pub fn guest_may_stream(ctx: &ServiceCtx, track_id: &str) -> bool {
+    current_settings(ctx).share_library
+        || ctx
+            .playback
+            .as_ref()
+            .is_some_and(|playback| playback.queue_contains_track(track_id))
 }
 
 /// The party settings as the gate needs them (the stored ones, else defaults).
@@ -687,6 +728,8 @@ impl Party {
             // The guest listener is running (a trusted certificate may still
             // be preferred for the link) / the certificate needs no trust step.
             "plainHttpEnabled": web.plain_url().is_some(),
+            // Why guests get no plain link although it was asked for.
+            "plainHttpReason": web.plain_note(),
             "browserTrusted": web.setup()["state"] == "ready",
             "links": base.iter().map(|url| format!("{url}/#party={}", active.code)).collect::<Vec<_>>(),
             "qrSvg": qr,

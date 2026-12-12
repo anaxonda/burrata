@@ -20,7 +20,7 @@ vi.mock("./lib/api", () => ({
 import NetworkShareSettings from "./NetworkShareSettings.svelte";
 import ShareIndicator from "./ShareIndicator.svelte";
 import ShareQrView from "./ShareQrView.svelte";
-import { indicatorLabel, indicatorState, remaining } from "./lib/network-share";
+import { indicatorLabel, indicatorState, plainHttpLine, remaining, shortFingerprint } from "./lib/network-share";
 
 let destroy: (() => void) | undefined;
 afterEach(() => { destroy?.(); destroy = undefined; document.body.innerHTML = ""; calls.length = 0; caps = { tauri: true }; });
@@ -45,6 +45,14 @@ describe("share status helpers", () => {
     expect(indicatorState({ ...running, party: true })).toBe("party");
     expect(indicatorLabel(running)).toBe("Sharing on network · 2 connected");
     expect(indicatorLabel({ ...running, party: true })).toBe("Party mode on · 2 connected");
+  });
+  it("shortens a fingerprint and explains a missing plain-HTTP link", () => {
+    expect(shortFingerprint("SHA256:AB:CD:EF:01:23:45:67:89")).toBe("AB:CD:EF:01:23:45…");
+    expect(shortFingerprint("SHA256:AB:CD")).toBe("AB:CD");
+    expect(plainHttpLine(running)).toBeNull();
+    expect(plainHttpLine({ ...running, plainHttp: { enabled: false, error: "cannot open the guest link listener: in use" } })).toContain("Guest links use HTTPS");
+    expect(plainHttpLine({ ...running, plainHttp: { enabled: false, reason: "no local network address was found" } })).toBe("No local network address was found.");
+    expect(plainHttpLine({ ...running, plainHttpEnabled: false, plainHttp: { enabled: false, error: "x" } })).toBeNull();
   });
   it("counts down to expiry", () => {
     expect(remaining(1000, 0)).toBe("16:40");
@@ -218,6 +226,12 @@ describe("ShareQrView pair and party", () => {
     expect(target.textContent).not.toContain("#pair=");
     expect(calls.find((c) => c.command === "create_share_invite")!.args).toEqual({ role: "owner" });
   });
+  it("shows the short certificate fingerprint next to the pairing code", async () => {
+    handlers = { get_network_share: () => running, create_share_invite: () => ({ ...invitation, fingerprint: "SHA256:AB:CD:EF:01:23:45:67:89" }) };
+    const target = render(ShareQrView, props);
+    await settle();
+    expect(target.querySelector("[data-testid=share-fingerprint] code")!.textContent).toBe("AB:CD:EF:01:23:45…");
+  });
   it("does not issue on failed initialization or after a delayed read outlives the dialog", async () => {
     handlers = { get_network_share: () => { throw new Error("Unavailable"); } };
     const target = render(ShareQrView, props);
@@ -267,6 +281,15 @@ describe("ShareQrView pair and party", () => {
     expect(calls.find((c) => c.command === "set_network_share")!.args).toEqual({ enabled: true, plainHttp: false });
     expect(target.querySelector("[data-testid=share-link]")!.textContent).toMatch(/^https:/);
     expect(target.querySelector("[data-testid=plain-http-note]")!.textContent).toContain("HTTPS");
+  });
+  it("says why there is no plain-HTTP guest link (no local network address)", async () => {
+    caps = { tauri: true };
+    handlers = {
+      get_party: () => ({ active: true, link: { ...link, url: "https://host.local:8787", link: "https://host.local:8787/#party=ABCDEFGH", plainHttp: false, plainHttpEnabled: false, plainHttpReason: "no local network address was found" } }),
+    };
+    const target = render(ShareQrView, { role: "party", onclose: () => {} });
+    await settle();
+    expect(target.querySelector("[data-testid=plain-http-note]")!.textContent).toBe("No local network address was found. Guest links use HTTPS.");
   });
   it("shows no plain-HTTP note when a trusted certificate gives HTTPS links", async () => {
     caps = { tauri: true };

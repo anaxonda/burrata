@@ -529,6 +529,726 @@ async fn a_busy_port_moves_the_server_to_the_next_free_one() {
     host.stop().await;
 }
 
+/// A raw HTTP exchange (for request forms a client library would normalise):
+/// the response status line and the whole text.
+async fn raw(addr: std::net::SocketAddr, request: &str) -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+    stream.write_all(request.as_bytes()).await.unwrap();
+    let mut out = Vec::new();
+    let _ = tokio::time::timeout(Duration::from_secs(5), stream.read_to_end(&mut out)).await;
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn status_of(response: &str) -> u16 {
+    response
+        .split_whitespace()
+        .nth(1)
+        .and_then(|code| code.parse().ok())
+        .unwrap_or(0)
+}
+
+async fn start_party(host: &EmbeddedHost, https: &Client, owner: &str, settings: Value) -> String {
+    let started = call(https, host, owner, "party_start", settings).await;
+    result(&started)["link"]["code"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+async fn post_json(
+    http: &Client,
+    base: &str,
+    path: &str,
+    cookie: &str,
+    body: Value,
+) -> (u16, Value) {
+    let response = http
+        .post(format!("{base}{path}"))
+        .header("x-burrata-request", "1")
+        .header("origin", base)
+        .header("cookie", cookie)
+        .json(&body)
+        .send()
+        .await
+        .unwrap();
+    let status = response.status().as_u16();
+    (status, response.json().await.unwrap_or(Value::Null))
+}
+
+/// F1: a party guest may sign and stream only tracks in the party queue,
+/// unless the host shares the library; on both listeners.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_party_guest_signs_and_streams_only_queued_tracks() {
+    let source_dir = tempfile::tempdir().unwrap();
+    let share_dir = tempfile::tempdir().unwrap();
+    let source = host_services(source_dir.path()).await;
+    let ids: Vec<String> = ["q1", "q2"]
+        .iter()
+        .map(|name| seed(&source, source_dir.path(), name, false))
+        .collect();
+    let host = share(&source, share_dir.path()).await.unwrap();
+    wait_for_tls(&host).await;
+    let https = client(share_dir.path());
+    let owner = owner_token(&host, &https).await;
+    let plain = plain_base(&host).await;
+    let code = start_party(
+        &host,
+        &https,
+        &owner,
+        json!({"autoStart": false, "rateLimitSeconds": 1, "queueLimit": 3, "shareLibrary": false}),
+    )
+    .await;
+
+    // The same guest rules on both listeners.
+    let guest = Guest::new(plain.clone());
+    let (status, body, plain_cookie) = guest.join(&code, "Ann").await;
+    assert_eq!(status, 200, "{body}");
+    let https_base = base(&host);
+    let joined = https
+        .post(format!("{https_base}/v1/web/pair"))
+        .header("x-burrata-request", "1")
+        .header("origin", &https_base)
+        .json(&json!({"code": code, "name": "Bo", "client": "client-https-0001"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(joined.status(), 200);
+    let https_cookie = joined.headers()["set-cookie"]
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_owned();
+    assert!(
+        https_cookie.starts_with("burrata_session="),
+        "{https_cookie}"
+    );
+    assert!(plain_cookie.starts_with("burrata_party="), "{plain_cookie}");
+
+    let sign = |http: &Client, base: String, cookie: String, id: String| {
+        let http = http.clone();
+        async move {
+            post_json(
+                &http,
+                &base,
+                "/v1/stream/sign",
+                &cookie,
+                json!({"trackId": id}),
+            )
+            .await
+        }
+    };
+    // Not queued: refused, by session and by id.
+    let (status, body) = sign(
+        &guest.http,
+        plain.clone(),
+        plain_cookie.clone(),
+        ids[0].clone(),
+    )
+    .await;
+    assert_eq!(status, 403, "{body}");
+    assert_eq!(body["error"]["code"], "TOKEN_SCOPE_DENIED");
+    let (status, _) = sign(
+        &https,
+        https_base.clone(),
+        https_cookie.clone(),
+        ids[0].clone(),
+    )
+    .await;
+    assert_eq!(status, 403);
+    for (http, base, cookie) in [
+        (&guest.http, plain.clone(), plain_cookie.clone()),
+        (&https, https_base.clone(), https_cookie.clone()),
+    ] {
+        let direct = http
+            .get(format!("{base}/v1/stream/{}", ids[0]))
+            .header("origin", &base)
+            .header("cookie", &cookie)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(direct.status(), 403, "{base}");
+    }
+
+    // Queued: signing works and the stream is not refused by the party rule.
+    let (added, reply) = guest
+        .call(
+            &plain_cookie,
+            "party_add_to_queue",
+            json!({"trackId": ids[0]}),
+        )
+        .await;
+    assert_eq!(added, 200, "{reply}");
+    for (http, base, cookie) in [
+        (&guest.http, plain.clone(), plain_cookie.clone()),
+        (&https, https_base.clone(), https_cookie.clone()),
+    ] {
+        let (status, body) = post_json(
+            http,
+            &base,
+            "/v1/stream/sign",
+            &cookie,
+            json!({"trackId": ids[0]}),
+        )
+        .await;
+        assert_eq!(status, 200, "{base}: {body}");
+        let direct = http
+            .get(format!("{base}/v1/stream/{}", ids[0]))
+            .header("origin", &base)
+            .header("cookie", &cookie)
+            .send()
+            .await
+            .unwrap();
+        assert!(
+            ![401, 403].contains(&direct.status().as_u16()),
+            "{base}: {}",
+            direct.status()
+        );
+        // The second track is still not in the queue.
+        let (status, _) = post_json(
+            http,
+            &base,
+            "/v1/stream/sign",
+            &cookie,
+            json!({"trackId": ids[1]}),
+        )
+        .await;
+        assert_eq!(status, 403, "{base}");
+    }
+    // A downloadable link is refused for the unqueued track too (HTTPS only).
+    let download = https
+        .get(format!("{https_base}/v1/stream/{}/download", ids[1]))
+        .header("origin", &https_base)
+        .header("cookie", &https_cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(download.status(), 403);
+
+    // The host shares the library: any track may be signed and streamed.
+    let shared = call(
+        &https,
+        &host,
+        &owner,
+        "set_party_settings",
+        json!({"shareLibrary": true}),
+    )
+    .await;
+    result(&shared);
+    let (status, body) = sign(
+        &guest.http,
+        plain.clone(),
+        plain_cookie.clone(),
+        ids[1].clone(),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    let direct = guest
+        .http
+        .get(format!("{plain}/v1/stream/{}", ids[1]))
+        .header("origin", &plain)
+        .header("cookie", &plain_cookie)
+        .send()
+        .await
+        .unwrap();
+    assert!(![401, 403].contains(&direct.status().as_u16()));
+    // The owner is never limited by the queue.
+    let owner_stream = https
+        .get(format!("{https_base}/v1/stream/{}", ids[1]))
+        .bearer_auth(&owner)
+        .send()
+        .await
+        .unwrap();
+    assert!(![401, 403].contains(&owner_stream.status().as_u16()));
+    host.stop().await;
+}
+
+/// F2 + cookie names: a flood of wrong party codes on the plain listener
+/// locks only that listener, with Retry-After; owner pairing over HTTPS works.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_flood_on_the_plain_listener_does_not_lock_owner_pairing() {
+    let source_dir = tempfile::tempdir().unwrap();
+    let share_dir = tempfile::tempdir().unwrap();
+    let source = host_services(source_dir.path()).await;
+    let host = share(&source, share_dir.path()).await.unwrap();
+    wait_for_tls(&host).await;
+    let https = client(share_dir.path());
+    let plain = plain_base(&host).await;
+    let guest = Guest::new(plain.clone());
+    let mut locked = None;
+    for _ in 0..12 {
+        let response = guest
+            .http
+            .post(format!("{plain}/v1/web/pair"))
+            .header("x-burrata-request", "1")
+            .header("origin", &plain)
+            .json(&json!({"code": "ZZZZ2222"}))
+            .send()
+            .await
+            .unwrap();
+        if response.status() == 429 {
+            locked = Some(response);
+            break;
+        }
+    }
+    let locked = locked.expect("the plain listener locks after repeated wrong codes");
+    let wait: u64 = locked.headers()["retry-after"]
+        .to_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!((1..=60).contains(&wait), "{wait}");
+    assert_eq!(
+        locked.json::<Value>().await.unwrap()["error"]["code"],
+        "PAIRING_LOCKED"
+    );
+    // The same peer pairs the owner over HTTPS (device pairing and browser).
+    let token = owner_token(&host, &https).await;
+    assert!(token.starts_with("brt_") || !token.is_empty());
+    let invite = host
+        .invite(InviteRequest {
+            role: Role::Owner,
+            ttl: None,
+            network_wide: None,
+        })
+        .unwrap();
+    let https_base = base(&host);
+    let paired = https
+        .post(format!("{https_base}/v1/web/pair"))
+        .header("x-burrata-request", "1")
+        .header("origin", &https_base)
+        .json(&json!({"code": invite["code"], "name": "browser"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(paired.status(), 200);
+    host.stop().await;
+}
+
+/// Cookies never cross between the listeners, and an owner session is no
+/// party session even when renamed.
+#[tokio::test(flavor = "multi_thread")]
+async fn each_listener_ignores_the_other_listeners_cookie() {
+    let source_dir = tempfile::tempdir().unwrap();
+    let share_dir = tempfile::tempdir().unwrap();
+    let source = host_services(source_dir.path()).await;
+    let host = share(&source, share_dir.path()).await.unwrap();
+    wait_for_tls(&host).await;
+    let https = client(share_dir.path());
+    let owner = owner_token(&host, &https).await;
+    let plain = plain_base(&host).await;
+    let https_base = base(&host);
+    let code = start_party(&host, &https, &owner, json!({"autoStart": false})).await;
+    let guest = Guest::new(plain.clone());
+    let (_, _, party_cookie) = guest.join(&code, "Ann").await;
+    assert!(party_cookie.starts_with("burrata_party="));
+    let party_token = party_cookie.trim_start_matches("burrata_party=").to_owned();
+
+    // An owner browser session (cookie from HTTPS pairing).
+    let invite = host
+        .invite(InviteRequest {
+            role: Role::Owner,
+            ttl: None,
+            network_wide: None,
+        })
+        .unwrap();
+    let paired = https
+        .post(format!("{https_base}/v1/web/pair"))
+        .header("x-burrata-request", "1")
+        .header("origin", &https_base)
+        .json(&json!({"code": invite["code"], "name": "browser"}))
+        .send()
+        .await
+        .unwrap();
+    let owner_cookie = paired.headers()["set-cookie"]
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_owned();
+    assert!(owner_cookie.starts_with("burrata_session="));
+    let owner_token_value = owner_cookie
+        .trim_start_matches("burrata_session=")
+        .to_owned();
+
+    // HTTPS cookie on the plain listener: not seen at all (401, no session).
+    let (status, _) = guest
+        .call(&owner_cookie, "get_party_state", json!({}))
+        .await;
+    assert_eq!(status, 401);
+    // The owner token smuggled under the plain cookie name: a session, but
+    // not a party guest's, so 403 PLAIN_HTTP_SCOPE.
+    let (status, body) = guest
+        .call(
+            &format!("burrata_party={owner_token_value}"),
+            "get_party_state",
+            json!({}),
+        )
+        .await;
+    assert_eq!(status, 403, "{body}");
+    assert_eq!(body["error"]["code"], "PLAIN_HTTP_SCOPE");
+    // Both cookies together: the HTTPS one is dropped, the plain one used.
+    let (status, _) = guest
+        .call(
+            &format!("{owner_cookie}; {party_cookie}"),
+            "get_party_state",
+            json!({}),
+        )
+        .await;
+    assert_eq!(status, 200);
+    // The plain cookie on HTTPS: not seen (401).
+    let (status, _) = post_json(
+        &https,
+        &https_base,
+        "/v1/call",
+        &format!("burrata_party={party_token}"),
+        json!({"name": "get_party_state", "arguments": {}}),
+    )
+    .await;
+    assert_eq!(status, 401);
+    host.stop().await;
+}
+
+/// Events over plain HTTP are for party guests only.
+#[tokio::test(flavor = "multi_thread")]
+async fn events_over_plain_http_are_limited_to_party_guests() {
+    let source_dir = tempfile::tempdir().unwrap();
+    let share_dir = tempfile::tempdir().unwrap();
+    let source = host_services(source_dir.path()).await;
+    let host = share(&source, share_dir.path()).await.unwrap();
+    wait_for_tls(&host).await;
+    let https = client(share_dir.path());
+    let owner = owner_token(&host, &https).await;
+    let plain = plain_base(&host).await;
+    let code = start_party(&host, &https, &owner, json!({"autoStart": false})).await;
+    let guest = Guest::new(plain.clone());
+    let (_, _, cookie) = guest.join(&code, "Ann").await;
+    let events = |cookie: String, origin: String, path: &'static str| {
+        let http = guest.http.clone();
+        let url = format!("{plain}{path}");
+        async move {
+            http.get(url)
+                .header("cookie", cookie)
+                .header("origin", origin)
+                .send()
+                .await
+                .unwrap()
+                .status()
+                .as_u16()
+        }
+    };
+    // No session: 401; an owner token under the party cookie name: 403.
+    assert_eq!(
+        events(String::new(), plain.clone(), "/v1/events").await,
+        401
+    );
+    assert_eq!(
+        events(
+            format!("burrata_party={owner}"),
+            plain.clone(),
+            "/v1/events"
+        )
+        .await,
+        403
+    );
+    // A party guest gets the stream; a foreign Origin does not.
+    assert_eq!(
+        events(cookie.clone(), plain.clone(), "/v1/events").await,
+        200
+    );
+    let foreign = events(cookie.clone(), "http://evil.example".into(), "/v1/events").await;
+    assert!(foreign == 401 || foreign == 403, "{foreign}");
+    // The WebSocket route needs the same session.
+    let upgrade = |cookie: &str| {
+        format!(
+            "GET /v1/events/ws HTTP/1.1\r\nHost: {}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nOrigin: {plain}\r\nCookie: {cookie}\r\n\r\n",
+            plain.trim_start_matches("http://")
+        )
+    };
+    let addr = host.plain_addr().await.unwrap();
+    assert_eq!(status_of(&raw(addr, &upgrade("")).await), 401);
+    assert_eq!(
+        status_of(&raw(addr, &upgrade(&format!("burrata_party={owner}"))).await),
+        403
+    );
+    assert_eq!(status_of(&raw(addr, &upgrade(&cookie)).await), 101);
+    host.stop().await;
+}
+
+/// F4: loopback peers and proxied requests are refused; nothing advertises a
+/// loopback link.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_production_plain_listener_refuses_loopback_and_proxied_requests() {
+    let source_dir = tempfile::tempdir().unwrap();
+    let share_dir = tempfile::tempdir().unwrap();
+    let source = host_services(source_dir.path()).await;
+    // Production peer rule: a client on this very machine is dropped.
+    let mut strict = config(share_dir.path());
+    strict.lan_only = true;
+    let host = start_embedded(source.service.ctx.clone(), source.bus.clone(), strict)
+        .await
+        .unwrap();
+    let addr = host.plain_addr().await.expect("the listener runs");
+    let attempt = Client::new()
+        .get(format!("http://127.0.0.1:{}/", addr.port()))
+        .send()
+        .await;
+    assert!(attempt.is_err(), "a loopback peer must be refused");
+    // No loopback address is ever offered to guests: no plain link, and why.
+    let status = host.status();
+    assert_eq!(status["plainHttp"]["enabled"], false, "{status}");
+    assert!(status["plainHttp"]["url"].is_null());
+    assert!(
+        status["plainHttp"]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("no plain-HTTP guest link"),
+        "{status}"
+    );
+    host.stop().await;
+
+    // Forwarding headers: refused, whatever the peer.
+    let share_dir = tempfile::tempdir().unwrap();
+    let host = share(&source, share_dir.path()).await.unwrap();
+    let plain = plain_base(&host).await;
+    let http = Client::new();
+    for (name, value) in [
+        ("x-forwarded-for", "203.0.113.9"),
+        ("x-forwarded-host", "party.example"),
+        ("x-forwarded-proto", "https"),
+        ("forwarded", "for=203.0.113.9"),
+        ("x-real-ip", "203.0.113.9"),
+        ("via", "1.1 proxy"),
+    ] {
+        let response = http
+            .get(format!("{plain}/"))
+            .header(name, value)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 403, "{name}");
+        assert_eq!(
+            response.json::<Value>().await.unwrap()["error"]["code"],
+            "PLAIN_HTTP_SCOPE"
+        );
+    }
+    assert_eq!(
+        http.get(format!("{plain}/")).send().await.unwrap().status(),
+        200
+    );
+    host.stop().await;
+}
+
+/// Host header forms and odd request lines on the plain listener.
+#[tokio::test(flavor = "multi_thread")]
+async fn odd_hosts_paths_and_methods_reach_nothing() {
+    let source_dir = tempfile::tempdir().unwrap();
+    let share_dir = tempfile::tempdir().unwrap();
+    let source = host_services(source_dir.path()).await;
+    let host = share(&source, share_dir.path()).await.unwrap();
+    wait_for_tls(&host).await;
+    let https = client(share_dir.path());
+    let owner = owner_token(&host, &https).await;
+    let code = start_party(&host, &https, &owner, json!({"autoStart": false})).await;
+    let addr = host.plain_addr().await.unwrap();
+    let port = addr.port();
+    let plain = format!("http://127.0.0.1:{port}");
+    let guest = Guest::new(plain.clone());
+    let (_, _, cookie) = guest.join(&code, "Ann").await;
+
+    // Host forms: IPv6 literal, IPv4-mapped IPv6, duplicate, absolute-form mismatch.
+    let get = |host_lines: &str, target: &str| {
+        format!("GET {target} HTTP/1.1\r\n{host_lines}Connection: close\r\n\r\n")
+    };
+    for (label, request) in [
+        ("ipv6 literal", get(&format!("Host: [::1]:{port}\r\n"), "/")),
+        (
+            "ipv4-mapped",
+            get(&format!("Host: [::ffff:127.0.0.1]:{port}\r\n"), "/"),
+        ),
+        (
+            "duplicate host",
+            get(
+                &format!("Host: 127.0.0.1:{port}\r\nHost: 127.0.0.1:{port}\r\n"),
+                "/",
+            ),
+        ),
+        (
+            "absolute form for another authority",
+            get(
+                &format!("Host: 127.0.0.1:{port}\r\n"),
+                &format!("http://evil.example:{port}/"),
+            ),
+        ),
+        ("no host", get("", "/")),
+    ] {
+        let response = raw(addr, &request).await;
+        let status = status_of(&response);
+        assert!(
+            [400, 421].contains(&status),
+            "{label}: {}",
+            response.lines().next().unwrap_or_default()
+        );
+    }
+    // Forwarded-for style data never changes the rate-limit key: the header
+    // is refused outright.
+    let ok_host = format!("Host: 127.0.0.1:{port}\r\n");
+
+    // Methods: only GET/HEAD for pages, POST for the API.
+    for method in ["OPTIONS", "TRACE", "PUT", "DELETE", "PATCH", "CONNECT"] {
+        let response = raw(
+            addr,
+            &format!("{method} /v1/call HTTP/1.1\r\n{ok_host}Cookie: {cookie}\r\nConnection: close\r\n\r\n"),
+        )
+        .await;
+        let status = status_of(&response);
+        assert!(
+            [400, 403, 405].contains(&status),
+            "{method}: {}",
+            response.lines().next().unwrap_or_default()
+        );
+    }
+    let head = raw(
+        addr,
+        &format!(
+            "HEAD /v1/call HTTP/1.1\r\n{ok_host}Cookie: {cookie}\r\nConnection: close\r\n\r\n"
+        ),
+    )
+    .await;
+    assert_eq!(status_of(&head), 403);
+
+    // Odd paths never reach the API, even with a valid party session: a
+    // POST is refused, a GET gets the page or nothing, never tool data.
+    for path in [
+        "//v1/call",
+        "/v1//call",
+        "/v1/call/",
+        "/V1/call",
+        "/%76%31/call",
+        "/v1/%63all",
+        "/v1/../v1/call",
+        "/./v1/call",
+        "/v1/call?x=1#frag",
+        "/automation//call",
+    ] {
+        let body = r#"{"name":"get_party_state","arguments":{}}"#;
+        let post = raw(
+            addr,
+            &format!(
+                "POST {path} HTTP/1.1\r\n{ok_host}Cookie: {cookie}\r\nX-Burrata-Request: 1\r\nOrigin: {plain}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            ),
+        )
+        .await;
+        let status = status_of(&post);
+        // `/v1/call?x=1` is the real route with a query; every other form is refused.
+        if path.starts_with("/v1/call?") {
+            assert_eq!(status, 200, "{path}");
+            continue;
+        }
+        assert!(
+            [301, 308, 400, 403, 404, 405].contains(&status),
+            "POST {path}: {}",
+            post.lines().next().unwrap_or_default()
+        );
+        assert!(
+            !post.contains("\"active\""),
+            "POST {path} reached the tool: {post}"
+        );
+        let page = raw(
+            addr,
+            &format!(
+                "GET {path} HTTP/1.1\r\n{ok_host}Cookie: {cookie}\r\nConnection: close\r\n\r\n"
+            ),
+        )
+        .await;
+        assert!(!page.contains("\"tools\""), "GET {path}: {page}");
+        assert!(!page.contains("\"active\""), "GET {path}: {page}");
+    }
+    host.stop().await;
+}
+
+/// F7: concurrent changes leave exactly one listener; a bind failure is
+/// reported in the status and leaves HTTPS sharing up.
+#[tokio::test(flavor = "multi_thread")]
+async fn plain_listener_changes_are_serialised_and_failures_are_reported() {
+    let source_dir = tempfile::tempdir().unwrap();
+    let share_dir = tempfile::tempdir().unwrap();
+    let source = host_services(source_dir.path()).await;
+    let host = share(&source, share_dir.path()).await.unwrap();
+    let (first, second) = tokio::join!(host.set_plain_http(true, 0), host.set_plain_http(true, 0));
+    let ports = [first.unwrap().unwrap(), second.unwrap().unwrap()];
+    let current = host.plain_addr().await.unwrap().port();
+    assert!(ports.contains(&current));
+    for port in ports.into_iter().filter(|port| *port != current) {
+        assert!(
+            tokio::net::TcpStream::connect(("127.0.0.1", port))
+                .await
+                .is_err(),
+            "port {port} was leaked by a concurrent change"
+        );
+    }
+    host.stop().await;
+
+    // Every port in the search range busy: the share still runs.
+    let (_blockers, start) = 'search: {
+        for _ in 0..40 {
+            let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let start = probe.local_addr().unwrap().port();
+            let mut held = vec![probe];
+            let mut ok = true;
+            for port in start + 1..=start + 50 {
+                match std::net::TcpListener::bind(("127.0.0.1", port)) {
+                    Ok(listener) => held.push(listener),
+                    Err(_) => {
+                        ok = false;
+                        break;
+                    }
+                }
+            }
+            if ok {
+                break 'search (held, start);
+            }
+        }
+        panic!("could not reserve a port range");
+    };
+    let share_dir = tempfile::tempdir().unwrap();
+    let mut busy = config(share_dir.path());
+    busy.plain_port = start;
+    let host = start_embedded(source.service.ctx.clone(), source.bus.clone(), busy)
+        .await
+        .unwrap();
+    let status = host.status();
+    assert_eq!(status["running"], true);
+    assert_eq!(status["plainHttp"]["enabled"], false, "{status}");
+    assert_eq!(status["plainHttp"]["running"], false);
+    assert!(
+        status["plainHttp"]["error"]
+            .as_str()
+            .unwrap()
+            .contains("cannot open the guest link listener"),
+        "{status}"
+    );
+    wait_for_tls(&host).await;
+    let https = client(share_dir.path());
+    let owner = owner_token(&host, &https).await;
+    let started = call(&https, &host, &owner, "party_start", json!({})).await;
+    let link = &result(&started)["link"];
+    assert_eq!(link["plainHttp"], false);
+    assert!(
+        link["link"].as_str().unwrap().starts_with("https://"),
+        "{link}"
+    );
+    assert!(link["plainHttpReason"]
+        .as_str()
+        .unwrap()
+        .contains("cannot open the guest link listener"));
+    host.stop().await;
+}
+
 /// Manual end-to-end helper (not part of the normal run): serves the built web
 /// UI on the embedded server with a party running, writes the guest link and
 /// addresses to `$BURRATA_E2E_OUT`, and stays up until `$BURRATA_E2E_OUT.stop`

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { call } from "./lib/api";
-  import { PORT_CHOICES, shareStatusLine, type ShareStatus } from "./lib/network-share";
+  import { PORT_CHOICES, plainHttpLine, shareStatusLine, type ShareStatus } from "./lib/network-share";
   import ShareQrView from "./ShareQrView.svelte";
 
   /** Refresh period while the section is open (the certificate finishes preparing in the background). */
@@ -18,6 +18,7 @@
   const message = (failure: unknown, fallback: string) =>
     typeof failure === "string" ? failure : failure instanceof Error ? failure.message : fallback;
   const line = $derived(shareStatusLine(status));
+  const plainLine = $derived(plainHttpLine(status));
   const canPair = $derived(status.running && status.tls?.state !== "pending");
 
   function syncChoice(next: ShareStatus): void {
@@ -112,6 +113,8 @@
   {:else if !status.running && status.enabled && status.error}
     <p class="settings-error" role="alert">Could not start: {status.error}</p>
   {/if}
+  {#if status.running && status.error && !error && status.error !== status.plainHttp?.error}<p class="settings-error" role="alert" data-testid="share-warning">{status.error}</p>{/if}
+  {#if plainLine}<p class="settings-error" role="alert" data-testid="plain-http-problem">{plainLine}</p>{/if}
   <details class="network-share-advanced" data-testid="share-advanced">
     <summary>Advanced</summary>
     <div class="setting-row">

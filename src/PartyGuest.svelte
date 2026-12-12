@@ -19,6 +19,11 @@
   /** Confirmations ("Added ...") fade after a few seconds; errors stay until the next action. */
   const NOTICE_SECONDS = 4;
   let noticeTimer: ReturnType<typeof setTimeout> | undefined;
+  /** An error stays until the next action: a pending "Added" timer must not wipe it. */
+  function fail(text: string): void {
+    clearTimeout(noticeTimer);
+    notice = text;
+  }
   function flash(text: string): void {
     notice = text;
     clearTimeout(noticeTimer);
@@ -40,7 +45,7 @@
       fetchedAt = Date.now();
       now = fetchedAt;
     } catch (failure) {
-      notice = errorText(failure, "Lost contact with the party.");
+      fail(errorText(failure, "Lost contact with the party."));
     }
   }
 
@@ -69,8 +74,8 @@
       const library = shared
         ? partyTool<{ items: PartyTrack[] }>("search_library", { query: text, limit: 20 }).then((r) => merge(r.items))
         : Promise.resolve();
-      await library.catch((failure) => { notice = errorText(failure, "Search failed."); });
-      await online.catch((failure) => { if (!shared) notice = errorText(failure, "Search failed."); });
+      await library.catch((failure) => { fail(errorText(failure, "Search failed.")); });
+      await online.catch((failure) => { if (!shared) fail(errorText(failure, "Search failed.")); });
       searched = true;
     } finally {
       searching = false;
@@ -84,7 +89,7 @@
       await partyTool("party_add_to_queue", { trackId: track.id, ...(playNext ? { playNext: true } : {}) });
       flash(`Added ${track.title ?? "track"}`);
     } catch (failure) {
-      notice = errorText(failure, "Could not add that track.");
+      fail(errorText(failure, "Could not add that track."));
     } finally {
       busy = false;
       await refresh();
@@ -98,7 +103,7 @@
       const outcome = await partyTool<{ skipped: boolean }>("party_vote_skip");
       flash(outcome.skipped ? "Skipped" : "Vote counted");
     } catch (failure) {
-      notice = errorText(failure, "Could not vote.");
+      fail(errorText(failure, "Could not vote."));
     } finally {
       busy = false;
       await refresh();

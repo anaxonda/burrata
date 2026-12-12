@@ -144,6 +144,39 @@ describe("PartyGuest", () => {
     expect(target.querySelectorAll("[data-testid=party-results] li:first-child button").length).toBe(2);
   });
 
+  it("an error after an Added toast is not wiped by the toast's timer", async () => {
+    vi.useFakeTimers();
+    try {
+      let voteFails = false;
+      handlers = {
+        get_party_state: () => base,
+        search_library: () => ({ items: [track("a", "Found")] }),
+        search_tracks: () => ({ items: [] }),
+        party_add_to_queue: () => ({ added: true }),
+        party_vote_skip: () => { if (voteFails) throw new Error("The host stopped skipping"); return { skipped: false, votes: 2, needed: 3 }; },
+      };
+      const target = render();
+      await vi.advanceTimersByTimeAsync(10);
+      const input = target.querySelector<HTMLInputElement>("[data-testid=party-search]")!;
+      input.value = "found";
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      target.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+      await vi.advanceTimersByTimeAsync(10);
+      target.querySelector<HTMLButtonElement>("[data-testid=party-results] button")!.click();
+      await vi.advanceTimersByTimeAsync(10);
+      expect(target.querySelector("[data-testid=party-notice]")!.textContent).toBe("Added Found");
+      // A later failure replaces the toast and survives the old timer.
+      voteFails = true;
+      target.querySelector<HTMLButtonElement>("[data-testid=party-skip]")!.click();
+      await vi.advanceTimersByTimeAsync(10);
+      expect(target.querySelector("[data-testid=party-notice]")!.textContent).toContain("stopped skipping");
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(target.querySelector("[data-testid=party-notice]")!.textContent).toContain("stopped skipping");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("votes to skip and shows server errors from the limits", async () => {
     handlers = {
       get_party_state: () => base,
