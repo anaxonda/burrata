@@ -311,7 +311,7 @@ export const DESKTOP_ONLY_BY_REASON: Readonly<Record<string, readonly string[]>>
     "set_disposition", "verify_spotify_album_membership",
   ],
   "called through partyTool(), which reaches the tools directly on the web": [
-    "get_party", "party_block_guest", "party_end", "party_remove_queue_item", "party_start", "set_party_settings",
+    "get_party", "party_block_guest", "party_end", "party_start", "set_party_settings",
   ],
 });
 

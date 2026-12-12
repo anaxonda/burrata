@@ -12380,6 +12380,7 @@ describe("native playback frontend", () => {
     expect(document.querySelector<HTMLButtonElement>(".play-button")?.getAttribute("aria-busy")).toBe("true");
     mocks.call.mockClear();
     const seek=document.querySelector<HTMLInputElement>('[aria-label="Playback position"]')!;
+    seek.dispatchEvent(new Event("pointerdown", { bubbles: true }));
     seek.value="7";seek.dispatchEvent(new Event("input",{bubbles:true}));
     expect(mocks.call).not.toHaveBeenCalledWith("playback_command",{command:expect.objectContaining({action:"seek",position:7})});
     seek.dispatchEvent(new Event("pointerup",{bubbles:true}));
@@ -12412,6 +12413,7 @@ describe("native playback frontend", () => {
     await settle();
 
     const seek = document.querySelector<HTMLInputElement>('[aria-label="Playback position"]')!;
+    seek.dispatchEvent(new Event("pointerdown", { bubbles: true }));
     seek.value = "90";
     seek.dispatchEvent(new Event("input", { bubbles: true }));
     seek.dispatchEvent(new Event("pointerup", { bubbles: true }));

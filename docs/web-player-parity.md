@@ -11,7 +11,7 @@ In web mode (browser to `burrata-daemon`) the UI runs commands through `src/lib/
 - Answered with an empty result: `cache_asset_artwork`, `cancel_playback_resolution`, `cancel_remote_read`.
 - New registry tools: 3 (`notes_album_summaries` read, guest-denied; `get_library_track_membership` read; `append_playlist_entries` control). Registry after merging party mode: 347 (read 172, control 98, manage 77).
 - Existing lyrics tools (`get_lyrics`, `search_lyric_candidates`, `select_lyric_candidate`, `translate_lyrics`, `export_lyrics`) gained an optional `visibleTrack` argument so a web client can name the track it plays; without it they follow native playback as before. The server ignores any file path or live-detection claim in `visibleTrack` and takes the file from the saved track of that id. Embedding lyrics into a file still needs the track the server plays.
-- Desktop-only, hidden or refused in web mode: **137**; not done (listed with reasons): **68**.
+- Desktop-only, hidden or refused in web mode: **136**; not done (listed with reasons): **68**.
 
 ## Mapped commands
 
@@ -173,9 +173,9 @@ Controls hidden with `supports(...)` in this change: "Show file" / "Show local f
 
 ## Not done
 
-### Called through partyTool(), which reaches the tools directly on the web (6)
+### Called through partyTool(), which reaches the tools directly on the web (5)
 
-`get_party`, `party_block_guest`, `party_end`, `party_remove_queue_item`, `party_start`, `set_party_settings`
+`get_party`, `party_block_guest`, `party_end`, `party_start`, `set_party_settings`
 
 ### Not done: a registry tool exists but its request or result shape differs from the app command (21)
 
