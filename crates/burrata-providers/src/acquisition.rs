@@ -3932,47 +3932,35 @@ impl ChapterSourceCache {
     }
 }
 
-/// Remove `.burrata-staging/<job id>` after a job ends. Best effort: a
-/// leftover only costs disk space and is retried by the next run.
-async fn remove_job_staging(music_directory: &str, job_id: &str) {
-    if music_directory.trim().is_empty()
-        || job_id.is_empty()
-        || !job_id
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-')
-    {
-        return;
-    }
-    let staging = Path::new(music_directory)
-        .join(".burrata-staging")
-        .join(job_id);
-    let _ = tokio::fs::remove_dir_all(staging).await;
+/// Only an attempt's own scratch directory is disposable. Older staging
+/// (including unreceipted transfers) is never swept on retry.
+fn attempt_directory(parent: &Path) -> Result<tempfile::TempDir, String> {
+    burrata_core::safe_copy::directory(parent, true)?;
+    tempfile::Builder::new()
+        .prefix("attempt-")
+        .tempdir_in(parent)
+        .map_err(|_| "Cannot create download staging".into())
 }
 
-/// Whether a failed job keeps its staged Soulseek file: always, except when
-/// the user explicitly cancelled (a host stop is not a user cancel).
-fn keep_staged_after_failure(error: &str, host_stopping: bool, cancel_signalled: bool) -> bool {
-    host_stopping || !(cancel_signalled || error == "Cancelled")
+struct JobStop {
+    signal: watch::Sender<bool>,
+    host: Arc<AtomicBool>,
 }
-
-/// Whether `.burrata-staging/<job id>` holds a staged `source.*` file.
-async fn staged_slskd_file_exists(music_directory: &str, job_id: &str) -> bool {
-    if music_directory.trim().is_empty() || job_id.is_empty() {
-        return false;
-    }
-    let staging = Path::new(music_directory)
-        .join(".burrata-staging")
-        .join(job_id);
-    let Ok(mut entries) = tokio::fs::read_dir(staging).await else {
-        return false;
-    };
-    while let Ok(Some(entry)) = entries.next_entry().await {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if name.starts_with("source.") && !name.ends_with(".receipt") {
-            return true;
+impl JobStop {
+    // Serialized by the active map. Preserve the first accepted reason.
+    fn stop(&self, host: bool) -> Result<(), String> {
+        if *self.signal.borrow() {
+            return if self.host.load(Ordering::SeqCst) != host {
+                Err("Job is already stopping".into())
+            } else {
+                Ok(())
+            };
         }
+        self.host.store(host, Ordering::SeqCst);
+        self.signal
+            .send(true)
+            .map_err(|_| "Job has already stopped".into())
     }
-    false
 }
 
 pub fn safe_audio_extension(path: &Path) -> String {
@@ -8820,7 +8808,7 @@ pub struct Inner {
     remote_playlists: Mutex<Option<Arc<crate::remote_playlists::RemotePlaylistService>>>,
     slskd_searches: Mutex<HashMap<String, SlskdSearchSession>>,
     slskd_completed: Mutex<HashMap<String, (Instant, SlskdSearchPoll)>>,
-    active: Mutex<HashMap<String, watch::Sender<bool>>>,
+    active: Mutex<HashMap<String, JobStop>>,
     /// Set by [`AcquisitionManager::shutdown`]: jobs that stop afterwards are
     /// left `interrupted` (resumable), never `cancelled` or `failed`.
     shutting_down: AtomicBool,
@@ -9122,8 +9110,8 @@ impl AcquisitionManager {
             Err(_) => Vec::new(),
         };
         if let Ok(active) = self.inner.active.lock() {
-            for tx in active.values() {
-                tx.send_replace(true);
+            for stop in active.values() {
+                let _ = stop.stop(true);
             }
         }
         for handle in handles {
@@ -11679,6 +11667,16 @@ impl AcquisitionManager {
         library_write: LibraryWritePermit,
     ) -> Result<DownloadJob, String> {
         let (tx, rx) = idle_cancel();
+        let host = Arc::new(AtomicBool::new(false));
+        // Save and spawn under the same admission lock. No queued row on refusal.
+        let mut workers = self
+            .inner
+            .workers
+            .lock()
+            .map_err(|_| "Queue lock poisoned")?;
+        if workers.0 {
+            return Err("Downloads are stopping".into());
+        }
         {
             let mut active = self
                 .inner
@@ -11706,27 +11704,19 @@ impl AcquisitionManager {
                 }
             }
             self.update(&job)?;
-            active.insert(job.id.clone(), tx);
+            active.insert(
+                job.id.clone(),
+                JobStop {
+                    signal: tx,
+                    host: host.clone(),
+                },
+            );
         }
         let manager = self.clone();
         let work = job.clone();
-        // Register under the same lock shutdown closes, so a worker is either
-        // refused here or seen (and joined) by shutdown.
-        let mut workers = self
-            .inner
-            .workers
-            .lock()
-            .map_err(|_| "Queue lock poisoned")?;
-        if workers.0 {
-            drop(workers);
-            if let Ok(mut active) = self.inner.active.lock() {
-                active.remove(&job.id);
-            }
-            return Err("Downloads are stopping".into());
-        }
         workers.1.retain(|handle| !handle.is_finished());
         workers.1.push(tokio::spawn(async move {
-            manager.work(work, settings, rx, library_write).await;
+            manager.work(work, settings, rx, library_write, host).await;
         }));
         drop(workers);
         Ok(job)
@@ -11753,8 +11743,7 @@ impl AcquisitionManager {
             .map_err(|_| "Queue lock poisoned")?
             .get(job_id)
             .ok_or("Job is not active")?
-            .send(true)
-            .map_err(|_| "Job has already stopped".to_string())
+            .stop(false)
     }
     pub async fn retry(&self, job_id: &str, settings: Settings) -> Result<DownloadJob, String> {
         let library_write = self.inner.store.try_library_write()?;
@@ -11782,7 +11771,15 @@ impl AcquisitionManager {
                 .ok_or("slskd is disabled in Connections")?;
             let client = crate::slskd::SlskdClient::new(&connection.base_url, &connection.api_key)?;
             if let Some(source) = job.candidate.source.as_mut() {
-                client.prepare_retry(source).await?;
+                if !crate::slskd::recover_before_retry(
+                    Path::new(&connection.downloads_path),
+                    &settings.music_directory,
+                    source,
+                )
+                .await?
+                {
+                    client.prepare_retry(source).await?;
+                }
             }
         }
         if job.track.provenance["sourceKind"].as_str() == Some("soulseekFolder") {
@@ -11824,27 +11821,12 @@ impl AcquisitionManager {
         settings: Settings,
         rx: watch::Receiver<bool>,
         _library_write: LibraryWritePermit,
+        host: Arc<AtomicBool>,
     ) {
         let result = self
             .acquire_with_fallback(&mut job, &settings, rx.clone())
             .await
             .and_then(|asset| self.commit_download_result(&job, &asset));
-        // The job's staging directory only holds transfer leftovers once the
-        // job has published or ended; a job waiting for Soulseek keeps it.
-        // A Soulseek file already moved out of slskd's folder into this job's
-        // staging may be the only copy: decide before any cleanup.
-        let stopping = self.inner.shutting_down.load(Ordering::SeqCst);
-        let keep_staged = match &result {
-            Err(e) => {
-                keep_staged_after_failure(e, stopping, *rx.borrow())
-                    && job.candidate.provider == "slskd"
-                    && staged_slskd_file_exists(&settings.music_directory, &job.id).await
-            }
-            Ok(_) => false,
-        };
-        if !matches!(&result, Err(e) if e == "Waiting for Soulseek") && !keep_staged {
-            remove_job_staging(&settings.music_directory, &job.id).await;
-        }
         match result {
             Ok(mut asset) => {
                 let _ = self
@@ -11921,7 +11903,7 @@ impl AcquisitionManager {
             Err(e) => {
                 job.state = if e == "Waiting for Soulseek" {
                     "waiting_for_source"
-                } else if self.inner.shutting_down.load(Ordering::SeqCst) {
+                } else if host.load(Ordering::SeqCst) {
                     // The host is stopping: leave the job resumable, with the
                     // same state and message a crash would leave.
                     job.error = Some(
@@ -12112,16 +12094,6 @@ impl AcquisitionManager {
                 } else {
                     None
                 };
-                let staging = PathBuf::from(&settings.music_directory)
-                    .join(".burrata-staging")
-                    .join(&job.id);
-                match tokio::fs::remove_dir_all(&staging).await {
-                    Ok(()) => {}
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                    Err(error) => {
-                        return Err(format!("Cannot clear failed source staging: {error}"));
-                    }
-                }
                 if let Some(CandidateSource::Soulseek {
                     batch_id,
                     search_id,
@@ -12460,26 +12432,14 @@ impl AcquisitionManager {
         provenance.insert("acquisition".into(), acquisition);
         job.track.provenance = Value::Object(provenance);
         let staging_parent = PathBuf::from(&settings.music_directory).join(".burrata-staging");
-        let owned_verification_staging = if needs_verification {
-            tokio::fs::create_dir_all(&staging_parent)
-                .await
-                .map_err(|error| error.to_string())?;
-            Some(crate::verification_staging::create(
-                &staging_parent,
-                &job.id,
-            )?)
+        burrata_core::safe_copy::directory(&staging_parent, true)?;
+        let scratch = if needs_verification {
+            crate::verification_staging::create(&staging_parent, &job.id)?
         } else {
-            None
+            attempt_directory(&staging_parent)?
         };
-        // Uncertain transfers are never resumed from an unverified previous file.
-        // This owner removes the temporary transfer on every return/drop path.
-        let staging = owned_verification_staging
-            .as_ref()
-            .map(|owned| owned.path().to_owned())
-            .unwrap_or_else(|| staging_parent.join(&job.id));
-        tokio::fs::create_dir_all(&staging)
-            .await
-            .map_err(|e| format!("Cannot create staging directory: {e}"))?;
+        let owned_verification_staging = needs_verification.then_some(&scratch);
+        let staging = scratch.path().to_owned();
         let chapter_source_key = if job.chapter_ids.as_ref().is_some_and(|ids| !ids.is_empty())
             && job.candidate.provider != "slskd"
         {
@@ -12532,15 +12492,23 @@ impl AcquisitionManager {
                 ),
             };
             let client = crate::slskd::SlskdClient::new(&connection.base_url, &connection.api_key)?;
-            crate::slskd::wait_for_batch_file_stoppable(
+            let host = self
+                .inner
+                .active
+                .lock()
+                .map_err(|_| "Queue lock poisoned")?
+                .get(&job.id)
+                .map(|s| s.host.clone())
+                .unwrap_or_default();
+            let retained = crate::slskd::wait_for_batch_file_stoppable(
                 &client,
                 &batch_id,
                 &username,
                 &source,
                 Path::new(&connection.downloads_path),
-                &staging,
+                &crate::slskd::transfer_root(&settings.music_directory),
                 &mut rx,
-                &self.inner.shutting_down,
+                &host,
                 |progress, transfer_id, transfer_state, details| {
                     job.soulseek = Some(details.clone());
                     if let Some(transfer_id) = transfer_id {
@@ -12563,7 +12531,22 @@ impl AcquisitionManager {
                     let _ = self.update(job);
                 },
             )
-            .await?
+            .await?;
+            if *rx.borrow() {
+                return Err("Cancelled".into());
+            }
+            let path = staging.join(retained.file_name().ok_or("Missing transfer name")?);
+            let target = path.clone();
+            tokio::task::spawn_blocking(move || {
+                use burrata_core::safe_copy;
+                if !safe_copy::copy(&retained, &target, &safe_copy::digest(&retained)?)? {
+                    return Err("Processing file already exists".to_string());
+                }
+                Ok(())
+            })
+            .await
+            .map_err(|_| "Processing copy worker stopped")??;
+            path
         } else if let Some(resolved) = bandcamp_audio {
             let (path, bitrate) = transfer_verified_bandcamp_download(
                 &job.track,
@@ -14099,16 +14082,18 @@ pub async fn download_direct(
 #[cfg(test)]
 mod tests {
     #[test]
-    fn a_host_stop_keeps_the_staged_file_but_a_user_cancel_does_not() {
-        // Stop after staging, before processing: the cancel error must not
-        // discard the only copy.
-        assert!(super::keep_staged_after_failure("Cancelled", true, true));
-        assert!(!super::keep_staged_after_failure("Cancelled", false, true));
-        assert!(super::keep_staged_after_failure(
-            "peer went away",
-            false,
-            false
-        ));
+    fn first_accepted_stop_reason_survives_the_other_signal() {
+        for host in [true, false] {
+            let (signal, rx) = idle_cancel();
+            let stop = JobStop {
+                signal,
+                host: Arc::default(),
+            };
+            stop.stop(host).unwrap();
+            assert!(stop.stop(!host).is_err());
+            assert!(*rx.borrow());
+            assert_eq!(stop.host.load(Ordering::SeqCst), host);
+        }
     }
 
     #[tokio::test]
@@ -14140,17 +14125,23 @@ mod tests {
         assert!(finished.load(Ordering::SeqCst));
     }
 
-    #[tokio::test]
-    async fn a_staged_soulseek_file_is_seen_so_a_failed_job_keeps_it() {
+    #[test]
+    fn verification_cancel_and_fallback_keep_prior_transfers() {
         let music = tempfile::tempdir().unwrap();
-        let dir = music.path().join(".burrata-staging").join("job-1");
-        let music_dir = music.path().to_str().unwrap();
-        assert!(!super::staged_slskd_file_exists(music_dir, "job-1").await);
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("partial.tmp"), b"x").unwrap();
-        assert!(!super::staged_slskd_file_exists(music_dir, "job-1").await);
-        std::fs::write(dir.join("source.flac"), b"audio").unwrap();
-        assert!(super::staged_slskd_file_exists(music_dir, "job-1").await);
+        let id = Uuid::new_v4().to_string();
+        let parent = music.path().join(".burrata-staging");
+        let old = parent.join(&id);
+        std::fs::create_dir_all(&old).unwrap();
+        let retained = old.join("source.flac");
+        std::fs::write(&retained, b"audio").unwrap();
+        for dir in [
+            crate::verification_staging::create(&parent, &id).unwrap(),
+            attempt_directory(&parent).unwrap(),
+        ] {
+            std::fs::copy(&retained, dir.path().join("source.flac")).unwrap();
+            drop(dir);
+            assert_eq!(std::fs::read(&retained).unwrap(), b"audio");
+        }
     }
 
     #[tokio::test]
@@ -14328,6 +14319,20 @@ mod tests {
         );
     }
     use super::*;
+
+    #[tokio::test]
+    async fn closed_worker_registry_cannot_leave_a_refused_queued_row(){
+        let directory=tempfile::tempdir().unwrap();
+        let store=Arc::new(crate::test_support::open_store(&directory.path().join("admission.sqlite")).unwrap());
+        let manager=AcquisitionManager::new_for_playback_test(store.clone(),Arc::new(ConnectionManager::new(store.clone())));
+        manager.inner.workers.lock().unwrap().0=true;
+        let job:DownloadJob=serde_json::from_value(serde_json::json!({
+            "id":"refused","track":Track{id:"fixture:refused".into(),..Track::default()},
+            "candidate":Candidate::default(),"state":"queued","progress":0.0,"createdAt":"2026-12-11","outputProfile":"source"
+        })).unwrap();
+        assert!(manager.start(job,Settings::default(),store.try_library_write().unwrap()).await.is_err());
+        assert!(store.list_jobs().unwrap().is_empty());
+    }
 
     #[tokio::test]
     async fn restore_barrier_rejects_download_admission_without_persisting_a_job() {
