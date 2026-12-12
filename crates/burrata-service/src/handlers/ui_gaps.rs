@@ -30,6 +30,7 @@ pub(super) const NAMES: &[&str] = &[
     "save_autotag_settings",
     "remote_playlist_connection_status",
     "resolve_radio_song",
+    "migrate_radio_songs",
 ];
 
 const MAX_ROWS: usize = 200;
@@ -246,6 +247,20 @@ async fn run(ctx: &ServiceCtx, name: &str, a: Value) -> Result<Value, CommandErr
             autotag(ctx)?
                 .save_settings(enabled, fallback)
                 .map_err(failed)
+        }
+        "migrate_radio_songs" => {
+            let _guard = ctx.mutations.lock().await;
+            let (migrated, unresolved) = crate::radio_song::migrate_saved(
+                &ctx.store,
+                &ctx.artists,
+                &ctx.acquisition,
+                &ctx.connections,
+            )
+            .await;
+            if migrated > 0 {
+                ctx.notify_library();
+            }
+            Ok(json!({"migrated": migrated, "needsSource": unresolved}))
         }
         "resolve_radio_song" => {
             let track = super::navigation::listing(&ctx.store, &a)?;

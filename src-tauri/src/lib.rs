@@ -4112,6 +4112,18 @@ async fn poll_search_source(
 ) -> Result<discovery::DiscoveryPage> {
     discovery::poll_search_source(&state.discovery, &search_id, &source_id).await
 }
+/// Migrate saved radio songs to their catalog recordings (the shared service step).
+#[tauri::command]
+async fn migrate_radio_songs(state: State<'_, AppState>) -> Result<serde_json::Value> {
+    let (migrated, unresolved) = burrata_service::radio_song::migrate_saved(
+        &state.store,
+        &state.artists,
+        &state.acquisition,
+        &state.connections,
+    )
+    .await;
+    Ok(serde_json::json!({"migrated": migrated, "needsSource": unresolved}))
+}
 /// Resolve a radio-identified song to its catalog recording (the shared service step the server tool uses).
 #[tauri::command]
 async fn resolve_radio_song(state: State<'_, AppState>, track: Track) -> Result<serde_json::Value> {
@@ -10824,6 +10836,7 @@ pub fn run() {
             list_artist_local_assets_page,
             match_artist_playback_sources,
             resolve_radio_song,
+            migrate_radio_songs,
             list_asset_artist_matches_page,
             list_track_files_for_recordings,
             count_assets,

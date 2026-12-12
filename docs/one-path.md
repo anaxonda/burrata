@@ -423,3 +423,18 @@ Two separate gaps remain and are tracked apart: (1) the open commands above, and
 | `youtube_support_set_auto_update` | shared tool | set_youtube_support_auto_update (adapted) | adapter reshapes arguments or result |
 | `youtube_support_status` | shared tool | get_youtube_support_status (adapted) | adapter reshapes arguments or result |
 | `youtube_support_update` | shared tool | update_youtube_support (adapted) | adapter reshapes arguments or result |
+
+## Design note: host-path commands (local_ownership, filter_owned_for_download, list_assets_for_paths, list_asset_presence_for_paths)
+
+These take absolute paths of the machine running the UI and ask which files the library already owns.
+In web and Android mode the UI's paths are meaningless to the server, and the server must never return host paths.
+
+Decision:
+- Core logic stays in one shared function that takes a set of identifiers and returns ownership, not paths. The desktop commands keep accepting paths and translate them to library asset ids before calling that function.
+- The server tools take `assetIds` or `trackIds` (never paths) and return `{id, owned, assetId}` rows. The HTTP adapter sends ids from the rows the UI already holds; when the UI holds only a path (a desktop folder pick), the feature is desktop-only by nature and is hidden in web and Android.
+- Scope is read; the tools are not guest-allowed; no CacheWrite, so they go in the CLI `PURE_READ_TOOLS` list.
+- Implementation waits on this being agreed with the second agent, who owns downloads and imports; until then these four remain open and are listed under "open" in the ledger.
+
+## Radio songs (shared step)
+
+`crates/burrata-service/src/radio_song.rs` resolves an unverified radio song to one confident catalog recording (MusicBrainz first, Deezer as the no-account fallback), links it back to the radio observation, and `migrate_saved` merges existing saved radio songs into their recordings (favorites and playlists kept). The identity policy is unchanged. Songs that match nothing stay as they are; playing one shows the existing failure notice with "Choose a source". Used on like, save, queue and play in every device; the UI also runs `migrate_radio_songs` once, 30 s after start.

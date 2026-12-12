@@ -3,7 +3,7 @@
 //! before it is saved, liked, queued or played. Every device runs it through the
 //! same function, so a saved radio song has the credits the playback identity
 //! policy needs wherever it was saved. It uses MusicBrainz, which needs no
-//! account; the identity policy itself is unchanged: a recording is adopted only
+//! account, with Deezer (also no account) as the fallback; the identity policy itself is unchanged: a recording is adopted only
 //! when exactly one candidate matches the visible artist, title and (when known)
 //! ISRC, album and length.
 use burrata_core::{matching::normalize, models::Track};
@@ -47,6 +47,11 @@ fn credit_names(track: &Track) -> Vec<String> {
 
 /// The single catalog recording among `rows` that is confidently the radio song, or why none is.
 pub fn pick(radio: &Track, rows: &[Track]) -> Result<Track, String> {
+    pick_from(radio, rows, "musicbrainz")
+}
+
+/// Same policy against one provider's rows (MusicBrainz first, Deezer as the no-account fallback).
+pub fn pick_from(radio: &Track, rows: &[Track], provider: &str) -> Result<Track, String> {
     let wanted_title = normalize(&radio.title);
     let wanted_artist = normalize(&radio.artist);
     let wanted_album = radio
@@ -57,7 +62,7 @@ pub fn pick(radio: &Track, rows: &[Track]) -> Result<Track, String> {
     let mut matches: Vec<&Track> = rows
         .iter()
         .filter(|row| {
-            row.provider == "musicbrainz"
+            row.provider == provider
                 && row.provenance["catalog"]["verified"] == true
                 && normalize(&row.title) == wanted_title
                 && credit_names(row).contains(&wanted_artist)
@@ -148,40 +153,83 @@ pub async fn resolve(
         store.clone(),
         connections.clone(),
     );
-    let query = format!(
-        "artist:\"{}\" AND recording:\"{}\"",
-        radio.artist.replace(['"', '\\'], " "),
-        radio.title.replace(['"', '\\'], " ")
-    );
-    let pages = discovery
-        .async_shared_search(DiscoveryRequest {
-            query,
-            source_ids: vec!["musicbrainz".into()],
-            kinds: vec!["track".into()],
-            cursor: None,
-            limit: Some(25),
-            isrc: None,
-            exact_video_url: false,
-            uploaded: None,
-        })
-        .await;
-    let rows: Vec<Track> = pages
-        .iter()
-        .flat_map(|p| p.results.iter().filter_map(|r| r.track.clone()))
-        .collect();
-    if rows.is_empty() && pages.iter().any(|p| !p.warnings.is_empty()) {
-        return Resolution::Unresolved("The catalog could not be reached".into());
+    let mut last = String::from("No catalog recording matches this song");
+    for (source, query) in [
+        (
+            "musicbrainz",
+            format!(
+                "artist:\"{}\" AND recording:\"{}\"",
+                radio.artist.replace(['"', '\\'], " "),
+                radio.title.replace(['"', '\\'], " ")
+            ),
+        ),
+        ("deezer", format!("{} {}", radio.artist, radio.title)),
+    ] {
+        let pages = discovery
+            .async_shared_search(DiscoveryRequest {
+                query,
+                source_ids: vec![source.into()],
+                kinds: vec!["track".into()],
+                cursor: None,
+                limit: Some(25),
+                isrc: None,
+                exact_video_url: false,
+                uploaded: None,
+            })
+            .await;
+        let rows: Vec<Track> = pages
+            .iter()
+            .flat_map(|p| p.results.iter().filter_map(|r| r.track.clone()))
+            .collect();
+        if rows.is_empty() && pages.iter().any(|p| !p.warnings.is_empty()) {
+            last = "The catalog could not be reached".into();
+            continue;
+        }
+        match pick_from(radio, &rows, source) {
+            Ok(catalog) => {
+                let linked = link_back(radio, catalog);
+                return match store.cache_track(&linked) {
+                    Ok(saved) => Resolution::Resolved(Box::new(saved)),
+                    Err(error) => Resolution::Unresolved(error),
+                };
+            }
+            Err(reason) => last = reason,
+        }
     }
-    match pick(radio, &rows) {
-        Ok(catalog) => {
-            let linked = link_back(radio, catalog);
-            match store.cache_track(&linked) {
-                Ok(saved) => Resolution::Resolved(Box::new(saved)),
-                Err(error) => Resolution::Unresolved(error),
+    Resolution::Unresolved(last)
+}
+
+/// Resolve every saved radio song (library and favorites) and merge it into its catalog recording, keeping
+/// favorites, playlists and shortlist state. Returns (migrated, still unresolved titles).
+pub async fn migrate_saved(
+    store: &Arc<Store>,
+    artists: &Arc<ArtistService>,
+    acquisition: &Arc<AcquisitionManager>,
+    connections: &Arc<ConnectionManager>,
+) -> (usize, Vec<String>) {
+    let mut seen = std::collections::HashSet::new();
+    let mut saved = Vec::new();
+    for view in ["library", "favorites"] {
+        for track in store.list_tracks(view, None).unwrap_or_default() {
+            if needs_resolution(&track) && seen.insert(track.id.clone()) {
+                saved.push(track);
             }
         }
-        Err(reason) => Resolution::Unresolved(reason),
     }
+    let (mut migrated, mut unresolved) = (0, Vec::new());
+    for radio in saved {
+        match resolve(store, artists, acquisition, connections, &radio).await {
+            Resolution::Resolved(catalog)
+                if store
+                    .merge_recordings(&catalog.id, std::slice::from_ref(&radio.id))
+                    .is_ok() =>
+            {
+                migrated += 1
+            }
+            _ => unresolved.push(format!("{} - {}", radio.artist, radio.title)),
+        }
+    }
+    (migrated, unresolved)
 }
 
 /// The JSON a tool returns for a resolution.
@@ -296,6 +344,23 @@ mod tests {
         let mut timed = radio();
         timed.duration_seconds = Some(400.0);
         assert!(pick(&timed, &rows).is_err());
+    }
+
+    #[test]
+    fn deezer_rows_are_matched_by_the_same_policy() {
+        let mut row = recording(
+            "d1",
+            "Thick As Thieves",
+            "Natalie Merchant",
+            "Ophelia",
+            250.0,
+        );
+        row.provider = "deezer".into();
+        assert!(pick(&radio(), std::slice::from_ref(&row)).is_err());
+        assert_eq!(
+            pick_from(&radio(), &[row], "deezer").unwrap().provider_id,
+            "d1"
+        );
     }
 
     #[test]

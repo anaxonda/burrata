@@ -197,6 +197,7 @@ export const PARITY_UI_REQUESTS: Record<string, Record<string, unknown>> = {
   remove_library_entity_save: { id: "artist:1" },
   get_autotag_settings: {},
   save_autotag_settings: { enabled: true, shazamFallback: false },
+  migrate_radio_songs: {},
   remote_playlist_connection_status: { provider: "spotify" },
   get_saved_track_detections: { track },
   resolve_radio_song: { track },

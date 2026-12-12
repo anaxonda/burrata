@@ -59,6 +59,7 @@ export const PARITY_EXACT_TOOLS = [
   "remove_library_entity_save",
   "get_autotag_settings",
   "save_autotag_settings",
+  "migrate_radio_songs",
   "remote_playlist_connection_status",
   "retry_autotag",
   "enrich_import_track",
@@ -198,7 +199,7 @@ export const PARITY_COMMAND_TOOLS: Readonly<Record<string, ToolMapping>> = Objec
   save_library_album: adapted("save_library_album", (a) => ({ entry: a.entry, trackIds: trackIds(a.tracks), expectedCount: a.expectedCount })),
 
   // Detections saved for a recording the app shows (the tool takes the saved track id).
-  get_saved_track_detections: adapted("get_track_detections", (a) => ({ trackId: idOf(a.track) })),
+  get_saved_track_detections: adapted("get_track_detections", (a) => listingRef(a.track)),
 
   // --- autotag and analysis reads: the tools page their lists at 100 and wrap them in `{items}` ---
   get_autotag_jobs: adapted("get_autotag_status", () => ({ limit: MAX_PAGE }), field("items")),

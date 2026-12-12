@@ -9461,6 +9461,8 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
         // A link passed on the command line (OS URL handler) waits in the
         // backend until this listener exists.
         if (!ready || disposed) return;
+        // Saved radio songs are moved to their catalog recordings in the background (same step on every device).
+        if (supports("migrate_radio_songs")) window.setTimeout(() => { if (!disposed) void call("migrate_radio_songs").catch(() => {}); }, 30_000);
         if (supports("take_launch_spotify_link")) void call<string | null>("take_launch_spotify_link").then(url => {
           const link = typeof url === "string" ? parseSpotifyLink(url) : null;
           if (link && !disposed) void openSpotifyLink(link);
