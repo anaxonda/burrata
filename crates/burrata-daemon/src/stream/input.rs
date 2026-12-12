@@ -41,6 +41,7 @@ use url::Url;
 
 const MAX_LIST: usize = 2 * 1024 * 1024;
 const HEAD: usize = 1024;
+const PEEK: usize = 4096;
 const IDLE: Duration = Duration::from_secs(30);
 
 #[derive(Clone)]
@@ -76,13 +77,58 @@ pub(super) struct SpoolLimit {
 
 /// A spooled input; the file and its share of the budget go with it.
 pub(super) struct Spooled {
-    path: tempfile::TempPath,
+    path: TempFile,
     _budget: tokio::sync::OwnedSemaphorePermit,
 }
 
 impl Spooled {
     pub(super) fn path(&self) -> &std::path::Path {
         &self.path
+    }
+}
+
+/// A temp file that is deleted when dropped, on every path. Where the file
+/// cannot be unlinked while another process (a still-exiting FFmpeg) holds it
+/// open (Windows), deletion is retried in the background.
+pub(super) struct TempFile(PathBuf);
+
+impl TempFile {
+    pub(super) fn create(
+        dir: &std::path::Path,
+        prefix: &str,
+        suffix: &str,
+    ) -> std::io::Result<Self> {
+        let (_file, path) = tempfile::Builder::new()
+            .prefix(prefix)
+            .suffix(suffix)
+            .tempfile_in(dir)?
+            .keep()
+            .map_err(|e| e.error)?;
+        Ok(Self(path))
+    }
+}
+
+impl std::ops::Deref for TempFile {
+    type Target = std::path::Path;
+    fn deref(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+
+impl Drop for TempFile {
+    fn drop(&mut self) {
+        if std::fs::remove_file(&self.0).is_ok() || !self.0.exists() {
+            return;
+        }
+        let path = std::mem::take(&mut self.0);
+        let _ = std::thread::Builder::new().spawn(move || {
+            for _ in 0..60 {
+                std::thread::sleep(Duration::from_millis(250));
+                if std::fs::remove_file(&path).is_ok() || !path.exists() {
+                    return;
+                }
+            }
+        });
     }
 }
 
@@ -242,14 +288,66 @@ impl Remote {
             return Ok(Prepared::Live(feed));
         }
         // A source that ignored `Range` can only be read once, front to back.
-        // A conversion that must seek (a start offset, a chapter) spools it.
-        if seek > 0.0 && response.status() == StatusCode::OK {
-            if let (Some(spool), Some(len)) = (spool, response.content_length()) {
-                return Ok(Prepared::Spooled(spool_input(response, len, spool).await?));
+        // A conversion that must seek (a start offset, a chapter) spools it,
+        // and so does an MP4 whose index (`moov`) is not at the front: FFmpeg
+        // seeks to the end for it.
+        let mut response = response;
+        let mut prefix = bytes::Bytes::new();
+        let mut spool_it = seek > 0.0;
+        // Declared length, before any byte is read (it shrinks as the body is).
+        let declared = response.content_length();
+        if response.status() == StatusCode::OK {
+            if let (Some(_), Some(_)) = (spool, declared) {
+                prefix = peek(&mut response).await?;
+                spool_it |= mp4_index_not_first(&prefix);
             }
         }
-        Ok(Prepared::Loopback(serve(self.clone(), response).await?))
+        if spool_it && response.status() == StatusCode::OK {
+            // No spool allowed, no declared length, or over the budget: a
+            // refusal (502), never a half-served conversion.
+            let (Some(spool), Some(len)) = (spool, declared) else {
+                return Err(Refused::Failed);
+            };
+            return Ok(Prepared::Spooled(
+                spool_input(response, prefix, len, spool).await?,
+            ));
+        }
+        Ok(Prepared::Loopback(
+            serve(self.clone(), response, prefix, declared).await?,
+        ))
     }
+}
+
+/// The first bytes of a response (at least `PEEK`, or all of a shorter one).
+async fn peek(response: &mut Response) -> Result<bytes::Bytes, Refused> {
+    let mut head = Vec::new();
+    while head.len() < PEEK {
+        match chunk(response).await? {
+            Some(bytes) => head.extend_from_slice(&bytes),
+            None => break,
+        }
+    }
+    Ok(head.into())
+}
+
+/// An MP4/M4A whose `moov` atom does not come right after `ftyp` (and small
+/// boxes such as `free`): FFmpeg has to seek to find it.
+pub(super) fn mp4_index_not_first(head: &[u8]) -> bool {
+    if head.get(4..8) != Some(b"ftyp") {
+        return false;
+    }
+    let mut at = 0usize;
+    while let Some(entry) = head.get(at..at + 8) {
+        let size = u32::from_be_bytes([entry[0], entry[1], entry[2], entry[3]]) as usize;
+        match &entry[4..8] {
+            b"moov" => return false,
+            b"mdat" => return true,
+            b"ftyp" | b"free" | b"skip" | b"wide" | b"pdin" | b"styp" if size >= 8 => at += size,
+            _ => return true,
+        }
+    }
+    // Undecided within the peeked bytes: assume the index is not first.
+    true
 }
 
 async fn chunk(response: &mut Response) -> Result<Option<bytes::Bytes>, ()> {
@@ -261,6 +359,7 @@ async fn chunk(response: &mut Response) -> Result<Option<bytes::Bytes>, ()> {
 
 async fn spool_input(
     mut response: Response,
+    prefix: bytes::Bytes,
     len: u64,
     spool: &SpoolLimit,
 ) -> Result<Spooled, Refused> {
@@ -273,17 +372,17 @@ async fn spool_input(
         .try_acquire_many_owned((len / 1024 + 1) as u32)
         .map_err(|_| Refused::Failed)?;
     let _ = tokio::fs::create_dir_all(&spool.dir).await;
-    let path = tempfile::Builder::new()
-        .prefix("in-")
-        .tempfile_in(&spool.dir)
-        .map_err(|_| Refused::Failed)?
-        .into_temp_path();
-    let mut file = tokio::fs::File::create(&path)
+    let path = TempFile::create(&spool.dir, "in-", "").map_err(|_| Refused::Failed)?;
+    let mut file = tokio::fs::File::create(&*path)
         .await
         .map_err(|_| Refused::Failed)?;
     let mut head = Vec::new();
     let mut count = 0u64;
-    while let Some(bytes) = chunk(&mut response).await? {
+    let mut next = Some(prefix).filter(|p| !p.is_empty());
+    while let Some(bytes) = match next.take() {
+        Some(bytes) => Some(bytes),
+        None => chunk(&mut response).await?,
+    } {
         count += bytes.len() as u64;
         if count > len {
             return Err(Refused::Failed);
@@ -649,6 +748,8 @@ struct Shared {
     source: Remote,
     token: String,
     first: Mutex<Option<Response>>,
+    /// Bytes already taken from `first` (a sniff); delivered before the rest.
+    prefix: Mutex<Option<bytes::Bytes>>,
     /// The upstream answered the first `Range` with a 206: later ranges can be
     /// requested and checked against `identity`.
     ranges: bool,
@@ -657,7 +758,12 @@ struct Shared {
     local: SocketAddr,
 }
 
-async fn serve(source: Remote, first: Response) -> Result<Loopback, ()> {
+async fn serve(
+    source: Remote,
+    first: Response,
+    prefix: bytes::Bytes,
+    declared: Option<u64>,
+) -> Result<Loopback, ()> {
     let (ranges, total) = if first.status() == StatusCode::PARTIAL_CONTENT {
         let (from, _, total) = bounds(&first)?;
         if from != 0 {
@@ -665,7 +771,7 @@ async fn serve(source: Remote, first: Response) -> Result<Loopback, ()> {
         }
         (true, Some(total))
     } else {
-        (false, first.content_length())
+        (false, declared)
     };
     let token = uuid::Uuid::new_v4().simple().to_string();
     let failed = Arc::new(AtomicBool::new(false));
@@ -680,6 +786,7 @@ async fn serve(source: Remote, first: Response) -> Result<Loopback, ()> {
         token: token.clone(),
         identity: Identity::of(&first, total),
         first: Mutex::new(Some(first)),
+        prefix: Mutex::new(Some(prefix).filter(|p| !p.is_empty())),
         ranges,
         failed: failed.clone(),
     });
@@ -714,17 +821,25 @@ fn empty(status: StatusCode) -> axum::response::Response {
 }
 
 /// The account that owns the TCP connection `client` -> `server` on this
-/// host, from a `/proc/net/tcp` table (IPv4 loopback only).
+/// host, from a `/proc/net/tcp` (IPv4) or `/proc/net/tcp6` (IPv6) table.
 pub(super) fn connection_owner(table: &str, client: SocketAddr, server: SocketAddr) -> Option<u32> {
     let column = |addr: SocketAddr| match addr {
-        SocketAddr::V4(v4) => Some(format!(
+        SocketAddr::V4(v4) => format!(
             "{:08X}:{:04X}",
             u32::from_ne_bytes(v4.ip().octets()),
             v4.port()
-        )),
-        SocketAddr::V6(_) => None,
+        ),
+        SocketAddr::V6(v6) => {
+            let words: String = v6
+                .ip()
+                .octets()
+                .chunks_exact(4)
+                .map(|w| format!("{:08X}", u32::from_ne_bytes([w[0], w[1], w[2], w[3]])))
+                .collect();
+            format!("{words}:{:04X}", v6.port())
+        }
     };
-    let (client, server) = (column(client)?, column(server)?);
+    let (client, server) = (column(client), column(server));
     table.lines().skip(1).find_map(|line| {
         let f: Vec<&str> = line.split_whitespace().collect();
         (f.get(1) == Some(&client.as_str()) && f.get(2) == Some(&server.as_str()))
@@ -735,19 +850,24 @@ pub(super) fn connection_owner(table: &str, client: SocketAddr, server: SocketAd
 
 /// Another local account must not be able to read this conversion's input,
 /// even though the URL is visible in the process list: only a connection
-/// owned by our own account is served. (No such check exists off Linux, where
-/// the token in the URL is the only barrier.)
+/// owned by our own (effective) account is served. Fails closed when the
+/// kernel table cannot be read. (No such check exists off Linux, where the
+/// token in the URL is the only barrier.) Blocking: call from
+/// `spawn_blocking`.
 pub(super) fn same_account(client: SocketAddr, server: SocketAddr) -> bool {
     #[cfg(target_os = "linux")]
     {
-        use std::os::unix::fs::MetadataExt;
-        let (Ok(me), Ok(table)) = (
-            std::fs::metadata("/proc/self"),
-            std::fs::read_to_string("/proc/net/tcp"),
-        ) else {
-            return true;
+        let file = if client.is_ipv4() {
+            "/proc/net/tcp"
+        } else {
+            "/proc/net/tcp6"
         };
-        connection_owner(&table, client, server).is_some_and(|uid| uid == me.uid())
+        let Ok(table) = std::fs::read_to_string(file) else {
+            return false;
+        };
+        // SAFETY: geteuid has no preconditions and cannot fail.
+        let me = unsafe { libc::geteuid() };
+        connection_owner(&table, client, server).is_some_and(|uid| uid == me)
     }
     #[cfg(not(target_os = "linux"))]
     {
@@ -770,7 +890,11 @@ async fn handle(
     if method != Method::GET {
         return empty(StatusCode::METHOD_NOT_ALLOWED);
     }
-    if !same_account(peer, shared.local) {
+    let local = shared.local;
+    if !tokio::task::spawn_blocking(move || same_account(peer, local))
+        .await
+        .unwrap_or(false)
+    {
         return empty(StatusCode::FORBIDDEN);
     }
     let asked = headers.get(header::RANGE).and_then(|v| v.to_str().ok());
@@ -801,6 +925,11 @@ async fn handle(
     } else {
         None
     };
+    let pending = if from == 0 {
+        shared.prefix.lock().unwrap().take()
+    } else {
+        None
+    };
     if current.is_none() && !shared.ranges {
         return empty(StatusCode::RANGE_NOT_SATISFIABLE);
     }
@@ -826,6 +955,7 @@ async fn handle(
         offset: from,
         end: to,
         current,
+        pending,
         got: 0,
         head: (from == 0).then(Vec::new),
         done: false,
@@ -847,6 +977,27 @@ async fn handle(
     builder
         .body(axum::body::Body::from_stream(stream))
         .expect("loopback response")
+}
+
+/// The magic numbers of the audio containers the input whitelist accepts.
+fn audio_magic(head: &[u8]) -> bool {
+    const PREFIXES: [&[u8]; 11] = [
+        b"RIFF",
+        b"RF64",
+        b"ID3",
+        b"fLaC",
+        b"OggS",
+        b"FORM",
+        b"wvpk",
+        b"MAC ",
+        b"ADIF",
+        b"caff",
+        &[0x1A, 0x45, 0xDF, 0xA3],
+    ];
+    PREFIXES.iter().any(|m| head.starts_with(m))
+        || head.get(4..8) == Some(b"ftyp")
+        // MPEG audio / ADTS frame sync.
+        || (head.len() >= 2 && head[0] == 0xFF && head[1] & 0xE0 == 0xE0)
 }
 
 /// Text FFmpeg would read as a playlist or manifest and follow to other URLs.
@@ -876,6 +1027,11 @@ pub(super) fn playlist_like(head: &[u8]) -> bool {
     let printable = |b: u8| matches!(b, 9 | 10 | 13 | 0x20..=0x7e);
     let utf16_mark = (head.starts_with(&[0xFF, 0xFE]) && head.get(3) == Some(&0))
         || (head.starts_with(&[0xFE, 0xFF]) && head.get(2) == Some(&0));
+    // A binary audio container is audio, whatever text its metadata chunks
+    // hold (an iXML or ID3 tag may legitimately contain "<?xml" or "<html").
+    if !utf16_mark && audio_magic(head) {
+        return false;
+    }
     // UTF-16 text, with or without a mark: nearly every pair is one ASCII byte
     // and one NUL. Audio that starts with silence is NUL pairs, not these.
     let pairs = head.len() / 2;
@@ -900,6 +1056,8 @@ struct Body {
     /// Last byte to deliver; `u64::MAX` when the length is unknown.
     end: u64,
     current: Option<Response>,
+    /// Sniffed bytes that precede the rest of `current`.
+    pending: Option<bytes::Bytes>,
     /// Bytes taken from `current`; zero at its end means no progress.
     got: u64,
     /// Held back until the first kilobyte can be classified.
@@ -954,7 +1112,11 @@ impl Body {
                 self.got = 0;
             }
             let response = self.current.as_mut().ok_or(())?;
-            match chunk(response).await? {
+            let next = match self.pending.take() {
+                Some(bytes) => Some(bytes),
+                None => chunk(response).await?,
+            };
+            match next {
                 Some(mut bytes) => {
                     let room = self.end - self.offset;
                     if bytes.len() as u64 > room {

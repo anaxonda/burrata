@@ -759,6 +759,9 @@ fn validate_saved_station(mut station: RadioStation, custom: bool) -> Result<Rad
         station.provider = Some("custom".into());
     } else if !station.id.starts_with("rb:") || !is_uuid(&station.id[3..]) {
         return Err("Radio Browser station UUID is invalid".into());
+    } else {
+        // Custom-ness is server-derived; a client-supplied flag never survives.
+        station.is_custom = false;
     }
     station.homepage_url = station.homepage_url.as_deref().and_then(safe_http_url);
     station.favicon_url = station.favicon_url.as_deref().and_then(safe_http_url);
@@ -979,6 +982,76 @@ async fn probe_station_transport(
     }
     Err("Radio stream exceeded redirect limit".into())
 }
+/// Open a station's live audio body for a short capture, following redirects
+/// only to public destinations (every hop is resolved and vetted here; the
+/// caller feeds the bytes to FFmpeg over a pipe, so FFmpeg never opens the
+/// station URL itself). HLS and playlists are refused.
+pub async fn open_station_stream(url: &str) -> Result<reqwest::Response, String> {
+    let mut current = validate_stream_url(url)?;
+    let mut seen = HashSet::new();
+    for hop in 0..=5 {
+        current = validate_stream_url(current.as_str())?;
+        current.set_fragment(None);
+        if !seen.insert(current.to_string()) {
+            return Err("Radio stream redirect loop".into());
+        }
+        let mut addresses = crate::net_safety::resolve_public_addresses(&current).await?;
+        let port = current
+            .port_or_known_default()
+            .ok_or("Radio stream has no port")?;
+        for address in &mut addresses {
+            address.set_port(port);
+        }
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(Duration::from_secs(3))
+            .resolve_to_addrs(
+                current.host_str().ok_or("Radio stream has no host")?,
+                &addresses,
+            )
+            .build()
+            .map_err(|e| format!("Could not prepare radio transport: {e}"))?;
+        let response = client
+            .get(current.clone())
+            .header("Icy-MetaData", "0")
+            .send()
+            .await
+            .map_err(|e| format!("Radio stream request failed: {e}"))?;
+        if response.status().is_redirection() {
+            if hop == 5 {
+                break;
+            }
+            let location = response
+                .headers()
+                .get(reqwest::header::LOCATION)
+                .and_then(|h| h.to_str().ok())
+                .ok_or("Radio redirect has no valid destination")?;
+            current = current
+                .join(location)
+                .map_err(|_| "Radio redirect destination is invalid")?;
+            continue;
+        }
+        if !response.status().is_success() {
+            return Err(format!(
+                "Radio stream returned HTTP {}",
+                response.status().as_u16()
+            ));
+        }
+        let mime = response
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|h| h.to_str().ok())
+            .unwrap_or_default()
+            .to_owned();
+        if !radio_audio_content_type(&mime) || mime.to_ascii_lowercase().contains("mpegurl") {
+            return Err("Radio stream did not return a plain audio content type".into());
+        }
+        return Ok(response);
+    }
+    Err("Radio stream exceeded redirect limit".into())
+}
+
 fn secure_stream_candidate(original: &url::Url) -> Option<url::Url> {
     if original.scheme() != "http" || original.port().is_some() {
         return None;
@@ -1612,6 +1685,19 @@ mod tests {
             remove_radio_station("rb:missing".into(), &store).unwrap_err(),
             "Radio station was not found"
         );
+    }
+
+    #[test]
+    fn a_forged_is_custom_flag_on_a_catalog_station_is_cleared() {
+        let (_directory, store) = test_store();
+        let station: RadioStation = serde_json::from_value(json!({
+            "id":"rb:550e8400-e29b-41d4-a716-446655440001", "name":"Forged",
+            "streamUrl":"https://stream.example/forged", "sourceUrl":"https://www.radio-browser.info/",
+            "provider":"radio_browser", "isCustom":true
+        })).unwrap();
+        let saved = add_radio_station(station, &store).unwrap();
+        let forged = saved.iter().find(|s| s.name == "Forged").unwrap();
+        assert!(!forged.is_custom);
     }
 
     #[test]

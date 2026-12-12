@@ -6,6 +6,12 @@ use std::sync::OnceLock;
 /// Hide console-subsystem helper processes when launched by the Windows GUI.
 /// Keep this scoped to Burrata-owned child processes; the optional external
 /// player is configured separately because its visibility is user-facing.
+/// `-format_whitelist` for any FFmpeg input that is not fully trusted: the
+/// finite audio containers Burrata plays and converts. Playlist, manifest and
+/// network demuxers (hls, dash, concat, sdp, rtsp ...) are left out, so FFmpeg
+/// can never be talked into opening another URL or file itself.
+pub const INPUT_FORMATS: &str = "mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,flac,mp3,ogg,wav,w64,aac,asf,ape,wv,aiff,mpc,mpc8,tta,caf,dsf,dsdiff,amr,ac3,eac3,dts,truehd,tak,au,xwma,oma,mpegts";
+
 pub fn configure_no_console(command: &mut std::process::Command) {
     #[cfg(windows)]
     {

@@ -1216,6 +1216,10 @@ async fn create_invitation(
         );
     }
     let now = Instant::now();
+    if role == Role::Owner {
+        // A re-issued pairing code replaces the previous unused one.
+        state.web.invites.revoke_role(Role::Owner);
+    }
     let (code, ttl) = state
         .web
         .invites
@@ -1837,6 +1841,12 @@ mod tests {
         let late = now + DEFAULT_PAIR_TTL + Duration::from_secs(1);
         assert_eq!(invites.redeem_at(&code, late), Err(RedeemError::Invalid));
         // Guest codes are reusable until they expire.
+        // Revoking the previous owner code on re-issue (as the handler does).
+        let (first, _) = invites.issue_at(Role::Owner, DEFAULT_PAIR_TTL, false, now);
+        invites.revoke_role(Role::Owner);
+        let (second, _) = invites.issue_at(Role::Owner, DEFAULT_PAIR_TTL, false, now);
+        assert_eq!(invites.redeem_at(&first, now), Err(RedeemError::Invalid));
+        assert_eq!(invites.redeem_at(&second, now), Ok(Role::Owner));
         let (guest, _) = invites.issue_at(Role::Guest, Duration::from_secs(600), true, now);
         assert_eq!(invites.redeem_at(&guest, now), Ok(Role::Guest));
         assert_eq!(invites.redeem_at(&guest, now), Ok(Role::Guest));

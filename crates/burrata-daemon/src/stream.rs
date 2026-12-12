@@ -92,6 +92,11 @@ const DOWNLOAD_OUTPUT_CAP: u64 = 512 * 1024 * 1024;
 const DOWNLOAD_BUDGET: u64 = 1024 * 1024 * 1024;
 const TMP_DIR: &str = "stream-tmp";
 
+/// Budget permits (KiB, rounded up) for `bytes`.
+fn permits(bytes: u64) -> u32 {
+    (bytes / 1024 + 1).min(u32::MAX as u64) as u32
+}
+
 /// Who is asking (rate-limit key and, for network devices, audit identity).
 #[derive(Clone)]
 pub struct Caller {
@@ -115,6 +120,7 @@ pub struct StreamLimits {
     /// `output_cap` of it until its response body is dropped.
     output: Arc<Semaphore>,
     output_cap: u64,
+    output_total: u64,
 }
 
 impl StreamLimits {
@@ -135,6 +141,7 @@ impl StreamLimits {
             download_timeout: DOWNLOAD_TIMEOUT,
             output: Arc::new(Semaphore::new((DOWNLOAD_BUDGET / 1024) as usize)),
             output_cap: DOWNLOAD_OUTPUT_CAP,
+            output_total: DOWNLOAD_BUDGET,
         }
     }
 
@@ -143,6 +150,7 @@ impl StreamLimits {
     pub fn with_output_budget(mut self, total: u64, each: u64) -> Self {
         self.output = Arc::new(Semaphore::new((total / 1024) as usize));
         self.output_cap = each;
+        self.output_total = total;
         self
     }
 
@@ -631,7 +639,8 @@ fn station_policy(
     let builtin = burrata_providers::radio::get_radio_stations()
         .into_iter()
         .any(|s| s.id == station.id && s.stream_url == station.stream_url);
-    if station.is_custom {
+    // Trust derives from the server-validated id prefix, never the serialized flag.
+    if station.id.starts_with("custom:") {
         policy.clone().for_station(&station.stream_url)
     } else if builtin {
         policy.clone()
@@ -1031,7 +1040,7 @@ struct Guarded<S> {
 
 /// A converted download: the file and its share of the disk budget go together.
 struct Held(
-    #[allow(dead_code)] tempfile::TempPath,
+    #[allow(dead_code)] input::TempFile,
     #[allow(dead_code)] OwnedSemaphorePermit,
 );
 
@@ -1256,7 +1265,7 @@ fn output_side_seek(args: &mut Vec<String>) {
 /// server: the finite audio containers Burrata plays and converts. Playlist,
 /// manifest and network demuxers (hls, dash, concat, sdp, rtsp ...) are left
 /// out, so FFmpeg can never be talked into opening another URL itself.
-pub(super) const INPUT_FORMATS: &str = "mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,flac,mp3,ogg,wav,w64,aac,asf,ape,wv,aiff,mpc,mpc8,tta,caf,dsf,amr,ac3,eac3,dts,truehd,tak";
+pub(super) use burrata_providers::tools::INPUT_FORMATS;
 
 /// Restrict the input at `-i` to [`INPUT_FORMATS`].
 fn whitelist_formats(args: &mut Vec<String>) -> Result<(), ()> {
@@ -1332,7 +1341,12 @@ async fn start_ffmpeg(
             args[option + 1] = format!("file:{}", spooled.path().display());
             Stdio::null()
         }
-        input::Prepared::Local => Stdio::null(),
+        input::Prepared::Local => {
+            // A local file is still demuxed as audio only: a file whose
+            // content reads as a playlist or manifest is refused.
+            whitelist_formats(&mut args)?;
+            Stdio::null()
+        }
     };
     let mut child = Command::new(&plan.ffmpeg)
         .args(args)
@@ -1459,13 +1473,44 @@ async fn transcode(
     // regenerated per request (fresh Ogg serial, timestamps), so two ranges
     // of separate conversions would not be one file: no Range support. (An
     // unconverted download is served directly and does resume.)
+    // How much this conversion may write, reserved from the disk budget
+    // before ffmpeg starts (so concurrent conversions cannot overshoot it) and
+    // trimmed to what was written afterwards. A remote source's size is
+    // unknown: it gets the per-download cap. A local file's tagged copy is
+    // about its own size: one that cannot fit is refused up front, clearly.
+    let limit = match &plan.origin {
+        Origin::Http(_) => limits.output_cap,
+        Origin::File(path) => {
+            let Ok(len) = tokio::fs::metadata(path).await.map(|m| m.len()) else {
+                return bad_gateway();
+            };
+            if len > limits.output_total / 2 {
+                return error(
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    "TOO_LARGE",
+                    &format!(
+                        "A tagged copy of this file would be larger than {} MiB",
+                        limits.output_total / 2 / (1024 * 1024)
+                    ),
+                );
+            }
+            (len * 2 + 1024 * 1024).min(limits.output_total)
+        }
+    };
+    let Ok(mut reservation) = limits.output.clone().try_acquire_many_owned(permits(limit)) else {
+        let mut response = error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "BUSY",
+            "Too many downloads are being delivered; try again shortly",
+        );
+        response
+            .headers_mut()
+            .insert(header::RETRY_AFTER, HeaderValue::from_static("5"));
+        return response;
+    };
     let _ = tokio::fs::create_dir_all(&limits.tmp_dir).await;
-    let temp = match tempfile::Builder::new()
-        .prefix("dl-")
-        .suffix(&format!(".{extension}"))
-        .tempfile_in(&limits.tmp_dir)
-    {
-        Ok(file) => file.into_temp_path(),
+    let temp = match input::TempFile::create(&limits.tmp_dir, "dl-", &format!(".{extension}")) {
+        Ok(file) => file,
         Err(_) => return bad_gateway(),
     };
     let mut metadata: Vec<(&str, String)> = Vec::new();
@@ -1503,12 +1548,11 @@ async fn transcode(
         direct,
         false,
     );
-    // A conversion of a remote source stops at the cap; reaching it is a
-    // failure, not a file. A local file's tagged copy is as big as the file.
-    let capped = matches!(plan.origin, Origin::Http(_));
-    if capped {
+    // The conversion stops at its reservation; reaching it is a failure, not
+    // a truncated file.
+    {
         let at = args.len() - 1;
-        args.splice(at..at, ["-fs".to_string(), limits.output_cap.to_string()]);
+        args.splice(at..at, ["-fs".to_string(), limit.to_string()]);
     }
     let finished = tokio::time::timeout_at(deadline, async {
         let (mut child, mut pump) = start_ffmpeg(limits, &plan, args, false, true).await?;
@@ -1520,7 +1564,7 @@ async fn transcode(
     })
     .await;
     drop(permit);
-    let written = std::fs::metadata(&temp).map_or(0, |m| m.len());
+    let written = std::fs::metadata(&*temp).map_or(0, |m| m.len());
     match finished {
         Ok(Err(input::Refused::Indefinite)) => {
             return error(
@@ -1529,36 +1573,25 @@ async fn transcode(
                 "A live stream has no end and cannot be downloaded",
             )
         }
-        _ if capped && written >= limits.output_cap => {
+        _ if written >= limit => {
             return error(
                 StatusCode::PAYLOAD_TOO_LARGE,
                 "TOO_LARGE",
                 &format!(
                     "The converted file would be larger than {} MiB",
-                    limits.output_cap / (1024 * 1024)
+                    limit / (1024 * 1024)
                 ),
             )
         }
         Ok(Ok(())) if written > 0 => {}
         _ => return bad_gateway(),
     }
-    // Reserve the disk budget by what was actually written, held until the
+    // Trim the reservation to what was actually written, held until the
     // response body is dropped, so a slow reader costs only its own file.
-    let Ok(budget) = limits
-        .output
-        .clone()
-        .try_acquire_many_owned((written / 1024 + 1).min(u32::MAX as u64) as u32)
-    else {
-        let mut response = error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "BUSY",
-            "Too many downloads are being delivered; try again shortly",
-        );
-        response
-            .headers_mut()
-            .insert(header::RETRY_AFTER, HeaderValue::from_static("5"));
-        return response;
+    let Some(budget) = reservation.split(permits(written).min(permits(limit)) as usize) else {
+        return bad_gateway();
     };
+    drop(reservation);
     // The file is complete: the offset and duration describe the whole file.
     meta.start = 0.0;
     let range = headers

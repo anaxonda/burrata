@@ -18,6 +18,9 @@
   let pending = false;
   // An owner can pair the native app at once; only the browser link waits.
   let browserPending = $state(false);
+  // The owner invitation was issued before the certificate existed, so it has
+  // no browser QR; re-issue until one is made (the old code is revoked).
+  let needsBrowserQr = false;
   let shareUrl = $state<string | null>(null);
   const open = $derived(networkWide && (until === null || until * 1000 > now));
 
@@ -66,11 +69,13 @@
         const next = await call<ShareInvite>("create_share_invite", { role, ...(change === undefined ? {} : { networkWide: change }) });
         if (closed) return;
         invite = next;
+        needsBrowserQr = role === "owner" && browserPending && !next.qrSvg;
         networkWide = next.networkWide ?? change ?? networkWide;
         if (next.guestOpenUntil !== undefined || change !== undefined) until = next.guestOpenUntil ?? null;
       }
     } catch (failure) {
       pending = false;
+      needsBrowserQr = false;
       error = typeof failure === "string" ? failure : failure instanceof Error ? failure.message : "Could not create the invitation.";
     } finally {
       busy = false;
@@ -88,11 +93,10 @@
       const status = await call<ShareStatus>("get_network_share", {});
       if (closed) return;
       shareUrl = status.url ?? shareUrl;
-      const wasPending = browserPending;
       browserPending = status.tls?.state === "pending";
-      // The invitation was issued before the certificate existed, so it has no
-      // browser QR: ask for one now that the browser link is real.
-      if (wasPending && !browserPending && invite && !invite.qrSvg) void create();
+      // Ask for a browser QR now that the link is real. When a request is in
+      // flight this tick, the next tick tries again (needsBrowserQr stays set).
+      if (needsBrowserQr && !browserPending && invite && !invite.qrSvg && !busy) void create();
     } catch {
       /* keep waiting; the native code is unaffected */
     }
@@ -103,7 +107,7 @@
     const timer = setInterval(() => {
       now = Date.now();
       if (pending) void create(undefined, true);
-      else if (browserPending && invite) void watchBrowser();
+      else if ((browserPending || needsBrowserQr) && invite) void watchBrowser();
     }, 1000);
     return () => { closed = true; clearInterval(timer); };
   });

@@ -2986,7 +2986,17 @@ pub async fn songrec_excerpt_guarded(
         tokio::process::Command::new(burrata_providers::tools::executable(ffmpeg_path, "ffmpeg"));
     burrata_providers::tools::configure_no_console_tokio(&mut ffmpeg);
     ffmpeg
-        .args(["-nostdin", "-v", "error", "-y", "-ss"])
+        .args([
+            "-nostdin",
+            "-v",
+            "error",
+            "-y",
+            "-protocol_whitelist",
+            "file",
+            "-format_whitelist",
+            burrata_providers::tools::INPUT_FORMATS,
+            "-ss",
+        ])
         .arg(format!("{start:.3}"))
         .arg("-i")
         .arg(path)

@@ -627,7 +627,7 @@ async fn download_output_is_capped_budgeted_and_released_with_the_response() {
 
     // 2. A delivery holds only the bytes it wrote: a slow or idle reader does
     //    not block the next download.
-    let limits = StreamLimits::new(dir.path()).with_output_budget(total, total);
+    let limits = StreamLimits::new(dir.path()).with_output_budget(total, total / 2);
     let first = convert(&limits, lease_plan(&url, None), true, 0.).await;
     assert_eq!(first.status(), StatusCode::OK);
     assert_eq!(limits.active_transcodes(MAX_TRANSCODES), 0);
@@ -652,7 +652,10 @@ async fn download_output_is_capped_budgeted_and_released_with_the_response() {
     let busy = convert(&tight, lease_plan(&url, None), true, 0.).await;
     assert_eq!(busy.status(), StatusCode::SERVICE_UNAVAILABLE);
     assert!(busy.headers().contains_key(header::RETRY_AFTER));
-    assert_eq!(std::fs::read_dir(&tight.tmp_dir).unwrap().count(), 0);
+    assert_eq!(
+        std::fs::read_dir(&tight.tmp_dir).map_or(0, |d| d.count()),
+        0
+    );
     task.abort();
 }
 
@@ -973,6 +976,18 @@ fn sniffing_catches_text_in_any_disguise_and_passes_real_media() {
         ]
         .concat()
     ));
+    // A BWF WAV (iXML), an ID3-tagged MP3 and an MP4 whose tags hold markup.
+    assert!(!playlist_like(
+        &[
+            b"RIFF\x24\x08\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0".to_vec(),
+            b"iXML\x40\0\0\0<?xml version=\"1.0\"?><BWFXML><NOTE>x</NOTE>".to_vec()
+        ]
+        .concat()
+    ));
+    assert!(!playlist_like(b"ID3\x04\0\0\0\0\0\x20TXXX<html><rss>"));
+    assert!(!playlist_like(b"\x1A\x45\xDF\xA3\x01\0\0\0<?xml"));
+    assert!(!playlist_like(b"\xFF\xFB\x90\x00<?xml #EXTM3U"));
+    assert!(playlist_like(b"\xEF\xBB\xBF<MPD>"));
     assert!(!playlist_like(
         &[b"\0\0\0\x20ftypM4A \0\0\0\0".to_vec(), vec![0x13; 100]].concat()
     ));
@@ -1031,14 +1046,31 @@ fn a_connection_from_another_account_is_refused() {
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn the_kernel_reports_our_own_account_for_a_loopback_client() {
-    use std::os::unix::fs::MetadataExt;
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let server = listener.local_addr().unwrap();
     let client = std::net::TcpStream::connect(server).unwrap();
     let (_accepted, _) = listener.accept().unwrap();
     let table = std::fs::read_to_string("/proc/net/tcp").unwrap();
     let owner = input::connection_owner(&table, client.local_addr().unwrap(), server);
-    assert_eq!(owner, Some(std::fs::metadata("/proc/self").unwrap().uid()));
+    assert_eq!(owner, Some(unsafe { libc::geteuid() }));
+    assert!(input::same_account(client.local_addr().unwrap(), server));
+    // An unknown connection (no row) is refused, not waved through.
+    let stranger: std::net::SocketAddr = "127.0.0.1:9".parse().unwrap();
+    assert!(!input::same_account(stranger, server));
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn the_kernel_reports_our_own_account_for_an_ipv6_loopback_client() {
+    let Ok(listener) = std::net::TcpListener::bind("[::1]:0") else {
+        return;
+    };
+    let server = listener.local_addr().unwrap();
+    let client = std::net::TcpStream::connect(server).unwrap();
+    let (_accepted, _) = listener.accept().unwrap();
+    let table = std::fs::read_to_string("/proc/net/tcp6").unwrap();
+    let owner = input::connection_owner(&table, client.local_addr().unwrap(), server);
+    assert_eq!(owner, Some(unsafe { libc::geteuid() }));
     assert!(input::same_account(client.local_addr().unwrap(), server));
 }
 
@@ -1232,4 +1264,77 @@ fn only_an_owner_typed_station_gets_more_than_its_exact_origin() {
         "catalog: exact origin only"
     );
     assert!(!vet(&base, "http://192.168.1.9:8000/live"));
+    // A forged flag on a catalog id must not widen trust; the id prefix decides.
+    let mut forged = station(false);
+    forged.is_custom = true;
+    let forged = super::station_policy(&base, &forged);
+    assert!(!vet(&forged, "http://192.168.1.9:8001/hls"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_local_tagged_copy_that_cannot_fit_the_budget_is_refused_before_converting() {
+    let dir = tempfile::tempdir().unwrap();
+    let Some(_) = wav(dir.path()) else { return };
+    // Budget far smaller than the file: a clear 413 up front, no temp file.
+    let limits = StreamLimits::new(dir.path()).with_output_budget(64 * 1024, 16 * 1024);
+    let local = Plan {
+        origin: Origin::File(dir.path().join("tones.wav")),
+        ffmpeg: "ffmpeg".into(),
+        direct: None,
+        range: None,
+        duration: None,
+        gain_db: None,
+    };
+    let response = convert(&limits, local, true, 0.).await;
+    assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(
+        std::fs::read_dir(&limits.tmp_dir).map_or(0, |d| d.count()),
+        0
+    );
+    assert_eq!(limits.output.available_permits(), 64);
+}
+
+#[test]
+fn a_temp_file_guard_deletes_on_every_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = input::TempFile::create(dir.path(), "in-", ".x").unwrap();
+    let path = file.to_path_buf();
+    assert!(path.exists());
+    drop(file);
+    assert!(!path.exists());
+}
+
+#[test]
+fn an_mp4_index_that_is_not_first_needs_a_seekable_input() {
+    let atom = |name: &[u8; 4], size: u32| {
+        let mut v = size.to_be_bytes().to_vec();
+        v.extend_from_slice(name);
+        v.resize(size as usize, 0);
+        v
+    };
+    let faststart = [atom(b"ftyp", 24), atom(b"moov", 64), atom(b"mdat", 64)].concat();
+    let tail = [atom(b"ftyp", 24), atom(b"free", 16), atom(b"mdat", 64)].concat();
+    assert!(!input::mp4_index_not_first(&faststart));
+    assert!(input::mp4_index_not_first(&tail));
+    assert!(!input::mp4_index_not_first(b"fLaC\0\0\0\"\x10"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_m4a_with_its_index_at_the_end_converts_from_a_source_without_range() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tail.m4a");
+    // Default muxing writes `moov` after `mdat`: FFmpeg must seek to the end.
+    if !tones(&path, &["-c:a", "aac", "-f", "ipod"]) {
+        return;
+    }
+    let data = std::fs::read(&path).unwrap();
+    assert!(input::mp4_index_not_first(&data[..data.len().min(4096)]));
+    let limits = StreamLimits::new(dir.path());
+    let mut object = Object::new(data);
+    object.ranges = false;
+    let (_object, url, task) = object.serve().await;
+    let response = convert(&limits, lease_plan(&url, None), false, 0.).await;
+    audible(response, dir.path(), 12., 330.).await;
+    assert_eq!(std::fs::read_dir(&limits.tmp_dir).unwrap().count(), 0);
+    task.abort();
 }

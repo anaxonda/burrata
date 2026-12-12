@@ -794,12 +794,34 @@ async fn recognize_station_track_uncached(
     let gate = SONGREC_GATE.get_or_init(|| Mutex::new(()));
     let _permit = gate.lock().await;
     let wav = env::temp_dir().join(format!("burrata-radio-{}.wav", uuid::Uuid::new_v4()));
+    // FFmpeg never opens the station URL: the body is fetched through the
+    // destination policy and piped in, and only audio containers are demuxed.
+    let capture_failed =
+        || "Could not capture a short audio excerpt from the selected radio stream.".to_string();
+    let Ok(Ok(mut response)) = tokio::time::timeout(
+        Duration::from_secs(10),
+        crate::radio::open_station_stream(&station.stream_url),
+    )
+    .await
+    else {
+        return Err(capture_failed());
+    };
     let mut capture =
         tokio::process::Command::new(tools::executable(&settings.ffmpeg_path, "ffmpeg"));
     tools::configure_no_console_tokio(&mut capture);
     capture
-        .args(["-nostdin", "-v", "error", "-y", "-i"])
-        .arg(&station.stream_url)
+        .args([
+            "-nostdin",
+            "-v",
+            "error",
+            "-y",
+            "-protocol_whitelist",
+            "pipe",
+            "-format_whitelist",
+            tools::INPUT_FORMATS,
+            "-i",
+            "pipe:0",
+        ])
         .args([
             "-t",
             &SONGREC_CAPTURE_SECONDS.to_string(),
@@ -814,16 +836,35 @@ async fn recognize_station_track_uncached(
             "wav",
         ])
         .arg(&wav)
-        .stdin(Stdio::null())
+        .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .kill_on_drop(true);
-    let captured = tokio::time::timeout(Duration::from_secs(30), capture.status()).await;
+    let Ok(mut child) = capture.spawn() else {
+        return Err(capture_failed());
+    };
+    let mut stdin = child.stdin.take();
+    let feed = async {
+        use tokio::io::AsyncWriteExt;
+        let mut total = 0usize;
+        while let Ok(Some(bytes)) = response.chunk().await {
+            total += bytes.len();
+            let Some(pipe) = stdin.as_mut() else { break };
+            // FFmpeg closes the pipe once it has its seconds: not an error.
+            if pipe.write_all(&bytes).await.is_err() || total > 16 * 1024 * 1024 {
+                break;
+            }
+        }
+        drop(stdin.take());
+    };
+    let captured = tokio::time::timeout(Duration::from_secs(30), async {
+        let (_, status) = tokio::join!(feed, child.wait());
+        status
+    })
+    .await;
     if !matches!(captured, Ok(Ok(status)) if status.success()) {
         let _ = fs::remove_file(&wav);
-        return Err(
-            "Could not capture a short audio excerpt from the selected radio stream.".into(),
-        );
+        return Err(capture_failed());
     }
     let output = run_songrec(&songrec, &wav).await;
     let _ = fs::remove_file(&wav);
