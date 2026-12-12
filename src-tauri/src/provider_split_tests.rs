@@ -506,6 +506,6 @@ async fn completed_batch_file_is_confined_and_copied_into_staging() {
     assert_eq!(inspected.bpm, Some(120.0));
     assert_eq!(inspected.key.as_deref(), Some("8A"));
     // Tagging the published file must leave the recovery copy untouched.
-    assert_eq!(tokio::fs::read(&completed).await.unwrap(), audio_fixture);
+    assert_eq!(tokio::fs::read(&original).await.unwrap(), audio_fixture);
     server.abort();
 }
