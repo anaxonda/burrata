@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // @ts-expect-error Exercise Svelte's browser runtime in jsdom.
 import { mount, tick, unmount } from "../node_modules/svelte/src/index-client.js";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 // @ts-expect-error Match the browser runtime used by the direct import above.
 vi.mock("svelte", async () => await import("../node_modules/svelte/src/index-client.js"));
 
@@ -24,6 +24,10 @@ vi.mock("./lib/transport", () => ({ transport: () => ({}) }));
 import PartyGuest from "./PartyGuest.svelte";
 
 let destroy: (() => void) | undefined;
+beforeEach(() => {
+  globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver;
+  Object.defineProperty(HTMLDialogElement.prototype, "showModal", { configurable: true, value(this: HTMLDialogElement) { this.setAttribute("open", ""); } });
+});
 afterEach(() => { destroy?.(); destroy = undefined; document.body.innerHTML = ""; calls.length = 0; });
 async function settle() { for (let i = 0; i < 8; i++) await Promise.resolve(); await new Promise((r) => setTimeout(r, 0)); await tick(); }
 function render(props: Record<string, unknown> = {}) {
@@ -59,7 +63,7 @@ const titles = (target: HTMLElement) => [...target.querySelectorAll(".result-row
 async function openRowMenu(title: string) {
   document.querySelector<HTMLButtonElement>(`button[aria-label="Actions for ${title}"]`)!.click();
   await settle();
-  return [...document.querySelectorAll(".track-menu button")].map((b) => b.textContent?.trim());
+  return [...document.querySelectorAll(".track-menu button")].map((b) => b.textContent?.trim()).filter((t) => t !== "×");
 }
 
 describe("PartyGuest", () => {
@@ -164,7 +168,7 @@ describe("PartyGuest", () => {
     await openRowMenu("Found");
     [...document.querySelectorAll<HTMLButtonElement>(".track-menu button")].find((b) => b.textContent?.includes("Play next"))!.click();
     await settle();
-    expect(calls.filter((c) => c.command === "party_add_to_queue").at(-1)!.args).toEqual({ trackId: "d1", playNext: true });
+    expect(calls.filter((c) => c.command === "party_add_to_queue").slice(-1)[0]!.args).toEqual({ trackId: "d1", playNext: true });
   });
 
   it("omits Play next unless the host allows it, and says why an add is held back", async () => {
@@ -177,7 +181,7 @@ describe("PartyGuest", () => {
     await search(target, "found");
     expect(target.querySelector("[data-testid=party-blocked]")!.textContent).toBe("You can add again in 12 s");
     expect(await openRowMenu("Found")).toEqual(["Add to queue"]);
-    [...document.querySelectorAll<HTMLButtonElement>(".track-menu button")][0]!.click();
+    [...document.querySelectorAll<HTMLButtonElement>(".track-menu button")].find((b) => b.textContent?.includes("Add to queue"))!.click();
     await settle();
     expect(calls.some((c) => c.command === "party_add_to_queue")).toBe(false);
     expect(target.querySelector("[data-testid=party-notice]")!.textContent).toBe("You can add again in 12 s");
