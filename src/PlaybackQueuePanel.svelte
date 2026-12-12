@@ -403,6 +403,7 @@
     {:else if tracks.length}
       <button type="button" class="clear-queue" title="Keeps the currently playing track" disabled={movingRows || !tracks.some((_, index) => index !== currentIndex)} onclick={() => removeQueueRows(tracks.map((_, index) => index))}>Clear queue</button>
     {/if}
+    {#if onPin}<button type="button" aria-label="Queue options" aria-haspopup="dialog" onclick={onPin}>…</button>{/if}
     <button class="close" aria-label="Close playback queue" onclick={onClose}>✕</button>
   </header>
 
@@ -708,7 +709,7 @@
   .chapter-list .chapter-play:hover .chapter-play-icon,.chapter-list .chapter-play.active .chapter-play-icon { visibility:visible; }
   @media (max-width: 767px) {
     .playback-queue-panel { top: 8px; right: 8px; bottom: calc(var(--player-height, 100px) + 8px + env(safe-area-inset-bottom)); width: calc(100vw - 16px); border-radius: 14px; }
-    .queue-header { padding: 12px 14px 10px; }
+    .queue-header { padding: 12px 14px 10px; flex-wrap: wrap; gap: 6px; }
     .queue-list { padding-right: 6px; padding-left: 6px; }
   }
   @media (max-width: 360px) {

@@ -150,12 +150,12 @@ fn https_cover_host_ok(url: &str) -> bool {
 }
 
 /// Picks the best exact-match cover; studio albums beat compilations.
-fn choose(
+fn choose_ranked(
     candidates: Vec<Candidate>,
     artist: &str,
     title: &str,
     allow_various: bool,
-) -> Option<String> {
+) -> Option<(String, bool)> {
     let want_artist = fold_artist(artist);
     let want_title = fold_title(title);
     if want_artist.is_empty() || want_title.is_empty() {
@@ -184,7 +184,19 @@ fn choose(
             studio.get_or_insert(c.cover);
         }
     }
-    studio.or(compilation)
+    studio
+        .map(|url| (url, true))
+        .or_else(|| compilation.map(|url| (url, false)))
+}
+
+#[cfg(test)]
+fn choose(
+    candidates: Vec<Candidate>,
+    artist: &str,
+    title: &str,
+    allow_various: bool,
+) -> Option<String> {
+    choose_ranked(candidates, artist, title, allow_various).map(|(url, _)| url)
 }
 
 fn deezer_candidates(body: &Value) -> Vec<Candidate> {
@@ -273,7 +285,15 @@ async fn fetch_json(url: String) -> Option<Value> {
 
 /// Looks up a cover for `artist` - `title`, using the cache first.
 pub async fn lookup_song_artwork(store: &Store, artist: &str, title: &str) -> Option<String> {
-    lookup_song_artwork_with(store, artist, title, fetch_json).await
+    // Retry only transport failures, once. Clean misses remain cached.
+    lookup_song_artwork_with(store, artist, title, |url| async move {
+        if let Some(body) = fetch_json(url.clone()).await {
+            return Some(body);
+        }
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        fetch_json(url).await
+    })
+    .await
 }
 
 /// `fetch` returns the parsed JSON of a GET, or None on any failure. A failed
@@ -349,9 +369,14 @@ where
     ] {
         match fetch(url).await {
             Some(body) => {
-                if let Some(cover) = choose(parse(&body), artist, title, allow_various) {
-                    found = Some(cover);
-                    break;
+                if let Some((cover, studio)) =
+                    choose_ranked(parse(&body), artist, title, allow_various)
+                {
+                    if studio {
+                        found = Some(cover);
+                        break;
+                    }
+                    found.get_or_insert(cover);
                 }
             }
             None => complete = false,
@@ -571,6 +596,29 @@ mod tests {
             fail_calls.load(Ordering::SeqCst),
             4,
             "failures are not cached"
+        );
+    }
+
+    #[tokio::test]
+    async fn metadata_regression_studio_beats_earlier_compilation() {
+        let (_dir, store) = store();
+        let fetch = |url: String| async move {
+            if url.starts_with("https://api.deezer.com/") {
+                Some(deezer(json!([dz(
+                    "A",
+                    "T",
+                    "Greatest Hits",
+                    "https://cdn-images.dzcdn.net/a/xl.jpg"
+                )])))
+            } else {
+                Some(
+                    json!({"results":[{"artistName":"A","trackName":"T","collectionName":"Studio","artworkUrl100":"https://is1-ssl.mzstatic.com/x/100x100bb.jpg"}]}),
+                )
+            }
+        };
+        assert_eq!(
+            lookup_song_artwork_with(&store, "A", "T", fetch).await,
+            Some("https://is1-ssl.mzstatic.com/x/600x600bb.jpg".into())
         );
     }
 

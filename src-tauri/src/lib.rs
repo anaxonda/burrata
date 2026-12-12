@@ -9035,7 +9035,7 @@ async fn lookup_media_context(
     let manager = state.connections.clone();
     let connection = tokio::task::spawn_blocking(move || manager.media_context_connection())
         .await
-        .map_err(|_| "Could not read AI context settings")??;
+        .map_err(|_| "[settings_unavailable] Could not read AI context settings")??;
     media_context_lookup::lookup_media_context_with_permit(connection, request, permit).await
 }
 
@@ -11270,7 +11270,7 @@ pub fn run() {
                 if let Some(share) = network_share::global() { share.shutdown_for_exit(); }
                 // Stop download workers so unfinished jobs are left resumable, not half-written.
                 let workers = state.automation.service_ctx();
-                if tauri::async_runtime::block_on(tokio::time::timeout(std::time::Duration::from_secs(5), workers.shutdown_workers())).is_err() { eprintln!("Download workers did not stop within 5 seconds"); }
+                drain_downloads_for_exit(workers.shutdown_workers());
                 state.playback.flush_checkpoint_for_exit();
                 // Stop the backfill first so it is not holding the store lock or a read snapshot.
                 state.sort_availability_backfill.stop();
@@ -11292,6 +11292,25 @@ pub fn run() {
                 if let Some(manager)=youtube_support::global(){tauri::async_runtime::block_on(manager.shutdown_for_exit()).ok();}
             }
         });
+}
+
+fn drain_downloads_for_exit(shutdown: impl std::future::Future<Output = ()>) {
+    let started = std::time::Instant::now();
+    tauri::async_runtime::block_on(shutdown);
+    if started.elapsed() > std::time::Duration::from_secs(5) {
+        eprintln!("Download shutdown took {:?}", started.elapsed());
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn synchronous_exit_joins_slow_publication_outside_runtime() {
+    let mut finished = false;
+    drain_downloads_for_exit(async {
+        tokio::time::sleep(std::time::Duration::from_millis(5100)).await;
+        finished = true;
+    });
+    assert!(finished);
 }
 
 #[cfg(test)]

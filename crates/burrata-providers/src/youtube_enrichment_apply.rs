@@ -122,17 +122,26 @@ pub fn apply_match(store: &Store, track_id: &str, found: &Match) -> Result<Vec<V
     store.edit_listing_metadata(track_id, |metadata| {
         for (field, value) in &wanted {
             let previous = raw_get(metadata, field);
+            if metadata["provenance"]["manualFields"][field] == true
+                || previous
+                    .as_str()
+                    .is_some_and(|value| !value.trim().is_empty())
+            {
+                continue;
+            }
             let previous_source = metadata["provenance"]["fieldSources"][field].clone();
+            let caption = *field == "composer"
+                || (*field == "releaseDate" && found.evidence.iter().any(|e| e == "caption-year"));
             raw_set(metadata, field, json!(value));
             set_source(
                 metadata,
                 field,
                 json!({
-                    "provider": found.source,
-                    "sourceId": found.provider_id,
-                    "url": found.url,
+                    "provider": if caption {"youtube"} else {&found.source},
+                    "sourceId": if caption {&hydrated.provider_id} else {&found.provider_id},
+                    "url": if caption {&hydrated.source_url} else {&found.url},
                     "capturedAt": now,
-                    "verified": found.evidence.iter().any(|e| e == "fingerprint"),
+                    "verified": !caption && found.evidence.iter().any(|e| e == "fingerprint"),
                     "basis": BASIS,
                     "strength": found.strength,
                     "evidence": found.evidence,
@@ -145,7 +154,7 @@ pub fn apply_match(store: &Store, track_id: &str, found: &Match) -> Result<Vec<V
                 "previousSource": previous_source,
             }));
         }
-        true
+        !changes.is_empty()
     })?;
     Ok(changes)
 }
@@ -237,7 +246,13 @@ pub async fn enrich_track(
     let found = crate::youtube_enrichment::find_match(&subject, |source, query| {
         crate::youtube_enrichment::discovery_search(discovery, source, query)
     })
-    .await;
+    .await?;
+    let latest = store.get_track(track_id)?.ok_or("Saved track not found")?;
+    if crate::youtube_enrichment::Subject::from_track(&latest) != subject
+        || !crate::youtube_enrichment::needs_enrichment(&latest)
+    {
+        return Err("Track metadata changed during catalog search".into());
+    }
     record_outcome(store, track_id, found)
 }
 
@@ -289,7 +304,10 @@ pub fn undo(store: &Store, track_id: &str) -> Result<EnrichmentRecord, String> {
             let Some(field) = change["field"].as_str().filter(|f| FIELDS.contains(f)) else {
                 continue;
             };
-            if raw_get(metadata, field) != change["value"] {
+            if raw_get(metadata, field) != change["value"]
+                || metadata["provenance"]["manualFields"][field] == true
+                || metadata["provenance"]["fieldSources"][field]["basis"] != BASIS
+            {
                 continue;
             }
             raw_set(metadata, field, change["previous"].clone());
@@ -360,6 +378,10 @@ mod tests {
         assert_eq!(track.album.as_deref(), Some("Album X"));
         assert_eq!(track.release_date.as_deref(), Some("2026"));
         assert_eq!(track.provenance["composer"], "Landestoy");
+        assert_eq!(
+            track.provenance["fieldSources"]["composer"]["provider"],
+            "youtube"
+        );
         assert_eq!(track.provenance["fieldSources"]["artist"]["basis"], BASIS);
         assert_eq!(
             track.provenance["fieldSources"]["artist"]["sourceId"],

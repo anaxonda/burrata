@@ -1057,7 +1057,20 @@ impl YouTubeSupportManager {
         F: Fn(bool) -> Fut,
         Fut: std::future::Future<Output = Result<(), String>>,
     {
-        let started = std::time::Instant::now();
+        let deadline = tokio::time::Instant::now() + ready_deadline;
+        let result = tokio::time::timeout_at(deadline, self.probe_provider(before_probe)).await;
+        // A synchronous setup step can overrun without yielding to the timer.
+        if tokio::time::Instant::now() >= deadline {
+            return Err(HELPER_STILL_STARTING.into());
+        }
+        result.unwrap_or_else(|_| Err(HELPER_STILL_STARTING.into()))
+    }
+
+    async fn probe_provider<F, Fut>(&self, before_probe: F) -> Result<String, String>
+    where
+        F: Fn(bool) -> Fut,
+        Fut: std::future::Future<Output = Result<(), String>>,
+    {
         self.ensure_helper_admission()?;
         if !self.provider_assets_ready() {
             return Err("BgUtils provider is unavailable. Install/package the matching 2.0.2 plugin, server build and bundled Node runtime.".into());
@@ -1071,9 +1084,6 @@ impl YouTubeSupportManager {
             .map_err(|e| e.to_string())?;
         let mut retried = false;
         for attempt in 1..=HELPER_PROBE_ATTEMPTS {
-            if attempt > 1 && started.elapsed() >= ready_deadline {
-                break;
-            }
             let (port, generation) = helper;
             let url = format!("http://{HELPER_HOST}:{port}");
             before_probe(retried).await?;
@@ -3499,10 +3509,21 @@ exit "$status"
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn a_live_helper_that_never_answers_reports_a_slow_start_within_the_deadline() {
+    async fn a_valid_ping_body_after_deadline_cannot_win() {
         let dir = tempfile::tempdir().unwrap();
-        let manager = helper_test_manager(dir.path(), "");
-        fs::write(dir.path().join("fake-node"), "#!/bin/sh\nexec sleep 60\n").unwrap();
+        let manager = helper_test_manager(
+            dir.path(),
+            r#"import http.server, sys, time
+class Handler(http.server.BaseHTTPRequestHandler):
+ def do_GET(self):
+  self.send_response(200)
+  self.end_headers()
+  time.sleep(1)
+  self.wfile.write(b'{"version":"2.0.2"}')
+with http.server.HTTPServer(('127.0.0.1', int(sys.argv[2])), Handler) as server:
+ server.handle_request()
+"#,
+        );
         let started = std::time::Instant::now();
         let error = manager
             .ensure_provider_with_limits(|_| std::future::ready(Ok(())), Duration::from_millis(700))
@@ -3510,7 +3531,7 @@ exit "$status"
             .unwrap_err();
         assert_eq!(error, HELPER_STILL_STARTING);
         assert!(
-            started.elapsed() < Duration::from_secs(10),
+            started.elapsed() < Duration::from_millis(950),
             "{:?}",
             started.elapsed()
         );

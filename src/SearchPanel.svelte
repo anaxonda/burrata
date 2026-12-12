@@ -226,9 +226,12 @@
   let minimumDuration = $state("");
   let uploadedFilter = $state<UploadedFilter>("any");
   let maximumDuration = $state("");
+  const trackControlsApplicable = $derived(!["artists", "albums", "playlists", "profiles", "channels"].includes(kind));
+  const effectiveSort = $derived(trackControlsApplicable ? collectedSort : "sourceOrder");
+  const effectiveDirection = $derived(trackControlsApplicable ? collectedDirection : "asc");
   const activeFilterCount = $derived(
     Number(searchMode !== "online") + Number(searchMode === "online" && sourceChoice !== "all") + Number(mergeCatalogs) + Number(kind !== "all")
-    + Number(collectedSort !== "sourceOrder") + Number(Boolean(minimumDuration.trim() || maximumDuration.trim())) + Number(downloadAvailability !== "all")
+    + Number(effectiveSort !== "sourceOrder") + Number(Boolean(minimumDuration.trim() || maximumDuration.trim())) + Number(downloadAvailability !== "all")
     + Number(uploadedFilter !== "any"));
 
   $effect(() => {
@@ -460,14 +463,14 @@
       seenSearchRows:[...seenSearchRows],
       consumed:Object.fromEntries(Object.entries(consumedPageCursors).map(([id,values])=>[id,[...values]])),
       statuses:{...statuses},errors:{...errors},warnings:{...warnings},incompleteSources:{...incompleteSources},
-      expanded:{...expanded},collapsedSources:{...collapsedSources},chapterExpanded:{...chapterExpanded},chaptersByRow:Object.fromEntries(Object.entries(chaptersByRow).filter(([,value])=>value!=="loading")),
+      expandedGroups:{...expandedGroups},expanded:{...expanded},collapsedSources:{...collapsedSources},chapterExpanded:{...chapterExpanded},chaptersByRow:Object.fromEntries(Object.entries(chaptersByRow).filter(([,value])=>value!=="loading")),
       selectedTrackRows:[...selectedTrackRows],searchSelectionMode,collectionProgress,navigationNotice,
       accountScopes:{...navigationAccountScopes},loadedCount:Object.values(rowsBySource).reduce((n,rows)=>n+rows.length,0),
       scroll:searchElement?.scrollTop??0,chapterMetadataEvicted:false,needsRefetch:false };
   }
   type SearchNavigationSnapshot = ReturnType<typeof searchNavigationSnapshot>;
   function stripSearchNavigationRows(saved: SearchNavigationSnapshot): SearchNavigationSnapshot {
-    return {...saved,rowsBySource:{},overflowRows:{},cursors:{},seenSearchRows:[],consumed:{},statuses:{},errors:{},warnings:{},incompleteSources:{},expanded:{},collapsedSources:{},chapterExpanded:{},chaptersByRow:{},selectedTrackRows:[],searchSelectionMode:false,collectionProgress:"",needsRefetch:true};
+    return {...saved,rowsBySource:{},overflowRows:{},cursors:{},seenSearchRows:[],consumed:{},statuses:{},errors:{},warnings:{},incompleteSources:{},expandedGroups:{},expanded:{},collapsedSources:{},chapterExpanded:{},chaptersByRow:{},selectedTrackRows:[],searchSelectionMode:false,collectionProgress:"",needsRefetch:true};
   }
   function retainedSearchNavigationRows(saved: SearchNavigationSnapshot): number {
     return Object.values(saved.rowsBySource).reduce((n,rows)=>n+rows.length,0)
@@ -533,6 +536,7 @@
       //Per-row metadata/selection may reference account-owned results. Clear it
       //as a unit on account uncertainty rather than guessing row ownership.
       expanded=invalid.size?{}:saved.expanded;chapterExpanded=invalid.size?{}:saved.chapterExpanded;chaptersByRow=invalid.size?{}:saved.chaptersByRow;
+      expandedGroups=invalid.size?{}:saved.expandedGroups;
       collapsedSources=invalid.size?{}:(saved.collapsedSources??{});
       selectedTrackRows=invalid.size?[]:saved.selectedTrackRows;searchSelectionMode=!invalid.size&&saved.searchSelectionMode;
       collectionProgress=invalid.size?"":saved.collectionProgress;navigationAccountScopes=scopes;
@@ -564,7 +568,6 @@
     const supported = sources.find(item => item.id === id)?.kinds;
     return !supported?.length || requestedKinds().some(value => supported.includes(value));
   }
-  const trackControlsApplicable = $derived(!["artists", "albums", "playlists", "profiles", "channels"].includes(kind));
   const enabledOnlineSources = $derived(sources.filter(source => ONLINE_SOURCE_IDS.includes(source.id) && sourceEnabled(source.id)));
   const selectedSource = $derived(searchMode === "library" || sourceChoice === "all" || configuredSourceMode(sourceChoice) ? null : enabledOnlineSources.find(source => source.id === sourceChoice) ?? null);
   const youtubeCollectionSearchUnavailable = $derived(selectedSource?.id === "youtube"
@@ -758,7 +761,7 @@
     collectionReads.cancelAll();
     void cancelSoulseek(); collectionSoulseekSource = null;
     if (submitted.trim()) await runSearch();
-    else { generation++; collectionRequest++; collectingSearch = false; collectionProgress = ""; cancelSearchTrackSelection(); rowsBySource = {}; statuses = {}; errors = {}; cursors = {}; incompleteSources = {}; warnings = {}; overflowRows = {}; }
+    else { generation++; collectionRequest++; collectingSearch = false; collectionProgress = ""; cancelSearchTrackSelection(); expandedGroups = {}; rowsBySource = {}; statuses = {}; errors = {}; cursors = {}; incompleteSources = {}; warnings = {}; overflowRows = {}; }
   }
   function requestedKinds(): string[] {
     if (kind === "all") return ["track", "artist", "album", "video", "set", "playlist", "profile", "channel"];
@@ -1038,8 +1041,8 @@
   }
   function syncSearchControlRevision() {
     const snapshot = captureSearchUiControlSnapshot({
-      text, submitted, mode: searchMode, source: automationSearchScope(), kind, sort: collectedSort,
-      direction: collectedDirection, minimumDuration, maximumDuration, downloadAvailability, generation,
+      text, submitted, mode: searchMode, source: automationSearchScope(), kind, sort: effectiveSort,
+      direction: effectiveDirection, minimumDuration, maximumDuration, downloadAvailability, generation,
       collectionRequest, continueSearch,
       visibleSources: displayedSources.filter(source => !collapsedSources[source.id]).map(source => source.id),
       occurrences: playableOccurrences.map(item => ({ sourceId: mergedMode ? "merged" : item.sourceId, rowId: identity(item.row), rowKind: item.row.kind, track: item.track })),
@@ -1149,7 +1152,7 @@
   const displayedRowsBySource = $derived.by(() => Object.fromEntries(displayedSources.map(source => {
     const rows = rowsBySource[source.id] ?? [];
     const visible = [...rows.filter(row => !row.track), ...rows.filter(row => row.track && visibleTracks.has(row))];
-    return [source.id, phone || mergedMode ? visible : orderResults(visible, collectedSort, collectedDirection)];
+    return [source.id, phone || mergedMode ? visible : orderResults(visible, effectiveSort, effectiveDirection)];
   })));
   const mergedMode = $derived(searchMode === "online" && mergeCatalogs);
   const mergedSource = { id: "merged", name: "Merged catalogs" };
@@ -1433,7 +1436,7 @@
       || a.source - b.source
       || a.position - b.position
       || a.anchor - b.anchor).map(item => item.row);
-    return phone ? rows : orderResults(rows, collectedSort, collectedDirection);
+    return phone ? rows : orderResults(rows, effectiveSort, effectiveDirection);
   });
   const mergedGroupByRow = $derived.by(() => new Map(mergedGroups.flatMap(group =>
     group.items.map(row => [identity(row), group] as const))));
@@ -1478,7 +1481,7 @@
     // Start in provider order so reversing a group never reverses its sources twice.
     const rows = mergedMode ? mergedRows : displayedSources.flatMap(source =>
       (rowsBySource[source.id] ?? []).filter(row => !row.track || visibleTracks.has(row)));
-    return groupPhoneResults(rows, collectedSort, collectedDirection);
+    return groupPhoneResults(rows, effectiveSort, effectiveDirection);
   });
   const resultSections = $derived(phone ? phoneGroups : (mergedMode ? [mergedSource] : displayedSources)
     .map(source => ({ ...source, rows: mergedMode ? mergedRows : displayedRowsBySource[source.id] ?? [] })));
@@ -2299,7 +2302,7 @@
         {#if errors[source.id]}<p class="notice error">{errors[source.id]} <button onclick={() => void runSearch(source.id)}>Retry</button></p>{/if}
         {#each warnings[source.id] ?? [] as warning}<p class="notice">{warning}</p>{/each}
         {#if rows.length}
-          <VirtualResults items={phone && kind === "all" && !expandedGroups[source.id] ? rows.slice(0, PHONE_PREVIEW_ROWS) : rows} itemKey={resultKey} estimateHeight={(row) => row.track ? searchTrackHeight + 1 : 76} scrollKey={`${searchMode}:${sourceChoice}:${kind}:${submitted}:${collectedSort}:${collectedDirection}:${minimumDuration}:${maximumDuration}:${downloadAvailability}`} regionKey={source.id} scrollRootSelector=".search-content">
+          <VirtualResults items={phone && kind === "all" && !expandedGroups[source.id] ? rows.slice(0, PHONE_PREVIEW_ROWS) : rows} itemKey={resultKey} estimateHeight={(row) => row.track ? searchTrackHeight + 1 : 76} scrollKey={`${searchMode}:${sourceChoice}:${kind}:${submitted}:${effectiveSort}:${effectiveDirection}:${minimumDuration}:${maximumDuration}:${downloadAvailability}`} regionKey={source.id} scrollRootSelector=".search-content">
           {#snippet children(row, _index)}
             {@const track = row.track}
             {@const dateLabel = searchMode === "online" ? searchDates(row).label : ""}

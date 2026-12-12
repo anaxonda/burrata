@@ -54,3 +54,21 @@ describe("artist navigation", () => {
     expect(savedAlbumArtistRef("Different Artist", [cached], [])).toBeNull();
   });
 });
+
+it("uses only complete track-bound structured playlist credits without fetching Spotify", async () => {
+  const maria = { name: "Maria Arnal", providerId: "05l58aTZztZhHZPKDpboWm", provenance: "remoteProviderStructuredCredits" };
+  const guest = { ...maria, name: "Guest", providerId: wanted };
+  const provenance = { remotePlaylist: true, artistCredits: [maria] };
+  const row = { ...track, artist: maria.name, provenance };
+  const read = vi.fn(async () => track);
+  expect(await resolveSpotifyTrackCredits(row, read)).toEqual([{ provider: "spotify", id: maria.providerId, name: maria.name }]);
+  const duo = { ...row, artist: "Maria Arnal, Guest", provenance: { ...provenance, artistCredits: [maria, guest] } };
+  expect((await resolveSpotifyTrackCredits(duo, read)).map(c => c.id)).toEqual([maria.providerId, wanted]);
+  expect(read).not.toHaveBeenCalled();
+  for (const invalid of [
+    { ...row, id: track.id + "x" }, { ...duo, artist: "Guest, Maria Arnal" }, { ...duo, provenance },
+    ...[{ remotePlaylist: false }, { manualFields: { artist: true } }, { catalog: verifiedCredits },
+      ...[{ providerId: "bad" }, { provenance: "unknown" }, { provider: "other" }].map(change => ({ artistCredits: [{ ...maria, ...change }] })),
+    ].map(change => ({ ...row, provenance: { ...provenance, ...change } })),
+  ]) expect(await resolveSpotifyTrackCredits(invalid, read)).toEqual([]);
+});

@@ -578,16 +578,20 @@ impl ConnectionManager {
     /// AI context explicitly reuses the configured endpoint/model/key regardless of
     /// the lyrics translation enabled switch or its selected provider.
     pub fn media_context_connection(&self) -> Result<LyricsTranslationConnection, String> {
-        let settings = self.settings()?.lyrics_translation;
+        let settings = self
+            .settings()
+            .map_err(|_| "[settings_unavailable] Could not read AI context settings")?
+            .lyrics_translation;
         if !ai_context_settings_available(&settings) {
             return Err(
-                "Set an HTTPS API endpoint and model in Connections for AI context lookup".into(),
+                "[not_configured] Set an HTTPS API endpoint and model in Connections for AI context lookup".into(),
             );
         }
         let api_key = self
-            .credential("lyrics_translation")?
+            .credential("lyrics_translation")
+            .map_err(|_| "[settings_unavailable] Could not read AI credentials")?
             .filter(|value| !value.trim().is_empty())
-            .ok_or("Add an API key in Connections for AI context lookup")?;
+            .ok_or("[not_configured] Add an API key in Connections for AI context lookup")?;
         Ok(LyricsTranslationConnection {
             provider: LyricsTranslationProvider::OpenaiCompatible,
             base_url: settings.base_url,
@@ -1070,7 +1074,11 @@ mod tests {
             })
             .unwrap();
         assert!(!manager.status().unwrap().context_lookup_available);
-        assert!(manager.media_context_connection().is_err());
+        assert!(manager
+            .media_context_connection()
+            .err()
+            .unwrap()
+            .starts_with("[not_configured]"));
     }
 
     #[test]

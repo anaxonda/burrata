@@ -254,6 +254,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import ServerDownloads from "./ServerDownloads.svelte";
   import ServerDownloadSettings from "./ServerDownloadSettings.svelte";
   import { defaultDestination, destinationAvailability, downloadAlbumOnServer, downloadPlaylistOnServer, enqueueOnServer, serverClient, type DownloadDestination as DownloadDestinationKind } from "./lib/server-downloads";
+  import { isActivePhase } from "./lib/server-download-phase";
   import { serverDownloads } from "./lib/server-downloads.svelte";
   import SettingsAdvanced from "./SettingsAdvanced.svelte";
   import PlaylistEnrichmentSettings from "./PlaylistEnrichmentSettings.svelte";
@@ -3818,7 +3819,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
         activeBrowserImport = null;
         chart = null;
       }
-      if (phone && route.phoneListing) phoneListing = route.phoneListing;
+      if (phone) phoneListing = route.phoneListing ?? "tracks";
       if (route.radioStationId !== undefined) selectedRadioStationId = route.radioStationId;
       if (route.settingsCategory) settingsCategory = route.settingsCategory;
       spotifyNavigationSnapshotKey = route.spotifyNavigationSnapshotKey ?? null;
@@ -6381,7 +6382,8 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       }
       if (!choices.length) {
         // Spotify could not resolve the artist: a single strong exact-name MusicBrainz match opens directly.
-        const sole = soleExactArtistMatch((await searchArtists(track.artist.trim(), 1).catch(() => null))?.results, track.artist);
+        const page = await searchArtists(track.artist.trim(), 1).catch(() => null);
+        const sole = page && !page.hasMore ? soleExactArtistMatch(page.results, track.artist) : null;
         if (!isCurrent()) return;
         if (sole) {
           spotifyArtistRetryTrackId = "";
@@ -8168,6 +8170,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
   }
 
   async function refreshJobs(background = false) {
+    if (webDownloads) return serverDownloads.refresh();
     const updates = new Map<string, DownloadJob>();
     downloadJobRefresh = updates;
     const load = async () => {
@@ -8744,7 +8747,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
   }
 
   async function recheckVisibleDownloads() {
-    if (!desktop() || !downloadsWindowVisible() || view !== "collections"
+    if (!supports("check_downloads_page") || !desktop() || !downloadsWindowVisible() || view !== "collections"
         || collectionId !== DOWNLOADS_PLAYLIST_ID || localPageLoading || downloadsPageCheckRunning) return;
     const now = performance.now();
     if (now - lastDownloadsPageCheckAt < 30_000) return;
@@ -10273,12 +10276,17 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
   let phoneSection = $state<Section>("playlists");
   // Playlists and stations share the library route with Tracks. Keep the displayed
   // list in history, independently of the last choice in the dropdown.
-  let phoneListing = $state<Section>("playlists");
+  let phoneListing = $state<Section>("tracks");
   let pinPage = $state<PhoneTab | null>(null);
   let shareIndicator = $state<ReturnType<typeof ShareIndicator>>();
   let sharing = $state<"off" | "sharing" | "party">("off");
-  const runningDownloads = $derived(jobs.filter(job => !["completed", "failed", "cancelled", "waiting_for_source", "interrupted"].includes(job.state)).length);
-  const failedDownloads = $derived(jobs.filter(job => job.state === "failed"));
+  const webDownloads = $derived(Boolean(serverClient()) && !capabilities().tauri);
+  const runningDownloads = $derived(webDownloads
+    ? serverDownloads.items.filter(item => isActivePhase(item.phase)).length
+    : jobs.filter(job => !["completed", "failed", "cancelled", "waiting_for_source", "interrupted"].includes(job.state)).length);
+  const failedDownloads = $derived(webDownloads
+    ? serverDownloads.items.filter(item => item.phase === "failed" || item.phase === "partial")
+    : jobs.filter(job => job.state === "failed"));
   const phoneViewTab = $derived<PhoneTabId | null>(view === "search" ? "search" : view === "settings" ? "more"
     : ["library","directory-browser","radio","history","favorites","collections","downloads"].includes(view) ? "library" : null);
   const phoneRoot = $derived.by((): Section | null => {
@@ -10310,6 +10318,10 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
   }
   function requestPin() { if (phone && phonePage) pinPage = phonePage; }
   async function openSection(id: Section, remember = true) {
+    if (id === "downloaded" && webDownloads) {
+      openPlayerPanel("downloads");
+      return;
+    }
     if (remember) {
       phoneSection = id;
       savePreference(sectionKey, id);
@@ -10327,15 +10339,17 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       phoneListing = id;
     }
   }
+  const launchedOnPhone = isPhone();
   let initializedPhone = false;
   $effect(() => {
     if (initializedPhone || !phone || startupPending || startupLibraryPagePending) return;
     initializedPhone = true;
     phoneTabs = readTabs();
     untrack(() => {
-      if (!capabilities().guest) void refreshJobs(true);
-      if (view === "library" && !libraryBrowser.entity && libraryBrowser.tab === "tracks") {
-        void openSection(readSection()).then(() => { backRoutes = []; });
+      if (!capabilities().guest && !webDownloads) void refreshJobs(true);
+      phoneSection = readSection();
+      if (launchedOnPhone && !backRoutes.length && view === "library" && !libraryBrowser.entity && libraryBrowser.tab === "tracks") {
+        void openSection(phoneSection, false).then(() => { backRoutes = []; });
       }
     });
   });
@@ -10609,7 +10623,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     onDirectoryBrowser={() => { directoryBrowserVisited = true; if (view !== "directory-browser") void navigate("directory-browser"); }}
     selectedFolder={view === "directory-browser" ? directoryLocation : null} rootsRevision={directoryRootsRevision} onSelectFolder={browseFolder} onRootsChanged={() => directoryRootsRevision++}
     onNavigate={(next) => { if (next === "library") { if (view === "library" && (libraryBrowser.tab !== "tracks" || libraryBrowser.entity)) navigateLibraryBrowser(initialLibraryBrowserState()); if (view !== "library" || librarySource !== "all") void chooseLibrarySource("all"); } else if (view !== next || (next === "search" && searchRelease)) void navigate(next as View); }}
-    onPlaylist={(id) => { if (id === DOWNLOADS_PLAYLIST_ID && serverClient() && !capabilities().tauri) { openPlayerPanel("downloads"); void refreshJobs(); } else void phoneOpen("library", () => openPlaylist(id)); }} onPlaylistContext={(id, event) => { const collection = namedCollections.find(item => item.id === id)??(["favorites","history"].includes(id)?{id,name:sidebarLayout.names?.[id]??(id==="favorites"?"Liked Songs":"History"),trackCount:0}:null); if (collection) playlistActions = { collection, anchor: { x: event.clientX, y: event.clientY } }; }} onSource={(source) => source === "spotify" || source === "youtube" ? void searchProviderPlaylists(source) : void browseProviderCharts(source)}
+    onPlaylist={(id) => { if (id === DOWNLOADS_PLAYLIST_ID && webDownloads) { openPlayerPanel("downloads"); void refreshJobs(); } else void phoneOpen("library", () => openPlaylist(id)); }} onPlaylistContext={(id, event) => { const collection = namedCollections.find(item => item.id === id)??(["favorites","history"].includes(id)?{id,name:sidebarLayout.names?.[id]??(id==="favorites"?"Liked Songs":"History"),trackCount:0}:null); if (collection) playlistActions = { collection, anchor: { x: event.clientX, y: event.clientY } }; }} onSource={(source) => source === "spotify" || source === "youtube" ? void searchProviderPlaylists(source) : void browseProviderCharts(source)}
     sections={sidebarLayout.sections} assignments={sidebarLayout.assignments} onCreateSection={createSection} onRenameSection={renameSection} onDeleteSection={deleteSection} onMovePlaylist={movePlaylistToSection} onCreatePlaylist={(sectionId)=>void createNewPlaylist(sectionId)}
     onImport={() => void createNewPlaylist()} onSettings={() => phone ? void phoneSettings() : void phoneOpen("more", () => navigate("settings"))} settingsBadge={ytSupportBadge} onDownloads={() => { openPlayerPanel("downloads"); void refreshJobs(); }}
     activeJobs={runningDownloads} />
@@ -10626,7 +10640,11 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       {#if phone && phoneRoot}
         <div class="phone-library-heading">
           <h1>{sections[phoneRoot]} ▾</h1>
-          <select aria-label="Library section" value={phoneRoot} onchange={event => void openSection(event.currentTarget.value as Section)}>
+          <select aria-label="Library section" value={phoneRoot} onchange={event => {
+            const section = event.currentTarget.value as Section;
+            if (section === "downloaded" && webDownloads) event.currentTarget.value = phoneRoot!;
+            void openSection(section);
+          }}>
             {#each sectionIds as id}
               <option value={id}>{sections[id]}{id === "downloaded" && runningDownloads ? " · " + runningDownloads + " running" : ""}{id === "downloaded" && failedDownloads.length ? " · " + failedDownloads.length + " failed" : ""}</option>
             {/each}
@@ -10664,6 +10682,9 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
           </div></details>
         {/if}
       </div>
+      {/if}
+      {#if phone && phonePage && !showQueue}
+        <button type="button" aria-label="Page options" aria-haspopup="dialog" onclick={requestPin}>…</button>
       {/if}
     </header>
     {#if phoneRecentVisible}
@@ -11878,7 +11899,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       </dialog>
     </div>{/if}
   {#if showFullNowPlaying}{@render notifications(true)}{/if}
-  {#if showDownloads}<DownloadActivity onViewAll={() => { openPlayerPanel(null); void navigate("downloads"); }} onFindSource={(job) => void openDownloadChooser(job.track)} tagStatuses={downloadTagStatuses} onVisiblePaths={setVisibleDownloadPaths} onReviewTags={(id)=>void openAutotagReview(id)} jobs={jobs.filter(job=>!(job.track.provenance as Record<string,unknown>)?.deferredSoulseekWatchId)} onClose={() => (showDownloads = false)} onRefresh={() => void refreshJobs()} onCancel={(jobId) => void run(async () => { await call("cancel_download", {jobId}); await refreshJobs(); })} onRetry={(jobId) => void run(async () => { await call("retry_download", {jobId}); await refreshJobs(); })} onShowFile={(path) => void run(() => call("open_in_file_manager", {path}))} />{/if}
+  {#if showDownloads}<DownloadActivity serverOnly={webDownloads} onViewAll={() => { openPlayerPanel(null); void navigate("downloads"); }} onFindSource={(job) => void openDownloadChooser(job.track)} tagStatuses={downloadTagStatuses} onVisiblePaths={setVisibleDownloadPaths} onReviewTags={(id)=>void openAutotagReview(id)} jobs={jobs.filter(job=>!(job.track.provenance as Record<string,unknown>)?.deferredSoulseekWatchId)} onClose={() => (showDownloads = false)} onRefresh={() => void refreshJobs()} onCancel={(jobId) => void run(async () => { await call("cancel_download", {jobId}); await refreshJobs(); })} onRetry={(jobId) => void run(async () => { await call("retry_download", {jobId}); await refreshJobs(); })} onShowFile={(path) => void run(() => call("open_in_file_manager", {path}))} />{/if}
   {#snippet playerPanel()}
   {#if showPlayingInfo || showQueue}<section class="player-panel-host" class:fullscreen-panel={showFullNowPlaying} aria-label="Player panel">{#if showQueue}
   <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions (Keyboard and pointer splitter.) -->
@@ -11989,11 +12010,14 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       {#if failedDownloads.length}
         <button class="phone-notice" disabled={Boolean(busy)} onclick={() => void run(async () => {
           for (const job of failedDownloads) {
-            try { await call("retry_download", { jobId: job.id }); }
+            try {
+              if ("phase" in job) await serverDownloads.retry(job);
+              else await call("retry_download", { jobId: job.id });
+            }
             catch { setNotice("Some downloads could not be retried."); }
           }
-          await refreshJobs(true);
-        })}>{failedDownloads.length} {failedDownloads.length === 1 ? "track" : "tracks"} failed · Retry</button>
+          if (!webDownloads) await refreshJobs(true);
+        })}>{failedDownloads.length} {webDownloads ? (failedDownloads.length === 1 ? "download" : "downloads") : (failedDownloads.length === 1 ? "track" : "tracks")} failed · Retry</button>
       {:else if ytSupport?.updateAvailable && view !== "settings"}
         <button class="phone-notice" onclick={() => void phoneSettings("advanced", "release-setup-title")}>Update ready</button>
       {/if}
