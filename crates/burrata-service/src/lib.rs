@@ -15,6 +15,7 @@ pub mod auth;
 mod autotag_host;
 pub mod backups;
 pub mod catalog;
+pub mod device_sync;
 pub mod connectors;
 mod ctx;
 pub mod discovery;

@@ -24,6 +24,7 @@ burrata-store.workspace = true
 burrata-providers.workspace = true
 burrata-engine.workspace = true
 burrata-service.workspace = true
+burrata-remote.workspace = true
 async-trait = "0.1"
 instant-acme = { version = "0.8", default-features = false, features = ["ring", "hyper-rustls"] }
 reqwest = { version = "0.12", features = ["json", "stream", "rustls-tls"], default-features = false }

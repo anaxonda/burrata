@@ -1,0 +1,141 @@
+<script lang="ts">
+  import { call } from "./lib/api";
+  import {
+    categoriesLabel, outcomeLabel, peerLine, suggestedHub, syncedViaLine,
+    type DeviceSyncStatus, type SyncCandidate, type SyncCategory,
+  } from "./lib/device-sync";
+
+  let { intervalMs = 4000 }: { intervalMs?: number } = $props();
+
+  let status = $state<DeviceSyncStatus>({ peers: [], incoming: [], outgoing: [] });
+  let available = $state(true);
+  let busy = $state(false);
+  let error = $state("");
+  let picking = $state<SyncCandidate | null>(null);
+  let library = $state(true);
+  let connections = $state(false);
+  let codes = $state<Record<string, string>>({});
+
+  const message = (failure: unknown, fallback: string) =>
+    typeof failure === "string" ? failure : failure instanceof Error ? failure.message : fallback;
+  const hub = $derived(suggestedHub(status));
+  const via = $derived(syncedViaLine(status));
+  const others = $derived((status.candidates ?? []).filter((c) => c !== hub));
+  const chosen = $derived<SyncCategory[]>([...(library ? ["library" as const] : []), ...(connections ? ["connections" as const] : [])]);
+
+  async function refresh(): Promise<void> {
+    try {
+      status = await call<DeviceSyncStatus>("get_device_sync_status");
+      available = true;
+    } catch {
+      available = false;
+    }
+  }
+  $effect(() => {
+    void refresh();
+    const timer = setInterval(() => void refresh(), intervalMs);
+    return () => clearInterval(timer);
+  });
+
+  async function run(args: Record<string, unknown>, tool = "start_device_sync"): Promise<void> {
+    busy = true;
+    error = "";
+    try {
+      await call(tool, args);
+      picking = null;
+    } catch (failure) {
+      error = message(failure, "Could not change device sync.");
+    } finally {
+      busy = false;
+      await refresh();
+    }
+  }
+
+  const request = () => picking && run({ action: "request", peer: picking.peer, categories: chosen });
+</script>
+
+{#if available}
+<section class="settings-group" aria-labelledby="device-sync-title" data-testid="device-sync">
+  <h2 id="device-sync-title">Sync with another device</h2>
+  <p class="settings-group-hint">Keeps your library data and, if you choose, your source connections the same on devices you have paired as owner. Downloaded files are not copied; they stay where they are and stream from there.</p>
+  {#if via}<p class="settings-group-hint" data-testid="synced-via">{via}</p>{/if}
+
+  {#each status.incoming as request (request.peerId)}
+    <div class="sync-request" role="alertdialog" aria-label={`Sync request from ${request.name}`}>
+      <strong>{request.name}</strong> wants to sync: {categoriesLabel(request.categories)}.
+      {#if request.accepted}
+        <p>Enter this code on {request.name}: <code data-testid="sync-code">{request.code}</code></p>
+      {:else}
+        <button type="button" disabled={busy} onclick={() => void run({ action: "accept", peer: request.peerId })}>Accept</button>
+        <button type="button" disabled={busy} onclick={() => void run({ action: "decline", peer: request.peerId })}>Decline</button>
+      {/if}
+    </div>
+  {/each}
+
+  {#each status.outgoing as waiting (waiting.peerId)}
+    <div class="sync-request" data-testid="awaiting-code">
+      <p>Accept the request on <strong>{waiting.name}</strong>, then type the code it shows.</p>
+      <input inputmode="numeric" maxlength="6" aria-label={`Code from ${waiting.name}`} bind:value={codes[waiting.peerId]} />
+      <button type="button" disabled={busy || (codes[waiting.peerId] ?? "").length < 6}
+        onclick={() => void run({ action: "confirm", peer: waiting.peerId, code: codes[waiting.peerId] })}>Confirm</button>
+    </div>
+  {/each}
+
+  <ul class="sync-peers">
+    {#each status.peers as peer (peer.peerId)}
+      <li data-testid="sync-peer">
+        <span class="sync-name">{peer.name}</span>
+        {#if peer.hub}<span class="sync-badge" data-testid="hub-badge">hub</span>{/if}
+        <small>{categoriesLabel(peer.categories)}</small>
+        <small data-testid="peer-line">{peerLine(peer)}</small>
+        {#if peer.lastError && peer.state !== "stopped"}<small class="settings-error">{peer.lastError}</small>{/if}
+        {#if peer.state !== "stopped"}
+          <button type="button" disabled={busy} onclick={() => void run({ peer: peer.peerId }, "stop_device_sync")}>Turn off</button>
+        {/if}
+      </li>
+    {/each}
+  </ul>
+
+  {#if status.connections?.length}
+    <ul class="sync-outcomes" data-testid="connection-outcomes">
+      {#each status.connections as item (item.provider)}<li>{outcomeLabel(item.provider, item.outcome)}</li>{/each}
+    </ul>
+  {/if}
+  <p class="settings-group-hint">YouTube sign-in is never copied: sign in to YouTube on each device.</p>
+
+  {#if hub && !picking}
+    <div class="sync-suggest" data-testid="hub-suggestion">
+      <span>Your server <strong>{hub.name}</strong> can keep everything in step, even when your devices are not online together.</span>
+      <button type="button" disabled={busy} onclick={() => (picking = hub)}>Sync through {hub.name}</button>
+    </div>
+  {/if}
+
+  {#if picking}
+    <div class="sync-pick" role="group" aria-label={`Sync with ${picking.name}`}>
+      <h3>Sync with {picking.name}</h3>
+      <label><input type="checkbox" bind:checked={library} /> Library data (playlists, saved items, notes, bookmarks, history, settings that are not device specific)</label>
+      <label><input type="checkbox" bind:checked={connections} /> Connections (Jellyfin, Navidrome, Spotify, Lidarr, slskd; never YouTube)</label>
+      <button type="button" disabled={busy || chosen.length === 0} onclick={() => void request()}>Send request</button>
+      <button type="button" onclick={() => (picking = null)}>Cancel</button>
+    </div>
+  {:else if others.length}
+    <div class="setting-row">
+      <span>Sync with another device</span>
+      {#each others as candidate (candidate.peer)}
+        <button type="button" disabled={busy || !candidate.reachable} onclick={() => (picking = candidate)}>
+          {candidate.name}{candidate.hub ? " (hub)" : ""}{candidate.reachable ? "" : " (offline)"}
+        </button>
+      {/each}
+    </div>
+  {/if}
+  {#if error}<p class="settings-error" role="alert">{error}</p>{/if}
+</section>
+{/if}
+
+<style>
+  .sync-peers, .sync-outcomes { list-style: none; padding: 0; margin: 0.4rem 0; }
+  .sync-peers li { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: baseline; padding: 0.25rem 0; }
+  .sync-badge { font-size: 0.7rem; border: 1px solid currentColor; border-radius: 4px; padding: 0 0.3rem; text-transform: uppercase; }
+  .sync-request, .sync-pick, .sync-suggest { border: 1px solid var(--border, #444); border-radius: 8px; padding: 0.6rem; margin: 0.5rem 0; }
+  .sync-pick label { display: block; margin: 0.3rem 0; }
+</style>

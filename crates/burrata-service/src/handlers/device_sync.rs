@@ -1,0 +1,72 @@
+//! `start_device_sync`, `get_device_sync_status`, `stop_device_sync` and the
+//! internal `device_sync_peer` channel between linked devices.
+use crate::{
+    args::{optional_str_arg, str_arg, string_array},
+    support::dry_run_requested,
+    BoxFuture, CommandError, ServiceCtx,
+};
+use serde_json::{json, Value};
+
+pub(super) const NAMES: &[&str] = &[
+    "start_device_sync",
+    "get_device_sync_status",
+    "stop_device_sync",
+    "device_sync_peer",
+];
+
+pub(super) fn call<'a>(
+    ctx: &'a ServiceCtx,
+    name: &'a str,
+    a: Value,
+) -> BoxFuture<'a, Result<Value, CommandError>> {
+    Box::pin(async move {
+        let service = ctx
+            .device_sync
+            .clone()
+            .ok_or_else(|| CommandError::new(crate::ErrorCode::Unsupported, "Device sync is not available on this host"))?;
+        match name {
+            "device_sync_peer" => service.handle_peer(a).await,
+            "get_device_sync_status" => {
+                let mut status = service.status()?;
+                status["candidates"] = json!(service.candidates().await);
+                Ok(status)
+            }
+            "stop_device_sync" => service.stop(&str_arg(&a, "peer", 128)?).await,
+            _ => {
+                let action = optional_str_arg(&a, "action", 32)?.unwrap_or_else(|| "request".into());
+                match action.as_str() {
+                    "request" => {
+                        let peer = str_arg(&a, "peer", 128)?;
+                        let categories = match a.get("categories") {
+                            Some(v) => super::device_sync_categories(v)?,
+                            None => burrata_store::storage::device_sync::ALL_CATEGORIES.iter().map(|c| (*c).to_owned()).collect(),
+                        };
+                        service.start(&peer, categories, dry_run_requested(&a)?).await
+                    }
+                    "confirm" => {
+                        service
+                            .confirm(&str_arg(&a, "peer", 128)?, &str_arg(&a, "code", 16)?)
+                            .await
+                    }
+                    "accept" | "decline" => service.accept(
+                        optional_str_arg(&a, "peer", 128)?.as_deref(),
+                        action == "accept",
+                        match a.get("categories") {
+                            Some(v) => Some(super::device_sync_categories(v)?),
+                            None => None,
+                        },
+                    ),
+                    "useConnections" => service.use_connections(string_array(&a, "providers", 16)?),
+                    "removeDevice" => service.remove_device(&str_arg(&a, "peer", 128)?).await,
+                    "restore" => service.restore(&str_arg(&a, "kind", 32)?, &str_arg(&a, "key", 512)?),
+                    "syncNow" => service.sync_now(optional_str_arg(&a, "peer", 128)?.as_deref()).await,
+                    "sendConnections" => {
+                        let sealed = service.reseal(true).await?;
+                        Ok(json!({"sealedFor": sealed}))
+                    }
+                    other => Err(CommandError::invalid_argument(format!("unknown action {other}"))),
+                }
+            }
+        }
+    })
+}

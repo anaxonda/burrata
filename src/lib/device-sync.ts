@@ -1,0 +1,93 @@
+/** View-model helpers for Settings → Share on network → Sync with another device. */
+
+export type SyncCategory = "library" | "connections";
+
+export type SyncPeerRow = {
+  peerId: string;
+  name: string;
+  state: "active" | "offline" | "stopped" | string;
+  categories: SyncCategory[];
+  role?: string;
+  hub?: boolean;
+  lastSyncAt?: string | null;
+  pendingLocal?: number;
+  conflictsResolved?: number;
+  lastError?: string | null;
+};
+
+export type SyncCandidate = { peer: string; name: string; reachable: boolean; hub: boolean };
+
+export type SyncIncoming = {
+  peerId: string;
+  name: string;
+  categories: SyncCategory[];
+  accepted: boolean;
+  /** Shown to the owner once the request is accepted. */
+  code?: string | null;
+  expiresInSeconds?: number;
+};
+
+export type DeviceSyncStatus = {
+  deviceId?: string;
+  name?: string;
+  hub?: boolean;
+  peers: SyncPeerRow[];
+  candidates?: SyncCandidate[];
+  incoming: SyncIncoming[];
+  outgoing: { peerId: string; name: string; hub?: boolean; categories: SyncCategory[] }[];
+  syncedVia?: string[];
+  connections?: { provider: string; outcome: string }[];
+};
+
+/** The hub to suggest first: a reachable server that is not linked yet. */
+export function suggestedHub(status: DeviceSyncStatus): SyncCandidate | null {
+  const linked = new Set(status.peers.filter((p) => p.state !== "stopped").map((p) => p.name.toLowerCase()));
+  const pending = new Set(status.outgoing.map((o) => o.name.toLowerCase()));
+  return (
+    (status.candidates ?? []).find(
+      (c) => c.hub && c.reachable && !linked.has(c.name.toLowerCase()) && !pending.has(c.name.toLowerCase()),
+    ) ?? null
+  );
+}
+
+export function categoriesLabel(categories: SyncCategory[]): string {
+  const names = categories.map((c) => (c === "library" ? "Library data" : "Connections"));
+  return names.join(" and ") || "Nothing";
+}
+
+export function peerLine(peer: SyncPeerRow, now = Date.now()): string {
+  if (peer.state === "stopped") return "Stopped. Nothing was deleted.";
+  if (peer.state === "offline") return "Offline. Changes are kept and sent when it is back.";
+  const pending = peer.pendingLocal ?? 0;
+  const when = peer.lastSyncAt ? ago(Date.parse(peer.lastSyncAt), now) : "not yet";
+  const parts = [`Last sync ${when}`];
+  if (pending > 0) parts.push(`${pending} change${pending === 1 ? "" : "s"} waiting`);
+  if ((peer.conflictsResolved ?? 0) > 0) parts.push(`${peer.conflictsResolved} conflict${peer.conflictsResolved === 1 ? "" : "s"} resolved`);
+  return parts.join(" · ");
+}
+
+export function syncedViaLine(status: DeviceSyncStatus): string | null {
+  const hubs = status.syncedVia ?? [];
+  return hubs.length ? `Synced via ${hubs.join(", ")}` : null;
+}
+
+/** Human outcome words for the connections category; no secret ever reaches the UI. */
+export function outcomeLabel(provider: string, outcome: string): string {
+  const name = provider === "youtube" ? "YouTube" : provider.charAt(0).toUpperCase() + provider.slice(1);
+  switch (outcome) {
+    case "created-key": return `${name}: signed in with a new key for this device`;
+    case "copied": return `${name}: copied`;
+    case "copied-with-note": return `${name}: copied from the other device. Sign in again here to get your own.`;
+    case "kept-existing": return `${name}: already set up here, kept`;
+    case "sign-in-needed": return `Sign in to ${name} on this device`;
+    default: return `${name}: ${outcome}`;
+  }
+}
+
+function ago(then: number, now: number): string {
+  const seconds = Math.max(0, Math.round((now - then) / 1000));
+  if (seconds < 60) return "just now";
+  if (seconds < 3600) return `${Math.round(seconds / 60)} min ago`;
+  if (seconds < 86400) return `${Math.round(seconds / 3600)} h ago`;
+  return `${Math.round(seconds / 86400)} d ago`;
+}

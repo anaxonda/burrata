@@ -349,13 +349,22 @@ async fn gated_call(
     }
     // The party tools learn who is asking from the device, never from the
     // arguments.
-    let mut result = crate::party::CALLER
+    let caller = burrata_service::device_sync::Caller {
+        device_id: device.id.clone(),
+        name: device.name.clone(),
+        // Owner tier: a manage or admin token that is not a guest session.
+        owner: device.tier >= Tier::Manage && !device.is_guest(),
+    };
+    let mut result = burrata_service::device_sync::CALLER
         .scope(
-            device.clone(),
-            catalog::registry().dispatch(
-                state.service.as_ref(),
-                &state.service.idempotency,
-                request(dry_run),
+            caller,
+            crate::party::CALLER.scope(
+                device.clone(),
+                catalog::registry().dispatch(
+                    state.service.as_ref(),
+                    &state.service.idempotency,
+                    request(dry_run),
+                ),
             ),
         )
         .await?;

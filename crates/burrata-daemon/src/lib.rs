@@ -27,6 +27,7 @@ pub mod playback;
 pub mod remote;
 pub mod remote_http;
 pub mod secrets;
+pub mod sync_peers;
 pub mod service;
 pub mod stream;
 pub mod tailscale;
@@ -103,6 +104,11 @@ pub struct DaemonConfig {
     /// `secrets_file`).
     /// Tests inject an in-memory one so they never touch the real keyring.
     pub credentials: Option<Arc<dyn burrata_providers::connections::CredentialStore>>,
+    /// Name this device shows to sync peers; `None` uses the host name.
+    pub sync_name: Option<String>,
+    /// A hub relays sync between devices and, by default, does not receive
+    /// connection secrets. `None`: a hub unless this is an embedded app.
+    pub sync_hub: Option<bool>,
 }
 
 impl std::fmt::Debug for DaemonConfig {
@@ -131,6 +137,8 @@ impl DaemonConfig {
             chain: chain::ChainConfig::default(),
             secrets_file: None,
             credentials: None,
+            sync_name: None,
+            sync_hub: None,
         }
     }
 }
@@ -264,6 +272,7 @@ pub struct RunningDaemon {
     pub plain_http_addr: Option<SocketAddr>,
     plain_server: Option<JoinHandle<()>>,
     chain_task: Option<JoinHandle<()>>,
+    sync_task: JoinHandle<()>,
     share_manager: Option<Arc<embedded::ShareManager>>,
     _lock: File,
 }
@@ -292,6 +301,7 @@ impl RunningDaemon {
         if let Some(task) = self.chain_task {
             task.abort();
         }
+        self.sync_task.abort();
         // Stop the download workers (and wait for them) before the data-dir
         // lock is released, so a successor never races a ghost worker that
         // still moves staged files or rewrites job rows.
@@ -569,6 +579,21 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
     let directory_browser = Arc::new(burrata_providers::directory_browser::DirectoryBrowser::new(
         store.clone(),
     ));
+    let device_sync = burrata_service::device_sync::DeviceSyncService::new(
+        store.clone(),
+        Arc::new(sync_peers::FilePeerDirectory::open(&data_dir)),
+        Arc::new(sync_peers::FileSecrets(data_dir.clone())),
+        Arc::new(burrata_service::device_sync::connections::BuiltinConnections {
+            store: store.clone(),
+            manager: connections.clone(),
+            sign_ins: None,
+        }),
+        config.sync_name.clone().unwrap_or_else(|| {
+            std::env::var("HOSTNAME").unwrap_or_else(|_| "Burrata server".into())
+        }),
+        config.sync_hub.unwrap_or(!config.share_toggle),
+    );
+    let sync_task = device_sync.spawn();
     let ctx = ServiceCtx {
         store,
         acquisition,
@@ -606,6 +631,7 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         backups: Some(backup_service),
         playback,
         playback_frontend,
+        device_sync: Some(device_sync.clone()),
     };
     // Remote management enabled on the server (daemon.json `remoteManage` or
     // --remote-manage) also turns the manage permission switch on; without it
@@ -885,6 +911,7 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         plain_http_addr,
         plain_server,
         chain_task,
+        sync_task,
         share_manager,
         _lock: lock,
     })

@@ -24,6 +24,12 @@ pub const KIND_DEVICE: &str = "device";
 pub const KIND_SEALED: &str = "sealed_secret";
 pub const CATEGORY_LIBRARY: &str = "library";
 pub const CATEGORY_CONNECTIONS: &str = "connections";
+pub const CATEGORY_HISTORY: &str = "history";
+pub const CATEGORY_SETTINGS: &str = "settings";
+/// Every category is on by default; each device may switch any of them off.
+pub const ALL_CATEGORIES: [&str; 4] = [CATEGORY_LIBRARY, CATEGORY_HISTORY, CATEGORY_SETTINGS, CATEGORY_CONNECTIONS];
+/// Deleted records stay recoverable (and are not purged) for this long.
+pub const TRASH_DAYS: i64 = 30;
 pub const LIBRARY_KINDS: [&str; 7] = [
     KIND_SETTING,
     KIND_BOOKMARK,
@@ -77,6 +83,15 @@ pub struct ApplyOutcome {
     pub stale: usize,
     pub conflicts: usize,
     pub rejected: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrashItem {
+    pub kind: String,
+    pub key: String,
+    pub label: String,
+    pub deleted_at_ms: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -244,6 +259,7 @@ pub fn kind_allowed(kind: &str, categories: &[String]) -> bool {
     match kind {
         KIND_DEVICE => !categories.is_empty(),
         KIND_SEALED => has(CATEGORY_CONNECTIONS),
+        KIND_SETTING => has(CATEGORY_SETTINGS),
         _ => has(CATEGORY_LIBRARY),
     }
 }
@@ -369,7 +385,16 @@ impl Store {
                 continue;
             }
             let hlc = Self::next_hlc(&tx, &device)?;
-            write_record(&tx, &k.0, &k.1, &hlc, &device, true, "", &Value::Null)?;
+            let last: Value = tx
+                .query_row(
+                    "SELECT payload FROM sync_records WHERE kind=?1 AND key=?2",
+                    params![k.0, k.1],
+                    |r| r.get::<_, String>(0),
+                )
+                .ok()
+                .and_then(|p| serde_json::from_str(&p).ok())
+                .unwrap_or(Value::Null);
+            write_record(&tx, &k.0, &k.1, &hlc, &device, true, "", &last)?;
             changed += 1;
         }
         tx.commit().map_err(err)?;
@@ -467,6 +492,134 @@ impl Store {
         rows.collect::<std::result::Result<Vec<_>, _>>().map_err(err)
     }
 
+    /// The one sync group ("Your devices"). Created on first use; devices that
+    /// join adopt it. Shaped so an account id can replace it later.
+    pub fn sync_group_id(&self) -> Result<String> {
+        let conn = self.lock_connection()?;
+        if let Some(id) = meta_get(&conn, "group_id")? {
+            return Ok(id);
+        }
+        let id = uuid::Uuid::new_v4().simple().to_string();
+        meta_set(&conn, "group_id", &id)?;
+        Ok(id)
+    }
+
+    pub fn sync_group_id_if_any(&self) -> Result<Option<String>> {
+        let conn = self.lock_connection()?;
+        meta_get(&conn, "group_id")
+    }
+
+    pub fn sync_adopt_group(&self, id: &str) -> Result<()> {
+        let conn = self.lock_connection()?;
+        match meta_get(&conn, "group_id")? {
+            Some(existing) if existing != id => Err("this device already belongs to another sync group".into()),
+            _ => meta_set(&conn, "group_id", id),
+        }
+    }
+
+    /// Delete a device or sealed record (membership changes). A tombstone,
+    /// so it replicates; nothing else is touched.
+    pub fn sync_delete_local(&self, kind: &str, key: &str) -> Result<bool> {
+        if kind != KIND_DEVICE && kind != KIND_SEALED {
+            return Err("only device and sealed-secret records are deleted directly".into());
+        }
+        let mut conn = self.lock_connection()?;
+        let device = sync_device_id_in(&conn)?;
+        let tx = conn.transaction().map_err(err)?;
+        let existing: Option<(i64, String)> = tx
+            .query_row(
+                "SELECT deleted,payload FROM sync_records WHERE kind=?1 AND key=?2",
+                params![kind, key],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(err)?;
+        let Some((0, payload)) = existing else {
+            return Ok(false);
+        };
+        let hlc = Self::next_hlc(&tx, &device)?;
+        write_record(&tx, kind, key, &hlc, &device, true, "", &serde_json::from_str(&payload).unwrap_or(Value::Null))?;
+        tx.commit().map_err(err)?;
+        Ok(true)
+    }
+
+    /// True when the device was removed from the group.
+    pub fn sync_device_removed(&self, device_id: &str) -> Result<bool> {
+        let conn = self.lock_connection()?;
+        Ok(conn
+            .query_row(
+                "SELECT deleted FROM sync_records WHERE kind=?1 AND key=?2",
+                params![KIND_DEVICE, device_id],
+                |r| r.get::<_, i64>(0),
+            )
+            .optional()
+            .map_err(err)?
+            == Some(1))
+    }
+
+    /// Deleted records still inside the 30-day window, newest first.
+    pub fn sync_trash(&self) -> Result<Vec<TrashItem>> {
+        let cutoff = chrono::Utc::now().timestamp_millis() - TRASH_DAYS * 24 * 3600 * 1000;
+        let conn = self.lock_connection()?;
+        let mut stmt = conn
+            .prepare("SELECT kind,key,hlc,payload FROM sync_records WHERE deleted=1 ORDER BY hlc DESC")
+            .map_err(err)?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?))
+            })
+            .map_err(err)?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (kind, key, hlc, payload) = row.map_err(err)?;
+            if !LIBRARY_KINDS.contains(&kind.as_str()) || kind == KIND_SETTING {
+                continue;
+            }
+            let Some((wall, _, _)) = parse_hlc(&hlc) else { continue };
+            let payload: Value = serde_json::from_str(&payload).unwrap_or(Value::Null);
+            if wall < cutoff || payload.is_null() {
+                continue;
+            }
+            let label = ["name", "label", "title"]
+                .iter()
+                .find_map(|k| payload[k].as_str().or_else(|| payload["track"][k].as_str()))
+                .unwrap_or(&key)
+                .to_owned();
+            out.push(TrashItem { kind, key, label, deleted_at_ms: wall });
+        }
+        Ok(out)
+    }
+
+    /// Bring a trashed record back; the restore is an ordinary newer write, so it syncs.
+    pub fn sync_restore(&self, kind: &str, key: &str) -> Result<()> {
+        let payload = {
+            let mut conn = self.lock_connection()?;
+            let device = sync_device_id_in(&conn)?;
+            let tx = conn.transaction().map_err(err)?;
+            let row: Option<(i64, String)> = tx
+                .query_row(
+                    "SELECT deleted,payload FROM sync_records WHERE kind=?1 AND key=?2",
+                    params![kind, key],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()
+                .map_err(err)?;
+            let Some((1, raw)) = row else {
+                return Err("That item is not in the Trash".into());
+            };
+            let payload: Value = serde_json::from_str(&raw).unwrap_or(Value::Null);
+            if payload.is_null() || !LIBRARY_KINDS.contains(&kind) {
+                return Err("That item cannot be restored".into());
+            }
+            let hlc = Self::next_hlc(&tx, &device)?;
+            write_record(&tx, kind, key, &hlc, &device, false, &fingerprint(kind, &payload), &payload)?;
+            tx.commit().map_err(err)?;
+            payload
+        };
+        let _ = payload;
+        self.sync_materialize(&[(kind.to_owned(), key.to_owned())])
+    }
+
     pub fn sync_meta(&self, key: &str) -> Result<Option<String>> {
         let conn = self.lock_connection()?;
         meta_get(&conn, key)
@@ -481,6 +634,13 @@ impl Store {
     /// covers them). With no active peer nothing is dropped. Live records are
     /// never touched, so convergence is unaffected.
     pub fn sync_compact(&self) -> Result<usize> {
+        self.sync_compact_at(chrono::Utc::now().timestamp_millis())
+    }
+
+    /// [`Store::sync_compact`] at a given time. A tombstone also has to be
+    /// older than [`TRASH_DAYS`]: until then it is the Trash entry.
+    pub fn sync_compact_at(&self, now_ms: i64) -> Result<usize> {
+        let cutoff = now_ms - TRASH_DAYS * 24 * 3600 * 1000;
         let peers: Vec<SyncPeer> = self
             .sync_peers()?
             .into_iter()
@@ -508,7 +668,9 @@ impl Store {
         drop(stmt);
         let mut removed = 0;
         for (kind, key, hlc, origin) in dead {
-            let acked = peers
+            let expired = parse_hlc(&hlc).is_some_and(|(wall, _, _)| wall < cutoff);
+            let acked = expired
+                && peers
                 .iter()
                 .all(|p| p.vv.get(&origin).is_some_and(|seen| *seen >= hlc));
             if acked {
@@ -783,11 +945,8 @@ fn write_record(
     fp: &str,
     payload: &Value,
 ) -> Result<()> {
-    let body = if deleted {
-        "null".to_owned()
-    } else {
-        payload.to_string()
-    };
+    // A tombstone keeps the last live payload: it is what the Trash restores.
+    let body = payload.to_string();
     conn.execute(
         "INSERT INTO sync_records(kind,key,hlc,origin,deleted,fp,payload) VALUES(?1,?2,?3,?4,?5,?6,?7)
          ON CONFLICT(kind,key) DO UPDATE SET hlc=?3,origin=?4,deleted=?5,fp=?6,payload=?7",
@@ -1402,7 +1561,7 @@ mod tests {
 
     /// One-directional transfer of everything `from` has to `to`.
     fn all() -> Vec<String> {
-        vec![CATEGORY_LIBRARY.into(), CATEGORY_CONNECTIONS.into()]
+        ALL_CATEGORIES.iter().map(|c| c.to_string()).collect()
     }
 
     fn push(from: &Store, to: &Store) -> ApplyOutcome {
@@ -1836,7 +1995,9 @@ mod tests {
         assert!(phone.get_track_bookmark(&bm.id).unwrap().is_none());
         report("desktop", &desktop);
         report("phone", &phone);
-        assert_eq!(hub.sync_compact().unwrap(), 1);
+        assert_eq!(hub.sync_compact().unwrap(), 0, "inside the 30 day Trash window");
+        let later = chrono::Utc::now().timestamp_millis() + 31 * 24 * 3600 * 1000;
+        assert_eq!(hub.sync_compact_at(later).unwrap(), 1);
         // Everyone still agrees, and a later edit still flows.
         desktop.set_note("artist", "name:z", "Z", "after", None).unwrap();
         via_hub(&desktop, &hub);
@@ -1864,5 +2025,49 @@ mod tests {
         assert_eq!(b.sync_apply(&all_ops, &library).unwrap().rejected, 1);
         assert!(b.sync_record(KIND_DEVICE, "dev-a").unwrap().is_some());
         assert!(b.sync_record(KIND_SEALED, "slskd/dev-b").unwrap().is_none());
+    }
+
+    #[test]
+    fn trash_restores_deleted_items_and_the_restore_syncs() {
+        let (_da, a) = open();
+        let (_db, b) = open();
+        let bm = a
+            .create_track_bookmark("src:1", None, &track("1"), 1.0, Some("keep me"))
+            .unwrap();
+        let pid = playlist_with(&a, &["1", "2"]);
+        settle(&a, &b);
+        a.delete_track_bookmark(&bm.id).unwrap();
+        a.delete_collection(&pid).unwrap();
+        settle(&a, &b);
+        assert!(b.get_track_bookmark(&bm.id).unwrap().is_none());
+        // Recoverable from the other device.
+        let trash = b.sync_trash().unwrap();
+        assert!(trash.iter().any(|t| t.kind == KIND_BOOKMARK && t.label == "keep me"));
+        assert!(trash.iter().any(|t| t.kind == KIND_PLAYLIST && t.label == "Mix"));
+        b.sync_restore(KIND_BOOKMARK, &bm.id).unwrap();
+        b.sync_restore(KIND_PLAYLIST, &pid).unwrap();
+        settle(&a, &b);
+        assert_eq!(a.get_track_bookmark(&bm.id).unwrap().unwrap().name, "keep me");
+        assert_eq!(a.list_collections().unwrap().len(), 1);
+        assert_eq!(entry_titles(&a, &pid), ["fixture:1", "fixture:2"]);
+        assert!(b.sync_trash().unwrap().is_empty());
+        assert!(b.sync_restore(KIND_BOOKMARK, "nope").is_err());
+    }
+
+    #[test]
+    fn group_ids_are_adopted_once_and_removed_devices_are_flagged() {
+        let (_da, a) = open();
+        let (_db, b) = open();
+        let id = a.sync_group_id().unwrap();
+        assert_eq!(a.sync_group_id().unwrap(), id);
+        b.sync_adopt_group(&id).unwrap();
+        assert_eq!(b.sync_group_id().unwrap(), id);
+        assert!(b.sync_adopt_group("other").is_err());
+        a.sync_put_local(KIND_DEVICE, "dev-x", &json!({"name":"X"})).unwrap();
+        assert!(!a.sync_device_removed("dev-x").unwrap());
+        assert!(a.sync_delete_local(KIND_DEVICE, "dev-x").unwrap());
+        assert!(a.sync_device_removed("dev-x").unwrap());
+        push(&a, &b);
+        assert!(b.sync_device_removed("dev-x").unwrap());
     }
 }
