@@ -320,6 +320,7 @@ pub const GUEST_DENIED_READ: &[&str] = &[
     "scan_local_playlists",
     "search_playback_history",
     "search_remote_playlist_writeback_candidates",
+    "search_remote_playlists",
     "start_slskd_search",
     "browse_directory",
     "browse_soulseek_directory",
