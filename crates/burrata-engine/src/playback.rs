@@ -8190,6 +8190,7 @@ impl PlaybackService {
             history,
         });
         Ok(burrata_providers::radio::RadioMetadata {
+            station_read_failed: false,
             station_id: station.id,
             now_playing: metadata,
             seconds_remaining: None,
@@ -17421,6 +17422,39 @@ mod tests {
         let after = radio_now_for_event(&first, &station, &recognized, Some("occ"));
         assert_eq!(after["metadata"]["artworkUrl"], "https://img.example/c.jpg");
         assert_eq!(after["metadata"]["album"], "The Album");
+    }
+
+    #[test]
+    fn metadata_regression_icy_timeout_repeat_and_empty_tag_reach_display() {
+        let station = radio_test_station();
+        let mut state = State::default();
+        state.station = Some(station.clone());
+        let start = Instant::now();
+        let url = "https://img.example/a.jpg";
+        for (seconds, read) in [
+            (0, Ok(Some(radio_test_metadata("Song", Some(url))))),
+            (30, Err("timed out".into())),
+            (40, Ok(Some(radio_test_metadata("Song", None)))),
+            (41, Ok(None)),
+        ] {
+            let response =
+                burrata_providers::radio::RadioMetadata::from_icy_read(&station.id, read);
+            let (reported, _, failed) = crate::playback_radio::station_report(Ok(response));
+            assert_eq!(failed, seconds == 30);
+            update_radio_display(
+                &mut state,
+                &station,
+                reported.as_ref(),
+                Some("a"),
+                failed,
+                start + Duration::from_secs(seconds),
+            );
+            if seconds == 41 {
+                assert!(state.radio_now.is_null());
+            } else {
+                assert_eq!(state.radio_now["track"]["artworkUrl"], url);
+            }
+        }
     }
 
     #[test]
