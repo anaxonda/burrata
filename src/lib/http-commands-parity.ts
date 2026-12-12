@@ -276,7 +276,11 @@ export const PARITY_COMMAND_TOOLS: Readonly<Record<string, ToolMapping>> = Objec
   cancel_selected_asset_analysis: adapted("cancel_selected_analysis", (a) => ({ kind: "asset", jobId: a.jobId })),
 
   // --- backups (owner): the folder picker and restore stay on the desktop ---
-  create_backup: adapted("create_backup", (a) => ({ includeMedia: (a.options as { includeMedia?: boolean } | undefined)?.includeMedia })),
+  // The app's own `{options}` form; the server saves to its default backup folder (the picker is desktop-only).
+  create_backup: exact("create_backup"),
+  get_backup_schedule: exact("get_backup_schedule"),
+  set_backup_schedule: exact("set_backup_schedule"),
+  preview_backup_restore: exact("preview_backup_restore"),
   get_backup_job: resultOnly("get_backup_job", field("job")),
 
   // --- YouTube support (owner) ---
@@ -365,7 +369,7 @@ export const DESKTOP_ONLY_BY_REASON: Readonly<Record<string, readonly string[]>>
     "write_analysis_cache_record",
   ],
   "not done: a registry tool exists but its request or result shape differs from the app command": [ "apply_collection_import",
-    "apply_selected_asset_analysis", "apply_selected_stream_analysis", "enqueue_download", "get_backup_schedule", "preview_backup_restore", "set_backup_schedule",
+    "apply_selected_asset_analysis", "apply_selected_stream_analysis", "enqueue_download",
     "update_track",
   ],
   "not done: no registry tool yet": [ "connect_remote_playlist_provider",
