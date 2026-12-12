@@ -290,3 +290,168 @@ async fn navigation_uses_stored_listings_and_fails_closed_without_spotify() {
     assert_eq!(h.read_only("catalog_artist_corroborate",json!({"seed":{"artist":{"provider":"bandcamp","id":"https://localhost"}},"provider":"musicbrainz"})).await.unwrap_err(),"INVALID_ARGUMENT");
     h.daemon.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn artist_source_matching_keeps_positions_and_never_returns_paths() {
+    let h = Harness::start().await;
+    let unknown = Track {
+        id: "spotify:abc".into(),
+        provider: "spotify".into(),
+        provider_id: "abc".into(),
+        title: "Nothing Local".into(),
+        artist: "Nobody".into(),
+        ..Default::default()
+    };
+    let matches = h
+        .read_only(
+            "match_artist_playback_sources",
+            json!({"artistNames":["Nobody"],"sourceTracks":[unknown, unknown]}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(matches, json!([null, null]));
+    assert_eq!(
+        h.read_only(
+            "match_artist_playback_sources",
+            json!({"artistNames":["Nobody"],"sourceTracks":"x"}),
+        )
+        .await
+        .unwrap_err(),
+        "INVALID_ARGUMENT"
+    );
+    let page = h
+        .read_only(
+            "list_artist_local_assets_page",
+            json!({"names":["Fixture Artist"],"limit":10,"offset":0}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(page["total"], json!(0), "{page}");
+    assert_eq!(
+        h.read_only(
+            "list_release_owned_tracks",
+            json!({"provider":"spotify","releaseId":"4aawyAB9vmqN3uQ7FjRGTy","listingIds":["spotify:abc"]}),
+        )
+        .await
+        .unwrap(),
+        json!([])
+    );
+    h.daemon.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn search_result_tools_resolve_server_ids_and_need_control() {
+    let h = Harness::start().await;
+    let track = h.save_track("gap");
+    // A read-only token cannot change dispositions or start preparation.
+    for (tool, args) in [
+        (
+            "set_disposition",
+            json!({"trackId":track.id,"value":"shortlist"}),
+        ),
+        (
+            "prepare_search_result_sources",
+            json!({"trackIds":[track.id]}),
+        ),
+        ("remove_library_entity_save", json!({"id":"artist:x"})),
+    ] {
+        assert_eq!(
+            h.read_only(tool, args).await.unwrap_err(),
+            "TOKEN_SCOPE_DENIED",
+            "{tool}"
+        );
+    }
+    h.full(
+        "set_disposition",
+        json!({"trackId":track.id,"value":"shortlist"}),
+    )
+    .await
+    .unwrap();
+    h.full("set_disposition", json!({"trackId":track.id}))
+        .await
+        .unwrap();
+    assert_eq!(
+        h.full("set_disposition", json!({"trackId":"missing"}))
+            .await
+            .unwrap_err(),
+        "NOT_FOUND"
+    );
+    assert_eq!(
+        h.full(
+            "prepare_search_result_sources",
+            json!({"trackIds":["missing"]})
+        )
+        .await
+        .unwrap_err(),
+        "NOT_FOUND"
+    );
+    let none = h
+        .full("prepare_search_result_sources", json!({"trackIds":[]}))
+        .await
+        .unwrap();
+    assert_eq!(none["scheduled"], json!(0));
+    h.daemon.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn library_artist_save_round_trips_and_album_save_needs_saved_tracks() {
+    let h = Harness::start().await;
+    let entry = json!({"id":"","kind":"artist","name":"Gap Band","provider":"musicbrainz","providerId":"5b11f4ce-a62d-471e-81fc-a69a8278c7da"});
+    let saved = h
+        .full("save_library_artist", json!({"entry":entry}))
+        .await
+        .unwrap();
+    let id = saved["id"].as_str().unwrap().to_owned();
+    assert_eq!(saved["name"], json!("Gap Band"));
+    h.full("remove_library_entity_save", json!({"id":id}))
+        .await
+        .unwrap();
+    assert_eq!(
+        h.full(
+            "save_library_album",
+            json!({"entry":{"id":"","kind":"album","name":"X","artist":"Y"},"trackIds":["missing"]}),
+        )
+        .await
+        .unwrap_err(),
+        "NOT_FOUND"
+    );
+    h.daemon.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn radio_song_album_lookup_uses_the_visible_names() {
+    let h = Harness::start().await;
+    // The stored radio row lacks the album the listener sees; a name-only row was never stored.
+    let stored = Track {
+        id: "radio_song:stromae-formidable".into(),
+        provider: "radio_song".into(),
+        provider_id: "stromae-formidable".into(),
+        source_url: "https://radio.example/live".into(),
+        title: "Formidable".into(),
+        artist: "Stromae".into(),
+        ..Default::default()
+    };
+    h.daemon.service.ctx.store.cache_track(&stored).unwrap();
+    for arguments in [
+        json!({"trackId":stored.id,"track":{"provider":"radio_song","title":"Formidable","artist":"Stromae","album":"Racine carrée"}}),
+        json!({"trackId":"radio_song:unknown","track":{"provider":"radio_song","title":"Formidable","artist":"Stromae","album":"Racine carrée"}}),
+    ] {
+        match h.read_only("resolve_track_album", arguments).await {
+            Ok(result) => assert!(
+                !result.to_string().contains("Album metadata is unavailable"),
+                "{result}"
+            ),
+            Err(code) => assert!(code != "NOT_FOUND" && code != "INVALID_ARGUMENT", "{code}"),
+        }
+    }
+    assert_eq!(
+        h.read_only(
+            "resolve_track_album",
+            json!({"trackId":"radio_song:unknown"})
+        )
+        .await
+        .unwrap_err(),
+        "NOT_FOUND"
+    );
+    h.daemon.shutdown().await;
+}

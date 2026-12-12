@@ -258,6 +258,8 @@
     "allow-catalog-search-verified-playback-links",
     "allow-poll-search-source",
     "allow-inspect-youtube-source",
+    "allow-resolve-radio-song",
+    "allow-migrate-radio-songs",
     "allow-enrich-search-result",
     "allow-get-autotag-jobs",
     "allow-get-autotag-settings",

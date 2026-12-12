@@ -147,6 +147,8 @@ const COMMANDS: &[&str] = &[
     "catalog_search_verified_playback_links",
     "poll_search_source",
     "inspect_youtube_source",
+    "resolve_radio_song",
+    "migrate_radio_songs",
     "enrich_search_result",
     "get_autotag_jobs",
     "get_autotag_settings",

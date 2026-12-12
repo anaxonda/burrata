@@ -9180,6 +9180,112 @@ describe("saved recording navigation", () => {
     expect(mocks.call.mock.calls.some(([command]) => command === "get_release_tracks")).toBe(false);
   });
 
+  it("opens album and artist from a name-only radio song in web mode and says when the album is not found", async () => {
+    mocks.webPhone = true;
+    mocks.http = new HttpTransport({ fetch: async () => Response.json({ structuredContent: { result: {} } }) });
+    const { toolFor } = await import("./lib/http-commands");
+    radioStationState = [{ id: "main", name: "Main Mix", streamUrl: "https://radio.example/live", sourceUrl: "https://radio.example", provider: "radio_paradise", isCustom: false }];
+    const metadata = { stationId: "main", artist: "Natalie Merchant", title: "Thick As Thieves", album: "Ophelia", sourceUrl: "https://radio.example/live", metadataConfidence: "station-reported metadata" };
+    const originalCall = mocks.call.getMockImplementation()!;
+    const sent: Record<string, unknown>[] = [];
+    mocks.call.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+      if (command === "get_station_details") return { stationId: "main", history: [metadata], historyAvailable: true, note: "" };
+      if (command === "resolve_track_album") {
+        sent.push(toolFor(command)!.args!(args ?? {}));
+        return { status: "unavailable", reason: "" };
+      }
+      return originalCall(command, args);
+    });
+    try {
+      const instance = mount(App, { target: document.body });
+      unmountApp = () => { void unmount(instance); };
+      await settle();
+      [...document.querySelectorAll<HTMLButtonElement>(".radio-section .playlist-card")].find(button => button.textContent?.includes("Main Mix"))!.click();
+      await settle(); await settle();
+      const openMenu = async () => {
+        const row = [...document.querySelectorAll<HTMLElement>(".radio-page .track-list-viewport li")].find(item => item.textContent?.includes("Thick As Thieves"))!;
+        row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 300, clientY: 200 }));
+        await settle(); await settle();
+      };
+      await openMenu();
+      [...document.querySelectorAll<HTMLButtonElement>("dialog.track-menu button")].find(button => button.textContent?.trim() === "Find album")!.click();
+      await settle();
+      expect(sent[0]).toMatchObject({ track: { title: "Thick As Thieves", artist: "Natalie Merchant", album: "Ophelia" } });
+      expect(document.querySelector(".banner.notice")?.textContent).toContain('Couldn\'t find "Ophelia" by Natalie Merchant');
+      expect([...document.querySelectorAll<HTMLButtonElement>(".banner.notice button")].some(b => b.textContent?.trim() === "Search instead")).toBe(true);
+      await openMenu();
+      [...document.querySelectorAll<HTMLButtonElement>("dialog.track-menu button")].find(button => button.textContent?.includes("Open artist"))!.click();
+      await settle(); await settle();
+      expect(mocks.call.mock.calls.some(([command, args]) => command === "search_artists" && JSON.stringify(args).includes("Natalie Merchant"))).toBe(true);
+    } finally {
+      mocks.http = undefined;
+    }
+  });
+
+  it("opens the album from Track info in web mode through mapped tools only", async () => {
+    mocks.webPhone = true;
+    const http = new HttpTransport({ fetch: async () => Response.json({ structuredContent: { result: {} } }) });
+    mocks.http = http;
+    radioStationState = [{ id: "main", name: "Main Mix", streamUrl: "https://radio.example/live", sourceUrl: "https://radio.example", provider: "radio_paradise", isCustom: false }];
+    const metadata = { stationId: "main", artist: "Stromae", title: "Formidable", album: "Racine carrée", sourceUrl: "https://radio.example/live", metadataConfidence: "station-reported metadata" };
+    const originalCall = mocks.call.getMockImplementation()!;
+    mocks.call.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+      if (command === "get_station_details") return { stationId: "main", history: [metadata], historyAvailable: true, note: "" };
+      if (command === "resolve_track_album") return { status: "unavailable", reason: "" };
+      return originalCall(command, args);
+    });
+    try {
+      const instance = mount(App, { target: document.body });
+      unmountApp = () => { void unmount(instance); };
+      await settle();
+      [...document.querySelectorAll<HTMLButtonElement>(".radio-section .playlist-card")].find(button => button.textContent?.includes("Main Mix"))!.click();
+      await settle(); await settle();
+      const row = [...document.querySelectorAll<HTMLElement>(".radio-page .track-list-viewport li")].find(item => item.textContent?.includes("Formidable"))!;
+      row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 300, clientY: 200 }));
+      await settle(); await settle();
+      [...document.querySelectorAll<HTMLButtonElement>("dialog.track-menu button")].find(button => menuActionText(button) === "Track information")!.click();
+      await settle();
+      mocks.call.mockClear();
+      document.querySelector<HTMLButtonElement>(".playing-info .album-link")!.click();
+      await settle(); await settle();
+      const called = [...new Set(mocks.call.mock.calls.map(([name]) => String(name)))];
+      expect(called).toContain("resolve_track_album");
+      expect(called.filter(name => !http.supports(name))).toEqual([]);
+      expect(document.querySelector(".banner.notice")?.textContent).toContain('Couldn\'t find "Racine carrée" by Stromae');
+    } finally {
+      mocks.http = undefined;
+    }
+  });
+
+  it("queues a radio song as its resolved catalog recording and keeps the song when nothing matches", async () => {
+    radioStationState = [{ id: "main", name: "Main Mix", streamUrl: "https://radio.example/live", sourceUrl: "https://radio.example", provider: "radio_paradise", isCustom: false }];
+    const metadata = { stationId: "main", artist: "Natalie Merchant", title: "Thick As Thieves", album: "Ophelia", sourceUrl: "https://radio.example/live", metadataConfidence: "station-reported metadata" };
+    const catalog = { ...savedTrack, id: "musicbrainz:r1", provider: "musicbrainz", providerId: "r1", title: "Thick As Thieves", artist: "Natalie Merchant", provenance: { catalog: { verified: true } } };
+    let resolution: unknown = { status: "resolved", track: catalog };
+    const originalCall = mocks.call.getMockImplementation()!;
+    mocks.call.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+      if (command === "get_station_details") return { stationId: "main", history: [metadata], historyAvailable: true, note: "" };
+      if (command === "resolve_radio_song") return resolution;
+      return originalCall(command, args);
+    });
+    const instance = mount(App, { target: document.body });
+    unmountApp = () => { void unmount(instance); };
+    await settle();
+    [...document.querySelectorAll<HTMLButtonElement>(".radio-section .playlist-card")].find(button => button.textContent?.includes("Main Mix"))!.click();
+    await settle(); await settle();
+    const queueSong = async () => {
+      const row = [...document.querySelectorAll<HTMLElement>(".radio-page .track-list-viewport li")].find(item => item.textContent?.includes("Thick As Thieves"))!;
+      row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 300, clientY: 200 }));
+      await settle(); await settle();
+      [...document.querySelectorAll<HTMLButtonElement>("dialog.track-menu button")].find(button => menuActionText(button) === "Add to queue")!.click();
+      await settle(); await settle();
+    };
+    await queueSong();
+    const queued = mocks.call.mock.calls.filter(([command, args]) => command === "playback_command" && (args as { command?: { action?: string } })?.command?.action === "queue");
+    expect(mocks.call.mock.calls.some(([command]) => command === "resolve_radio_song")).toBe(true);
+    expect((queued[queued.length - 1]![1] as { command: { tracks: Track[] } }).command.tracks[0]).toMatchObject({ provider: "musicbrainz", id: "musicbrainz:r1" });
+  });
+
   it("offers mpv only when available and uses local files before remote candidates", async () => {
     mpvStatusAvailable = true;
     const localTrack: Track = { ...savedTrack, localPath: "/music/saved.flac", localAvailability: "available" };
@@ -12654,7 +12760,7 @@ describe("native playback frontend", () => {
       if (command === "get_cached_track_album") return null;
       if (command === "resolve_track_album") {
         const mapping = toolFor(command)!;
-        expect(mapping.args!(args)).toEqual({ trackId: track.id, requestId: expect.any(String) });
+        expect(mapping.args!(args)).toMatchObject({ trackId: track.id, requestId: expect.any(String) });
         return { status: "resolved", destination: { release, artist } };
       }
       return original(command, args);
@@ -14002,6 +14108,24 @@ describe("narrow phone navigation", () => {
       window.dispatchEvent(new Event("focus"));
       await settle();
       expect(mocks.call.mock.calls.map(([name]) => name)).not.toContain("check_downloads_page");
+    } finally {
+      mocks.http = undefined;
+    }
+  });
+
+  it("never calls a desktop-only command while the web phone UI loads and opens its pages", async () => {
+    const { DESKTOP_ONLY_COMMANDS } = await import("./lib/http-commands-parity");
+    const http = new HttpTransport({ fetch: async () => Response.json({ structuredContent: { result: { items: [] } } }) });
+    mocks.http = http;
+    try {
+      await mountPhone();
+      for (const row of ["Tracks", "Radio stations", "Playlists"]) {
+        await openHome(row);
+        document.querySelector<HTMLButtonElement>('.phone-tabs [aria-label="Library"]')!.click();
+        await settle();
+      }
+      const called = [...new Set(mocks.call.mock.calls.map(([name]) => String(name)))];
+      expect(called.filter(name => DESKTOP_ONLY_COMMANDS.includes(name))).toEqual([]);
     } finally {
       mocks.http = undefined;
     }

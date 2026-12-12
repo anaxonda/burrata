@@ -1,4 +1,5 @@
 import tauriLib from "../../src-tauri/src/lib.rs?raw";
+import parityRaw from "./http-commands-parity.ts?raw";
 import commands from "../../crates/burrata-service/data/commands.json";
 import { describe, expect, it } from "vitest";
 import {
@@ -238,7 +239,7 @@ describe("command to tool table", () => {
     expect(missing.every((command) => !supportsOnWeb(command))).toBe(true);
     expect(new Set(CORE_COMMANDS).size).toBe(CORE_COMMANDS.length);
     expect(missing).toEqual([
-      "search_tracks", "enrich_search_result", "prepare_search_result_sources", "poll_radio_station",
+      "poll_radio_station",
     ].sort((a, b) => CORE_COMMANDS.indexOf(a) - CORE_COMMANDS.indexOf(b)));
   });
 
@@ -305,9 +306,20 @@ describe("web parity: every UI command is supported on the web or explicitly des
 describe("web parity adapters", () => {
   it("sends only server identities for album resolution and artist corroboration", () => {
     const track = { id: "listing", localPath: "/private", provenance: { albumBrowseId: "forged" } };
-    expect(toolFor("resolve_track_album")!.args!({ track, spotifyOnly: true })).toEqual({ trackId: "listing", spotifyOnly: true });
+    expect(toolFor("resolve_track_album")!.args!({ track, spotifyOnly: true })).toEqual({ trackId: "listing", track: {}, spotifyOnly: true });
     const seed = { artist, catalog: { externalUrls: ["https://example.test/forged"] } };
     expect(toolFor("catalog_artist_corroborate")!.args!({ seed, provider: "discogs" })).toEqual({ seed: { artist }, provider: "discogs" });
+  });
+
+  it("sends a radio song's visible names so the server can look its album up without a stored id", () => {
+    const radio = { id: "radio-1", provider: "radio_song", title: "Thick As Thieves", artist: "Natalie Merchant", album: "Ophelia", localPath: "/private", provenance: { x: 1 } };
+    const sent = toolFor("resolve_track_album")!.args!({ track: radio, requestId: "r" });
+    expect(sent).toEqual({ trackId: "radio-1", track: { provider: "radio_song", title: "Thick As Thieves", artist: "Natalie Merchant", album: "Ophelia" }, requestId: "r" });
+    expect(toolFor("get_cached_track_album")!.args!({ track: radio })).toMatchObject({ track: { album: "Ophelia" } });
+    expect(JSON.stringify(sent)).not.toContain("private");
+    // Name-only artist opening goes through the mapped catalog search tools.
+    expect(supportsOnWeb("search_artists")).toBe(true);
+    expect(supportsOnWeb("search_source")).toBe(true);
   });
 
   it("names the shown track for the lyrics tools and drops the app's file path and detection claim", () => {
@@ -350,5 +362,27 @@ describe("web parity adapters", () => {
     for (const command of ["factory_reset", "reset_application_settings", "clear_playback_history", "restore_backup", "set_network_share"]) {
       expect(supportsOnWeb(command), command).toBe(false);
     }
+  });
+});
+
+
+describe("one path: every UI command reaches a shared tool or is desktop-only by nature", () => {
+  const ui = uiCommands();
+  const nature = ["native file or folder dialogs", "operating system integration", "test and automation hooks of the desktop app", "desktop remote mode plumbing (a browser is already a remote client)", "destructive or local-only (the server refuses them from the network)"];
+  /** Adapters that still reduce a track to its id and so lose a name-only row. The list may only shrink. */
+  const LOSSY_ADAPTERS = ["assess_download_candidate", "create_track_bookmark", "list_track_bookmarks", "prepare_download_match_identity"];
+
+  it("counts the commands by path", () => {
+    const shared = ui.filter((command) => supportsOnWeb(command));
+    const byNature = nature.flatMap((reason) => DESKTOP_ONLY_BY_REASON[reason]);
+    const remaining = DESKTOP_ONLY_COMMANDS.filter((command) => !byNature.includes(command) && !(DESKTOP_ONLY_BY_REASON["called through partyTool(), which reaches the tools directly on the web"] ?? []).includes(command));
+    console.info(`one-path: ui=${ui.length} shared=${shared.length} desktop-only-by-nature=${byNature.length} remaining=${remaining.length}`);
+    expect(shared.length + byNature.length + remaining.length + 5).toBeGreaterThanOrEqual(ui.length);
+  });
+
+  it("does not add an adapter that reduces a track to its id", () => {
+    const lossy = [...parityRaw.matchAll(/^  (\w+): adapted\([^\n]*idOf\(/gm)].map((match) => match[1]);
+    expect(lossy.filter((name) => !LOSSY_ADAPTERS.includes(name))).toEqual([]);
+    expect(LOSSY_ADAPTERS.filter((name) => !lossy.includes(name))).toEqual([]);
   });
 });

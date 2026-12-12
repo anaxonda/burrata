@@ -39,6 +39,7 @@ mod settings;
 mod slskd_admin;
 mod speakers;
 mod ui;
+mod ui_gaps;
 mod watches;
 mod webui;
 mod youtube_support;
@@ -82,6 +83,7 @@ const GROUPS: &[(&[&str], Call)] = &[
     (connections::NAMES, connections::call),
     (lidarr::NAMES, lidarr::call),
     (ui::NAMES, ui::call),
+    (ui_gaps::NAMES, ui_gaps::call),
     (navigation::NAMES, navigation::call),
     (webui::NAMES, webui::call),
     (speakers::NAMES, speakers::call),

@@ -32,11 +32,13 @@ mod hosts;
 pub mod local_import;
 pub mod notes;
 pub mod policy;
+pub mod radio_song;
 mod registry;
 pub mod shared;
 mod spec;
 pub mod support;
 pub mod tracks;
+pub mod ui_gaps;
 pub mod wait;
 pub mod youtube_host;
 
