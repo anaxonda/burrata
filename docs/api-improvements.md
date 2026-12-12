@@ -55,6 +55,9 @@ Format: `- [area] problem → proposed fix (found by, date)`
 - [catalog enrichment] undo_enrichment restores a whole change set by track ID → accept selected fields and an expected revision and return restored and skipped fields (found by codex metadata-fixes, 2026-12-11)
 - [catalog enrichment] set_enrichment_backfill controls only the sweep → expose independent review-only policy and worker availability (found by codex metadata-fixes, 2026-12-11)
 - [artist identity] catalog_artist_crosswalk conflates temporary failure, ambiguity and absence → return a detailed outcome with evidence and retry guidance (found by codex metadata-fixes, 2026-12-11)
+- [library connectors] No import-only recovery command for an ambiguous scan POST or retained handoff → expose per-file manifest status, command association and a verified retry or cleanup action (found by codex dataloss-fixes, 2026-12-11)
+- [library connectors] Folder visibility cannot prove reverse mappings or Jellyfin mount equivalence → add a read-only root, round-trip and file identity preflight for each server (found by codex dataloss-fixes, 2026-12-11)
+- [slskd] Retained batches and staged receipts cannot be inspected or explicitly discarded via automation → expose digest verification, conflicts and space usage with a separate confirmed discard operation (found by codex dataloss-fixes, 2026-12-11)
 
 ## Done
 

@@ -10,12 +10,82 @@ pub(super) fn initialize(conn: &Connection) -> Result<()> {
             id TEXT PRIMARY KEY,
             seq INTEGER NOT NULL,
             payload TEXT NOT NULL
+         );
+         CREATE TABLE IF NOT EXISTS download_imports(
+            job_id TEXT PRIMARY KEY, source TEXT NOT NULL, asset_id TEXT, digest TEXT,
+            attempt TEXT, done INTEGER NOT NULL DEFAULT 0
+         );
+         CREATE INDEX IF NOT EXISTS pending_download_imports ON download_imports(done, attempt);
+         CREATE TABLE IF NOT EXISTS download_handoffs(
+            id TEXT PRIMARY KEY, manifest TEXT NOT NULL
          );",
     )
     .map_err(err)
 }
 
 impl Store {
+    /// Connection-local triggers: only the host running the connector queues
+    /// work. A completion and the ownership snapshot commit in one statement.
+    pub fn enable_download_imports(&self) -> Result<()> {
+        let conn = self.lock_connection()?;
+        for (name, event) in [("created", "INSERT"), ("finished", "UPDATE OF state")] {
+            conn.execute_batch(&format!("CREATE TEMP TRIGGER IF NOT EXISTS import_{name}
+              AFTER {event} ON download_jobs WHEN NEW.state='completed'
+               AND json_extract(NEW.payload,'$.outputPath') IS NOT NULL
+              BEGIN
+                INSERT INTO download_imports(job_id,source,asset_id,digest)
+                  SELECT NEW.id, json_extract(NEW.payload,'$.outputPath'), a.id, a.hash
+                  FROM (SELECT 1) LEFT JOIN local_assets a ON a.path=json_extract(NEW.payload,'$.outputPath')
+                  WHERE true ON CONFLICT(job_id) DO NOTHING;
+              END;")).map_err(err)?;
+        }
+        Ok(())
+    }
+
+    pub fn pending_download_imports(&self) -> Result<Vec<String>> {
+        let conn = self.lock_connection()?;
+        let mut stmt = conn
+            .prepare("SELECT job_id FROM download_imports WHERE done=0 ORDER BY rowid")
+            .map_err(err)?;
+        let rows = stmt.query_map([], |r| r.get(0)).map_err(err)?;
+        rows.collect::<rusqlite::Result<_>>().map_err(err)
+    }
+
+    pub fn download_import(&self, id: &str) -> Result<Option<serde_json::Value>> {
+        self.lock_connection()?.query_row("SELECT source,asset_id,digest,attempt,done FROM download_imports WHERE job_id=?1",[id],|r|{
+            Ok(serde_json::json!({"source":r.get::<_,String>(0)?,"asset":r.get::<_,Option<String>>(1)?,
+            "hash":r.get::<_,Option<String>>(2)?,"attempt":r.get::<_,Option<String>>(3)?,"done":r.get::<_,bool>(4)?}))
+        }).optional().map_err(err)
+    }
+
+    pub fn download_handoff(&self, id: &str) -> Result<String> {
+        self.lock_connection()?
+            .query_row(
+                "SELECT manifest FROM download_handoffs WHERE id=?1",
+                [id],
+                |r| r.get(0),
+            )
+            .map_err(err)
+    }
+
+    pub fn checkpoint_handoff(
+        &self,
+        id: &str,
+        jobs: &[&str],
+        manifest: &str,
+        done: bool,
+    ) -> Result<()> {
+        let mut conn = self.lock_connection()?;
+        let tx = conn.transaction().map_err(err)?;
+        tx.execute("INSERT INTO download_handoffs VALUES(?1,?2) ON CONFLICT(id) DO UPDATE SET manifest=excluded.manifest",params![id,manifest]).map_err(err)?;
+        for job in jobs {
+            if tx.execute("UPDATE download_imports SET attempt=?1,done=?2 WHERE job_id=?3 AND done=0 AND (attempt IS NULL OR attempt=?1)",params![id,done,job]).map_err(err)?!=1{
+                return Err("Download was already handed off".into())
+            }
+        }
+        tx.commit().map_err(err)
+    }
+
     /// Insert or replace an operation. `seq` keeps the start order.
     pub fn save_download_operation(&self, id: &str, seq: i64, payload: &str) -> Result<()> {
         let conn = self.lock_connection()?;
