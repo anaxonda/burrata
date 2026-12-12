@@ -165,8 +165,35 @@ concurrent edits through the hub, Trash restore through the hub, sealed secret u
 (secret absent from hub files and every tool result), YouTube excluded, Jellyfin key creation and
 fallback, unlink deletes nothing, removal cuts a device off everywhere. UI: vitest.
 
-## 11. Not built in this change
-Play-history adapter; "on <device>" row and cross-device stream proxy; saved single tracks; wiring
-the desktop/Android hosts (peer directory in keyring/Keystore, Jellyfin/Navidrome/Spotify
-`SignInHost`, own key store); account-based group; automatic re-link of a device to a hub it
-did not itself pair with (it syncs through the member it joined via).
+## 11. Hosts, hub admission and what is still open
+
+Hosts. One service (`DeviceSyncService`) on every platform. The headless daemon, the desktop app
+and the Android embedded daemon all build it with `StoredPeerDirectory` (peer list without secrets
+in `sync-peers.json`; each peer token in the platform credential store under `sync-peer:<id>`) and
+`CredentialSecrets` (the sync private key under `device-sync:device-sync-key`). The credential
+store is the OS keyring on the desktop, the Keystore-encrypted store on Android and the keyring or
+encrypted file on a server. No secret is a plaintext file. A device is paired to another with the
+`pairPeer` action (address, code, optional fingerprint), the same on every host.
+
+Sign-ins. `BuiltinConnections` covers slskd, Discogs, Last.fm, AcoustID and Lidarr everywhere. The
+desktop adds `DesktopSignIns` (Jellyfin and Navidrome through the app's own sign-in services, whose
+password lives in the system keyring). The app stores a password, not a token, so those items travel
+marked `secretKind: password` and are copied with a note; the Jellyfin API-key route (section 7) is
+used when the sender holds a token. Spotify uses a managed browser session in the app and is not
+copyable: the receiver shows "sign in on this device". YouTube is never exported.
+
+Play history and saved tracks. History is a registered `SyncDomain` (one record per session id,
+category `history`). Saved single tracks are records of kind `saved_track` (provider tracks only);
+a remote removal is held back while the track is in a playlist, favourited or has a local file.
+
+Hub admission. A member that joins through another member is introduced to every hub the
+introducer is linked to. The new member (initiator) calls `hubs` on the member it joined; that
+member asks each of its hubs to `admit` the newcomer. The hub mints an owner-tier device token and
+remembers `admit:<device id> = <token id>|<expiry 10 min>`. The newcomer joins the hub with that
+token and `confirm` proof `admitted`, which the hub accepts only when the calling token is the
+minted one. Hubs the newcomer already has are offered to the member in the other direction
+(`receive_hub`). Only a hub with a token minter (headless daemon) can admit. Tokens move only over
+pinned-TLS owner channels and are stored in the credential store.
+
+Still open: the "on <device>" row and the cross-device stream proxy; an account-based group;
+Spotify copy; an API-key sign-in mode for Jellyfin in the desktop app.
