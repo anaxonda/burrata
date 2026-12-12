@@ -623,8 +623,8 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
  */
 @media (orientation: landscape) and (max-height: 500px) {
   .app-shell.phone {
-    --np-left: min(44vw, 100dvh - 150px);
-    --np-art: max(48px, min(calc(var(--np-left) - 24px), 100dvh - 190px));
+    --np-left: 42vw;
+    --np-art: max(48px, min(calc(var(--np-left) - 24px), 100dvh - 215px));
     --np-stage: calc(env(safe-area-inset-top, 0px) + var(--np-art) + 16px);
   }
   .app-shell.phone .now-playing-view { position: fixed; top: 0; left: 0; width: var(--np-left); z-index: 58; }
@@ -634,9 +634,22 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
   }
   .app-shell.phone.phone-np .phone-player-tabs { inset: 0 0 0 var(--np-left); height: auto; }
   .app-shell.phone .phone-np-handle { display: none; }
+  /* With a panel open the portrait layout hides the artwork and moves the mini bar to the top; here the left column stays. */
+  .app-shell.phone.phone-np.np-expanded {
+    --np-stage: calc(env(safe-area-inset-top, 0px) + var(--np-art) + 16px);
+    --np-tabs: auto;
+  }
+  .app-shell.phone.phone-np.np-expanded .now-playing-view { visibility: visible; }
+  .app-shell.phone.phone-np.np-expanded > footer.player { grid-template-rows: auto auto auto; padding: 0 8px env(safe-area-inset-bottom, 0px); }
+  .app-shell.phone.phone-np.np-expanded > footer.player > .now-playing {
+    position: static; inset: auto; height: auto; padding: 0; background: transparent; grid-column: 1 / -1;
+  }
+  .app-shell.phone.phone-np > footer.player .np-return .mini-art { display: none; }
 }
 
 /* Settings: the pinned-tab editor is as tall as its content, and the (i) help button stays round. */
 .app-shell.phone .phone-tab-editor { align-self: start; min-height: 0; height: auto; }
 .app-shell.phone .setting-row > .setting-row-info { align-self: center; }
 .app-shell.phone .setting-row-info summary { box-sizing: border-box; flex: none; width: 36px; height: 36px; min-width: 36px; min-height: 36px; max-width: 36px; padding: 0; aspect-ratio: 1; }
+.app-shell.phone .search-content > .search-form > .phone-filters-open { margin-left: 0; margin-right: 56px; }
+.app-shell.phone .detection-help > button { box-sizing: border-box; flex: none; width: 36px; height: 36px; min-width: 36px; min-height: 36px; padding: 0; aspect-ratio: 1; }
