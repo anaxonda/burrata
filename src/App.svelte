@@ -1,5 +1,8 @@
 <script lang="ts">
   import { directStationLogo, radioCover } from "./lib/radio-station-art";
+  import PhoneListRow from "./PhoneListRow.svelte";
+  import StationLogo from "./StationLogo.svelte";
+  import { radioSecondary } from "./lib/phone-list";
   let { startupWarning = "", startupBackupReads }: {
     startupWarning?: string;
     startupBackupReads?: BackupStartupReads;
@@ -10905,7 +10908,9 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       <section class="phone-page-list" aria-label="Radio stations">
         <button onclick={() => showAddRadio = true}>＋ Add station</button>
         {#each radioStations as station (station.id)}
-          <button onclick={() => selectRadioStation(station)}><span>{station.name}</span></button>
+          <PhoneListRow title={station.name} subtitle={radioSecondary(station)} active={playingRadioStationId === station.id} onclick={() => selectRadioStation(station)}>
+            {#snippet art()}<StationLogo stationId={station.id} favicon={station.faviconUrl} />{/snippet}
+          </PhoneListRow>
         {/each}
       </section>
     {:else if view === "artist"}
