@@ -5517,7 +5517,7 @@ fn trusted_entity_path(
     Some(segments[0].to_owned())
 }
 
-fn trusted_musicbrainz_release_entity(source_url: &str, id: &str) -> Option<String> {
+pub fn trusted_musicbrainz_release_entity(source_url: &str, id: &str) -> Option<String> {
     trusted_entity_path(
         source_url,
         "musicbrainz.org",

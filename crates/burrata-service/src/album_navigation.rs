@@ -1,50 +1,14 @@
 //! Album navigation resolves recording membership separately from display text.
-use crate::{
-    artists::{ArtistRef, ArtistReleasePage, ArtistReleaseRef},
-    models::Track,
-};
 pub use burrata_core::album_membership::recording_member;
 use burrata_core::album_membership::{
     album_artist, credit_names_match, joined_credit_parts, key, unstructured_credit_parts,
 };
-use serde::{Deserialize, Serialize};
+use burrata_core::models::Track;
+use burrata_providers::artists::{ArtistRef, ArtistReleasePage, ArtistReleaseRef};
+
 use sha2::{Digest, Sha256};
 
-#[derive(Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AlbumChoice {
-    pub release: ArtistReleaseRef,
-    pub artist: ArtistRef,
-    pub reason: String,
-    pub evidence: AlbumMembershipEvidence,
-}
-#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub enum AlbumMembershipEvidence {
-    RecordingOccurrence,
-    CompleteTimeline,
-    RadioTracklistMatch,
-}
-#[derive(Serialize, Deserialize)]
-#[serde(tag = "status", rename_all = "camelCase")]
-pub enum AlbumResolution {
-    Spotify {
-        #[serde(rename = "albumId")]
-        album_id: String,
-        title: String,
-    },
-    Resolved {
-        destination: AlbumChoice,
-    },
-    Ambiguous {
-        choices: Vec<AlbumChoice>,
-    },
-    Unavailable {
-        reason: String,
-        #[serde(rename = "sourceAlbumUrl")]
-        source_album_url: Option<String>,
-    },
-}
+pub use burrata_providers::album_ranking::*;
 const MEMBERSHIP_CACHE: &str = "navigation.album-membership.v5";
 const MEMBERSHIP_CHOICES_CACHE: &str = "navigation.album-choices.v1";
 const MEMBERSHIP_TTL: u64 = 30 * 24 * 60 * 60;
@@ -60,8 +24,8 @@ fn cache_key(track: &Track) -> String {
                 "playbackRange":track.playback_range,
                 "sourceKind":track.provenance["sourceKind"],
                 "albumBrowseId":track.provenance["albumBrowseId"],
-                "artistCredits":crate::recording_identity::declared_credit_names(track),
-                "identity":crate::recording_identity::RecordingIdentity::from_track(track),
+                "artistCredits":burrata_core::recording_identity::declared_credit_names(track),
+                "identity":burrata_core::recording_identity::RecordingIdentity::from_track(track),
                 "recordingContext":track.provenance["recordingContext"],
                 "manualFields":track.provenance["manualFields"]
             })
@@ -71,7 +35,7 @@ fn cache_key(track: &Track) -> String {
     )
 }
 fn release_credit_matches(
-    credits: &[crate::artists::ArtistCredit],
+    credits: &[burrata_providers::artists::ArtistCredit],
     artist: &str,
     parts: &[String],
 ) -> bool {
@@ -85,10 +49,10 @@ fn release_credit_matches(
 /// Prefer the credit for the whole display name, then for the lead (first)
 /// joined part, then for any other joined part.
 fn matching_release_credit<'a>(
-    credits: &'a [crate::artists::ArtistCredit],
+    credits: &'a [burrata_providers::artists::ArtistCredit],
     artist: &str,
     parts: &[String],
-) -> Option<&'a crate::artists::ArtistCredit> {
+) -> Option<&'a burrata_providers::artists::ArtistCredit> {
     credits
         .iter()
         .find(|credit| key(&credit.name) == key(artist))
@@ -155,7 +119,7 @@ fn radio_without_duration(track: &Track) -> bool {
         && track.duration_seconds.is_none()
 }
 
-pub(crate) fn radio_album_member(
+pub fn radio_album_member(
     request: &Track,
     album_title: &str,
     edition_artist: Option<&ArtistRef>,
@@ -163,7 +127,7 @@ pub(crate) fn radio_album_member(
 ) -> bool {
     let title = key(&request.title);
     let artist = key(&request.artist);
-    let identity = crate::recording_identity::RecordingIdentity::from_track(request);
+    let identity = burrata_core::recording_identity::RecordingIdentity::from_track(request);
     if !radio_without_duration(request)
         || title.is_empty()
         || artist.is_empty()
@@ -195,8 +159,8 @@ pub(crate) fn radio_album_member(
                     }))
                 && member.version.as_deref().map(key) == request.version.as_deref().map(key)
                 && match (request.isrc.as_deref(), member.isrc.as_deref()) {
-                    (Some(a), Some(b)) => crate::recording_identity::normalize_isrc(a)
-                        .zip(crate::recording_identity::normalize_isrc(b))
+                    (Some(a), Some(b)) => burrata_core::recording_identity::normalize_isrc(a)
+                        .zip(burrata_core::recording_identity::normalize_isrc(b))
                         .is_some_and(|(a, b)| a == b),
                     _ => true,
                 }
@@ -206,8 +170,8 @@ pub(crate) fn radio_album_member(
 }
 
 async fn resolve_credited_radio_edition(
-    artists: &crate::artists::ArtistService,
-    credentials: &crate::artists::ArtistCredentials,
+    artists: &burrata_providers::artists::ArtistService,
+    credentials: &burrata_providers::artists::ArtistCredentials,
     track: &Track,
     album: &str,
 ) -> Option<AlbumResolution> {
@@ -254,8 +218,8 @@ async fn resolve_credited_radio_edition(
 }
 
 async fn resolve_single_credited_edition(
-    artists: &crate::artists::ArtistService,
-    credentials: &crate::artists::ArtistCredentials,
+    artists: &burrata_providers::artists::ArtistService,
+    credentials: &burrata_providers::artists::ArtistCredentials,
     track: &Track,
     album: &str,
     artist: &str,
@@ -313,13 +277,13 @@ struct RecordingAlbumHint {
 
 fn recording_album_releases(
     track: &Track,
-    title: &crate::recording_identity::ParsedRecordingTitle,
+    title: &burrata_core::recording_identity::ParsedRecordingTitle,
     performers: &[String],
     isrc: Option<&str>,
     response: &serde_json::Value,
 ) -> Option<Vec<RecordingAlbumHint>> {
-    use crate::recording_identity::{normalize_isrc, parse_title};
-    use crate::spotify_mb_crosswalk::valid_mbid;
+    use burrata_core::recording_identity::{normalize_isrc, parse_title};
+    use burrata_store::spotify_mb_crosswalk::valid_mbid;
     let recordings = response["recordings"].as_array()?;
     if response["offset"].as_u64() != Some(0)
         || response["count"].as_u64() != Some(recordings.len() as u64)
@@ -400,7 +364,9 @@ fn recording_album_releases(
                     .as_array()
                     .is_none_or(Vec::is_empty)
                 && names(release).as_ref() == Some(&expected_names);
-            let Some(release) = crate::artists::parse_musicbrainz_release(release, &artist) else {
+            let Some(release) =
+                burrata_providers::artists::parse_musicbrainz_release(release, &artist)
+            else {
                 continue;
             };
             let priority = if album.as_ref() == Some(&key(&release.title)) {
@@ -439,11 +405,11 @@ fn recording_album_releases(
 }
 
 async fn resolve_recording_albums(
-    artists: &crate::artists::ArtistService,
-    credentials: &crate::artists::ArtistCredentials,
+    artists: &burrata_providers::artists::ArtistService,
+    credentials: &burrata_providers::artists::ArtistCredentials,
     track: &Track,
 ) -> Option<AlbumResolution> {
-    use crate::recording_identity::{
+    use burrata_core::recording_identity::{
         declared_credit_names, normalize_isrc, parse_title, RecordingIdentity,
     };
     let title = parse_title(&track.title);
@@ -527,72 +493,6 @@ async fn resolve_recording_albums(
     select_verified_albums(choices, group_count == 1 && best < 2)
 }
 
-fn same_album_timeline(
-    source: &[crate::youtube_music::YouTubeMusicItem],
-    catalog: &[Track],
-) -> bool {
-    if source.len() < 2 || source.len() != catalog.len() {
-        return false;
-    }
-    let mut shortened_titles = 0;
-    let aligned = source.iter().zip(catalog).all(|(left, right)| {
-        let left_title = crate::recording_identity::parse_title(&left.title);
-        let right_title = crate::recording_identity::parse_title(&right.title);
-        let left_key = key(&left_title.title);
-        let right_key = key(&right_title.title);
-        let title_agrees = if left_key == right_key {
-            !left_key.is_empty()
-        } else {
-            let (short, long) = if left_key.len() < right_key.len() {
-                (&left_key, &right_key)
-            } else {
-                (&right_key, &left_key)
-            };
-            // A provider can use a shorter song label ("Cada Domingo").
-            // This is navigation evidence only: at least nine other titles
-            // and every ordered runtime must agree in a complete programme.
-            let shortened = short.split_whitespace().count() >= 2
-                && long.split_whitespace().count() >= 4
-                && long.starts_with(&format!("{short} "));
-            shortened_titles += usize::from(shortened);
-            shortened
-        };
-        title_agrees
-            && left_title.version.as_deref().map(key) == right_title.version.as_deref().map(key)
-            && right.version.as_deref().is_none_or(|v| v.trim().is_empty())
-            && left
-                .duration_seconds
-                .zip(right.duration_seconds)
-                .is_some_and(|(a, b)| {
-                    a.is_finite() && b.is_finite() && a > 0.0 && b > 0.0 && (a - b).abs() <= 2.0
-                })
-    });
-    aligned && (shortened_titles == 0 || source.len() >= 10 && shortened_titles == 1)
-}
-
-fn preferred_choice(choices: &[AlbumChoice], album: &str, incomplete: bool) -> Option<usize> {
-    if let [only] = choices {
-        if !album.is_empty() && key(&only.release.title) == key(album) {
-            return Some(0);
-        }
-    }
-    if incomplete {
-        return None;
-    }
-    let timelines = choices
-        .iter()
-        .enumerate()
-        .filter(|(_, choice)| choice.evidence == AlbumMembershipEvidence::CompleteTimeline)
-        .map(|(index, _)| index)
-        .collect::<Vec<_>>();
-    // A complete programme can select one edition even when this song also
-    // occurs on other albums or an edition with a different running order.
-    if timelines.len() == 1 {
-        return Some(timelines[0]);
-    }
-    None
-}
-
 fn complete_primary_discography(page: &ArtistReleasePage, artist: &ArtistRef) -> bool {
     let coverage = page
         .source_coverage
@@ -611,7 +511,7 @@ fn complete_primary_discography(page: &ArtistReleasePage, artist: &ArtistRef) ->
         && coverage[0].status == "available"
         && !editions.is_empty()
         && editions.iter().all(|release| {
-            crate::spotify_mb_crosswalk::valid_mbid(&release.release.id)
+            burrata_store::spotify_mb_crosswalk::valid_mbid(&release.release.id)
                 && release.source_url
                     == format!("https://musicbrainz.org/release/{}", release.release.id)
                 && release
@@ -686,7 +586,7 @@ fn fetched_edition(mut release: ArtistReleaseRef, tracks: &[Track]) -> Option<Ar
         return None;
     }
     let url = match release.release.provider.as_str() {
-        "musicbrainz" if crate::spotify_mb_crosswalk::valid_mbid(id) => {
+        "musicbrainz" if burrata_store::spotify_mb_crosswalk::valid_mbid(id) => {
             format!("https://musicbrainz.org/release/{id}")
         }
         "discogs" if !id.is_empty() && id.len() <= 20 && id.bytes().all(|b| b.is_ascii_digit()) => {
@@ -740,7 +640,31 @@ mod tests {
             ..track()
         };
         let dir = tempfile::tempdir().unwrap();
-        let store = crate::storage_open::open_store(&dir.path().join("library.db")).unwrap();
+        let store =
+            burrata_engine::storage_open::open_store(&dir.path().join("library.db")).unwrap();
+        assert!(cached_lookup(&store, &track).unwrap().is_none());
+        let mut other = choice.clone();
+        other.release.release.id = "b5a85b2d-83b8-4279-b35b-491b91e1370a".into();
+        let alternate = Track {
+            id: "alternate".into(),
+            ..track.clone()
+        };
+        cache_resolution(
+            &store,
+            &cache_key(&alternate),
+            AlbumResolution::Ambiguous {
+                choices: vec![choice.clone(), other.clone()],
+            },
+        )
+        .unwrap();
+        remember_choice(&store, &alternate, &other.release.release).unwrap();
+        assert!(matches!(cached_lookup(&store, &alternate).unwrap(),
+            Some(AlbumResolution::Resolved { destination }) if destination.release.release == other.release.release));
+        let edited = Track {
+            version: Some("Live".into()),
+            ..alternate
+        };
+        assert!(cached_lookup(&store, &edited).unwrap().is_none());
         cache_resolution(
             &store,
             &cache_key(&track),
@@ -788,8 +712,8 @@ mod tests {
         }
     }
 
-    fn credit(name: &str, id: &str) -> crate::artists::ArtistCredit {
-        crate::artists::ArtistCredit {
+    fn credit(name: &str, id: &str) -> burrata_providers::artists::ArtistCredit {
+        burrata_providers::artists::ArtistCredit {
             name: name.into(),
             artist: Some(ArtistRef {
                 provider: "musicbrainz".into(),
@@ -1018,10 +942,10 @@ mod tests {
         use serde_json::json;
         let temp = tempfile::tempdir().unwrap();
         let store = std::sync::Arc::new(
-            crate::storage_open::open_store(&temp.path().join("album.sqlite")).unwrap(),
+            burrata_engine::storage_open::open_store(&temp.path().join("album.sqlite")).unwrap(),
         );
-        let artists = crate::artists::ArtistService::new(store.clone()).unwrap();
-        let credentials = crate::artists::ArtistCredentials::default();
+        let artists = burrata_providers::artists::ArtistService::new(store.clone()).unwrap();
+        let credentials = burrata_providers::artists::ArtistCredentials::default();
         let release_id = "7da26152-ccc7-4e0c-9f75-28b5edbcaea5";
         let choir_id = "80fb9c75-af15-4a6b-9528-715f9ef4ebea";
         let song = "Kalimankou Denkou (The Evening Gathering)";
@@ -1103,10 +1027,10 @@ mod tests {
         use serde_json::json;
         let temp = tempfile::tempdir().unwrap();
         let store = std::sync::Arc::new(
-            crate::storage_open::open_store(&temp.path().join("fallback.sqlite")).unwrap(),
+            burrata_engine::storage_open::open_store(&temp.path().join("fallback.sqlite")).unwrap(),
         );
-        let artists = crate::artists::ArtistService::new(store.clone()).unwrap();
-        let credentials = crate::artists::ArtistCredentials::default();
+        let artists = burrata_providers::artists::ArtistService::new(store.clone()).unwrap();
+        let credentials = burrata_providers::artists::ArtistCredentials::default();
         let track = Track {
             provider: "radio_song".into(),
             title: "Diaraby  (w/ Ry Cooder)".into(),
@@ -1255,20 +1179,22 @@ mod tests {
         let source = catalog
             .iter()
             .enumerate()
-            .map(|(index, item)| crate::youtube_music::YouTubeMusicItem {
-                id: format!("fixture{index}"),
-                title: item.title.clone(),
-                artist: Some(item.artist.clone()),
-                album: Some("Alternate album title".into()),
-                duration_seconds: item.duration_seconds,
-                url: String::new(),
-                artwork_url: None,
-                isrc: None,
-                views: None,
-                view_count_text: None,
-                artist_credits: Vec::new(),
-                album_browse_id: None,
-            })
+            .map(
+                |(index, item)| burrata_providers::youtube_music::YouTubeMusicItem {
+                    id: format!("fixture{index}"),
+                    title: item.title.clone(),
+                    artist: Some(item.artist.clone()),
+                    album: Some("Alternate album title".into()),
+                    duration_seconds: item.duration_seconds,
+                    url: String::new(),
+                    artwork_url: None,
+                    isrc: None,
+                    views: None,
+                    view_count_text: None,
+                    artist_credits: Vec::new(),
+                    album_browse_id: None,
+                },
+            )
             .collect::<Vec<_>>();
         assert!(same_album_timeline(&source, &catalog));
         assert!(!same_album_timeline(&source[..1], &catalog));
@@ -1286,11 +1212,11 @@ mod tests {
     #[test]
     fn reported_album_programme_selects_cd_edition_despite_one_short_label() {
         let fixture: serde_json::Value = serde_json::from_str(include_str!(
-            "../tests/fixtures/macha-album-navigation.json"
+            "../../../src-tauri/tests/fixtures/macha-album-navigation.json"
         ))
         .unwrap();
         let request: Track = serde_json::from_value(fixture["request"].clone()).unwrap();
-        let source: Vec<crate::youtube_music::YouTubeMusicItem> =
+        let source: Vec<burrata_providers::youtube_music::YouTubeMusicItem> =
             serde_json::from_value(fixture["sourceAlbum"]["items"].clone()).unwrap();
         let artist = ArtistRef {
             provider: "musicbrainz".into(),
@@ -1301,8 +1227,10 @@ mod tests {
         for (index, raw) in fixture["releases"].as_array().unwrap().iter().enumerate() {
             let id = raw["id"].as_str().unwrap();
             let url = format!("https://musicbrainz.org/release/{id}");
-            let tracks = crate::artists::mark_library_album_snapshot(
-                crate::artists::parse_musicbrainz_release_tracks(raw, id, &url, false, None),
+            let tracks = burrata_providers::artists::mark_library_album_snapshot(
+                burrata_providers::artists::parse_musicbrainz_release_tracks(
+                    raw, id, &url, false, None,
+                ),
                 Some(14),
             );
             assert_eq!(tracks.len(), 14);
@@ -1386,7 +1314,7 @@ mod tests {
     #[test]
     fn complete_discography_avoids_redundant_groups_and_researches_possible_programmes_first() {
         let fixture: serde_json::Value = serde_json::from_str(include_str!(
-            "../tests/fixtures/macha-album-navigation.json"
+            "../../../src-tauri/tests/fixtures/macha-album-navigation.json"
         ))
         .unwrap();
         let page: ArtistReleasePage =
@@ -1489,12 +1417,14 @@ fn exact_spotify_album_request(track: &Track) -> bool {
 }
 
 pub async fn resolve_exact_spotify(
-    state: &crate::AppState,
+    state: &crate::ServiceCtx,
     track: &Track,
 ) -> Result<AlbumResolution, String> {
     if exact_spotify_album_request(track) {
         let fresh = state
             .remote_playlists
+            .as_deref()
+            .ok_or("Spotify is unavailable")?
             .get_remote_track("spotify", &track.provider_id)
             .await?;
         let context = &fresh.provenance["recordingContext"];
@@ -1517,8 +1447,8 @@ pub async fn resolve_exact_spotify(
     })
 }
 
-pub(crate) fn cached_resolution(
-    store: &crate::storage::Store,
+pub fn cached_resolution(
+    store: &burrata_store::storage::Store,
     track: &Track,
 ) -> Result<Option<AlbumResolution>, String> {
     let membership_key = cache_key(track);
@@ -1529,8 +1459,8 @@ pub(crate) fn cached_resolution(
     }))
 }
 
-pub(crate) fn cached_lookup(
-    store: &crate::storage::Store,
+pub fn cached_lookup(
+    store: &burrata_store::storage::Store,
     track: &Track,
 ) -> Result<Option<AlbumResolution>, String> {
     let resolved = cached_resolution(store, track)?;
@@ -1555,8 +1485,8 @@ pub(crate) fn cached_lookup(
     ))
 }
 
-pub(crate) fn remember_choice(
-    store: &crate::storage::Store,
+pub fn remember_choice(
+    store: &burrata_store::storage::Store,
     track: &Track,
     release: &ArtistRef,
 ) -> Result<(), String> {
@@ -1575,7 +1505,7 @@ pub(crate) fn remember_choice(
     Ok(())
 }
 
-pub async fn resolve(state: &crate::AppState, track: &Track) -> Result<AlbumResolution, String> {
+pub async fn resolve(state: &crate::ServiceCtx, track: &Track) -> Result<AlbumResolution, String> {
     let membership_key = cache_key(track);
     if let Some(result) = cached_lookup(&state.store, track)? {
         return Ok(result);
@@ -1593,7 +1523,7 @@ pub async fn resolve(state: &crate::AppState, track: &Track) -> Result<AlbumReso
         .map(|id| format!("https://music.youtube.com/browse/{id}"))
         .or_else(|| bandcamp_capture_album_url(track));
     let album = track.album.as_deref().unwrap_or("").trim();
-    let credentials = crate::artist_credentials(state.connections.clone()).await?;
+    let credentials = crate::artist_support::artist_credentials(state.connections.clone()).await?;
     let mut recording_searched = false;
     let mut recording_fallback = None;
     if radio_without_duration(track) || album.is_empty() {
@@ -1640,7 +1570,7 @@ pub async fn resolve(state: &crate::AppState, track: &Track) -> Result<AlbumReso
             return None;
         }
         let browse_id = track.provenance["albumBrowseId"].as_str()?;
-        crate::youtube_music::album_tracks(browse_id)
+        burrata_providers::youtube_music::album_tracks(browse_id)
             .await
             .ok()
             .filter(|items| {
@@ -1881,7 +1811,7 @@ pub async fn resolve(state: &crate::AppState, track: &Track) -> Result<AlbumReso
 }
 
 fn cache_resolution(
-    store: &crate::storage::Store,
+    store: &burrata_store::storage::Store,
     membership_key: &str,
     result: AlbumResolution,
 ) -> Result<AlbumResolution, String> {
@@ -1897,4 +1827,94 @@ fn cache_resolution(
         ttl,
     )?;
     Ok(result)
+}
+
+pub async fn verify_spotify_album_membership(
+    remote: &burrata_providers::remote_playlists::RemotePlaylistService,
+    track: Track,
+    album_id: String,
+) -> Result<bool, String> {
+    tokio::time::timeout(std::time::Duration::from_secs(15), async {
+        let mut page = remote.browse_album_tracks(&album_id, None).await?;
+        let Some(total) = page.total.filter(|total| (1..=1000).contains(total)) else {
+            return Ok(false);
+        };
+        let account = page.account_id.clone();
+        let title = page.album.title.clone();
+        let artists = page.album.artists.clone();
+        let mut tracks = Vec::new();
+        let mut cursors = std::collections::HashSet::new();
+        for _ in 0..20 {
+            if page.account_id != account
+                || page.album.id != album_id
+                || page.album.title != title
+                || page.album.artists != artists
+                || page.total != Some(total)
+                || page.album.total_tracks != Some(total)
+                || tracks.len() + page.tracks.len() > total
+            {
+                return Ok(false);
+            }
+            tracks.append(&mut page.tracks);
+            let Some(cursor) = page.next_cursor else {
+                return Ok(tracks.len() == total
+                    && (recording_member(&track, &tracks)
+                        || radio_album_member(&track, &title, None, &tracks)));
+            };
+            if !cursors.insert(cursor.clone()) {
+                return Ok(false);
+            }
+            page = remote.browse_album_tracks(&album_id, Some(&cursor)).await?;
+        }
+        Ok(false)
+    })
+    .await
+    .map_err(|_| "Spotify album verification timed out".to_owned())?
+}
+
+pub async fn browse_spotify_track(
+    state: &crate::ServiceCtx,
+    track_id: String,
+    listing_id: Option<String>,
+    artist_name: Option<String>,
+) -> Result<Track, String> {
+    use burrata_providers::remote_playlists;
+    let navigation = listing_id.as_deref().zip(artist_name.as_deref());
+    if let Some((listing_id, artist_name)) = navigation {
+        if let Some(saved) = state.store.get_library_track(listing_id)? {
+            if saved.provider == "spotify"
+                && saved.provider_id == track_id
+                && saved.artist == artist_name
+                && remote_playlists::spotify_navigation_catalog(
+                    &saved.provenance["spotifyNavigationCredits"],
+                    &track_id,
+                    artist_name,
+                )
+                .is_some()
+            {
+                return Ok(saved);
+            }
+        }
+    }
+    let remote = state
+        .remote_playlists
+        .as_deref()
+        .ok_or("Spotify is unavailable")?
+        .get_remote_track("spotify", &track_id)
+        .await?;
+    if let Some((listing_id, artist_name)) = navigation {
+        if let Some(credits) = remote_playlists::spotify_navigation_catalog(
+            &remote.provenance["catalog"],
+            &track_id,
+            artist_name,
+        ) {
+            let _ = state.store.cache_spotify_artist_navigation(
+                listing_id,
+                &track_id,
+                artist_name,
+                credits,
+            );
+        }
+    }
+    Ok(remote)
 }

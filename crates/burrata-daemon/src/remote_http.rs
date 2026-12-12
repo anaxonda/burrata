@@ -226,6 +226,16 @@ async fn gated_call(
                 &spec.name,
             )?;
         }
+        // Suggestions can use signed-in providers. Guests may search only the public catalog.
+        if device.is_guest()
+            && spec.name == "catalog_artist_suggestions"
+            && call.arguments["provider"] != "musicbrainz"
+        {
+            return Err(CommandError::new(
+                ErrorCode::TokenScopeDenied,
+                "Guests can search MusicBrainz only",
+            ));
+        }
         // Network clients never get local paths or provenance, whatever tier.
         if spec.name == "query_tracks" {
             burrata_service::policy::check_query_tracks(Principal::ReadOnly, &call.arguments)?;
@@ -296,6 +306,14 @@ async fn gated_call(
         .await?;
     if call.name == "get_capabilities" {
         narrow_capabilities(state, device, &mut result);
+    }
+    if device.is_guest() && call.name == "catalog_artist_suggestions" {
+        if let Some(rows) = result.as_array_mut() {
+            for row in rows {
+                // Keep the wire shape without exposing cached cross-provider identities.
+                row["verifiedLinks"] = json!([]);
+            }
+        }
     }
     if device.is_guest() && call.name == "get_settings" {
         crate::remote::guest_settings(&mut result);
