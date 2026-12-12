@@ -216,7 +216,6 @@ struct Pending {
 /// the `guest_policy` test pins the resulting allowed set.
 pub const GUEST_DENIED_READ: &[&str] = &[
     "load_youtube_transcript",
-    "search_remote_playlists",
     "get_release_setup",
     "get_radio_history_setting",
     "poll_radio_station",
