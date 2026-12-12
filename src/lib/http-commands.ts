@@ -167,23 +167,9 @@ export const COMMAND_TOOLS: Readonly<Record<string, ToolMapping>> = Object.freez
   },
   // Candidate search for a download. The server searches for a saved track by id and ranks the candidates;
   // the UI reads the candidates (`find_candidates` names the providers, `find_download_candidates` one).
-  find_candidates: {
-    tool: "find_download_candidates",
-    shape: "adapted",
-    args: (a) => ({ trackId: (a.track as { id?: string } | undefined)?.id, providers: a.providerIds }),
-    result: (result) => ((result as { items?: { candidate: unknown }[] }).items ?? []).map((row) => row.candidate),
-  },
-  find_download_candidates: {
-    tool: "find_download_candidates",
-    shape: "adapted",
-    args: (a) => ({ trackId: (a.track as { id?: string } | undefined)?.id, providers: [a.providerId] }),
-    result: (result) => ((result as { items?: { candidate: unknown }[] }).items ?? []).map((row) => row.candidate),
-  },
-  inspect_candidate: {
-    tool: "inspect_audio_source",
-    shape: "adapted",
-    args: (a) => ({ trackId: (a.track as { id?: string } | undefined)?.id, candidate: a.candidate }),
-  },
+  find_candidates: { tool: "search_audio_sources", shape: "result", result: field("items") },
+  find_download_candidates: { tool: "find_download_candidates", shape: "result", result: (result) => ((result as { items?: { candidate: unknown }[] }).items ?? []).map((row) => row.candidate) },
+  inspect_candidate: { tool: "inspect_audio_source", shape: "result", result: field("candidate") },
   cancel_download: { tool: "cancel_download", shape: "exact" },
   retry_download: { tool: "retry_download", shape: "exact" },
   // The tools wrap the stations in `{stations}`; the UI reads the array.

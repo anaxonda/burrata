@@ -99,6 +99,39 @@ pub fn edit_collection_entries(
     Ok(target)
 }
 
+/// Saves tracks to the library the way the Save buttons do: a radio song is
+/// stored as its catalog recording, saved YouTube rows are queued for
+/// enrichment and playback sources are prepared in the background. Returns
+/// the ids that were saved.
+pub async fn save_library_tracks(
+    store: &std::sync::Arc<Store>,
+    artists: &std::sync::Arc<burrata_providers::artists::ArtistService>,
+    acquisition: &std::sync::Arc<AcquisitionManager>,
+    connections: &std::sync::Arc<burrata_providers::connections::ConnectionManager>,
+    mut tracks: Vec<Track>,
+) -> Result<Vec<String>, String> {
+    for track in tracks.iter_mut() {
+        if let crate::radio_song::Resolution::Resolved(catalog) =
+            crate::radio_song::resolve(store, artists, acquisition, connections, track).await
+        {
+            *track = *catalog;
+        }
+    }
+    let for_store = store.clone();
+    let to_save = tracks.clone();
+    let saved = tokio::task::spawn_blocking(move || for_store.save_library_tracks(&to_save))
+        .await
+        .map_err(|error| error.to_string())??;
+    for track in tracks
+        .iter()
+        .filter(|track| burrata_providers::youtube_enrichment::needs_enrichment(track))
+    {
+        burrata_providers::youtube_enrichment_runner::request(&track.id);
+    }
+    burrata_providers::source_preparation::schedule(acquisition.clone(), tracks);
+    Ok(saved)
+}
+
 /// The bookmarks of one track, in position order.
 pub fn list_track_bookmarks(
     store: &Store,

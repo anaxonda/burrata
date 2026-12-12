@@ -617,12 +617,14 @@ pub(super) fn call<'a>(
                         let ids = crate::args::string_array(&a, "trackIds", 500)?;
                         let mut found = Vec::with_capacity(ids.len());
                         for id in &ids {
-                            found.push(ctx.store.get_track(id).map_err(failed)?.ok_or_else(|| {
-                                CommandError::new(
-                                    ErrorCode::NotFound,
-                                    format!("Track was not found: {id}"),
-                                )
-                            })?);
+                            found.push(ctx.store.get_track(id).map_err(failed)?.ok_or_else(
+                                || {
+                                    CommandError::new(
+                                        ErrorCode::NotFound,
+                                        format!("Track was not found: {id}"),
+                                    )
+                                },
+                            )?);
                         }
                         found
                     }
@@ -631,7 +633,9 @@ pub(super) fn call<'a>(
                     return Err(CommandError::invalid_argument("tracks must not be empty"));
                 }
                 if tracks.len() > 500 {
-                    return Err(CommandError::invalid_argument("At most 500 tracks at a time"));
+                    return Err(CommandError::invalid_argument(
+                        "At most 500 tracks at a time",
+                    ));
                 }
                 // The app supplies the rule that edits a synced playlist through a personal copy; a headless host edits in place.
                 let edit = ctx.playlist_edit.clone();

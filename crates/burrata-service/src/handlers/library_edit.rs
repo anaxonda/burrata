@@ -221,46 +221,42 @@ pub(super) fn call<'a>(
                 Ok(json!({"track": safe_track(updated), "changes": changes}))
             }
             "save_library_tracks" => {
-                let ids = string_array(&a, "trackIds", MAX_SAVE_TRACKS)?;
-                if ids.is_empty() {
-                    return Err(invalid("trackIds needs at least one track"));
-                }
-                let mut tracks = Vec::with_capacity(ids.len());
-                for id in &ids {
-                    tracks.push(required_track(&ctx.store, id)?);
-                }
-                if !dry_run_requested(&a)? {
-                    // A saved radio song is stored as its catalog recording.
-                    for track in tracks.iter_mut() {
-                        if let crate::radio_song::Resolution::Resolved(catalog) =
-                            crate::radio_song::resolve(
-                                &ctx.store,
-                                &ctx.artists,
-                                &ctx.acquisition,
-                                &ctx.connections,
-                                track,
-                            )
-                            .await
-                        {
-                            *track = *catalog;
+                // The app sends its own track rows (catalog, radio or saved); `trackIds` names saved ones.
+                let tracks: Vec<burrata_core::models::Track> = match a.get("tracks") {
+                    Some(rows) if !rows.is_null() => serde_json::from_value(rows.clone())
+                        .map_err(|_| invalid("tracks must be a list of tracks"))?,
+                    _ => {
+                        let ids = string_array(&a, "trackIds", MAX_SAVE_TRACKS)?;
+                        let mut found = Vec::with_capacity(ids.len());
+                        for id in &ids {
+                            found.push(required_track(&ctx.store, id)?);
                         }
+                        found
                     }
+                };
+                if tracks.is_empty() {
+                    return Err(invalid("Give at least one track"));
+                }
+                if tracks.len() > MAX_SAVE_TRACKS {
+                    return Err(invalid("At most 500 tracks at a time"));
                 }
                 if dry_run_requested(&a)? {
+                    let ids: Vec<&str> = tracks.iter().map(|t| t.id.as_str()).collect();
                     return Ok(planned_change(
                         "save_library_tracks",
                         json!({"trackIds": ids, "count": tracks.len()}),
                     ));
                 }
                 let _guard = ctx.mutations.lock().await;
-                let saved = ctx.store.save_library_tracks(&tracks).map_err(fail)?;
-                for track in tracks
-                    .iter()
-                    .filter(|t| burrata_providers::youtube_enrichment::needs_enrichment(t))
-                {
-                    burrata_providers::youtube_enrichment_runner::request(&track.id);
-                }
-                burrata_providers::source_preparation::schedule(ctx.acquisition.clone(), tracks);
+                let saved = crate::shared::save_library_tracks(
+                    &ctx.store,
+                    &ctx.artists,
+                    &ctx.acquisition,
+                    &ctx.connections,
+                    tracks,
+                )
+                .await
+                .map_err(fail)?;
                 ctx.notify_library();
                 Ok(json!({"savedCount": saved.len(), "savedTrackIds": saved}))
             }

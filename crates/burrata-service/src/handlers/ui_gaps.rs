@@ -205,9 +205,17 @@ async fn run(ctx: &ServiceCtx, name: &str, a: Value) -> Result<Value, CommandErr
         }
         "save_library_album" => {
             let entry: LibraryEntity = decode(&a, "entry")?;
-            let ids = string_array(&a, "trackIds", 1000)?;
-            let expected = usize_arg(&a, "expectedCount", 1000)?.unwrap_or(ids.len());
-            let tracks = saved_tracks(ctx, &ids)?;
+            // The app sends its own track rows; `trackIds` names saved ones.
+            let tracks: Vec<Track> = if a.get("tracks").is_some_and(|v| !v.is_null()) {
+                let rows: Vec<Track> = decode(&a, "tracks")?;
+                if rows.len() > 1000 {
+                    return Err(invalid("At most 1000 tracks at a time"));
+                }
+                rows
+            } else {
+                saved_tracks(ctx, &string_array(&a, "trackIds", 1000)?)?
+            };
+            let expected = usize_arg(&a, "expectedCount", 1000)?.unwrap_or(tracks.len());
             let _guard = ctx.mutations.lock().await;
             let saved = ui_gaps::save_library_album(
                 &ctx.store,

@@ -192,8 +192,37 @@ pub(super) fn call<'a>(
     Box::pin(async move {
         match name {
             "find_download_candidates" => {
-                let track = required_track(&ctx.store, &str_arg(&a, "trackId", 300)?)?;
                 let settings = ctx.store.settings().map_err(CommandError::failed)?;
+                // The Download picker's own form: one provider for the app's track row, cancellable by `requestId`.
+                if let Some(provider) = optional_str_arg(&a, "providerId", 32)? {
+                    let track = crate::tracks::track_arg(&ctx.store, &a)?;
+                    let request_id = optional_str_arg(&a, "requestId", 64)?;
+                    let (guard, cancel) = match (&ctx.provider_reads, request_id) {
+                        (Some(reads), Some(id)) => {
+                            let guard = reads.begin(id).map_err(CommandError::failed)?;
+                            let cancel = guard.cancellation();
+                            (Some(guard), cancel)
+                        }
+                        _ => (None, tokio::sync::watch::channel(false).1),
+                    };
+                    let deadline = burrata_providers::playback_sources::PlaybackDeadline::after(
+                        std::time::Duration::from_secs(22),
+                    );
+                    let found = ctx
+                        .acquisition
+                        .find_download_candidates_with_cached_aliases(
+                            &track, &provider, &settings, cancel, deadline,
+                        )
+                        .await;
+                    drop(guard);
+                    let found = found.map_err(CommandError::failed)?;
+                    return Ok(json!({"items": found
+                        .iter()
+                        .enumerate()
+                        .map(|(index, candidate)| candidate_row(index + 1, candidate, None))
+                        .collect::<Vec<_>>()}));
+                }
+                let track = required_track(&ctx.store, &str_arg(&a, "trackId", 300)?)?;
                 let providers = if a.get("providers").is_some() {
                     let list = string_array(&a, "providers", 5)?;
                     for provider in &list {

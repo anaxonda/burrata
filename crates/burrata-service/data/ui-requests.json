@@ -179,6 +179,64 @@
         "limit": 50,
         "offset": 0
       }
+    },
+    "find_candidates": {
+      "tool": "search_audio_sources",
+      "perTrack": true,
+      "network": true,
+      "args": {
+        "track": "$track",
+        "providerIds": [
+          "youtube"
+        ]
+      }
+    },
+    "find_download_candidates": {
+      "tool": "find_download_candidates",
+      "perTrack": true,
+      "network": true,
+      "args": {
+        "track": "$track",
+        "providerId": "youtube",
+        "requestId": "r2"
+      }
+    },
+    "inspect_candidate": {
+      "tool": "inspect_audio_source",
+      "perTrack": true,
+      "network": true,
+      "args": {
+        "track": "$track",
+        "candidate": "$candidate"
+      }
+    },
+    "save_library_tracks": {
+      "tool": "save_library_tracks",
+      "perTrack": true,
+      "args": {
+        "tracks": [
+          "$track"
+        ]
+      }
+    },
+    "save_library_album": {
+      "tool": "save_library_album",
+      "perTrack": true,
+      "args": {
+        "entry": {
+          "id": "album:fx",
+          "kind": "album",
+          "name": "Record",
+          "artist": "Fixture Artist",
+          "provider": "musicbrainz",
+          "providerId": "fx"
+        },
+        "tracks": [
+          "$track"
+        ],
+        "expectedCount": 1
+      },
+      "expectError": true
     }
   },
   "kinds": {

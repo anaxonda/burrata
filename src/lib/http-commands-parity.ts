@@ -189,7 +189,7 @@ export const PARITY_COMMAND_TOOLS: Readonly<Record<string, ToolMapping>> = Objec
   // --- search and save: the tool searches the sources the app lists and answers `{items,...}`; the app reads the tracks ---
   search_tracks: adapted("search_tracks", (a) => ({ query: a.query, providers: ((a.providerIds ?? []) as string[]).filter((id) => SEARCHABLE_TRACK_SOURCES.includes(id)) }), field("items")),
   // The server saves the tracks its search cached; the app sends the rows it shows.
-  save_library_tracks: adapted("save_library_tracks", (a) => ({ trackIds: trackIds(a.tracks) })),
+  save_library_tracks: exact("save_library_tracks"),
 
   // A radio song resolves to its catalog recording; the server uses a stored id or the visible names.
   resolve_radio_song: adapted("resolve_radio_song", (a) => listingRef(a.track)),
@@ -198,7 +198,7 @@ export const PARITY_COMMAND_TOOLS: Readonly<Record<string, ToolMapping>> = Objec
   enrich_search_result: adapted("enrich_search_result", (a) => listingRef(a.track)),
   prepare_search_result_sources: adapted("prepare_search_result_sources", (a) => ({ trackIds: trackIds(a.tracks) }), field("scheduled")),
   set_disposition: adapted("set_disposition", (a) => ({ ...listingRef(a.track), value: a.value })),
-  save_library_album: adapted("save_library_album", (a) => ({ entry: a.entry, trackIds: trackIds(a.tracks), expectedCount: a.expectedCount })),
+  save_library_album: exact("save_library_album"),
 
   // Detections saved for a recording the app shows (the tool takes the saved track id).
   get_saved_track_detections: adapted("get_track_detections", (a) => listingRef(a.track)),

@@ -215,12 +215,13 @@ describe("command to tool table", () => {
     expect("availability" in history).toBe(false);
   });
 
-  it("adapts the download picker's search to the server's candidate tool", () => {
+  it("sends the download picker's requests as the UI does and reads the candidates from the rows", () => {
     const rows = { items: [{ rank: 1, candidate: { id: "a" } }, { rank: 2, candidate: { id: "b" } }] };
-    expect(toolFor("find_candidates")!.args!(UI_REQUESTS.find_candidates)).toEqual({ trackId: "t1", providers: ["youtube", "slskd"] });
-    expect(toolFor("find_download_candidates")!.args!(UI_REQUESTS.find_download_candidates)).toEqual({ trackId: "t1", providers: ["youtube"] });
-    expect(toolFor("find_candidates")!.result!(rows)).toEqual([{ id: "a" }, { id: "b" }]);
-    expect(toolFor("inspect_candidate")!.args!(UI_REQUESTS.inspect_candidate)).toMatchObject({ trackId: "t1" });
+    for (const command of ["find_candidates", "find_download_candidates", "inspect_candidate"]) expect(toolFor(command)!.args, command).toBeUndefined();
+    expect(toolFor("find_candidates")!.tool).toBe("search_audio_sources");
+    expect(toolFor("find_candidates")!.result!({ items: [{ id: "a" }] })).toEqual([{ id: "a" }]);
+    expect(toolFor("find_download_candidates")!.result!(rows)).toEqual([{ id: "a" }, { id: "b" }]);
+    expect(toolFor("inspect_candidate")!.result!({ candidate: { id: "c" } })).toEqual({ id: "c" });
     expect(supportsOnWeb("list_jobs")).toBe(true);
   });
 

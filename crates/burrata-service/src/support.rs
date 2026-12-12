@@ -56,9 +56,11 @@ pub fn assess_download_source(
     let assessment = burrata_providers::download_verification::assess_with_saved_matching_settings(
         store, track, candidate,
     )?;
-    Ok(burrata_providers::download_verification::DownloadAssessment::new(
-        assessment, track, candidate,
-    ))
+    Ok(
+        burrata_providers::download_verification::DownloadAssessment::new(
+            assessment, track, candidate,
+        ),
+    )
 }
 
 pub fn assess_download_source_with_saved_settings(

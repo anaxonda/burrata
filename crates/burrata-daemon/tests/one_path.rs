@@ -24,7 +24,10 @@ impl Side {
         let daemon = start(config).await.unwrap();
         let store = &daemon.service.ctx.store;
         store
-            .set_json_preference(PERMISSIONS_KEY, &json!({"read":true,"control":true,"manage":true}))
+            .set_json_preference(
+                PERMISSIONS_KEY,
+                &json!({"read":true,"control":true,"manage":true}),
+            )
             .unwrap();
         // Downloads settings the watch tools require.
         let mut settings = store.settings().unwrap();
@@ -33,7 +36,11 @@ impl Side {
         store.save_settings(&settings).unwrap();
         store.save_track(library).unwrap();
         let playlist = store.create_collection("Fixture playlist").unwrap().id;
-        Self { _dir: dir, daemon, playlist }
+        Self {
+            _dir: dir,
+            daemon,
+            playlist,
+        }
     }
 
     async fn http(&self, tool: &str, args: Value) -> Value {
@@ -65,14 +72,30 @@ fn expand(value: &Value, track: &Value, candidate: &Value, playlist: &str) -> Va
         Value::String(s) if s == "$track" => track.clone(),
         Value::String(s) if s == "$candidate" => candidate.clone(),
         Value::String(s) if s == "$playlist" => json!(playlist),
-        Value::Array(items) => Value::Array(items.iter().map(|v| expand(v, track, candidate, playlist)).collect()),
-        Value::Object(map) => Value::Object(map.iter().map(|(k, v)| (k.clone(), expand(v, track, candidate, playlist))).collect()),
+        Value::Array(items) => Value::Array(
+            items
+                .iter()
+                .map(|v| expand(v, track, candidate, playlist))
+                .collect(),
+        ),
+        Value::Object(map) => Value::Object(
+            map.iter()
+                .map(|(k, v)| (k.clone(), expand(v, track, candidate, playlist)))
+                .collect(),
+        ),
         other => other.clone(),
     }
 }
 
 fn without_nulls(args: &Value) -> Value {
-    Value::Object(args.as_object().unwrap().iter().filter(|(_, v)| !v.is_null()).map(|(k, v)| (k.clone(), v.clone())).collect())
+    Value::Object(
+        args.as_object()
+            .unwrap()
+            .iter()
+            .filter(|(_, v)| !v.is_null())
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect(),
+    )
 }
 
 /// What the desktop command passes: its typed `Track` serialised again.
@@ -90,7 +113,10 @@ fn normalise(value: &mut Value) {
     match value {
         Value::Object(map) => {
             for key in ["id", "createdAt", "updatedAt", "bookmarkId", "playlistId"] {
-                if map.get(key).is_some_and(|v| v.as_str().is_some_and(|s| s.len() >= 32)) {
+                if map
+                    .get(key)
+                    .is_some_and(|v| v.as_str().is_some_and(|s| s.len() >= 32))
+                {
                     map.insert(key.into(), json!("<generated>"));
                 }
             }
@@ -119,22 +145,39 @@ async fn ui_requests_reach_the_service_alike_through_http_and_in_process() {
         }
         let tool = entry["tool"].as_str().unwrap();
         let kinds: Vec<(&str, Value)> = if entry["perTrack"] == json!(true) {
-            tracks.iter().map(|(k, v)| (k.as_str(), v.clone())).collect()
+            tracks
+                .iter()
+                .map(|(k, v)| (k.as_str(), v.clone()))
+                .collect()
         } else {
             vec![("-", Value::Null)]
         };
         for (kind, track) in kinds {
             let mut over_http = web
-                .http(tool, without_nulls(&expand(&entry["args"], &track, candidate, &web.playlist)))
+                .http(
+                    tool,
+                    without_nulls(&expand(&entry["args"], &track, candidate, &web.playlist)),
+                )
                 .await;
             let mut in_process = desktop
-                .in_process(tool, desktop_args(&expand(&entry["args"], &track, candidate, &desktop.playlist)))
+                .in_process(
+                    tool,
+                    desktop_args(&expand(
+                        &entry["args"],
+                        &track,
+                        candidate,
+                        &desktop.playlist,
+                    )),
+                )
                 .await;
             normalise(&mut over_http);
             normalise(&mut in_process);
             // A command may be expected to refuse (a precondition of the fixture store): both paths must refuse alike.
             if entry["expectError"] != json!(true) {
-                assert!(over_http.get("error").is_none(), "{command} ({kind}) failed over HTTP: {over_http}");
+                assert!(
+                    over_http.get("error").is_none(),
+                    "{command} ({kind}) failed over HTTP: {over_http}"
+                );
             }
             assert_eq!(over_http, in_process, "{command} ({kind})");
             checked += 1;
@@ -143,7 +186,15 @@ async fn ui_requests_reach_the_service_alike_through_http_and_in_process() {
     assert!(checked >= 21, "{checked}");
     // The playlist edits must have left the same entries behind.
     let entries = |side: &Side| -> Vec<String> {
-        side.daemon.service.ctx.store.list_tracks("collection", Some(&side.playlist)).unwrap().into_iter().map(|t| t.id).collect()
+        side.daemon
+            .service
+            .ctx
+            .store
+            .list_tracks("collection", Some(&side.playlist))
+            .unwrap()
+            .into_iter()
+            .map(|t| t.id)
+            .collect()
     };
     let (via_http, via_desktop) = (entries(&web), entries(&desktop));
     assert_eq!(via_http, via_desktop);
