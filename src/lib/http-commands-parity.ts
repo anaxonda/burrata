@@ -39,6 +39,18 @@ const visibleTrack = (a: Args): Args => ({ visibleTrack: a.visibleTrack ? pickKe
 
 /** UI commands that are also registry tools taking and returning the UI's shapes. */
 export const PARITY_EXACT_TOOLS = [
+  "browse_spotify_track",
+  "cached_spotify_artist_ref",
+  "catalog_artist_crosswalk",
+  "catalog_artist_suggestions",
+  "catalog_search_identity_links",
+  "catalog_search_release_links",
+  "lookup_recording_artwork",
+  "resolve_artist_biography_entities",
+  "resolve_bandcamp_artist_alias",
+  "resolve_classical_work_composer",
+  "resolve_radio_station_artwork",
+  "resolve_radio_station_artwork_large",
   "accept_enrichment_suggestion",
   "add_managed_slskd_share",
   "browse_soulseek_directory",
@@ -134,6 +146,16 @@ export const PARITY_EMPTY_RESULTS: Readonly<Record<string, unknown>> = Object.fr
 
 export const PARITY_COMMAND_TOOLS: Readonly<Record<string, ToolMapping>> = Object.freeze({
   ...Object.fromEntries(PARITY_EXACT_TOOLS.map(same)),
+
+  // Send listing identities only. The server hydrates provenance and artist evidence.
+  get_cached_track_album: adapted("get_cached_track_album", (a) => ({ trackId: idOf(a.track) })),
+  get_lastfm_top_track_artwork: adapted("get_lastfm_top_track_artwork", (a) => ({ trackId: idOf(a.track) })),
+  remember_track_album_choice: adapted("remember_track_album_choice", (a) => ({ trackId: idOf(a.track), ...pickKeys(a, ["release"]) })),
+  resolve_recording_metadata: adapted("resolve_recording_metadata", (a) => ({ trackId: idOf(a.track), ...pickKeys(a, ["releaseRef", "recordingRef"]) })),
+  resolve_track_album: adapted("resolve_track_album", (a) => ({ trackId: idOf(a.track), ...pickKeys(a, ["requestId", "spotifyOnly"]) })),
+  verify_spotify_album_membership: adapted("verify_spotify_album_membership", (a) => ({ trackId: idOf(a.track), ...pickKeys(a, ["albumId", "requestId"]) })),
+  catalog_artist_corroborate: adapted("catalog_artist_corroborate", (a) => ({ ...pickKeys(a, ["provider", "requestId"]), seed: pickKeys(a.seed, ["artist"]) })),
+  lookup_media_context: adapted("lookup_media_context", (a) => ({ request: a.request, confirmed: true })),
 
   // --- bookmarks (the tools list a saved track by id and page at 100) ---
   create_track_bookmark: adapted("create_track_bookmark", (a) => ({ trackId: idOf(a.track), positionSeconds: a.positionSeconds, name: a.name })),
@@ -295,20 +317,16 @@ export const DESKTOP_ONLY_BY_REASON: Readonly<Record<string, readonly string[]>>
   ],
   "not done: no registry tool yet": [
     "apply_recognition_review", "apply_remote_playlist_sync_preview", "assess_download_candidate",
-    "browse_spotify_track", "cached_spotify_artist_ref", "catalog_artist_corroborate", "catalog_artist_crosswalk",
-    "catalog_artist_suggestions", "catalog_search_identity_links", "catalog_search_release_links",
     "catalog_search_verified_playback_links", "connect_remote_playlist_provider",
     "disconnect_remote_playlist_provider", "enrich_search_result", "filter_owned_for_download",
-    "find_soulseek_album_candidates", "get_autotag_settings", "get_cached_track_album",
-    "get_lastfm_top_track_artwork", "get_playback_waveform", "get_remote_playlist_sync_preview",
-    "import_onetagger_discogs", "inspect_youtube_source", "load_youtube_video_description", "lookup_media_context",
-    "lookup_recording_artwork", "match_artist_playback_sources", "merge_recordings", "prepare_search_result_sources",
-    "preview_import_tracks", "refresh_remote_playlist_binding", "remember_track_album_choice",
-    "remote_playlist_connection_status", "remove_library_entity_save", "resolve_artist_biography_entities",
-    "resolve_bandcamp_artist_alias", "resolve_classical_work_composer", "resolve_radio_station_artwork",
-    "resolve_radio_station_artwork_large", "resolve_recording_metadata", "resolve_track_album",
+    "find_soulseek_album_candidates", "get_autotag_settings",
+    "get_playback_waveform", "get_remote_playlist_sync_preview",
+    "import_onetagger_discogs", "inspect_youtube_source", "load_youtube_video_description",
+    "match_artist_playback_sources", "merge_recordings", "prepare_search_result_sources",
+    "preview_import_tracks", "refresh_remote_playlist_binding",
+    "remote_playlist_connection_status", "remove_library_entity_save",
     "save_autotag_settings", "save_library_album", "save_library_artist", "search_remote_playlists",
-    "set_disposition", "verify_spotify_album_membership",
+    "set_disposition",
   ],
   "called through partyTool(), which reaches the tools directly on the web": [
     "get_party", "party_block_guest", "party_end", "party_start", "set_party_settings",

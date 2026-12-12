@@ -10257,6 +10257,24 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
   // ---- Phone layout (single breakpoint, see phone-layout.css) -----------------
   const phone = $derived(isPhone());
   $effect(() => { const failure = webDevice.error; if (failure) { error = failure; untrack(() => { webDevice.error = ""; }); } });
+  function openPlayingArtist() {
+    if (!playingTrack) return;
+    const track = showSetTitleChoice && playbackDisplay.title === "full" ? playingTrack : expandedPlayingTrack ?? playingTrack;
+    const displayArtist = showSetTitleChoice ? playerDisplayText.artist : track.artist;
+    const unbound = displayArtist !== track.artist || activeRecordingMatch?.assessment.relationship === "alternative";
+    showFullNowPlaying = false;
+    void discoverArtist(unbound ? { ...track, artist: displayArtist, provider: "unknown", providerId: "" } : track, { resolveFromRecording: true });
+  }
+  const playingAlbumTarget = $derived.by(() => {
+    const track = playbackActionTrack ?? playingTrack;
+    return track && activeRecordingMatch?.assessment.relationship !== "alternative" && trackAlbumTarget(track) ? track : null;
+  });
+  function openPlayingAlbum() {
+    const track = playingAlbumTarget;
+    if (!track) return;
+    showFullNowPlaying = false;
+    void openTrackAlbum(track, { allowExternal: false });
+  }
   const phoneNowPlaying = $derived(phone && showFullNowPlaying);
   let phoneMoreOpen = $state(false), phoneToolsOpen = $state(false);
   type PhoneTabId = "search" | "library" | "playlists" | "radio" | "more";
@@ -11810,11 +11828,8 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       immersive={immersedNowPlaying} onToggleImmersive={() => void toggleImmersiveNowPlaying()}
       panelOpen={showQueue || showPlayingInfo} nextTrack={queueTracks[queueIndex + 1] ?? (repeatMode === "all" ? queueTracks[0] : null) ?? null} context={playingRadioStationName || "Now playing"}
       loadRecording={recordingInformation.load} onRecordingRelease={(release,artist) => void browseRecordingRelease(release,artist)} loadArtist={loadNowPlayingArtist} onArtistRef={(artist) => {showFullNowPlaying=false;void discoverArtistRef(artist);}} onArtistName={(name) => {showFullNowPlaying=false;void openSharedArtistByName(name);}} onClose={() => { if (immersedNowPlaying) void toggleImmersiveNowPlaying(); else showFullNowPlaying = false; }}
-      onArtist={() => { showFullNowPlaying = false; const track = showSetTitleChoice && playbackDisplay.title === "full" ? playingTrack! : expandedPlayingTrack ?? playingTrack!;
-        const displayArtist = showSetTitleChoice ? playerDisplayText.artist : track.artist;
-        const unbound = displayArtist !== track.artist || activeRecordingMatch?.assessment.relationship === "alternative";
-        void discoverArtist(unbound ? {...track,artist:displayArtist,provider:"unknown",providerId:""} : track, { resolveFromRecording: true }); }}
-      onAlbum={activeRecordingMatch?.assessment.relationship !== "alternative" && trackAlbumTarget(playbackActionTrack ?? playingTrack) ? () => { showFullNowPlaying = false; void openTrackAlbum(playbackActionTrack ?? playingTrack!, { allowExternal: false }); } : undefined}
+      onArtist={openPlayingArtist}
+      onAlbum={playingAlbumTarget ? openPlayingAlbum : undefined}
       onQueue={() => openPlayerPanel("queue")} onFavorite={() => void favorite(playbackActionTrack ?? playingTrack!)} />
     {:catch}
       <div class="now-playing-load-state" style:bottom={`${playerHeight}px`}>
@@ -11834,6 +11849,16 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     <WebOfferBanner />
     <div class="mini-progress" aria-hidden="true"><span style:width={`${playerDuration > 0 ? Math.min(100, Math.max(0, (playerPosition / playerDuration) * 100)) : 0}%`}></span></div>
     <div class="now-playing">
+      {#if phoneNowPlaying}
+        <div class="player-track-copy">
+          <strong class="player-track-title">{playerDisplayText.title}</strong>
+          <div class="phone-recording-links">
+            {#if playerArtistLine.text}<button class="artist-link" title={playerArtistLine.full} onclick={openPlayingArtist}>{playerArtistLine.text}</button>{/if}
+            {#if playingAlbumTarget?.album}<button class="album-link" title={playingAlbumTarget.album} onclick={openPlayingAlbum}>{playingAlbumTarget.album}</button>{/if}
+          </div>
+          <AlternativeSourceNotice matching={activeRecordingMatch} requestedTitle={activeRecordingMatch?.requestedRecording?.title ?? playingTrack?.title} requestedArtist={activeRecordingMatch?.requestedRecording?.artist ?? playingTrack?.artist} />
+        </div>
+      {:else}
       <button class="now-playing-open click-info" aria-label="Show playing track information" disabled={!playingTrack} oncontextmenu={openPlaybarDisplay} onclick={() => { infoTrack = null; if (phone) { openPlayerPanel(null); showFullNowPlaying = Boolean(playingTrack); } else openPlayerPanel("info"); }}>
       <div class="mini-art">
         {#if segmentDisplayArtwork && playbackDisplay.artwork !== "set"}<img src={segmentDisplayArtwork} alt="Detected track artwork" />{:else if playingTrack?.artworkUrl && (artworkDisplayUrls[playingTrack.artworkUrl] || !failedArtwork[playingTrack.artworkUrl])}{@const artworkSource = playingTrack.artworkUrl}{#key artworkSource}<img
@@ -11859,6 +11884,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
         {#if playerAudioSource && !playingRadioStation}<small class="player-source" title={preview?.kind === "local" ? playingTrack?.localPath ?? playerAudioSource : playerAudioSource}>{playerAudioSource}</small>{/if}
       </div>
       </button>
+      {/if}
       {#if playingRadioStation && playingTrack}<StationInfo compact track={playingTrack} stationName={playingRadioStation.name} stationUrl={playingRadioStation.homepageUrl ?? playingRadioStation.sourceUrl} streamUrl={playingRadioStation.streamUrl} />{/if}
     </div>
 
