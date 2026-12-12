@@ -240,6 +240,7 @@ impl FileConfig {
 }
 
 pub struct RunningDaemon {
+    youtube_support: burrata_providers::youtube_support::YouTubeSupportManager,
     /// The loopback HTTP listener (discovery files, the local CLI).
     pub addr: SocketAddr,
     /// The HTTPS listener, when the daemon listens on the network.
@@ -271,8 +272,13 @@ impl RunningDaemon {
     /// discovery files this process wrote.
     pub async fn shutdown(self) {
         let _ = self.shutdown.send(true);
+        // Close admission before waiting for requests and workers. The
+        // process-wide broker and idle monitor can outlive both.
         if let Some(share) = &self.share_manager {
             share.disable().await;
+        }
+        if let Err(error) = self.youtube_support.shutdown_for_exit().await {
+            eprintln!("burrata-daemon: {error}");
         }
         let _ = self.server.await;
         if let Some(network) = self.network_server {
@@ -845,6 +851,7 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         }
     });
     Ok(RunningDaemon {
+        youtube_support,
         addr,
         network_addr,
         tls_fingerprint,

@@ -5,7 +5,7 @@
   import { onMount, onDestroy } from "svelte";
   import { call, desktop } from "./lib/api";
   interface LyricsTranslationConfig { provider?: "openaiCompatible" | "googleFree" | "auto"; enabled: boolean; baseUrl: string; model: string; targetLanguage: string }
-  interface Config { slskd: { enabled: boolean; baseUrl: string; downloadsPath: string }; discogsEnabled: boolean; lastfmEnabled: boolean; acoustidEnabled?: boolean; lyricsTranslation?: LyricsTranslationConfig }
+  interface Config { slskd: { enabled: boolean; baseUrl: string; downloadsPath: string; downloadSubfolder: string }; discogsEnabled: boolean; lastfmEnabled: boolean; acoustidEnabled?: boolean; lyricsTranslation?: LyricsTranslationConfig }
   interface Credential { present: boolean; sessionOnly: boolean; error?: string | null }
   interface Status { settings: Config; slskdCredential: Credential; discogsCredential: Credential; lastfmCredential: Credential; acoustidCredential?: Credential; lyricsTranslationCredential?: Credential; contextLookupAvailable?: boolean }
   interface SlskdShare { id: string; alias: string; localPath?: string | null; remotePath?: string | null; files: number; directories: number; excluded: boolean }
@@ -13,7 +13,7 @@
   interface ManagedDownloadSettings { slots: number; speedLimitKib: number | null; retryAttempts: number; retryDelayMs: number; retryMaxDelayMs: number; partialPolicy: "resume" | "overwrite" }
   interface ManagedDownloadState { managed: boolean; canEdit: boolean; settings: ManagedDownloadSettings | null; guidance: string }
   let { onChanged = (_status: Status) => {} }: { onChanged?: (status: Status) => void } = $props();
-  let config = $state<Config>({ slskd: { enabled: false, baseUrl: "http://localhost:5030", downloadsPath: "" }, discogsEnabled: true, lastfmEnabled: false, lyricsTranslation: { enabled: false, baseUrl: "https://api.openai.com/v1", model: "", targetLanguage: "en" } });
+  let config = $state<Config>({ slskd: { enabled: false, baseUrl: "http://localhost:5030", downloadsPath: "", downloadSubfolder: "" }, discogsEnabled: true, lastfmEnabled: false, lyricsTranslation: { enabled: false, baseUrl: "https://api.openai.com/v1", model: "", targetLanguage: "en" } });
   let status = $state<Status | null>(null), slskdKey = $state(""), discogsToken = $state(""), lastfmKey = $state(""), acoustidKey = $state(""), lyricsTranslationKey = $state(""), sessionOnly = $state(false);
   let clear = $state<Record<string, boolean>>({}), busy = $state(false), message = $state("");
   let checks = $state<{ provider: string; available: boolean; message: string }[]>([]);
@@ -26,6 +26,7 @@
     if (!alive) return;
     status = value; config = structuredClone(value.settings);
     config.lyricsTranslation ??= { enabled: false, baseUrl: "https://api.openai.com/v1", model: "", targetLanguage: "en" };
+    config.slskd.downloadSubfolder ??= "";
     config.slskd.baseUrl ||= "http://localhost:5030";
     onChanged(value);
     if (slskdOpen) { void loadShares(value); void loadDownloadSettings(value); }
@@ -149,6 +150,11 @@
     <div class="connection-intro"><p>Search and download from Soulseek through a local slskd service.</p><InfoPopover label="About slskd">Run slskd on this computer as a separate background service. Burrata uses its API and copies completed files from its download folder; you do not need a public server.</InfoPopover></div>
     <label class="check"><input type="checkbox" bind:checked={config.slskd.enabled} /> Enable Soulseek search and downloads</label>
     <label>slskd address<input aria-label="slskd address" bind:value={config.slskd.baseUrl} placeholder="http://localhost:5030" /></label>
+    <details>
+      <summary>Advanced download settings</summary>
+      <label>Download subfolder<input aria-label="slskd download subfolder" bind:value={config.slskd.downloadSubfolder} placeholder="e.g. burrata/albums" /></label>
+      <p>Each batch goes in this relative folder under slskd’s completed downloads. Leave blank to use the root. This does not move incomplete files.</p>
+    </details>
     <label>Completed-download folder<input aria-label="slskd completed-download folder" bind:value={config.slskd.downloadsPath} placeholder="Absolute path to slskd’s downloads folder" /></label>
     <label>API key<input aria-label="slskd API key" type="password" autocomplete="off" bind:value={slskdKey} placeholder={status?.slskdCredential.present ? "Leave blank to keep saved key" : "Key from slskd configuration"} /></label>
     <label class="check"><input type="checkbox" bind:checked={clear.slskd} /> Remove saved slskd key</label>

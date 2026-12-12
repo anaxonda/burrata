@@ -1811,15 +1811,7 @@ pub async fn run_owned_tool<F: FnMut(&str)>(
             std::process::Stdio::piped()
         })
         .kill_on_drop(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        command.as_std_mut().process_group(0);
-    }
-    #[cfg(windows)]
-    {
-        command.creation_flags(0x08000000);
-    }
+    crate::tools::configure_no_console_tokio(&mut command);
     if tokio::time::Instant::now() >= deadline {
         return Err(TOOL_DEADLINE.into());
     }
@@ -8772,10 +8764,7 @@ pub async fn check_dependencies(settings: &Settings) -> Vec<Dependency> {
             .stdin(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .kill_on_drop(true);
-        #[cfg(windows)]
-        {
-            command.creation_flags(0x08000000);
-        }
+        crate::tools::configure_no_console_tokio(&mut command);
         let dependency = match tokio::time::timeout(Duration::from_secs(5), command.output()).await
         {
             Ok(Ok(out)) if out.status.success() => Dependency {
@@ -11825,7 +11814,9 @@ impl AcquisitionManager {
             let client = crate::slskd::SlskdClient::new(&connection.base_url, &connection.api_key)?;
             if let Some(source) = job.candidate.source.as_mut() {
                 if !crate::slskd::recover_before_retry(
-                    Path::new(&connection.downloads_path),
+                    &connection
+                        .download_subfolder
+                        .local_root(Path::new(&connection.downloads_path))?,
                     &settings.music_directory,
                     source,
                 )
@@ -12544,7 +12535,8 @@ impl AcquisitionManager {
                     batch_id.clone().unwrap_or_else(|| job.id.clone()),
                 ),
             };
-            let client = crate::slskd::SlskdClient::new(&connection.base_url, &connection.api_key)?;
+            let client = crate::slskd::SlskdClient::new(&connection.base_url, &connection.api_key)?
+                .with_subfolder(connection.download_subfolder);
             let host = self
                 .inner
                 .active

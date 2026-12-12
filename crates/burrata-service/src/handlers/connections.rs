@@ -88,7 +88,8 @@ pub(crate) async fn save_connections_value(
         merge_settings(&mut after, patch, "settings")?;
     }
     let next: ConnectionSettings =
-        serde_json::from_value(after.clone()).map_err(|e| invalid(e.to_string()))?;
+        serde_json::from_value(after).map_err(|e| invalid(e.to_string()))?;
+    let after = serde_json::to_value(&next).map_err(fail)?;
     if next.slskd.enabled || !next.slskd.base_url.is_empty() {
         let url = next.slskd.base_url.trim();
         if !(url.starts_with("http://") || url.starts_with("https://")) {

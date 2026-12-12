@@ -575,6 +575,7 @@ async fn connections_save_previews_and_never_echoes_secrets() {
 
     for bad in [
         json!({"settings":{"nope":true}}),
+        json!({"settings":{"slskd":{"downloadSubfolder":"../escape"}}}),
         json!({"settings":{"slskd":{"baseUrl":"ftp://x","enabled":true}}}),
     ] {
         assert_eq!(
@@ -585,11 +586,15 @@ async fn connections_save_previews_and_never_echoes_secrets() {
     let saved = h
         .full(
             "save_connections",
-            json!({"settings":{"acoustidEnabled":false}}),
+            json!({"settings":{"acoustidEnabled":false,"slskd":{"downloadSubfolder":"test//albums/"}}}),
         )
         .await
         .unwrap();
     assert_eq!(saved["settings"]["acoustidEnabled"], false);
+    assert_eq!(
+        saved["settings"]["slskd"]["downloadSubfolder"],
+        "test/albums"
+    );
 
     // Nothing is enabled, so there is nothing to test (and no network call).
     let tested = h.full("test_connections", json!({})).await.unwrap();

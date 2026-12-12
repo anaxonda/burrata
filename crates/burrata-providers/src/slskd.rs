@@ -27,6 +27,7 @@ const MAX_DIRECTORY_FILES: usize = 10_000;
 
 #[derive(Debug, Clone)]
 pub struct SlskdClient {
+    subfolder: crate::connections::DownloadSubfolder,
     base_url: String,
     client: Client,
 }
@@ -224,9 +225,15 @@ impl SlskdClient {
             .build()
             .map_err(|e| format!("Cannot create slskd HTTP client: {e}"))?;
         Ok(Self {
+            subfolder: Default::default(),
             base_url: parsed.as_str().trim_end_matches('/').to_owned(),
             client,
         })
+    }
+
+    pub(crate) fn with_subfolder(mut self, folder: crate::connections::DownloadSubfolder) -> Self {
+        self.subfolder = folder;
+        self
     }
 
     fn endpoint(&self, path: &str) -> String {
@@ -439,7 +446,7 @@ impl SlskdClient {
             username,
             files: [EnqueueBatchFile { filename, size }],
             options: EnqueueBatchOptions {
-                destination: batch_id,
+                destination: &self.subfolder.destination(batch_id),
                 external_id: batch_id,
             },
         };
@@ -1326,7 +1333,7 @@ pub async fn wait_for_batch_file_stoppable(
     if username != peer || recorded.as_deref().is_some_and(|id| id != batch_id) {
         return Err("Soulseek batch identity changed".into());
     }
-    let root = downloads_root;
+    let root = &client.subfolder.local_root(downloads_root)?;
     if !*cancel.borrow() {
         if let Some(path) = recover_transfer(
             root,
@@ -1549,6 +1556,14 @@ async fn locate_completed_source(
     filename: &str,
     expected_size: u64,
 ) -> Result<Option<(PathBuf, PathBuf)>, String> {
+    // The mount was validated by local_root. The optional prefix may
+    // first appear when slskd finishes a transfer.
+    if !root
+        .try_exists()
+        .map_err(|_| "Cannot inspect slskd downloads folder")?
+    {
+        return Ok(None);
+    }
     safe_copy::directory(root, false)?;
     if batch_id.is_empty()
         || !batch_id
@@ -2616,7 +2631,10 @@ mod tests {
             &format!("http://{}", listener.local_addr().unwrap()),
             "test-key",
         )
-        .unwrap();
+        .unwrap()
+        .with_subfolder(
+            crate::connections::DownloadSubfolder::try_from("test//albums/".to_owned()).unwrap(),
+        );
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let mut source = crate::models::CandidateSource::Soulseek {
             username: "peer".into(),
@@ -2659,6 +2677,11 @@ mod tests {
         assert_eq!(error, "Cancelled");
         assert_eq!(observed.unwrap().queue_position, Some(17));
         assert_eq!(posted.lock().unwrap()[0]["id"], new_id);
+        assert_eq!(
+            posted.lock().unwrap()[0]["options"]["destination"],
+            format!("test/albums/{new_id}")
+        );
+        assert_eq!(posted.lock().unwrap()[0]["options"]["externalId"], new_id);
         assert_eq!(
             posted.lock().unwrap()[0]["files"][0]["filename"],
             "Music\\Track.flac"
