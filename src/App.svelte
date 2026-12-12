@@ -443,7 +443,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import PhoneTabs from "./PhoneTabs.svelte";
   import { dragToDismiss, pullToRefresh, swipeUp, touchGestures } from "./lib/touch-gestures";
   import { isPhone } from "./lib/phone.svelte";
-  import { armPageBack, installBackStack, pushLayer } from "./lib/back-stack";
+  import { armPageBack, claimPageStep, installBackStack, pushLayer } from "./lib/back-stack";
   import AddRadioStationDialog from "./AddRadioStationDialog.svelte";
   import { PlaybackQueue, savePlaybackQueue, loadPlaybackQueue } from "./lib/playback-queue";
   import { applyPendingBackupPlaybackRestore, type BackupPlaybackRestoreAck } from "./lib/backup-playback-hydration";
@@ -10653,7 +10653,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     if (!phone || startupPending) return;
     return edgeSwipeBack(() => document.querySelector<HTMLElement>("main#main-content"), {
       enabled: () => backRoutes.length > 0 && !restoringRoute && !phoneMoreOpen && !showFullNowPlaying && !phoneToolsOpen && !pinPage && !document.querySelector("dialog[open]"),
-      onCommit: () => { swipedBack = true; setTimeout(() => { swipedBack = false; }, 800); void travelRoute("back"); },
+      onCommit: () => { if (!claimPageStep()) return; swipedBack = true; setTimeout(() => { swipedBack = false; }, 800); void travelRoute("back"); },
     });
   });
   $effect(() => { if (!phone) { phoneMoreOpen = false; phoneToolsOpen = false; pinPage = null; } });
