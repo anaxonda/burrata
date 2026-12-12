@@ -166,6 +166,18 @@ impl RemotePolicy {
         device: &Device,
         spec: &CommandSpec,
     ) -> Result<Verdict, CommandError> {
+        // Party tools (item 73c): only a party guest may add or vote, whatever
+        // its read-only token tier; nobody else may call them over the network.
+        if crate::party::is_guest_tool(&spec.name) {
+            return if device.is_party_guest() {
+                Ok(Verdict::Allow)
+            } else {
+                Err(CommandError::new(
+                    ErrorCode::TokenScopeDenied,
+                    format!("{} is for party guests only", spec.name),
+                ))
+            };
+        }
         if device.is_guest() && !guest_allows(spec) {
             return Err(CommandError::new(
                 ErrorCode::TokenScopeDenied,
@@ -728,6 +740,7 @@ mod tests {
         "get_loudness_analysis_status",
         "get_loudness_settings",
         "get_lyrics",
+        "get_party_state",
         "get_playback_snapshot",
         "get_playlist",
         "get_playlist_artwork",

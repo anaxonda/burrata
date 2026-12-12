@@ -162,3 +162,37 @@ export function dragToDismiss(node: HTMLElement, options: { onDismiss: () => voi
     destroy() { node.removeEventListener("pointerdown", down); node.removeEventListener("pointermove", move); node.removeEventListener("pointerup", up); node.removeEventListener("pointercancel", cancel); },
   };
 }
+
+/**
+ * Swipe up on a bar (the phone mini-player) to open what it summarises. Touch only; the bar needs `touch-action: pan-x`
+ * so the browser leaves vertical drags to us. The tap that ends a fired swipe is swallowed.
+ */
+export function swipeUp(node: HTMLElement, options: { onSwipeUp: () => void; enabled?: boolean; distance?: number }) {
+  let current = options;
+  let pointer = -1;
+  let startX = 0;
+  let startY = 0;
+  let fired = false;
+  const down = (event: PointerEvent) => {
+    if (event.pointerType !== "touch" || pointer !== -1 || current.enabled === false) return;
+    pointer = event.pointerId; startX = event.clientX; startY = event.clientY; fired = false;
+  };
+  const move = (event: PointerEvent) => {
+    if (event.pointerId !== pointer || fired) return;
+    const dx = event.clientX - startX; const dy = event.clientY - startY;
+    if (dy <= -(current.distance ?? 36) && Math.abs(dy) > Math.abs(dx) * 1.4) { fired = true; current.onSwipeUp(); }
+  };
+  const end = (event: PointerEvent) => { if (event.pointerId === pointer) pointer = -1; };
+  const click = (event: MouseEvent) => { if (fired) { event.preventDefault(); event.stopPropagation(); fired = false; } };
+  node.addEventListener("pointerdown", down); node.addEventListener("pointermove", move);
+  node.addEventListener("pointerup", end); node.addEventListener("pointercancel", end);
+  node.addEventListener("click", click, true);
+  return {
+    update(next: typeof options) { current = next; },
+    destroy() {
+      node.removeEventListener("pointerdown", down); node.removeEventListener("pointermove", move);
+      node.removeEventListener("pointerup", end); node.removeEventListener("pointercancel", end);
+      node.removeEventListener("click", click, true);
+    },
+  };
+}

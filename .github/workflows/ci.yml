@@ -113,7 +113,7 @@ jobs:
     if: needs.changes.outputs.native == 'true' && !(github.event_name == 'workflow_dispatch' && inputs.live_only)
     name: Checks (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    env:
+    env: &checks_env
       RUSTC_WRAPPER: sccache
       SCCACHE_GHA_ENABLED: "true"
       CARGO_INCREMENTAL: "0"
@@ -121,8 +121,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ needs.changes.outputs.full == 'true' && !inputs.linux_only && fromJSON('["ubuntu-22.04","macos-15","windows-2022"]') || fromJSON('["ubuntu-22.04"]') }}
-    steps:
+        os: [ubuntu-22.04]
+    steps: &checks_steps
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
@@ -147,7 +147,10 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         if: ${{ inputs.test_filter || !inputs.vitest_files }}
         with:
-          workspaces: . -> src-tauri/target
+          workspaces: |
+            . -> src-tauri/target
+            scripts/matching-audit -> target
+            scripts/heldout-matching -> target
           shared-key: "ci-test-${{ runner.os }}-${{ runner.arch }}${{ runner.os == 'Linux' && '-mold' || '' }}"
           save-if: ${{ github.ref == 'refs/heads/codex-release-hardening' || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/') || startsWith(github.ref, 'refs/heads/codex/integration-') || startsWith(github.ref, 'refs/tags/') }}
           cache-on-failure: true
@@ -438,6 +441,20 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
+  # Share the same check names and steps, but let Linux packaging overlap
+  # the other platforms. Installed qualification still waits for the platform matrix.
+  other-platforms:
+    needs: changes
+    if: needs.changes.outputs.native == 'true' && needs.changes.outputs.full == 'true' && !inputs.linux_only && !inputs.live_only
+    name: Checks (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    env: *checks_env
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, windows-2022]
+    steps: *checks_steps
+
   linux-frontend-tests:
     name: Frontend tests (ubuntu-22.04)
     needs: changes
@@ -548,7 +565,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: . -> src-tauri/target
+          workspaces: |
+            . -> src-tauri/target
+            src-tauri/recognizer -> target
           shared-key: "ci-release-${{ runner.os }}-${{ runner.arch }}"
           save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/') || startsWith(github.ref, 'refs/heads/codex/integration-') || startsWith(github.ref, 'refs/tags/') }}
           cache-on-failure: true
@@ -675,8 +694,8 @@ jobs:
 
   linux-live:
     name: Linux installed live qualification
-    needs: linux-bundles
-    if: ${{ !cancelled() && needs.linux-bundles.result == 'success' }}
+    needs: [linux-bundles, other-platforms]
+    if: ${{ !cancelled() && needs.linux-bundles.result == 'success' && (inputs.live_only || inputs.linux_only || needs.other-platforms.result == 'success') }}
     runs-on: ubuntu-22.04
     timeout-minutes: 15
     permissions:
@@ -689,6 +708,7 @@ jobs:
       - uses: actions/setup-node@v6
         with:
           node-version: "24.21.0"
+          cache: npm
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"

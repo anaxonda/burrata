@@ -9,9 +9,9 @@ In web mode (browser to `burrata-daemon`) the UI runs commands through `src/lib/
 - Newly mapped to a registry tool: **121** (70 unchanged shape, 51 with an argument or result adapter).
 - Answered in the browser (no request): `cache_artwork`, `export_portable_playlist` and `export_current_track_lyrics_text` (browser downloads), `save_settings` (sends only the changed keys through `update_settings`).
 - Answered with an empty result: `cache_asset_artwork`, `cancel_playback_resolution`, `cancel_remote_read`.
-- New registry tools: 3 (`notes_album_summaries` read, guest-denied; `get_library_track_membership` read; `append_playlist_entries` control). Registry: 335 -> 338 (read 169 -> 171, control 89 -> 90).
+- New registry tools: 3 (`notes_album_summaries` read, guest-denied; `get_library_track_membership` read; `append_playlist_entries` control). Registry after merging party mode: 347 (read 172, control 98, manage 77).
 - Existing lyrics tools (`get_lyrics`, `search_lyric_candidates`, `select_lyric_candidate`, `translate_lyrics`, `export_lyrics`) gained an optional `visibleTrack` argument so a web client can name the track it plays; without it they follow native playback as before. The server ignores any file path or live-detection claim in `visibleTrack` and takes the file from the saved track of that id. Embedding lyrics into a file still needs the track the server plays.
-- Desktop-only, hidden or refused in web mode: **133**; not done (listed with reasons): **68**.
+- Desktop-only, hidden or refused in web mode: **137**; not done (listed with reasons): **68**.
 
 ## Mapped commands
 
@@ -165,13 +165,17 @@ In web mode (browser to `burrata-daemon`) the UI runs commands through `src/lib/
 
 `cancel_playing_track_identification`, `cancel_selected_stream_analysis`, `choose_play_anyway_source`, `confirm_managed_provider_account`, `detect_playing_track_segment`, `enrich_chapters`, `get_browser_status`, `get_cached_stream_analysis`, `get_cached_stream_media_analysis`, `get_current_youtube_transcript`, `get_musicbrainz_recording_credits`, `get_playing_track_detections`, `get_radio_history_setting`, `get_saved_track_detections`, `get_selected_stream_analysis`, `identify_playing_track`, `identify_radio_station`, `poll_radio_station`, `redownload_legacy_chapters`, `register_chapter_track`, `set_loudness_settings`, `set_playing_track_detection_enabled`, `set_radio_history_setting`, `set_radio_recognition`, `start_managed_provider_background`, `start_managed_provider_login`, `start_selected_stream_analysis`, `start_stream_media_analysis`, `stop_managed_provider_session`
 
-### Local library and folder management (host paths) (34)
+### Local library and folder management (host paths) (32)
 
-`add_directory_browser_root`, `browse_directory_browser`, `cancel_directory_browser_scan`, `cancel_directory_browser_sort_availability`, `cancel_organize_downloads`, `check_downloads_page`, `complete_release_setup`, `get_chart`, `get_directory_browser_scan`, `get_directory_browser_sort_availability`, `get_organize_downloads`, `get_release_setup`, `list_artist_local_assets_page`, `list_asset_presence_for_paths`, `list_assets_for_paths`, `list_directory_browser_children`, `list_local_album_matches`, `list_release_owned_tracks`, `list_snapshots`, `list_track_prefix`, `load_browser_import`, `load_snapshot`, `local_ownership`, `playlist_watcher_running`, `preview_organize_downloads`, `preview_unsorted_library_entries`, `read_analysis_cache_record`, `remove_directory_browser_root`, `remove_unsorted_library_entries`, `set_local_album_match`, `start_directory_browser_scan`, `start_directory_browser_sort_availability`, `start_organize_downloads`, `write_analysis_cache_record`
+`add_directory_browser_root`, `cancel_directory_browser_scan`, `cancel_directory_browser_sort_availability`, `cancel_organize_downloads`, `check_downloads_page`, `complete_release_setup`, `get_chart`, `get_directory_browser_scan`, `get_directory_browser_sort_availability`, `get_organize_downloads`, `get_release_setup`, `list_artist_local_assets_page`, `list_asset_presence_for_paths`, `list_assets_for_paths`, `list_local_album_matches`, `list_release_owned_tracks`, `list_snapshots`, `list_track_prefix`, `load_browser_import`, `load_snapshot`, `local_ownership`, `playlist_watcher_running`, `preview_organize_downloads`, `preview_unsorted_library_entries`, `read_analysis_cache_record`, `remove_directory_browser_root`, `remove_unsorted_library_entries`, `set_local_album_match`, `start_directory_browser_scan`, `start_directory_browser_sort_availability`, `start_organize_downloads`, `write_analysis_cache_record`
 
 Controls hidden with `supports(...)` in this change: "Show file" / "Show local file" (`open_in_file_manager`), "Locate file" (`pick_import_audio_sources`), "Relink moved folder" (`pick_directory`), music folder "Choose..." (`choose_music_directory`), and the audio file/folder pickers of Import (`pick_import_audio_sources`). Other desktop-only commands are only reached from screens the web shell never shows (they are gated by `desktop()`).
 
 ## Not done
+
+### Called through partyTool(), which reaches the tools directly on the web (6)
+
+`get_party`, `party_block_guest`, `party_end`, `party_remove_queue_item`, `party_start`, `set_party_settings`
 
 ### Not done: a registry tool exists but its request or result shape differs from the app command (21)
 

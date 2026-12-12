@@ -221,17 +221,14 @@ struct Inner {
     fingerprint: String,
     remote_manage: bool,
     lan_only: bool,
+    party: Arc<crate::party::Party>,
 }
 
 impl Inner {
     /// The address to open in a browser: the chain's own URL (Tailscale,
     /// domain, built-in CA name) once known, else the first advertised one.
     fn primary_url(&self) -> Option<String> {
-        let setup = self.web.setup();
-        setup["url"]
-            .as_str()
-            .map(str::to_owned)
-            .or_else(|| self.web.urls().into_iter().next())
+        self.web.primary_url()
     }
 }
 
@@ -275,15 +272,16 @@ impl ShareControl for Inner {
             "pairedDevices": devices.len(),
             "connected": connected,
             "clients": clients,
-            // Reserved for party mode (item 73c): the indicator has a state for it.
-            "party": false,
+            // Party mode (item 73c): the indicator has its own state for it.
+            "party": self.party.is_active(),
+            "partyGuests": self.party.guest_count(),
         })
     }
 
     fn invite(&self, request: InviteRequest) -> Result<Value, String> {
         let default_ttl = match request.role {
             Role::Owner => web::DEFAULT_PAIR_TTL,
-            Role::Guest => web::DEFAULT_GUEST_TTL,
+            Role::Guest | Role::Party => web::DEFAULT_GUEST_TTL,
         };
         let now = std::time::Instant::now();
         let (code, ttl) = self.web.invites.issue_at(
@@ -454,6 +452,7 @@ pub async fn start_embedded(
     if let Some(assets) = config.ui_assets.clone() {
         web.set_ui_assets(assets);
     }
+    service.party.bind(web.clone(), devices.clone());
     let remote_state = RemoteState::new(
         service.clone(),
         devices.clone(),
@@ -537,6 +536,7 @@ pub async fn start_embedded(
         fingerprint: identity.fingerprint.clone(),
         remote_manage: config.remote_manage,
         lan_only: config.lan_only,
+        party: service.party.clone(),
     });
     let _ = service.share.set(inner.clone());
     Ok(EmbeddedHost {

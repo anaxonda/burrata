@@ -360,12 +360,17 @@ export interface WebSession {
   name: string;
   tier: string;
   remoteManage: boolean;
+  /** Joined through a party link (item 73c): the party view replaces the full app. */
+  party?: boolean;
+  displayName?: string | null;
 }
 
 export interface WebStatus {
   ui: boolean;
   guestOpen: boolean;
   secure: boolean;
+  /** A party is on (public: a guest whose session stopped asks whether it ended). */
+  party?: boolean;
 }
 
 export async function fetchSession(base = "", fetchImpl: typeof fetch = (...a) => fetch(...a)): Promise<WebSession | null> {
@@ -380,7 +385,7 @@ export async function fetchStatus(base = "", fetchImpl: typeof fetch = (...a) =>
 
 /** Redeem a pairing/guest code (or join as a guest when the network is open). */
 export async function pairBrowser(
-  input: { code?: string; guest?: boolean; name?: string },
+  input: { code?: string; guest?: boolean; name?: string; client?: string },
   base = "",
   fetchImpl: typeof fetch = (...a) => fetch(...a),
 ): Promise<WebSession> {

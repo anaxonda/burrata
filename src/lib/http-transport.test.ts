@@ -72,9 +72,15 @@ describe("HttpTransport.call", () => {
   it("answers the desktop-only startup panels with empty results instead of an error", async () => {
     const fetchMock = vi.fn();
     const http = new HttpTransport({ fetch: fetchMock });
-    expect(await http.call("list_directory_browser_roots")).toEqual([]);
     expect(await http.call("check_dependencies")).toEqual([]);
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("lists the server's registered folder roots for the sidebar instead of an empty list", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(reply({ structuredContent: { result: { items: [{ id: "r1", name: "media" }], total: 1 } } }));
+    const http = new HttpTransport({ fetch: fetchMock });
+    expect(await http.call("list_directory_browser_roots")).toEqual([{ id: "r1", name: "media", path: "" }]);
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body).name).toBe("list_directory_roots");
   });
 
   it("turns error envelopes into WebCallError and reports 401", async () => {

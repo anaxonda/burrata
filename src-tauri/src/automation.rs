@@ -6388,6 +6388,10 @@ impl AutomationService {
             "get_network_share" | "set_network_share" | "create_share_invite" => {
                 crate::network_share::tool(name, a).await?
             }
+            // Party mode (item 73c): state lives in the embedded server.
+            n if burrata_daemon::party::TOOLS.contains(&n) => {
+                crate::network_share::party_tool(n, a).await?
+            }
             _ => {
                 return Err(ToolError {
                     code: "UNKNOWN_TOOL",

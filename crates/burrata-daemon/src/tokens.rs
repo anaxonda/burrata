@@ -25,6 +25,10 @@ use uuid::Uuid;
 
 /// Browser guest sessions are named `guest-<suffix>` (see `web.rs`).
 pub const GUEST_PREFIX: &str = "guest-";
+/// Party-mode guests (item 73c) are guests whose name carries this prefix
+/// (`guest-party-<suffix>`); plain guest suffixes are hex, so no ordinary
+/// guest session can look like one.
+pub const PARTY_GUEST_PREFIX: &str = "guest-party-";
 pub const TOKENS_FILE: &str = "device-tokens.json";
 const PREFIX: &str = "brt_";
 /// Last-used times are persisted at most this often.
@@ -111,6 +115,11 @@ impl Device {
     /// configuration (see [`crate::remote::guest_allows`]).
     pub fn is_guest(&self) -> bool {
         self.name.starts_with(GUEST_PREFIX)
+    }
+
+    /// A guest that joined through a party link (may use the party tools).
+    pub fn is_party_guest(&self) -> bool {
+        self.name.starts_with(PARTY_GUEST_PREFIX)
     }
 }
 

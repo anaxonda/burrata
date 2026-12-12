@@ -40,7 +40,6 @@ export const WEB_EMPTY_RESULTS: Readonly<Record<string, unknown>> = Object.freez
   get_diagnostics: [],
   // Desktop-only panels the shell loads on startup/Settings: a server has no local folder roots or tool checks
   // to show, and an error banner for them only confuses (seen in the remote-mode real-UI run).
-  list_directory_browser_roots: [],
   check_dependencies: [],
   get_analysis_status_for_assets: [],
   sync_playlists: { synchronized: 0, warnings: [] },
@@ -117,6 +116,11 @@ export const COMMAND_TOOLS: Readonly<Record<string, ToolMapping>> = Object.freez
   // Paged track list: the UI's filters and result fields live in `ui_list_tracks_page`;
   // `list_tracks_page` is the automation-shaped variant.
   list_tracks_page: exact("ui_list_tracks_page"),
+  // Folder roots the server has registered (the sidebar's Folders list and the folder browser). The tool returns
+  // {items:[{id,name}]} with no host path, so the UI's `path` stays empty.
+  list_directory_browser_roots: { tool: "list_directory_roots", shape: "adapted", result: (r) => ((r as { items?: { id: string; name: string }[] })?.items ?? []).map((root) => ({ ...root, path: "" })) },
+  list_directory_browser_children: exact("list_directory_children"),
+  browse_directory_browser: exact("browse_directory"),
   list_library_entities: exact("ui_list_library_entities"),
   // The notes tools take the arguments object itself; the UI wraps it as {args}.
   notes_get: { tool: "get_notes", shape: "adapted", args: (a) => (a.args ?? {}) as Record<string, unknown> },

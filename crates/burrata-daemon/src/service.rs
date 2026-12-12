@@ -34,6 +34,8 @@ pub struct DaemonService {
     bus: Arc<EventBus>,
     /// "Share on network" control, set by the desktop's embedded host only.
     pub share: std::sync::OnceLock<Arc<dyn crate::embedded::ShareControl>>,
+    /// Party mode (item 73c): state and tools of the shared party.
+    pub party: Arc<crate::party::Party>,
 }
 
 fn unsupported(what: &str) -> CommandError {
@@ -54,6 +56,7 @@ impl DaemonService {
             started: Instant::now(),
             bus,
             share: std::sync::OnceLock::new(),
+            party: crate::party::Party::new(),
         })
     }
 
@@ -195,12 +198,23 @@ impl Handler for DaemonService {
                 }
             }
             if handlers::handles(&spec.name) {
-                return handlers::call(&self.ctx, &spec.name, arguments).await;
+                let mut result = handlers::call(&self.ctx, &spec.name, arguments).await?;
+                // Queue entries carry who added them while a party runs.
+                if matches!(
+                    spec.name.as_str(),
+                    "playback_state" | "queue_tracks" | "get_playback_snapshot"
+                ) {
+                    self.party.decorate(&mut result);
+                }
+                return Ok(result);
             }
             match spec.name.as_str() {
                 "get_automation_audit" => self.audit_log(&arguments),
                 "get_capabilities" => self.capabilities(&arguments),
                 "get_app_status" => self.app_status(&arguments),
+                name if crate::party::TOOLS.contains(&name) => {
+                    self.party.tool(&self.ctx, name, &arguments).await
+                }
                 "get_network_share" | "create_share_invite" | "set_network_share" => {
                     crate::embedded::share_tool(self.share.get(), &spec.name, &arguments)
                 }

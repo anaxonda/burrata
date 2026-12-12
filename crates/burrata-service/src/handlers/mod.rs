@@ -129,6 +129,16 @@ pub const APP_SIDE_NAMES: &[&str] = &[
     "get_network_share",
     "set_network_share",
     "create_share_invite",
+    // Party mode (item 73c): state lives in the embedded/daemon server.
+    "party_start",
+    "party_end",
+    "get_party",
+    "set_party_settings",
+    "party_block_guest",
+    "party_remove_queue_item",
+    "party_add_to_queue",
+    "party_vote_skip",
+    "get_party_state",
 ];
 
 #[cfg(test)]

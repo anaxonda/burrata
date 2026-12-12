@@ -256,6 +256,40 @@ impl NetworkShare {
     }
 }
 
+impl NetworkShare {
+    /// A party tool run on the embedded server's own service (local callers:
+    /// the UI, MCP and the CLI; party guests reach it over HTTP instead).
+    pub async fn party(
+        &self,
+        name: &str,
+        arguments: Value,
+    ) -> Result<Value, burrata_service::CommandError> {
+        let slot = self.host.lock().await;
+        let host = slot.as_ref().ok_or_else(|| {
+            burrata_service::CommandError::new(
+                burrata_service::ErrorCode::Unsupported,
+                "Share on network is off. Turn it on first",
+            )
+        })?;
+        host.service
+            .party
+            .tool(&host.service.ctx, name, &arguments)
+            .await
+    }
+}
+
+pub(crate) async fn party_tool(
+    name: &str,
+    arguments: Value,
+) -> Result<Value, crate::automation::ToolError> {
+    let share = global()
+        .ok_or_else(|| crate::automation::ToolError::failed("Share on network is not ready"))?;
+    share
+        .party(name, arguments)
+        .await
+        .map_err(crate::automation::ToolError::from)
+}
+
 /// The registry tools (`get_network_share`, `set_network_share`,
 /// `create_share_invite`) as the desktop handler runs them.
 pub(crate) async fn tool(
@@ -334,4 +368,70 @@ pub async fn create_share_invite(
     share
         .invite(&role, ttl_seconds, network_wide.unwrap_or(false))
         .await
+}
+
+#[tauri::command]
+pub async fn party_start(
+    share: tauri::State<'_, Arc<NetworkShare>>,
+    arguments: Option<Value>,
+) -> Result<Value, String> {
+    share
+        .party("party_start", arguments.unwrap_or(Value::Null))
+        .await
+        .map_err(|error| error.message)
+}
+
+#[tauri::command]
+pub async fn party_end(
+    share: tauri::State<'_, Arc<NetworkShare>>,
+    arguments: Option<Value>,
+) -> Result<Value, String> {
+    share
+        .party("party_end", arguments.unwrap_or(Value::Null))
+        .await
+        .map_err(|error| error.message)
+}
+
+#[tauri::command]
+pub async fn get_party(
+    share: tauri::State<'_, Arc<NetworkShare>>,
+    arguments: Option<Value>,
+) -> Result<Value, String> {
+    share
+        .party("get_party", arguments.unwrap_or(Value::Null))
+        .await
+        .map_err(|error| error.message)
+}
+
+#[tauri::command]
+pub async fn set_party_settings(
+    share: tauri::State<'_, Arc<NetworkShare>>,
+    arguments: Option<Value>,
+) -> Result<Value, String> {
+    share
+        .party("set_party_settings", arguments.unwrap_or(Value::Null))
+        .await
+        .map_err(|error| error.message)
+}
+
+#[tauri::command]
+pub async fn party_block_guest(
+    share: tauri::State<'_, Arc<NetworkShare>>,
+    arguments: Option<Value>,
+) -> Result<Value, String> {
+    share
+        .party("party_block_guest", arguments.unwrap_or(Value::Null))
+        .await
+        .map_err(|error| error.message)
+}
+
+#[tauri::command]
+pub async fn party_remove_queue_item(
+    share: tauri::State<'_, Arc<NetworkShare>>,
+    arguments: Option<Value>,
+) -> Result<Value, String> {
+    share
+        .party("party_remove_queue_item", arguments.unwrap_or(Value::Null))
+        .await
+        .map_err(|error| error.message)
 }

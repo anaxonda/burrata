@@ -174,8 +174,12 @@ pub fn listing_response(
     listing(state, headers, detailed)
 }
 
-fn principal_for(tier: Tier) -> Principal {
-    if tier == Tier::Read {
+fn principal_for(device: &Device, tool: &str) -> Principal {
+    // A party guest's token is read-only, but the party tools it may call
+    // are control-scoped (the policy gate already allowed exactly those).
+    if device.is_party_guest() && crate::party::is_guest_tool(tool) {
+        Principal::Full
+    } else if device.tier == Tier::Read {
         Principal::ReadOnly
     } else {
         Principal::Full
@@ -234,7 +238,7 @@ async fn gated_call(
     let request = |dry_run: bool| Request {
         name: call.name.clone(),
         arguments: call.arguments.clone(),
-        principal: principal_for(device.tier),
+        principal: principal_for(device, &call.name),
         dry_run,
         // Replay caches are keyed per principal class, so scope the key to
         // the device: one device's key never replays another's result.
@@ -270,11 +274,16 @@ async fn gated_call(
             "next": "repeat the call without dryRun and with this confirmationToken to delete"
         }));
     }
-    let mut result = catalog::registry()
-        .dispatch(
-            state.service.as_ref(),
-            &state.service.idempotency,
-            request(dry_run),
+    // The party tools learn who is asking from the device, never from the
+    // arguments.
+    let mut result = crate::party::CALLER
+        .scope(
+            device.clone(),
+            catalog::registry().dispatch(
+                state.service.as_ref(),
+                &state.service.idempotency,
+                request(dry_run),
+            ),
         )
         .await?;
     if call.name == "get_capabilities" {

@@ -274,16 +274,16 @@ export const DESKTOP_ONLY_BY_REASON: Readonly<Record<string, readonly string[]>>
     "start_stream_media_analysis", "stop_managed_provider_session",
   ],
   "local library and folder management (host paths)": [
-    "add_directory_browser_root", "browse_directory_browser", "cancel_directory_browser_scan",
-    "cancel_directory_browser_sort_availability", "cancel_organize_downloads", "check_downloads_page",
-    "complete_release_setup", "get_chart", "get_directory_browser_scan", "get_directory_browser_sort_availability",
-    "get_organize_downloads", "get_release_setup", "list_artist_local_assets_page", "list_asset_presence_for_paths",
-    "list_assets_for_paths", "list_directory_browser_children", "list_local_album_matches",
-    "list_release_owned_tracks", "list_snapshots", "list_track_prefix", "load_browser_import", "load_snapshot",
-    "local_ownership", "playlist_watcher_running", "preview_organize_downloads", "preview_unsorted_library_entries",
-    "read_analysis_cache_record", "remove_directory_browser_root", "remove_unsorted_library_entries",
-    "set_local_album_match", "start_directory_browser_scan", "start_directory_browser_sort_availability",
-    "start_organize_downloads", "write_analysis_cache_record",
+    "add_directory_browser_root", "cancel_directory_browser_scan", "cancel_directory_browser_sort_availability",
+    "cancel_organize_downloads", "check_downloads_page", "complete_release_setup", "get_chart",
+    "get_directory_browser_scan", "get_directory_browser_sort_availability", "get_organize_downloads",
+    "get_release_setup", "list_artist_local_assets_page", "list_asset_presence_for_paths", "list_assets_for_paths",
+    "list_local_album_matches", "list_release_owned_tracks", "list_snapshots", "list_track_prefix",
+    "load_browser_import", "load_snapshot", "local_ownership", "playlist_watcher_running",
+    "preview_organize_downloads", "preview_unsorted_library_entries", "read_analysis_cache_record",
+    "remove_directory_browser_root", "remove_unsorted_library_entries", "set_local_album_match",
+    "start_directory_browser_scan", "start_directory_browser_sort_availability", "start_organize_downloads",
+    "write_analysis_cache_record",
   ],
   "not done: a registry tool exists but its request or result shape differs from the app command": [
     "apply_autotag_review", "apply_collection_import", "apply_portable_playlist_import",
@@ -309,6 +309,9 @@ export const DESKTOP_ONLY_BY_REASON: Readonly<Record<string, readonly string[]>>
     "resolve_radio_station_artwork_large", "resolve_recording_metadata", "resolve_track_album",
     "save_autotag_settings", "save_library_album", "save_library_artist", "search_remote_playlists",
     "set_disposition", "verify_spotify_album_membership",
+  ],
+  "called through partyTool(), which reaches the tools directly on the web": [
+    "get_party", "party_block_guest", "party_end", "party_remove_queue_item", "party_start", "set_party_settings",
   ],
 });
 

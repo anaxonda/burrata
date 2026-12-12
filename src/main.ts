@@ -40,6 +40,13 @@ async function startWeb(): Promise<boolean> {
   });
   setTransport(http);
   const session = await fetchSession().catch(() => null);
+  if (session?.party) {
+    // A party guest sees the party view (search, queue, add, vote), not the full app.
+    http.setGuest(true);
+    const { default: PartyGuest } = await import("./PartyGuest.svelte");
+    mount(PartyGuest, { target, props: { name: session.displayName ?? "" } });
+    return false;
+  }
   if (session) {
     http.setGuest(session.role === "guest");
     // Audio plays in this browser; the queue is synced to the daemon (owner) or kept here (guest).

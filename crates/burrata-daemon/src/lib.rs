@@ -19,6 +19,7 @@ pub mod embedded;
 pub mod hooks;
 pub mod hosts;
 pub mod http;
+pub mod party;
 pub mod playback;
 pub mod remote;
 pub mod remote_http;
@@ -595,6 +596,7 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         devices.clone(),
         config.remote_manage,
     );
+    service.party.bind(web.clone(), devices.clone());
     let remote_state = remote_http::RemoteState::new(
         service.clone(),
         devices.clone(),

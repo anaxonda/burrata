@@ -200,7 +200,9 @@ jobs:
         run: cargo fmt --all -- --check
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: . -> src-tauri/target
+          workspaces: |
+            . -> src-tauri/target
+            src-tauri/recognizer -> target
           shared-key: "ci-release-${{ runner.os }}-${{ runner.arch }}"
           save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/') || startsWith(github.ref, 'refs/heads/codex/integration-') || startsWith(github.ref, 'refs/tags/') }}
           cache-on-failure: true
@@ -349,7 +351,8 @@ jobs:
           node --test scripts/performance/full_track_reliability.test.mjs
           cargo run --locked --target-dir scripts/playback-core-audit/target --manifest-path scripts/playback-core-audit/Cargo.toml
           python3 scripts/performance/playback_stream_faults.py --ffmpeg "src-tauri/resources/tools/${{ matrix.target }}/ffmpeg" --output .cache/playback-stream-faults.json
-      - run: cargo test --workspace --locked
+      - name: cargo test --workspace --locked
+        shell: bash
         timeout-minutes: 45
         # Public-provider qualification is an explicit live run. Unit fixtures
         # must not fall through to YouTube when they exercise fake helpers.
@@ -363,17 +366,24 @@ jobs:
           BURRATA_NATIVE_YOUTUBE_SEARCH: '0'
           BURRATA_DIRECT_YOUTUBE: '0'
           BURRATA_BANDCAMP_PLAYBACK: '0'
+        run: |
+          set -euo pipefail
+          runner_temp="$RUNNER_TEMP"
+          if [[ "$RUNNER_OS" == Windows ]]; then runner_temp="$(cygpath -m "$runner_temp")"; fi
+          fixture_dir="$runner_temp/burrata-native-playback"
+          mkdir -p "$fixture_dir"
+          export BURRATA_NATIVE_PLAYBACK_FIXTURE="$fixture_dir/sine-440hz.wav"
+          trap 'rm -f -- "$BURRATA_NATIVE_PLAYBACK_FIXTURE"' EXIT
+          python scripts/release/test-native-playback-contract.py --write-fixture "$BURRATA_NATIVE_PLAYBACK_FIXTURE"
+          cargo test --workspace --locked --color never | tee "$fixture_dir/suite.log"
       - name: Decode deterministic native playback fixture without audio hardware
-        # Run after cargo test with matching env/features to reuse the compiled lib test binary.
-        env:
-          RUSTC_WRAPPER: sccache
-          SCCACHE_GHA_ENABLED: "true"
-          CARGO_INCREMENTAL: "0"
-          RUST_MIN_STACK: '16777216'
-          BURRATA_NATIVE_YOUTUBE_SEARCH: '0'
-          BURRATA_DIRECT_YOUTUBE: '0'
-          BURRATA_BANDCAMP_PLAYBACK: '0'
-        run: python3 scripts/release/test-native-playback-contract.py
+        shell: bash
+        run: |
+          runner_temp="$RUNNER_TEMP"
+          if [[ "$RUNNER_OS" == Windows ]]; then runner_temp="$(cygpath -m "$runner_temp")"; fi
+          suite_log="$runner_temp/burrata-native-playback/suite.log"
+          trap 'rm -f -- "$suite_log"' EXIT
+          python scripts/release/test-native-playback-contract.py --assert-suite-output "$suite_log"
       - name: Verify continuous audio across repeated interrupted reads
         if: runner.os != 'Windows'
         timeout-minutes: 20
@@ -564,6 +574,7 @@ jobs:
       - uses: actions/setup-node@v6
         with:
           node-version: '24.21.0'
+          cache: npm
       - run: npm ci
       - name: Build Chromium extension ZIP
         run: |

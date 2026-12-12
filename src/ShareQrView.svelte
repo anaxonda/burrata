@@ -1,8 +1,9 @@
 <script lang="ts">
   import { call } from "./lib/api";
+  import { partyTool, type PartyHostState } from "./lib/party";
   import { remaining, type ShareInvite } from "./lib/network-share";
 
-  let { role = "guest", onclose }: { role?: "owner" | "guest"; onclose: () => void } = $props();
+  let { role = "guest", onclose }: { role?: "owner" | "guest" | "party"; onclose: () => void } = $props();
 
   let invite = $state<ShareInvite | null>(null);
   let error = $state("");
@@ -18,7 +19,19 @@
   async function create(): Promise<void> {
     error = "";
     try {
-      invite = await call<ShareInvite>("create_share_invite", { role, ...(networkWide ? { networkWide: true } : {}) });
+      if (role === "party") {
+        // The party's own link (kept until the host ends the party).
+        const current = await partyTool<PartyHostState>("get_party");
+        const party = current.active ? current : await partyTool<PartyHostState>("party_start");
+        const link = party.link;
+        if (!link) throw new Error("The party has no link yet.");
+        invite = {
+          role: "guest", code: link.code, display: link.display, expiresInSeconds: 0, expiresAt: link.expiresAt,
+          singleUse: false, url: link.url, link: link.link, appLink: null, fingerprint: "", qrSvg: link.qrSvg, appQrSvg: null,
+        };
+      } else {
+        invite = await call<ShareInvite>("create_share_invite", { role, ...(networkWide ? { networkWide: true } : {}) });
+      }
     } catch (failure) {
       invite = null;
       error = typeof failure === "string" ? failure : failure instanceof Error ? failure.message : "Could not create the invitation.";
@@ -39,13 +52,13 @@
 
 <div class="share-qr" role="dialog" aria-modal="true" aria-labelledby="share-qr-title">
   <button class="share-qr-close" type="button" aria-label="Close" onclick={onclose}>✕</button>
-  <h2 id="share-qr-title">{role === "owner" ? "Pair another device" : "Share a guest link"}</h2>
+  <h2 id="share-qr-title">{role === "owner" ? "Pair another device" : role === "party" ? "Join the party" : "Share a guest link"}</h2>
   {#if error}
     <p class="share-qr-error" role="alert">{error}</p>
     <button type="button" onclick={() => void create()}>Try again</button>
   {:else if invite}
     <p class="share-qr-hint">
-      {role === "owner" ? "Scan with the device you want to pair. The code works once." : "Anyone who scans this can browse and play on their own device."}
+      {role === "owner" ? "Scan with the device you want to pair. The code works once." : role === "party" ? "Scan to join: search and add tracks to the queue, within the limits you set." : "Anyone who scans this can browse and play on their own device."}
     </p>
     {#if role === "owner" && invite.appLink}
       <div class="share-qr-kind" role="group" aria-label="Link type">

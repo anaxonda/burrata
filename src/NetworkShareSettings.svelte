@@ -72,6 +72,7 @@
   {/if}
   {#if error}<p class="settings-error" role="alert">{error}</p>{/if}
   {#if status.running}
+    <p class="settings-group-hint">Hosting a get-together? Start a party from the sharing indicator in the top bar: guests scan a QR, search and add tracks to the queue within limits you set, and you can end it any time.</p>
     <dl class="network-share-details">
       <dt>Address</dt><dd>{status.url}</dd>
       <dt>Fingerprint</dt><dd class="mono">{status.fingerprint}</dd>

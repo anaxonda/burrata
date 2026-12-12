@@ -137,3 +137,71 @@ describe("ShareQrView expiry", () => {
     expect(target.querySelector(".share-qr-kind")).not.toBeNull();
   });
 });
+
+describe("ShareIndicator party mode", () => {
+  const party = {
+    active: true,
+    connected: 3,
+    settings: { allowPlayNext: false, skipMode: "vote", voteThreshold: null, queueLimit: 3, rateLimitSeconds: 20, explicitFilter: false, autoStart: true },
+    link: { code: "ABCDEFGH", display: "ABCD-EFGH", url: "https://h:8787", link: "https://h:8787/#party=ABCDEFGH", qrSvg: "<svg id=\"pq\"></svg>", expiresAt: Math.floor(Date.now() / 1000) + 3600 },
+    guests: [{ id: "g1", name: "Ann", connected: true, pending: 2, adds: 2, joinedAt: 1 }],
+    queue: [{ entryId: "e1", track: { id: "t", title: "Song", artist: "Band" }, addedBy: "Ann" }],
+    skip: { mode: "vote", votes: 1, needed: 3 },
+    recentAdds: [] as { seq: number; name: string; title: string; at: number }[],
+  };
+
+  it("shows the party state with connected guests, the guest list and End party", async () => {
+    let status: Record<string, unknown> = { ...running, party: true, connected: 5 };
+    handlers = {
+      get_network_share: () => status,
+      get_party: () => party,
+      party_end: () => { status = { ...running }; return { ended: true }; },
+    };
+    const target = render(ShareIndicator);
+    await settle();
+    expect(target.querySelector(".share-indicator")!.getAttribute("data-state")).toBe("party");
+    // The count is the party's connected guests, not every paired device.
+    expect(target.querySelector(".share-indicator-count")!.textContent).toBe("3");
+    target.querySelector<HTMLButtonElement>(".share-indicator-button")!.click();
+    await settle();
+    expect(target.querySelector("h3")!.textContent).toBe("Party mode on");
+    expect(target.querySelector("[data-testid=party-panel]")!.textContent).toContain("Ann");
+    expect(target.querySelector("[data-testid=party-host-votes]")!.textContent).toBe("1 of 3 want to skip");
+    target.querySelector<HTMLButtonElement>("[data-testid=party-end]")!.click();
+    await settle();
+    expect(calls.some((c) => c.command === "party_end")).toBe(true);
+    expect(target.querySelector(".share-indicator")!.getAttribute("data-state")).toBe("sharing");
+  });
+
+  it("toasts the host when a guest adds a track (not for adds from before it looked)", async () => {
+    let adds = [{ seq: 1, name: "Old", title: "Earlier", at: 1 }];
+    handlers = { get_network_share: () => ({ ...running, party: true }), get_party: () => ({ ...party, recentAdds: adds }) };
+    const target = render(ShareIndicator, { intervalMs: 20 });
+    await settle();
+    expect(document.body.querySelector("[data-testid=party-toasts]")).toBeNull();
+    adds = [...adds, { seq: 2, name: "Ann", title: "Song", at: 2 }];
+    await new Promise((r) => setTimeout(r, 120));
+    await settle();
+    expect(document.body.querySelector("[data-testid=party-toasts]")!.textContent).toContain("Ann added Song");
+    void target;
+  });
+
+  it("starts a party from the sharing panel and sends settings changes as tools", async () => {
+    let status: Record<string, unknown> = { ...running };
+    handlers = {
+      get_network_share: () => status,
+      party_start: () => { status = { ...running, party: true }; return party; },
+      get_party: () => party,
+      set_party_settings: () => party,
+    };
+    const target = render(ShareIndicator);
+    await settle();
+    target.querySelector<HTMLButtonElement>(".share-indicator-button")!.click();
+    await settle();
+    target.querySelector<HTMLButtonElement>("[data-testid=party-start]")!.click();
+    await settle();
+    expect(calls.some((c) => c.command === "party_start")).toBe(true);
+    expect(document.body.querySelector("#share-qr-title")!.textContent).toBe("Join the party");
+    expect(document.body.querySelector("[data-testid=share-link]")!.textContent).toContain("#party=");
+  });
+});
