@@ -130,7 +130,30 @@
 .app-shell.phone nav.tabs > *,
 .app-shell.phone .section-switcher > * { flex: 0 0 auto; scroll-snap-align: start; white-space: nowrap; min-height: 44px; border-radius: 22px; padding-inline: 16px; }
 
-.app-shell.phone .library-browser .entity-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+/* ---- Card grids (library albums/artists/playlists, discographies, album search) -----------------------------
+   2 columns on a phone, 3 from 560px (landscape), 4 from 840px. Explicit counts, never a minmax(190px) track that
+   cannot fit twice into a 320-430px screen. List layouts (.entity-list) are flex columns and are not touched. */
+.app-shell.phone {
+  --phone-grid-cols: 2; --phone-grid-gap: 10px; --phone-grid-inset: 14px;
+}
+@media (min-width: 560px) { .app-shell.phone { --phone-grid-cols: 3; } }
+@media (min-width: 840px) { .app-shell.phone { --phone-grid-cols: 4; } }
+.app-shell.phone .entity-grid:not(.entity-list),
+.app-shell.phone .release-list.discography-grid,
+.app-shell.phone .albums.discography-grid,
+.app-shell.phone .album-search .albums {
+  display: grid; grid-template-columns: repeat(var(--phone-grid-cols), minmax(0, 1fr)); gap: var(--phone-grid-gap); align-items: start;
+}
+.app-shell.phone .library-browser, .app-shell.phone .spotify-artist, .app-shell.phone .album-search { padding-inline: var(--phone-grid-inset); }
+.app-shell.phone :is(.entity-grid:not(.entity-list), .discography-grid) > * { min-width: 0; max-width: 100%; }
+.app-shell.phone :is(.entity-grid:not(.entity-list), .discography-grid) .compact-album-card { padding: 8px; gap: 8px; }
+.app-shell.phone :is(.entity-grid:not(.entity-list), .discography-grid) .card-art { aspect-ratio: 1; }
+/* Title and one secondary line, each ellipsised. */
+.app-shell.phone :is(.entity-grid:not(.entity-list), .discography-grid) :is(.album-title, .album-artist, .album-card-meta, .entity-card > strong, .entity-card > small) {
+  display: block; max-width: 100%; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; overflow-wrap: normal;
+}
+.app-shell.phone :is(.entity-grid:not(.entity-list), .discography-grid) .album-copy { gap: 2px; }
+.app-shell.phone .album-search .albums article { flex-direction: column; align-items: stretch; gap: 8px; padding: 10px; min-width: 0; }
 
 /* ---- Track rows: two lines, 44px+ targets, swipe feedback --------------------------- */
 .app-shell.phone .track-list-viewport li[data-track-index] {
@@ -706,3 +729,30 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 .app-shell.phone .phone-actions.phone-sheet .controls { display: grid; gap: 10px; }
 .app-shell.phone .phone-actions.phone-sheet .controls > * { width: 100%; max-width: none; margin: 0; }
 .app-shell.phone .phone-recent-empty { margin: 0; padding: 16px 12px; color: var(--muted); font-size: 14px; }
+
+/* ---- Library album/artist LIST rows: 60px rows, 48px art, title + one ellipsised line, trailing menu ------------ */
+.app-shell.phone .library-browser .entity-list { gap: 2px; }
+.app-shell.phone .library-browser .entity-list .entity-card {
+  display: flex; flex-wrap: nowrap; align-items: center; gap: 12px; width: 100%; min-height: 60px; box-sizing: border-box;
+  padding: 6px 4px 6px 0; border: 0; border-radius: 0; background: transparent; text-align: left; position: relative;
+}
+.app-shell.phone .library-browser .entity-list .entity-card::after { content: ""; position: absolute; left: 60px; right: 0; bottom: 0; height: 1px; background: color-mix(in srgb, var(--line, #454a50) 45%, transparent); }
+.app-shell.phone .library-browser .entity-list .compact-album-card { display: block; }
+.app-shell.phone .library-browser .entity-list .album-head { flex-wrap: nowrap; gap: 12px; }
+.app-shell.phone .library-browser .entity-list .card-art { flex: none; width: 48px; height: 48px; aspect-ratio: 1; border-radius: 6px; }
+.app-shell.phone .library-browser .entity-list .artist-family .card-art, .app-shell.phone .library-browser .entity-list button.entity-card .card-art { border-radius: 50%; }
+.app-shell.phone .library-browser .entity-list .album-copy { display: flex; flex-wrap: wrap; align-items: center; column-gap: 6px; row-gap: 0; flex: 1 1 0; min-width: 0; overflow: hidden; }
+.app-shell.phone .library-browser .entity-list .album-copy .album-title { flex: 0 0 100%; min-height: 0; padding: 0; }
+.app-shell.phone .library-browser .entity-list .album-copy > .album-artist { flex: 0 1 auto; min-width: 0; text-decoration: none; }
+.app-shell.phone .library-browser .entity-list :is(.album-title, .album-artist, .entity-card > strong, .entity-card > small) {
+  display: block; min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; overflow-wrap: normal; font-size: 15px;
+}
+.app-shell.phone .library-browser .entity-list :is(.album-artist, .entity-card > small) { font-size: 13px; color: var(--muted); }
+.app-shell.phone .library-browser .entity-list button.entity-card > strong { flex: 0 0 auto; }
+.app-shell.phone .library-browser .entity-list button.entity-card > small:not(:nth-of-type(1)) { display: none; }
+.app-shell.phone .library-browser .entity-list .album-card-meta, .app-shell.phone .library-browser .entity-list .album-note-badge { display: none; }
+.app-shell.phone .library-browser .entity-list .phone-own { flex: none; font-size: 12px; color: var(--accent); }
+.app-shell.phone .library-browser .entity-list .album-actions > button { display: none; }
+.app-shell.phone .library-browser .entity-list .release-menu summary { width: 44px; height: 44px; border: 0; background: transparent; }
+.app-shell.phone .library-browser .phone-letter-head { position: sticky; top: 0; z-index: 2; margin: 0; padding: 6px 4px; font-size: 13px; font-weight: 700; color: var(--accent); background: var(--base, var(--surface)); }
+.app-shell.phone .library-browser .entity-list:has(.phone-letter-head) { padding-right: 22px; }
