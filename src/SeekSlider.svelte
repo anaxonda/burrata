@@ -43,9 +43,10 @@
   onpointerdown={(event) => { if (event.button !== 2) gesture.pointerDown(event); }}
   oncontextmenu={seekContextMenu}
   oninput={gesture.input}
-  onpointerup={gesture.commit}
-  onlostpointercapture={gesture.lostPointerCapture}
-  onpointercancel={gesture.cancel}
+  onkeydown={gesture.keyDown}
+  onpointerup={gesture.pointerUp}
+  onlostpointercapture={gesture.pointerUp}
+  onpointercancel={gesture.pointerCancel}
   onblur={gesture.commit} />
 {#if previewPosition !== null && !disabled && duration > 0}
   <span class="seek-hover-guide" style={`left:${100 * previewPosition / duration}%`} aria-hidden="true"></span>

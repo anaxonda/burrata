@@ -138,9 +138,10 @@
       onpointerdown={(event) => { if (event.button !== 2) gesture.pointerDown(event); }}
       oncontextmenu={seekContextMenu}
       oninput={gesture.input}
-      onpointerup={gesture.commit}
-      onlostpointercapture={gesture.lostPointerCapture}
-      onpointercancel={gesture.cancel}
+      onkeydown={gesture.keyDown}
+      onpointerup={gesture.pointerUp}
+      onlostpointercapture={gesture.pointerUp}
+      onpointercancel={gesture.pointerCancel}
       onblur={gesture.commit}
     />
     {#each bookmarkMarkers as bookmark (bookmark.id)}

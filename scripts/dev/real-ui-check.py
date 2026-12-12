@@ -476,11 +476,24 @@ def seek(rig):
     time.sleep(3)
     rig.tool("pause_playback")
     time.sleep(1)
-    slider = next(e for e in rig.probe("q", 'input[aria-label="Playback position"]') if e["visible"])
+    results = []
+    for mode, selector in [("plain", "input.seek"), ("waveform", "input.waveform-range")]:
+        toggle = 'button[aria-label^="Waveform seek bar"]'
+        if rig.probe("attr", toggle, "aria-pressed") != ("true" if mode == "waveform" else "false"):
+            rig.click_el(next(e for e in rig.probe("q", toggle) if e["visible"]))
+        sliders = rig.wait_for("q", selector, pred=lambda rows: any(e["visible"] for e in rows))
+        slider = next((e for e in sliders or [] if e["visible"]), None)
+        if not slider:
+            return False, f"no visible {mode} range"
+        results.append(seek_cases(rig, slider, mode, D))
+    return all(ok for ok, _ in results), "; ".join(detail for _, detail in results)
+
+
+def seek_cases(rig, slider, mode, D):
     x0, w = rig.off[0] + slider["rect"]["x"], slider["rect"]["w"]
     y = rig.off[1] + slider["rect"]["y"] + slider["rect"]["h"] / 2
     at = lambda frac: int(x0 + w * frac)
-    rig.shot("seek-before")
+    rig.shot(f"seek-{mode}-before")
 
     def settle(before, limit=4.0):
         end = time.time() + limit
@@ -498,7 +511,7 @@ def seek(rig):
             f = a + (b - a) * i / steps
             rig.xdo("mousemove", str(at(f)), str(int(release_y if release_y is not None and i == steps else y))); time.sleep(0.05)
         mid = rig.position()[0]
-        rig.shot("seek-mid-drag")
+        rig.shot(f"seek-{mode}-mid-drag")
         time.sleep(0.6)
         mid2 = rig.position()[0]
         rig.xdo("mouseup", "1")
@@ -526,9 +539,9 @@ def seek(rig):
         rec = fn()
         ok = rec[-1] is not None and abs(rec[-1] - expect * D) < D * 0.04
         verdicts.append((name, ok, rec[-1]))
-    rig.shot("seek-after")
+    rig.shot(f"seek-{mode}-after")
     bad = [f"{n}={p}" for n, ok, p in verdicts if not ok]
-    return not bad, "; ".join(f"{n}:{'ok' if ok else 'FAIL'}({p})" for n, ok, p in verdicts)
+    return not bad, f"{mode}: " + "; ".join(f"{n}:{'ok' if ok else 'FAIL'}({p})" for n, ok, p in verdicts)
 
 
 
