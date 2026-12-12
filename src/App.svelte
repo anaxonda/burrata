@@ -2367,7 +2367,9 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     if (activeLiveMeasurementResourceToken === resourceToken) persistedLiveMeasurements = record;
   }
   const waveformTrackId = $derived(playingTrack?.id ?? null);
-  const waveformGeneration = $derived(nativeSnapshot?.generation ?? null);
+  // A browser or Android web player has no native playback generation; its waveform comes from the server's file analysis.
+  const webWaveform = $derived(!nativeSnapshot && capabilities().webPlayback === true);
+  const waveformGeneration = $derived(nativeSnapshot?.generation ?? (webWaveform ? 0 : null));
   const cachedStreamAnalysisTrackId = $derived(playingTrack?.id ?? null);
   const cachedStreamAnalysisGeneration = $derived(nativeSnapshot?.engine === "native" ? nativeSnapshot.generation : null);
   const cachedStreamAnalysisResource = $derived(currentStreamMediaResource());
@@ -2432,7 +2434,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     }
     await readCachedStreamAnalysis(event.trackId, event.generation, resource, revision);
   }
-  const waveformLocalAssetId = $derived(nativeSnapshot?.quality?.sourceKind === "localAsset" ? nativeSnapshot.quality.assetId ?? null : null);
+  const waveformLocalAssetId = $derived(nativeSnapshot?.quality?.sourceKind === "localAsset" ? nativeSnapshot.quality.assetId ?? null : webWaveform ? playingTrack?.assetId ?? null : null);
   const playbackWaveformForDisplay = $derived.by(() => {
     if (playbackWaveform?.source === "local-analysis") {
       const binding = verifiedLocalWaveformBinding;
@@ -4636,6 +4638,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
         playbackWaveform.trackId === trackId && playbackWaveform.generation === generation || currentStreamWaveformMatchesPlayback() &&
         playbackWaveform?.trackId === trackId && playbackWaveform.generation === generation;
       if (!active || inFlight || localWaveformAnalysisJobId || localWaveformCacheRebindOwnerKey === owner || completeAnalysisWaveformIsCurrent) return;
+      if (!supports("get_playback_waveform")) return;
       inFlight = true;
       try {
         const result = await call<{

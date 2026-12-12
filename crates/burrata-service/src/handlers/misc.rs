@@ -62,7 +62,7 @@ pub(super) fn call<'a>(
                 json!({"entity":entity})
             }
             "get_song_radio" => {
-                let track = required_track(&ctx.store, &str_arg(&a, "trackId", 300)?)?;
+                let track = super::navigation::listing(&ctx.store, &a)?;
                 let candidate: Candidate =
                     serde_json::from_value(a.get("candidate").cloned().ok_or_else(|| {
                         CommandError::invalid_argument("A YouTube seed candidate is required")

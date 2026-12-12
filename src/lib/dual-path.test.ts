@@ -3,7 +3,7 @@ import { compareFlow, descriptorLoss, DUAL_PATH_FIXTURES, httpRequest } from "./
 import { PARITY_UI_REQUESTS, PARITY_UNSENT } from "./http-commands-parity.fixtures";
 
 /** Commands whose HTTP adapter still sends only a track id; owned by the one-path batches that remove them. */
-const KNOWN_LOSSY = new Set(["enrich_search_result", "set_disposition", "get_saved_track_detections", "assess_download_candidate", "create_track_bookmark", "list_track_bookmarks", "get_song_radio", "resolve_portable_playback_candidate", "prepare_download_match_identity",
+const KNOWN_LOSSY = new Set(["get_saved_track_detections", "assess_download_candidate", "create_track_bookmark", "list_track_bookmarks", "prepare_download_match_identity",
   // Id-only adapters found by this harness: batch lists of tracks the server must already hold.
   "add_to_collection", "append_playlist_entries", "queue_download_watch", "save_library_album", "save_library_tracks", "prepare_search_result_sources"]);
 
@@ -39,9 +39,9 @@ describe.each(DUAL_PATH_FIXTURES)("dual path: $name", (fixture) => {
 describe("compareFlow", () => {
   it("reports an unsent command and a track whose names are dropped", () => {
     const radio = DUAL_PATH_FIXTURES[2].track;
-    const result = compareFlow([["resolve_track_album", { track: radio }], ["open_in_file_manager", {}], ["set_disposition", { track: radio, value: "shortlist" }]], new Set());
+    const result = compareFlow([["resolve_track_album", { track: radio }], ["open_in_file_manager", {}], ["get_saved_track_detections", { track: radio }]], new Set());
     expect(result.unsupported).toEqual(["open_in_file_manager"]);
-    expect(result.lossy.some((entry) => entry.startsWith("set_disposition"))).toBe(true);
+    expect(result.lossy.some((entry) => entry.startsWith("get_saved_track_detections"))).toBe(true);
     expect(result.lossy.some((entry) => entry.startsWith("resolve_track_album"))).toBe(false);
   });
 });

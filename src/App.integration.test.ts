@@ -9283,7 +9283,7 @@ describe("saved recording navigation", () => {
     await queueSong();
     const queued = mocks.call.mock.calls.filter(([command, args]) => command === "playback_command" && (args as { command?: { action?: string } })?.command?.action === "queue");
     expect(mocks.call.mock.calls.some(([command]) => command === "resolve_radio_song")).toBe(true);
-    expect((queued.at(-1)![1] as { command: { tracks: Track[] } }).command.tracks[0]).toMatchObject({ provider: "musicbrainz", id: "musicbrainz:r1" });
+    expect((queued[queued.length - 1]![1] as { command: { tracks: Track[] } }).command.tracks[0]).toMatchObject({ provider: "musicbrainz", id: "musicbrainz:r1" });
   });
 
   it("offers mpv only when available and uses local files before remote candidates", async () => {

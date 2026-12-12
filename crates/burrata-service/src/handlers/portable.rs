@@ -233,7 +233,7 @@ pub(super) fn call<'a>(
                 encode(&result)
             }
             "resolve_portable_playback_candidate" => {
-                let track = required_track(&ctx.store, &str_arg(&a, "trackId", 300)?)?;
+                let track = super::navigation::listing(&ctx.store, &a)?;
                 let settings = ctx.store.settings().map_err(CommandError::failed)?;
                 let (_cancel, receiver) = tokio::sync::watch::channel(false);
                 let candidate = playlist_sync::resolve_portable_playback_candidate(

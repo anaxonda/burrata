@@ -37,7 +37,7 @@ const SEARCHABLE_TRACK_SOURCES = ["library", "musicbrainz", "youtube", "soundclo
  * A listing the server may not have stored (a radio song): its id plus the visible names, so the server resolves a
  * stored listing by id and otherwise looks the album up by artist, title and album.
  */
-const LISTING_NAME_KEYS = ["provider", "title", "artist", "album", "version", "durationSeconds", "isrc"] as const;
+const LISTING_NAME_KEYS = ["provider", "title", "artist", "album", "version", "durationSeconds", "isrc", "sourceUrl"] as const;
 const listingRef = (track: unknown): Args => ({ trackId: idOf(track), track: pickKeys(track, LISTING_NAME_KEYS) });
 
 /** The tool's page size limit (`MAX_PAGE`). */
@@ -192,9 +192,9 @@ export const PARITY_COMMAND_TOOLS: Readonly<Record<string, ToolMapping>> = Objec
   resolve_radio_song: adapted("resolve_radio_song", (a) => listingRef(a.track)),
 
   // --- search results and library saves: the server holds the rows its searches cached, so the app sends ids ---
-  enrich_search_result: adapted("enrich_search_result", (a) => ({ trackId: idOf(a.track) })),
+  enrich_search_result: adapted("enrich_search_result", (a) => listingRef(a.track)),
   prepare_search_result_sources: adapted("prepare_search_result_sources", (a) => ({ trackIds: trackIds(a.tracks) }), field("scheduled")),
-  set_disposition: adapted("set_disposition", (a) => ({ trackId: idOf(a.track), value: a.value })),
+  set_disposition: adapted("set_disposition", (a) => ({ ...listingRef(a.track), value: a.value })),
   save_library_album: adapted("save_library_album", (a) => ({ entry: a.entry, trackIds: trackIds(a.tracks), expectedCount: a.expectedCount })),
 
   // Detections saved for a recording the app shows (the tool takes the saved track id).
@@ -233,9 +233,9 @@ export const PARITY_COMMAND_TOOLS: Readonly<Record<string, ToolMapping>> = Objec
   rename_radio_station: adapted("rename_radio_station", undefined, field("stations")),
 
   // --- radio recommendations (the tools take a saved track's id, not the whole track) ---
-  get_song_radio: adapted("get_song_radio", (a) => ({ trackId: idOf(a.track), candidate: a.candidate, limit: a.limit })),
+  get_song_radio: adapted("get_song_radio", (a) => ({ ...listingRef(a.track), candidate: a.candidate, limit: a.limit })),
   get_chart_memberships: adapted("get_chart_memberships", undefined, field("memberships")),
-  resolve_portable_playback_candidate: adapted("resolve_portable_playback_candidate", (a) => ({ trackId: idOf(a.track) }), field("candidate")),
+  resolve_portable_playback_candidate: adapted("resolve_portable_playback_candidate", (a) => listingRef(a.track), field("candidate")),
   prepare_download_match_identity: adapted("prepare_download_match_identity", (a) => ({ trackId: idOf(a.track) })),
 
   // --- Soulseek, downloads and watches ---

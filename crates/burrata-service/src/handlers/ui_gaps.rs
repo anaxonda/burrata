@@ -163,7 +163,7 @@ async fn run(ctx: &ServiceCtx, name: &str, a: Value) -> Result<Value, CommandErr
             Ok(json!(description))
         }
         "enrich_search_result" => {
-            let track = required_track(&ctx.store, &str_arg(&a, "trackId", 512)?)?;
+            let track = super::navigation::listing(&ctx.store, &a)?;
             Ok(json!(ui_gaps::enrich_search_result(&ctx.store, track)
                 .await
                 .map_err(failed)?))
@@ -178,7 +178,7 @@ async fn run(ctx: &ServiceCtx, name: &str, a: Value) -> Result<Value, CommandErr
             Ok(json!({"scheduled": queued}))
         }
         "set_disposition" => {
-            let track = required_track(&ctx.store, &str_arg(&a, "trackId", 512)?)?;
+            let track = super::navigation::listing(&ctx.store, &a)?;
             let value = optional_str_arg(&a, "value", 16)?;
             if value
                 .as_deref()

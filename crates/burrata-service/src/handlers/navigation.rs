@@ -92,16 +92,26 @@ pub(super) fn listing(
             "track needs a title and an artist",
         ));
     };
-    let provider = if named.get("provider").and_then(Value::as_str) == Some("radio_song") {
-        "radio_song"
-    } else {
-        "unknown"
+    let provider = match named.get("provider").and_then(Value::as_str) {
+        Some("radio_song") => "radio_song",
+        Some("youtube") => "youtube",
+        Some("soundcloud") => "soundcloud",
+        _ => "unknown",
     };
     Ok(burrata_core::models::Track {
-        id: format!(
-            "transient:{}",
-            burrata_core::matching::normalize(&format!("{artist} {title}")).replace(' ', "-")
-        ),
+        id: id.map(str::to_owned).unwrap_or_else(|| {
+            format!(
+                "transient:{}",
+                burrata_core::matching::normalize(&format!("{artist} {title}")).replace(' ', "-")
+            )
+        }),
+        source_url: if matches!(provider, "youtube" | "soundcloud") {
+            text("sourceUrl")
+                .filter(|url| url.starts_with("https://"))
+                .unwrap_or_default()
+        } else {
+            String::new()
+        },
         provider: provider.into(),
         title,
         artist,
