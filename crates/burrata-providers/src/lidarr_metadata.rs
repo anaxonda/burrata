@@ -29,6 +29,8 @@ pub async fn get_at(
     for (key, value) in query {
         url.query_pairs_mut().append_pair(key, value);
     }
+    #[cfg(test)]
+    crate::test_support::assert_loopback(&url);
     let started = Instant::now();
     let result = tokio::time::timeout(REQUEST_BUDGET, async {
         let _slot = REQUEST_SLOTS

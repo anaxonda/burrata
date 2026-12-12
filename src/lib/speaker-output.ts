@@ -123,6 +123,7 @@ export class OutputController implements PlaybackBackend {
 
   // ------------------------------------------------------------ model
 
+  get usesDaemonPlayback(): boolean { return this.target === "daemon"; }
   get current(): OutputTarget { return this.target; }
   get speakers(): SpeakerStatus | null { return this.status; }
   get switching(): boolean { return this.busy; }

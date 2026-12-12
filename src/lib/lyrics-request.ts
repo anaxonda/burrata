@@ -16,7 +16,8 @@ export interface VisibleLyricsTrack {
 /** Snapshot the player item metadata used for WebView lyrics lookup and translation. */
 export function visibleLyricsTrack(track: Track | null | undefined, detection?: VisibleLyricsTrack["detection"]): VisibleLyricsTrack | undefined {
   if (!track) return undefined;
-  const metadata=(track.provenance as {radioMetadata?:{title?:unknown;artist?:unknown}}|null)?.radioMetadata;
+  const metadata=(track.provenance as {radioMetadata?:{title?:unknown;artist?:unknown;durationSeconds?:unknown}}|null)?.radioMetadata;
+  const songDuration = metadata?.durationSeconds;
   const radio=["radio","radioparadise","internet-radio"].includes(track.provider) && typeof metadata?.title === "string" && metadata.title.trim() && metadata.title===track.title && typeof metadata.artist === "string" && metadata.artist.trim() && metadata.artist===track.artist;
   return {
     provider: track.provider,
@@ -27,7 +28,7 @@ export function visibleLyricsTrack(track: Track | null | undefined, detection?: 
     albumName: track.album ?? null,
     durationSeconds: track.durationSeconds ?? 0,
     playbackRange: track.playbackRange ?? null,
-    ...(radio ? {radio:true,durationSeconds:0} : {}),
+    ...(radio ? { radio: true, durationSeconds: typeof songDuration === "number" && Number.isFinite(songDuration) && songDuration > 0 ? songDuration : 0 } : {}),
     ...(detection ? {detection, durationSeconds:0, playbackRange:null} : {}),
   };
 }

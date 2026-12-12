@@ -71,6 +71,143 @@ fn run_store_on_blocking_worker<T>(operation: impl FnOnce() -> T) -> T {
 
 pub use crate::playback_util::EXTRACTION_ATTEMPTS_EXHAUSTED;
 
+pub(crate) const SOUNDCLOUD_DRM: &str = "SoundCloud audio is DRM protected.";
+
+pub(crate) const PROOF_REQUIREMENTS: [&str; 10] = [
+    "matching video ID",
+    "exact title",
+    "fresh verified artist channel",
+    "full duration",
+    "complete performer credits",
+    "compatible version",
+    "single recording",
+    "matching recording ID",
+    "clear metadata",
+    "catalog duration or recording ID",
+];
+
+fn unmet_youtube_proof(
+    track: &Track,
+    candidate: &Candidate,
+    audio: &acquisition::PreviewAudio,
+    trace: &SourceTrace,
+) -> Vec<&'static str> {
+    use crate::recording_match::{Comparison, MatchReason};
+    if candidate.provider != "youtube"
+        || crate::matching::ephemeral_playback_identity(track)
+            .duration_seconds
+            .is_some()
+    {
+        return Vec::new();
+    }
+    // Use the resolved policy assessment, never the provisional search verdict.
+    let rejection = trace.resolved_rejection(&candidate.id);
+    let assessment = rejection.as_ref().map(|row| &row.assessment);
+    let mut fresh = candidate.clone();
+    fresh.source_metadata = audio.source_metadata.clone();
+    let mut unmet = Vec::new();
+    if !audio
+        .resolved_provider_id
+        .as_deref()
+        .is_some_and(|id| !id.is_empty() && candidate.id.strip_prefix("youtube:") == Some(id))
+    {
+        unmet.push("matching video ID");
+    }
+    if audio.resolved_title.as_deref().is_none_or(str::is_empty)
+        || assessment.is_some_and(|a| a.dimensions.title != Comparison::Agree)
+    {
+        unmet.push("exact title");
+    }
+    if !crate::source_fallback::verified_channel_matches_saved_artist(track, &fresh) {
+        unmet.push("fresh verified artist channel");
+    }
+    if !audio
+        .duration_seconds
+        .is_some_and(|d| d.is_finite() && d > 30.0 && d <= 86400.0)
+        || assessment.is_some_and(|a| a.reasons.contains(&MatchReason::PreviewTooShort))
+    {
+        unmet.push("full duration");
+    }
+    if let Some(a) = assessment {
+        if a.dimensions.artists != Comparison::Agree
+            || a.dimensions.guests == Comparison::Conflict
+            || a.evidence.as_ref().is_some_and(|e| {
+                !e.complete_performer_credits
+                    || !e.missing_performers.is_empty()
+                    || !e.extra_performers.is_empty()
+            })
+        {
+            unmet.push("complete performer credits");
+        }
+        if a.dimensions.version == Comparison::Conflict
+            || a.dimensions.version == Comparison::Unknown
+                && track
+                    .version
+                    .as_deref()
+                    .is_some_and(|v| !v.trim().is_empty())
+            || a.evidence
+                .as_ref()
+                .is_some_and(|e| e.conflicting_version_observations)
+        {
+            unmet.push("compatible version");
+        }
+        if a.reasons.contains(&MatchReason::FullAlbumContent) {
+            unmet.push("single recording");
+        }
+        if a.dimensions.isrc == Comparison::Conflict {
+            unmet.push("matching recording ID");
+        }
+        if a.evidence
+            .as_ref()
+            .is_some_and(|e| e.parsing_incomplete || !e.unresolved_annotations.is_empty())
+        {
+            unmet.push("clear metadata");
+        }
+    }
+    if unmet.is_empty() {
+        unmet.push("catalog duration or recording ID");
+    }
+    unmet
+}
+
+fn unconfirmed_youtube(reasons: &[&str]) -> String {
+    format!(
+        "{}. Missing {}.",
+        crate::playback_failure::UNCONFIRMED_YOUTUBE,
+        reasons.join(", ")
+    )
+}
+
+#[derive(Default)]
+struct PreviewEvidence {
+    matching: usize,
+    previews: usize,
+}
+impl PreviewEvidence {
+    fn observe(&mut self, accepted: bool, reasons: &[crate::recording_match::MatchReason]) {
+        use crate::recording_match::MatchReason::*;
+        if accepted
+            || (reasons.contains(&TitleAgrees)
+                && reasons.contains(&ArtistAgrees)
+                && !reasons.iter().any(|r| {
+                    matches!(
+                        r,
+                        TitleConflict
+                            | ArtistConflict
+                            | VersionConflict
+                            | IsrcConflict
+                            | SourceIdentityConflict
+                    )
+                }))
+        {
+            self.matching += 1;
+            if !accepted && reasons.contains(&PreviewTooShort) {
+                self.previews += 1;
+            }
+        }
+    }
+}
+
 /// Preserve meaningful failure evidence across providers. Provider APIs still
 /// return strings; fixed resolver outcomes are classified before inspecting any
 /// free-form error so recording metadata cannot imply a network/cancel category.
@@ -110,13 +247,16 @@ impl ResolutionFailure {
             // The final resolver normalization still enforces the real shared
             // deadline and cancellation, regardless of this error priority.
             ResolutionFailureKind::ProviderSearchDeadline
-        } else if [
-            SOURCE_IDENTITY_REJECTED,
-            SOURCE_MISSING_DURATION,
-            SOURCE_COMPETING_VERSIONS,
-            "The resolved audio source identity does not match this recording",
-        ]
-        .contains(&message.as_str())
+        } else if message == crate::playback_failure::ONLY_PREVIEW
+            || (message.starts_with(crate::playback_failure::UNCONFIRMED_YOUTUBE)
+                && !message.contains(SOUNDCLOUD_DRM))
+            || [
+                SOURCE_IDENTITY_REJECTED,
+                SOURCE_MISSING_DURATION,
+                SOURCE_COMPETING_VERSIONS,
+                "The resolved audio source identity does not match this recording",
+            ]
+            .contains(&message.as_str())
         {
             ResolutionFailureKind::IdentityRejected
         } else if message == "Audio source storage operation failed"
@@ -158,6 +298,17 @@ impl ResolutionFailure {
         Self { kind, message }
     }
     fn preferred(self, other: Self) -> Self {
+        // These outcomes can arrive in separate provider passes or either order.
+        for (identity, drm) in [(&self, &other), (&other, &self)] {
+            if identity.kind == ResolutionFailureKind::IdentityRejected
+                && identity
+                    .message
+                    .starts_with(crate::playback_failure::UNCONFIRMED_YOUTUBE)
+                && drm.message == SOUNDCLOUD_DRM
+            {
+                return Self::new(format!("{} {}", identity.message, SOUNDCLOUD_DRM));
+            }
+        }
         // Stable provider order breaks equal-category ties, never completion
         // timing. A later empty search cannot erase a source/network failure.
         if other.kind > self.kind
@@ -197,6 +348,7 @@ fn merge_resolution_errors(preferred: String, fallback: String) -> String {
 #[derive(Default)]
 struct SerialResolutionFailures {
     had_results: bool,
+    preview: PreviewEvidence,
     failure: Option<ResolutionFailure>,
 }
 impl SerialResolutionFailures {
@@ -244,6 +396,9 @@ impl SerialResolutionFailures {
             }
         }
         if self.had_results {
+            if self.preview.matching == 1 && self.preview.previews == 1 {
+                return crate::playback_failure::ONLY_PREVIEW.to_owned();
+            }
             if missing_duration {
                 SOURCE_MISSING_DURATION
             } else {
@@ -1040,6 +1195,7 @@ impl SourceTrace {
             failure.stage = stage;
         }
         let summary = crate::playback_failure::ProviderAttemptSummary {
+            probe_role: crate::playback_failure::ProbeFailure::parse(error).map(|probe| probe.role),
             provider: match provider {
                 "youtube" => crate::playback_failure::PlaybackProvider::Youtube,
                 "soundcloud" => crate::playback_failure::PlaybackProvider::Soundcloud,
@@ -1047,7 +1203,9 @@ impl SourceTrace {
                 "bandcamp" => crate::playback_failure::PlaybackProvider::Bandcamp,
                 _ => crate::playback_failure::PlaybackProvider::Other,
             },
-            phase: if failure.category == crate::playback_failure::FailureCategory::Parser {
+            phase: if failure.category == crate::playback_failure::FailureCategory::Parser
+                && failure.stage != crate::playback_failure::FailureStage::Transport
+            {
                 crate::playback_failure::ProviderAttemptPhase::Parser
             } else if failure.stage == crate::playback_failure::FailureStage::Transport {
                 crate::playback_failure::ProviderAttemptPhase::Transport
@@ -1300,6 +1458,11 @@ impl ResolutionTraceGuard {
                 "ok": result.is_ok(),
                 "cancelled": result.as_ref().err().is_some_and(|error| error == "Cancelled"),
                 "deadline": is_resolver_deadline_error(result),
+                "terminalDetail": result.as_ref().err().filter(|error|
+                    error.starts_with(crate::playback_failure::UNCONFIRMED_YOUTUBE)
+                    || error.as_str() == crate::playback_failure::ONLY_PREVIEW
+                    || error.as_str() == SOUNDCLOUD_DRM
+                    || crate::playback_failure::ProbeFailure::parse(error).is_some()),
                 "category": result.as_ref().err().map(|error|crate::playback_failure::classify(error).category),
                 "httpStatus": result.as_ref().err().and_then(|error|crate::playback_failure::classify(error).http_status),
             }),
@@ -8707,41 +8870,48 @@ async fn resolve_serial(
                     );
                 }
                 let mut alias_rejections = Vec::new();
+                let mut preview = PreviewEvidence::default();
                 let gate_filtered = found
                     .into_iter()
                     .enumerate()
                     .filter_map(|(index, candidate)| {
                         let ordinal = index + 1;
-                        let (path, shared_diagnostic) = if gate_evidence.is_some() {
-                            let (path, diagnostic) =
-                                policy_matching::evaluate_with_diagnostics_trace_and_options(
-                                    track,
-                                    verified_artist_aliases.tracks(),
-                                    verified_artist_aliases.isrc_enriched(),
-                                    verified_artist_aliases.verified_recording_isrc(),
-                                    &candidate,
-                                    settings.matching_level,
-                                    store,
-                                    settings.flexible_matching,
-                                    trace,
-                                );
-                            (path, Some(diagnostic))
-                        } else {
-                            (
-                                policy_matching::evaluate_with_trace_and_options(
-                                    track,
-                                    verified_artist_aliases.tracks(),
-                                    verified_artist_aliases.isrc_enriched(),
-                                    verified_artist_aliases.verified_recording_isrc(),
-                                    &candidate,
-                                    settings.matching_level,
-                                    store,
-                                    settings.flexible_matching,
-                                    trace,
-                                ),
-                                None,
-                            )
-                        };
+                        let (path, shared_diagnostic) =
+                            if gate_evidence.is_some() || track.duration_seconds.is_none() {
+                                let (path, diagnostic) =
+                                    policy_matching::evaluate_with_diagnostics_trace_and_options(
+                                        track,
+                                        verified_artist_aliases.tracks(),
+                                        verified_artist_aliases.isrc_enriched(),
+                                        verified_artist_aliases.verified_recording_isrc(),
+                                        &candidate,
+                                        settings.matching_level,
+                                        store,
+                                        settings.flexible_matching,
+                                        trace,
+                                    );
+                                (path, Some(diagnostic))
+                            } else {
+                                (
+                                    policy_matching::evaluate_with_trace_and_options(
+                                        track,
+                                        verified_artist_aliases.tracks(),
+                                        verified_artist_aliases.isrc_enriched(),
+                                        verified_artist_aliases.verified_recording_isrc(),
+                                        &candidate,
+                                        settings.matching_level,
+                                        store,
+                                        settings.flexible_matching,
+                                        trace,
+                                    ),
+                                    None,
+                                )
+                            };
+                        if track.duration_seconds.is_none() {
+                            if let Some(shared) = &shared_diagnostic {
+                                preview.observe(path.accepted(), &shared.reasons);
+                            }
+                        }
                         if let (Some(evidence), Some(diagnostic)) =
                             (gate_evidence.as_mut(), shared_diagnostic.as_ref())
                         {
@@ -8763,9 +8933,10 @@ async fn resolve_serial(
                         path.accepted().then_some((ordinal, candidate, path))
                     })
                     .collect::<Vec<_>>();
-                (gate_evidence, gate_filtered, alias_rejections)
+                (gate_evidence, gate_filtered, alias_rejections, preview)
             };
-            let (mut gate_evidence, mut gate_filtered, mut alias_rejections) = evaluate_gate(found);
+            let (mut gate_evidence, mut gate_filtered, mut alias_rejections, mut preview) =
+                evaluate_gate(found);
             if role_pending_at_first_score {
                 let split_input = gate_filtered
                     .iter()
@@ -8799,12 +8970,14 @@ async fn resolve_serial(
                         &provider,
                         json!({"reason":"spotify_role_context_arrived"}),
                     );
-                    (gate_evidence, gate_filtered, alias_rejections) =
+                    (gate_evidence, gate_filtered, alias_rejections, preview) =
                         evaluate_gate(unscored.unwrap_or_default());
                 }
             } else {
                 let _ = trace.await_spotify_track_role_context(track).await;
             }
+            failures.preview.matching += preview.matching;
+            failures.preview.previews += preview.previews;
             for candidate in &alias_rejections {
                 alias_pass.remember(candidate);
             }
@@ -9240,6 +9413,7 @@ async fn resolve_serial(
             let prepared_alternate = std::sync::Arc::new(std::sync::Mutex::new(None));
             let mut extracted_identity_rejected = false;
             let mut extracted_audio = false;
+            let mut probed_url = None;
             let split_eligible = split_extraction_eligible(
                 track,
                 &candidate,
@@ -9535,7 +9709,8 @@ async fn resolve_serial(
                         }
                     }
                     let identity_ok = proof.is_some();
-                    trace.event("full_identity_check", &provider, json!({"ok":identity_ok,
+                    let unmet = if identity_ok { Vec::new() } else { unmet_youtube_proof(track, &candidate, &audio, trace) };
+                    trace.event("full_identity_check", &provider, json!({"ok":identity_ok,"unmetProof":unmet,
                         "proofKind":proof.map(VerifiedRecordingProof::diagnostic_label).unwrap_or("none"),
                         "candidateArtistMetadataPresent":candidate_artist_metadata_present(candidate.source_metadata.as_ref()),
                         "resolvedArtistMetadataPresent":candidate_artist_metadata_present(audio.source_metadata.as_ref()),
@@ -9569,6 +9744,7 @@ async fn resolve_serial(
                                 alias_pass.remember(&fresh);
                             }
                         }
+                        if !unmet.is_empty() { return Err(unconfirmed_youtube(&unmet)); }
                         return Err("The resolved audio source identity does not match this recording".to_owned());
                     }
                     if exact_selected_attempt {
@@ -9576,6 +9752,7 @@ async fn resolve_serial(
                             evidence.verified_candidate = true;
                         }
                     }
+                    probed_url = Some(audio.url.clone());
                     let audio = validate_or_recover_denied_source(
                         acquisition, track, &settings, &candidate, audio, proof,
                         pinned, selected_candidate_present, attempt_limit, cancel.clone(), trace, deadline,
@@ -9731,6 +9908,13 @@ async fn resolve_serial(
                         .await
                     {
                         Ok(audio) => {
+                            // An alternate must change the failed transport. Do not
+                            // spend the remaining deadline on the identical stalled URL.
+                            if crate::playback_failure::ProbeFailure::parse(&error).is_some()
+                                && probed_url.as_ref() == Some(&audio.url)
+                            {
+                                continue;
+                            }
                             if pinned {
                                 reject_exact_album_overlong(trace, track, &candidate, &audio)?;
                             }
@@ -9913,7 +10097,16 @@ async fn resolve_serial(
                                 .min(u64::MAX as u128) as u64,
                         ),
                     );
-                    failures.record(error);
+                    failures.record(
+                        if provider == "soundcloud"
+                            && !pinned
+                            && error == "Audio source is DRM protected; choose another source"
+                        {
+                            SOUNDCLOUD_DRM.to_owned()
+                        } else {
+                            error
+                        },
+                    );
                     tried_rows.push(json!({
                         "ordinal": candidate_ordinal,
                         "gate": candidate_gate.path.label(),
@@ -11183,7 +11376,11 @@ fn fresh_denied_source_recovery_anchors(
     settings: &Settings,
 ) -> Option<VerifiedYoutubeRecordingAnchors> {
     let proof = proof?;
-    recoverable_source_transport_status(error)?;
+    if !crate::playback_failure::ProbeFailure::parse(error)
+        .is_some_and(|probe| probe.kind != crate::playback_failure::ProbeFailureKind::Malformed)
+    {
+        recoverable_source_transport_status(error)?;
+    }
     if pinned
         || !crate::acquisition::uses_managed_ytdlp(&settings.yt_dlp_path)
         || !audio.resolved_title.as_ref().is_some_and(|title| {
@@ -11594,14 +11791,22 @@ async fn run_verified_source_transport_recovery(
         |id, budget, cancel| async move {
             crate::youtube_direct_experiment::resolve_explicit_aac(&id, budget, cancel).await
         },
-        |audio, cancel, trace, deadline| {
-            acquisition.validate_playback_audio_uncached_traced(
-                candidate,
-                audio,
-                cancel,
-                trace.into(),
-                deadline,
-            )
+        |alternate, cancel, trace, deadline| async move {
+            if http_status.is_none()
+                && alternate.url == audio.url
+                && alternate.headers == audio.headers
+            {
+                return Err("Unchanged audio transport".into());
+            }
+            acquisition
+                .validate_playback_audio_uncached_traced(
+                    candidate,
+                    alternate,
+                    cancel,
+                    trace.into(),
+                    deadline,
+                )
+                .await
         },
     )
     .await?;
@@ -23516,6 +23721,287 @@ mod tests {
             headers: vec![],
         };
         (track, candidate, audio)
+    }
+
+    #[tokio::test]
+    async fn verified_stream_stall_keeps_role_and_validates_alternate_before_deadline() {
+        use crate::playback_failure::{FailureCategory, FailureStage, ProbeRole};
+        use axum::{
+            extract::Path,
+            http::{HeaderMap, StatusCode},
+            routing::get,
+            Router,
+        };
+        let directory = tempfile::tempdir().unwrap();
+        let store = std::sync::Arc::new(
+            crate::test_support::open_store(&directory.path().join("probe.sqlite")).unwrap(),
+        );
+        let connections =
+            std::sync::Arc::new(crate::connections::ConnectionManager::new(store.clone()));
+        let manager = AcquisitionManager::new_for_playback_test(store.clone(), connections);
+        let router = Router::new().route(
+            "/{stalled}",
+            get(
+                |Path(stalled): Path<String>, headers: HeaderMap| async move {
+                    assert_eq!(headers["user-agent"], "Fixture/1.0");
+                    assert_eq!(headers["accept-language"], "en");
+                    let (role, range) = match headers["range"].to_str().unwrap() {
+                        "bytes=0-1023" => ("head", "0-1023"),
+                        "bytes=2096128-2097151" => ("tail", "2096128-2097151"),
+                        _ => panic!("unexpected probe range"),
+                    };
+                    if stalled == role {
+                        std::future::pending::<()>().await;
+                    }
+                    (
+                        StatusCode::PARTIAL_CONTENT,
+                        [
+                            ("content-range", format!("bytes {range}/2097152")),
+                            ("content-type", "audio/mp4".to_owned()),
+                        ],
+                        vec![1u8; 1024],
+                    )
+                },
+            ),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let run = |role: &'static str, length| {
+            let manager = &manager;
+            let store = &store;
+            async move {
+                let (mut track, mut candidate, mut audio) = matthew_catalog_verification_fixture();
+                track.duration_seconds = None;
+                audio.expected_content_length = length;
+                audio.headers = vec![
+                    ("User-Agent".into(), "Fixture/1.0".into()),
+                    ("Accept-Language".into(), "en".into()),
+                ];
+                audio.url = format!("http://{address}/{role}");
+                let metadata = audio.source_metadata.as_mut().unwrap();
+                metadata["artistCount"] = json!(1);
+                metadata["resolvedProviderId"] = json!("uZGRATckoBM");
+                metadata["sourceMetadataOrigin"] = json!("ytDlpFullInfo");
+                metadata["performerCreditsComplete"] = json!(true);
+                let proof = policy_matching::verify(
+                    &track,
+                    &[],
+                    &[],
+                    None,
+                    &mut candidate,
+                    &audio,
+                    true,
+                    crate::recording_match::MatchLevel::Balanced,
+                    store,
+                )
+                .unwrap();
+                let trace = SourceTrace::new(None, None, None);
+                let (_tx, mut cancel) = watch::channel(false);
+                let deadline = PlaybackDeadline::after(Duration::from_secs(9));
+                let budget = acquisition::playback_access_probe_timeout(deadline.remaining());
+                assert!(budget > Duration::from_secs(4));
+                let client = reqwest::Client::builder()
+                    .no_proxy()
+                    .timeout(budget)
+                    .build()
+                    .unwrap();
+                let error = acquisition::verify_preview_audio_access_with_trace(
+                    &client,
+                    &url::Url::parse(&audio.url).unwrap(),
+                    &audio.headers,
+                    length,
+                    &mut cancel,
+                    Some(trace.clone().into()),
+                    "youtube",
+                )
+                .await
+                .unwrap_err();
+                trace.note_source_failure("youtube", &error, false);
+                let attempt = trace.provider_attempts.lock().unwrap()[0].clone();
+                assert_eq!(attempt.category, FailureCategory::Timeout);
+                assert_eq!(attempt.stage, FailureStage::Transport);
+                assert_eq!(
+                    attempt.probe_role,
+                    Some(if role == "head" {
+                        ProbeRole::Head
+                    } else {
+                        ProbeRole::Tail
+                    })
+                );
+                let anchors = fresh_denied_source_recovery_anchors(
+                    &track,
+                    &candidate,
+                    &audio,
+                    Some(proof),
+                    &error,
+                    false,
+                    2,
+                    &trace,
+                    &Settings::default(),
+                )
+                .unwrap();
+                audio.url = format!("http://{address}/fresh");
+                let recovered = try_direct_youtube_mapped_with_opportunity(
+                    manager,
+                    &candidate,
+                    &anchors,
+                    cancel,
+                    &trace,
+                    deadline,
+                    direct_youtube_recovery_deadline,
+                    true,
+                    |_, _, _| async move {
+                        Ok(crate::youtube_direct_experiment::DirectResolved {
+                            audio,
+                            valid_until_unix_ms: chrono::Utc::now().timestamp_millis() as f64
+                                + 60000.0,
+                            source_channel_id: Some("UC-cnCe5zradDZlcI8YZboBg".into()),
+                        })
+                    },
+                    |audio, mut cancel, _, _| async move {
+                        acquisition::verify_preview_audio_access(
+                            &client,
+                            &url::Url::parse(&audio.url).unwrap(),
+                            &audio.headers,
+                            length,
+                            &mut cancel,
+                        )
+                        .await?;
+                        Ok(audio)
+                    },
+                )
+                .await
+                .unwrap()
+                .unwrap();
+                assert!(recovered.url.ends_with("/fresh"));
+                assert!(!deadline.remaining().is_zero());
+                assert!(!trace.try_spend_recovery());
+            }
+        };
+        tokio::join!(
+            run("tail", Some(2097152)),
+            run("head", Some(2097152)),
+            run("head", None)
+        );
+        server.abort();
+    }
+
+    #[test]
+    fn missing_duration_proof_and_soundcloud_drm_survive_both_orders() {
+        let (mut track, mut candidate, mut audio) = matthew_catalog_verification_fixture();
+        track.duration_seconds = None;
+        candidate.source_metadata = Some(json!({"provider":"youtube","artists":["John Denver"]}));
+        assert!(verify_resolved_identity(&track, &mut candidate.clone(), &audio, true).is_some());
+        audio.source_metadata.as_mut().unwrap()["channelIsVerified"] = json!(false);
+        assert!(verify_resolved_identity(&track, &mut candidate.clone(), &audio, true).is_none());
+        let directory = tempfile::tempdir().unwrap();
+        let store =
+            crate::test_support::open_store(&directory.path().join("credits.sqlite")).unwrap();
+        let trace = SourceTrace::new(None, None, None);
+        let level = crate::recording_match::MatchLevel::Balanced;
+        let (gate, shared) = policy_matching::evaluate_with_diagnostics(
+            &track,
+            &[],
+            &[],
+            None,
+            &candidate,
+            level,
+            &store,
+        );
+        assert!(gate.accepted());
+        assert_eq!(shared.action, crate::recording_match::MatchAction::Inspect);
+        assert!(
+            policy_matching::verify_with_discogs_credit_variant_and_options_traced(
+                &track,
+                &[],
+                &[],
+                None,
+                &mut candidate.clone(),
+                &audio,
+                true,
+                level,
+                &store,
+                None,
+                Settings::default().flexible_matching,
+                Some(&trace)
+            )
+            .is_none()
+        );
+        let unmet = unmet_youtube_proof(&track, &candidate, &audio, &trace);
+        assert_eq!(
+            unmet,
+            [
+                "fresh verified artist channel",
+                "complete performer credits"
+            ]
+        );
+        let youtube = unconfirmed_youtube(&unmet);
+        for (first, second) in [
+            (youtube.as_str(), SOUNDCLOUD_DRM),
+            (SOUNDCLOUD_DRM, youtube.as_str()),
+        ] {
+            let mut failures = SerialResolutionFailures::default();
+            failures.record(first.into());
+            failures.record(second.into());
+            let message = failures.finish(true);
+            assert_eq!(message,"YouTube recording unconfirmed. Missing fresh verified artist channel, complete performer credits. SoundCloud audio is DRM protected.");
+            let failure = crate::playback_failure::classify(&message);
+            assert_eq!(failure.scope, crate::playback_failure::FailureScope::Source);
+            assert_eq!(
+                failure.category,
+                crate::playback_failure::FailureCategory::UnsupportedAudio
+            );
+        }
+        audio.source_metadata.as_mut().unwrap()["channelIsVerified"] = json!(true);
+        audio.resolved_title = Some("Matthew (Live Remix)".into());
+        assert!(verify_resolved_identity(&track, &mut candidate.clone(), &audio, true).is_none());
+    }
+
+    #[test]
+    fn only_matching_preview_is_rejected_before_extraction() {
+        let directory = tempfile::tempdir().unwrap();
+        let store =
+            crate::test_support::open_store(&directory.path().join("preview.sqlite")).unwrap();
+        let track = Track {
+            title: "Bahar".into(),
+            artist: "Fixture Artist".into(),
+            ..Track::default()
+        };
+        for (seconds, explicit) in [(30.0, false), (180.0, true)] {
+            let mut failures = SerialResolutionFailures {
+                had_results: true,
+                ..Default::default()
+            };
+            for i in 0..30 {
+                let candidate = Candidate {
+                    provider: if i < 20 { "youtube" } else { "soundcloud" }.into(),
+                    title: if i == 29 { "Bahar" } else { "Unrelated Melody" }.into(),
+                    duration_seconds: Some(if i == 29 { seconds } else { 180.0 }),
+                    source_metadata: Some(
+                        json!({"artist":"Fixture Artist","artists":["Fixture Artist"],"isPreview":i == 29 && explicit}),
+                    ),
+                    ..Candidate::default()
+                };
+                let (gate, shared) = policy_matching::evaluate_with_diagnostics(
+                    &track,
+                    &[],
+                    &[],
+                    None,
+                    &candidate,
+                    crate::recording_match::MatchLevel::Balanced,
+                    &store,
+                );
+                assert!(!gate.accepted(), "{:?}", shared.reasons);
+                if i < 29 {
+                    assert!(shared
+                        .reasons
+                        .contains(&crate::recording_match::MatchReason::TitleConflict));
+                }
+                failures.preview.observe(gate.accepted(), &shared.reasons);
+            }
+            assert_eq!(failures.finish(true), crate::playback_failure::ONLY_PREVIEW);
+        }
     }
 
     #[test]

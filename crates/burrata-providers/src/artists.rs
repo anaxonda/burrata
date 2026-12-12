@@ -391,11 +391,16 @@ impl ArtistService {
         discogs_token: Option<&str>,
     ) -> Result<Value, (Option<u16>, String)> {
         let mut last_error = String::new();
+        #[cfg(test)]
+        crate::test_support::assert_loopback(&url);
         let mut last_status = None;
         for attempt in 0..3 {
             if rate_target == Some("musicbrainz") {
                 musicbrainz_rate_limit().await;
             }
+            // Loopback fixtures must not queue behind other tests while Lidarr's
+            // 1.5 s request budget is running.
+            #[cfg(not(test))]
             if rate_target == Some("discogs") {
                 discogs_rate_limit().await;
             }
@@ -887,6 +892,8 @@ impl ArtistService {
         }
         let mut url = Url::parse(&format!("{}/releases/{release_id}", self.endpoints.discogs))
             .map_err(|_| "Discogs playback metadata endpoint is invalid")?;
+        #[cfg(test)]
+        crate::test_support::assert_loopback(&url);
         url.query_pairs_mut().append_pair("curr_abbr", "USD");
         let client = &self.client;
         let token = token.map(str::to_owned);
@@ -5517,7 +5524,7 @@ fn trusted_entity_path(
     Some(segments[0].to_owned())
 }
 
-fn trusted_musicbrainz_release_entity(source_url: &str, id: &str) -> Option<String> {
+pub fn trusted_musicbrainz_release_entity(source_url: &str, id: &str) -> Option<String> {
     trusted_entity_path(
         source_url,
         "musicbrainz.org",
@@ -8767,6 +8774,12 @@ mod tests {
                         "artists":[{"id":"00000000-0000-4000-8000-000000000002","artistname":"Artist","links":[]}]}]))
                 }
             }))
+            // A failed Lidarr request falls back to MusicBrainz. Keep that
+            // request local without letting it satisfy the two-party barrier.
+            .route("/ws/2/release-group", get(|| async {
+                Json(json!({"count":1,"release-groups":[{"id":GROUP,"title":"Fixture Album",
+                    "artist-credit":[{"name":"Artist","artist":{"id":"00000000-0000-4000-8000-000000000002","name":"Artist"}}]}]}))
+            }))
             .route("/database/search", get(move || {
                 let barrier = both_requests.clone();
                 let (in_flight, max_in_flight) = discogs_flight.clone();
@@ -8791,6 +8804,7 @@ mod tests {
             .timeout(Duration::from_secs(300))
             .build()
             .unwrap();
+        service.endpoints.musicbrainz = format!("http://{address}/ws/2");
         service.endpoints.lidarr = format!("http://{address}/lidarr/");
         service.endpoints.discogs = format!("http://{address}");
         let cold = service.lidarr_release_group(GROUP).await.unwrap();

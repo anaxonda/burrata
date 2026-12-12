@@ -25,12 +25,12 @@ class FakeAudio {
 const track = (id: string, extra: Partial<Track> = {}): Track =>
   ({ id, provider: "local", providerId: id, sourceUrl: id, title: `Title ${id}`, artist: "Artist", favorite: false, provenance: null, durationSeconds: 100, ...extra }) as Track;
 
-function setup(options: { transcoded?: boolean; mediaSession?: unknown; onPlayed?: WebPlaybackDeps["onPlayed"]; preferAac?: boolean } = {}) {
+function setup(options: { stationDetails?: WebPlaybackDeps["stationDetails"]; transcoded?: boolean; mediaSession?: unknown; onPlayed?: WebPlaybackDeps["onPlayed"]; preferAac?: boolean } = {}) {
   const audios: FakeAudio[] = [];
   const fetchCalls: string[] = [];
   const signStream = vi.fn(async (id: string) => ({ url: `/v1/stream/${id}?dev=d&exp=1&sig=s`, downloadUrl: `/v1/stream/${id}/download?dev=d`, expiresInSeconds: 3600 }));
   const backend = new WebPlaybackBackend({
-    signStream,
+    signStream, stationDetails: options.stationDetails,
     createAudio: () => { const audio = new FakeAudio(); audios.push(audio); return audio as unknown as HTMLAudioElement; },
     fetch: (async (url: string, init?: RequestInit) => {
       fetchCalls.push(`${init?.method} ${url}`);
@@ -47,6 +47,37 @@ function setup(options: { transcoded?: boolean; mediaSession?: unknown; onPlayed
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 describe("WebPlaybackBackend", () => {
+  it("follows station songs without changing the queue and ignores late metadata after leaving", async () => {
+    vi.useFakeTimers();
+    const station = track("radio:main", { provider: "radio", providerId: "main", title: "Main Mix", provenance: { sourceKind: "radio" } });
+    const song = (title: string) => ({ nowPlaying: { stationId: "main", artist: "Artist", title, sourceUrl: "", metadataConfidence: "station" } });
+    let finish!: (result: ReturnType<typeof song>) => void;
+    const stationDetails = vi.fn<NonNullable<WebPlaybackDeps["stationDetails"]>>()
+      .mockResolvedValueOnce(song("First")).mockResolvedValueOnce(song("Second"))
+      .mockResolvedValueOnce({ nowPlaying: null }).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    const { backend } = setup({ stationDetails });
+    try {
+      await backend.command({ action: "play", tracks: [station], index: 0 });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(stationDetails).toHaveBeenCalledWith("main");
+      expect(backend.snapshot().radioNowPlaying?.title).toBe("First");
+      await vi.advanceTimersByTimeAsync(15000);
+      expect(backend.snapshot().radioNowPlaying?.title).toBe("Second");
+      expect(backend.snapshot().queue[0].title).toBe("Main Mix");
+      await vi.advanceTimersByTimeAsync(15000);
+      expect(backend.snapshot().radioNowPlaying).toBeNull();
+      await vi.advanceTimersByTimeAsync(15000);
+      await backend.command({ action: "play", tracks: [track("local")], index: 0 });
+      finish(song("Late"));
+      await vi.advanceTimersByTimeAsync(30000);
+      expect(backend.snapshot().radioNowPlaying).toBeNull();
+      expect(stationDetails).toHaveBeenCalledTimes(4);
+    } finally {
+      backend.dispose();
+      vi.useRealTimers();
+    }
+  });
+
   it("plays a queue through a signed URL and reports the native snapshot shape", async () => {
     const { backend, audios, fetchCalls } = setup();
     await backend.command({ action: "play", tracks: [track("a"), track("b")], index: 0 });

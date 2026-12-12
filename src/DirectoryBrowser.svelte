@@ -20,7 +20,7 @@
   const PAGE_SIZE = 200;
   type Location = DirectoryBrowserLocation;
   type LocationChangeMeta = { reason: "user" | "registry"; previousSnapshot: DirectoryBrowserSnapshot };
-  let { call, location = null, rootRegistryRevision = 0, onLocationChange = (_location: Location | null, _meta: LocationChangeMeta) => {}, onRootsChanged = () => {}, onPlayFile = (_file: DirectoryAudioFile, _track: Track) => {}, onDownload, onFavorite, onQueue, onNext, onPlaylist, onArtist, onTrackAlbum, onInfo, onContext, onAddSelectedToPlaylist, playingTrack = null, bufferingTrack = null, playingTrackId = "", bufferingTrackId = "", paused = false }: {
+  let { call, location = null, rootRegistryRevision = 0, onLocationChange = (_location: Location | null, _meta: LocationChangeMeta) => {}, onRootsChanged = () => {}, onPlayFile = (_file: DirectoryAudioFile, _track: Track) => {}, onDownload, onFavorite, onQueue, onNext, onPlaylist, onArtist, onTrackAlbum, onInfo, onContext, onAddSelectedToPlaylist, onPlayAll, onQueueAll, playingTrack = null, bufferingTrack = null, playingTrackId = "", bufferingTrackId = "", paused = false }: {
     location?: Location | null;
     rootRegistryRevision?: number;
     onLocationChange?: (location: Location | null, meta: LocationChangeMeta) => void;
@@ -32,10 +32,18 @@
     onPlaylist?: (track: Track) => void | Promise<void>; onArtist?: (track: Track) => void | Promise<void>; onTrackAlbum?: (track: Track) => void | Promise<void>;
     onInfo?: (track: Track) => void | Promise<void>; onContext?: (track: Track, event: MouseEvent) => void;
     onAddSelectedToPlaylist?: (tracks: Track[]) => void | Promise<void>;
+    /** Phone folder menu: play every audio file in the open folder, optionally shuffled. */
+    onPlayAll?: (tracks: Track[], shuffle: boolean) => void;
+    onQueueAll?: (tracks: Track[]) => void;
     playingTrack?: Track | null; bufferingTrack?: Track | null; playingTrackId?: string; bufferingTrackId?: string; paused?: boolean;
   } = $props();
 
   let roots = $state<DirectoryBrowserRoot[]>([]);
+  const phone = $derived(isPhone());
+  /** Phone only: the first screen lists the music roots as folders when there are several. */
+  let rootsLevel = $state(false);
+  let folderMenuOpen = $state(false);
+  let phoneToolsOpen = $state(false);
   let selectedRootId = $state("");
   let selectedRelativePath = $state("");
   let page = $state<DirectoryBrowsePage | null>(null);
@@ -128,7 +136,7 @@
       location: selectedRootId ? { rootId: selectedRootId, relativePath: selectedRelativePath } : null,
       query, sortField, sortDirection, durationMinimum, durationMaximum,
       loadedCount: pendingFilter ? 0 : page?.files.length ?? 0,
-      scrollTop: pendingFilter ? 0 : document.querySelector<HTMLElement>(".directory-browser .track-list-viewport")?.scrollTop ?? 0,
+      scrollTop: pendingFilter ? 0 : document.querySelector<HTMLElement>(".directory-browser .phone-folder-scroll, .directory-browser .track-list-viewport")?.scrollTop ?? 0,
     };
   }
 
@@ -158,7 +166,7 @@
     await tick();
     requestAnimationFrame(() => {
       if (!isCurrent()) return;
-      const viewport = document.querySelector<HTMLElement>(".directory-browser .track-list-viewport");
+      const viewport = document.querySelector<HTMLElement>(".directory-browser .phone-folder-scroll, .directory-browser .track-list-viewport");
       if (viewport) viewport.scrollTop = snapshot.scrollTop;
     });
   }
@@ -178,6 +186,7 @@
       const next = await call<DirectoryBrowserRoot[]>("list_directory_browser_roots");
       if (destroyed || revision !== rootsRequestRevision) return;
       roots = next;
+      if (phone && next.length > 1 && !selectedRootId && location === null) rootsLevel = true;
       const nextId = next.some(root => root.id === preferredId) ? preferredId : next[0]?.id ?? "";
       if (nextId) await selectLocation({rootId:nextId,relativePath:nextId === preferredId ? preferredPath : ""}, nextId !== preferredId || location === null, "registry");
       else {
@@ -218,6 +227,7 @@
     }
   }
   let typedPath = $state("");
+  let pathFormOpen = $state(false);
   async function addTypedRoot() {
     const path = typedPath.trim();
     if (rootBusy || !path) return;
@@ -448,6 +458,20 @@
     if (occurrence) onPlayFile(occurrence.file, occurrence.track);
   }
   function occurrenceKey(file: DirectoryAudioFile) { return file.path; }
+  const folderTracks = $derived(indexedOccurrences.map(row => row.track));
+  function menuAction(run: () => void) { folderMenuOpen = false; run(); }
+  /** Up one folder; from a root's top level go to the roots list when there are several. */
+  async function goUp() {
+    folderMenuOpen = false;
+    const crumbs = page?.breadcrumbs ?? [];
+    if (selectedRelativePath !== "") await selectLocation({ rootId: selectedRootId, relativePath: crumbs.length > 1 ? crumbs[crumbs.length - 2].relativePath : "" }, true);
+    else if (roots.length > 1) rootsLevel = true;
+  }
+  function scrollEnd(node: HTMLElement, _key: unknown) {
+    const toEnd = () => { node.scrollLeft = node.scrollWidth; };
+    toEnd();
+    return { update() { void tick().then(toEnd); } };
+  }
 
   $effect(() => {
     void rootRegistryRevision;
@@ -465,8 +489,90 @@
   });
 </script>
 
-<section class="directory-browser" aria-label="Music folders">
-  {#if selectedRoot}<div class="directory-toolbar">
+{#snippet rootList()}
+  <div class="phone-folder-scroll" aria-label="Music folders">
+    {#each roots as root, index (root.id)}
+      {@const duplicate = roots.some(other => other.id !== root.id && other.name === root.name)}
+      <button type="button" class="phone-folder-row" onclick={() => { rootsLevel = false; void selectLocation({ rootId: root.id, relativePath: "" }, true); }}>
+        <span class="phone-folder-icon" aria-hidden="true">📁</span>
+        <span class="phone-folder-name">{duplicate ? root.path || `${root.name} (${index + 1})` : root.name}</span>
+        <span class="phone-folder-chevron" aria-hidden="true">›</span>
+      </button>
+    {/each}
+  </div>
+{/snippet}
+{#snippet phoneBar()}
+  {#if rootsLevel || selectedRoot}
+    {@const crumbs = rootsLevel ? [] : (page?.breadcrumbs ?? [{ name: selectedRoot?.name ?? "", relativePath: "" }])}
+    <div class="phone-folder-bar">
+      <button type="button" class="phone-folder-up" aria-label="Up one folder" disabled={rootsLevel || (selectedRelativePath === "" && roots.length < 2)} onclick={() => void goUp()}>↑</button>
+      <nav class="phone-folder-path" aria-label="Folder path" use:scrollEnd={crumbs.length}>
+        {#if roots.length > 1}{#if rootsLevel}<span aria-current="location">Folders</span>{:else}<button type="button" onclick={() => { rootsLevel = true; folderMenuOpen = false; }}>Folders</button><span aria-hidden="true">/</span>{/if}{/if}
+        {#each crumbs as crumb, index (crumb.relativePath)}
+          {#if index === crumbs.length - 1}<span aria-current="location">{crumb.name}</span>
+          {:else}<button type="button" onclick={() => void selectLocation({ rootId: selectedRootId, relativePath: crumb.relativePath }, true)}>{crumb.name}</button><span aria-hidden="true">/</span>{/if}
+        {/each}
+      </nav>
+      <div class="phone-folder-menu-wrap">
+        <button type="button" class="phone-folder-more" aria-label="Folder actions" aria-haspopup="menu" aria-expanded={folderMenuOpen} onclick={() => folderMenuOpen = !folderMenuOpen}>⋯</button>
+        {#if folderMenuOpen}
+          <div class="phone-folder-menu" role="menu" aria-label="Folder actions">
+            <button type="button" role="menuitem" disabled={!folderTracks.length || rootsLevel} onclick={() => menuAction(() => onPlayAll?.(folderTracks, false))}>Play all</button>
+            <button type="button" role="menuitem" disabled={!folderTracks.length || rootsLevel} onclick={() => menuAction(() => onPlayAll?.(folderTracks, true))}>Shuffle</button>
+            <button type="button" role="menuitem" disabled={!folderTracks.length || rootsLevel} onclick={() => menuAction(() => onQueueAll?.(folderTracks))}>Add to queue</button>
+            {#if supports("preview_local_folder_import")}<button type="button" role="menuitem" disabled={rootsLevel || importBusy || loadingPage} onclick={() => menuAction(() => void previewImport())}>Import to library…</button>{/if}
+            {#if supports("start_directory_browser_scan")}<button type="button" role="menuitem" disabled={rootsLevel || scan?.state === "running" || loadingPage} onclick={() => menuAction(() => void startScan())}>{scan?.state === "running" ? "Scanning…" : "Scan folder"}</button>{/if}
+            <button type="button" role="menuitem" disabled={rootsLevel} onclick={() => menuAction(() => { phoneToolsOpen = !phoneToolsOpen; })}>{phoneToolsOpen ? "Hide filter and sort" : "Filter and sort…"}</button>
+            {#if canPickFolder}<button type="button" role="menuitem" disabled={rootBusy} onclick={() => menuAction(() => void chooseRoot())}>Add folder…</button>{/if}
+            {#if canAddByPath}<button type="button" role="menuitem" onclick={() => menuAction(() => { pathFormOpen = !pathFormOpen; })}>Add folder by path…</button>{/if}
+          </div>
+        {/if}
+      </div>
+    </div>
+  {/if}
+{/snippet}
+{#snippet phoneBody()}
+  <div class="phone-folder-scroll">
+    {#each page?.directories ?? [] as dir (dir.relativePath)}
+      <button type="button" class="phone-folder-row" onclick={() => void selectLocation({ rootId: selectedRootId, relativePath: dir.relativePath }, true)}>
+        <span class="phone-folder-icon" aria-hidden="true">📁</span>
+        <span class="phone-folder-name">{dir.name}</span>
+        <span class="phone-folder-chevron" aria-hidden="true">›</span>
+      </button>
+    {/each}
+    {#if orderedRows.length}<div class="directory-list-scroll"><TrackList presentation="playlist" virtualizationThreshold={100000} tracks={indexedOccurrences.map(row => row.track)} {orderedRows} selectionContext={`directory:${selectedRootId}:${selectedRelativePath}`} selectionKeys={indexedOccurrences.map(row => occurrenceKey(row.file))} selectionTracks={indexedOccurrences.map(row => row.track)} selectionTrackKeys={indexedOccurrences.map(row => occurrenceKey(row.file))} listLabel="Audio files" onPlay={playOccurrence} {onDownload} {onFavorite} {onQueue} {onNext} {onPlaylist} {onArtist} onAlbum={onTrackAlbum} {onInfo} {onContext} onAddSelectedToPlaylist={indexedOccurrences.length ? onAddSelectedToPlaylist : undefined} {playingTrack} {bufferingTrack} {playingTrackId} {bufferingTrackId} {paused} trackTitle={(track, index) => indexedOccurrences[index]?.file.name ?? track.title} meta={directoryFileDetail} /></div>{/if}
+    {#if !(page?.directories.length) && !displayedFiles.length}<p class="directory-empty">{query.trim() ? "No audio files match these filters." : "This folder is empty."}</p>{/if}
+    {#if page && page.files.length < page.total}<div class="directory-load-more"><button type="button" disabled={loadingMore} onclick={() => void browseDirectory(page!.relativePath, true)}>{loadingMore ? "Loading…" : `Load more files (${page.total - page.files.length})`}</button></div>{/if}
+  </div>
+{/snippet}
+{#snippet viewTools()}
+    <div class="directory-view-tools" aria-label="Directory track view options">
+      <TrackDownloadFilter bind:value={downloadAvailability} />
+      <input aria-label="Filter directory tracks" placeholder="Filter tracks by title, artist, album, or filename" bind:value={query} oninput={filterChanged} />
+      <details class="directory-duration-filters"><summary class="dropdown-trigger">Duration</summary><div class="dropdown-menu">
+        <label>Minimum<input aria-label="Minimum directory track duration" placeholder="seconds or mm:ss" bind:value={durationMinimum} oninput={filterChanged} /></label>
+        <label>Maximum<input aria-label="Maximum directory track duration" placeholder="seconds or mm:ss" bind:value={durationMaximum} oninput={filterChanged} /></label>
+      </div></details>
+      <div class="directory-sort-controls" role="group" aria-label="Directory sorting">
+        <label>Sort by<select aria-label="Sort directory tracks" bind:value={sortField} onchange={refreshResults}>
+          <option value="filename">Filename</option><option value="sourceOrder">Original order</option>
+          <option value="title" disabled={!isSortFieldAvailable("title")}>{sortFieldLabel("title","Title")}</option><option value="artist" disabled={!isSortFieldAvailable("artist")}>{sortFieldLabel("artist","Artist")}</option><option value="album" disabled={!isSortFieldAvailable("album")}>{sortFieldLabel("album","Album")}</option>
+          <option value="duration" disabled={!isSortFieldAvailable("duration")}>{sortFieldLabel("duration","Duration")}</option><option value="releaseDate" disabled={!isSortFieldAvailable("releaseDate")}>{sortFieldLabel("releaseDate","Release date")}</option><option value="dateAdded" disabled={!isSortFieldAvailable("dateAdded")}>{sortFieldLabel("dateAdded","Date added")}</option>
+          <option value="bpm" disabled={!isSortFieldAvailable("bpm")}>{sortFieldLabel("bpm","BPM")}</option><option value="key" disabled={!isSortFieldAvailable("key")}>{sortFieldLabel("key","Key")}</option><option value="plays" disabled={!isSortFieldAvailable("plays")}>{sortFieldLabel("plays","Plays")}</option><option value="views" disabled={!isSortFieldAvailable("views")}>{sortFieldLabel("views","Views")}</option>
+        </select></label>
+        <button type="button" aria-label="Toggle directory sort direction" onclick={() => { sortDirection = sortDirection === "asc" ? "desc" : "asc"; refreshResults(); }}>{sortDirection === "asc" ? "Ascending ↑" : "Descending ↓"}</button>
+      </div>
+      {#if page}<span class="directory-file-count" aria-live="polite">{page.files.length}{page.total > page.files.length ? ` of ${page.total}` : ""}{page.total === 1 ? " file" : " files"}</span>{/if}
+    </div>
+{/snippet}
+<svelte:window onkeydown={event => { if (event.key === "Escape") folderMenuOpen = false; }} onpointerdown={event => { if (folderMenuOpen && !(event.target as Element | null)?.closest?.(".phone-folder-menu-wrap")) folderMenuOpen = false; }} />
+<section class="directory-browser" class:phone aria-label="Music folders">
+  {#if phone}{@render phoneBar()}{/if}
+  {#if phone && pathFormOpen && canAddByPath}<form class="directory-add-path phone-add-path" onsubmit={(event) => { event.preventDefault(); void addTypedRoot().then(() => { if (!error) pathFormOpen = false; }); }}>
+    <input aria-label="Folder path on this device" placeholder="/storage/emulated/0/Music" bind:value={typedPath} />
+    <button type="submit" disabled={rootBusy || !typedPath.trim()}>Add</button>
+  </form>{/if}
+  {#if selectedRoot && !phone}<div class="directory-toolbar">
     {#if isPhone() && roots.length > 1}
       <select aria-label="Folder root" value={selectedRootId} onchange={event => void selectLocation({ rootId: event.currentTarget.value, relativePath: "" }, true)}>
         {#each roots as root, index (root.id)}
@@ -486,10 +592,10 @@
       <button type="button" disabled={importBusy || loadingPage} onclick={() => void previewImport()}>{importBusy && !importPreview ? "Checking…" : "Import to library…"}</button>
     {/if}
     {#if canPickFolder}<button type="button" disabled={rootBusy} onclick={() => void chooseRoot()}>Add folder…</button>{/if}
-    {#if canAddByPath}<form class="directory-add-path" onsubmit={(event) => { event.preventDefault(); void addTypedRoot(); }}>
-      <input aria-label="Folder path on this device" placeholder="Add folder: /path/to/music" bind:value={typedPath} />
+    {#if canAddByPath}<details class="directory-add-path-details"><summary>Add by path</summary><form class="directory-add-path" onsubmit={(event) => { event.preventDefault(); void addTypedRoot(); }}>
+      <input aria-label="Folder path on this device" placeholder="/path/to/music" bind:value={typedPath} />
       <button type="submit" disabled={rootBusy || !typedPath.trim()}>Add</button>
-    </form>{/if}
+    </form></details>{/if}
     {#if supports("start_directory_browser_scan")}
       <button type="button" disabled={scan?.state === "running" || loadingPage} onclick={() => void startScan()}>{scan?.state === "running" ? "Scanning…" : "Scan folder"}</button>
     {/if}
@@ -505,32 +611,18 @@
   {#if scan?.state === "running"}<div class="directory-scan-status" role="status"><span>{formatScanProgress(scan)}</span><button type="button" onclick={() => void cancelScan()}>Cancel scan</button></div>{/if}
   {#if scanError}<p class="directory-scan-note" role={scan?.state === "failed" ? "alert" : "status"}>{scanError}</p>{/if}
 
-  {#if selectedRoot}
-    <div class="directory-view-tools" aria-label="Directory track view options">
-      <TrackDownloadFilter bind:value={downloadAvailability} />
-      <input aria-label="Filter directory tracks" placeholder="Filter tracks by title, artist, album, or filename" bind:value={query} oninput={filterChanged} />
-      <details class="directory-duration-filters"><summary class="dropdown-trigger">Duration</summary><div class="dropdown-menu">
-        <label>Minimum<input aria-label="Minimum directory track duration" placeholder="seconds or mm:ss" bind:value={durationMinimum} oninput={filterChanged} /></label>
-        <label>Maximum<input aria-label="Maximum directory track duration" placeholder="seconds or mm:ss" bind:value={durationMaximum} oninput={filterChanged} /></label>
-      </div></details>
-      <div class="directory-sort-controls" role="group" aria-label="Directory sorting">
-        <label>Sort by<select aria-label="Sort directory tracks" bind:value={sortField} onchange={refreshResults}>
-          <option value="filename">Filename</option><option value="sourceOrder">Original order</option>
-          <option value="title" disabled={!isSortFieldAvailable("title")}>{sortFieldLabel("title","Title")}</option><option value="artist" disabled={!isSortFieldAvailable("artist")}>{sortFieldLabel("artist","Artist")}</option><option value="album" disabled={!isSortFieldAvailable("album")}>{sortFieldLabel("album","Album")}</option>
-          <option value="duration" disabled={!isSortFieldAvailable("duration")}>{sortFieldLabel("duration","Duration")}</option><option value="releaseDate" disabled={!isSortFieldAvailable("releaseDate")}>{sortFieldLabel("releaseDate","Release date")}</option><option value="dateAdded" disabled={!isSortFieldAvailable("dateAdded")}>{sortFieldLabel("dateAdded","Date added")}</option>
-          <option value="bpm" disabled={!isSortFieldAvailable("bpm")}>{sortFieldLabel("bpm","BPM")}</option><option value="key" disabled={!isSortFieldAvailable("key")}>{sortFieldLabel("key","Key")}</option><option value="plays" disabled={!isSortFieldAvailable("plays")}>{sortFieldLabel("plays","Plays")}</option><option value="views" disabled={!isSortFieldAvailable("views")}>{sortFieldLabel("views","Views")}</option>
-        </select></label>
-        <button type="button" aria-label="Toggle directory sort direction" onclick={() => { sortDirection = sortDirection === "asc" ? "desc" : "asc"; refreshResults(); }}>{sortDirection === "asc" ? "Ascending ↑" : "Descending ↓"}</button>
-      </div>
-      {#if page}<span class="directory-file-count" aria-live="polite">{page.files.length}{page.total > page.files.length ? ` of ${page.total}` : ""}{page.total === 1 ? " file" : " files"}</span>{/if}
-    </div>
+  {#if phone && rootsLevel}{@render rootList()}
+  {:else if selectedRoot}
+    {#if !phone || phoneToolsOpen}{@render viewTools()}{/if}
     {#if availabilityState === "pending"}<p class="directory-sort-availability" role="status">Checking sort fields across this folder…</p>{:else if availabilityError}<p class="directory-sort-availability" role="status">{availabilityError}</p>{/if}
     {#if durationProblem}<p class="directory-error" role="alert">{durationProblem}</p>{/if}
     {#if loadingPage}<p class="directory-loading" role="status">Loading folder…</p>
     {:else if page}
+      {#if phone}{@render phoneBody()}{:else}
       {#if orderedRows.length}<div class="directory-list-scroll" class:virtualized={orderedRows.length > 40} style:flex="1 1 0" style:min-height="0" style:overflow-y={orderedRows.length > 40 ? "hidden" : "auto"}><TrackList presentation="playlist" virtualizationThreshold={40} tracks={indexedOccurrences.map(row => row.track)} {orderedRows} selectionContext={`directory:${selectedRootId}:${selectedRelativePath}`} selectionKeys={indexedOccurrences.map(row => occurrenceKey(row.file))} selectionTracks={indexedOccurrences.map(row => row.track)} selectionTrackKeys={indexedOccurrences.map(row => occurrenceKey(row.file))} listLabel="Audio files" onPlay={playOccurrence} {onDownload} {onFavorite} {onQueue} {onNext} {onPlaylist} {onArtist} onAlbum={onTrackAlbum} {onInfo} {onContext} onAddSelectedToPlaylist={indexedOccurrences.length ? onAddSelectedToPlaylist : undefined} {playingTrack} {bufferingTrack} {playingTrackId} {bufferingTrackId} {paused} trackTitle={(track, index) => indexedOccurrences[index]?.file.name ?? track.title} meta={directoryFileDetail} /></div>{/if}
       {#if !displayedFiles.length}<p class="directory-empty">No audio files match these filters.</p>{/if}
       {#if page.files.length < page.total}<div class="directory-load-more"><button type="button" disabled={loadingMore} onclick={() => void browseDirectory(page!.relativePath, true)}>{loadingMore ? "Loading…" : `Load more files (${page.total - page.files.length} remaining)`}</button></div>{/if}
+      {/if}
     {:else if !error}<p class="directory-empty">Choose a folder to browse.</p>{/if}
   {:else if !loadingRoots}<div class="directory-empty-state"><p>No folders registered yet.</p>
     {#if canPickFolder}
@@ -551,6 +643,22 @@
 <style>
   :global(.app-shell > main > div[aria-hidden="false"]:has(> .directory-browser)) { flex:1 1 0; min-height:0; display:flex; overflow:hidden; }
   .directory-browser { container:folder-pane / inline-size; min-width:0; min-height:0; flex:1 1 auto; display:flex; flex-direction:column; gap:6px; padding:8px 10px; }
+  .directory-browser.phone { padding:0; gap:0; }
+  .phone-folder-bar { display:flex; align-items:center; gap:2px; padding:2px 4px; border-bottom:1px solid var(--border, rgba(255,255,255,.08)); flex:none; }
+  .phone-folder-bar button { min-width:44px; min-height:44px; }
+  .phone-folder-path { flex:1 1 0; min-width:0; display:flex; align-items:center; gap:6px; overflow-x:auto; white-space:nowrap; scrollbar-width:none; font-size:.92rem; }
+  .phone-folder-path::-webkit-scrollbar { display:none; }
+  .phone-folder-path button { flex:none; border:0; background:transparent; color:var(--accent); min-width:0; padding:0 4px; }
+  .phone-folder-path [aria-current] { flex:none; font-weight:650; }
+  .phone-folder-menu-wrap { position:relative; flex:none; }
+  .phone-folder-menu { position:absolute; right:0; top:100%; z-index:40; min-width:200px; max-width:calc(100vw - 16px); display:flex; flex-direction:column; padding:4px; background:var(--raised, #1c211f); border:1px solid var(--border, rgba(255,255,255,.12)); border-radius:10px; box-shadow:0 8px 24px rgba(0,0,0,.5); }
+  .phone-folder-menu button { min-height:44px; text-align:left; border:0; background:transparent; padding:0 12px; }
+  .phone-folder-scroll { flex:1 1 0; min-height:0; overflow-y:auto; overscroll-behavior:contain; }
+  .phone-folder-row { display:flex; align-items:center; gap:12px; width:100%; min-height:52px; padding:0 12px; border:0; border-bottom:1px solid var(--border, rgba(255,255,255,.06)); background:transparent; color:inherit; text-align:left; border-radius:0; }
+  .phone-folder-name { flex:1 1 0; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .phone-folder-chevron { color:var(--muted); font-size:1.4rem; }
+  .directory-browser.phone :global(.playlist-selection-actions:has(> .start-selection)) { display:none; }
+  .directory-browser.phone .directory-view-tools { padding:6px 8px; }
   .directory-list-scroll { display:flex; flex-direction:column; min-width:0; overscroll-behavior:contain; }
   .directory-list-scroll :global(.track-list-viewport) { flex:1 1 0; min-height:0; max-height:none; overflow:visible; }
   .directory-list-scroll.virtualized :global(.track-list-viewport.virtualized) { overflow:auto; }
@@ -583,6 +691,8 @@
   .directory-empty,.directory-empty-state,.directory-loading,.directory-error,.directory-scan-note { margin:4px 0; color:var(--muted); }
   .directory-empty-state { display:flex; flex-direction:column; align-items:center; justify-content:center; gap:12px; padding:28px 12px; text-align:center; }
   .directory-add-path { display:flex; flex-wrap:wrap; align-items:center; justify-content:center; gap:8px; max-width:100%; }
+  .phone-add-path { padding:8px 12px; justify-content:flex-start; }
+  .directory-add-path-details summary { cursor:pointer; min-height:34px; display:inline-flex; align-items:center; }
   .directory-add-path input { flex:1 1 200px; min-width:0; min-height:34px; }
   .directory-error { color:var(--danger); }.directory-scan-note { color:var(--muted); }
   .directory-scan-status { display:flex; justify-content:space-between; align-items:center; gap:10px; padding:8px 10px; background:var(--raised); border-radius:6px; font-size:.85rem; }

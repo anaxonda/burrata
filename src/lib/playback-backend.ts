@@ -9,6 +9,8 @@ export type PlaybackEventName = "native-playback-state" | "native-playback-posit
  * with `WebPlaybackBackend` (HTMLAudioElement + signed daemon stream URLs).
  */
 export interface PlaybackBackend {
+  /** Only the daemon output shares the server's current playback scope. */
+  readonly usesDaemonPlayback?: boolean;
   snapshot(): NativePlaybackSnapshot;
   command(command: NativeCommand): Promise<NativePlaybackSnapshot | void>;
   on(event: PlaybackEventName, handler: (payload: unknown) => void): () => void;

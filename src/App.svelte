@@ -196,7 +196,7 @@ import { PLAYING_TRACK_DETECTION_INTERVAL_MS, activeDetectedTrack, playingTrackD
   import { isStreamMediaAnalysisPaused } from "./lib/stream-analysis-policy";
 import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObservedWaveformBinding } from "./lib/observed-waveform-cache";
   import { QueueRadioController, queueRadioSeedKey } from "./lib/queue-radio";
-  import { radioSongTrackFromSnapshot } from "./lib/radio-song-identity";
+  import { isStationPlaybackTrack, webRadioTrack, radioSongTrackFromSnapshot } from "./lib/radio-song-identity";
   import { previousRadioDetections } from "./lib/radio-queue";
   import { sameTrackIdentity } from "./lib/track-identity";
   import { PendingSortAvailabilityRefresh, sortAvailabilityIsPending } from "./lib/pending-sort-availability";
@@ -2201,7 +2201,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     artistScrollRestore = { top };
   }
   let artistSection = $state<"overview" | "releases" | "tracks" | "collaborations" | "local" | "history">("overview");
-  type Route = { phoneListing?: Section; radioStationId?: string; settingsCategory?: SettingsCategory; libraryBrowser?: LibraryBrowserState; searchReleaseSnapshotKey?:string|null; searchNavigationSnapshotKey?:string|null; nativeArtistSnapshotKey?:string|null; spotifyNavigationSnapshotKey?:string|null; directorySnapshot?: DirectoryBrowserSnapshot; directoryLocation?: {rootId:string;relativePath:string}|null; view: View; collectionId: string; provider: string; genreUrl: string; query: string; filter: string; localFilter: "all" | "local" | "not-local" | "missing"; sort: string; descending: boolean; librarySource: string; searchCategory: string; searchMode: typeof searchMode; importId?: string; artistName: string; artistRef: ArtistRef | null; linkedArtistRefs?: readonly ArtistRef[]; artistProviderOnly?: boolean; artistTrack: Track | null; artistSection: typeof artistSection; artistScroll: number; loadedTrackCount?:number; durationMinimum?:string; durationMaximum?:string; spotifyArtistId?:string; spotifyAlbumId?:string; spotifyArtistSearchFallback?: SpotifyArtistSearchFallback | null; remoteOwner?:string; remotePlaylistUrl?:string; chartId?: string; historyQuery?: string; historyProvider?: string; historyStationId?: string; historyFrom?: string; historyTo?: string; historyOrder?: string; historySortField?: TrackSortField; historySortDirection?: SortDirection; historyMinDuration?: string; historyMaxDuration?: string; historyDownloadAvailability?: "all" | "downloaded" | "not-downloaded"; historyLoadedCount?: number; historyScroll?: number; historyFocusedSessionId?: string | null; focusedPlaylistRowKey?: string | null; selected: Track | null; scroll: number };
+  type Route = { phoneHome?: boolean; phoneListing?: Section; radioStationId?: string; settingsCategory?: SettingsCategory; libraryBrowser?: LibraryBrowserState; searchReleaseSnapshotKey?:string|null; searchNavigationSnapshotKey?:string|null; nativeArtistSnapshotKey?:string|null; spotifyNavigationSnapshotKey?:string|null; directorySnapshot?: DirectoryBrowserSnapshot; directoryLocation?: {rootId:string;relativePath:string}|null; view: View; collectionId: string; provider: string; genreUrl: string; query: string; filter: string; localFilter: "all" | "local" | "not-local" | "missing"; sort: string; descending: boolean; librarySource: string; searchCategory: string; searchMode: typeof searchMode; importId?: string; artistName: string; artistRef: ArtistRef | null; linkedArtistRefs?: readonly ArtistRef[]; artistProviderOnly?: boolean; artistTrack: Track | null; artistSection: typeof artistSection; artistScroll: number; loadedTrackCount?:number; durationMinimum?:string; durationMaximum?:string; spotifyArtistId?:string; spotifyAlbumId?:string; spotifyArtistSearchFallback?: SpotifyArtistSearchFallback | null; remoteOwner?:string; remotePlaylistUrl?:string; chartId?: string; historyQuery?: string; historyProvider?: string; historyStationId?: string; historyFrom?: string; historyTo?: string; historyOrder?: string; historySortField?: TrackSortField; historySortDirection?: SortDirection; historyMinDuration?: string; historyMaxDuration?: string; historyDownloadAvailability?: "all" | "downloaded" | "not-downloaded"; historyLoadedCount?: number; historyScroll?: number; historyFocusedSessionId?: string | null; focusedPlaylistRowKey?: string | null; selected: Track | null; scroll: number };
   type WorkspaceTabState = {
     route: Route;
     back: Route[];
@@ -2261,6 +2261,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
   const seekSerial = $derived(nativeSnapshot?.seekSerial ?? 0);
   const seekIdentity = $derived(nativeSnapshot?.entryId ?? playingTrack?.id ?? null);
   const currentLyricsTrack = $derived.by(() => {
+    if (capabilities().web && isStationPlaybackTrack(playingTrack)) return playingTrack;
     const owner=currentPlayingTrackDetectionOwner(), view=playingTrackDetectionView;
     const observation=owner && view?.enabled && samePlayingTrackDetectionOwner(owner,playingTrackDetectionOwner)
       ? activeDetectedTrack(view.observations,currentDetectionPositionSeconds()) : null;
@@ -2684,7 +2685,9 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     if(oldTrack !== snapshotTrack?.id) { currentRadioSong=null; radioOccurrence=null; radioOccurrenceId=null; }
     const radio = snapshot.radioNowPlaying as {id?:string;title?:string;artist?:string;stationName?:string;track?:Track|null;metadata?:RadioTrackMetadata|null}|null|undefined;
     const radioMetadata = radio?.metadata;
-    playingTrack = snapshotTrack && radioMetadata ? {
+    playingTrack = snapshotTrack && capabilities().web && isStationPlaybackTrack(snapshotTrack)
+      ? webRadioTrack(snapshotTrack, snapshot.radioNowPlaying)
+      : snapshotTrack && radioMetadata ? {
       ...snapshotTrack,
       title:radioMetadata.title || radio?.title || snapshotTrack.title, artist:radioMetadata.artist || radio?.artist || snapshotTrack.artist,
       album:radioMetadata.album ?? snapshotTrack.album, artworkUrl:radioMetadata.artworkUrl ?? snapshotTrack.artworkUrl,
@@ -3721,7 +3724,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       ? `music video version · ${time(seconds)}` : undefined;
   });
   function captureRoute(): Route {
-    return { phoneListing: phone ? phoneListing : undefined, radioStationId: view === "radio" ? selectedRadioStationId : undefined, settingsCategory: view === "settings" ? settingsCategory : undefined, libraryBrowser: { ...libraryBrowser }, searchReleaseSnapshotKey:view === "search" && searchRelease ? captureSearchRelease() : null, searchNavigationSnapshotKey:view === "search" && !searchRelease ? searchComponent?.captureNavigationSnapshot(`route-search:${++navigationSnapshotSequence}`) : null, nativeArtistSnapshotKey:view === "artist" && !spotifyArtistId && !spotifyAlbumId ? nativeArtistComponent?.captureNavigationSnapshot(`route-catalog:${++navigationSnapshotSequence}`) : null, spotifyNavigationSnapshotKey:view === "artist" && (spotifyArtistId || spotifyAlbumId) ? spotifyArtistComponent?.captureNavigationSnapshot(`route-artist:${++navigationSnapshotSequence}`) : null, directorySnapshot:view === "directory-browser" ? directoryBrowser?.getSnapshot() : undefined, directoryLocation:directoryLocation ? {...directoryLocation}:null, view, collectionId, provider, genreUrl, query, filter, localFilter, sort, descending, librarySource, searchCategory, searchMode, importId: view === "charts" ? activeBrowserImport?.id : undefined, artistName: activeArtistName, artistRef: activeArtistRef, linkedArtistRefs, artistProviderOnly, artistTrack: activeArtistTrack, artistSection, artistScroll, loadedTrackCount:tracks.length,durationMinimum,durationMaximum,spotifyArtistId, spotifyAlbumId, spotifyArtistSearchFallback, remoteOwner, remotePlaylistUrl, chartId: view === "charts" ? chart?.id : undefined, historyQuery, historyProvider, historyStationId, historyFrom, historyTo, historyOrder, historySortField, historySortDirection, historyMinDuration, historyMaxDuration, historyDownloadAvailability, historyLoadedCount: view === "history" ? historyItems.length : undefined, historyScroll: view === "history" ? historyScroll : undefined, historyFocusedSessionId, focusedPlaylistRowKey, selected, scroll: table?.scrollTop ?? 0 };
+    return { phoneHome: phone ? phoneHome : undefined, phoneListing: phone ? phoneListing : undefined, radioStationId: view === "radio" ? selectedRadioStationId : undefined, settingsCategory: view === "settings" ? settingsCategory : undefined, libraryBrowser: { ...libraryBrowser }, searchReleaseSnapshotKey:view === "search" && searchRelease ? captureSearchRelease() : null, searchNavigationSnapshotKey:view === "search" && !searchRelease ? searchComponent?.captureNavigationSnapshot(`route-search:${++navigationSnapshotSequence}`) : null, nativeArtistSnapshotKey:view === "artist" && !spotifyArtistId && !spotifyAlbumId ? nativeArtistComponent?.captureNavigationSnapshot(`route-catalog:${++navigationSnapshotSequence}`) : null, spotifyNavigationSnapshotKey:view === "artist" && (spotifyArtistId || spotifyAlbumId) ? spotifyArtistComponent?.captureNavigationSnapshot(`route-artist:${++navigationSnapshotSequence}`) : null, directorySnapshot:view === "directory-browser" ? directoryBrowser?.getSnapshot() : undefined, directoryLocation:directoryLocation ? {...directoryLocation}:null, view, collectionId, provider, genreUrl, query, filter, localFilter, sort, descending, librarySource, searchCategory, searchMode, importId: view === "charts" ? activeBrowserImport?.id : undefined, artistName: activeArtistName, artistRef: activeArtistRef, linkedArtistRefs, artistProviderOnly, artistTrack: activeArtistTrack, artistSection, artistScroll, loadedTrackCount:tracks.length,durationMinimum,durationMaximum,spotifyArtistId, spotifyAlbumId, spotifyArtistSearchFallback, remoteOwner, remotePlaylistUrl, chartId: view === "charts" ? chart?.id : undefined, historyQuery, historyProvider, historyStationId, historyFrom, historyTo, historyOrder, historySortField, historySortDirection, historyMinDuration, historyMaxDuration, historyDownloadAvailability, historyLoadedCount: view === "history" ? historyItems.length : undefined, historyScroll: view === "history" ? historyScroll : undefined, historyFocusedSessionId, focusedPlaylistRowKey, selected, scroll: table?.scrollTop ?? 0 };
   }
   function rememberRoute(overrides: Partial<Route> = {}) {
     routeRestorationEpoch++; restoringRoute = false; restoringNativeArtistSnapshot = false;
@@ -3821,7 +3824,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
         activeBrowserImport = null;
         chart = null;
       }
-      if (phone) phoneListing = route.phoneListing ?? "tracks";
+      if (phone) { phoneListing = route.phoneListing ?? "tracks"; phoneHome = route.phoneHome ?? false; }
       if (route.radioStationId !== undefined) selectedRadioStationId = route.radioStationId;
       if (route.settingsCategory) settingsCategory = route.settingsCategory;
       spotifyNavigationSnapshotKey = route.spotifyNavigationSnapshotKey ?? null;
@@ -4250,10 +4253,6 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     } catch { /* Keep the placeholder when the source has no artwork. */ }
   }
   const playerPosition = $derived((position));
-  function isStationPlaybackTrack(track: Track | null | undefined): boolean {
-    return Boolean(track && (track.provider === "radioparadise" || track.provider === "internet-radio" ||
-      track.provider === "radio" && (track.provenance as { sourceKind?: string } | undefined)?.sourceKind === "radio"));
-  }
   const liveRadioPlayback = $derived(isStationPlaybackTrack(playingTrack));
   const playerDuration = $derived.by(() => {
     // Media element properties are not reactive; durationchange updates this signal.
@@ -5532,9 +5531,9 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     const failure = nativeSnapshot?.diagnostics?.lastSourceFailure;
     return failure && (!failure.trackId || failure.trackId === playingTrack?.id) ? failure : null;
   });
-  const exactYoutubeTerminalMessage = $derived.by(() => {
-    if (!playingTrack || !exactYouTubeMusicTrack(playingTrack)) return "";
+  const playbackTerminalMessage = $derived.by(() => {
     const failure = currentPlaybackSourceFailure;
+    if (!failure && (!playingTrack || !exactYouTubeMusicTrack(playingTrack))) return "";
     return safeNativeFailurePart(failure?.terminalMessage ?? failure?.reason ?? nativeSnapshot?.playerMessage, "");
   });
   const missingDownloadPlaybackFailure = $derived.by(() => {
@@ -5922,8 +5921,11 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
   }
   /** A live station track has no song identity of its own; scope its Plays to the song now airing. */
   const visibleSummarySongKey = $derived.by(() => {
-    if (infoTrack || !playingTrack || !currentRadioSong || !isStationPlaybackTrack(playingTrack)) return null;
-    return JSON.stringify([currentRadioSong.artist, currentRadioSong.title]);
+    if (infoTrack || !playingTrack || !isStationPlaybackTrack(playingTrack)) return null;
+    const song = capabilities().web
+      ? (playingTrack.provenance as {radioMetadata?: RadioTrackMetadata} | null)?.radioMetadata
+      : currentRadioSong;
+    return song ? JSON.stringify([song.artist, song.title]) : null;
   });
   function trackLibrarySummaryArgs(trackId: string, songKey: string | null) {
     if (!songKey) return { trackId };
@@ -10265,6 +10267,24 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
   });
   // ---- Phone layout (single breakpoint, see phone-layout.css) -----------------
   $effect(() => { const failure = webDevice.error; if (failure) { error = failure; untrack(() => { webDevice.error = ""; }); } });
+  function openPlayingArtist() {
+    if (!playingTrack) return;
+    const track = showSetTitleChoice && playbackDisplay.title === "full" ? playingTrack : expandedPlayingTrack ?? playingTrack;
+    const displayArtist = showSetTitleChoice ? playerDisplayText.artist : track.artist;
+    const unbound = displayArtist !== track.artist || activeRecordingMatch?.assessment.relationship === "alternative";
+    if (phone) closePhonePlayer(); else showFullNowPlaying = false;
+    void discoverArtist(unbound ? { ...track, artist: displayArtist, provider: "unknown", providerId: "" } : track, { resolveFromRecording: true });
+  }
+  const playingAlbumTarget = $derived.by(() => {
+    const track = playbackActionTrack ?? playingTrack;
+    return track && activeRecordingMatch?.assessment.relationship !== "alternative" && trackAlbumTarget(track) ? track : null;
+  });
+  function openPlayingAlbum() {
+    const track = playingAlbumTarget;
+    if (!track) return;
+    if (phone) closePhonePlayer(); else showFullNowPlaying = false;
+    void openTrackAlbum(track, { allowExternal: false });
+  }
   const phoneNowPlaying = $derived(phone && showFullNowPlaying);
   let trackTools = $state<HTMLDivElement>();
   let phoneMoreOpen = $state(false), phoneToolsOpen = $state(false);
@@ -10279,6 +10299,8 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
   // Playlists and stations share the library route with Tracks. Keep the displayed
   // list in history, independently of the last choice in the dropdown.
   let phoneListing = $state<Section>("tracks");
+  /** Phone Library tab: the section list is the tab's first page; sections open above it. The section underneath stays mounted, so its scroll is kept. */
+  let phoneHome = $state(true);
   let pinPage = $state<PhoneTab | null>(null);
   let shareIndicator = $state<ReturnType<typeof ShareIndicator>>();
   let sharing = $state<"off" | "sharing" | "party">("off");
@@ -10301,6 +10323,17 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     }
     return null;
   });
+  const phoneHomeShown = $derived(phone && phoneHome && phoneRoot !== null);
+  $effect(() => { if (phone && phoneHome && phoneRoot === null && !restoringRoute) untrack(() => { phoneHome = false; }); });
+  const phoneSectionIcons: Record<Section, string> = { playlists: "☰", artists: "♪", albums: "◫", tracks: "♫", radio: "◉", downloaded: "⤓", notes: "✎", bookmarks: "⚑", history: "◷", folders: "▤" };
+  /** Open a section from the Library list; Back returns to the list. */
+  async function openHomeSection(id: Section) {
+    if (id === "downloaded" && webDownloads) { openPlayerPanel("downloads"); return; }
+    const home = captureRoute();
+    const before = backRoutes;
+    await openSection(id, true);
+    backRoutes = [...before.slice(-99), home]; forwardRoutes = [];
+  }
   const phonePage = $derived.by((): PhoneTab | null => {
     if (showQueue) return { id: "queue", label: "Queue" };
     if (phoneRoot) return { id: phoneRoot, label: sections[phoneRoot] };
@@ -10318,7 +10351,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     phoneTabs = next;
     savePreference(tabKey, JSON.stringify(next));
   }
-  function requestPin() { if (phone && phonePage) pinPage = phonePage; }
+  function requestPin() { if (phone && phonePage && !phoneHomeShown) pinPage = phonePage; }
   async function openSection(id: Section, remember = true) {
     if (id === "downloaded" && webDownloads) {
       openPlayerPanel("downloads");
@@ -10340,6 +10373,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       if (libraryBrowser.tab !== tab || libraryBrowser.entity) switchLibraryTab(tab);
       phoneListing = id;
     }
+    if (phone) phoneHome = false;
   }
   const launchedOnPhone = isPhone();
   let initializedPhone = false;
@@ -10351,7 +10385,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       if (!capabilities().guest && !webDownloads) void refreshJobs(true);
       phoneSection = readSection();
       if (launchedOnPhone && !backRoutes.length && view === "library" && !libraryBrowser.entity && libraryBrowser.tab === "tracks") {
-        void openSection(phoneSection, false).then(() => { backRoutes = []; });
+        void openSection(phoneSection, false).then(() => { backRoutes = []; phoneHome = true; });
       }
     });
   });
@@ -10412,6 +10446,8 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     }
     if (tab === leaving) {
       if (wasOpen && phoneTab === tab) return;
+      // Tapping Library inside a section returns to the section list; the section keeps its place underneath.
+      if (tab === "library" && phoneRoot !== null && !phoneHome) { backRoutes = []; forwardRoutes = []; phoneHome = true; return; }
       // Tapping the active tab scrolls it to the top; already at the top, it returns to the tab's first page.
       if (phoneTab === tab && scrollPhoneTabToTop()) return;
       if (!backRoutes.length && (tab === "search" || phoneRoot === phoneSection)) return;
@@ -10427,7 +10463,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       }
       backRoutes = []; forwardRoutes = [];
     }
-    if (tab === "library") await openSection(phoneSection, false);
+    if (tab === "library") { await openSection(phoneSection, false); phoneHome = true; }
     else if (view !== tab) await navigate(tab, false);
     // A tab's first page has nothing behind it: back never leaves for another tab.
     if (!restoringRoute) { backRoutes = []; forwardRoutes = []; }
@@ -10540,7 +10576,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
         {#key playerErrorKey}
           {@const awaitingPremiere = (currentPlaybackSourceFailure?.reason ?? playerErrorMessage) === FIXED_RESOLVER_FAILURES.youtubePremierePending}
           <div class="banner error player-error" role="alert">
-            <span>{missingDownloadPlaybackFailure ? "Your downloaded file is no longer on disk, and no matching online source was found." : awaitingPremiere ? FIXED_RESOLVER_FAILURES.youtubePremierePending : exactYoutubeTerminalMessage || (playingTrack ? `Could not play ${playingTrack.title}.` : "Playback unavailable.")}</span>
+            <span>{missingDownloadPlaybackFailure ? "Your downloaded file is no longer on disk, and no matching online source was found." : awaitingPremiere ? FIXED_RESOLVER_FAILURES.youtubePremierePending : playbackTerminalMessage || (playingTrack ? `Could not play ${playingTrack.title}.` : "Playback unavailable.")}</span>
             <div class="player-error-actions">
               {#if failureNeedsYtDlpUpdate(nativeSnapshot?.diagnostics?.lastSourceFailure)}<button class="player-error-update" type="button" disabled={ytUpdateBusy} onclick={() => void updateYoutubeSupportAndRetry(() => { if (playingTrack) void nativeCommand({action:"resume"}); })}>{ytUpdateLabel}</button>{/if}
               {#if currentFailureAnotherSource && !currentFailureYouTubeQuery}<button type="button" class="choose-another-source" onclick={() => void openRegularYouTubeSearch(currentFailureAnotherSource)}>Choose another source</button>{/if}
@@ -10550,7 +10586,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
                 <button type="button" onclick={() => { if (playingTrack) void openDownloadChooser(playingTrack); }}>Re-download</button>
                 {#if supports("pick_import_audio_sources")}<button type="button" onclick={() => { if (playingTrack?.assetId) void locateTrackInfoFile(playingTrack, playingTrack.assetId); else if (playingTrack) openPlayerPanel("info", playingTrack); }}>Locate file</button>{/if}
                 {#if chooseSourceQuery}<button type="button" onclick={() => void openRegularYouTubeSearch(chooseSourceQuery)}>Choose a source</button>{/if}
-              {:else if currentFailureYouTubeQuery}<button type="button" onclick={() => void openRegularYouTubeSearch(currentFailureYouTubeQuery)}>Search YouTube</button>{/if}
+              {:else if currentFailureYouTubeQuery}<button type="button" onclick={() => void openRegularYouTubeSearch(currentFailureYouTubeQuery)}>Choose a source</button>{/if}
               {#if !awaitingPremiere}<button class="player-error-retry" type="button" aria-label="Retry playback" onclick={() => { if (playingTrack) void nativeCommand({action:"resume"}); }}>Retry</button>{/if}
               {#if !awaitingPremiere && retryOtherYoutubeSource && playingTrack}<button type="button" onclick={() => { if (playingTrack) tryOtherYoutubeSource(playingTrack); }}>Try another source</button>{/if}
               <button class="notification-close" type="button" aria-label="Dismiss playback error" title="Dismiss playback error" onclick={dismissPlayerError}>×</button>
@@ -10568,9 +10604,9 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
         <div class="banner notice" role="status" onmouseenter={() => noticeHeld = true} onmouseleave={() => noticeHeld = false} onfocusin={() => noticeHeld = true} onfocusout={() => noticeHeld = false}>
           <span>{notice}</span>
           {#if noticeState.owner === "playbackSkip" && skipNoticeNeedsYtDlp}<button type="button" disabled={ytUpdateBusy} onclick={() => void updateYoutubeSupportAndRetry(retrySkippedTrack)}>{ytUpdateLabel}</button>{/if}
-          {#if noticeState.owner === "playbackSkip" && skippedFailureYouTubeQuery}<button type="button" onclick={() => void openRegularYouTubeSearch(skippedFailureYouTubeQuery)}>Search YouTube</button>{/if}
+          {#if noticeState.owner === "playbackSkip" && skippedFailureYouTubeQuery}<button type="button" onclick={() => void openRegularYouTubeSearch(skippedFailureYouTubeQuery)}>Choose a source</button>{/if}
           {#if noticeState.owner === "queueUndo" && queueUndoToken}<button type="button" onclick={() => void undoQueueReplacement()}>Undo</button>{/if}
-          {#if noticeState.owner === "playbackSkip" && skippedFailureAnotherSource}<button type="button" class="choose-another-source" onclick={() => void openRegularYouTubeSearch(skippedFailureAnotherSource)}>Choose another source</button>{/if}
+          {#if noticeState.owner === "playbackSkip" && skippedFailureAnotherSource && !skippedFailureYouTubeQuery}<button type="button" class="choose-another-source" onclick={() => void openRegularYouTubeSearch(skippedFailureAnotherSource)}>Choose another source</button>{/if}
           {#if noticeState.owner === "playbackSkip" && skipNoticePlayAnyway}{@const choice = skipNoticePlayAnyway}<button type="button" disabled={playAnywayBusy} title={playAnywayDescription(choice.offer)} onclick={() => void playAnyway(choice.trackId, choice.offer, true)}>Play anyway</button>{/if}
           <button class="notification-close" aria-label="Dismiss notice" onclick={() => { noticeHeld = false; setNotice(""); }}>×</button>
         </div>
@@ -10621,35 +10657,27 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
         onSelect={id => void switchWorkspaceTab(id)} onClose={id => void closeWorkspaceTab(id)} onNew={() => void createWorkspaceTab()} />
     {/if}
     {#key activeWorkspaceTab}
-    <header class:compact-playlist-heading={playlistHeroVisible && !phone} use:touchGestures={{ accepts: () => phone && Boolean(phonePage), onLongPress: requestPin }}>
+    <header class:compact-playlist-heading={playlistHeroVisible && !phone} class:phone-home-header={phoneHomeShown} use:touchGestures={{ accepts: () => phone && Boolean(phonePage) && !phoneHomeShown, onLongPress: requestPin }}>
       <div class="navigation-controls"><button aria-label="Go back" disabled={restoringRoute || !backRoutes.length} onclick={() => void travelRoute("back")}>←</button><button aria-label="Go forward" disabled={restoringRoute || !forwardRoutes.length} onclick={() => void travelRoute("forward")}>→</button>
         {#if workspaceTabs.length === 1}<button type="button" class="open-workspace-tab" aria-label="New tab" title="New tab" disabled={restoringRoute} onclick={() => void createWorkspaceTab()}>＋</button>{/if}
       </div>
       {#if phone && phoneRoot}
         <div class="phone-library-heading">
-          <h1>{sections[phoneRoot]} ▾</h1>
-          <select aria-label="Library section" value={phoneRoot} onchange={event => {
-            const section = event.currentTarget.value as Section;
-            if (section === "downloaded" && webDownloads) event.currentTarget.value = phoneRoot!;
-            void openSection(section);
-          }}>
-            {#each sectionIds as id}
-              <option value={id}>{sections[id]}{id === "downloaded" && runningDownloads ? " · " + runningDownloads + " running" : ""}{id === "downloaded" && failedDownloads.length ? " · " + failedDownloads.length + " failed" : ""}</option>
-            {/each}
-          </select>
+          <h1>{phoneHomeShown ? "Library" : sections[phoneRoot]}</h1>
+          {#if phoneHomeShown}<button type="button" class="phone-home-settings" aria-label="Library settings" onclick={() => void phoneSettings()}>⚙</button>{/if}
         </div>
       {:else if playlistHeroVisible && !phone}<h1 class="playlist-heading-label">{pageHeading}</h1>
       {:else}<div><div class="eyebrow">DISCOVER · AUDITION · COLLECT</div><h1>{phone && phonePage && !showQueue ? phonePage.label : pageHeading}</h1></div>
       <div class="header-actions">
         {#if capabilities().tauri || (capabilities().web && !capabilities().guest)}<ShareIndicator bind:this={shareIndicator} onMode={mode => sharing = mode} />
         {/if}
-        {#if phone && phoneRoot}<button aria-label="Library settings" onclick={() => void phoneSettings()}>⚙</button>{/if}
+        {#if phoneHomeShown}<button aria-label="Library settings" onclick={() => void phoneSettings()}>⚙</button>{/if}
         {#if kioskOpen && (capabilities().tauri || (capabilities().web && !capabilities().guest))}<PartyKiosk onclose={() => { location.hash = ""; }} />{/if}
-        {#if busy}<span class="busy">Working…</span>{/if}{#if view !== "directory-browser" && view !== "artist" && view !== "settings" && !searchRelease}<button
+        {#if busy}<span class="busy">Working…</span>{/if}{#if view !== "directory-browser" && view !== "artist" && view !== "settings" && !searchRelease && !phoneHomeShown}<button
           class="header-new-playlist" aria-label="New playlist" title="New playlist"
           onclick={() => void createNewPlaylist()}><span class="header-new-playlist-label">＋ New playlist</span><span class="header-new-playlist-compact" aria-hidden="true">♫＋</span></button
         >{/if}
-        {#if view === "library" && (!phone || phoneRoot === "tracks")}
+        {#if view === "library" && (!phone || (phoneRoot === "tracks" && !phoneHomeShown))}
           <details class="library-tools header-library-tools"><summary class="dropdown-trigger" aria-label="Library options" title="Library options">Library options</summary><div class="dropdown-menu"><button class="dropdown-option" onclick={openPlaylistImport}>Import charts or playlists</button>
             {#if settings.playlistMirroringEnabled === false}
               <button onclick={() => { settingsCategory = "library"; void navigate("settings"); }}>M3U mirroring is off · Settings</button>
@@ -10671,13 +10699,24 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
         {/if}
       </div>
       {/if}
-      {#if phone && trackTools && !showQueue}
+      {#if phone && trackTools && !showQueue && !phoneHomeShown}
         <button type="button" class="phone-tools-open" aria-label="Sort and filter" aria-expanded={phoneToolsOpen} onclick={() => phoneToolsOpen = !phoneToolsOpen}>Filters</button>
       {/if}
-      {#if phone && phonePage && !showQueue}
+      {#if phone && phonePage && !showQueue && !phoneHomeShown}
         <button type="button" aria-label="Page options" aria-haspopup="dialog" onclick={requestPin}>…</button>
       {/if}
     </header>
+    {#if phoneHomeShown}
+      <nav class="phone-library-home" aria-label="Library sections">
+        {#each sectionIds as id (id)}
+          <button type="button" class:last-opened={id === phoneSection} onclick={() => void openHomeSection(id)}>
+            <span class="phone-home-icon" aria-hidden="true">{phoneSectionIcons[id]}</span>
+            <span class="phone-home-name">{sections[id]}{#if id === "downloaded" && (runningDownloads || failedDownloads.length)}<small>{[runningDownloads ? ` · ${runningDownloads} running` : "", failedDownloads.length ? ` · ${failedDownloads.length} failed` : ""].join("")}</small>{/if}</span>
+            <span class="phone-home-chevron" aria-hidden="true">›</span>
+          </button>
+        {/each}
+      </nav>
+    {/if}
     {#if !showFullNowPlaying}{@render notifications(false)}{/if}
     {#if backupHydrationReady && soulseekConfigured}<SoulseekWishlist startupStorage={backupStartupPersistence} visible={showSavedSoulseekSearches} onClose={()=>showSavedSoulseekSearches=false} onReview={async(value)=>{showSavedSoulseekSearches=false;await navigate("search");query=value;catalogSearchSource="soulseek";catalogSearchKind="tracks";catalogSearchRequest++;}} />{/if}
     {#if !desktop()}<div class="banner">
@@ -10685,7 +10724,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
         and access local files.
       </div>{/if}
     {#if directoryBrowserVisited}<div hidden={view !== "directory-browser"} aria-hidden={view !== "directory-browser"}>
-      <LazyView loader={loadDirectoryBrowser} label="directory browser" onInstance={(instance) => directoryBrowser = instance as typeof directoryBrowser} componentProps={{ onTrackAlbum: (track: Track) => void openTrackAlbum(track), call, location: directoryLocation, rootRegistryRevision: directoryRootsRevision, onLocationChange: (location: DirectoryBrowserLocation | null, context: { reason?: string; previousSnapshot: DirectoryBrowserSnapshot } | null) => { if (context?.reason === "user") rememberRoute({directorySnapshot:context.previousSnapshot,directoryLocation:context.previousSnapshot.location}); directoryLocation = location; }, onRootsChanged: () => directoryRootsRevision++, onPlayFile: (_file: unknown, track: Track) => void startPreview(track, false, false, [track], 0), playingTrack, bufferingTrack: loadingPlaybackTrack, paused, onDownload: openDownloadChooser, onFavorite: favorite, onQueue: (track: Track) => queueArtistTracks([track], "append"), onNext: (track: Track) => queueArtistTracks([track], "next"), onPlaylist: addArtistTrack, onArtist: discoverArtist, onInfo: (track: Track) => openPlayerPanel("info", track), onContext: (track: Track, event: MouseEvent) => { actionTrack = track; actionAnchor = { x: event.clientX, y: event.clientY }; }, onAddSelectedToPlaylist: addTracksToPlaylist }} />
+      <LazyView loader={loadDirectoryBrowser} label="directory browser" onInstance={(instance) => directoryBrowser = instance as typeof directoryBrowser} componentProps={{ onTrackAlbum: (track: Track) => void openTrackAlbum(track), call, location: directoryLocation, rootRegistryRevision: directoryRootsRevision, onLocationChange: (location: DirectoryBrowserLocation | null, context: { reason?: string; previousSnapshot: DirectoryBrowserSnapshot } | null) => { if (context?.reason === "user") rememberRoute({directorySnapshot:context.previousSnapshot,directoryLocation:context.previousSnapshot.location}); directoryLocation = location; }, onRootsChanged: () => directoryRootsRevision++, onPlayFile: (_file: unknown, track: Track) => void startPreview(track, false, false, [track], 0), onPlayAll: (tracks: Track[], shuffle: boolean) => { const list = shuffle ? [...tracks].sort(() => Math.random() - 0.5) : tracks; if (list.length) void startPreview(list[0], false, false, list, 0); }, onQueueAll: (tracks: Track[]) => queueArtistTracks(tracks, "append"), playingTrack, bufferingTrack: loadingPlaybackTrack, paused, onDownload: openDownloadChooser, onFavorite: favorite, onQueue: (track: Track) => queueArtistTracks([track], "append"), onNext: (track: Track) => queueArtistTracks([track], "next"), onPlaylist: addArtistTrack, onArtist: discoverArtist, onInfo: (track: Track) => openPlayerPanel("info", track), onContext: (track: Track, event: MouseEvent) => { actionTrack = track; actionAnchor = { x: event.clientX, y: event.clientY }; }, onAddSelectedToPlaylist: addTracksToPlaylist }} />
     </div>{/if}
     {#if deletedCollections}<dialog use:modalDialog={() => { deletedCollections = null; }} aria-label="Deleted playlists" class="playlist-trash"><h2>Deleted playlists</h2><p>Restore a playlist with its tracks. Audio files are kept when playlists are deleted.</p>{#each deletedCollections as item (item.id)}<div class="trash-row"><span>{item.name}<small>{item.trackCount} tracks</small></span><button aria-label={`Restore ${item.name}`} onclick={() => void undoDeletePlaylist(item)}>Restore</button></div>{:else}<p>No deleted playlists.</p>{/each}<button onclick={() => (deletedCollections = null)}>Close</button></dialog>{/if}
     {#if showImport}
@@ -10776,7 +10815,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       <section class="phone-page-list" aria-label="Radio stations">
         <button onclick={() => showAddRadio = true}>＋ Add station</button>
         {#each radioStations as station (station.id)}
-          <button onclick={() => selectRadioStation(station)}>{station.name}</button>
+          <button onclick={() => selectRadioStation(station)}><span>{station.name}</span></button>
         {/each}
       </section>
     {:else if view === "artist"}
@@ -11903,7 +11942,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
   {#if showPlayingInfo && (infoTrack || playingTrack)}{@const shownTrack = infoTrack || playingTrack!}{@const shownActionTrack = shownTrack.id===playingTrack?.id ? playbackActionTrack??shownTrack : shownTrack}<PlayingInfo musicVideoVersion={shownTrack.id === playingTrack?.id ? musicVideoVersion : undefined} contextTargets={shownActionTrack.id !== shownTrack.id ? [{track:shownActionTrack,label:"Current item",targetKind:"song"},{track:shownTrack,label:"Playing source",targetKind:"set"}] : undefined} contextLookupConfigured={contextLookupConfigured} contextLookupRevision={contextLookupRevision} loadRecording={recordingInformation.load} onRecordingRelease={(release,artist) => void browseRecordingRelease(release,artist)} loadArtist={loadNowPlayingArtist} onArtistRef={(artist) => {openPlayerPanel(null);void discoverArtistRef(artist);}} onArtistName={(name) => {openPlayerPanel(null);void openSharedArtistByName(name);}} onAlbum={trackAlbumTarget(shownTrack) ? () => { const track = shownTrack; openPlayerPanel(null); void openTrackAlbum(track, { allowExternal: false }); } : undefined} stationName={shownTrack.id===playingTrack?.id ? playingRadioStation?.name ?? "" : ""} stationUrl={shownTrack.id===playingTrack?.id ? playingRadioStation?.homepageUrl ?? playingRadioStation?.sourceUrl : undefined} liveBpm={shownTrack.id===playingTrack?.id && !paused ? liveBpmEstimate : null} liveKey={shownTrack.id===playingTrack?.id && !paused ? liveKeyEstimate : null} lastLiveBpm={shownTrack.id===playingTrack?.id ? lastLiveBpm : null} lastLiveKey={shownTrack.id===playingTrack?.id ? lastLiveKey : null} liveBpmStatus={shownTrack.id===playingTrack?.id ? settings.liveBpmEnabled !== true ? "disabled" : paused ? "paused" : liveBpmPollStatus : undefined} liveBpmStatusReason={shownTrack.id===playingTrack?.id ? liveBpmPollReason : null} artworkDisplayUrl={artworkDisplayUrls[shownTrack.artworkUrl ?? ""]} onArtworkError={(track,failedUrl)=>void recoverDisplayArtwork(track,failedUrl)} onFavorite={()=>void favorite(shownTrack.id===playingTrack?.id?(playbackActionTrack??shownTrack):shownTrack)} favorite={isFavorite(shownActionTrack)} docked={true} activeChapter={shownTrack.id===playingTrack?.id ? activeChapter?.title : undefined} panelWidth={infoPanelWidth} onPanelWidthChange={(width)=>saveLayoutWidth("info",width)} onPlay={()=>{if(shownTrack.id===playingTrack?.id)void toggleCurrentPlayback();else void startPreview(shownTrack);}} onOpenMpv={mpvAvailable?()=>void openTrackInMpv(shownTrack):undefined} onIdentifyRadio={shownTrack.id===playingTrack?.id&&(playingRadioStation||true||preview?.sourceGeneration!==undefined)?()=>void (radioRecognizing?cancelRadioIdentification():identifyPlayingTrack()):undefined} onCancelIdentifyRadio={!playingRadioStation ? () => cancelRadioIdentification() : undefined} identifyProgress={radioIdentifyProgress} identifyingRadio={radioRecognizing} loudnessStatus={shownTrack.id === playingTrack?.id ? (nativeSnapshot as (NativePlaybackSnapshot & {
     loudnessNormalization?: LoudnessPlaybackStatus;
 }) | null)?.loudnessNormalization ?? null : null} loudnessMode={loudnessSettings.mode} loudnessAnalysisJob={loudnessAnalysisJob} pendingLoudnessAnalysisCount={pendingLoudnessAssetIds.length} loudnessAnalysisMessage={loudnessAnalysisMessage} onAnalyzeLoudness={trackAsset(shownActionTrack) || shownActionTrack.localPath ? () => void analyzeLoudnessTracks([shownActionTrack]) : undefined} onCancelLoudnessAnalysis={cancelLoudnessAnalysis} onRetryLoudnessAnalysis={retryQueuedLoudnessAnalysis} analysisEstimate={shownTrack.id===playingTrack?.id ? currentPlaybackAnalysisEstimate : null} analysisStatus={shownTrack.id===playingTrack?.id ? currentLocalAnalysisStatus || streamMediaAnalysisStatus : ""} trackDetectionView={shownTrack.id===playingTrack?.id && currentPlayingTrackDetectionOwner()!==null ? playingTrackDetectionView : savedDetectionViewsByTrack[shownTrack.id] ?? null} trackDetectionStatus={shownTrack.id===playingTrack?.id ? playingTrackDetectionStatus : ""} trackDetectionDisabledReason={shownTrack.id===playingTrack?.id ? playingTrackDetectionDisabledReason : ""} trackDetectionAvailable={desktop() && shownTrack.id===playingTrack?.id && currentPlayingTrackDetectionOwner()!==null} onTrackDetectionToggle={togglePlayingTrackDetection} trackDetectionKeepEnabledForQueue={keepTrackDetectionForQueue} onTrackDetectionKeepEnabledForQueueToggle={(enabled)=>keepTrackDetectionForQueue=enabled} trackDetectionMarkersEnabled={detectionMarkersEnabled} onTrackDetectionMarkersToggle={(enabled)=>detectionMarkersEnabled=enabled} onTrackDetectionSeek={(seconds)=>{if(shownTrack.id===playingTrack?.id)seekChapter(seconds);else void (async()=>{await startPreview(shownTrack);if(playingTrack?.id===shownTrack.id)seekChapter(seconds);})();}} onTrackDetectionOpen={(track)=>void startPreview(track)} onTrackDetectionAddToPlaylist={(track)=>void addArtistTrack(track,false)} onTrackDetectionsAddToPlaylist={(tracks)=>void addTracksToPlaylist(tracks)} track={shownTrack} trackLibrarySummary={trackLibrarySummaryTrackId === shownTrack.id && trackLibrarySummary ? { ...trackLibrarySummary, playlists: projectPlaylistMembershipsForDisplay(trackLibrarySummary.playlists, remotePlaylistBindings) } : null} trackLibrarySummaryLoading={trackLibrarySummaryLoading && trackLibrarySummaryTrackId === shownTrack.id} trackLibrarySummaryRequested={trackLibrarySummaryTrackId === shownTrack.id} onSaveLibraryArtistCredits={saveLibraryArtistCredits} asset={trackAsset(shownTrack)} verifyFilePresence availableFiles={trackInfoFiles?.trackId === shownTrack.id && (trackInfoFiles.files.length > 0 || !shownTrack.playbackRange) ? trackInfoFiles.files : filesForTrack(shownTrack)} preferredAssetId={shownTrack.assetId??null} onPreferredFile={(assetId)=>void preferTrackFile(shownTrack,assetId)} onLocateFile={assetId => void locateTrackInfoFile(shownTrack, assetId)} onRedownloadFile={() => void openDownloadChooser(shownTrack)} onRemoveFileRecord={assetId => void removeTrackInfoFileRecord(shownTrack, assetId)} streamQuality={shownTrack.id === playingTrack?.id && ((preview?.kind === "native" ? nativeSnapshot?.quality?.sourceKind !== "localAsset" : preview?.kind === "audio" || !playingTrack?.localPath)) ? { codec: nativeSnapshot?.quality?.codec ?? preview?.audioCodec, bitrateKbps: nativeSnapshot?.quality?.bitrateKbps ?? preview?.audioBitrateKbps, sampleRate: nativeSnapshot?.quality?.sampleRate, channels: nativeSnapshot?.quality?.channels, bitrateOrigin: nativeSnapshot?.quality?.bitrateOrigin, live: Boolean(playingRadioStation) } : undefined} onUpgrade={()=>void openDownloadChooser(shownActionTrack)} onRadio={() => { showPlayingInfo = false; void startSongRadio(shownActionTrack); }} radioBusy={radioBusy === shownTrack.id} candidate={shownTrack.id === playingTrack?.id ? playingCandidate : null} onClose={() => { showPlayingInfo = false; infoTrack = null; }} onArtist={() => { const track = shownTrack; openPlayerPanel(null); void discoverArtist(track, { resolveFromRecording: true }); }} onDownload={() => { showPlayingInfo = false; void openDownloadChooser(shownActionTrack); }} onPlaylist={() => { showPlayingInfo = false; void addArtistTrack(shownActionTrack); }} onHistoryOccurrence={(sessionId)=>void openHistoryOccurrence(sessionId)} onPlaylistMembership={(playlistId,trackId)=>void openPlaylistMembership(playlistId,trackId)} onMoreInfo={() => searchMoreInfo(shownTrack,shownTrack.id===playingTrack?.id?playingCandidate:null,shownTrack.id===playingTrack?.id?activeChapter?.title:undefined)} />{/if}
-  {#if showQueue}<PlaybackQueuePanel onPin={phone ? requestPin : undefined} partyItems={partyQueueItems} onPartyBlock={(id, name) => void blockPartyGuest(id, name)} {favoriteTrackIds} onVisibleTrack={loadSavedTrackDetections} {detectionsByTrack} onSeekDetection={(parent,observation,index)=>{void (async()=>{if(parent.id!==playingTrack?.id)await startPreview(parent,true,false,queueTracks,index);if(playingTrack?.id===parent.id)seekChapter(observation.detectedAtSeconds);})();}} onInfoDetection={(track)=>void startPreview(track)} onAddDetectionToPlaylist={(track)=>void addArtistTrack(track,false)} onAddDetectionsToPlaylist={(tracks)=>void addTracksToPlaylist(tracks)} queueRevision={nativeSnapshot?.queueRevision} onInteractionMove={queueUiMove??undefined} interactionSignal={queueUiController?.signal} paused={paused} buffering={playbackLoading} activePlaybackTrack={playbackActionTrack} {chapterRangesByTrack} radioNowPlaying={currentRadioSong} radioStationName={playingRadioStation?.name??""} radioQueueHistory={previousRadioQueue} {radioRecognizing} radioIdentifyProgress={radioIdentifyProgress} onIdentifyRadio={playingRadioStation?()=>void (radioRecognizing?cancelRadioIdentification():identifyPlayingRadio()):undefined} onCancelIdentifyRadio={undefined} onIdentifyCurrent={playingTrack && !playingRadioStation ? () => void (radioRecognizing ? cancelRadioIdentification() : identifyPlayingTrack()) : undefined} onCancelIdentifyCurrent={()=>cancelRadioIdentification()} identifyingCurrentAudio={radioRecognizing} onPlayRadioTrack={(track)=>void startPreview(track)} onDownloadRadioTrack={(track)=>void openDownloadChooser(track)} onFavoriteRadioTrack={(track)=>void favorite(track)} onArtistRadioTrack={(track)=>void discoverArtist(track)} onInfoRadioTrack={(track)=>openPlayerPanel("info",track)} onContextRadioTrack={(track)=>{actionTrack=track;actionAnchor=null;}} onInfoTrack={(track)=>openPlayerPanel("info",track)} onAddToPlaylist={(track)=>void addArtistTrack(track,false)} {chaptersByTrack} onPlayChapter={(parent,chapter)=>{const candidate=candidateForQueue(parent);if(candidate)playChapter(parent,candidate,chapter);}} onQueueChapter={(parent,chapter)=>{const candidate=candidateForQueue(parent);if(candidate)queueChapter(parent,candidate,chapter,"append");}} onAddChapterToPlaylist={(parent,chapter)=>void addChapterToPlaylist(parent,chapter)} onDownloadChapter={(parent,chapter)=>{const candidate=candidateForQueue(parent);if(candidate)void downloadChapter(parent,candidate,chapter);}} onInfoChapter={(parent,chapter)=>{const candidate=candidateForQueue(parent);if(candidate){const virtual=virtualChapterTrack(parent,candidate,chapter);if(virtual)searchMoreInfo(virtual,candidate,chapter.title);}}} onQueueAllChapters={(parent,chapters)=>queueAllChapters(parent,chapters)} onInspectChapters={(parent)=>void inspectQueueChapters(parent)} tracks={queueTracks} entryIds={nativeSnapshot?.queueEntryIds} userQueuedEntryIds={nativeSnapshot?.queueUserQueuedEntryIds} contextName={nativeSnapshot?.queueContextName ?? null} undoNotice={queueUndoInPanel ? {message:notice,canUndo:Boolean(queueUndoToken)} : null} onUndoReplacement={() => void undoQueueReplacement()} onDismissUndoNotice={() => { noticeHeld = false; setNotice(""); }} onHoldUndoNotice={(held) => noticeHeld = held} currentIndex={queueIndex} chapters={currentSourceChapters} {position} chapterPosition={playingTrack?.playbackRange ? chapterAbsolutePosition(playingTrack, position) : position} {repeatMode} {shuffleEnabled} onClose={() => openPlayerPanel(null)} onPlay={playQueueIndex} onMove={moveQueueItem} onSortUpcoming={sortUpcoming} onRemove={removeQueueItem} onRemoveMany={removeQueueItems} onSeek={seekChapter} onToggleShuffle={toggleShuffle} onCycleRepeat={cycleRepeat} />{/if}
+  {#if showQueue}<PlaybackQueuePanel {phone} inline={phoneNowPlaying} onPin={phone ? requestPin : undefined} partyItems={partyQueueItems} onPartyBlock={(id, name) => void blockPartyGuest(id, name)} {favoriteTrackIds} onVisibleTrack={loadSavedTrackDetections} {detectionsByTrack} onSeekDetection={(parent,observation,index)=>{void (async()=>{if(parent.id!==playingTrack?.id)await startPreview(parent,true,false,queueTracks,index);if(playingTrack?.id===parent.id)seekChapter(observation.detectedAtSeconds);})();}} onInfoDetection={(track)=>void startPreview(track)} onAddDetectionToPlaylist={(track)=>void addArtistTrack(track,false)} onAddDetectionsToPlaylist={(tracks)=>void addTracksToPlaylist(tracks)} queueRevision={nativeSnapshot?.queueRevision} onInteractionMove={queueUiMove??undefined} interactionSignal={queueUiController?.signal} paused={paused} buffering={playbackLoading} activePlaybackTrack={playbackActionTrack} {chapterRangesByTrack} radioNowPlaying={currentRadioSong} radioStationName={playingRadioStation?.name??""} radioQueueHistory={previousRadioQueue} {radioRecognizing} radioIdentifyProgress={radioIdentifyProgress} onIdentifyRadio={playingRadioStation?()=>void (radioRecognizing?cancelRadioIdentification():identifyPlayingRadio()):undefined} onCancelIdentifyRadio={undefined} onIdentifyCurrent={playingTrack && !playingRadioStation ? () => void (radioRecognizing ? cancelRadioIdentification() : identifyPlayingTrack()) : undefined} onCancelIdentifyCurrent={()=>cancelRadioIdentification()} identifyingCurrentAudio={radioRecognizing} onPlayRadioTrack={(track)=>void startPreview(track)} onDownloadRadioTrack={(track)=>void openDownloadChooser(track)} onFavoriteRadioTrack={(track)=>void favorite(track)} onArtistRadioTrack={(track)=>void discoverArtist(track)} onInfoRadioTrack={(track)=>openPlayerPanel("info",track)} onContextRadioTrack={(track)=>{actionTrack=track;actionAnchor=null;}} onInfoTrack={(track)=>openPlayerPanel("info",track)} onAddToPlaylist={(track)=>void addArtistTrack(track,false)} {chaptersByTrack} onPlayChapter={(parent,chapter)=>{const candidate=candidateForQueue(parent);if(candidate)playChapter(parent,candidate,chapter);}} onQueueChapter={(parent,chapter)=>{const candidate=candidateForQueue(parent);if(candidate)queueChapter(parent,candidate,chapter,"append");}} onAddChapterToPlaylist={(parent,chapter)=>void addChapterToPlaylist(parent,chapter)} onDownloadChapter={(parent,chapter)=>{const candidate=candidateForQueue(parent);if(candidate)void downloadChapter(parent,candidate,chapter);}} onInfoChapter={(parent,chapter)=>{const candidate=candidateForQueue(parent);if(candidate){const virtual=virtualChapterTrack(parent,candidate,chapter);if(virtual)searchMoreInfo(virtual,candidate,chapter.title);}}} onQueueAllChapters={(parent,chapters)=>queueAllChapters(parent,chapters)} onInspectChapters={(parent)=>void inspectQueueChapters(parent)} tracks={queueTracks} entryIds={nativeSnapshot?.queueEntryIds} userQueuedEntryIds={nativeSnapshot?.queueUserQueuedEntryIds} contextName={nativeSnapshot?.queueContextName ?? null} undoNotice={queueUndoInPanel ? {message:notice,canUndo:Boolean(queueUndoToken)} : null} onUndoReplacement={() => void undoQueueReplacement()} onDismissUndoNotice={() => { noticeHeld = false; setNotice(""); }} onHoldUndoNotice={(held) => noticeHeld = held} currentIndex={queueIndex} chapters={currentSourceChapters} {position} chapterPosition={playingTrack?.playbackRange ? chapterAbsolutePosition(playingTrack, position) : position} {repeatMode} {shuffleEnabled} onClose={() => openPlayerPanel(null)} onPlay={playQueueIndex} onMove={moveQueueItem} onSortUpcoming={sortUpcoming} onRemove={removeQueueItem} onRemoveMany={removeQueueItems} onSeek={seekChapter} onToggleShuffle={toggleShuffle} onCycleRepeat={cycleRepeat} />{/if}
   </section>{/if}
   {/snippet}
   {#if !phoneNowPlaying}{@render playerPanel()}{/if}
@@ -11960,11 +11999,8 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       immersive={immersedNowPlaying} onToggleImmersive={() => void toggleImmersiveNowPlaying()}
       panelOpen={showQueue || showPlayingInfo} nextTrack={queueTracks[queueIndex + 1] ?? (repeatMode === "all" ? queueTracks[0] : null) ?? null} context={playingRadioStationName || "Now playing"}
       loadRecording={recordingInformation.load} onRecordingRelease={(release,artist) => void browseRecordingRelease(release,artist)} loadArtist={loadNowPlayingArtist} onArtistRef={(artist) => {showFullNowPlaying=false;void discoverArtistRef(artist);}} onArtistName={(name) => {showFullNowPlaying=false;void openSharedArtistByName(name);}} onClose={() => { if (immersedNowPlaying) void toggleImmersiveNowPlaying(); else showFullNowPlaying = false; }}
-      onArtist={() => { showFullNowPlaying = false; const track = showSetTitleChoice && playbackDisplay.title === "full" ? playingTrack! : expandedPlayingTrack ?? playingTrack!;
-        const displayArtist = showSetTitleChoice ? playerDisplayText.artist : track.artist;
-        const unbound = displayArtist !== track.artist || activeRecordingMatch?.assessment.relationship === "alternative";
-        void discoverArtist(unbound ? {...track,artist:displayArtist,provider:"unknown",providerId:""} : track, { resolveFromRecording: true }); }}
-      onAlbum={activeRecordingMatch?.assessment.relationship !== "alternative" && trackAlbumTarget(playbackActionTrack ?? playingTrack) ? () => { showFullNowPlaying = false; void openTrackAlbum(playbackActionTrack ?? playingTrack!, { allowExternal: false }); } : undefined}
+      onArtist={openPlayingArtist}
+      onAlbum={playingAlbumTarget ? openPlayingAlbum : undefined}
       onQueue={() => openPlayerPanel("queue")} onFavorite={() => void favorite(playbackActionTrack ?? playingTrack!)} />
     {:catch}
       <div class="now-playing-load-state" style:bottom={`${playerHeight}px`}>
@@ -11986,7 +12022,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       {#if inlineLyrics}{@render playerLyrics(true)}{:else}{@render playerPanel()}{/if}
     </PhonePlayerTabs>
   {/if}
-  {#if phone && showFullNowPlaying}<div class="phone-sheet-handle phone-np-handle" use:dragToDismiss={{ onDismiss: closePhonePlayer, sheetSelector: ".now-playing-view" }}><button type="button" aria-label="Close Now Playing" onclick={closePhonePlayer}><svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></button></div>{/if}
+  {#if phoneNowPlaying && !phonePanel}<div class="phone-sheet-handle phone-np-handle" use:dragToDismiss={{ onDismiss: closePhonePlayer, sheetSelector: ".now-playing-view" }}><button type="button" aria-label="Close Now Playing" onclick={closePhonePlayer}><svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></button></div>{/if}
   {#if phone && pinPage}
     <dialog class="phone-actions" aria-label="Page options" use:modalDialog={() => pinPage = null}>
       <h2>{pinPage.label}</h2>
@@ -12026,9 +12062,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       {#snippet playingHeart()}
         <button class="player-heart" aria-label={playbackActionTrack?.favorite?"Remove playing track from favorites":"Add playing track to favorites"} aria-pressed={playbackActionTrack?.favorite??false} disabled={!playbackActionTrack || Boolean(liveRadioPlayback&&!currentRadioSong)} title={playbackActionTrack?.favorite ? "Remove playing track from favorites" : "Add playing track to favorites"} onclick={()=>{const track=playbackActionTrack;if(track)void favorite(track);}}><HeartIcon filled={playbackActionTrack?.favorite ?? false} /></button>
       {/snippet}
-    <div class="mini-progress" aria-hidden="true"><span style:width={`${miniProgress(playerPosition, playerDuration)}%`}></span></div>
-    <div class="now-playing">
-      <button class="now-playing-open click-info" aria-label="Show playing track information" disabled={!playingTrack} oncontextmenu={openPlaybarDisplay} onclick={() => { infoTrack = null; if (phone) openPhonePlayer(); else openPlayerPanel("info"); }}>
+    {#snippet miniArt()}
       <div class="mini-art">
         {#if segmentDisplayArtwork && playbackDisplay.artwork !== "set"}<img src={segmentDisplayArtwork} alt="Detected track artwork" />{:else if playingTrack?.artworkUrl && (artworkDisplayUrls[playingTrack.artworkUrl] || !failedArtwork[playingTrack.artworkUrl])}{@const artworkSource = playingTrack.artworkUrl}{#key artworkSource}<img
           src={artworkDisplayUrls[artworkSource] ?? artworkSource}
@@ -12036,6 +12070,42 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
           alt=""
         />{/key}{:else if playingFallbackCover}<img src={playingFallbackCover} alt="" />{:else}♫{/if}
       </div>
+    {/snippet}
+    {#snippet playButton()}
+        <button class="play-button" class:buffering={playbackLoading} aria-busy={playbackLoading} aria-label={playbackLoading ? "Pause loading playback" : paused ? "Play" : "Pause"} title={playbackLoading ? `${playbackLoadingLabel} · click to pause` : paused ? "Play" : "Pause"} onclick={toggleCurrentPlayback}>
+          <span class="play-button-icon" aria-hidden="true">{#if phone}<svg width="26" height="26" viewBox="0 0 24 24" fill="currentColor">{#if playbackLoading || !paused}<rect x="6" y="4.5" width="4" height="15" rx="1"/><rect x="14" y="4.5" width="4" height="15" rx="1"/>{:else}<path d="M7 4.8v14.4a1 1 0 0 0 1.5.86l11.6-7.2a1 1 0 0 0 0-1.72L8.5 3.94A1 1 0 0 0 7 4.8z"/>{/if}</svg>{:else}{playbackLoading ? "Ⅱ" : paused ? "▶" : "Ⅱ"}{/if}</span>
+          {#if playbackLoading}
+            <svg class="play-button-loading-ring" width="30" height="30" viewBox="0 0 30 30" aria-hidden="true" focusable="false">
+              <path d="M15 2.5a12.5 12.5 0 0 1 12.5 12.5" />
+            </svg>
+          {/if}
+        </button>
+    {/snippet}
+    <div class="mini-progress" aria-hidden="true"><span style:width={`${miniProgress(playerPosition, playerDuration)}%`}></span></div>
+    <div class="now-playing">
+      {#if phoneNowPlaying && phonePanel}
+        <button class="np-return" aria-label="Return to Now Playing" onclick={() => selectPhonePanel(null)}
+          use:touchGestures={{ onSwipeDown: () => selectPhonePanel(null), threshold: 48 }}>
+          {@render miniArt()}
+          <span class="player-track-copy">
+            <strong class="player-track-title">{playerDisplayText.title}</strong>
+            <small class="player-track-artist">{playerArtistLine.text}</small>
+          </span>
+        </button>
+        {@render playButton()}
+      {:else if phoneNowPlaying}
+        <div class="player-track-copy">
+          <strong class="player-track-title">{playerDisplayText.title}</strong>
+          <div class="phone-recording-links">
+            {#if playerArtistLine.text}<button class="artist-link" title={playerArtistLine.full} onclick={openPlayingArtist}>{playerArtistLine.text}</button>{/if}
+            {#if playingAlbumTarget?.album}<button class="album-link" title={playingAlbumTarget.album} onclick={openPlayingAlbum}>{playingAlbumTarget.album}</button>{/if}
+          </div>
+          <AlternativeSourceNotice matching={activeRecordingMatch} requestedTitle={activeRecordingMatch?.requestedRecording?.title ?? playingTrack?.title} requestedArtist={activeRecordingMatch?.requestedRecording?.artist ?? playingTrack?.artist} />
+        </div>
+        {@render playingHeart()}
+      {:else}
+      <button class="now-playing-open click-info" aria-label="Show playing track information" disabled={!playingTrack} oncontextmenu={openPlaybarDisplay} onclick={() => { infoTrack = null; if (phone) openPhonePlayer(); else openPlayerPanel("info"); }}>
+      {@render miniArt()}
       <div class="player-track-copy">
         <strong class="player-track-title">{playerDisplayText.title}</strong>
         <small class="player-track-artist" title={playerArtistLine.truncated ? playerArtistLine.full : undefined}>{playerArtistLine.text}{#if playbackDisplay.title === "full" && showSetTitleChoice && activeChapter}<span class="player-chapter-caption"> · Chapter: {activeChapter.title}</span>{/if}</small>
@@ -12053,7 +12123,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
         {#if playerAudioSource && !playingRadioStation}<small class="player-source" title={preview?.kind === "local" ? playingTrack?.localPath ?? playerAudioSource : playerAudioSource}>{playerAudioSource}</small>{/if}
       </div>
       </button>
-      {#if phoneNowPlaying}{@render playingHeart()}{/if}
+      {/if}
       {#if playingRadioStation && playingTrack}<StationInfo compact track={playingTrack} stationName={playingRadioStation.name} stationUrl={playingRadioStation.homepageUrl ?? playingRadioStation.sourceUrl} streamUrl={playingRadioStation.streamUrl} />{/if}
     </div>
 
@@ -12062,14 +12132,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
         {#if barShows("shuffle")}<button class="transport-mode" class:active={shuffleEnabled} title={shuffleEnabled ? "Shuffle: on. Turn off shuffle." : "Shuffle: off. Turn on shuffle."} aria-label="Shuffle" aria-pressed={shuffleEnabled} onclick={toggleShuffle}>⤨</button>{/if}
         {#if barShows("autoplayRadio")}<button class="transport-mode" aria-label="Autoplay radio after queue" title={autoQueueRadio ? "Autoplay radio: on. Turn off related tracks after the queue." : "Autoplay radio: off. Turn on related tracks after the queue."} aria-pressed={autoQueueRadio} class:active={autoQueueRadio} onclick={()=>autoQueueRadio=!autoQueueRadio}>∞ Radio</button>{/if}
         {#if barShows("previous")}<button title="Previous recording" aria-label="Previous recording" onclick={() => { void advanceQueue(-1); }}>⏮</button>{/if}
-        <button class="play-button" class:buffering={playbackLoading} aria-busy={playbackLoading} aria-label={playbackLoading ? "Pause loading playback" : paused ? "Play" : "Pause"} title={playbackLoading ? `${playbackLoadingLabel} · click to pause` : paused ? "Play" : "Pause"} onclick={toggleCurrentPlayback}>
-          <span class="play-button-icon" aria-hidden="true">{#if phone}<svg width="26" height="26" viewBox="0 0 24 24" fill="currentColor">{#if playbackLoading || !paused}<rect x="6" y="4.5" width="4" height="15" rx="1"/><rect x="14" y="4.5" width="4" height="15" rx="1"/>{:else}<path d="M7 4.8v14.4a1 1 0 0 0 1.5.86l11.6-7.2a1 1 0 0 0 0-1.72L8.5 3.94A1 1 0 0 0 7 4.8z"/>{/if}</svg>{:else}{playbackLoading ? "Ⅱ" : paused ? "▶" : "Ⅱ"}{/if}</span>
-          {#if playbackLoading}
-            <svg class="play-button-loading-ring" width="30" height="30" viewBox="0 0 30 30" aria-hidden="true" focusable="false">
-              <path d="M15 2.5a12.5 12.5 0 0 1 12.5 12.5" />
-            </svg>
-          {/if}
-        </button>
+        {#if !phoneNowPlaying || !phonePanel}{@render playButton()}{/if}
         {#if barShows("next")}<button title="Next recording" aria-label="Next recording" onclick={() => { void advanceQueue(1); }}>⏭</button>{/if}
         {#if barShows("repeat")}<button class="transport-mode" class:active={repeatMode !== "off"} title={repeatMode === "off" ? "Repeat: off. Repeat the queue." : repeatMode === "all" ? "Repeat: queue. Switch to repeat one." : "Repeat: one. Turn off repeat."} aria-label={`Repeat: ${repeatMode}`} aria-pressed={repeatMode !== "off"} onclick={cycleRepeat}><span aria-hidden="true">↻</span>{#if repeatMode === "one"}<span class="repeat-one-badge" aria-hidden="true">1</span>{/if}</button>{/if}
       </div>

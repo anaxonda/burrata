@@ -263,37 +263,6 @@ async fn completed_batch_file_is_confined_and_copied_into_staging() {
     let batch_id = "00000000-0000-0000-0000-000000000001";
     let transfer_id = "00000000-0000-0000-0000-000000000002";
     let search_id = "00000000-0000-0000-0000-000000000003";
-    let completed = json!({"batch":{"transfers":[{
-        "id":transfer_id,
-        "state":"Succeeded",
-        "percentComplete":100
-    }]}});
-    let submissions = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let app = Router::new()
-        .route(
-            "/api/v0/transfers/downloads/batches",
-            post({
-                let submissions = submissions.clone();
-                move || {
-                    submissions.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                    async move { Json(json!({"batch":{"transfers":[{"id":transfer_id}]}})) }
-                }
-            }),
-        )
-        .route(
-            "/api/v0/transfers/downloads/batches/{id}",
-            get({
-                let completed = completed.clone();
-                move || {
-                    let completed = completed.clone();
-                    async move { Json(completed) }
-                }
-            }),
-        );
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-
     let temporary = tempfile::tempdir().unwrap();
     let downloads = temporary.path().join("downloads");
     let staging = temporary.path().join("staging");
@@ -315,9 +284,46 @@ async fn completed_batch_file_is_confined_and_copied_into_staging() {
     audio_fixture.extend_from_slice(b"data");
     audio_fixture.extend_from_slice(&data_size.to_le_bytes());
     audio_fixture.resize(audio_fixture.len() + data_size as usize, 0);
-    tokio::fs::write(batch_directory.join("Night Drive.wav"), &audio_fixture)
-        .await
-        .unwrap();
+    let completed = batch_directory.join("Night Drive.wav");
+
+    let completed_batch = json!({"batch":{"transfers":[{
+        "id":transfer_id,
+        "state":"Succeeded",
+        "percentComplete":100
+    }]}});
+    let submissions = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let app = Router::new()
+        .route(
+            "/api/v0/transfers/downloads/batches",
+            post({
+                let submissions = submissions.clone();
+                let path = completed.clone();
+                let audio = audio_fixture.clone();
+                move || {
+                    let first = submissions.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0;
+                    let path = path.clone();
+                    let audio = audio.clone();
+                    async move {
+                        // A pre-existing completed file would skip the initial enqueue.
+                        if first {
+                            tokio::fs::write(path, audio).await.unwrap();
+                        }
+                        Json(json!({"batch":{"transfers":[{"id":transfer_id}]}}))
+                    }
+                }
+            }),
+        )
+        .route(
+            "/api/v0/transfers/downloads/batches/{id}",
+            get(move || {
+                let batch = completed_batch.clone();
+                async move { Json(batch) }
+            }),
+        );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
     let source = crate::models::CandidateSource::Soulseek {
         username: "peer-account".into(),
         // Windows separators are used by some Soulseek peers; slskd stores
@@ -399,14 +405,9 @@ async fn completed_batch_file_is_confined_and_copied_into_staging() {
     let store = crate::storage_open::open_store(&recovery_db).unwrap();
     let recovered = store.get_job(batch_id).unwrap();
     assert_eq!(recovered.state, "interrupted");
-    // Completed files are now moved (not copied) out of slskd's folder, so
-    // the first publication consumed the original. Model the peer transfer
-    // having left a finished file again for the recovered job.
-    assert!(!batch_directory.join("Night Drive.wav").exists());
-    tokio::fs::create_dir_all(&batch_directory).await.unwrap();
-    tokio::fs::write(batch_directory.join("Night Drive.wav"), &audio_fixture)
-        .await
-        .unwrap();
+    // Keep the completed slskd file as a verified recovery copy until
+    // a separate purge. Restart must reuse it without a second transfer.
+    assert_eq!(tokio::fs::read(&completed).await.unwrap(), audio_fixture);
     let recovered_path = wait_for_batch_file(
         &client,
         batch_id,
@@ -419,6 +420,8 @@ async fn completed_batch_file_is_confined_and_copied_into_staging() {
     )
     .await
     .unwrap();
+    assert!(recovered_path.starts_with(&staging));
+    assert_eq!(tokio::fs::read(&completed).await.unwrap(), audio_fixture);
     assert_eq!(
         tokio::fs::read(recovered_path).await.unwrap(),
         audio_fixture
@@ -501,5 +504,7 @@ async fn completed_batch_file_is_confined_and_copied_into_staging() {
         .unwrap();
     assert_eq!(inspected.bpm, Some(120.0));
     assert_eq!(inspected.key.as_deref(), Some("8A"));
+    // Tagging the published file must leave the recovery copy untouched.
+    assert_eq!(tokio::fs::read(&completed).await.unwrap(), audio_fixture);
     server.abort();
 }

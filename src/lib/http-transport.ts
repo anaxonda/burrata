@@ -150,6 +150,9 @@ export class HttpTransport implements Transport {
       if (command === "get_playback_snapshot") return this.playback.snapshot() as T;
       if (command === "get_live_playback_estimates") return null as T;
     }
+    if (this.playback?.usesDaemonPlayback && args.visibleTrack) {
+      args = { ...args, visibleTrack: undefined };
+    }
     const mapping = toolFor(command);
     // Diagnostic seam for browser qualification runs: reports every command and whether the web client supports it.
     (globalThis as { __burrataCallLog?: (command: string, supported: boolean) => void }).__burrataCallLog?.(command, supportsOnWeb(command));

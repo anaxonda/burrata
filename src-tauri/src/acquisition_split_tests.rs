@@ -399,7 +399,7 @@ printf 'BURRATA_FILE "%s"\n' "$destination"
         )
         .await
         .unwrap_err();
-        assert_eq!(error, "Audio stream access check failed");
+        assert_eq!(error, "Audio stream head check timed out");
         let events = events.lock().unwrap();
         let end = events
             .iter()
@@ -438,7 +438,7 @@ printf 'BURRATA_FILE "%s"\n' "$destination"
             .send()
             .await
             .unwrap_err();
-        assert_eq!(preview_probe_error_class(&request), "request");
+        assert_eq!(preview_probe_error_class(&request), "malformed");
     }
 
     #[tokio::test]
@@ -486,7 +486,10 @@ printf 'BURRATA_FILE "%s"\n' "$destination"
         )
         .await
         .unwrap_err();
-        assert_eq!(error, "Audio stream could not deliver audio bytes");
+        assert_eq!(
+            error,
+            "Audio stream head check failed due to a network error"
+        );
         let events = events.lock().unwrap();
         let body_end = events
             .iter()

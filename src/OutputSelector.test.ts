@@ -86,14 +86,27 @@ it("opens the phone output sheet with only Burrata targets and sharing actions",
   mounted = mount(PhoneOutput, { target: document.body, props: { output, sharing: "sharing", onSharing } });
   flushSync();
   const chip = document.querySelector<HTMLButtonElement>(".device-chip.sharing")!;
-  expect(chip.textContent).toContain("This device");
+  expect(chip.textContent?.trim()).toBe("");
+  expect(chip.title).toBe("This device");
   chip.click(); flushSync();
   const select = document.querySelector("dialog select")!;
   expect([...select.querySelectorAll("option")].map(o => o.textContent)).toEqual(["This device", "Studio speakers"]);
   (select as HTMLSelectElement).value = "daemon";
   select.dispatchEvent(new Event("change", { bubbles: true })); flushSync();
-  expect(chip.textContent).toContain("Studio");
+  expect(chip.title).toBe("Studio");
   expect(document.querySelector("dialog")?.textContent).toContain("Share on network");
   [...document.querySelectorAll("dialog button")].find(button => button.textContent === "Start party")!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
   expect(onSharing).toHaveBeenCalled();
+});
+
+it.each(["This phone", "This computer"])("uses the own-device label %s in the tooltip and output sheet", ownDevice => {
+  const output = fakeOutput({ available: true, serverName: "Burrata server", ownDevice }, "daemon");
+  mounted = mount(PhoneOutput, { target: document.body, props: { output, sharing: "off", onSharing: vi.fn() } });
+  flushSync();
+  const chip = document.querySelector<HTMLButtonElement>(".device-chip")!;
+  expect(chip.title).toBe(ownDevice);
+  chip.click();
+  flushSync();
+  expect(document.querySelector("dialog option")?.textContent).toBe(ownDevice);
+  expect(document.querySelector("dialog")?.textContent).not.toMatch(/server/i);
 });

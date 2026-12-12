@@ -56,6 +56,58 @@ pub struct PlaybackFailure {
     pub provider_attempts: Vec<ProviderAttemptSummary>,
 }
 
+pub const ONLY_PREVIEW: &str = "Only matching result was a preview. Choose a full recording.";
+pub const UNCONFIRMED_YOUTUBE: &str = "YouTube recording unconfirmed";
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProbeRole {
+    Head,
+    Tail,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ProbeFailureKind {
+    Timeout,
+    Network,
+    Malformed,
+}
+
+/// Closed vocabulary for the resolver's string IPC boundary.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ProbeFailure {
+    pub role: ProbeRole,
+    pub kind: ProbeFailureKind,
+}
+
+impl ProbeFailure {
+    pub fn message(self) -> &'static str {
+        use ProbeFailureKind::*;
+        use ProbeRole::*;
+        match (self.role, self.kind) {
+            (Head, Timeout) => "Audio stream head check timed out",
+            (Tail, Timeout) => "Audio stream tail check timed out",
+            (Head, Network) => "Audio stream head check failed due to a network error",
+            (Tail, Network) => "Audio stream tail check failed due to a network error",
+            (Head, Malformed) => "Audio stream head request was malformed",
+            (Tail, Malformed) => "Audio stream tail request was malformed",
+        }
+    }
+
+    pub fn parse(reason: &str) -> Option<Self> {
+        use ProbeFailureKind::*;
+        for role in [ProbeRole::Head, ProbeRole::Tail] {
+            for kind in [Timeout, Network, Malformed] {
+                let probe = Self { role, kind };
+                if reason.eq_ignore_ascii_case(probe.message()) {
+                    return Some(probe);
+                }
+            }
+        }
+        None
+    }
+}
+
 /// Source facts observed during one playback startup, carried across retries.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct PlaybackStartupEvidence {
@@ -84,7 +136,12 @@ impl PlaybackStartupEvidence {
     /// Presentation only. Retry and queue policy must still use the original error.
     pub fn terminal_message(self, reason: &str, deadline_elapsed: bool) -> Option<&'static str> {
         use FailureCategory::*;
-        if !self.attempted || reason == YOUTUBE_PREMIERE_PENDING {
+        if !self.attempted
+            || reason == YOUTUBE_PREMIERE_PENDING
+            || reason == ONLY_PREVIEW
+            || reason.starts_with(UNCONFIRMED_YOUTUBE)
+            || ProbeFailure::parse(reason).is_some()
+        {
             return None;
         }
         let category = classify(reason).category;
@@ -140,6 +197,8 @@ pub struct ProviderAttemptSummary {
     pub provider: PlaybackProvider,
     #[serde(rename = "attemptPhase")]
     pub phase: ProviderAttemptPhase,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub probe_role: Option<ProbeRole>,
     pub stage: FailureStage,
     pub category: FailureCategory,
     pub retryable: bool,
@@ -218,6 +277,27 @@ pub fn classify(reason: &str) -> PlaybackFailure {
     use FailureStage as Stage;
     let message = reason.trim().to_lowercase();
     let status = http_status(&message);
+    if let Some(probe) = ProbeFailure::parse(reason.trim()) {
+        return match probe.kind {
+            ProbeFailureKind::Timeout => failure(Timeout, Stage::Transport, Global, true, None),
+            ProbeFailureKind::Network => failure(Network, Stage::Transport, Global, true, None),
+            ProbeFailureKind::Malformed => failure(Parser, Stage::Transport, Source, false, None),
+        };
+    }
+    if message == "audio stream access check failed" {
+        return failure(Network, Stage::Transport, Global, true, None);
+    }
+    if reason == ONLY_PREVIEW
+        || (reason.starts_with(UNCONFIRMED_YOUTUBE) && !message.contains("drm protected"))
+    {
+        return failure(
+            RecordingIdentityMismatch,
+            Stage::Resolver,
+            Recording,
+            false,
+            None,
+        );
+    }
     if reason.trim() == YOUTUBE_PREMIERE_PENDING {
         return failure(SourceUnavailable, Stage::Extraction, Source, false, None);
     }
@@ -1211,6 +1291,7 @@ mod tests {
         let summary = ProviderAttemptSummary {
             provider: PlaybackProvider::Monochrome,
             phase: ProviderAttemptPhase::Transport,
+            probe_role: None,
             stage: FailureStage::Transport,
             category: FailureCategory::Timeout,
             retryable: true,

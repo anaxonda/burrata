@@ -197,7 +197,8 @@
     const target=translationLanguage.trim().toLowerCase(), cached=translation;
     if (cached && cached.targetLanguage.trim().toLowerCase()!==target) {translationAbort?.abort(); translationEpoch++;translation=null;translating=false;translationMessage="Translation language changed. Retry translation.";}
   });
-  const recordingScope = $derived([track.id, track.provider, track.providerId, track.sourceUrl, track.artist, track.assetId ?? "", track.localPath ?? "", track.title, track.version ?? "", track.album ?? ""].join("\0"));
+  const unidentifiedRadio = $derived(["radio", "radioparadise", "internet-radio"].includes(track.provider) && (track.provenance as {radioMetadata?: unknown} | null)?.radioMetadata === null);
+  const recordingScope = $derived([unidentifiedRadio, track.id, track.provider, track.providerId, track.sourceUrl, track.artist, track.assetId ?? "", track.localPath ?? "", track.title, track.version ?? "", track.album ?? ""].join("\0"));
   const scope = $derived(`${recordingScope}\0${track.durationSeconds ?? ""}\0${transcriptVideoId ?? ""}`);
   const timingMismatch = $derived(lyrics?.status === "synced" && lyrics?.match?.durationDeltaSeconds != null && Number.isFinite(lyrics.match.durationDeltaSeconds) && Math.abs(lyrics.match.durationDeltaSeconds) > 2);
   const canSeekLyricLines = $derived.by(() => {
@@ -315,7 +316,7 @@
 
   async function showLyrics() {
     open = true;
-    if (songLyrics || loading) return;
+    if (songLyrics || loading || unidentifiedRadio) return;
     const epoch = ++requestEpoch, expectedScope = scope;
     loading = true; failure = "";
     try {
@@ -485,7 +486,7 @@
 <svelte:window onkeydowncapture={fullscreenEscape} onkeydown={trapFullscreenTab} />
 <!-- svelte-ignore a11y_no_noninteractive_tabindex a11y_no_noninteractive_element_interactions -->
 <article class="lyrics-panel" class:fullscreen bind:this={panel} style:bottom={fullscreen ? `${Math.max(0,Number.isFinite(bottomInset)?bottomInset:0)}px` : undefined} tabindex={fullscreen ? -1 : undefined} role={fullscreen ? "dialog" : undefined} aria-modal={fullscreen ? "true" : undefined} aria-owns={fullscreen ? playbackControlsId : undefined} aria-label={fullscreen ? "Fullscreen lyrics" : "Lyrics"} onkeydown={lyricsKeys}>
-  <div class="lyrics-heading"><h2 title={lyrics?.provider === "shazam" ? "Lyrics from Shazam identification" : undefined}>{transcriptOpen ? "YouTube transcript" : "Lyrics"}</h2><div class="lyrics-actions">
+  <div class="lyrics-heading">{#if !inlineRequested || transcriptOpen}<h2 title={lyrics?.provider === "shazam" ? "Lyrics from Shazam identification" : undefined}>{transcriptOpen ? "YouTube transcript" : "Lyrics"}</h2>{/if}<div class="lyrics-actions">
     {#if open}
       {#if lyricsSearchItems.length}<button type="button" aria-label="Search lyrics" aria-expanded={lyricsSearchOpen} title="Search lyrics" onclick={()=>void toggleLyricsSearch()}>⌕</button>{/if}
       {#if !transcriptOpen && (lyrics?.status === "synced" || lyrics?.status === "unsynced")}
@@ -497,7 +498,7 @@
       <details use:dismissDetails class="lyrics-menu" bind:this={optionsMenu}><summary class="dropdown-trigger" aria-label="Lyrics options" title="Lyrics options">⋯</summary><div class="lyrics-menu-content dropdown-menu">
     {#if transcriptVideoId}<button type="button" class="dropdown-option" disabled={transcriptBusy} onclick={() => { if (optionsMenu) optionsMenu.open = false; void toggleYoutubeTranscript(); }}>{transcriptOpen ? "Show song lyrics" : "Show YouTube transcript"}</button>{/if}
     {#if !transcriptOpen}
-    {#if findLyrics}<button class="lyrics-other-results dropdown-option" type="button" aria-expanded={candidatesOpen} onclick={() => {if(optionsMenu)optionsMenu.open=false; void showCandidates();}}>Other lyric results</button>{/if}
+    {#if findLyrics && !unidentifiedRadio}<button class="lyrics-other-results dropdown-option" type="button" aria-expanded={candidatesOpen} onclick={() => {if(optionsMenu)optionsMenu.open=false; void showCandidates();}}>Other lyric results</button>{/if}
     {#if lyrics?.match?.artistName}<small class="lyrics-source">Lyrics credit: {lyrics.match.artistName}{#if lyrics.match.albumName} · {lyrics.match.albumName}{/if} · {lyrics.provider === "lrclib" ? "LRCLIB" : lyrics.provider}</small>{/if}
     {#if lyrics?.selectionNotice}<p class="lyrics-status" role="status">{lyrics.selectionNotice}</p>{/if}
     {#if candidatesOpen}<small class="lyrics-external-source">Other transcriptions: <a href={`https://www.google.com/search?q=${encodeURIComponent(`site:lyricstranslate.com ${track.title} lyrics`)}`} target="_blank" rel="noreferrer">Search LyricsTranslate ↗</a>. Performances and repetitions may differ.</small>{/if}
@@ -531,8 +532,10 @@
         {/if}
     {/if}
       </div></details>
+      {#if !inlineRequested}
       <button bind:this={expandButton} type="button" aria-label={fullscreen ? "Exit fullscreen lyrics" : "Maximize lyrics"} title={fullscreen ? "Exit fullscreen (Escape)" : "Maximize lyrics"} onclick={() => { if (fullscreen) closeFullscreen(); else fullscreen = true; }}>{fullscreen ? "⤢" : "⛶"}</button>
       <button type="button" aria-label="Hide lyrics" title="Hide lyrics" onclick={hideLyrics}>×</button>
+      {/if}
     {:else}<button type="button" class="lyrics-open" aria-expanded={open} onclick={() => void showLyrics()}>Show lyrics</button>{/if}
   </div></div>
   {#if open}
@@ -562,7 +565,8 @@
         {/each}
       </div>
     {/if}
-    {#if loading && !transcriptOpen}<p class="lyrics-status" role="status">Looking up lyrics for this track…</p>
+    {#if unidentifiedRadio}<p class="lyrics-status" role="status">No song identified yet</p>
+    {:else if loading && !transcriptOpen}<p class="lyrics-status" role="status">Looking up lyrics for this track…</p>
     {:else if failure && !transcriptOpen}<p class="lyrics-error" role="alert">Could not load lyrics: {failure} <button type="button" onclick={retry}>Retry</button></p>
     {:else if (candidatePage?.candidates.length ?? lyrics?.candidates?.length ?? 0) > 0 && !lyrics?.lines?.length}<p class="lyrics-status" role="status">Choose a lyric result above. The exact recording has not been confirmed.</p>
     {:else if timingMismatch || lyrics?.status === "unmatched"}<p class="lyrics-status" role="status">A lyrics result did not match this recording's title, performers, or duration. It is not displayed.</p>

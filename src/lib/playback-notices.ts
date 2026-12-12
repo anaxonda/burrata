@@ -43,7 +43,8 @@ export function playAnywayOffer(failure: NativePlaybackFailure | null | undefine
 export function failureOffersAnotherSource(reason: unknown): boolean {
   if (typeof reason !== "string" || !reason.trim()) return false;
   const { category } = classifyPlaybackFailure(reason);
-  return category === "timeout" || category === "source_access";
+  return category === "timeout" || category === "source_access" || category === "network"
+    || category === "recording_identity_mismatch" || category === "unsupported_audio";
 }
 
 function clock(seconds: number): string {

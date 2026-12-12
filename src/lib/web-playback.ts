@@ -1,3 +1,5 @@
+import { isStationPlaybackTrack } from "./radio-song-identity";
+import type { RadioTrackMetadata } from "../RadioView.svelte";
 import type { NativeCommand } from "./native-playback";
 import type { ClientSession, PlaybackBackend, PlaybackEventName } from "./playback-backend";
 import type { NativePlaybackSnapshot, Track } from "./types";
@@ -10,6 +12,7 @@ export interface SignedStream {
 }
 
 export interface WebPlaybackDeps {
+  stationDetails?(stationId: string): Promise<{ nowPlaying?: RadioTrackMetadata | null }>;
   signStream(trackId: string): Promise<SignedStream>;
   /** A URL the OS media controls can load for this track's artwork, when any. */
   artworkUrl?(track: Track): Promise<string | null> | string | null;
@@ -127,6 +130,7 @@ export class WebPlaybackBackend implements PlaybackBackend {
       entryId,
       transition: null,
       track,
+      radioNowPlaying: this.radioNowPlaying,
       candidate: null,
       queue: [...this.queue],
       queueRevision: this.queueRevision,
@@ -288,6 +292,7 @@ export class WebPlaybackBackend implements PlaybackBackend {
 
   dispose(): void {
     this.disposed = true;
+    this.stopRadioPoll?.();
     for (const slot of [this.current, this.standby]) this.release(slot);
     this.listeners.clear();
     const session = this.mediaSession();
@@ -319,8 +324,47 @@ export class WebPlaybackBackend implements PlaybackBackend {
     for (const handler of [...(this.listeners.get(event) ?? [])]) handler(payload);
   }
 
+  private radioNowPlaying: NativePlaybackSnapshot["radioNowPlaying"] = null;
+  private stopRadioPoll?: () => void;
+  private radioGeneration = -1;
+
+  // Browser audio has no native radio events. Publish metadata separately from
+  // the queue so a saved session never restores yesterday's song.
+  private followRadio(): void {
+    const station = this.queue[this.index];
+    const details = this.deps.stationDetails;
+    const active = details && station && isStationPlaybackTrack(station) &&
+      !this.disposed && !this.paused && this.status === "playing";
+    if (active && this.radioGeneration === this.generation) return;
+    this.stopRadioPoll?.();
+    this.stopRadioPoll = undefined;
+    this.radioGeneration = -1;
+    this.radioNowPlaying = null;
+    if (!active) return;
+
+    this.radioGeneration = this.generation;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let stopped = false;
+    this.stopRadioPoll = () => { stopped = true; clearTimeout(timer); };
+    const stationId = (station.provenance as {stationId?: string} | null)?.stationId || station.providerId;
+    const poll = async () => {
+      const metadata = await details(stationId).then(result => result.nowPlaying).catch(() => null);
+      if (stopped) return;
+      const song = metadata?.stationId === stationId && metadata.artist?.trim() && metadata.title?.trim()
+        ? { artist: metadata.artist, title: metadata.title, stationName: station.title, metadata }
+        : null;
+      timer = setTimeout(poll, 15_000);
+      if (JSON.stringify(song) !== JSON.stringify(this.radioNowPlaying)) {
+        this.radioNowPlaying = song;
+        this.publish(false);
+      }
+    };
+    void poll();
+  }
+
   /** Publish a state change; `queueChanged` is implied by `queueRevision` bumps. */
   private publish(sessionChange = true): void {
+    this.followRadio();
     this.revision++;
     this.emit("native-playback-state", this.snapshot());
     this.updateMediaSession();

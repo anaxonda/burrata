@@ -1,5 +1,5 @@
 import { normalizeRecordingIsrc } from "./recording-information";
-import type { Track } from "./types";
+import type { NativePlaybackSnapshot, Track } from "./types";
 
 /** Project a canonical radio-song listing ID into storage identity fields. */
 export function radioSongTrackIdentity(
@@ -97,5 +97,34 @@ export function radioSongTrackFromSnapshot(radio: RadioSongSnapshot): Track | nu
       recognitionIdentifiers,
       radioObservedAt: observedAt,
     },
+  };
+}
+
+export function isStationPlaybackTrack(track: Track | null | undefined): boolean {
+  return Boolean(track && (track.provider === "radioparadise" || track.provider === "internet-radio" ||
+    track.provider === "radio" && (track.provenance as { sourceKind?: string } | undefined)?.sourceKind === "radio"));
+}
+
+/** Preserve the playing station identity for controls and Info. Only song
+ * fields belong in a lyrics lookup, never the stream runtime or station album. */
+export function webRadioTrack(station: Track, radio: NativePlaybackSnapshot["radioNowPlaying"]): Track {
+  const provenance = record(station.provenance);
+  const stationId = provenance?.stationId || station.providerId;
+  const metadata = radio === undefined ? record(provenance?.radioMetadata) : radio?.metadata;
+  const text = (value: unknown) => typeof value === "string" ? value.trim() : "";
+  const artist = text(metadata?.artist) || text(radio?.artist) || text(radio?.track?.artist);
+  const title = text(metadata?.title) || text(radio?.title) || text(radio?.track?.title);
+  if (!artist || !title || (metadata?.stationId && metadata.stationId !== stationId)) {
+    return { ...station, provenance: { ...provenance, radioMetadata: null } };
+  }
+  const duration = metadata?.durationSeconds ?? radio?.track?.durationSeconds;
+  return {
+    ...station, artist, title,
+    album: text(metadata?.album) || radio?.track?.album || null,
+    durationSeconds: typeof duration === "number" && Number.isFinite(duration) && duration > 0 ? duration : 0,
+    artworkUrl: text(metadata?.artworkUrl) || radio?.track?.artworkUrl || station.artworkUrl,
+    sourceUrl: text(metadata?.sourceUrl) || station.sourceUrl,
+    provenance: { ...provenance, radioStationName: radio?.stationName || station.title,
+      radioStationId: stationId, radioMetadata: { ...metadata, stationId, artist, title, durationSeconds: duration } },
   };
 }

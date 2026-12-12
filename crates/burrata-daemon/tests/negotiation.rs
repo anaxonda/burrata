@@ -187,6 +187,9 @@ async fn guests_get_a_safe_settings_subset_and_no_server_private_tools() {
         "list_directory_roots",
         "get_automation_audit",
         "list_backups",
+        "get_cached_track_album",
+        "catalog_artist_corroborate",
+        "catalog_artist_suggestions",
     ] {
         let denied = net.call(&guest, tool).await;
         assert_eq!(denied["isError"], json!(true), "{tool}");
@@ -222,6 +225,10 @@ async fn guests_get_a_safe_settings_subset_and_no_server_private_tools() {
             .map(|tool| tool["name"].as_str().unwrap())
             .collect();
         assert!(names.contains(&"library_stats"));
+        assert!(names.contains(&"catalog_search_identity_links"));
+        assert!(!names.contains(&"get_cached_track_album"));
+        assert!(!names.contains(&"catalog_artist_corroborate"));
+        assert!(names.contains(&"catalog_artist_suggestions"));
         assert!(!names.contains(&"get_connections") && !names.contains(&"list_backups"));
     }
     let capabilities = net.call(&guest, "get_capabilities").await;
