@@ -45,7 +45,7 @@
     chapters = [],
     position,
     chapterPosition,
-    onClose, onPin,
+    onClose,
     onPlay,
     onMove,
     interactionSignal,
@@ -114,7 +114,6 @@
     repeatMode: "off" | "all" | "one";
     shuffleEnabled: boolean;
     onClose: () => void;
-    onPin?: () => void;
     onPlay: (index: number) => void;
     interactionSignal?: AbortSignal;
     queueRevision?: number;
@@ -219,12 +218,6 @@
     }
     catch { moveFailureSerial++;selectedRows=[];selectionAnchor=-1;moveError="Could not finish moving queue tracks."; }
     finally { movingRows=false; }
-  }
-  async function openPinOptions() {
-    queueToolsOpen = false;
-    // Restore focus to the persistent trigger before the pin dialog records its opener.
-    await tick();
-    onPin?.();
   }
   function clearSelection() {
     selecting = false;
@@ -418,7 +411,7 @@
 
 <aside bind:this={panel} aria-busy={movingRows} data-queue-move-failures={moveFailureSerial} class="playback-queue-panel" aria-label="Playback queue">
   <div class="phone-sheet-handle" use:dragToDismiss={{ onDismiss: onClose, sheetSelector: ".playback-queue-panel" }}><span aria-hidden="true"></span></div>
-  <header class="queue-header" use:touchGestures={{ accepts: () => Boolean(onPin), onLongPress: onPin }}>
+  <header class="queue-header">
     {#if phone}
       <strong>{inline ? "" : "Queue · "}{visibleQueueRows.length}{downloadAvailability === "all" ? "" : " of " + tracks.length} {tracks.length === 1 ? "track" : "tracks"}</strong>
       <button class="queue-tools-toggle" aria-label="Queue actions and filters" aria-haspopup="dialog" onclick={() => queueToolsOpen = true}>⋯</button>
@@ -430,7 +423,6 @@
       {:else if tracks.length}
         <button type="button" class="clear-queue" title="Keeps the currently playing track" disabled={movingRows || !tracks.some((_, index) => index !== currentIndex)} onclick={() => removeQueueRows(tracks.map((_, index) => index))}>Clear queue</button>
       {/if}
-      {#if onPin}<button type="button" aria-label="Queue options" aria-haspopup="dialog" onclick={onPin}>…</button>{/if}
     {/if}
     {#if !inline}<button class="close" aria-label="Close playback queue" onclick={onClose}>✕</button>{/if}
   </header>
@@ -469,7 +461,6 @@
       <button disabled={!tracks.length || movingRows} onclick={() => { selecting = true; queueToolsOpen = false; }}>Select</button>
       {@render sortControls()}
       {@render identifyControl()}
-      {#if onPin}<button onclick={openPinOptions}>Queue options</button>{/if}
       <button class="clear-queue" disabled={movingRows || !tracks.some((_, index) => index !== currentIndex)}
         onclick={() => { queueToolsOpen = false; selecting = false; removeQueueRows(tracks.map((_, index) => index)); }}>Clear queue</button>
       <button onclick={() => queueToolsOpen = false}>Done</button>

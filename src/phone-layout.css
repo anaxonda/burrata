@@ -539,9 +539,6 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 .app-shell.phone .phone-tab-editor span {
   max-width: 100%; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-.app-shell.phone .phone-tab-editor > div { display: flex; gap: 4px; align-items: center; }
-.app-shell.phone .phone-tab-editor span:not(.drag-handle) { flex: 1; }
-.app-shell.phone .phone-tab-editor button { min-width: 44px; }
 .app-shell.phone .phone-library-heading { display: flex; position: relative; min-height: 44px; align-items: center; }
 .app-shell.phone .phone-library-heading select { position: absolute; inset: 0; width: 100%; opacity: 0; font-size: 16px; }
 .app-shell.phone .phone-library-heading:focus-within { outline: 2px solid var(--accent); }
@@ -842,3 +839,16 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 .app-shell.phone .playback-queue-panel .queue-list article .queue-drag-select { order: 2; flex: 0 0 32px; width: 32px; min-width: 32px; min-height: 44px; padding: 0; border: 0; border-radius: 0; background: transparent; box-shadow: none; color: var(--muted); font-size: 20px; }
 .app-shell.phone .playback-queue-panel .queue-list article .queue-more { order: 3; }
 .app-shell.phone .playback-queue-panel .queue-list article .queue-more summary { border: 0; background: transparent; width: 44px; height: 44px; }
+
+/* The Queue tab shows the queue as a page between the header area and the bottom chrome, not a sheet. */
+.app-shell.phone:not(.phone-np) .player-panel-host {
+  z-index: 50; inset: 0 0 calc(var(--phone-tabs-height) + var(--player-height, var(--phone-mini-height))) 0;
+  border: 0; border-radius: 0; box-shadow: none; padding-bottom: 0; animation: none; background: var(--surface);
+}
+.app-shell.phone:not(.phone-np) .player-panel-host .playback-queue-panel > .phone-sheet-handle,
+.app-shell.phone:not(.phone-np) .player-panel-host .playback-queue-panel > header .close { display: none; }
+@media (orientation: landscape) and (max-height: 500px) {
+  .app-shell.phone:not(.phone-np) .player-panel-host {
+    inset: 0 0 var(--player-height, var(--phone-mini-height)) calc(64px + env(safe-area-inset-left, 0px));
+  }
+}
