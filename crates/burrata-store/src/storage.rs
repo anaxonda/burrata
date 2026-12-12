@@ -22,6 +22,8 @@ use tokio::sync::{OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock};
 pub mod artist_links;
 #[path = "storage_bookmarks.rs"]
 pub mod bookmarks;
+#[path = "storage_device_sync.rs"]
+pub mod device_sync;
 #[path = "storage_download_operations.rs"]
 mod download_operations;
 #[path = "storage_downloads_playlist.rs"]
@@ -1724,6 +1726,7 @@ impl Store {
         server_library::initialize(&conn)?;
         bookmarks::initialize(&conn)?;
         notes::initialize(&conn)?;
+        device_sync::initialize(&conn)?;
         download_operations::initialize(&conn)?;
         enrichment::initialize(&conn)?;
         mark(crate::startup_phases::Phase::Migrations);
