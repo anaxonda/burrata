@@ -16,6 +16,19 @@
   let searching = $state(false);
   let searched = $state(false);
   let notice = $state("");
+  /** Confirmations ("Added ...") fade after a few seconds; errors stay until the next action. */
+  const NOTICE_SECONDS = 4;
+  let noticeTimer: ReturnType<typeof setTimeout> | undefined;
+  /** An error stays until the next action: a pending "Added" timer must not wipe it. */
+  function fail(text: string): void {
+    clearTimeout(noticeTimer);
+    notice = text;
+  }
+  function flash(text: string): void {
+    notice = text;
+    clearTimeout(noticeTimer);
+    noticeTimer = setTimeout(() => (notice = ""), NOTICE_SECONDS * 1000);
+  }
   let busy = $state(false);
   type GuestTab = "search" | "queue" | "now";
   let tab = $state<GuestTab>("search");
@@ -32,7 +45,7 @@
       fetchedAt = Date.now();
       now = fetchedAt;
     } catch (failure) {
-      notice = errorText(failure, "Lost contact with the party.");
+      fail(errorText(failure, "Lost contact with the party."));
     }
   }
 
@@ -40,7 +53,7 @@
     void refresh();
     const poll = setInterval(() => void refresh(), intervalMs);
     const tick = setInterval(() => (now = Date.now()), 1000);
-    return () => { clearInterval(poll); clearInterval(tick); };
+    return () => { clearInterval(poll); clearInterval(tick); clearTimeout(noticeTimer); };
   });
 
   async function search(): Promise<void> {
@@ -61,8 +74,8 @@
       const library = shared
         ? partyTool<{ items: PartyTrack[] }>("search_library", { query: text, limit: 20 }).then((r) => merge(r.items))
         : Promise.resolve();
-      await library.catch((failure) => { notice = errorText(failure, "Search failed."); });
-      await online.catch((failure) => { if (!shared) notice = errorText(failure, "Search failed."); });
+      await library.catch((failure) => { fail(errorText(failure, "Search failed.")); });
+      await online.catch((failure) => { if (!shared) fail(errorText(failure, "Search failed.")); });
       searched = true;
     } finally {
       searching = false;
@@ -74,9 +87,9 @@
     notice = "";
     try {
       await partyTool("party_add_to_queue", { trackId: track.id, ...(playNext ? { playNext: true } : {}) });
-      notice = `Added ${track.title ?? "track"}`;
+      flash(`Added ${track.title ?? "track"}`);
     } catch (failure) {
-      notice = errorText(failure, "Could not add that track.");
+      fail(errorText(failure, "Could not add that track."));
     } finally {
       busy = false;
       await refresh();
@@ -88,9 +101,9 @@
     notice = "";
     try {
       const outcome = await partyTool<{ skipped: boolean }>("party_vote_skip");
-      notice = outcome.skipped ? "Skipped" : "Vote counted";
+      flash(outcome.skipped ? "Skipped" : "Vote counted");
     } catch (failure) {
-      notice = errorText(failure, "Could not vote.");
+      fail(errorText(failure, "Could not vote."));
     } finally {
       busy = false;
       await refresh();
@@ -107,7 +120,6 @@
   {#if you}
     <p class="limits" data-testid="party-limits">
       <span data-testid="party-queued">{limitText(you)}</span>
-      {#if waitLeft > 0}<span data-testid="party-wait"> · You can add again in {waitLeft} s</span>{/if}
     </p>
   {/if}
 
@@ -135,7 +147,7 @@
     </section>
 
     <section class="pane" aria-label="Queue" hidden={tab !== "queue"}>
-      <h2>Up next{#if view?.queueTotal} <small>({view.queueTotal})</small>{/if}</h2>
+      <h2>Up next{#if view?.queueTotal} <small data-testid="party-up-next-count">({view.queueTotal})</small>{/if}</h2>
       <ul class="queue" data-testid="party-queue">
         {#each view?.queue ?? [] as item (item.entryId)}
           <QueueRow track={item.track} addedBy={item.addedBy} own={Boolean(you?.name) && item.addedBy === you?.name} />

@@ -236,6 +236,28 @@ impl SlskdClient {
         self
     }
 
+    /// slskd's own completed-files directory (`directories.downloads`), as it
+    /// reports it. Unavailable (older server, key without option access) is not an error.
+    async fn reported_downloads_dir(&self) -> Option<String> {
+        let response = self
+            .response(self.client.get(self.endpoint("options")))
+            .await
+            .ok()?;
+        let options: Value = response.json().await.ok()?;
+        let dir = options.pointer("/directories/downloads")?.as_str()?.trim();
+        (!dir.is_empty()).then(|| dir.to_owned())
+    }
+
+    /// The local folder that directly holds this client's batch folders: the
+    /// folder where slskd keeps completed files (which can be a `complete`
+    /// child of the configured downloads folder), then the download subfolder.
+    /// Bind, location, recovery and purge must all use this one answer.
+    pub(crate) async fn batch_parent(&self, downloads: &Path) -> Result<PathBuf, String> {
+        let reported = self.reported_downloads_dir().await;
+        self.subfolder
+            .local_root(&completed_root(downloads, reported.as_deref()))
+    }
+
     fn endpoint(&self, path: &str) -> String {
         format!("{}/api/v0/{path}", self.base_url)
     }
@@ -1268,6 +1290,28 @@ fn restore_managed_file(path: &Path, content: &str) -> Result<(), String> {
     result
 }
 
+/// Where slskd puts finished files, given the folder Burrata is configured with
+/// and slskd's reported `directories.downloads`. The configured folder is used
+/// as is, unless slskd's completed folder is named differently (for example
+/// `complete`) and exists as a real directory inside it.
+pub(crate) fn completed_root(downloads: &Path, reported: Option<&str>) -> PathBuf {
+    let reported = reported.map(|r| r.replace('\\', "/"));
+    let name = reported.as_deref().and_then(|r| {
+        Path::new(r.trim_end_matches('/'))
+            .file_name()
+            .map(|n| n.to_owned())
+    });
+    if let Some(name) = name {
+        if downloads.file_name() != Some(name.as_os_str()) {
+            let nested = downloads.join(&name);
+            if nested.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+                return nested;
+            }
+        }
+    }
+    downloads.to_owned()
+}
+
 fn validate_guid(id: &str) -> Result<(), String> {
     Uuid::parse_str(id)
         .map(|_| ())
@@ -1431,7 +1475,7 @@ pub async fn wait_for_batch_file_stoppable(
     if username != peer || recorded.as_deref().is_some_and(|id| id != batch_id) {
         return Err("Soulseek batch identity changed".into());
     }
-    let root = &client.subfolder.local_root(downloads_root)?;
+    let root = &client.batch_parent(downloads_root).await?;
     let Soulseek {
         transfer_id: requested,
         ..
@@ -1980,13 +2024,17 @@ async fn purge_attempt(
     let target = Path::new(&path);
     let submission = store.transfer_submission(batch)?;
     let root = Path::new(submission["root"].as_str().ok_or("Missing transfer root")?);
+    // Where slskd kept the batch: below the downloads folder (its completed
+    // folder and download subfolder). Older receipts have no such record.
+    let batch_parent = submission["batchParent"].as_str().map_or(root, Path::new);
     let music = Path::new(&settings.music_directory);
     if submission["job"] != job
+        || !batch_parent.starts_with(root)
         || submission["batch"] != batch
         || submission["rootId"] != serde_json::json!(safe_copy::dir_id(root)?)
         || submission["music"] != serde_json::json!(music)
         || submission["musicId"] != serde_json::json!(safe_copy::dir_id(music)?)
-        || !original.path.starts_with(root.join(batch))
+        || !original.path.starts_with(batch_parent.join(batch))
         || store.get_json_preference("connections")?.is_some_and(|c| {
             c["slskd"]["downloadsPath"]
                 .as_str()
@@ -3719,5 +3767,137 @@ mod tests {
         assert_eq!(*observed_cancel.lock().unwrap(), vec![id.clone()]);
         assert_eq!(*observed_delete.lock().unwrap(), vec![id]);
         server.abort();
+    }
+
+    #[test]
+    fn completed_root_follows_the_folder_slskd_reports() {
+        let tmp = tempfile::tempdir().unwrap();
+        let downloads = tmp.path().join("downloads");
+        fs::create_dir_all(&downloads).unwrap();
+        let reported = format!("{}/complete", downloads.display());
+        // No `complete` folder yet, nothing reported, or the same folder: unchanged.
+        assert_eq!(completed_root(&downloads, Some(&reported)), downloads);
+        assert_eq!(completed_root(&downloads, None), downloads);
+        fs::create_dir_all(downloads.join("complete")).unwrap();
+        assert_eq!(completed_root(&downloads, None), downloads);
+        assert_eq!(
+            completed_root(
+                &downloads,
+                Some(&format!("{}/downloads", tmp.path().display()))
+            ),
+            downloads
+        );
+        // slskd keeps finished files in `complete`: that is the root.
+        assert_eq!(
+            completed_root(&downloads, Some(&reported)),
+            downloads.join("complete")
+        );
+        assert_eq!(
+            completed_root(&downloads, Some("C:\\slskd\\complete\\")),
+            downloads.join("complete")
+        );
+        // The configured folder already is slskd's completed folder.
+        assert_eq!(
+            completed_root(&downloads.join("complete"), Some(&reported)),
+            downloads.join("complete")
+        );
+    }
+
+    /// The completed file is bound, located and purged under the same root:
+    /// the downloads folder, its optional slskd `complete` folder, then the subfolder.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn completed_transfer_binds_under_subfolder_and_complete_root() {
+        use axum::{routing::get, Json, Router};
+        for (subfolder, complete) in [
+            ("", false),
+            ("burrata-test", false),
+            ("burrata-test", true),
+            ("", true),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let downloads = tmp.path().join("downloads");
+            let base = if complete {
+                downloads.join("complete")
+            } else {
+                downloads.clone()
+            };
+            let batch = Uuid::new_v4().to_string();
+            let parent = base.join(subfolder);
+            fs::create_dir_all(parent.join(&batch)).unwrap();
+            fs::write(parent.join(&batch).join("x.flac"), b"audio").unwrap();
+            let transfer = Uuid::new_v4().to_string();
+            let body = serde_json::json!({"batch":{"transfers":[{"id":transfer,"filename":"Music\\x.flac","username":"peer","size":5,"bytesTransferred":5,"state":"Completed, Succeeded","percentComplete":100.0}]}});
+            let reported = base.display().to_string();
+            let app =
+                Router::new()
+                    .route(
+                        "/api/v0/transfers/downloads/batches/{id}",
+                        get(move || {
+                            let body = body.clone();
+                            async move { Json(body) }
+                        }),
+                    )
+                    .route(
+                        "/api/v0/options",
+                        get(move || {
+                            let reported = reported.clone();
+                            async move {
+                                Json(serde_json::json!({"directories":{"downloads":reported}}))
+                            }
+                        }),
+                    );
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let client = SlskdClient::new(
+                &format!("http://{}", listener.local_addr().unwrap()),
+                "fake-example",
+            )
+            .unwrap()
+            .with_subfolder(
+                crate::connections::DownloadSubfolder::try_from(subfolder.to_owned()).unwrap(),
+            );
+            let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+            assert_eq!(client.batch_parent(&downloads).await.unwrap(), parent);
+            let source = crate::models::CandidateSource::Soulseek {
+                username: "peer".into(),
+                filename: "Music\\x.flac".into(),
+                size_bytes: 5,
+                bitrate_kbps: None,
+                search_id: None,
+                batch_id: Some(batch.clone()),
+                transfer_id: Some(transfer.clone()),
+            };
+            let music = tmp.path().join("music");
+            fs::create_dir_all(&music).unwrap();
+            let staging = transfer_root(&music.display().to_string());
+            let (_tx, mut cancel) = tokio::sync::watch::channel(false);
+            let never = std::sync::atomic::AtomicBool::new(false);
+            let verified = wait_for_batch_file_stoppable(
+                &client,
+                &batch,
+                "peer",
+                &source,
+                &downloads,
+                &staging,
+                &mut cancel,
+                &never,
+                |_, _, _, _| {},
+            )
+            .await
+            .unwrap();
+            let store = crate::test_support::open_store(&tmp.path().join("db.sqlite")).unwrap();
+            store
+                .begin_transfer("job", &batch, &serde_json::json!({"job":"job","batch":batch,"root":downloads,"batchParent":parent}).to_string(), true)
+                .unwrap();
+            if !subfolder.is_empty() || complete {
+                // The configured folder alone is not where slskd put the file.
+                assert_eq!(
+                    verified.bind(&store, "job", &downloads).unwrap_err(),
+                    "Transfer changed before processing"
+                );
+            }
+            verified.bind(&store, "job", &parent).unwrap();
+            server.abort();
+        }
     }
 }

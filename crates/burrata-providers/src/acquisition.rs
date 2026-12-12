@@ -11882,12 +11882,13 @@ impl AcquisitionManager {
                 .connections
                 .slskd()?
                 .ok_or("slskd is disabled in Connections")?;
-            let client = crate::slskd::SlskdClient::new(&connection.base_url, &connection.api_key)?;
+            let client = crate::slskd::SlskdClient::new(&connection.base_url, &connection.api_key)?
+                .with_subfolder(connection.download_subfolder.clone());
             if let Some(source) = job.candidate.source.as_mut() {
                 if !crate::slskd::recover_before_retry(
-                    &connection
-                        .download_subfolder
-                        .local_root(Path::new(&connection.downloads_path))?,
+                    &client
+                        .batch_parent(Path::new(&connection.downloads_path))
+                        .await?,
                     &settings.music_directory,
                     source,
                 )
@@ -12653,6 +12654,8 @@ impl AcquisitionManager {
                 .map(|s| s.host.clone())
                 .unwrap_or_default();
             let root = Path::new(&connection.downloads_path);
+            // Where slskd keeps this batch: its completed folder, then the subfolder.
+            let batch_parent = client.batch_parent(root).await?;
             let music = Path::new(&settings.music_directory);
             let CandidateSource::Soulseek {
                 filename,
@@ -12660,9 +12663,9 @@ impl AcquisitionManager {
                 ..
             } = &source;
             let submission=serde_json::json!({"job":job.id,"batch":batch_id,"peer":username,"filename":filename,"size":size_bytes,
-              "root":root,"rootId":burrata_core::safe_copy::dir_id(root).ok(),"music":music,"musicId":burrata_core::safe_copy::dir_id(music).ok(),
+              "root":root,"batchParent":batch_parent,"rootId":burrata_core::safe_copy::dir_id(root).ok(),"music":music,"musicId":burrata_core::safe_copy::dir_id(music).ok(),
               "profile":job.output_profile,"disposition":job.disposition}).to_string();
-            let empty = matches!(std::fs::symlink_metadata(root.join(&batch_id)),Err(e) if e.kind()==std::io::ErrorKind::NotFound);
+            let empty = matches!(std::fs::symlink_metadata(batch_parent.join(&batch_id)),Err(e) if e.kind()==std::io::ErrorKind::NotFound);
             let owned = self
                 .inner
                 .store
@@ -12704,7 +12707,7 @@ impl AcquisitionManager {
             }
             let path = staging.join(retained.path.file_name().ok_or("Missing transfer name")?);
             if owned && cfg!(target_os = "linux") {
-                retained.bind(&self.inner.store, &job.id, root)?;
+                retained.bind(&self.inner.store, &job.id, &batch_parent)?;
             }
             let target = path.clone();
             let ledger = (owned && cfg!(target_os = "linux")).then(|| self.inner.store.clone());

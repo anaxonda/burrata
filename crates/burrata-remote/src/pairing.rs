@@ -30,9 +30,11 @@ pub fn normalize_code(text: &str) -> Result<String, String> {
         .filter(|c| !matches!(c, '-' | ' ' | '\t'))
         .collect::<String>()
         .to_ascii_uppercase();
-    if code.len() != CODE_LEN || !code.chars().all(|c| CODE_ALPHABET.contains(c)) {
+    // Owner pairing codes are 8 digits; guest and party codes use the letters.
+    let numeric = code.chars().all(|c| c.is_ascii_digit());
+    if code.len() != CODE_LEN || !(numeric || code.chars().all(|c| CODE_ALPHABET.contains(c))) {
         return Err(format!(
-            "a pairing code has {CODE_LEN} letters and digits (for example ABCD-EFGH)"
+            "a pairing code has {CODE_LEN} digits (for example 1234 5678)"
         ));
     }
     Ok(code)
@@ -210,6 +212,13 @@ mod tests {
         let bare = PairingPayload::parse(" abcd efgh ").unwrap();
         assert!(bare.addresses.is_empty());
         assert_eq!(bare.code, "ABCDEFGH");
+        // The numeric code, and the browser link with the pinned fingerprint.
+        assert_eq!(PairingPayload::parse("1234 5678").unwrap().code, "12345678");
+        let pinned =
+            PairingPayload::parse(&format!("https://10.0.0.2:7878/#pair=01234567&fp={FP}"))
+                .unwrap();
+        assert_eq!(pinned.code, "01234567");
+        assert_eq!(pinned.fingerprint, Some(Fingerprint::parse(FP).unwrap()));
         // Default https port.
         let plain = PairingPayload::parse("https://music.example.com/#pair=ABCDEFGH").unwrap();
         assert_eq!(plain.addresses, vec!["https://music.example.com:443"]);

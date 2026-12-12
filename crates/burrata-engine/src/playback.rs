@@ -4183,6 +4183,17 @@ impl PlaybackService {
         (state.entries.clone(), state.index, state.status.clone())
     }
 
+    /// Whether the queue holds a track with this id (any occurrence).
+    pub fn queue_contains_track(&self, track_id: &str) -> bool {
+        self.inner
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .queue
+            .iter()
+            .any(|track| track.id == track_id)
+    }
+
     pub fn snapshot_page(&self, offset: usize, limit: usize) -> Value {
         self.inner
             .state

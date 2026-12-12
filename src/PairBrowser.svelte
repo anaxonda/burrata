@@ -5,9 +5,10 @@
   let { onPaired, existingSession = null }: { existingSession?: WebSession | null; onPaired: (session: WebSession) => void } = $props();
   const hash = typeof location !== "undefined" ? location.hash : "";
   const partyCode = partyCodeFromHash(hash);
-  let code = $state(
-    typeof location !== "undefined" ? new URLSearchParams(hash.replace(/^#/, "")).get("pair") ?? "" : "",
-  );
+  /** A scanned link carries the code (and the certificate fingerprint apps pin) in the address. */
+  const linkCode = typeof location !== "undefined" ? new URLSearchParams(hash.replace(/^#/, "")).get("pair") ?? "" : "";
+  let code = $state(linkCode);
+  const CODE_DIGITS = 8;
   let guestOpen = $state(false);
   let error = $state("");
   let busy = $state(false);
@@ -25,9 +26,19 @@
       onPaired(session);
     } catch (failure) {
       error = failure instanceof Error ? failure.message : "Pairing failed.";
+      // Ready for another try: clear a mistyped number.
+      if (/^\d+$/.test(input.code ?? "")) code = "";
     } finally {
       busy = false;
     }
+  }
+
+  /** Typed codes are numbers only; the eighth digit pairs, nothing else to press. */
+  function typeCode(input: HTMLInputElement) {
+    const digits = input.value.replace(/\D/g, "").slice(0, CODE_DIGITS);
+    code = digits;
+    input.value = digits;
+    if (digits.length === CODE_DIGITS && !busy) void submit({ code: digits });
   }
 
   /** Join a party with the display name this guest chose (kept in this browser). */
@@ -59,7 +70,7 @@
       .catch(() => {});
     if (partyCode) {
       if (!existingSession && savedPartyName()) void joinParty();
-    } else if (code) void submit({ code });
+    } else if (linkCode) void submit({ code: linkCode });
   });
 </script>
 
@@ -91,14 +102,22 @@
 {:else}
   <main class="pair-browser">
     <h1>Pair this browser</h1>
-    <p>Run <code>burrata-daemon pair</code> on the server, then scan the QR code or type the code it prints.</p>
-    <form onsubmit={(event) => { event.preventDefault(); void submit({ code }); }}>
-      <label>
-        Pairing or guest code
-        <input bind:value={code} autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="12" placeholder="ABCD-EFGH" />
-      </label>
-      <button type="submit" disabled={busy || !code.trim()}>Pair</button>
-    </form>
+    <p>Scan the QR code, or type the number shown in Burrata under Share on network, Pair. It pairs as soon as the last digit is in.</p>
+    <label>
+      Pairing code
+      <input
+        value={code}
+        oninput={(event) => typeCode(event.currentTarget)}
+        inputmode="numeric"
+        pattern="[0-9]*"
+        autocomplete="one-time-code"
+        spellcheck="false"
+        maxlength="12"
+        disabled={busy}
+        placeholder="12345678"
+        data-testid="pair-code"
+      />
+    </label>
     {#if guestOpen}
       <p>This server lets anyone on the network join as a guest.</p>
       <button type="button" disabled={busy} onclick={() => submit({ guest: true })}>Continue as guest</button>
@@ -109,6 +128,6 @@
 
 <style>
   .pair-browser { max-width: 28rem; margin: 10vh auto; padding: 1.5rem; display: grid; gap: 1rem; }
-  input { font-size: 1.25rem; letter-spacing: 0.15em; text-transform: uppercase; }
+  input { font-size: 1.5rem; letter-spacing: 0.15em; }
   [data-testid="party-join"] input { text-transform: none; letter-spacing: normal; }
 </style>

@@ -274,7 +274,7 @@ async fn owner_pairing_code_is_single_use_and_expires() {
     assert_eq!(code.len(), 8);
     assert_eq!(invitation["expiresInSeconds"], 300);
     assert_eq!(invitation["singleUse"], true);
-    assert!(invitation["display"].as_str().unwrap().contains('-'));
+    assert!(invitation["display"].as_str().unwrap().contains(' '));
 
     // CSRF: a request without the custom header is refused, and does not burn the code.
     let no_header = w
