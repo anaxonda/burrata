@@ -31,6 +31,22 @@ pub(super) const NAMES: &[&str] = &[
     "remote_playlist_connection_status",
     "resolve_radio_song",
     "migrate_radio_songs",
+    "get_chart",
+    "list_snapshots",
+    "load_snapshot",
+    "read_analysis_cache_record",
+    "write_analysis_cache_record",
+    "get_musicbrainz_recording_credits",
+    "list_track_prefix",
+    "local_ownership",
+    "filter_owned_for_download",
+    "get_release_setup",
+    "complete_release_setup",
+    "set_radio_recognition",
+    "get_radio_history_setting",
+    "set_radio_history_setting",
+    "poll_radio_station",
+    "identify_radio_station",
 ];
 
 const MAX_ROWS: usize = 200;
@@ -255,6 +271,204 @@ async fn run(ctx: &ServiceCtx, name: &str, a: Value) -> Result<Value, CommandErr
             autotag(ctx)?
                 .save_settings(enabled, fallback)
                 .map_err(failed)
+        }
+        "local_ownership" | "filter_owned_for_download" => {
+            let items = serde_json::from_value(a.get("items").cloned().unwrap_or(Value::Null))
+                .map_err(|_| invalid("items must be ownership items"))?;
+            let store = ctx.store.clone();
+            let out = if name == "local_ownership" {
+                json!(crate::ownership::resolve(store, items)
+                    .await
+                    .map_err(failed)?)
+            } else {
+                json!(crate::ownership::filter_owned_for_download(store, items)
+                    .await
+                    .map_err(failed)?)
+            };
+            Ok(out)
+        }
+        "get_release_setup" => {
+            let store = ctx.store.clone();
+            Ok(blocking(move || ui_gaps::release_setup_base(&store)).await?)
+        }
+        "complete_release_setup" => {
+            let enabled = a
+                .get("radioRecognition")
+                .and_then(Value::as_bool)
+                .ok_or_else(|| invalid("radioRecognition must be a boolean"))?;
+            let store = ctx.store.clone();
+            blocking(move || ui_gaps::complete_release_setup(&store, enabled)).await?;
+            Ok(Value::Null)
+        }
+        "set_radio_recognition" => {
+            let enabled = a
+                .get("enabled")
+                .and_then(Value::as_bool)
+                .ok_or_else(|| invalid("enabled must be a boolean"))?;
+            let store = ctx.store.clone();
+            blocking(move || ui_gaps::set_radio_recognition(&store, enabled)).await?;
+            Ok(Value::Null)
+        }
+        "get_radio_history_setting" => {
+            let store = ctx.store.clone();
+            Ok(json!(
+                blocking(
+                    move || burrata_engine::playback_history::include_radio_songs_in_history(
+                        &store
+                    )
+                )
+                .await?
+            ))
+        }
+        "set_radio_history_setting" => {
+            let enabled = a
+                .get("enabled")
+                .and_then(Value::as_bool)
+                .ok_or_else(|| invalid("enabled must be a boolean"))?;
+            let store = ctx.store.clone();
+            blocking(move || {
+                burrata_engine::playback_history::set_include_radio_songs_in_history(
+                    &store, enabled,
+                )
+            })
+            .await?;
+            Ok(Value::Null)
+        }
+        "poll_radio_station" => {
+            let station_id = str_arg(&a, "stationId", 120)?;
+            let recognize = a.get("recognize").and_then(Value::as_bool).unwrap_or(false);
+            let enabled = ctx
+                .store
+                .get_json_preference("radioRecognitionEnabled.v1")
+                .map_err(failed)?
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true);
+            let metadata = burrata_providers::radio::poll_radio_station(
+                station_id,
+                recognize && enabled,
+                &ctx.store,
+            )
+            .await
+            .map_err(failed)?;
+            Ok(json!(metadata))
+        }
+        "identify_radio_station" => {
+            let station_id = str_arg(&a, "stationId", 120)?;
+            let metadata = burrata_providers::radio::identify_radio_station(station_id, &ctx.store)
+                .await
+                .map_err(failed)?;
+            Ok(json!(metadata))
+        }
+        "get_chart" => {
+            let provider = str_arg(&a, "providerId", 80)?;
+            let url = str_arg(&a, "url", 2000)?;
+            let refresh = a.get("refresh").and_then(Value::as_bool) == Some(true);
+            let chart = ui_gaps::get_chart(&ctx.store, &provider, &url, refresh)
+                .await
+                .map_err(failed)?;
+            Ok(json!(chart))
+        }
+        "list_snapshots" => {
+            let (store, provider, url) = (
+                ctx.store.clone(),
+                str_arg(&a, "providerId", 80)?,
+                str_arg(&a, "url", 2000)?,
+            );
+            Ok(json!(
+                blocking(move || store.list_snapshots(&provider, &url)).await?
+            ))
+        }
+        "load_snapshot" => {
+            let (store, id) = (ctx.store.clone(), str_arg(&a, "id", 200)?);
+            Ok(json!(blocking(move || store.load_snapshot(&id)).await?))
+        }
+        "read_analysis_cache_record" => {
+            let (store, namespace, key) = (
+                ctx.store.clone(),
+                str_arg(&a, "namespace", 100)?,
+                str_arg(&a, "key", 200)?,
+            );
+            Ok(json!(
+                blocking(move || store.read_analysis_cache_record(&namespace, &key)).await?
+            ))
+        }
+        "write_analysis_cache_record" => {
+            let (store, namespace, key) = (
+                ctx.store.clone(),
+                str_arg(&a, "namespace", 100)?,
+                str_arg(&a, "key", 200)?,
+            );
+            let payload = a
+                .get("payload")
+                .cloned()
+                .ok_or_else(|| invalid("payload is required"))?;
+            let recording = optional_str_arg(&a, "recordingId", 300)?;
+            blocking(move || {
+                store.write_analysis_cache_record(&namespace, &key, &payload, recording.as_deref())
+            })
+            .await?;
+            Ok(Value::Null)
+        }
+        "get_musicbrainz_recording_credits" => {
+            let id = str_arg(&a, "recordingId", 100)?;
+            ctx.artists
+                .musicbrainz_recording_credits(&id)
+                .await
+                .map_err(failed)
+        }
+        "list_track_prefix" => {
+            let store = ctx.store.clone();
+            let view = str_arg(&a, "view", 40)?;
+            let collection = optional_str_arg(&a, "collectionId", 200)?;
+            let limit = usize_arg(&a, "limit", 50)?.unwrap_or(50).min(MAX_ROWS);
+            let text = |k: &str| optional_str_arg(&a, k, 200);
+            let (query, sort, direction, availability, provider, added) = (
+                text("query")?,
+                text("sortField")?,
+                text("direction")?,
+                text("availability")?,
+                text("provider")?,
+                text("addedFrom")?,
+            );
+            let min = a
+                .get("minDurationSeconds")
+                .and_then(Value::as_u64)
+                .map(|v| v as u32);
+            let max = a
+                .get("maxDurationSeconds")
+                .and_then(Value::as_u64)
+                .map(|v| v as u32);
+            let has_note = a.get("hasNote").and_then(Value::as_bool).unwrap_or(false);
+            let (rows, total) = blocking(move || {
+                store.list_track_prefix_filtered(
+                    if view == "collections" {
+                        "collection"
+                    } else {
+                        &view
+                    },
+                    collection.as_deref(),
+                    limit,
+                    query.as_deref(),
+                    sort.as_deref(),
+                    direction.as_deref(),
+                    min,
+                    max,
+                    availability.as_deref(),
+                    provider.as_deref(),
+                    added.as_deref(),
+                    has_note,
+                )
+            })
+            .await?;
+            let rows = rows
+                .into_iter()
+                .map(|t| {
+                    let mut row = json!(t);
+                    strip_native_playback_fields(&mut row);
+                    row
+                })
+                .collect::<Vec<_>>();
+            Ok(json!({"rows": rows, "total": total, "limit": limit}))
         }
         "migrate_radio_songs" => {
             let _guard = ctx.mutations.lock().await;

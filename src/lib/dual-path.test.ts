@@ -47,6 +47,24 @@ describe("compareFlow", () => {
   });
 });
 
+describe("flow: radio recognition on a phone", () => {
+  it("reaches the shared tools with the station and the setting intact", () => {
+    const flow: Array<[string, Record<string, unknown>]> = [
+      ["get_release_setup", {}],
+      ["set_radio_recognition", { enabled: true }],
+      ["get_radio_history_setting", {}],
+      ["set_radio_history_setting", { enabled: false }],
+      ["poll_radio_station", { stationId: "mansionnet", recognize: true }],
+      ["identify_radio_station", { stationId: "mansionnet", captureId: "c1c1c1c1-c1c1-4c1c-81c1-c1c1c1c1c1c1" }],
+    ];
+    const result = compareFlow(flow, new Set());
+    expect(result.unsupported).toEqual([]);
+    expect(result.lossy).toEqual([]);
+    expect(httpRequest("poll_radio_station", { stationId: "mansionnet", recognize: true })?.args).toEqual({ stationId: "mansionnet", recognize: true });
+    expect(httpRequest("set_radio_recognition", { enabled: false })?.args).toEqual({ enabled: false });
+  });
+});
+
 /** The requests in `ui-requests.json` (shared with the Rust service test) reach the tool unchanged, for every track kind. */
 type Case = { tool: string; perTrack: boolean; args: Record<string, unknown> };
 const expand = (value: unknown, track: unknown): unknown => {

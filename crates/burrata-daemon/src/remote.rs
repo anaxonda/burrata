@@ -215,6 +215,19 @@ struct Pending {
 /// Any read tool not named here is allowed, so new read tools need a decision:
 /// the `guest_policy` test pins the resulting allowed set.
 pub const GUEST_DENIED_READ: &[&str] = &[
+    "search_remote_playlists",
+    "get_release_setup",
+    "get_radio_history_setting",
+    "poll_radio_station",
+    "identify_radio_station",
+    "local_ownership",
+    "filter_owned_for_download",
+    "list_track_prefix",
+    "get_musicbrainz_recording_credits",
+    "read_analysis_cache_record",
+    "load_snapshot",
+    "list_snapshots",
+    "get_chart",
     "cancel_slskd_search",
     "capture_main_ui",
     "check_dependencies",

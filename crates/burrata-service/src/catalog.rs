@@ -85,7 +85,7 @@ mod tests {
     #[test]
     fn bundled_catalog_loads_with_unique_names() {
         let registry = load().unwrap();
-        assert_eq!(registry.len(), 388);
+        assert_eq!(registry.len(), 404);
         assert!(std::ptr::eq(registry_ref(), registry_ref()));
     }
 
@@ -99,8 +99,8 @@ mod tests {
         for spec in registry().list() {
             *counts.entry(spec.scope.as_str()).or_default() += 1;
         }
-        assert_eq!(counts["read"], 199);
-        assert_eq!(counts["control"], 110);
+        assert_eq!(counts["read"], 211);
+        assert_eq!(counts["control"], 114);
         assert_eq!(counts["manage"], 79);
     }
 

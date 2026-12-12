@@ -208,3 +208,64 @@ pub async fn save_library_album(
     .await
     .map_err(|e| e.to_string())?
 }
+
+/// The chart for a provider page: the stored snapshot when it is under six hours old and `refresh` is
+/// false, otherwise a fresh fetch that is stored; a failed fetch falls back to the stored snapshot marked stale.
+pub async fn get_chart(
+    store: &Store,
+    provider_id: &str,
+    url: &str,
+    refresh: bool,
+) -> Result<burrata_core::models::Chart, String> {
+    let adapter = burrata_providers::providers::provider(provider_id)?;
+    let cached = store.latest_snapshot(provider_id, url)?;
+    if !refresh {
+        if let Some(c) = &cached {
+            if chrono::DateTime::parse_from_rfc3339(&c.fetched_at)
+                .is_ok_and(|t| chrono::Utc::now().signed_duration_since(t).num_hours() < 6)
+            {
+                return store.load_snapshot(&c.id);
+            }
+        }
+    }
+    match adapter.get_chart(url).await {
+        Ok(chart) => store.save_chart(&chart),
+        Err(e) => match cached {
+            Some(c) => {
+                let mut c = store.load_snapshot(&c.id)?;
+                c.stale = true;
+                c.warning = Some(format!("Showing cached chart: {e}"));
+                Ok(c)
+            }
+            None => Err(e),
+        },
+    }
+}
+
+/// Whether the SongRec recognizer program can be found for radio and download recognition.
+pub fn recognizer_available() -> bool {
+    ["songrec", "SongRec"]
+        .iter()
+        .any(|name| burrata_providers::tools::executable(name, name).is_file())
+}
+
+/// The setup facts every client can show: the radio recognition and history settings, the setup flag
+/// and whether the recognizer is installed on the device that runs recognition. Host paths and
+/// integration details stay with the desktop's own additions.
+pub fn release_setup_base(store: &Store) -> Result<serde_json::Value, String> {
+    Ok(serde_json::json!({
+        "minimumProfileReader": store.minimum_profile_reader()?,
+        "setupComplete": store.get_json_preference("releaseSetupComplete.v1")?.unwrap_or(serde_json::json!(false)),
+        "radioRecognition": store.get_json_preference("radioRecognitionEnabled.v1")?.unwrap_or(serde_json::json!(true)),
+        "recognizerAvailable": recognizer_available(),
+    }))
+}
+
+pub fn set_radio_recognition(store: &Store, enabled: bool) -> Result<(), String> {
+    store.set_json_preference("radioRecognitionEnabled.v1", &serde_json::json!(enabled))
+}
+
+pub fn complete_release_setup(store: &Store, radio_recognition: bool) -> Result<(), String> {
+    set_radio_recognition(store, radio_recognition)?;
+    store.set_json_preference("releaseSetupComplete.v1", &serde_json::json!(true))
+}

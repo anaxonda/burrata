@@ -9328,7 +9328,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     else if (desktop()) playbackControlsOwned = true;
     const deferred = (task: () => void) => afterStartup(() => { if (!disposed) task(); });
     if (playingTrack) void cacheCover(playingTrack);
-    if (desktop() && supports("get_release_setup")) deferred(() => {
+    if (desktop() && !capabilities().webPlayback && supports("get_release_setup")) deferred(() => {
       void call<{ setupComplete: boolean; musicDirectory?: string | null }>("get_release_setup").then(status => {
         const musicDirectory = status?.musicDirectory === undefined ? settings.musicDirectory : status.musicDirectory;
         if (!disposed && status && !status.setupComplete && !musicDirectory) showReleaseSetup = true;
