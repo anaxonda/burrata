@@ -1094,6 +1094,8 @@ struct State {
     station: Option<RadioStation>,
     steady_http_stream: bool,
     radio_now: Value,
+    radio_last_report: Option<Instant>,
+    radio_hidden: Value,
     /// Occurrence whose cover lookup was already started (once per song).
     radio_art_lookup: Option<String>,
     radio_history: Vec<Value>,
@@ -1214,6 +1216,8 @@ impl Default for State {
             station: None,
             steady_http_stream: false,
             radio_now: Value::Null,
+            radio_last_report: None,
+            radio_hidden: Value::Null,
             radio_art_lookup: None,
             radio_history: vec![],
             radio_queue_history: vec![],
@@ -4571,7 +4575,7 @@ impl PlaybackService {
                             s.position = 0.;
                             s.duration = 0.;
                             s.station = None;
-                            s.radio_now = Value::Null;
+                            clear_radio_display(s);
                             s.radio_history.clear();
                             s.candidate = None;
                             s.quality = json!({});
@@ -5323,7 +5327,7 @@ impl PlaybackService {
                 s.quality = json!({});
             }
             s.station = None;
-            s.radio_now = Value::Null;
+            clear_radio_display(&mut s);
             s.radio_history.clear();
             if !resume {
                 s.radio_queue_history.clear();
@@ -5686,7 +5690,8 @@ impl PlaybackService {
                         // A YouTube row that still lacks its artist or album is
                         // looked up in the catalogs later, at low priority.
                         if let Some(queued) = s.queue.get(s.index) {
-                            if queued.id == track.id
+                            if autoplay_metadata_candidate.is_none()
+                                && queued.id == track.id
                                 && burrata_providers::youtube_enrichment::needs_enrichment(queued)
                             {
                                 burrata_providers::youtube_enrichment_runner::request(&queued.id);
@@ -7727,7 +7732,9 @@ impl PlaybackService {
             }
         }
         if let Some(queued) = s.queue.get(s.index) {
-            if burrata_providers::youtube_enrichment::needs_enrichment(queued) {
+            if filled_candidate.is_none()
+                && burrata_providers::youtube_enrichment::needs_enrichment(queued)
+            {
                 burrata_providers::youtube_enrichment_runner::request(&queued.id);
             }
         }
@@ -7949,12 +7956,16 @@ impl PlaybackService {
             station: event_station,
             metadata,
             history,
+            poll_failed,
         } = event;
         let mut s = self.inner.state.lock().unwrap();
         if s.generation != generation || s.station.is_none() {
             return;
         }
         let station = s.station.as_ref().unwrap_or(&event_station).clone();
+        if station.id != event_station.id {
+            return;
+        }
         let session = s.session.clone();
         let occurrence_id = {
             let state: &mut State = &mut s;
@@ -7967,10 +7978,14 @@ impl PlaybackService {
                 metadata.as_ref(),
             )
         };
-        s.radio_now = metadata
-            .as_ref()
-            .map(|m| radio_now_for_event(&s.radio_now, &station, m, occurrence_id.as_deref()))
-            .unwrap_or(Value::Null);
+        update_radio_display(
+            &mut s,
+            &station,
+            metadata.as_ref(),
+            occurrence_id.as_deref(),
+            poll_failed,
+            Instant::now(),
+        );
         s.radio_history = history;
         s.revision += 1;
         let lookup = radio_song_artwork_lookup_target(&mut s);
@@ -8171,6 +8186,7 @@ impl PlaybackService {
             generation,
             station: station.clone(),
             metadata: metadata.clone(),
+            poll_failed: false,
             history,
         });
         Ok(burrata_providers::radio::RadioMetadata {
@@ -8805,14 +8821,7 @@ fn update_radio_queue_occurrence(
     let Some(metadata) = metadata.filter(|item| !item.title.trim().is_empty()) else {
         return current_occurrence_id.clone();
     };
-    let normalize = |value: &str| {
-        value
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ")
-            .to_lowercase()
-    };
-    let identity = (normalize(&metadata.artist), normalize(&metadata.title));
+    let identity = (radio_name(&metadata.artist), radio_name(&metadata.title));
     if current_identity.as_ref() == Some(&identity) {
         return current_occurrence_id.clone();
     }
@@ -8836,6 +8845,51 @@ fn update_radio_queue_occurrence(
     *current_occurrence_id = Some(occurrence_id.clone());
     Some(occurrence_id)
 }
+fn clear_radio_display(state: &mut State) {
+    state.radio_now = Value::Null;
+    state.radio_hidden = Value::Null;
+    state.radio_last_report = None;
+    state.radio_art_lookup = None;
+}
+
+// Bridge one failed 30-second poll. After that keep just the last airing
+// off-screen so a confirmed repeat can recover its enrichment.
+fn update_radio_display(
+    state: &mut State,
+    station: &RadioStation,
+    metadata: Option<&burrata_providers::radio::RadioTrackMetadata>,
+    occurrence: Option<&str>,
+    poll_failed: bool,
+    now: Instant,
+) {
+    if let Some(song) = metadata {
+        let previous = if state.radio_now.is_null() {
+            &state.radio_hidden
+        } else {
+            &state.radio_now
+        };
+        state.radio_now = radio_now_for_event(previous, station, song, occurrence);
+        state.radio_hidden = Value::Null;
+        state.radio_last_report = Some(now);
+    } else if !poll_failed {
+        clear_radio_display(state);
+    } else if !state.radio_now.is_null()
+        && state
+            .radio_last_report
+            .is_none_or(|last| now.duration_since(last) > Duration::from_secs(45))
+    {
+        state.radio_hidden = state.radio_now.take();
+    }
+}
+
+fn radio_name(value: &str) -> String {
+    value
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
 /// Starts at most one cover lookup per song occurrence, only for generic
 /// stations (Radio Paradise supplies its own covers) whose song has no cover.
 fn radio_song_artwork_lookup_target(state: &mut State) -> Option<(String, String, String)> {
@@ -8878,16 +8932,21 @@ fn apply_looked_up_radio_artwork(
     let Some(station) = state.station.clone() else {
         return false;
     };
+    let current = if state.radio_now.is_null() {
+        &mut state.radio_hidden
+    } else {
+        &mut state.radio_now
+    };
     if state.generation != generation
         || !url.starts_with("https://")
-        || state.radio_now["occurrenceId"].as_str() != Some(occurrence)
-        || state.radio_now["artist"].as_str() != Some(artist)
-        || state.radio_now["title"].as_str() != Some(title)
+        || current["occurrenceId"].as_str() != Some(occurrence)
+        || current["artist"].as_str().map(radio_name) != Some(radio_name(artist))
+        || current["title"].as_str().map(radio_name) != Some(radio_name(title))
     {
         return false;
     }
     let Ok(mut metadata) = serde_json::from_value::<burrata_providers::radio::RadioTrackMetadata>(
-        state.radio_now["metadata"].clone(),
+        current["metadata"].clone(),
     ) else {
         return false;
     };
@@ -8901,8 +8960,8 @@ fn apply_looked_up_radio_artwork(
     metadata.artwork_url = Some(url.to_owned());
     let mut now = radio_now_playing_snapshot_value(&station, &metadata);
     now["occurrenceId"] = json!(occurrence);
-    state.radio_now = now;
-    true
+    *current = now;
+    !state.radio_now.is_null()
 }
 /// Build the next `radio_now`. A repeated station event for the song that is
 /// already showing must not discard richer data (cover, album, identifiers)
@@ -8913,7 +8972,9 @@ fn radio_now_for_event(
     metadata: &burrata_providers::radio::RadioTrackMetadata,
     occurrence_id: Option<&str>,
 ) -> Value {
-    let merged = if same_radio_song(previous, metadata) {
+    let merged = if previous["occurrenceId"].as_str() == occurrence_id
+        && same_radio_song(previous, metadata)
+    {
         serde_json::from_value::<burrata_providers::radio::RadioTrackMetadata>(
             previous["metadata"].clone(),
         )
@@ -8964,20 +9025,13 @@ fn same_radio_song(
     identified: &burrata_providers::radio::RadioTrackMetadata,
 ) -> bool {
     let metadata = &current["metadata"];
-    let normalize = |value: &str| {
-        value
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ")
-            .to_lowercase()
-    };
     metadata["stationId"].as_str() == Some(identified.station_id.as_str())
         && current["artist"]
             .as_str()
-            .is_some_and(|artist| normalize(artist) == normalize(&identified.artist))
+            .is_some_and(|artist| radio_name(artist) == radio_name(&identified.artist))
         && current["title"]
             .as_str()
-            .is_some_and(|title| normalize(title) == normalize(&identified.title))
+            .is_some_and(|title| radio_name(title) == radio_name(&identified.title))
 }
 fn native_identification_matches(
     snapshot: &Value,
@@ -17367,6 +17421,70 @@ mod tests {
         let after = radio_now_for_event(&first, &station, &recognized, Some("occ"));
         assert_eq!(after["metadata"]["artworkUrl"], "https://img.example/c.jpg");
         assert_eq!(after["metadata"]["album"], "The Album");
+    }
+
+    #[test]
+    fn metadata_regression_radio_gap_preserves_only_the_current_airing() {
+        let station = radio_test_station();
+        let mut state = State::default();
+        state.station = Some(station.clone());
+        let generation = state.generation;
+        let start = Instant::now();
+        let song = radio_test_metadata("The Perfect Drug", None);
+        let repeat = radio_test_metadata("THE  Perfect Drug", None);
+        let url = "https://cdn-images.dzcdn.net/c.jpg";
+        update_radio_display(&mut state, &station, Some(&song), Some("a"), false, start);
+        let (id, artist, title) = radio_song_artwork_lookup_target(&mut state).unwrap();
+        update_radio_display(&mut state, &station, Some(&repeat), Some("a"), false, start);
+        assert!(apply_looked_up_radio_artwork(
+            &mut state, generation, &id, &artist, &title, url
+        ));
+        update_radio_display(
+            &mut state,
+            &station,
+            None,
+            Some("a"),
+            true,
+            start + Duration::from_secs(30),
+        );
+        assert_eq!(state.radio_now["track"]["artworkUrl"], url);
+        update_radio_display(
+            &mut state,
+            &station,
+            None,
+            Some("a"),
+            true,
+            start + Duration::from_secs(60),
+        );
+        assert!(state.radio_now.is_null());
+        update_radio_display(
+            &mut state,
+            &station,
+            Some(&song),
+            Some("a"),
+            false,
+            start + Duration::from_secs(90),
+        );
+        assert_eq!(state.radio_now["track"]["artworkUrl"], url);
+        assert!(radio_song_artwork_lookup_target(&mut state).is_none());
+        update_radio_display(
+            &mut state,
+            &station,
+            None,
+            Some("a"),
+            false,
+            start + Duration::from_secs(91),
+        );
+        assert!(state.radio_now.is_null());
+        update_radio_display(
+            &mut state,
+            &station,
+            Some(&song),
+            Some("a"),
+            false,
+            start + Duration::from_secs(92),
+        );
+        assert!(radio_song_artwork_lookup_target(&mut state).is_some());
     }
 
     #[test]
