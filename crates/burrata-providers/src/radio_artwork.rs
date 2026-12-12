@@ -36,6 +36,20 @@ pub async fn resolve_station_artwork(
     if let Some(cached) = store.get_provider_cache(CACHE, &key)? {
         return Ok(cached["dataUrl"].as_str().map(str::to_owned));
     }
+    // Stations of one site (the four Radio Paradise mixes) share one logo: reuse a successful lookup instead
+    // of fetching the same pages again, which sites answer with throttling.
+    let site_key = station
+        .homepage_url
+        .as_deref()
+        .map(|homepage| stable_url_hash(&json!(["site", homepage]).to_string()));
+    if let Some(site_key) = &site_key {
+        if let Some(shared) = store
+            .get_provider_cache(CACHE, site_key)?
+            .and_then(|cached| cached["dataUrl"].as_str().map(str::to_owned))
+        {
+            return Ok(Some(shared));
+        }
+    }
     static LIMIT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
     // Wait for a turn before the time budget starts: a lookup that queued behind others must not time out
     // (and cache a failure) without ever having tried.
@@ -90,6 +104,9 @@ pub async fn resolve_station_artwork(
         &json!({"dataUrl":data}),
         if data.is_some() { 7 * 86400 } else { 600 },
     );
+    if let (Some(site_key), Some(_)) = (&site_key, &data) {
+        let _ = store.set_provider_cache(CACHE, site_key, &json!({"dataUrl":data}), 7 * 86400);
+    }
     Ok(data)
 }
 
