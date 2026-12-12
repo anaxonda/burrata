@@ -7464,29 +7464,22 @@ async fn remove_unsorted_library_entries(
         .map_err(|e| e.to_string())?
 }
 #[tauri::command]
-fn update_track(
+async fn update_track(
     state: State<'_, AppState>,
     track: Track,
     library_artist_credits: Option<Vec<storage::library::LibraryArtistCredit>>,
 ) -> Result<Track> {
-    if let Some(credits) = library_artist_credits {
-        return state
-            .store
-            .update_library_artist_credits(&track.id, credits);
-    }
-    let updated = state.store.update_track(&track)?;
-    let recording = state.store.recording_id(&updated.id)?;
-    let ids = state
+    service_tool(
+        &state,
+        "update_track",
+        serde_json::json!({"track": track, "libraryArtistCredits": library_artist_credits}),
+    )
+    .await?;
+    // The editor keeps the file path the web copy hides.
+    state
         .store
-        .list_track_files(&updated.id)?
-        .into_iter()
-        .filter(|asset| asset.recording_id == recording && asset.processing != "external-readonly")
-        .map(|asset| asset.id)
-        .collect::<Vec<_>>();
-    if !ids.is_empty() {
-        state.analysis.queue(Some(ids), true)?;
-    }
-    Ok(updated)
+        .get_track(&track.id)?
+        .ok_or_else(|| "Track was not found".to_string())
 }
 #[tauri::command]
 async fn list_collections(state: State<'_, AppState>) -> Result<Vec<Collection>> {

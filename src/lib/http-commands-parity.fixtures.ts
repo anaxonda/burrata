@@ -63,6 +63,7 @@ export const PARITY_UI_REQUESTS: Record<string, Record<string, unknown>> = {
   check_library_files: {},
   clear_playback_diagnostics: {},
   control_download_watch: { id: "w1", action: "pause" },
+  update_track: { track, libraryArtistCredits: null },
   create_backup: { options: { includeMedia: false } },
   get_backup_schedule: {},
   set_backup_schedule: { schedule: { enabled: false, destination: null, interval: "daily", intervalDays: 1, includeMedia: false, retentionDaily: 7, retentionWeekly: 4 } },

@@ -277,6 +277,7 @@ export const PARITY_COMMAND_TOOLS: Readonly<Record<string, ToolMapping>> = Objec
 
   // --- backups (owner): the folder picker and restore stay on the desktop ---
   // The app's own `{options}` form; the server saves to its default backup folder (the picker is desktop-only).
+  update_track: resultOnly("update_track", field("track")),
   create_backup: exact("create_backup"),
   get_backup_schedule: exact("get_backup_schedule"),
   set_backup_schedule: exact("set_backup_schedule"),
@@ -371,7 +372,6 @@ export const DESKTOP_ONLY_BY_REASON: Readonly<Record<string, readonly string[]>>
   ],
   "not done: a registry tool exists but its request or result shape differs from the app command": [ "apply_collection_import",
     "apply_selected_asset_analysis", "apply_selected_stream_analysis", "enqueue_download",
-    "update_track",
   ],
   "not done: no registry tool yet": [ "connect_remote_playlist_provider",
     "disconnect_remote_playlist_provider", "filter_owned_for_download",

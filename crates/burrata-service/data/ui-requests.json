@@ -237,6 +237,14 @@
         "expectedCount": 1
       },
       "expectError": true
+    },
+    "update_track": {
+      "tool": "update_track",
+      "perTrack": true,
+      "args": {
+        "track": "$track",
+        "libraryArtistCredits": null
+      }
     }
   },
   "kinds": {
