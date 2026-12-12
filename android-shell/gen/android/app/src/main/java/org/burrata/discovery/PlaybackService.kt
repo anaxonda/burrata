@@ -58,7 +58,7 @@ class PlaybackService : Service() {
 
   private val poll = object : Runnable {
     override fun run() {
-      try { refresh() } catch (_: Exception) { /* daemon not up yet */ }
+      try { refresh() } catch (e: Exception) { android.util.Log.w("burrata-svc", "refresh failed: ${e.javaClass.simpleName}") }
       handler.postDelayed(this, if (paused) 2000 else 1000)
     }
   }
@@ -116,7 +116,9 @@ class PlaybackService : Service() {
     val f = File(filesDir, "data/automation.json")
     if (!f.isFile) return null
     val j = JSONObject(f.readText())
-    return j.getString("url").trimEnd('/') to j.getString("token")
+    // The discovery file's url carries a path ("/automation"); the API lives at the origin.
+    val u = URL(j.getString("url"))
+    return "${u.protocol}://${u.host}:${u.port}" to j.getString("token")
   }
 
   private fun call(name: String, args: JSONObject = JSONObject()): JSONObject? {
