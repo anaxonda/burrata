@@ -63,6 +63,19 @@ impl Store {
         .map_err(err)
     }
 
+    /// Library paths of every asset recorded with this locator kind (for availability checks outside the lock).
+    pub fn asset_paths_with_locator_kind(&self, kind: &str) -> Result<Vec<String>> {
+        let conn = self.lock_connection()?;
+        let mut stmt = conn
+            .prepare("SELECT a.path FROM local_assets a JOIN asset_locators l ON l.asset_id=a.id WHERE l.kind=?1")
+            .map_err(err)?;
+        let rows = stmt
+            .query_map([kind], |r| r.get::<_, String>(0))
+            .map_err(err)?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(err)
+    }
+
     pub fn delete_asset_locator(&self, asset_id: &str) -> Result<()> {
         let conn = self.lock_connection()?;
         conn.execute("DELETE FROM asset_locators WHERE asset_id=?1", [asset_id])

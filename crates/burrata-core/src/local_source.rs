@@ -129,11 +129,31 @@ pub fn is_file(path: &Path) -> bool {
     path.is_file()
 }
 
-/// Availability for code that holds a database lock: a granted folder's file is assumed present, because
-/// opening it resolves the document through the library store (which would wait for that same lock). The real
-/// open at playback time reports a missing document.
+static MISSING: std::sync::Mutex<Option<std::collections::HashSet<String>>> =
+    std::sync::Mutex::new(None);
+
+/// Record the outcome of a host check of a granted folder's file (done outside any database lock).
+pub fn set_saf_missing(path: &str, missing: bool) {
+    let mut guard = MISSING.lock().unwrap_or_else(|e| e.into_inner());
+    let set = guard.get_or_insert_with(Default::default);
+    if missing {
+        set.insert(path.to_owned());
+    } else {
+        set.remove(path);
+    }
+}
+
+/// Availability for code that holds a database lock. Opening a granted folder's file resolves the document
+/// through the library store (which would wait for that same lock), so this only consults the outcome of the
+/// last host check (`set_saf_missing`, refreshed outside the lock) and never calls the host itself.
 pub fn is_file_without_host(path: &Path) -> bool {
-    is_saf(path) || path.is_file()
+    if is_saf(path) {
+        let guard = MISSING.lock().unwrap_or_else(|e| e.into_inner());
+        return !path
+            .to_str()
+            .is_some_and(|p| guard.as_ref().is_some_and(|set| set.contains(p)));
+    }
+    path.is_file()
 }
 
 #[cfg(test)]
@@ -191,6 +211,10 @@ mod tests {
 
     #[test]
     fn lock_holding_callers_can_check_a_saf_path_without_a_host() {
+        assert!(is_file_without_host(Path::new("saf://folder/a/b.wav")));
+        set_saf_missing("saf://folder/a/b.wav", true);
+        assert!(!is_file_without_host(Path::new("saf://folder/a/b.wav")));
+        set_saf_missing("saf://folder/a/b.wav", false);
         assert!(is_file_without_host(Path::new("saf://folder/a/b.wav")));
         assert!(!is_file_without_host(Path::new("/definitely/not/here.wav")));
     }

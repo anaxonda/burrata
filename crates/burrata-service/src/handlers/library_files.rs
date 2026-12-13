@@ -489,6 +489,11 @@ pub(super) fn call<'a>(
                 let summary = crate::saf_library::import_folder(&ctx.store, host, &folder, limit)
                     .await
                     .map_err(CommandError::failed)?;
+                {
+                    let store = ctx.store.clone();
+                    let _ = blocking(move || Ok(crate::saf_library::refresh_availability(&store)))
+                        .await;
+                }
                 ctx.notify_library();
                 Ok(serde_json::to_value(summary)
                     .map_err(|e| CommandError::failed(e.to_string()))?)

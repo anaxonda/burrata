@@ -103,6 +103,22 @@ impl burrata_core::local_source::LocalSourceOpener for SafOpener {
     }
 }
 
+/// Check every imported granted-folder file through the host, with no database lock held, and record which
+/// ones cannot be opened so lock-holding availability code (the library's missing-file notice) reports them.
+/// Returns how many are missing.
+pub fn refresh_availability(store: &burrata_store::storage::Store) -> usize {
+    let paths = store
+        .asset_paths_with_locator_kind("saf")
+        .unwrap_or_default();
+    let mut missing = 0;
+    for path in paths {
+        let gone = burrata_core::local_source::open(std::path::Path::new(&path)).is_err();
+        burrata_core::local_source::set_saf_missing(&path, gone);
+        missing += usize::from(gone);
+    }
+    missing
+}
+
 /// Result of one import batch.
 #[derive(Debug, Default, PartialEq, Eq, serde::Serialize)]
 pub struct ImportSummary {
@@ -353,6 +369,15 @@ mod tests {
             file.read_exact(&mut four).unwrap();
             assert_eq!(four, [0, 0, 0, 0]);
         }
+        // A document that disappears is reported missing by the host check made outside the database lock.
+        let path = std::path::Path::new("saf://f1/Artist/Album/good.wav");
+        assert_eq!(refresh_availability(&store), 0);
+        assert!(burrata_core::local_source::is_file_without_host(path));
+        std::fs::remove_file(dir.path().join("good.wav")).unwrap();
+        assert_eq!(refresh_availability(&store), 1);
+        assert!(!burrata_core::local_source::is_file_without_host(path));
+        std::fs::write(dir.path().join("good.wav"), wav_bytes()).unwrap();
+        assert_eq!(refresh_availability(&store), 0);
         let again = import_folder(&store, host, &folder, 10).await.unwrap();
         assert_eq!(
             (again.imported, again.already_imported, again.failed),
