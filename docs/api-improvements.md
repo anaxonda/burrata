@@ -12,6 +12,9 @@ Format: `- [area] problem → proposed fix (found by, date)`
 
 ## Open
 
+- [detection] Radio recognition (`identify_radio_station`) and long-recording detection (`detect_playing_track_segment`) are two tools with two capture paths, and the desktop still uses its PCM tap for detection → one `recognize_playing` tool that fetches an excerpt from the playing item's source on every host, then does radio or segment post-processing (see docs/specs/song-recognition.md) (found by claude set-detection, 2026-12-13)
+- [detection] `detect_playing_track_segment` needs the client to pass `position`; a server-side "currently playing on this device" lookup does not exist for web clients → accept the web player's session position server-side (found by claude set-detection, 2026-12-13)
+
 - [party] A delayed party_vote_skip request cannot identify the queue occurrence the guest saw → accept an optional expectedEntryId and reject a vote if playback changed before the request reached the host (found by codex party-fixes, 2026-12-11)
 - [radio] Station history can mask a failed now-playing read in the API → expose a typed station read status alongside history so clients can distinguish failure from an empty tag (found by codex metadata-fixes, 2026-12-11)
 - [enrichment] A recorded miss does not say which catalogs were disconnected or failed → return per-source availability and the next eligible retry time (found by codex metadata-fixes, 2026-12-11)

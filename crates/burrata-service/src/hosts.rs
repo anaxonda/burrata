@@ -338,3 +338,20 @@ pub trait LibraryBackfillHost: Send + Sync {
     /// Ask for the sort-availability backfill to (re)run soon.
     fn request_sort_availability(&self);
 }
+
+/// Reads a short slice of a track's resolved source for the shared track detection.
+///
+/// Browser, phone and headless clients have no native playback tap, so the host decodes
+/// the slice itself with the same resolver, destination policy and ffmpeg limits it uses to
+/// stream the track. Hosts that play through the native engine leave it out.
+pub trait SourceSliceHost: Send + Sync {
+    /// Write `seconds` of audio starting `start` seconds into the track (or its chapter) as a
+    /// WAV at `output`. Returns the chapter's start in the source (0 for a whole track).
+    fn capture_slice<'a>(
+        &'a self,
+        track_id: &'a str,
+        start: f64,
+        seconds: f64,
+        output: &'a std::path::Path,
+    ) -> BoxFuture<'a, Result<f64, String>>;
+}

@@ -683,6 +683,7 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
                 jellyfin: jellyfin.clone(),
             }))
         });
+    let slice_host = Arc::new(stream::SliceHost::default());
     let ctx = ServiceCtx {
         caller: Default::default(),
         store,
@@ -727,6 +728,7 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         local_guard: None,
         server_library,
         library_backfill: None,
+        source_slices: Some(slice_host.clone()),
         device_sync: Some(device_sync.clone()),
     };
     // Remote management enabled on the server (daemon.json `remoteManage` or
@@ -736,6 +738,7 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         enable_manage_permission(&ctx.store)?;
     }
     let service = DaemonService::new(ctx, bus.clone(), &data_dir);
+    slice_host.bind(&service);
     let tokens = discovery::load_or_create_tokens(&data_dir);
     let devices = Arc::new(tokens::TokenStore::open(&data_dir)?);
     device_sync.set_token_minter(Arc::new(sync_peers::OwnerMinter(devices.clone())));

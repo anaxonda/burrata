@@ -122,6 +122,7 @@ export class HttpTransport implements Transport {
     return {
       tauri: false,
       webPlayback: this.playback !== null,
+      browserAudio: this.playback !== null && !this.playback.usesDaemonPlayback,
       fileDialogs: false,
       fileDrop: false,
       assetUrls: true,

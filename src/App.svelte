@@ -1892,7 +1892,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     lastPlayingTrackDetectionAt=Date.now();
     playingTrackDetectionStatus="Listening for tracks in this recording…";
     try {
-      const result=await call<PlayingTrackDetectionView>("detect_playing_track_segment",{trackId:owner.trackId,generation:owner.generation,seekSerial:owner.seekSerial,captureId});
+      const result=await call<PlayingTrackDetectionView>("detect_playing_track_segment",{trackId:owner.trackId,generation:owner.generation,seekSerial:owner.seekSerial,captureId,...(capabilities().browserAudio?{position:Math.max(0,position)}:{})});
       if(!controller.signal.aborted&&trackDetectionOwnerIsCurrent(owner)){
         playingTrackDetectionView=result;
         playingTrackDetectionStatus=result.observations.length?"":"No tracks detected in that sample yet.";
