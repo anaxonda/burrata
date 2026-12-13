@@ -3275,6 +3275,7 @@ const CACHING_TOOLS: &[&str] = &[
 
 /// Registered read tools without the CacheWrite effect. Unknown tools fail closed.
 const PURE_READ_TOOLS: &[&str] = &[
+    "youtube_upload_dates",
     "check_downloads_page",
     "get_directory_sort_availability",
     "load_browser_import",
