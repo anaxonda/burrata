@@ -5214,10 +5214,20 @@ async fn finalize_download_inner(
         .extension()
         .and_then(|e| e.to_str())
         .is_none_or(|e| !e.eq_ignore_ascii_case(extension));
+    let mut in_place = false;
     let result: Result<LocalAsset, String> = async {
         set_finalize_diagnostic_stage(&mut failure_stage, "finalize_remux");
         if remux {
             transcode(path, &staged, settings, false).await?;
+        } else if path.starts_with(Path::new(&settings.music_directory).join(".burrata-staging"))
+            // Soulseek's recovery copy under transfers/ is proof for the purge; keep it.
+            && !path.starts_with(crate::slskd::transfer_root(&settings.music_directory))
+            && fs::rename(path, &staged).is_ok()
+        {
+            // The source already sits in staging on the library's filesystem and
+            // nothing else needs it: tag it in place instead of keeping two copies.
+            // A crash here costs only a staging file that is downloaded again.
+            in_place = true;
         } else {
             tokio::fs::copy(path, &staged)
                 .await
@@ -5236,7 +5246,11 @@ async fn finalize_download_inner(
             } else {
                 None
             };
-        let cover = optional_artwork_or_embedded_with_source(fetched_cover, &staged, Some(path));
+        let cover = optional_artwork_or_embedded_with_source(
+            fetched_cover,
+            &staged,
+            Some(if in_place { staged.as_path() } else { path }),
+        );
         let p = staged.clone();
         let t = tagged_track.clone();
         set_finalize_diagnostic_stage(&mut failure_stage, "finalize_tag");
@@ -5345,9 +5359,9 @@ fn discard_published_source_copy(
     if !hash_file(Path::new(&asset.path)).is_ok_and(|h| h == asset.hash) {
         return;
     }
-    if fs::remove_file(source).is_ok() {
-        let _ = fs::remove_dir(dir);
-    }
+    // The source may already be gone (tagged in place); then only the folder is left.
+    let _ = fs::remove_file(source);
+    let _ = fs::remove_dir(dir);
 }
 
 /// Extract one selected chapter into a temporary audio file. The input is the
@@ -8445,6 +8459,103 @@ mod tests {
         .await;
         assert_eq!(forced_blank.bpm, None);
         assert_eq!(forced_blank.key.as_deref(), Some(""));
+    }
+
+    #[tokio::test]
+    async fn staged_download_is_tagged_in_place_and_leaves_no_copies() {
+        use super::*;
+        if std::process::Command::new("ffmpeg")
+            .arg("-version")
+            .output()
+            .is_err()
+        {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let music = dir.path().join("Music");
+        let settings = Settings {
+            music_directory: music.to_string_lossy().into_owned(),
+            download_layout: crate::models::DownloadLayout::ArtistAlbum,
+            ..Settings::default()
+        };
+        let job = "job-in-place";
+        let stage = staging(&settings, job).unwrap();
+        let make = |name: &str| {
+            let path = stage.join(name);
+            let out = std::process::Command::new("ffmpeg")
+                .args([
+                    "-nostdin",
+                    "-v",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "sine=frequency=440:duration=2",
+                    "-c:a",
+                    "flac",
+                    "-y",
+                ])
+                .arg(&path)
+                .output()
+                .unwrap();
+            assert!(out.status.success());
+            path
+        };
+        let track = Track {
+            id: "t".into(),
+            provider: "youtube".into(),
+            provider_id: "t".into(),
+            artist: "Artist".into(),
+            title: "Title".into(),
+            ..Track::default()
+        };
+        let mut candidate = Candidate {
+            id: "youtube:t".into(),
+            provider: "youtube".into(),
+            title: "Title".into(),
+            url: "https://example.invalid/t".into(),
+            ..Candidate::default()
+        };
+        let files_in =
+            |dir: &Path| -> usize { fs::read_dir(dir).map(|d| d.flatten().count()).unwrap_or(0) };
+        // Failure before tagging: the library is untouched and no tagged copy is left.
+        let source = make("source.flac");
+        candidate.duration_seconds = Some(600.0);
+        let failed = finalize_download(
+            &source,
+            &track,
+            &candidate,
+            &settings,
+            "source",
+            job,
+            &crate::test_support::stub_key_analyzer(),
+        )
+        .await;
+        assert!(failed.is_err());
+        assert!(
+            source.exists(),
+            "a refused download keeps its source for retry"
+        );
+        assert_eq!(files_in(&stage), 1);
+        // Success: the source itself is tagged and published, nothing stays in staging.
+        candidate.duration_seconds = None;
+        let asset = finalize_download(
+            &source,
+            &track,
+            &candidate,
+            &settings,
+            "source",
+            job,
+            &crate::test_support::stub_key_analyzer(),
+        )
+        .await
+        .unwrap();
+        assert!(Path::new(&asset.path).is_file());
+        assert!(!source.exists());
+        // The publication journal stays until the job commit acknowledges it.
+        acknowledge_publication(&settings, job).unwrap();
+        assert_eq!(files_in(&stage), 0, "no source or tagged copy remains");
+        assert_eq!(hash_file(Path::new(&asset.path)).unwrap(), asset.hash);
     }
 
     #[tokio::test]
