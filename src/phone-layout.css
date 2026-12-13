@@ -647,7 +647,8 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
    edge still lands on the button. Does not touch the tab bar, the Library section switcher or the play button. */
 .app-shell.phone > main > header .navigation-controls button,
 .app-shell.phone > main > header > button[aria-label="Page options"],
-.app-shell.phone > main > header :is(.phone-tools-open, .phone-search-open),
+.app-shell.phone > main > header .phone-search-open,
+.app-shell.phone > main > header .phone-tools-open,
 .app-shell.phone .track-list-viewport li .row-actions button {
   background: transparent; border-color: transparent; box-shadow: none;
 }
