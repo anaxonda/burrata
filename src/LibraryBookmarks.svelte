@@ -185,7 +185,7 @@
 <style>
   .library-bookmarks{display:flex;flex-direction:column;gap:.75rem;min-width:0}
   .controls{display:flex;flex-wrap:wrap;align-items:center;gap:.5rem}
-  .controls input{min-width:160px;flex:0 1 360px}
+  .controls :global(.list-filter input){min-width:160px;flex:0 1 360px}
   .controls small{color:var(--muted)}
   .bookmark-groups,.bookmark-group ul,.bookmark-flat{list-style:none;margin:0;padding:0;min-width:0}
   .bookmark-groups{display:flex;flex-direction:column;gap:.35rem}
