@@ -404,7 +404,10 @@ pub(super) fn call<'a>(
                     .store
                     .list_track_files(&track_id)
                     .map_err(CommandError::failed)?;
-                serde_json::to_value(files).map_err(|e| CommandError::failed(e.to_string()))?
+                let mut files =
+                    serde_json::to_value(files).map_err(|e| CommandError::failed(e.to_string()))?;
+                crate::tracks::strip_file_fields_for(ctx.caller, &mut files);
+                files
             }
             _ => {
                 return Err(CommandError::new(

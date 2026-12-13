@@ -538,3 +538,100 @@ async fn radio_recognition_settings_round_trip_for_every_client() {
         .is_err());
     h.daemon.shutdown().await;
 }
+
+fn register_local_file(
+    store: &burrata_store::storage::Store,
+    dir: &std::path::Path,
+    name: &str,
+) -> (Track, String) {
+    use burrata_core::models::LocalAsset;
+    let path = dir.join(format!("{name}.flac"));
+    std::fs::write(&path, b"fLaC fixture").unwrap();
+    let path_text = path.to_string_lossy().into_owned();
+    let track = Track {
+        id: format!("local:{name}"),
+        provider: "local".into(),
+        provider_id: name.into(),
+        title: format!("Fixture {name}"),
+        artist: "Fixture Artist".into(),
+        duration_seconds: Some(1.0),
+        local_path: Some(path_text.clone()),
+        asset_id: Some(format!("asset-{name}")),
+        local_availability: "available".into(),
+        artwork_url: Some(format!("file://{path_text}.jpg")),
+        ..Default::default()
+    };
+    store
+        .save_asset(&LocalAsset {
+            id: format!("asset-{name}"),
+            recording_id: String::new(),
+            path: path_text.clone(),
+            hash: format!("hash-{name}"),
+            source_codec: "flac".into(),
+            final_codec: "flac".into(),
+            source_bitrate: None,
+            final_bitrate: None,
+            sample_rate: Some(44_100),
+            channels: Some(2),
+            bit_depth: Some(16),
+            duration_seconds: Some(1.0),
+            size_bytes: None,
+            bitrate_origin: None,
+            processing: "none".into(),
+            track: track.clone(),
+        })
+        .unwrap();
+    (track, path_text)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn host_paths_reach_only_the_desktop_app_scope() {
+    let h = Harness::start().await;
+    let (track, path) = register_local_file(&h.daemon.service.ctx.store, h._dir.path(), "paths");
+    let args = json!({"ids":[track.id.clone()]});
+    let secret = path.trim_end_matches(".flac").to_owned();
+    // Every network caller is stripped: no localPath, no absolute path.
+    for result in [
+        h.full("get_tracks", args.clone()).await.unwrap(),
+        h.read_only("get_tracks", args.clone()).await.unwrap(),
+        h.full("list_tracks", json!({"view":"all"})).await.unwrap(),
+        h.full("list_track_files", json!({"trackId":track.id}))
+            .await
+            .unwrap(),
+    ] {
+        let text = result.to_string();
+        assert!(
+            !text.contains("localPath") && !text.contains(&secret),
+            "{text}"
+        );
+    }
+    assert_eq!(
+        h.daemon.service.ctx.caller,
+        burrata_service::tracks::CallerScope::Remote
+    );
+    // Only the desktop's in-process scope keeps the host path.
+    let mut local = h.daemon.service.ctx.clone();
+    local.caller = burrata_service::tracks::CallerScope::LocalApp;
+    for (tool, call_args) in [
+        ("get_tracks", args.clone()),
+        ("list_tracks", json!({"view":"all"})),
+    ] {
+        let value = burrata_service::handlers::call(&local, tool, call_args.clone())
+            .await
+            .unwrap();
+        let text = value.to_string();
+        assert!(
+            text.contains("localPath") && text.contains(&path),
+            "{tool}: {text}"
+        );
+        assert!(
+            text.contains(&format!("file://{path}.jpg")),
+            "{tool}: {text}"
+        );
+        let remote = burrata_service::handlers::call(&h.daemon.service.ctx, tool, call_args)
+            .await
+            .unwrap();
+        assert!(!remote.to_string().contains(&secret), "{tool}: {remote}");
+    }
+    h.daemon.shutdown().await;
+}

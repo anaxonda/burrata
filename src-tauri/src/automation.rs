@@ -4419,8 +4419,16 @@ impl AutomationService {
     }
 
     /// The Tauri-free services handed to migrated handlers.
+    /// The context for the desktop app's own in-process calls: results may carry host paths.
+    pub(crate) fn service_ctx_local(&self) -> burrata_service::ServiceCtx {
+        let mut ctx = self.service_ctx();
+        ctx.caller = burrata_service::tracks::CallerScope::LocalApp;
+        ctx
+    }
+
     pub(crate) fn service_ctx(&self) -> burrata_service::ServiceCtx {
         burrata_service::ServiceCtx {
+            caller: Default::default(),
             store: self.store.clone(),
             acquisition: self.acquisition.clone(),
             artists: self.artists.clone(),

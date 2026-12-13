@@ -813,20 +813,24 @@ async fn youtube_support_update(
     result
 }
 #[tauri::command]
-async fn youtube_support_rollback(state: State<'_, AppState>) -> Result<serde_json::Value> {
-    service_tool(&state, "rollback_youtube_support", serde_json::json!({})).await
+async fn youtube_support_rollback(
+    state: State<'_, AppState>,
+) -> Result<youtube_support::SupportStatus> {
+    if state
+        .store
+        .list_jobs()?
+        .iter()
+        .any(|j| !matches!(j.state.as_str(), "completed" | "failed" | "cancelled"))
+    {
+        return Err("Finish or cancel active downloads before changing YouTube support".into());
+    }
+    youtube_manager()?.rollback().await
 }
 #[tauri::command]
 async fn youtube_support_diagnose(
-    state: State<'_, AppState>,
     url: Option<String>,
-) -> Result<serde_json::Value> {
-    service_tool(
-        &state,
-        "diagnose_youtube_support",
-        serde_json::json!({"url": url}),
-    )
-    .await
+) -> Result<youtube_support::SupportDiagnosis> {
+    Ok(youtube_manager()?.diagnose_url(url.as_deref()).await)
 }
 
 #[tauri::command]
@@ -1176,13 +1180,11 @@ fn submit_backup_checkpoint(
 async fn estimate_backup(
     state: State<'_, AppState>,
     include_media: bool,
-) -> Result<serde_json::Value> {
-    service_tool(
-        &state,
-        "estimate_backup",
-        serde_json::json!({"includeMedia": include_media}),
-    )
-    .await
+) -> Result<backup_manager::BackupEstimate> {
+    let manager = state.backup_manager.clone();
+    tauri::async_runtime::spawn_blocking(move || manager.estimate(include_media))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -1336,17 +1338,14 @@ async fn review_restored_automatic_work(
 }
 
 #[tauri::command]
-async fn preview_backup_restore(
+fn preview_backup_restore(
     state: State<'_, AppState>,
     preview_id: String,
     options: backup_manager::RestorePreviewOptions,
-) -> Result<serde_json::Value> {
-    service_tool(
-        &state,
-        "preview_backup_restore",
-        serde_json::json!({"previewId": preview_id, "options": options}),
-    )
-    .await
+) -> Result<backup_state::RestoreStateSummary> {
+    state
+        .backup_manager
+        .preview_restore_selection(&preview_id, options)
 }
 
 #[tauri::command]
@@ -4116,13 +4115,11 @@ async fn apply_autotag_review(
     state: State<'_, AppState>,
     asset_id: String,
     field_keys: Option<Vec<String>>,
-) -> Result<serde_json::Value> {
-    service_tool(
-        &state,
-        "apply_autotag_review",
-        serde_json::json!({"assetId": asset_id, "fieldKeys": field_keys}),
-    )
-    .await
+) -> Result<LocalAsset> {
+    state
+        .autotag
+        .apply_review(&asset_id, &field_keys.unwrap_or_default())
+        .await
 }
 
 #[tauri::command]
@@ -4130,13 +4127,11 @@ async fn apply_recognition_review(
     state: State<'_, AppState>,
     asset_id: String,
     field_keys: Vec<String>,
-) -> Result<serde_json::Value> {
-    service_tool(
-        &state,
-        "review_recognition",
-        serde_json::json!({"assetId": asset_id, "fieldKeys": field_keys}),
-    )
-    .await
+) -> Result<LocalAsset> {
+    state
+        .autotag
+        .apply_recognition_review(&asset_id, &field_keys)
+        .await
 }
 
 #[tauri::command]
@@ -7685,7 +7680,7 @@ async fn service_tool(
     tool: &str,
     args: serde_json::Value,
 ) -> Result<serde_json::Value> {
-    burrata_service::handlers::call(&state.automation.service_ctx(), tool, args)
+    burrata_service::handlers::call(&state.automation.service_ctx_local(), tool, args)
         .await
         .map_err(|error| error.message)
 }
@@ -9714,13 +9709,16 @@ async fn import_local_file_inner(
     Ok(track)
 }
 #[tauri::command]
-async fn export_mp3(state: State<'_, AppState>, asset_id: String) -> Result<serde_json::Value> {
-    service_tool(
-        &state,
-        "export_mp3",
-        serde_json::json!({"assetId": asset_id}),
-    )
-    .await
+async fn export_mp3(state: State<'_, AppState>, asset_id: String) -> Result<LocalAsset> {
+    let a = state
+        .store
+        .get_asset_by_id(&asset_id)?
+        .ok_or("Asset not found")?;
+    let _writer_lease = state.store.try_library_write()?;
+    let a = media::export_mp3(&a, &state.store.settings()?).await?;
+    state.store.save_asset(&a)?;
+    media::acknowledge_publication(&state.store.settings()?, &a.id)?;
+    Ok(a)
 }
 #[tauri::command]
 async fn get_playlist_hierarchy(state: State<'_, AppState>) -> Result<serde_json::Value> {

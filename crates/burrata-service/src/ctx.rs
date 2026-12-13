@@ -13,6 +13,8 @@ use std::sync::Arc;
 
 #[derive(Clone)]
 pub struct ServiceCtx {
+    /// Who is calling; decides whether results may carry host paths. Default `Remote`.
+    pub caller: crate::tracks::CallerScope,
     pub store: Arc<Store>,
     pub acquisition: Arc<AcquisitionManager>,
     pub artists: Arc<ArtistService>,
