@@ -397,6 +397,7 @@ export const DESKTOP_ONLY_BY_REASON: Readonly<Record<string, readonly string[]>>
   ],
   "local desktop Jellyfin catalog for linked downloads": ["browse_jellyfin", "refresh_jellyfin"],
   "desktop remote mode plumbing (a browser is already a remote client)": [
+    "call_shared_tool",
     "remote_audio_control", "remote_audio_load", "remote_audio_preload", "remote_events_close", "remote_events_open",
     "remote_download", "remote_forget", "remote_http", "remote_pair", "remote_parse_pairing", "remote_probe_fingerprint",
     "remote_proxy_base", "remote_set_enabled", "remote_status",
