@@ -3341,6 +3341,7 @@ const PURE_READ_TOOLS: &[&str] = &[
     "catalog_search_verified_playback_links",
     "check_dependencies",
     "check_library_files",
+    "preview_orphaned_retag_temps",
     "check_youtube_support_update",
     "count_assets",
     "diagnose_youtube_support",
