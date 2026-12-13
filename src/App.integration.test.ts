@@ -8902,10 +8902,10 @@ describe("saved recording navigation", () => {
     await settle();
     expect(mocks.call).toHaveBeenCalledWith("match_artist_playback_sources", { artistNames: ["Visible Artist"], sourceTracks: [savedTrack] });
     expect(mocks.call.mock.calls.some(([command]) => command === "list_assets")).toBe(false);
-    [...document.querySelectorAll<HTMLButtonElement>('[aria-label="Artist sections"] button')].find(button => button.textContent === "Local")!.click();
+    [...document.querySelectorAll<HTMLButtonElement>('[aria-label="Artist sections"] button')].find(button => button.textContent === "In library")!.click();
     await settle();
     expect(mocks.call).toHaveBeenCalledWith("list_artist_local_assets_page", {
-      names: ["Visible Artist"], limit: 200, offset: 0, query: "", sortField: "sourceOrder", direction: "asc", availability: "all",
+      names: ["Visible Artist"], limit: 200, offset: 0, query: "", sortField: "sourceOrder", direction: "asc", availability: "all", scope: "library", provider: "all",
     });
     expect(document.querySelector("[aria-label=\"Local artist recordings\"]")?.textContent).toContain("Saved Recording");
     expect(mocks.call.mock.calls.some(([command]) => command === "list_assets")).toBe(false);
@@ -8933,7 +8933,7 @@ describe("saved recording navigation", () => {
     expect(mocks.call).toHaveBeenCalledWith("playback_command", {command:expect.objectContaining({action:"play",tracks:expect.arrayContaining([expect.objectContaining({
       id: savedTrack.id, provider: savedTrack.provider, providerId: savedTrack.providerId, localPath: "/music/saved.flac", assetId: "asset-saved",
     })])})});
-    [...document.querySelectorAll<HTMLButtonElement>('[aria-label="Artist sections"] button')].find(button => button.textContent === "Local")!.click();
+    [...document.querySelectorAll<HTMLButtonElement>('[aria-label="Artist sections"] button')].find(button => button.textContent === "In library")!.click();
     await settle();
     const sort = document.querySelector<HTMLSelectElement>('[aria-label="Sort local artist tracks"]')!;
     sort.value = "title"; sort.dispatchEvent(new Event("change", { bubbles: true })); await settle();
@@ -8976,7 +8976,7 @@ describe("saved recording navigation", () => {
     await settle();
     document.querySelector<HTMLButtonElement>(".artist-result")!.click();
     await settle();
-    [...document.querySelectorAll<HTMLButtonElement>('[aria-label="Artist sections"] button')].find(button => button.textContent === "Local")!.click();
+    [...document.querySelectorAll<HTMLButtonElement>('[aria-label="Artist sections"] button')].find(button => button.textContent === "In library")!.click();
     await settle();
     expect(finishStaleInventory).toBeDefined();
 
