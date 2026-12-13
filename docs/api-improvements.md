@@ -154,3 +154,6 @@ Format: `- [area] problem → proposed fix (found by, date)`
 
 - [playlists] `move_playlist_entry` is marked non-idempotent and its description says to retry only with `trackId` or `expectedDigest`; the digest now covers the existing personal copy (never creates one on a dry run or stale retry). get_playlist does not expose occurrence ids, so the order guard still compares track ids only; expose occurrence ids if clients need an identity-exact guard (claude opus 5.5, 2026-12-13)
 - [search] CLI discovery calls (discover_music, search_source, search_tracks) now wait up to 150 s for a reply so a stalled source's 60 s deadline cannot discard the pages the other sources returned (claude opus 5.5, 2026-12-13)
+- [pairing] Typed-number pairing needs a LAN search: `burrata_remote::discover` (SPAKE2 host responder + client), reached
+  through the shared tool `discover_pairing_host` (desktop Tauri command of the same name, Android over the embedded
+  daemon, and the `pairPeer` action internally). Not offered to guests (manage scope). The CLI has no verb for it yet.

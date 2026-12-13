@@ -36,6 +36,9 @@ pub(super) const NAMES: &[&str] = &[
     "start_directory_scan",
     "get_directory_scan",
     "cancel_directory_scan",
+    "start_directory_sort_availability",
+    "get_directory_sort_availability",
+    "cancel_directory_sort_availability",
     "preview_local_folder_import",
     "apply_local_folder_import",
 ];
@@ -615,6 +618,33 @@ pub(super) fn call<'a>(
                 let browser = browser(ctx)?;
                 let scan = browser.cancel_scan(&job_id).map_err(not_found_or_failed)?;
                 scan_json(ctx, &scan)
+            }
+            "start_directory_sort_availability" => {
+                let root_id = str_arg(&a, "rootId", 300)?;
+                let relative = optional_str_arg(&a, "relativePath", 4096)?.unwrap_or_default();
+                let options = DirectoryBrowseOptions {
+                    query: optional_str_arg(&a, "query", 512)?,
+                    duration_min: a.get("durationMin").and_then(Value::as_f64),
+                    duration_max: a.get("durationMax").and_then(Value::as_f64),
+                    ..Default::default()
+                };
+                let browser = browser(ctx)?;
+                let job =
+                    blocking(move || browser.start_sort_availability(&root_id, &relative, options))
+                        .await?;
+                sanitized(ctx, &job)
+            }
+            "get_directory_sort_availability" => {
+                let job_id = str_arg(&a, "jobId", 300)?;
+                let browser = browser(ctx)?;
+                let job = blocking(move || browser.get_sort_availability(&job_id)).await?;
+                sanitized(ctx, &job)
+            }
+            "cancel_directory_sort_availability" => {
+                let job_id = str_arg(&a, "jobId", 300)?;
+                let browser = browser(ctx)?;
+                let job = blocking(move || browser.cancel_sort_availability(&job_id)).await?;
+                sanitized(ctx, &job)
             }
             "preview_local_folder_import" => {
                 let root_id = str_arg(&a, "rootId", 300)?;

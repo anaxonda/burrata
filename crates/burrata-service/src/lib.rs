@@ -31,6 +31,7 @@ pub mod events_http;
 mod frontend;
 pub mod handlers;
 mod hosts;
+pub mod legacy_chapters;
 pub mod local_import;
 pub mod notes;
 pub mod ownership;
@@ -59,9 +60,9 @@ pub use events::{
 };
 pub use frontend::{PlaybackFrontend, SpeakerInfo};
 pub use hosts::{
-    ArtistLinkHost, AutoTagHost, BrowserHost, CollectionImportHost, PlaylistEditHost,
-    PlaylistEnrichmentHost, PlaylistExportHost, ProviderSessionHost, ReleaseDownloadHost, UiBridge,
-    YouTubeSupportHost,
+    ArtistLinkHost, AutoTagHost, BrowserHost, CollectionImportHost, LocalPlaybackGuard,
+    PlaylistEditHost, PlaylistEnrichmentHost, PlaylistExportHost, ProviderSessionHost,
+    ReleaseDownloadHost, UiBridge, YouTubeSupportHost,
 };
 pub use registry::{Registry, RegistryError};
 pub use spec::{CommandSpec, Scope, Surfaces, DEFAULT_TIMEOUT_MS, UI_CONTROL_PREFIX};

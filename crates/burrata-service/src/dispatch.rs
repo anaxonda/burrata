@@ -629,7 +629,9 @@ mod tests {
                 "set_favorites_playlist",
                 "revoke_paired_device",
                 "apply_local_folder_import",
-                "start_device_sync"
+                "start_device_sync",
+                "remove_unsorted_library_entries",
+                "import_onetagger_discogs"
             ]
         );
         let mock = Mock::default();

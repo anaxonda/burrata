@@ -89,6 +89,11 @@ class MainActivity : TauriActivity() {
     webView?.evaluateJavascript("(function(){if(typeof window.__burrataFolderPicked==='function')window.__burrataFolderPicked($quoted);})()", null)
   }
 
+  private fun deliverQr(text: String, error: String) {
+    val result = org.json.JSONObject().put("text", text).put("error", error)
+    webView?.evaluateJavascript("(function(){if(typeof window.__burrataQrScanned==='function')window.__burrataQrScanned($result);})()", null)
+  }
+
   // Remote client mode: the WebView shows another Burrata server's own UI. The certificate is
   // pinned (self-signed servers); a normally trusted certificate never reaches the pin check.
   private var localUrl: String? = null
@@ -198,6 +203,23 @@ class MainActivity : TauriActivity() {
       }
       return ""
     }
+    /** The camera scanner; the text of the QR code goes to window.__burrataQrScanned (empty text: cancelled). */
+    @android.webkit.JavascriptInterface
+    fun scanQr() {
+      if (remoteOrigin != null) return
+      ui.post {
+        try {
+          val options = com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions.Builder()
+            .setBarcodeFormats(com.google.mlkit.vision.barcode.common.Barcode.FORMAT_QR_CODE)
+            .build()
+          com.google.mlkit.vision.codescanner.GmsBarcodeScanning.getClient(this@MainActivity, options).startScan()
+            .addOnSuccessListener { barcode -> deliverQr(barcode.rawValue ?: "", "") }
+            .addOnCanceledListener { deliverQr("", "") }
+            .addOnFailureListener { deliverQr("", "The camera scanner is not available here. Type the number instead.") }
+        } catch (e: Exception) { deliverQr("", "The camera scanner is not available here. Type the number instead.") }
+      }
+    }
+
     @android.webkit.JavascriptInterface
     fun remoteInfo(): String = remoteOrigin ?: ""
     @android.webkit.JavascriptInterface

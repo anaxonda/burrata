@@ -165,6 +165,7 @@ const COMMANDS: &[&str] = &[
     "migrate_native_playback",
     "remote_parse_pairing",
     "remote_probe_fingerprint",
+    "discover_pairing_host",
     "remote_pair",
     "remote_status",
     "remote_set_enabled",
