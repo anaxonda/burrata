@@ -1490,6 +1490,13 @@ impl burrata_service::ArtistLinkHost for AutomationService {
 
 pub(crate) struct PlaylistEdit;
 impl burrata_service::PlaylistEditHost for PlaylistEdit {
+    fn existing_editable_collection(
+        &self,
+        store: &Store,
+        playlist_id: &str,
+    ) -> Result<Option<String>, String> {
+        crate::playlist_sync::existing_editable_collection(store, playlist_id)
+    }
     fn ensure_editable_collection(
         &self,
         store: &Store,

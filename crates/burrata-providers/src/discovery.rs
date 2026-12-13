@@ -85,6 +85,9 @@ struct DiscoveryBufferCursor {
     kinds: Vec<String>,
     #[serde(default)]
     isrc: Option<String>,
+    /// Upload window the buffered rows were fetched under; an older cursor has none.
+    #[serde(default)]
+    uploaded: Option<String>,
     provider_cursor: Option<String>,
     buffered: Vec<DiscoveryResult>,
     /// Old cursors predate partial-result metadata; those pages were complete.
@@ -281,12 +284,24 @@ fn encode_discovery_cursor(cursor: &DiscoveryBufferCursor) -> Result<String, Str
     ))
 }
 
+#[cfg(test)]
 fn decode_discovery_cursor(
     value: &str,
     source_id: &str,
     query: &str,
     kinds: &[String],
     isrc: Option<&str>,
+) -> Result<DiscoveryBufferCursor, String> {
+    decode_discovery_cursor_for(value, source_id, query, kinds, isrc, None)
+}
+
+fn decode_discovery_cursor_for(
+    value: &str,
+    source_id: &str,
+    query: &str,
+    kinds: &[String],
+    isrc: Option<&str>,
+    uploaded: Option<&str>,
 ) -> Result<DiscoveryBufferCursor, String> {
     if value.len() > MAX_DISCOVERY_CURSOR_LENGTH {
         return Err("Discovery cursor is too large".into());
@@ -303,6 +318,7 @@ fn decode_discovery_cursor(
         || cursor.query != query
         || cursor.kinds != kinds
         || cursor.isrc.as_deref() != isrc
+        || cursor.uploaded.as_deref() != uploaded
         || cursor.buffered.len() > 500
     {
         return Err("Discovery cursor does not match this search".into());
@@ -310,13 +326,28 @@ fn decode_discovery_cursor(
     Ok(cursor)
 }
 
+#[cfg(test)]
 fn cap_discovery_page(
+    page: DiscoveryPage,
+    buffered: Vec<DiscoveryResult>,
+    source_id: &str,
+    query: &str,
+    kinds: &[String],
+    isrc: Option<&str>,
+    limit: usize,
+) -> Result<DiscoveryPage, String> {
+    cap_discovery_page_for(page, buffered, source_id, query, kinds, isrc, None, limit)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn cap_discovery_page_for(
     mut page: DiscoveryPage,
     mut buffered: Vec<DiscoveryResult>,
     source_id: &str,
     query: &str,
     kinds: &[String],
     isrc: Option<&str>,
+    uploaded: Option<&str>,
     limit: usize,
 ) -> Result<DiscoveryPage, String> {
     let mut seen_warnings = std::collections::HashSet::new();
@@ -331,6 +362,7 @@ fn cap_discovery_page(
             query: query.into(),
             kinds: kinds.to_vec(),
             isrc: isrc.map(str::to_owned),
+            uploaded: uploaded.map(str::to_owned),
             provider_cursor: page.next_cursor,
             buffered: remainder,
             complete: page.complete,
@@ -959,12 +991,13 @@ impl DiscoveryService {
                 .as_deref()
                 .is_some_and(|cursor| cursor.starts_with("dsb1:"))
         {
-            let state = decode_discovery_cursor(
+            let state = decode_discovery_cursor_for(
                 request.cursor.as_deref().unwrap_or_default(),
                 registered_id,
                 q,
                 &request.kinds,
                 request.isrc.as_deref(),
+                request.uploaded.as_deref(),
             )?;
             request.cursor = state.provider_cursor;
             buffered = state.buffered;
@@ -972,7 +1005,7 @@ impl DiscoveryService {
             prior_progress = state.progress;
             prior_warnings = state.warnings;
             if buffered.len() >= limit || request.cursor.is_none() {
-                return cap_discovery_page(
+                return cap_discovery_page_for(
                     DiscoveryPage {
                         source_id: registered_id.into(),
                         results: Vec::new(),
@@ -986,6 +1019,7 @@ impl DiscoveryService {
                     q,
                     &request.kinds,
                     request.isrc.as_deref(),
+                    request.uploaded.as_deref(),
                     limit,
                 );
             }
@@ -1264,7 +1298,16 @@ impl DiscoveryService {
             }
             "library" => {
                 if kind_ok(&request, "track") {
-                    let (tracks, next) = library_search_page(&self.store, q, page, limit)?;
+                    // SQLite work runs on the blocking pool so a slow scan or a held
+                    // store lock cannot starve sibling sources' timers, and the
+                    // source deadline can still cancel this await.
+                    let store = self.store.clone();
+                    let query = q.to_owned();
+                    let (tracks, next) = tokio::task::spawn_blocking(move || {
+                        library_search_page(&store, &query, page, limit)
+                    })
+                    .await
+                    .map_err(|error| format!("Library search stopped: {error}"))??;
                     out.next_cursor = next;
                     out.results = tracks
                         .into_iter()
@@ -1568,7 +1611,10 @@ impl DiscoveryService {
                         page.tracks
                     }
                     Some(Err(error)) => {
+                        // A failed search must not read as an empty, complete one.
                         out.warnings.push(error);
+                        out.complete = false;
+                        out.progress = Some("Partial results: the YouTube search failed".into());
                         vec![]
                     }
                 };
@@ -1584,8 +1630,12 @@ impl DiscoveryService {
                     if source_id == "youtube" {
                         // A windowed Tracks-only request maps the
                         // server-filtered uploads to playable track rows.
-                        row.kind =
-                            youtube_raw_row_kind(upload_filtered, wants_track, wants_video).into();
+                        row.kind = youtube_raw_row_kind(
+                            upload_filtered,
+                            wants_track,
+                            kind_ok(&request, "video"),
+                        )
+                        .into();
                     } else if kind_ok(&request, "video") && !kind_ok(&request, "track") {
                         row.kind = "video".into();
                     }
@@ -1755,13 +1805,14 @@ impl DiscoveryService {
         if matches!(registered_id, "slskd" | "soulseek") {
             return Ok(out);
         }
-        cap_discovery_page(
+        cap_discovery_page_for(
             out,
             buffered,
             registered_id,
             q,
             &request.kinds,
             request.isrc.as_deref(),
+            request.uploaded.as_deref(),
             limit,
         )
     }
@@ -1873,22 +1924,30 @@ impl DiscoveryService {
         };
         let request_ref = &request;
         let pages = futures_util::future::join_all(sources.iter().map(|source| async move {
-            let (status, error) = match tokio::time::timeout(
-                deadline,
-                async {
-                    // The desktop chart search also uses search_tracks. Keep
-                    // these explicit providers out of default discovery.
-                    if matches!(source.as_str(), "beatport" | "traxsource") && request_ref.kinds == ["track"] {
-                        let tracks = crate::providers::provider(source)?.search_tracks(&request_ref.query).await?;
-                        return Ok(DiscoveryPage {
-                            source_id: source.clone(),
-                            results: tracks.into_iter().take(MAX_PAGE).map(|track| track_result(source,track)).collect(),
-                            next_cursor: None, complete: true, progress: None, warnings: vec![],
-                        });
-                    }
-                    self.search_source(request_ref.clone(), source).await
-                },
-            )
+            let (status, error) = match tokio::time::timeout(deadline, async {
+                // The desktop chart search also uses search_tracks. Keep
+                // these explicit providers out of default discovery.
+                if matches!(source.as_str(), "beatport" | "traxsource")
+                    && request_ref.kinds == ["track"]
+                {
+                    let tracks = crate::providers::provider(source)?
+                        .search_tracks(&request_ref.query)
+                        .await?;
+                    return Ok(DiscoveryPage {
+                        source_id: source.clone(),
+                        results: tracks
+                            .into_iter()
+                            .take(MAX_PAGE)
+                            .map(|track| track_result(source, track))
+                            .collect(),
+                        next_cursor: None,
+                        complete: true,
+                        progress: None,
+                        warnings: vec![],
+                    });
+                }
+                self.search_source(request_ref.clone(), source).await
+            })
             .await
             {
                 Ok(Ok(page)) => return (page, SourceOutcome::Ok),
@@ -2941,6 +3000,7 @@ mod tests {
             query: "query".into(),
             kinds: vec!["video".into()],
             isrc: None,
+            uploaded: None,
             provider_cursor: Some("provider-page-2".into()),
             buffered: (0..20)
                 .map(|index| DiscoveryResult {
@@ -2966,6 +3026,59 @@ mod tests {
                 .unwrap();
         assert_eq!(decoded_buffer.buffered.len(), 20);
         assert!(encoded_buffer.len() <= MAX_DISCOVERY_CURSOR_LENGTH);
+    }
+
+    #[test]
+    fn a_buffered_cursor_is_bound_to_its_upload_window() {
+        let page = |id: &str| DiscoveryPage {
+            source_id: "youtube".into(),
+            results: ["one", "two"]
+                .iter()
+                .map(|n| DiscoveryResult {
+                    id: format!("{id}{n}"),
+                    kind: "track".into(),
+                    source_id: "youtube".into(),
+                    title: (*n).into(),
+                    subtitle: None,
+                    url: None,
+                    artwork_url: None,
+                    track: None,
+                    data: Value::Null,
+                })
+                .collect(),
+            next_cursor: None,
+            complete: true,
+            progress: None,
+            warnings: vec![],
+        };
+        let kinds = vec!["track".into()];
+        let unfiltered =
+            cap_discovery_page_for(page("a"), vec![], "youtube", "q", &kinds, None, None, 1)
+                .unwrap();
+        let cursor = unfiltered.next_cursor.unwrap();
+        // Reusing an unfiltered buffer under an upload window is refused, so old rows cannot slip in.
+        assert!(
+            decode_discovery_cursor_for(&cursor, "youtube", "q", &kinds, None, Some("hour"))
+                .is_err()
+        );
+        assert!(decode_discovery_cursor_for(&cursor, "youtube", "q", &kinds, None, None).is_ok());
+        let windowed = cap_discovery_page_for(
+            page("b"),
+            vec![],
+            "youtube",
+            "q",
+            &kinds,
+            None,
+            Some("week"),
+            1,
+        )
+        .unwrap();
+        let cursor = windowed.next_cursor.unwrap();
+        assert!(decode_discovery_cursor_for(&cursor, "youtube", "q", &kinds, None, None).is_err());
+        assert!(
+            decode_discovery_cursor_for(&cursor, "youtube", "q", &kinds, None, Some("week"))
+                .is_ok()
+        );
     }
 
     #[test]
@@ -3906,6 +4019,21 @@ mod tests {
         assert_eq!(youtube_raw_row_kind(true, true, true), "video");
         assert_eq!(youtube_raw_row_kind(false, true, false), "video");
         assert_eq!(youtube_raw_row_kind(true, false, true), "video");
+        // Tracks plus sets: the set alias must not turn rows into literal videos the final kind check drops.
+        let request = DiscoveryRequest {
+            query: "q".into(),
+            source_ids: vec!["youtube".into()],
+            kinds: vec!["track".into(), "set".into()],
+            cursor: None,
+            limit: Some(5),
+            isrc: None,
+            exact_video_url: false,
+            uploaded: Some("week".into()),
+        };
+        let kind =
+            youtube_raw_row_kind(true, kind_ok(&request, "track"), kind_ok(&request, "video"));
+        assert_eq!(kind, "track");
+        assert!(kind_ok(&request, kind));
     }
 
     #[test]

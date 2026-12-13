@@ -186,6 +186,19 @@ fn words(value: &str) -> Vec<String> {
         .collect()
 }
 
+/// The query's words, without an explicit " - " or " by " separator word.
+fn query_words(query: &str) -> Vec<String> {
+    let lower = query.to_lowercase();
+    for separator in [" - ", " by "] {
+        if let Some(at) = lower.find(separator) {
+            let mut all = words(&lower[..at]);
+            all.extend(words(&lower[at + separator.len()..]));
+            return all;
+        }
+    }
+    words(query)
+}
+
 /// Share of query words found in the candidate text (0.0 to 1.0).
 fn album_relevance(query_words: &[String], title: &str, artist: Option<&str>) -> f64 {
     if query_words.is_empty() {
@@ -202,10 +215,15 @@ fn album_relevance(query_words: &[String], title: &str, artist: Option<&str>) ->
     let coverage = hits as f64 / query_words.len() as f64;
     // An exact artist/title pair (every query word found and no extra title
     // words, so no "Deluxe"/"Tribute" padding) outranks looser coverage.
+    // The artist counts too: "Beyoncé Tribute" is not "Beyoncé".
     let title_words = words(title);
+    let artist_words = artist.map(words).unwrap_or_default();
     let exact = hits == query_words.len()
         && !title_words.is_empty()
-        && title_words.iter().all(|word| query_words.contains(word));
+        && title_words
+            .iter()
+            .chain(artist_words.iter())
+            .all(|word| query_words.contains(word));
     if exact {
         coverage + 1.0
     } else {
@@ -235,7 +253,7 @@ fn refine_album_pages(
             .map(|page| (page.source_id.clone(), 0))
             .collect();
     }
-    let query_words = words(query);
+    let query_words = query_words(query);
     let filter = looks_like_artist_album(query);
     for page in pages.iter_mut() {
         let scores = page
@@ -344,6 +362,26 @@ mod tests {
     }
     fn kinds() -> Vec<String> {
         vec!["album".into()]
+    }
+
+    #[test]
+    fn a_tribute_act_with_the_same_title_does_not_tie_the_original() {
+        for query in ["Beyonce - Deja Vu", "Deja Vu by Beyonce"] {
+            let mut pages = vec![page(
+                "spotify",
+                vec![
+                    album("spotify", "Déjà Vu", "Beyoncé Tribute"),
+                    album("spotify", "Déjà Vu", "Beyoncé"),
+                ],
+                &[],
+            )];
+            refine_album_pages(query, &kinds(), &mut pages);
+            assert_eq!(
+                pages[0].results[0].subtitle.as_deref(),
+                Some("Beyoncé"),
+                "{query}"
+            );
+        }
     }
 
     #[test]

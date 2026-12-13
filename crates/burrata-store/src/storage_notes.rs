@@ -306,6 +306,13 @@ fn prune_orphan_entry_notes(conn: &Connection) -> Result<usize> {
     Ok(removed)
 }
 
+/// True when a non-empty query has nothing left after folding (for example a lone combining accent).
+pub(super) fn folds_to_nothing(query: &str) -> bool {
+    burrata_core::text_fold::search_fold(&query.chars().take(200).collect::<String>())
+        .trim()
+        .is_empty()
+}
+
 pub(super) fn like_pattern(query: &str) -> String {
     let mut pattern = String::from("%");
     for c in burrata_core::text_fold::search_fold(query).chars() {
@@ -538,6 +545,13 @@ impl Store {
         }
         let limit = limit.clamp(1, 1000) as i64;
         let query = query.map(str::trim).filter(|value| !value.is_empty());
+        if query.is_some_and(folds_to_nothing) {
+            // A query of only combining marks would otherwise become `%%` and match every row.
+            return Ok(NotePage {
+                items: Vec::new(),
+                total: 0,
+            });
+        }
         let pattern = query.map(|value| like_pattern(&value.chars().take(200).collect::<String>()));
         let conn = self.lock_connection()?;
         prune_orphan_entry_notes(&conn)?;
@@ -763,6 +777,28 @@ mod tests {
                 .unwrap()
                 .total,
             2
+        );
+    }
+
+    #[test]
+    fn a_combining_mark_only_filter_matches_nothing() {
+        let (_dir, store) = store();
+        store
+            .set_note("artist", "a", "Rosalía", "a body", None)
+            .unwrap();
+        assert_eq!(
+            store
+                .list_notes(None, Some("\u{301}"), 50, 0)
+                .unwrap()
+                .total,
+            0
+        );
+        assert_eq!(
+            store
+                .list_all_track_bookmarks(Some("\u{301}"), 50, 0)
+                .unwrap()
+                .total,
+            0
         );
     }
 

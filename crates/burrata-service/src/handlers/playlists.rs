@@ -259,6 +259,7 @@ pub(super) fn call<'a>(
                     expect,
                     expect_digest,
                     dry_run,
+                    |store, id| edit.existing_editable_collection(store, id),
                     |store, id| edit.ensure_editable_collection(store, id),
                 )
                 .map_err(playlist_error)?;

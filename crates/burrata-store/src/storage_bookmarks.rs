@@ -233,6 +233,12 @@ impl Store {
         let limit = limit.clamp(1, 1000) as i64;
         let offset = offset as i64;
         let query = query.map(str::trim).filter(|value| !value.is_empty());
+        if query.is_some_and(super::storage_notes::folds_to_nothing) {
+            return Ok(TrackBookmarkPage {
+                items: Vec::new(),
+                total: 0,
+            });
+        }
         let pattern = query.map(|value| like_pattern(&value.chars().take(200).collect::<String>()));
         let filter =
             "(?1 IS NULL OR search_fold(name) LIKE ?1 ESCAPE '\\' OR search_fold(note) LIKE ?1 ESCAPE '\\'

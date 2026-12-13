@@ -27,6 +27,22 @@ fn client_info() -> api_version::ClientInfo {
 const NOT_RUNNING: &str = "Burrata is not running or automation is disabled";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 const IO_TIMEOUT: Duration = Duration::from_secs(60);
+/// Discovery waits up to 60 s for a stalled source before answering with the
+/// partial pages, then caches tracks; the client must outlast that.
+const DISCOVERY_IO_TIMEOUT: Duration = Duration::from_secs(150);
+
+/// Tools whose response can legitimately take longer than `IO_TIMEOUT`.
+fn read_timeout_for(body: Option<&Value>) -> Duration {
+    let tool = body
+        .and_then(|b| b.get("tool").or_else(|| b.get("name")))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    if matches!(tool, "discover_music" | "search_source" | "search_tracks") {
+        DISCOVERY_IO_TIMEOUT
+    } else {
+        IO_TIMEOUT
+    }
+}
 const MAX_RESPONSE: usize = 64 * 1024 * 1024;
 
 #[derive(Deserialize)]
@@ -152,6 +168,16 @@ fn parse_remote_endpoint(url: &str, pin: Option<[u8; 32]>) -> Result<Endpoint, S
 enum Conn {
     Plain(TcpStream),
     Tls(Box<rustls::StreamOwned<rustls::ClientConnection, TcpStream>>),
+}
+
+impl Conn {
+    fn set_read_timeout(&self, timeout: Duration) {
+        let tcp = match self {
+            Conn::Plain(s) => s,
+            Conn::Tls(s) => &s.sock,
+        };
+        let _ = tcp.set_read_timeout(Some(timeout));
+    }
 }
 
 impl Read for Conn {
@@ -414,6 +440,7 @@ fn http(
     body: Option<&Value>,
 ) -> Result<(u16, Value), String> {
     let mut stream = connect(ep).map_err(|e| e.message().to_string())?;
+    stream.set_read_timeout(read_timeout_for(body));
     let payload = body.map(|b| b.to_string()).unwrap_or_default();
     let mut req = format!(
         "{method} {}{path} HTTP/1.1\r\nHost: {}:{}\r\nAuthorization: Bearer {token}\r\nAccept: application/json\r\n{}: {}\r\nConnection: close\r\n",
@@ -4333,6 +4360,15 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn discovery_calls_outlast_the_provider_deadline() {
+        let call = |tool: &str| read_timeout_for(Some(&json!({"name": tool, "arguments": {}})));
+        assert!(call("discover_music") > Duration::from_secs(60));
+        assert!(call("search_source") > Duration::from_secs(60));
+        assert_eq!(call("get_playlist"), IO_TIMEOUT);
+        assert_eq!(read_timeout_for(None), IO_TIMEOUT);
+    }
 
     fn s(v: &[&str]) -> Vec<String> {
         v.iter().map(|x| x.to_string()).collect()

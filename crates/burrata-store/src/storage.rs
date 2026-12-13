@@ -5855,7 +5855,11 @@ impl Store {
         // the pool is empty and the reader is the primary connection).
         let (tracks, total) = {
             let conn = self.lock_read_connection()?;
-            self.search_library_page_rows(&conn, terms, limit, offset)?
+            // One read transaction: ranking and the page's rows come from the
+            // same snapshot, so a concurrent rename cannot return a title that
+            // no longer matches the query it was ranked for.
+            let snapshot = conn.unchecked_transaction().map_err(err)?;
+            self.search_library_page_rows(&snapshot, terms, limit, offset)?
         };
         if tracks.is_empty() {
             return Ok((tracks, total));
@@ -6598,6 +6602,47 @@ impl Store {
     /// legacy collection membership populated for older queries.
     pub fn replace_playlist_entries(&self, collection_id: &str, tracks: &[Track]) -> Result<()> {
         self.replace_playlist_entries_with_portable_sources(collection_id, tracks, &HashMap::new())
+    }
+
+    /// Moves the playlist entry at `from` to `to` (0-based) keeping its occurrence
+    /// identity, so notes and hierarchy placement follow the entry itself even
+    /// when the same track appears more than once. Returns `false` when the
+    /// collection has no ordered entries (the caller then rewrites the list).
+    pub fn move_playlist_occurrence(
+        &self,
+        collection_id: &str,
+        from: usize,
+        to: usize,
+    ) -> Result<bool> {
+        let mut conn = self.lock_connection()?;
+        let tx = conn.transaction().map_err(err)?;
+        let mut rows = ordered_occurrence_rows(&tx, collection_id)?;
+        if rows.is_empty() {
+            return Ok(false);
+        }
+        if from >= rows.len() || to >= rows.len() {
+            return Err("Playlist position is out of range".into());
+        }
+        let moved = rows.remove(from);
+        rows.insert(to, moved);
+        tx.execute(
+            "DELETE FROM playlist_ordered_entries WHERE collection_id=?1",
+            [collection_id],
+        )
+        .map_err(err)?;
+        tx.execute(
+            "DELETE FROM collection_members WHERE collection_id=?1",
+            [collection_id],
+        )
+        .map_err(err)?;
+        for (position, row) in rows.iter().enumerate() {
+            tx.execute("INSERT INTO playlist_ordered_entries(collection_id,position,listing_id,occurrence_id) VALUES(?1,?2,?3,?4)", params![collection_id,position as i64,row.listing_id,row.occurrence_id]).map_err(err)?;
+            tx.execute("INSERT OR IGNORE INTO collection_members(collection_id,recording_id,position) SELECT ?1,recording_id,?2 FROM catalog_listings WHERE id=?3", params![collection_id,position as i64,row.listing_id]).map_err(err)?;
+        }
+        let occurrences = ordered_occurrence_rows(&tx, collection_id)?;
+        sync_hierarchy_occurrences(&tx, collection_id, &occurrences)?;
+        tx.commit().map_err(err)?;
+        Ok(true)
     }
 
     /// Validate reviewed sources against existing rows before an import changes collection state.

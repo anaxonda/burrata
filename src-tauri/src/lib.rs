@@ -9848,6 +9848,7 @@ fn move_playlist_entry(
         None,
         None,
         false,
+        playlist_sync::existing_editable_collection,
         playlist_sync::ensure_editable_collection,
     )
     .map(|outcome| outcome.playlist_id)

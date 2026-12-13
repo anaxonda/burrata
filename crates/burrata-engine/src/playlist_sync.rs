@@ -3641,9 +3641,33 @@ pub fn load_mirror_snapshot(
         .ok_or_else(|| "Playlist mirror snapshot not found".into())
 }
 
+/// The personal copy that edits to `collection_id` already go through, when it
+/// exists. Never creates one: `None` means the playlist is edited directly or
+/// its copy has not been made yet.
+pub fn existing_editable_collection(store: &Store, collection_id: &str) -> Result<Option<String>> {
+    let state = read_state(store)?;
+    let existing_copy = state
+        .sources
+        .iter()
+        .find(|(_, source)| source.collection_id.as_deref() == Some(collection_id))
+        .and_then(|(_, source)| source.personal_collection_id.clone())
+        .or_else(|| state.protected_copies.get(collection_id).cloned());
+    let Some(personal_id) = existing_copy else {
+        return Ok(None);
+    };
+    Ok(store
+        .list_collections()?
+        .iter()
+        .any(|collection| collection.id == personal_id)
+        .then_some(personal_id))
+}
+
 /// Source imports are protected originals. Before a collection mutation, callers use this
 /// helper to get a personal collection to edit. Repeated edits keep returning the same copy.
 pub fn ensure_editable_collection(store: &Store, collection_id: &str) -> Result<String> {
+    if let Some(existing) = existing_editable_collection(store, collection_id)? {
+        return Ok(existing);
+    }
     let mut state = read_state(store)?;
     let binding_path = state
         .sources
