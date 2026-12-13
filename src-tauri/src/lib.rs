@@ -5079,8 +5079,13 @@ fn import_browser_snapshot(
 }
 
 #[tauri::command]
-fn list_genres(provider_id: String) -> Result<Vec<Genre>> {
-    Ok(providers::provider(&provider_id)?.list_genres())
+async fn list_genres(state: State<'_, AppState>, provider_id: String) -> Result<Vec<Genre>> {
+    service_typed(
+        &state,
+        "list_genres",
+        serde_json::json!({"providerId": provider_id}),
+    )
+    .await
 }
 #[tauri::command]
 async fn get_chart(
@@ -5097,11 +5102,12 @@ async fn list_snapshots(
     provider_id: String,
     url: String,
 ) -> Result<Vec<Chart>> {
-    // Store reads run on the blocking pool so lock waits never freeze the main thread.
-    let store = state.store.clone();
-    tokio::task::spawn_blocking(move || store.list_snapshots(&provider_id, &url))
-        .await
-        .map_err(|error| error.to_string())?
+    service_typed(
+        &state,
+        "list_snapshots",
+        serde_json::json!({"providerId": provider_id, "url": url}),
+    )
+    .await
 }
 #[tauri::command]
 async fn get_chart_memberships(
@@ -6334,10 +6340,7 @@ mod playback_metadata_tests {
 }
 #[tauri::command]
 async fn list_favorite_track_ids(state: State<'_, AppState>) -> Result<Vec<String>> {
-    let store = state.store.clone();
-    tokio::task::spawn_blocking(move || store.list_favorite_track_ids())
-        .await
-        .map_err(|error| error.to_string())?
+    service_typed(&state, "list_favorite_track_ids", serde_json::json!({})).await
 }
 #[tauri::command]
 async fn list_tracks(
@@ -7518,10 +7521,7 @@ async fn update_track(
 }
 #[tauri::command]
 async fn list_collections(state: State<'_, AppState>) -> Result<Vec<Collection>> {
-    let store = state.store.clone();
-    tokio::task::spawn_blocking(move || store.list_collections())
-        .await
-        .map_err(|error| error.to_string())?
+    service_typed(&state, "list_collections", serde_json::json!({})).await
 }
 #[tauri::command]
 async fn list_deleted_collections(state: State<'_, AppState>) -> Result<Vec<Collection>> {
@@ -7544,9 +7544,16 @@ async fn delete_collection(
     .await
 }
 #[tauri::command]
-fn restore_collection(state: State<'_, AppState>, collection_id: String) -> Result<Collection> {
-    let _library_write = state.store.try_library_write()?;
-    state.store.restore_collection(&collection_id)
+async fn restore_collection(
+    state: State<'_, AppState>,
+    collection_id: String,
+) -> Result<Collection> {
+    service_typed(
+        &state,
+        "restore_collection",
+        serde_json::json!({"collectionId": collection_id}),
+    )
+    .await
 }
 #[tauri::command]
 async fn create_collection(state: State<'_, AppState>, name: String) -> Result<Collection> {
@@ -7558,16 +7565,17 @@ async fn create_collection(state: State<'_, AppState>, name: String) -> Result<C
     .await
 }
 #[tauri::command]
-fn rename_collection(
+async fn rename_collection(
     state: State<'_, AppState>,
     collection_id: String,
     name: String,
 ) -> Result<Collection> {
-    let _library_write = state.store.try_library_write()?;
-    state.store.rename_collection(
-        &playlist_sync::ensure_editable_collection(&state.store, &collection_id)?,
-        &name,
+    service_typed(
+        &state,
+        "rename_collection",
+        serde_json::json!({"collectionId": collection_id, "name": name}),
     )
+    .await
 }
 #[tauri::command]
 fn remove_from_collection(
@@ -8514,8 +8522,15 @@ fn get_diagnostics(state: State<'_, AppState>) -> Vec<String> {
         .unwrap_or_default()
 }
 #[tauri::command]
-fn get_playback_diagnostics_status() -> playback_diagnostics::DiagnosticsStatus {
-    playback_diagnostics::status()
+async fn get_playback_diagnostics_status(
+    state: State<'_, AppState>,
+) -> Result<playback_diagnostics::DiagnosticsStatus> {
+    service_typed(
+        &state,
+        "get_playback_diagnostics_status",
+        serde_json::json!({}),
+    )
+    .await
 }
 #[tauri::command]
 fn set_playback_diagnostics_enabled(
