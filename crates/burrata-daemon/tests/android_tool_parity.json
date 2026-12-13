@@ -1453,7 +1453,7 @@
       "status": "supported"
     },
     "set_loudness_settings": {
-      "reason": "needs the playback engine (present in the app)",
+      "reason": "",
       "status": "supported"
     },
     "set_network_share": {

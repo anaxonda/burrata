@@ -25,32 +25,22 @@ class MainActivity : TauriActivity() {
   private var pendingShare: String? = null
   private val ui = android.os.Handler(android.os.Looper.getMainLooper())
 
-  // Folder picker: system tree chooser, then the all-files grant the daemon needs to read it.
-  private var pickedTreeId: String? = null
+  // Folder picker: the system tree chooser (Storage Access Framework). No broad storage permission is needed:
+  // the app keeps the persisted grant for exactly the folder the user picked.
   private val treeLauncher = registerForActivityResult(
     androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()
   ) { result ->
     val uri = result.data?.data
     if (result.resultCode != RESULT_OK || uri == null) { deliverFolder(""); return@registerForActivityResult }
-    val id = try { android.provider.DocumentsContract.getTreeDocumentId(uri) } catch (e: Exception) { null }
-    if (id == null) { deliverFolder(""); return@registerForActivityResult }
-    pickedTreeId = id
-    if (android.os.Environment.isExternalStorageManager()) deliverFolder(id) else requestAllFilesAccess()
-  }
-  private val allFilesLauncher = registerForActivityResult(
-    androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()
-  ) {
-    val id = pickedTreeId
-    pickedTreeId = null
-    deliverFolder(if (id != null && android.os.Environment.isExternalStorageManager()) id else "!all-files")
-  }
-
-  private fun requestAllFilesAccess() {
-    val intent = android.content.Intent(
-      android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
-      android.net.Uri.parse("package:$packageName")
-    )
-    try { allFilesLauncher.launch(intent) } catch (e: Exception) { deliverFolder("!all-files") }
+    try {
+      contentResolver.takePersistableUriPermission(
+        uri,
+        android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+      )
+    } catch (e: Exception) { deliverFolder(""); return@registerForActivityResult }
+    val label = StorageExport.folderLabel(uri)
+    StorageExport.saveExportFolder(this, uri.toString(), label)
+    deliverFolder(label)
   }
 
   private fun deliverFolder(id: String) {
@@ -181,6 +171,13 @@ class MainActivity : TauriActivity() {
         } catch (_: Exception) {}
       }
     }
+
+    /** Readable name of the chosen download folder ("Download/Burrata"), or "" when none is set. */
+    @android.webkit.JavascriptInterface
+    fun exportFolder(): String = StorageExport.exportFolderLabel(this@MainActivity)
+
+    @android.webkit.JavascriptInterface
+    fun clearExportFolder() { StorageExport.clearExportFolder(this@MainActivity) }
 
     @android.webkit.JavascriptInterface
     fun pickFolder() {

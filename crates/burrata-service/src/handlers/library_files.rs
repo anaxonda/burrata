@@ -315,8 +315,18 @@ pub(super) fn call<'a>(
                 let (t, s2, path) = (track_id.clone(), asset_id.clone(), asset.path.clone());
                 blocking(move || -> Result<(), String> {
                     match (&locator, crate::storage_export::host_exporter()) {
-                        (Some(l), Some(exporter)) if l.kind == exporter.kind() => {
-                            exporter.delete(&path, &l.locator)?;
+                        (Some(l), Some(exporter)) if exporter.handles(&l.kind) => {
+                            exporter.delete(&l.kind, &path, &l.locator)?;
+                            // A copy in the user's folder leaves the library file in place: remove it too.
+                            if l.kind != "mediastore" {
+                                match std::fs::remove_file(&path) {
+                                    Ok(()) => {}
+                                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                                    Err(e) => {
+                                        return Err(format!("Could not delete the file: {e}"))
+                                    }
+                                }
+                            }
                         }
                         (Some(_), _) => {
                             return Err("This file's storage is not available on this device".into())
