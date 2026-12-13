@@ -1,8 +1,8 @@
 <script lang="ts">
   import { untrack } from "svelte";
-  import { call, capabilities } from "./lib/api";
+  import { call } from "./lib/api";
   import { errorText, partyTool, type PartyHostState } from "./lib/party";
-  import { remaining, shortFingerprint, type ShareInvite, type ShareStatus } from "./lib/network-share";
+  import { remaining, type ShareInvite, type ShareStatus } from "./lib/network-share";
 
   /** `owner`: pair a device (one QR and one number). `party`: the party's guest link. */
   let { role = "owner", onclose }: { role?: "owner" | "party"; onclose: () => void } = $props();
@@ -29,7 +29,6 @@
 
   const left = $derived(invite ? remaining(invite.expiresAt, now) : null);
   const expired = $derived(invite !== null && left === null);
-  const canToggle = $derived(role === "party" && capabilities().tauri);
 
   function close() { closed = true; onclose(); }
 
@@ -80,18 +79,6 @@
     }
   }
 
-  /** Switch the plain-HTTP guest listener; the link and QR follow. */
-  async function setPlain(on: boolean): Promise<void> {
-    error = "";
-    try {
-      await call("set_network_share", { enabled: true, plainHttp: on });
-      plainEnabled = on;
-    } catch (failure) {
-      error = errorText(failure, "Could not change guest links.");
-    }
-    await create();
-  }
-
   async function watchBrowser(): Promise<void> {
     try {
       const status = await call<ShareStatus>("get_network_share", {});
@@ -137,20 +124,14 @@
     </div>
     {#if role === "owner"}<p class="share-qr-code-text"><strong data-testid="share-code">{invite.display}</strong></p>{/if}
     {#if role === "party"}<p class="share-qr-url" data-testid="share-link">{invite.link}</p>{/if}
-    {#if role === "owner" && invite.fingerprint}
-      <p class="share-qr-fp" data-testid="share-fingerprint">Certificate <code>{shortFingerprint(invite.fingerprint)}</code>. If a browser warns about the certificate, continue only when it shows this fingerprint.</p>
-    {/if}
     {#if role === "owner"}<p class="share-qr-expiry">{expired ? "This code has expired." : `Works once, expires in ${left}`}</p>{/if}
     {#if expired}<button type="button" disabled={busy} onclick={() => void create()}>Make a new code</button>{/if}
     {#if role === "party" && plainLink}
       <p class="share-qr-note" data-testid="plain-http-note">Guest links use plain HTTP on your local network.</p>
     {:else if role === "party" && plainReason && !trusted}
       <p class="share-qr-note" data-testid="plain-http-note">{plainReason.charAt(0).toUpperCase()}{plainReason.slice(1)}. Guest links use HTTPS.</p>
-    {:else if role === "party" && canToggle && !plainEnabled && !trusted}
+    {:else if role === "party" && !plainEnabled && !trusted}
       <p class="share-qr-note" data-testid="plain-http-note">Guest links use HTTPS; guests' phones will warn about the certificate.</p>
-    {/if}
-    {#if canToggle}
-      <label class="share-qr-plain"><input type="checkbox" checked={plainEnabled} onchange={(event) => void setPlain(event.currentTarget.checked)} /> Use plain HTTP for guest links</label>
     {/if}
   {:else}
     <p>Creating…</p>
@@ -168,7 +149,5 @@
   .share-qr-code-text strong { font-size: 1.8rem; letter-spacing: 0.15em; }
   .share-qr-url { max-width: 90vw; word-break: break-all; opacity: 0.8; font-family: monospace; }
   .share-qr-note { font-size: 0.85rem; opacity: 0.8; margin: 0; }
-  .share-qr-fp { font-size: 0.85rem; opacity: 0.8; margin: 0; max-width: 32rem; }
-  .share-qr-plain { font-size: 0.85rem; opacity: 0.8; }
   .share-qr-error { color: #ff8a80; }
 </style>

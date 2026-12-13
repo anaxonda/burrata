@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <!-- Debug-builds-only test folder (see DebugSafProvider); it serves nothing in a release build. -->
+        <provider
+          android:name=".DebugSafProvider"
+          android:authorities="org.burrata.discovery.testdocs"
+          android:exported="true"
+          android:grantUriPermissions="true"
+          android:permission="android.permission.MANAGE_DOCUMENTS">
+          <intent-filter><action android:name="android.content.action.DOCUMENTS_PROVIDER" /></intent-filter>
+        </provider>
+        <receiver android:name=".DebugSafReceiver" android:exported="true">
+          <intent-filter><action android:name="org.burrata.discovery.DEBUG_ADD_TEST_FOLDER" /></intent-filter>
+        </receiver>
+    </application>
+</manifest>

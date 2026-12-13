@@ -4661,7 +4661,7 @@ impl Store {
                 .map_err(err)?;
             for row in rows {
                 let (recording_id, path) = row.map_err(err)?;
-                if Path::new(&path).is_file() {
+                if burrata_core::local_source::is_file_without_host(Path::new(&path)) {
                     out.local_recordings.push(recording_id);
                 }
             }
@@ -6405,7 +6405,9 @@ impl Store {
             };
             let present = candidates
                 .into_iter()
-                .filter(|(path, _)| Path::new(path).is_file())
+                .filter(|(path, _)| {
+                    burrata_core::local_source::is_file_without_host(Path::new(path))
+                })
                 .collect::<Vec<_>>();
             if !present.is_empty() {
                 let mut conn = self.lock_connection()?;
@@ -7004,6 +7006,10 @@ impl Store {
             )
             .map_err(err)?;
             // Preserve original work/recording rows as identity history; incoming refreshes do not undo the merge.
+        }
+        for other in other_ids {
+            // Sync tells a replacement from a deletion: the old record's tombstone carries this.
+            device_sync::meta_set(&tx, &format!("replaced|{other}"), primary_id)?;
         }
         tx.commit().map_err(err)
     }
@@ -8680,6 +8686,160 @@ impl Store {
         Ok((items, total, sort_availability))
     }
 
+    /// Every library track credited to one of the artist's names, whatever its
+    /// source (local files, Jellyfin/Navidrome, saved Spotify or YouTube, imports).
+    /// The credit rule is the same exact normalized match as the local-asset page;
+    /// candidates come from the ordinary library listing (so `provider` is the
+    /// same source filter as Library -> Tracks) and are then filtered, sorted and
+    /// paged here.
+    pub fn list_artist_library_tracks_page(
+        &self,
+        names: &[String],
+        limit: usize,
+        offset: usize,
+        query: Option<&str>,
+        sort_field: Option<&str>,
+        direction: Option<&str>,
+        min_duration_seconds: Option<u32>,
+        max_duration_seconds: Option<u32>,
+        availability: Option<&str>,
+        provider: Option<&str>,
+    ) -> Result<(Vec<Track>, usize, std::collections::BTreeMap<String, bool>)> {
+        const PAGE: usize = 200;
+        const MAX_PAGES_PER_NAME: usize = 25;
+        if names.len() > 200 || names.iter().any(|name| name.len() > 1024) {
+            return Err(
+                "Artist matching accepts at most 200 names of up to 1024 bytes each".into(),
+            );
+        }
+        let requested = names
+            .iter()
+            .map(|name| normalize_artist_name(name))
+            .filter(|name| !name.is_empty())
+            .collect::<std::collections::HashSet<_>>();
+        let mut sort_availability =
+            std::collections::BTreeMap::from([("sourceOrder".to_owned(), true)]);
+        if requested.is_empty() {
+            return Ok((Vec::new(), 0, sort_availability));
+        }
+        match availability.unwrap_or("all") {
+            "all" | "on-device" | "not-on-device" => {}
+            _ => return Err("Invalid artist asset availability filter".into()),
+        }
+        let mut seen = std::collections::HashSet::new();
+        let mut matches = Vec::<Track>::new();
+        let mut searched = std::collections::HashSet::new();
+        for name in names {
+            let key = normalize_artist_name(name);
+            if key.is_empty() || !searched.insert(key) {
+                continue;
+            }
+            for page in 0..MAX_PAGES_PER_NAME {
+                let (rows, total, _, _) = self.list_tracks_page_filtered(
+                    "library",
+                    None,
+                    PAGE,
+                    page * PAGE,
+                    Some(name.trim()),
+                    Some("sourceOrder"),
+                    Some("asc"),
+                    min_duration_seconds,
+                    max_duration_seconds,
+                    None,
+                    provider,
+                    None,
+                    false,
+                )?;
+                let fetched = rows.len();
+                for track in rows {
+                    if requested.contains(&normalize_artist_name(&track.artist))
+                        && seen.insert(track.id.clone())
+                    {
+                        matches.push(track);
+                    }
+                }
+                if fetched < PAGE || (page + 1) * PAGE >= total {
+                    break;
+                }
+            }
+        }
+        let on_device =
+            |track: &Track| track.local_availability == "available" || track.local_path.is_some();
+        match availability.unwrap_or("all") {
+            "on-device" => matches.retain(on_device),
+            "not-on-device" => matches.retain(|track| !on_device(track)),
+            _ => {}
+        }
+        if let Some(query) = query.filter(|value| !value.trim().is_empty()) {
+            let query = burrata_core::text_fold::search_fold(query.trim());
+            matches.retain(|track| {
+                [
+                    Some(track.title.as_str()),
+                    Some(track.artist.as_str()),
+                    track.album.as_deref(),
+                    track.version.as_deref(),
+                    track.genre.as_deref(),
+                ]
+                .into_iter()
+                .flatten()
+                .any(|text| burrata_core::text_fold::search_fold(text).contains(&query))
+            });
+        }
+        fn text_key(text: Option<&str>) -> Option<String> {
+            text.map(burrata_core::text_fold::search_fold)
+                .filter(|value| !value.is_empty())
+        }
+        type Key = fn(&Track) -> Option<String>;
+        let sortable: [(&str, Key); 5] = [
+            ("title", |t| text_key(Some(&t.title))),
+            ("artist", |t| text_key(Some(&t.artist))),
+            ("album", |t| text_key(t.album.as_deref())),
+            ("duration", |t| {
+                t.duration_seconds
+                    .filter(|d| d.is_finite())
+                    .map(|d| format!("{:020.3}", d))
+            }),
+            ("releaseDate", |t| {
+                t.release_date.clone().filter(|d| !d.is_empty())
+            }),
+        ];
+        for (field, key) in &sortable {
+            sort_availability.insert(
+                (*field).to_owned(),
+                matches.iter().any(|t| key(t).is_some()),
+            );
+        }
+        for field in ["dateAdded", "bpm", "key", "plays", "views"] {
+            sort_availability.insert(field.to_owned(), false);
+        }
+        if let Some((_, key)) = sortable
+            .iter()
+            .find(|(field, _)| Some(*field) == sort_field)
+        {
+            let descending = direction == Some("desc");
+            // Rows without the field always sort last.
+            matches.sort_by(|a, b| match (key(a), key(b)) {
+                (Some(a), Some(b)) => {
+                    if descending {
+                        b.cmp(&a)
+                    } else {
+                        a.cmp(&b)
+                    }
+                }
+                (Some(_), None) => std::cmp::Ordering::Less,
+                (None, Some(_)) => std::cmp::Ordering::Greater,
+                (None, None) => std::cmp::Ordering::Equal,
+            });
+        }
+        let total = matches.len();
+        let page = matches
+            .into_iter()
+            .skip(offset)
+            .take(limit.clamp(1, 200))
+            .collect();
+        Ok((page, total, sort_availability))
+    }
+
     /// Resolve only the exact source tracks requested, preserving unique local-match semantics.
     pub fn match_artist_playback_sources(
         &self,
@@ -8764,7 +8924,10 @@ impl Store {
         let settings = current_matching_settings(&conn);
         for id in &ids {
             let files = grouped.entry(id.clone()).or_default();
-            if !files.iter().any(|file| Path::new(&file.path).is_file()) {
+            if !files
+                .iter()
+                .any(|file| burrata_core::local_source::is_file_without_host(Path::new(&file.path)))
+            {
                 let raw: Option<String> = conn
                     .query_row(
                         "SELECT metadata FROM catalog_listings WHERE id=?1",
@@ -9017,7 +9180,10 @@ impl Store {
         let mut files = rows
             .map(|row| hydrate_asset(self.hooks.as_ref(), &conn, decode(row.map_err(err)?)?))
             .collect::<Result<Vec<_>>>()?;
-        if !files.iter().any(|file| Path::new(&file.path).is_file()) {
+        if !files
+            .iter()
+            .any(|file| burrata_core::local_source::is_file_without_host(Path::new(&file.path)))
+        {
             let raw: Option<String> = conn
                 .query_row(
                     "SELECT metadata FROM catalog_listings WHERE id=?1",
@@ -9100,7 +9266,8 @@ impl Store {
         let _permit = self.try_library_write()?;
         let conn = self.lock_connection()?;
         let mut asset = Self::missing_track_file(&conn, track_id, asset_id)?;
-        if asset.hash != hash || !Path::new(path).is_file() {
+        if asset.hash != hash || !burrata_core::local_source::is_file_without_host(Path::new(path))
+        {
             return Err("Choose a copy of the original downloaded file".into());
         }
         #[cfg(windows)]
@@ -9161,7 +9328,9 @@ impl Store {
                     ))
                 }
             }
-            if asset.hash != entry.expected_hash || !Path::new(&entry.new_path).is_file() {
+            if asset.hash != entry.expected_hash
+                || !burrata_core::local_source::is_file_without_host(Path::new(&entry.new_path))
+            {
                 return Err(format!(
                     "Target file {} no longer matches the recorded file",
                     entry.new_path
@@ -9287,6 +9456,9 @@ impl Store {
         )
         .map_err(err)?;
         tx.execute("DELETE FROM local_assets WHERE id=?1", [asset_id])
+            .map_err(err)?;
+        // The record's storage locator goes with it, or the same document could never be imported again.
+        tx.execute("DELETE FROM asset_locators WHERE asset_id=?1", [asset_id])
             .map_err(err)?;
         // A local listing left with no file at all is only a dead row: forget it too when nothing else refers to it.
         let _ = tx.execute(
@@ -10786,10 +10958,9 @@ fn hydrate_track_chunk(
                     (row.clone(), analysis, false)
                 });
             let selected = if (include_cross_recording_matches || selected.is_some())
-                && selected
-                    .as_ref()
-                    .is_none_or(|(row, _, _)| !Path::new(&row.1).is_file())
-            {
+                && selected.as_ref().is_none_or(|(row, _, _)| {
+                    !burrata_core::local_source::is_file_without_host(Path::new(&row.1))
+                }) {
                 let keyed =
                     *keyed.get_or_insert_with(|| local_matches::ensure_asset_keys(conn).is_ok());
                 local_matches::selected_with_keys(hooks, conn, &track, &matching_settings, keyed)?
@@ -11184,7 +11355,9 @@ impl Store {
                 let present_file_tags = row
                     .assets
                     .iter()
-                    .find(|asset| Path::new(&asset.path).is_file())
+                    .find(|asset| {
+                        burrata_core::local_source::is_file_without_host(Path::new(&asset.path))
+                    })
                     .map(|asset| {
                         let probe_seed = Track {
                             id: row.listing_track.id.clone(),
@@ -11661,7 +11834,10 @@ fn load_hydration_asset(
         &current_matching_settings(conn),
     );
     let row = select_hydration_asset(&eligible, preferred.as_deref());
-    if row.as_ref().is_none_or(|row| !Path::new(&row.1).is_file()) {
+    if row
+        .as_ref()
+        .is_none_or(|row| !burrata_core::local_source::is_file_without_host(Path::new(&row.1)))
+    {
         if !allow_local_match {
             return Ok(HydrationAsset::NeedsWriter);
         }
@@ -11720,14 +11896,16 @@ fn select_hydration_asset(
 ) -> Option<AssetHydrationRow> {
     preferred
         .and_then(|id| {
-            asset_rows
-                .iter()
-                .find(|(asset_id, path, _, _)| asset_id == id && Path::new(path).is_file())
+            asset_rows.iter().find(|(asset_id, path, _, _)| {
+                asset_id == id && burrata_core::local_source::is_file_without_host(Path::new(path))
+            })
         })
         .or_else(|| {
             asset_rows
                 .iter()
-                .position(|(_, path, _, _)| Path::new(path).is_file())
+                .position(|(_, path, _, _)| {
+                    burrata_core::local_source::is_file_without_host(Path::new(path))
+                })
                 .map(|index| &asset_rows[index])
         })
         .or_else(|| (!asset_rows.is_empty()).then(|| &asset_rows[0]))
@@ -11798,7 +11976,7 @@ fn finish_hydration(
             track = serde_json::from_value(display).map_err(err)?;
             track.provenance["autotag"] = asset.track.provenance["autotag"].clone();
         }
-        let is_available = Path::new(&path).is_file();
+        let is_available = burrata_core::local_source::is_file_without_host(Path::new(&path));
         if !is_available
             && !cross_recording
             && !track.provenance["acquisition"].is_object()

@@ -369,6 +369,7 @@ export interface Settings {
   hideLibraryDuplicates?: boolean;
   searchSuggestionsEnabled?: boolean;
   showLibraryCatalogFilter?: boolean;
+  markUnplayableRadioSongs?: boolean;
   groupUnspecifiedReleaseTypes?: boolean;
   /** Preferred artist biography sources, first with text wins. */
   artistBiographySourceOrder?: string[];

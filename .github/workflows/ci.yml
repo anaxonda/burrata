@@ -44,7 +44,12 @@ on:
         required: false
         default: false
       android:
-        description: Also build the Android APK (aarch64, debug-signed) via android.yml
+        description: Also build the Android APK (aarch64) via android.yml
+        type: boolean
+        required: false
+        default: false
+      android_release:
+        description: With android, build the release variant (signed only when the keystore secrets exist)
         type: boolean
         required: false
         default: false
@@ -63,7 +68,8 @@ jobs:
     if: github.event_name == 'workflow_dispatch' && inputs.android
     uses: ./.github/workflows/android.yml
     with:
-      release: false
+      release: ${{ inputs.android_release || false }}
+    secrets: inherit
 
   changes:
     name: Select CI coverage
@@ -75,7 +81,7 @@ jobs:
     outputs:
       native: ${{ steps.paths.outcome == 'skipped' || steps.paths.outputs.native == 'true' }}
       extension: ${{ steps.paths.outputs.extension }}
-      webui: ${{ steps.paths.outputs.webui }}
+      webui: ${{ (steps.paths.outcome == 'skipped' && github.event_name == 'workflow_dispatch') || steps.paths.outputs.webui == 'true' }}
       full: ${{ github.event_name == 'pull_request' || github.event_name == 'schedule' || (github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/release' || startsWith(github.ref, 'refs/heads/release/') || github.ref_type == 'tag')) || (github.event_name == 'workflow_dispatch' && inputs.full_matrix && !inputs.test_filter && !inputs.vitest_files) }}
     steps:
       - uses: actions/checkout@v7

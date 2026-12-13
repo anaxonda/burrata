@@ -28,7 +28,7 @@ pub(super) fn call<'a>(
                     .history
                     .search(&ctx.store, options)
                     .map_err(CommandError::failed)?;
-                safe_playback_history_page(page)
+                safe_playback_history_page_for(ctx.caller, page)
             }
             "get_playback_history_entry" => {
                 let session_id = playback_history_session_id(&a)?;
@@ -70,6 +70,17 @@ pub fn safe_playback_history_entry(
 }
 
 pub fn safe_playback_history_page(page: impl Serialize) -> Value {
+    safe_playback_history_page_for(crate::tracks::CallerScope::Remote, page)
+}
+
+/// The local app keeps file fields in its own history rows; network callers do not.
+pub fn safe_playback_history_page_for(
+    scope: crate::tracks::CallerScope,
+    page: impl Serialize,
+) -> Value {
+    if scope.shows_host_paths() {
+        return serde_json::to_value(page).unwrap_or_else(|_| json!({}));
+    }
     let mut value = serde_json::to_value(page).unwrap_or_else(|_| json!({}));
     if let Some(items) = value.get_mut("items").and_then(Value::as_array_mut) {
         for item in items {
@@ -98,6 +109,7 @@ pub fn playback_history_search_options(
         .as_object()
         .ok_or_else(|| CommandError::invalid_argument("arguments must be an object"))?;
     const ALLOWED: &[&str] = &[
+        "availability",
         "query",
         "provider",
         "stationId",
@@ -208,7 +220,7 @@ pub fn playback_history_search_options(
             "minDurationSeconds must not exceed maxDurationSeconds",
         ));
     }
-    let limit = usize_arg(arguments, "limit", 100)?.unwrap_or(25);
+    let limit = usize_arg(arguments, "limit", 200)?.unwrap_or(25);
     if limit == 0 {
         return Err(CommandError::invalid_argument("limit must be at least 1"));
     }
@@ -310,7 +322,14 @@ mod tests {
             playback_history_search_options(&json!({"from":"2026-03-03","to":"2026-03-02"}))
                 .is_err()
         );
-        assert!(playback_history_search_options(&json!({"limit":101})).is_err());
+        assert!(playback_history_search_options(&json!({"limit":201})).is_err());
+        assert_eq!(
+            playback_history_search_options(&json!({"availability":"downloaded","limit":200}))
+                .unwrap()
+                .availability
+                .as_deref(),
+            Some("downloaded")
+        );
         assert!(playback_history_search_options(&json!({"limit":0})).is_err());
         assert!(playback_history_search_options(&json!({"offset":1000001})).is_err());
         assert!(playback_history_search_options(&json!({"sql":"select *"})).is_err());
@@ -354,7 +373,7 @@ mod tests {
         assert!(value["track"]["provenance"].get("sourcePath").is_none());
         assert!(value["chapter"].get("path").is_none());
         let page = burrata_engine::playback_history::PlaybackHistoryPage {
-            items: vec![entry],
+            items: vec![entry.clone()],
             total: 1,
             has_more: false,
         };
@@ -363,6 +382,22 @@ mod tests {
             .get("sourcePath")
             .is_none());
         assert!(page["items"][0]["chapter"].get("path").is_none());
+        let local = safe_playback_history_page_for(
+            crate::tracks::CallerScope::LocalApp,
+            burrata_engine::playback_history::PlaybackHistoryPage {
+                items: vec![entry.clone()],
+                total: 1,
+                has_more: false,
+            },
+        );
+        assert_eq!(
+            local["items"][0]["track"]["localPath"],
+            "/secret/music/file.flac"
+        );
+        assert_eq!(
+            local["items"][0]["chapter"]["path"],
+            "/secret/music/file.flac"
+        );
 
         let remote = safe_track(Track {
             artwork_url: Some("https://cdn.example.test/cover.jpg".into()),

@@ -1,5 +1,6 @@
 <script module lang="ts">
   import type { SortDirection, TrackSortField } from "./lib/track-sort";
+  import { addAndroidLibraryFolder, androidFolderPickerAvailable } from "./lib/android-folder";
   import { parseDurationBound } from "./lib/track-sort";
   export type DirectoryBrowserLocation = { rootId: string; relativePath: string };
   export type DirectoryBrowserSnapshot = { location: DirectoryBrowserLocation | null; query: string; sortField: "filename" | TrackSortField; sortDirection: SortDirection; durationMinimum: string; durationMaximum: string; loadedCount: number; scrollTop: number };
@@ -215,7 +216,13 @@
     rootBusy = true;
     error = "";
     try {
-      if (!supports("choose_directory_browser_root")) return;
+      if (!supports("choose_directory_browser_root")) {
+        // Phone: the system picker grants the folder and its music is imported straight into the library.
+        const done = await addAndroidLibraryFolder(call as never, (p) => { androidImportNote = `Importing ${p.label}: ${p.imported} added${p.remaining ? `, ${p.remaining} left` : ""}`; });
+        androidImportNote = done ? `Added ${done.imported} track${done.imported === 1 ? "" : "s"} from ${done.label}${done.failed ? ` (${done.failed} could not be read)` : ""}` : "";
+        if (done) onRootsChanged?.();
+        return;
+      }
       const choice = await call<{ path: string } | null>("choose_directory_browser_root");
       if (destroyed || !choice?.path) return;
       await registerRoot(choice.path);
@@ -233,7 +240,8 @@
     rootBusy = true; error = "";
     try { await registerRoot(path); typedPath = ""; } catch (cause) { error = String(cause); } finally { rootBusy = false; }
   }
-  const canPickFolder = $derived(supports("choose_directory_browser_root"));
+  const canPickFolder = $derived(supports("choose_directory_browser_root") || androidFolderPickerAvailable());
+  let androidImportNote = $state("");
   const canAddByPath = $derived(!supports("choose_directory_browser_root") && supports("add_directory_browser_root"));
 
   type ImportSeal = { relativePath: string; sizeBytes: string; modifiedNs: string | null; fileIdentity: string };
@@ -629,6 +637,7 @@
     {#if canPickFolder}
       <button type="button" disabled={rootBusy} onclick={() => void chooseRoot()}>Add a folder to browse</button>
     {/if}
+    {#if androidImportNote}<p role="status">{androidImportNote}</p>{/if}
     {#if canAddByPath}
       <form class="directory-add-path" onsubmit={(event) => { event.preventDefault(); void addTypedRoot(); }}>
         <input aria-label="Folder path on this device" placeholder="/path/to/music" bind:value={typedPath} />

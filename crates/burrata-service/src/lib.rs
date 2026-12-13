@@ -38,6 +38,7 @@ pub mod ownership;
 pub mod policy;
 pub mod radio_song;
 mod registry;
+pub mod saf_library;
 pub mod shared;
 mod spec;
 pub mod storage_export;

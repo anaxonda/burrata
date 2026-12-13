@@ -25,6 +25,10 @@ pub(super) const NAMES: &[&str] = &[
     "undo_relocate_assets",
     "get_relocate_assets_undo",
     "list_directory_roots",
+    "list_saf_library_folders",
+    "scan_saf_library_folder",
+    "remove_saf_library_folder",
+    "import_saf_library_folder",
     "add_directory_root",
     "remove_directory_root",
     "list_directory_children",
@@ -319,6 +323,16 @@ pub(super) fn call<'a>(
                 let store = ctx.store.clone();
                 let (t, s2, path) = (track_id.clone(), asset_id.clone(), asset.path.clone());
                 blocking(move || -> Result<(), String> {
+                    if let Some(l) = locator.as_ref().filter(|l| l.kind == "saf") {
+                        // A document of a granted folder is deleted through the host, which refuses anything outside.
+                        let host = crate::saf_library::host()
+                            .ok_or("This device has no granted folders")?;
+                        host.delete(&l.locator)?;
+                        burrata_core::local_source::set_saf_missing(&path, true);
+                        store.remove_missing_track_file_record(&t, &s2)?;
+                        store.delete_asset_locator(&s2)?;
+                        return Ok(());
+                    }
                     match (&locator, crate::storage_export::host_exporter()) {
                         (Some(l), Some(exporter)) if exporter.handles(&l.kind) => {
                             exporter.delete(&l.kind, &path, &l.locator)?;
@@ -444,6 +458,67 @@ pub(super) fn call<'a>(
                 let summary =
                     blocking(move || library_files::get_relocate_assets_undo(&store)).await?;
                 Ok(json!({"undo": summary.map(|s| sanitized(ctx, &s)).transpose()?}))
+            }
+            "list_saf_library_folders" => {
+                let folders = match crate::saf_library::host() {
+                    Some(host) => blocking(move || host.folders()).await?,
+                    None => Vec::new(),
+                };
+                Ok(json!({
+                    "items": folders.iter().map(|f| json!({"id": f.id, "label": f.label})).collect::<Vec<_>>(),
+                    "total": folders.len(),
+                }))
+            }
+            "scan_saf_library_folder" => {
+                let folder_id = str_arg(&a, "folderId", 200)?;
+                let limit = usize_arg(&a, "limit", 200)?.unwrap_or(20).max(1);
+                let host = crate::saf_library::host().ok_or_else(|| {
+                    CommandError::new(ErrorCode::Unsupported, "This device has no granted folders")
+                })?;
+                let files = blocking(move || host.scan(&folder_id)).await?;
+                Ok(json!({
+                    "files": files.len(),
+                    "totalBytes": files.iter().map(|f| f.size).sum::<u64>(),
+                    "sample": files.iter().take(limit).map(|f| json!({"path": f.relative_path, "size": f.size, "mime": f.mime})).collect::<Vec<_>>(),
+                }))
+            }
+            "import_saf_library_folder" => {
+                let folder_id = str_arg(&a, "folderId", 200)?;
+                let limit = usize_arg(&a, "limit", 500)?.unwrap_or(100).max(1);
+                let host = crate::saf_library::host().ok_or_else(|| {
+                    CommandError::new(ErrorCode::Unsupported, "This device has no granted folders")
+                })?;
+                let folders = {
+                    let h = host.clone();
+                    blocking(move || h.folders()).await?
+                };
+                let folder = folders
+                    .into_iter()
+                    .find(|f| f.id == folder_id)
+                    .ok_or_else(|| {
+                        CommandError::new(ErrorCode::NotFound, "That folder is not granted")
+                    })?;
+                let _guard = ctx.mutations.lock().await;
+                let summary = crate::saf_library::import_folder(&ctx.store, host, &folder, limit)
+                    .await
+                    .map_err(CommandError::failed)?;
+                {
+                    let store = ctx.store.clone();
+                    let _ = blocking(move || Ok(crate::saf_library::refresh_availability(&store)))
+                        .await;
+                }
+                ctx.notify_library();
+                Ok(serde_json::to_value(summary)
+                    .map_err(|e| CommandError::failed(e.to_string()))?)
+            }
+            "remove_saf_library_folder" => {
+                let folder_id = str_arg(&a, "folderId", 200)?;
+                let host = crate::saf_library::host().ok_or_else(|| {
+                    CommandError::new(ErrorCode::Unsupported, "This device has no granted folders")
+                })?;
+                let id = folder_id.clone();
+                blocking(move || host.remove(&id)).await?;
+                Ok(json!({"folderId": folder_id, "removed": true}))
             }
             "list_directory_roots" => {
                 let browser = browser(ctx)?;

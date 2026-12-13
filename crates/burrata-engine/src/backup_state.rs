@@ -549,6 +549,7 @@ const PORTABLE_APPLICATION_FIELDS: &[&str] = &[
     "showProviderCounts",
     "searchSuggestionsEnabled",
     "showLibraryCatalogFilter",
+    "markUnplayableRadioSongs",
     "groupUnspecifiedReleaseTypes",
     "artistLinking",
     "autoPreview",
@@ -5454,6 +5455,7 @@ fn safe_setting_value(key: &str, value: &Value) -> bool {
         | "showProviderCounts"
         | "searchSuggestionsEnabled"
         | "showLibraryCatalogFilter"
+        | "markUnplayableRadioSongs"
         | "groupUnspecifiedReleaseTypes"
         | "crossfadeEnabled"
         | "softNextEnabled"

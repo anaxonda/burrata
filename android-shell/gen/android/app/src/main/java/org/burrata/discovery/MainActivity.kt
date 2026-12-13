@@ -64,17 +64,25 @@ class MainActivity : TauriActivity() {
     androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()
   ) { result ->
     val uri = result.data?.data
-    if (result.resultCode != RESULT_OK || uri == null) { deliverFolder(""); return@registerForActivityResult }
+    if (result.resultCode != RESULT_OK || uri == null) { pickingLibrary = false; deliverFolder(""); return@registerForActivityResult }
+    val read = android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
+    val write = android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION
     try {
-      contentResolver.takePersistableUriPermission(
-        uri,
-        android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-      )
-    } catch (e: Exception) { deliverFolder(""); return@registerForActivityResult }
+      // A download folder needs write access. A library folder asks for write too, so deleting a track's file
+      // can work; a provider that refuses it still grants plain read access.
+      if (pickingLibrary) {
+        try { contentResolver.takePersistableUriPermission(uri, read or write) }
+        catch (e: Exception) { contentResolver.takePersistableUriPermission(uri, read) }
+      } else contentResolver.takePersistableUriPermission(uri, read or write)
+    } catch (e: Exception) { pickingLibrary = false; deliverFolder(""); return@registerForActivityResult }
     val label = StorageExport.folderLabel(uri)
-    StorageExport.saveExportFolder(this, uri.toString(), label)
+    if (pickingLibrary) {
+      pickingLibrary = false
+      SafLibrary.addRoot(this, uri.toString(), label)
+    } else StorageExport.saveExportFolder(this, uri.toString(), label)
     deliverFolder(label)
   }
+  private var pickingLibrary = false
 
   private fun deliverFolder(id: String) {
     val quoted = org.json.JSONObject.quote(id)
@@ -136,6 +144,14 @@ class MainActivity : TauriActivity() {
   private fun handleBack() {
     val view = webView
     if (remoteOrigin != null && view != null && !view.canGoBack()) { leaveRemote(); return }
+    if (view != null && remoteOrigin == null) {
+      // The page decides (close the top sheet, step back one page): its history entries can be skipped by the
+      // WebView, so canGoBack() is not a reliable answer.
+      view.evaluateJavascript("(typeof window.__burrataBack==='function'&&window.__burrataBack())===true") { handled ->
+        if (handled != "true") ui.post { if (view.canGoBack()) view.goBack() else moveTaskToBack(true) }
+      }
+      return
+    }
     if (view != null && view.canGoBack()) { view.goBack(); return }
     moveTaskToBack(true)
   }
@@ -211,6 +227,18 @@ class MainActivity : TauriActivity() {
 
     @android.webkit.JavascriptInterface
     fun clearExportFolder() { StorageExport.clearExportFolder(this@MainActivity) }
+
+    /** Grant a music folder for the library (read-only persisted grant); the page gets its readable name. */
+    @android.webkit.JavascriptInterface
+    fun pickLibraryFolder() {
+      if (remoteOrigin != null) return
+      ui.post {
+        pickingLibrary = true
+        try {
+          treeLauncher.launch(android.content.Intent(android.content.Intent.ACTION_OPEN_DOCUMENT_TREE))
+        } catch (e: Exception) { pickingLibrary = false; deliverFolder("") }
+      }
+    }
 
     @android.webkit.JavascriptInterface
     fun pickFolder() {

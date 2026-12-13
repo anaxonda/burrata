@@ -47,6 +47,11 @@ pub fn check_library_files_for_store(
         ROOT_CHECK_SAMPLE_LIMIT,
         GENERAL_ASSET_SCAN_LIMIT,
     )?;
+    // Files in a folder granted through the Android folder picker have no filesystem path to stat.
+    let paths: Vec<String> = paths
+        .into_iter()
+        .filter(|p| !p.starts_with("saf://"))
+        .collect();
     let home = std::env::var_os("HOME")
         .filter(|value| !value.is_empty())
         .map(PathBuf::from);

@@ -72,6 +72,13 @@ export const EXACT_TOOLS = [
   "create_share_invite",
   "get_loudness_settings",
   "get_network_share",
+  "list_saf_library_folders",
+  "scan_saf_library_folder",
+  "import_saf_library_folder",
+  "remove_saf_library_folder",
+  "get_device_sync_status",
+  "start_device_sync",
+  "stop_device_sync",
   "get_playback_snapshot",
   "get_playlist_artwork",
   "get_playlist_hierarchy",
@@ -153,15 +160,15 @@ export const COMMAND_TOOLS: Readonly<Record<string, ToolMapping>> = Object.freez
     args: (a) => ({ ...a, release: pick(a.release, RELEASE_KEYS) }),
     result: field("tracks"),
   },
-  // The UI nests the filters under `options`, asks for 200 rows and an availability filter; the tool is flat, caps at 100 and refuses availability.
+  // The UI nests the filters under `options`, asks for 200 rows and an availability filter; the tool is flat and caps at 200; the history page filters downloaded rows itself, so availability is not sent on the web.
   search_playback_history: {
     tool: "search_playback_history",
     shape: "adapted",
     args: (a) => {
       const options = { ...((a.options ?? {}) as Record<string, unknown>) };
-      // The tool's schema lists `availability` but its handler rejects it; the history page filters downloaded rows itself.
+      // The web filters downloaded rows on the client.
       delete options.availability;
-      if (typeof options.limit === "number") options.limit = Math.min(options.limit, 100);
+      if (typeof options.limit === "number") options.limit = Math.min(options.limit, 200);
       return options;
     },
   },

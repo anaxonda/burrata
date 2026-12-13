@@ -3,6 +3,7 @@
   import { onMount } from "svelte";
   import NoteBody from "./NoteBody.svelte";
   import { openNoteEditor } from "./lib/note-editor";
+  import ListFilter from "./ListFilter.svelte";
   import { LEVEL_LABEL, NOTES_CHANGED_EVENT, listNotes, removeNote, type Note, type NoteKind } from "./lib/notes";
 
   let { query = "", onQuery }: { query?: string; onQuery: (query: string) => void } = $props();
@@ -14,6 +15,8 @@
     { value: "artist", label: "Artists" },
     { value: "playlist", label: "Playlists" },
     { value: "playlist_entry", label: "Playlist entries" },
+    { value: "work", label: "Works" },
+    { value: "work_recording", label: "Work recordings" },
   ];
   const pageSize = 50;
   let items = $state<Note[]>([]);
@@ -62,7 +65,7 @@
 
 <section class="library-notes" aria-label="Notes">
   <div class="controls">
-    <input type="search" aria-label="Filter notes" placeholder="Search note text or names…" value={query} oninput={event => onQuery(event.currentTarget.value)} />
+    <ListFilter bind:value={() => query, onQuery} label="Filter notes" placeholder="Search note text or names…" />
     <select aria-label="Note type" bind:value={kind}>{#each KIND_FILTERS as filter (filter.value)}<option value={filter.value}>{filter.label}</option>{/each}</select>
     <small>{items.length} of {total} notes</small>
   </div>
@@ -92,7 +95,7 @@
 <style>
   .library-notes{display:flex;flex-direction:column;gap:.75rem;min-width:0}
   .controls{display:flex;flex-wrap:wrap;align-items:center;gap:.5rem}
-  .controls input{min-width:160px;flex:0 1 360px}
+  .controls :global(.list-filter input){min-width:160px;flex:0 1 360px}
   .controls small{color:var(--muted)}
   ul{list-style:none;margin:0;padding:0;display:flex;flex-direction:column}
   li{padding:.5rem .4rem;border-bottom:1px solid var(--line)}
@@ -100,7 +103,7 @@
   header{display:flex;align-items:baseline;gap:.6rem;min-width:0;margin-bottom:.2rem;font-size:13px}
   header strong{min-width:0;flex:1 1 auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .kind{flex:none;padding:0 6px;border:1px solid var(--line);border-radius:999px;font-size:11px;color:var(--muted)}
-  .kind-track{color:#e0a030}.kind-playlist_entry{color:#4a90e2}.kind-album{color:#3fb8a8}.kind-artist{color:#c77dd6}
+  .kind-track{color:#e0a030}.kind-playlist_entry{color:#4a90e2}.kind-album{color:#3fb8a8}.kind-artist{color:#c77dd6}.kind-work,.kind-work_recording{color:#d6a05a}
   .actions{display:flex;gap:.25rem;flex:none}
   .actions button{padding:0 6px;border:0;background:transparent;color:var(--accent);font-size:12px;cursor:pointer}
   .actions .danger{color:var(--danger,#e79a93)}

@@ -248,7 +248,7 @@ pub fn read_local_tags_cancellable(
     if cancelled.load(Ordering::Acquire) {
         return Err(AnalysisError::Cancelled);
     }
-    let path = verified_local_asset_path(asset)?;
+    let (path, _stage) = verified_local_asset_path(asset)?;
     let before_seal = local_file_seal(&path, &asset.id, &asset.hash)?;
     let probe = Probe::open(&path)
         .map_err(|error| AnalysisError::Failed(format!("Could not open audio tags: {error}")))?;
@@ -370,7 +370,7 @@ pub fn analyze_local_asset(
     cancelled: Arc<AtomicBool>,
     opus_decoder_proof: Option<crate::loudness::OpusDecoderProof>,
 ) -> Result<LoudnessRecord, AnalysisError> {
-    let path = verified_local_asset_path(asset)?;
+    let (path, _stage) = verified_local_asset_path(asset)?;
     let file_size = std::fs::metadata(&path)
         .map_err(|_| AnalysisError::NotLocalFile)?
         .len();
@@ -486,6 +486,7 @@ pub fn analyze_local_album(
         return Err(AnalysisError::InvalidOutput);
     }
 
+    let mut stages = Vec::with_capacity(assets.len());
     let mut paths = Vec::with_capacity(assets.len());
     let mut input_layouts = Vec::with_capacity(assets.len());
     let mut members = Vec::with_capacity(assets.len());
@@ -497,7 +498,8 @@ pub fn analyze_local_album(
         if cancelled.load(Ordering::Acquire) {
             return Err(AnalysisError::Cancelled);
         }
-        let path = verified_local_asset_path(asset)?;
+        let (path, stage) = verified_local_asset_path(asset)?;
+        stages.push(stage);
         let metadata = std::fs::metadata(&path).map_err(|_| AnalysisError::NotLocalFile)?;
         total_bytes = total_bytes.saturating_add(metadata.len());
         if total_bytes > MAX_LOCAL_FILE_BYTES {
@@ -766,10 +768,20 @@ pub fn local_file_seal(
     asset_id: &str,
     file_hash: &str,
 ) -> Result<LocalFileSeal, AnalysisError> {
-    let metadata = std::fs::symlink_metadata(path).map_err(|_| AnalysisError::NotLocalFile)?;
-    if !metadata.is_file() || metadata.file_type().is_symlink() {
-        return Err(AnalysisError::NotLocalFile);
-    }
+    // A staged copy of a `saf://` file is sealed by its origin so the seal survives re-staging.
+    let origin = burrata_core::local_source::staged_origin(path)
+        .or_else(|| burrata_core::local_source::is_saf(path).then(|| path.to_path_buf()));
+    let metadata = if let Some(origin) = origin {
+        burrata_core::local_source::open(&origin)
+            .and_then(|file| file.metadata())
+            .map_err(|_| AnalysisError::NotLocalFile)?
+    } else {
+        let metadata = std::fs::symlink_metadata(path).map_err(|_| AnalysisError::NotLocalFile)?;
+        if !metadata.is_file() || metadata.file_type().is_symlink() {
+            return Err(AnalysisError::NotLocalFile);
+        }
+        metadata
+    };
     let modified_unix_ns = metadata
         .modified()
         .ok()
@@ -796,7 +808,7 @@ pub fn verify_local_asset_seal(
     asset: &LocalAsset,
     cancelled: &AtomicBool,
 ) -> Result<LocalFileSeal, AnalysisError> {
-    let path = verified_local_asset_path(asset)?;
+    let (path, _stage) = verified_local_asset_path(asset)?;
     let before = local_file_seal(&path, &asset.id, &asset.hash)?;
     let actual_hash = hash_file_cancelable(&path, cancelled)?;
     if actual_hash != asset.hash {
@@ -838,8 +850,20 @@ fn hash_file_cancelable(path: &Path, cancelled: &AtomicBool) -> Result<String, A
     Ok(format!("{:x}", digest.finalize()))
 }
 
-fn verified_local_asset_path(asset: &LocalAsset) -> Result<PathBuf, AnalysisError> {
-    let supplied = Path::new(&asset.path);
+/// The path to read an asset from, plus the guard of its staged copy when the asset is a `saf://` document.
+fn verified_local_asset_path(
+    asset: &LocalAsset,
+) -> Result<(PathBuf, Option<burrata_core::local_source::Staged>), AnalysisError> {
+    let staged = burrata_core::local_source::stage(Path::new(&asset.path))
+        .map_err(|_| AnalysisError::NotLocalFile)?;
+    let path = match &staged {
+        Some(staged) => verified_plain_path(staged.path())?,
+        None => verified_plain_path(Path::new(&asset.path))?,
+    };
+    Ok((path, staged))
+}
+
+fn verified_plain_path(supplied: &Path) -> Result<PathBuf, AnalysisError> {
     let metadata = std::fs::symlink_metadata(supplied).map_err(|_| AnalysisError::NotLocalFile)?;
     if !metadata.is_file() || metadata.file_type().is_symlink() {
         return Err(AnalysisError::NotLocalFile);
@@ -1226,6 +1250,51 @@ mod tests {
         ));
         assert!(malformed.opus_r128_track_tag_present);
         assert_eq!(malformed.opus_r128_track_gain_db, None);
+    }
+
+    struct FixtureOpener(std::path::PathBuf);
+    impl burrata_core::local_source::LocalSourceOpener for FixtureOpener {
+        fn open(&self, _path: &str) -> std::io::Result<File> {
+            File::open(&self.0)
+        }
+    }
+
+    #[test]
+    fn saf_documents_are_tagged_and_sealed_through_the_host_opener() {
+        let directory = tempfile::tempdir().unwrap();
+        let real = directory.path().join("doc.ogg");
+        let bytes = include_bytes!("../../../src-tauri/fixtures/opus-r128-single.ogg");
+        std::fs::write(&real, bytes).unwrap();
+        burrata_core::local_source::set_opener(Arc::new(FixtureOpener(real.clone())));
+        let mut digest = Sha256::new();
+        digest.update(bytes);
+        let asset = LocalAsset {
+            id: "saf-asset".into(),
+            recording_id: "saf-recording".into(),
+            path: "saf://folder/Artist/Album/doc.ogg".into(),
+            hash: format!("{:x}", digest.finalize()),
+            source_codec: "opus".into(),
+            final_codec: "opus".into(),
+            source_bitrate: None,
+            final_bitrate: None,
+            sample_rate: Some(48_000),
+            channels: Some(2),
+            bit_depth: None,
+            duration_seconds: Some(0.5),
+            size_bytes: Some(bytes.len() as u64),
+            bitrate_origin: None,
+            processing: "ready".into(),
+            track: burrata_core::models::Track::default(),
+        };
+        let tags = read_local_tags(&asset).expect("tags read from the staged document");
+        assert_eq!(tags.opus_r128_track_gain_db, Some(6.0));
+        let seal = verify_local_asset_seal(&asset, &AtomicBool::new(false)).expect("seal verifies");
+        assert_eq!(seal.size_bytes, bytes.len() as u64);
+        // The seal of the pseudo path matches the seal taken through a staged copy.
+        let direct = local_file_seal(Path::new(&asset.path), &asset.id, &asset.hash).unwrap();
+        assert!(same_file_seal(&seal, &direct));
+        // No staged copies are left behind.
+        assert!(burrata_core::local_source::staged_origin(Path::new("/nonexistent")).is_none());
     }
 
     #[test]

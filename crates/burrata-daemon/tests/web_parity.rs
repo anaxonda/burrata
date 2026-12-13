@@ -539,6 +539,94 @@ async fn radio_recognition_settings_round_trip_for_every_client() {
     h.daemon.shutdown().await;
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn merge_waveform_and_soulseek_album_tools_answer_every_client() {
+    let h = Harness::start().await;
+    // No native playback on this host: no live waveform, and the reply is a clean null.
+    assert_eq!(
+        h.read_only(
+            "get_playback_waveform",
+            json!({"startSeconds": 0, "durationSeconds": 30})
+        )
+        .await
+        .unwrap(),
+        serde_json::Value::Null
+    );
+    // Merging changes the library: it needs the control scope and at least one other recording.
+    assert_eq!(
+        h.read_only(
+            "merge_recordings",
+            json!({"primaryId": "a", "otherIds": ["b"]})
+        )
+        .await
+        .unwrap_err(),
+        "TOKEN_SCOPE_DENIED"
+    );
+    assert!(h
+        .full(
+            "merge_recordings",
+            json!({"primaryId": "a", "otherIds": []})
+        )
+        .await
+        .is_err());
+    assert!(h
+        .full(
+            "merge_recordings",
+            json!({"primaryId": "nope", "otherIds": ["nope2"]})
+        )
+        .await
+        .is_err());
+    // An album search needs tracks.
+    assert!(h
+        .read_only("find_soulseek_album_candidates", json!({"tracks": []}))
+        .await
+        .is_err());
+    h.daemon.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn chapter_and_local_album_tools_enforce_scope_and_validate_input() {
+    let h = Harness::start().await;
+    assert!(h
+        .read_only(
+            "list_local_album_matches",
+            json!({"localAlbumId": "no-such-album"})
+        )
+        .await
+        .is_err());
+    assert_eq!(
+        h.read_only(
+            "set_local_album_match",
+            json!({"localAlbumId": "a", "targetAlbumId": "b", "decision": "confirm"})
+        )
+        .await
+        .unwrap_err(),
+        "TOKEN_SCOPE_DENIED"
+    );
+    assert!(h
+        .full(
+            "set_local_album_match",
+            json!({"localAlbumId": "a", "targetAlbumId": "b", "decision": "maybe"})
+        )
+        .await
+        .is_err());
+    // A chapter row that is not a registered chapter of an inspected source is refused, saving nothing.
+    assert!(h
+        .full(
+            "register_chapter_track",
+            json!({"track": {"id": "chapter:youtube:abc:c1", "provider": "chapter", "title": "x", "artist": "y"}})
+        )
+        .await
+        .is_err());
+    assert_eq!(
+        h.read_only("register_chapter_track", json!({"track": {}}))
+            .await
+            .unwrap_err(),
+        "TOKEN_SCOPE_DENIED"
+    );
+    h.daemon.shutdown().await;
+}
+
 fn register_local_file(
     store: &burrata_store::storage::Store,
     dir: &std::path::Path,

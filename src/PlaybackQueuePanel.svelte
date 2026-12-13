@@ -5,6 +5,8 @@
   import { dragToDismiss, touchGestures } from "./lib/touch-gestures";
   import HeartIcon from "./HeartIcon.svelte";
   import TrackDownloadFilter from "./TrackDownloadFilter.svelte";
+  import ListFilter from "./ListFilter.svelte";
+  import { searchFold } from "./lib/search-fold";
   let downloadAvailability = $state<"all"|"downloaded"|"not-downloaded">("all");
   $effect(()=>{downloadAvailability;selectedRows=[];selectionAnchor=-1;});
   import { planQueueSelectionMove, queueRemovalIndexes } from "./lib/playback-queue";
@@ -162,7 +164,9 @@
 
   let panel: HTMLElement;
   const favoriteIds = $derived(favoriteTrackIds ? new Set(favoriteTrackIds) : null);
-  const visibleQueueRows = $derived(tracks.map((track,index)=>({track,index})).filter(({track})=>downloadAvailability === "all" || (downloadAvailability === "downloaded" ? isTrackDownloaded(track) : !isTrackDownloaded(track))));
+  let queueFilter = $state("");
+  const queueNeedle = $derived(searchFold(queueFilter.trim()));
+  const visibleQueueRows = $derived(tracks.map((track,index)=>({track,index})).filter(({track})=>!queueNeedle || searchFold(`${track.title} ${track.artist} ${track.album ?? ""}`).includes(queueNeedle)).filter(({track})=>downloadAvailability === "all" || (downloadAvailability === "downloaded" ? isTrackDownloaded(track) : !isTrackDownloaded(track))));
   let selectedRows = $state<number[]>([]);
   let selectionAnchor = -1;
   let draggedRows: number[] = [];
@@ -474,6 +478,7 @@
     </div>
   {/if}
   {#if !phone}<TrackDownloadFilter bind:value={downloadAvailability} />{/if}
+  <ListFilter bind:value={queueFilter} compact={phone} label="Filter queue" placeholder="Filter queue…" />
   <div class="queue-content">
     {#if tracks.length}
       <section class="queue-list" aria-label="Queued tracks">

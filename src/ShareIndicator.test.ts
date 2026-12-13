@@ -196,11 +196,14 @@ describe("ShareQrView pair and party", () => {
     expect(target.textContent).not.toContain("#pair=");
     expect(calls.find((c) => c.command === "create_share_invite")!.args).toEqual({ role: "owner" });
   });
-  it("shows the short certificate fingerprint next to the pairing code", async () => {
+  it("shows the QR and the number together and keeps certificate details for Advanced", async () => {
     handlers = { get_network_share: () => running, create_share_invite: () => ({ ...invitation, fingerprint: "SHA256:AB:CD:EF:01:23:45:67:89" }) };
     const target = render(ShareQrView, props);
     await settle();
-    expect(target.querySelector("[data-testid=share-fingerprint] code")!.textContent).toBe("AB:CD:EF:01:23:45…");
+    expect(target.querySelector(".share-qr-code svg")).not.toBeNull();
+    expect(target.querySelector("[data-testid=share-code]")!.textContent).toBe(invitation.display);
+    expect(target.querySelector("[data-testid=share-fingerprint]")).toBeNull();
+    expect(target.querySelector("input[type=checkbox]")).toBeNull();
   });
   it("does not issue on failed initialization or after a delayed read outlives the dialog", async () => {
     handlers = { get_network_share: () => { throw new Error("Unavailable"); } };
@@ -237,24 +240,17 @@ describe("ShareQrView pair and party", () => {
     } finally { destroy?.(); destroy = undefined; vi.useRealTimers(); }
   });
   const link = { code: "ABCDEFGH", display: "ABCD-EFGH", url: "http://192.168.1.5:8788", link: "http://192.168.1.5:8788/#party=ABCDEFGH", qrSvg: "<svg id=\"pq\"></svg>", expiresAt: Math.floor(Date.now() / 1000) + 3600 };
-  it("tells the host guest links use plain HTTP, and lets them switch it off", async () => {
+  it("tells the host guest links use plain HTTP; the switch lives under Advanced, not in the party view", async () => {
     caps = { tauri: true };
-    let plain = true;
     handlers = {
-      get_party: () => ({ active: true, link: plain ? { ...link, plainHttp: true, plainHttpEnabled: true } : { ...link, url: "https://192.168.1.5:8787", link: "https://192.168.1.5:8787/#party=ABCDEFGH", plainHttpEnabled: false } }),
-      set_network_share: (args) => { plain = args?.plainHttp === true; return { ...running, plainHttpEnabled: plain }; },
+      get_party: () => ({ active: true, link: { ...link, plainHttp: true, plainHttpEnabled: true } }),
     };
     const target = render(ShareQrView, { role: "party", onclose: () => {} });
     await settle();
     expect(target.querySelector("[data-testid=plain-http-note]")!.textContent).toBe("Guest links use plain HTTP on your local network.");
     expect(target.querySelector("[data-testid=share-link]")!.textContent).toMatch(/^http:\/\/192\.168\.1\.5:8788\//);
-    const box = target.querySelector<HTMLInputElement>("input[type=checkbox]")!;
-    expect(box.checked).toBe(true);
-    box.click();
-    await settle();
-    expect(calls.find((c) => c.command === "set_network_share")!.args).toEqual({ enabled: true, plainHttp: false });
-    expect(target.querySelector("[data-testid=share-link]")!.textContent).toMatch(/^https:/);
-    expect(target.querySelector("[data-testid=plain-http-note]")!.textContent).toContain("HTTPS");
+    expect(target.querySelector("input[type=checkbox]")).toBeNull();
+    expect(calls.some((c) => c.command === "set_network_share")).toBe(false);
   });
   it("says why there is no plain-HTTP guest link (no local network address)", async () => {
     caps = { tauri: true };
@@ -396,6 +392,32 @@ describe("Share on network settings", () => {
     expect(target.querySelector("input[type=number]")).toBeNull();
     const options = [...advanced.querySelectorAll("#network-share-port option")].map((o) => o.textContent);
     expect(options).toEqual(["Automatic (8787)", "8787", "8443", "9443", "8080", "Custom…"]);
+  });
+
+  it("keeps the plain-HTTP guest link switch under Advanced and applies it through the shared tool", async () => {
+    let state: Record<string, unknown> = { ...ready, plainHttpEnabled: true };
+    handlers = {
+      get_network_share: () => state,
+      set_network_share: (args) => (state = { ...state, plainHttpEnabled: args?.plainHttp }),
+    };
+    const target = render(NetworkShareSettings);
+    await settle();
+    const advanced = target.querySelector<HTMLDetailsElement>("[data-testid=share-advanced]")!;
+    const toggle = advanced.querySelector<HTMLInputElement>("[data-testid=plain-http-toggle]")!;
+    expect(toggle.checked).toBe(true);
+    expect(target.textContent!.replace(advanced.textContent!, "")).not.toContain("plain HTTP");
+    toggle.checked = false;
+    toggle.dispatchEvent(new Event("change", { bubbles: true }));
+    await settle();
+    expect(calls.find((c) => c.command === "set_network_share")!.args).toEqual({ enabled: true, plainHttp: false });
+  });
+
+  it("has no pairing entry points outside Settings: the indicator only opens Settings", async () => {
+    handlers = { get_network_share: () => running };
+    const target = render(ShareIndicator, { onOpen: () => {} });
+    await settle();
+    expect(target.querySelectorAll("button").length).toBe(1);
+    expect(target.textContent).not.toMatch(/pair|party/i);
   });
 
   it("offers a custom port only after choosing Custom and restarts on the chosen port", async () => {

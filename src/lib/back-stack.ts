@@ -98,6 +98,20 @@ export function pushLayer(close: () => void): () => void {
   };
 }
 
+/**
+ * Back requested by the host (the Android activity), independent of the session history: close the top sheet,
+ * else step back one page. True when it was handled; false means "nothing to go back to: leave the app".
+ * The history entries may be skipped by the WebView (entries added without a user gesture), so the host asks
+ * the page instead of trusting `canGoBack`.
+ */
+export function handleHostBack(): boolean {
+  const top = stack[stack.length - 1];
+  if (top) { top.close(); return true; }
+  if (pageBack?.canGoBack()) { if (claimPageStep("swipe")) pageBack.goBack(); return true; }
+  return false;
+}
+if (typeof window !== "undefined") (window as unknown as { __burrataBack?: () => boolean }).__burrataBack = () => handleHostBack();
+
 /** Test hook. */
 export function resetBackStackForTests() {
   if (typeof window !== "undefined" && installed) window.removeEventListener("popstate", onPopState);

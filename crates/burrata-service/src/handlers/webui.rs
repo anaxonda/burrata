@@ -229,13 +229,14 @@ fn safe_json<T: serde::Serialize>(ctx: &ServiceCtx, value: T) -> Result<Value, C
 /// `source.filename` name files on the remote peer, not on this machine); only the host paths on
 /// each row's embedded `track` are removed.
 pub(crate) fn discovery_page_json(
+    caller: crate::tracks::CallerScope,
     page: burrata_providers::discovery::DiscoveryPage,
 ) -> Result<Value, CommandError> {
     let mut value = to_json(page)?;
     if let Some(rows) = value.get_mut("results").and_then(Value::as_array_mut) {
         for row in rows {
             if let Some(track) = row.get_mut("track") {
-                strip_file_fields(track);
+                strip_file_fields_for(caller, track);
             }
         }
     }
@@ -885,12 +886,13 @@ pub(super) fn call<'a>(
                     None => run().await,
                 }
                 .map_err(failed)?;
-                safe_json(ctx, page)
+                discovery_page_json(ctx.caller, page)
             }
             "poll_search_source" => {
                 let search_id = crate::args::str_arg(&a, "searchId", 300)?;
                 let source_id = crate::args::str_arg(&a, "sourceId", 80)?;
                 discovery_page_json(
+                    ctx.caller,
                     burrata_providers::discovery::poll_search_source(
                         &discovery(ctx),
                         &search_id,
@@ -1105,6 +1107,9 @@ mod discovery_shape_tests {
     #[test]
     fn discovery_pages_keep_remote_file_names_like_the_typed_result() {
         let typed = serde_json::to_value(page()).unwrap();
-        assert_eq!(discovery_page_json(page()).unwrap(), typed);
+        assert_eq!(
+            discovery_page_json(crate::tracks::CallerScope::Remote, page()).unwrap(),
+            typed
+        );
     }
 }

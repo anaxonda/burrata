@@ -8902,10 +8902,10 @@ describe("saved recording navigation", () => {
     await settle();
     expect(mocks.call).toHaveBeenCalledWith("match_artist_playback_sources", { artistNames: ["Visible Artist"], sourceTracks: [savedTrack] });
     expect(mocks.call.mock.calls.some(([command]) => command === "list_assets")).toBe(false);
-    [...document.querySelectorAll<HTMLButtonElement>('[aria-label="Artist sections"] button')].find(button => button.textContent === "Local")!.click();
+    [...document.querySelectorAll<HTMLButtonElement>('[aria-label="Artist sections"] button')].find(button => button.textContent === "In library")!.click();
     await settle();
     expect(mocks.call).toHaveBeenCalledWith("list_artist_local_assets_page", {
-      names: ["Visible Artist"], limit: 200, offset: 0, query: "", sortField: "sourceOrder", direction: "asc", availability: "all",
+      names: ["Visible Artist"], limit: 200, offset: 0, query: "", sortField: "sourceOrder", direction: "asc", availability: "all", scope: "library", provider: "all",
     });
     expect(document.querySelector("[aria-label=\"Local artist recordings\"]")?.textContent).toContain("Saved Recording");
     expect(mocks.call.mock.calls.some(([command]) => command === "list_assets")).toBe(false);
@@ -8933,7 +8933,7 @@ describe("saved recording navigation", () => {
     expect(mocks.call).toHaveBeenCalledWith("playback_command", {command:expect.objectContaining({action:"play",tracks:expect.arrayContaining([expect.objectContaining({
       id: savedTrack.id, provider: savedTrack.provider, providerId: savedTrack.providerId, localPath: "/music/saved.flac", assetId: "asset-saved",
     })])})});
-    [...document.querySelectorAll<HTMLButtonElement>('[aria-label="Artist sections"] button')].find(button => button.textContent === "Local")!.click();
+    [...document.querySelectorAll<HTMLButtonElement>('[aria-label="Artist sections"] button')].find(button => button.textContent === "In library")!.click();
     await settle();
     const sort = document.querySelector<HTMLSelectElement>('[aria-label="Sort local artist tracks"]')!;
     sort.value = "title"; sort.dispatchEvent(new Event("change", { bubbles: true })); await settle();
@@ -8976,7 +8976,7 @@ describe("saved recording navigation", () => {
     await settle();
     document.querySelector<HTMLButtonElement>(".artist-result")!.click();
     await settle();
-    [...document.querySelectorAll<HTMLButtonElement>('[aria-label="Artist sections"] button')].find(button => button.textContent === "Local")!.click();
+    [...document.querySelectorAll<HTMLButtonElement>('[aria-label="Artist sections"] button')].find(button => button.textContent === "In library")!.click();
     await settle();
     expect(finishStaleInventory).toBeDefined();
 
@@ -12764,8 +12764,19 @@ describe("native playback frontend", () => {
         document.querySelector<HTMLButtonElement>("footer .now-playing-open")!.click();
         await settle();
       }
-      const parent = surface === "row" ? ".track-list-viewport li" : "footer .phone-recording-links";
-      document.querySelector<HTMLButtonElement>(parent + " ." + link + "-link")!.click();
+      if (surface === "row") {
+        // A phone row is one play target: the names are plain text and the actions menu opens the pages.
+        expect(document.querySelector(".track-list-viewport li ." + link + "-link")).toBeNull();
+        document.querySelector<HTMLButtonElement>(".track-list-viewport li .row-more")!.click();
+        await settle();
+        const label = link === "artist" ? /^Open artist$/ : /^(Go to|Find) album$/;
+        const found = [...document.querySelectorAll<HTMLButtonElement>("button")].find(b => label.test(b.textContent?.trim() ?? ""));
+        if (!found) throw new Error("no menu button " + label + " among " + [...document.querySelectorAll("dialog button, [role=dialog] button")].map(b => b.textContent?.trim()).join("|"));
+        found.click();
+        await settle();
+        return;
+      }
+      document.querySelector<HTMLButtonElement>("footer .phone-recording-links ." + link + "-link")!.click();
       await settle();
     }
     await tap("artist");
@@ -13941,6 +13952,24 @@ describe("narrow phone navigation", () => {
   const homeRow = (name: string) => [...document.querySelectorAll<HTMLButtonElement>(".phone-library-home button")]
     .find(button => button.querySelector(".phone-home-name")?.textContent?.startsWith(name))!;
   async function openHome(name: string) { homeRow(name).click(); await settle(); }
+  it("shows a complete Playlists page: + in the header, no sidebar sheet button, a menu on every row", async () => {
+    await mountPhone();
+    await openHome("Playlists");
+    const page = document.querySelector('[aria-label="Playlists"].phone-page-list')!;
+    expect(page).not.toBeNull();
+    expect(page.textContent).not.toContain("Manage playlists and sources");
+    expect(page.querySelector('button[aria-label="New playlist"]')).not.toBeNull();
+    for (const name of ["Liked Songs", "History"]) expect(page.querySelector(`button[aria-label="More actions for ${name}"]`)).not.toBeNull();
+    expect(document.querySelector(".sheet-playlists.drawer-open")).toBeNull();
+    // The shared filter: a search icon that expands, then narrows the list instantly.
+    page.querySelector<HTMLButtonElement>('button[aria-label="Filter playlists"]')!.click();
+    await settle();
+    const field = page.querySelector<HTMLInputElement>('input[aria-label="Filter playlists"]')!;
+    field.value = "history"; field.dispatchEvent(new Event("input", { bubbles: true }));
+    await settle();
+    expect(page.querySelector('button[aria-label="More actions for Liked Songs"]')).toBeNull();
+    expect(page.querySelector('button[aria-label="More actions for History"]')).not.toBeNull();
+  });
   it("lists the Library sections as a home list, opens one, and Back, Library re-tap and the remembered section behave", async () => {
     await mountPhone();
     expect(document.querySelector('[aria-label="Library section"]')).toBeNull();
@@ -14042,6 +14071,26 @@ describe("narrow phone navigation", () => {
     expect(document.querySelector(".phone-recent")).toBeNull();
     await openHome("History");
     expect(document.querySelector("main")?.dataset.view).toBe("history");
+  });
+
+  it("shows playlist artwork on the phone Playlists page like the desktop sidebar", async () => {
+    const original = mocks.call.getMockImplementation()!;
+    mocks.call.mockImplementation(async (command, args) => {
+      if (command === "get_playlist_artwork") {
+        const ids = (args as { collectionIds: string[] }).collectionIds;
+        return Object.fromEntries(ids.map(id => [id, [1, 2, 3, 4].map(i => `https://example.test/${id}-${i}.jpg`)]));
+      }
+      return original(command, args);
+    });
+    await mountPhone();
+    await openHome("Playlists");
+    await settle();
+    expect(document.querySelector(".phone-page-list .phone-playlist-art .fallback")?.textContent).toBe("♥");
+    const rows = [...document.querySelectorAll(".phone-page-list .phone-playlist-row")];
+    expect(rows.length).toBeGreaterThan(1);
+    // Every saved playlist with tracks shows its collage, not a bare text row.
+    expect(document.querySelector(".phone-page-list .phone-playlist-art img")).not.toBeNull();
+    expect(mocks.call).toHaveBeenCalledWith("get_playlist_artwork", expect.objectContaining({ collectionIds: expect.any(Array) }));
   });
 
   it("opens track filters directly from the phone header", async () => {

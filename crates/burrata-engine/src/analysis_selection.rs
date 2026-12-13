@@ -292,6 +292,20 @@ async fn verify_current_file(path: String, expected_hash: String) -> Result<(), 
 
 fn verify_current_file_blocking(path: &str, expected_hash: &str) -> Result<(), String> {
     let supplied = Path::new(path);
+    if burrata_core::local_source::is_saf(supplied) {
+        // A `saf://` document is hashed through the host's descriptor.
+        let mut file = burrata_core::local_source::open(supplied)
+            .map_err(|_| "The registered audio file is unavailable".to_owned())?;
+        if file.metadata().map_or(true, |m| m.len() > MAX_ASSET_BYTES) {
+            return Err("Audio file exceeds the 8 GB analysis limit".into());
+        }
+        let actual = hash_reader(&mut file)?;
+        return if actual == expected_hash {
+            Ok(())
+        } else {
+            Err("Audio changed after analysis; results were discarded".into())
+        };
+    }
     if !supplied.is_absolute()
         || std::fs::symlink_metadata(supplied)
             .map_err(|_| "The registered audio file is unavailable".to_owned())?
@@ -318,8 +332,12 @@ fn verify_current_file_blocking(path: &str, expected_hash: &str) -> Result<(), S
 }
 
 fn hash_file(path: &Path) -> Result<String, String> {
-    use sha2::{Digest, Sha256};
     let mut file = File::open(path).map_err(|_| "The registered audio file is unavailable")?;
+    hash_reader(&mut file)
+}
+
+fn hash_reader(file: &mut File) -> Result<String, String> {
+    use sha2::{Digest, Sha256};
     let mut digest = Sha256::new();
     let mut buffer = [0u8; 64 * 1024];
     loop {

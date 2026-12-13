@@ -15,6 +15,10 @@ import type { ToolMapping } from "./http-commands";
 type Args = Record<string, unknown>;
 
 const exact = (tool: string): ToolMapping => ({ tool, shape: "exact" });
+const applySelection = (selection: unknown) => {
+  const { fields, policies } = (selection ?? {}) as { fields?: Iterable<string>; policies?: Record<string, string> };
+  return { fields: [...(fields ?? [])], policies: policies ?? {} };
+};
 const same = (name: string): [string, ToolMapping] => [name, exact(name)];
 const adapted = (tool: string, args?: (a: Args) => Args, result?: (r: unknown) => unknown): ToolMapping => ({
   tool,
@@ -33,7 +37,7 @@ const trackIds = (tracks: unknown): string[] => ((tracks ?? []) as { id: string 
 const idOf = (track: unknown): string | undefined => (track as { id?: string } | undefined)?.id;
 
 /** The track sources `search_tracks` accepts (the app also names chart providers, which only the desktop searches). */
-const SEARCHABLE_TRACK_SOURCES = ["library", "musicbrainz", "youtube", "soundcloud", "bandcamp", "soulseek", "monochrome"];
+const SEARCHABLE_TRACK_SOURCES = ["library", "musicbrainz", "youtube", "soundcloud", "bandcamp", "soulseek", "monochrome", "beatport", "traxsource"];
 
 /**
  * A listing the server may not have stored (a radio song): its id plus the visible names, so the server resolves a
@@ -217,6 +221,15 @@ export const PARITY_COMMAND_TOOLS: Readonly<Record<string, ToolMapping>> = Objec
   set_local_album_match: exact("set_local_album_match"),
   enrich_chapters: exact("enrich_chapters"),
   register_chapter_track: exact("register_chapter_track"),
+  detect_playing_track_segment: adapted("detect_playing_track_segment", (a) => ({ trackId: a.trackId, generation: a.generation, seekSerial: a.seekSerial, captureId: a.captureId })),
+  get_cached_stream_analysis: exact("get_cached_stream_analysis"),
+  get_cached_stream_media_analysis: exact("get_cached_stream_media_analysis"),
+  start_stream_media_analysis: exact("start_stream_media_analysis"),
+  find_soulseek_album_candidates: exact("find_soulseek_album_candidates"),
+  merge_recordings: exact("merge_recordings"),
+  get_playback_waveform: exact("get_playback_waveform"),
+  apply_selected_asset_analysis: adapted("apply_selected_analysis", (a) => ({ kind: "asset", jobId: a.jobId, id: a.assetId, ...applySelection(a.selection) })),
+  apply_selected_stream_analysis: adapted("apply_selected_analysis", (a) => ({ kind: "stream", jobId: a.jobId, id: a.trackId, ...applySelection(a.selection) })),
   record_radio_song_playback: exact("record_radio_song_playback"),
   resolve_radio_song: adapted("resolve_radio_song", (a) => listingRef(a.track)),
 
@@ -391,8 +404,6 @@ export const DESKTOP_ONLY_BY_REASON: Readonly<Record<string, readonly string[]>>
     "reset_application_settings", "restore_backup", "resume_reviewed_restored_playlist_sync",
     "review_restored_automatic_work", "set_network_share", "submit_backup_checkpoint",
   ],
-  "desktop playback, capture and live recognition": [
-    "detect_playing_track_segment", "get_cached_stream_analysis", "get_cached_stream_media_analysis", "start_stream_media_analysis", ],
   "uses file paths of the machine running Burrata (a web client never holds them)": [
     "list_assets_for_paths", "list_asset_presence_for_paths",
   ],
@@ -402,12 +413,6 @@ export const DESKTOP_ONLY_BY_REASON: Readonly<Record<string, readonly string[]>>
   "opens a provider sign-in window on the machine running Burrata": [
     "confirm_managed_provider_account", "start_managed_provider_background", "start_managed_provider_login",
     "stop_managed_provider_session",
-  ],
-  "not done: a registry tool exists but its request or result shape differs from the app command": [
-    "apply_selected_asset_analysis", "apply_selected_stream_analysis",
-  ],
-  "not done: no registry tool yet": [
-    "find_soulseek_album_candidates", "get_playback_waveform", "merge_recordings",
   ],
   "called through partyTool(), which reaches the tools directly on the web": [
     "get_party", "party_block_guest", "party_end", "party_start", "set_party_settings",

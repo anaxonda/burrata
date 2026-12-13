@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { addAndroidLibraryFolder } from "./lib/android-folder";
   import { supports } from "./lib/api";
   import MenuIcon from "./MenuIcon.svelte";
   import { onDestroy, tick } from "svelte";
@@ -153,9 +154,12 @@
     if (!call || rootBusy) return;
     rootBusy = true;
     try {
-      // Folders on a phone are not readable by path (no all-files access); only a host with its own picker
-      // can add scan folders.
-      if (!supports("choose_directory_browser_root")) return;
+      // Phone: the system picker grants the folder and its music is imported straight into the library.
+      if (!supports("choose_directory_browser_root")) {
+        const done = await addAndroidLibraryFolder(call as never);
+        if (done) onRootsChanged();
+        return;
+      }
       const choice = await call<{ path: string } | null>("choose_directory_browser_root");
       if (!choice?.path) return;
       const root = await call<DirectoryBrowserRoot>("add_directory_browser_root", { path: choice.path });

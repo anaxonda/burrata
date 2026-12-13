@@ -176,6 +176,8 @@
 
   import { measurePlaybackLayout } from "./lib/playback-layout";
   import PlaylistArtwork from "./PlaylistArtwork.svelte";
+  import PlaylistSections from "./PlaylistSections.svelte";
+  import { groupPlaylistsBySource } from "./lib/playlist-groups";
   import WorkspaceTabs from "./WorkspaceTabs.svelte";
   import { safeArtworkUrl, safeArtworkUrls } from "./lib/artwork-url";
   import { inspectArtworkImages } from "./lib/artwork-diagnostics";
@@ -306,6 +308,8 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import TrackMenu from "./TrackMenu.svelte";
   import ActionMenu from "./ActionMenu.svelte";
   import PlaylistMenu from "./PlaylistMenu.svelte";
+  import AccountPlaylistSidebar from "./AccountPlaylistSidebar.svelte";
+  import ListFilter from "./ListFilter.svelte";
   import PlaylistMirrorSettings from "./PlaylistMirrorSettings.svelte";
   let radioActions=$state<{station:RadioStation;anchor:{x:number;y:number}}|null>(null);
   let showReleaseSetup=$state(false);
@@ -513,6 +517,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     BrowserStatus, BrowserImportResult, CollectionImportPreview, CandidatePreviewStatus, NativePlaybackSnapshot, NativePlaybackFailure, PlayAnywayOffer, PlaybackTrackFailure, LiveBpmEstimate, LiveKeyEstimate, LivePlaybackEstimates,
   } from "./lib/types";
 import { radioSongPlayFailed } from "./lib/radio-song";
+import { radioMarking } from "./lib/radio-marking.svelte";
   import { projectPlaylistMembershipsForDisplay, type TrackLibrarySummary } from "./lib/track-library-summary";
   type View =
     | "charts"
@@ -3305,6 +3310,7 @@ import { radioSongPlayFailed } from "./lib/radio-song";
         names: request.names.slice(0, 200), limit: Math.min(200, Math.max(1, request.limit)), offset: Math.max(0, request.offset),
         query: request.query, sortField: request.sortField, direction: request.direction,
         minDurationSeconds: request.minDurationSeconds, maxDurationSeconds: request.maxDurationSeconds, availability: request.availability,
+        scope: "library", provider: request.provider,
       });
       return { ...page, items: page.items.map(asset => asset.track) };
     } catch (failure) {
@@ -3676,7 +3682,7 @@ import { radioSongPlayFailed } from "./lib/radio-song";
   const windowRows = $derived(
     rowWindow(
       sorted.length,
-      Math.max(0, scrollTop - (playlistHeroVisible && !phone ? playlistIntroHeight : 0)),
+      Math.max(0, scrollTop - (playlistHeroVisible ? playlistIntroHeight : 0)),
       Math.max(rowHeight, viewportHeight - (playlistHeroVisible && !phone ? playlistFiltersHeight : 0)),
       rowHeight,
       overscan,
@@ -3714,6 +3720,26 @@ import { radioSongPlayFailed } from "./lib/radio-song";
   );
   const legacyChapterPlaylist = $derived(Boolean(currentCollection
     && /^.+ — Chapters \([a-f0-9]{8}\)$/i.test(currentCollection.name)));
+  // The phone's Playlists page shows the same art as the desktop sidebar: custom/account image, else a 2x2 collage of covers.
+  let phonePlaylistArtwork = $state<Record<string, string[]>>({});
+  $effect(() => {
+    if (!(phone && phoneRoot === "playlists")) return;
+    const ids = namedCollections.filter(item => item.trackCount > 0 && item.id !== DOWNLOADS_PLAYLIST_ID && !(item as { artworkUrl?: string | null }).artworkUrl).map(item => item.id);
+    void namedCollections.length;
+    let alive = true;
+    void (async () => {
+      const next: Record<string, string[]> = {};
+      try {
+        for (let offset = 0; offset < ids.length; offset += 200) {
+          const part = ids.slice(offset, offset + 200);
+          const result = await call<Record<string, string[]>>("get_playlist_artwork", { collectionIds: part });
+          for (const id of part) if (Array.isArray(result?.[id])) next[id] = result[id];
+        }
+      } catch { /* Artwork is optional */ }
+      if (alive) phonePlaylistArtwork = next;
+    })();
+    return () => { alive = false; };
+  });
   const playlistHeroArtwork = $derived(playlistHeroVisible
     ? safeArtworkUrls([...new Set(tracks.slice(0, 16).map(track => track.artworkUrl))], 4)
     : []);
@@ -5573,6 +5599,7 @@ import { radioSongPlayFailed } from "./lib/radio-song";
   const resolvingPlayback = $derived(pendingTrackResolution || (nativeSnapshot?.engine === "native" && nativeSnapshot.status === "resolving"));
   const playbackLoading = $derived(resolvingPlayback || bufferingAudio || pendingArtistPlayback !== null);
   const playbackFailed = $derived(nativePlaybackStatus === "failed" && !playbackLoading);
+  $effect(() => { radioMarking.on = settings.markUnplayableRadioSongs === true; });
   // A saved radio song is marked "Needs a source" only after a play attempt found nothing to play; it clears once it plays.
   $effect(() => {
     const track = playingTrack;
@@ -8271,6 +8298,7 @@ import { radioSongPlayFailed } from "./lib/radio-song";
     const binding=remotePlaylistBindings.find(binding=>binding.collectionId===item.id || binding.sourceCollectionId===item.id);
     return {...item,...(binding ? {ownerName:binding.ownerName,ownerId:binding.ownerId} : {}),name:sidebarLayout.names?.[item.id]??(binding?item.name.replace(/ \(remote copy\)$/," ").trim():item.name)};
   }));
+  const phonePlaylistGroups = $derived(groupPlaylistsBySource({ collections: namedCollections, browserImports: sidebarImports, localPlaylistIds, sections: sidebarLayout.sections ?? [], assignments: sidebarLayout.assignments ?? {}, downloadsId: DOWNLOADS_PLAYLIST_ID, favoritesPlaylistId: playlistPreferences.favoritesPlaylistId }));
   const openSpotifyAlbumTitle = $derived(
     view === "artist" && (spotifyArtistId || spotifyAlbumId)
       ? spotifyArtistComponent?.getOpenAlbumTitle() ?? null
@@ -10226,7 +10254,7 @@ import { radioSongPlayFailed } from "./lib/radio-song";
     onScroll: (position: number) => artistScroll = position,
     onSectionChange: (section: string) => { if (artistSection !== section) { rememberRoute(); if (!restoringRoute) restoreArtistScroll(0); } artistSection = section as typeof artistSection; },
     onArtistSelected: (artist: ArtistRef | null, name?: string, recordRoute = true) => { if (activeArtistRef?.id === artist?.id && activeArtistRef?.provider === artist?.provider) { if (name && !activeArtistName) activeArtistName = name; return; } if (recordRoute) rememberRoute(); if (!restoringRoute) restoreArtistScroll(0); activeArtistRef = artist; linkedArtistRefs = []; activeArtistName = name ?? ""; },
-    localTracks: [], onLoadLocalAssetsPage: getArtistLocalAssetsPage,
+    localTracks: [], libraryServers, onLoadLocalAssetsPage: getArtistLocalAssetsPage,
     searchArtists, getArtistProfile: getArtistPageProfile, prepareArtistProfileTopTracks, getArtistReleases, getReleaseEditions, getReleaseTracks, getArtistTracks, getArtistTopTracks,
     onCancelBandcampReads: () => bandcampArtistReads.cancelAll(),
     albumPlaybackSourceOrder: [
@@ -10382,6 +10410,7 @@ import { radioSongPlayFailed } from "./lib/radio-song";
   import { WEB_CLIENT } from "./lib/server-version";
   import { defaults, readSection, readTabs, savePreference, sectionIds, sectionKey, sections, tabKey, type PhoneTab, type Section } from "./lib/phone-navigation";
   type PhoneTabId = "library" | "search" | "settings";
+  let phonePlaylistFilter = $state("");
   let phoneSheetMode = $state<"more" | "playlists">("playlists");
   let lastPhoneTab = $state<PhoneTabId>("library");
   let phoneTabs = $state<PhoneTab[]>(defaults);
@@ -10653,6 +10682,8 @@ import { radioSongPlayFailed } from "./lib/radio-song";
   backLayer(() => kioskOpen, () => { kioskOpen = false; });
   backLayer(() => phoneMoreOpen, () => { phoneMoreOpen = false; });
   backLayer(() => phoneToolsOpen, () => { phoneToolsOpen = false; });
+  // The download activity panel (phone): Back closes it instead of leaving the app.
+  backLayer(() => showDownloads, () => openPlayerPanel(null));
   // One layer for Now Playing: Back closes the panel and the player together (closePhonePlayer resets the panel).
   backLayer(() => showFullNowPlaying, closePhonePlayer);
   // A second layer above it for an open Queue / Lyrics / Track info panel: Back returns to the cover view first.
@@ -10960,12 +10991,40 @@ import { radioSongPlayFailed } from "./lib/radio-song";
     {/if}
     {#if autotagReviewId && currentTagJob && currentTagAsset}<section class="autotag-page"><button onclick={()=>{autotagReviewId=null;autotagReviewAsset=null;}}>← Back</button><AutotagReview job={currentTagJob} asset={currentTagAsset} onReview={(assetId,providerId)=>call<AutotagJob>("review_autotag_candidate",{assetId,providerId})} onApply={async(assetId,fieldKeys)=>{await call("apply_autotag_review",{assetId,fieldKeys});autotagReviewAsset=await call<LocalAsset|null>("get_asset_by_id",{assetId});await loadAutotagState();}} onApplyRecognition={async(assetId,fieldKeys)=>{await call("apply_recognition_review",{assetId,fieldKeys});autotagReviewAsset=await call<LocalAsset|null>("get_asset_by_id",{assetId});await loadAutotagState();}} onRepairSource={desktop()?recoverDownloadSourceTags:undefined} onRetry={async(assetId)=>{await call("retry_autotag",{assetId});await loadAutotagState();}} /></section>
     {:else if phone && phoneRoot === "playlists"}
-      <section class="phone-page-list" aria-label="Playlists">
-        <button class="new-playlist-row" onclick={() => void createNewPlaylist()}>＋ New playlist</button>
-        <button onclick={() => { phoneSheetMode = "playlists"; phoneMoreOpen = true; }}>Manage playlists and sources ▸</button>
-        <button onclick={() => void openPlaylist("favorites")}>♥ {sidebarLayout.names?.favorites ?? "Liked Songs"}</button>
-        {#each namedCollections.filter(item => item.id !== DOWNLOADS_PLAYLIST_ID && item.id !== playlistPreferences.favoritesPlaylistId) as item (item.id)}
-          <button onclick={() => void openPlaylist(item.id)}><span>{item.name}</span><small>{item.trackCount}</small></button>
+      {@const needle = phonePlaylistFilter.trim().toLowerCase()}
+      {@const shows = (name: string) => !needle || name.toLowerCase().includes(needle)}
+      {@const ownCollections = namedCollections.filter(item => item.id !== DOWNLOADS_PLAYLIST_ID && item.id !== playlistPreferences.favoritesPlaylistId && shows(item.name))}
+      {@const accountSources = (["spotify", "youtube"] as const).filter(source => sidebarLayout.showAccountPlaylists?.[source])}
+      {#snippet playlistRow(id: string, title: string, count: number | null, glyph = "")}
+        <div class="phone-playlist-row">
+          <button type="button" class="phone-playlist-open" onclick={() => void openPlaylist(id)}>
+            <span class="phone-playlist-art" aria-hidden="true"><PlaylistArtwork coverUrl={(namedCollections.find(item => item.id === id) as { artworkUrl?: string | null } | undefined)?.artworkUrl} urls={phonePlaylistArtwork[id] ?? []} fallback={id === "favorites" ? "♥" : id === "history" ? "◷" : "♫"} /></span>
+            <span class="phone-playlist-title">{glyph}{title}</span>{#if count !== null}<small>{count}</small>{/if}</button>
+          <button type="button" class="phone-playlist-more" aria-label={`More actions for ${title}`} aria-haspopup="dialog" onclick={event => { const collection = namedCollections.find(item => item.id === id) ?? { id, name: title, trackCount: 0 }; const box = event.currentTarget.getBoundingClientRect(); playlistActions = { collection, anchor: { x: box.right, y: box.bottom } }; }}>⋯</button>
+        </div>
+      {/snippet}
+      <section class="phone-page-list phone-playlists-page" aria-label="Playlists">
+        <header class="phone-playlists-header"><ListFilter compact bind:value={phonePlaylistFilter} label="Filter playlists" placeholder="Filter playlists…" /><button type="button" class="new-playlist-row" aria-label="New playlist" title="New playlist" onclick={() => void createNewPlaylist()}>＋</button></header>
+        {#if shows(sidebarLayout.names?.favorites ?? "Liked Songs")}{@render playlistRow("favorites", sidebarLayout.names?.favorites ?? "Liked Songs", null, "♥ ")}{/if}
+        {#if shows(sidebarLayout.names?.history ?? "History")}{@render playlistRow("history", sidebarLayout.names?.history ?? "History", null)}{/if}
+        {#each phonePlaylistGroups.personal.filter(item => shows(item.name)) as item (item.id)}{@render playlistRow(item.id, item.name, item.trackCount)}{/each}
+        <PlaylistSections showUnsorted={false} sections={sidebarLayout.sections} assignments={sidebarLayout.assignments} artworkById={phonePlaylistArtwork}
+          collections={ownCollections.filter(item => item.id !== "history" && item.id !== "favorites")}
+          activeCollectionId={collectionId} onPlaylist={(id) => void openPlaylist(id)} onPlaylistContext={(id, event) => { const collection = namedCollections.find(c => c.id === id); if (collection) playlistActions = { collection, anchor: { x: event.clientX, y: event.clientY } }; }}
+          onCreateSection={createSection} onRenameSection={renameSection} onDeleteSection={deleteSection} onMovePlaylist={movePlaylistToSection} onCreatePlaylist={() => void createNewPlaylist()} />
+        <!-- Same grouping as the desktop sidebar (src/lib/playlist-groups.ts): one collapsible group per import source. -->
+        {#each phonePlaylistGroups.groups.filter(group => group.count > 0) as group (group.id)}
+          <details class="phone-source-group" data-source={group.id} open>
+            <summary>{group.label}<small>{group.count}</small></summary>
+            {#each group.imports.filter(item => shows(item.title)) as imported (imported.id)}{@render playlistRow(imported.collectionId, imported.title, namedCollections.find(item => item.id === imported.collectionId)?.trackCount ?? 0)}{/each}
+            {#each group.collections.filter(item => shows(item.name)) as item (item.id)}{@render playlistRow(item.id, item.name, item.trackCount)}{/each}
+          </details>
+        {/each}
+        {#each accountSources as source (source)}
+          <details class="phone-source-group" open>
+            <summary>{source === "spotify" ? "Spotify account" : "YouTube account"}</summary>
+            <AccountPlaylistSidebar provider={source} enabled={true} {call} importedUrls={browserImports.map(item => item.sourceUrl)} onOpen={url => void openRemotePlaylist(source, url)} />
+          </details>
         {/each}
       </section>
     {:else if phone && phoneRoot === "radio"}
@@ -11164,6 +11223,11 @@ import { radioSongPlayFailed } from "./lib/radio-song";
               settings.showLibraryCatalogFilter = event.currentTarget.checked;
               void saveSettingsFields(["showLibraryCatalogFilter"], "Catalog provider filter preference saved.");
             }} /></SettingRow>
+          <SettingRow label="Mark radio songs that couldn't be played" hint="Shows “Needs a source” on a saved radio song after Burrata failed to play it." info="Off by default. The mark clears when the song plays."><input id="mark-unplayable-radio-setting" class="setting-switch" type="checkbox" checked={settings.markUnplayableRadioSongs === true}
+            onchange={event => {
+              settings.markUnplayableRadioSongs = event.currentTarget.checked;
+              void saveSettingsFields(["markUnplayableRadioSongs"], "Radio song marking preference saved.");
+            }} /></SettingRow>
           <PlaylistSettings part="shortcuts" preferences={playlistPreferences} collections={visibleCollections.filter(item=>!latestImports.some(imported=>imported.collectionId===item.id))} {call} onchange={(value)=>{playlistPreferences=value;void refreshFavorites();}} oncollections={()=>refreshCollections()}/>
           <h3 class="settings-subheading" id="dj-xml-settings">DJ XML</h3>
           <SettingRow label="Music folder on the DJ computer" hint="Optional file URL if the path differs." info="Selected playlists share one iTunes library XML file in Music/Playlists. Enter a file URL if you keep music at a different path on the DJ computer.">
@@ -11284,7 +11348,7 @@ import { radioSongPlayFailed } from "./lib/radio-song";
       <section class="history-page" aria-label="Listening history">
         <div class="history-export-action"><button onclick={()=>showPortableHistory=true}>Export history</button></div>
         <form class="history-filters" onsubmit={(event)=>{event.preventDefault();void loadHistory();}}>
-          <label class="history-search">Search history<input aria-label="Search playback history" bind:value={historyQuery} placeholder="Track, artist, album or station"/></label>
+          <label class="history-search">Search history<ListFilter bind:value={historyQuery} label="Search playback history" placeholder="Track, artist, album or station" /></label>
           <button class="history-search-submit" disabled={historyBusy}>Search</button>
           <details class="history-advanced-filters">
             <summary class="dropdown-trigger" aria-label="Show history filters">Filters{#if historyProvider || historyStationId || historyFrom || historyTo || historyOrder !== "newest" || historySortField !== "sourceOrder" || historyMinDuration || historyMaxDuration}<span> · active</span>{/if}</summary>
@@ -11508,6 +11572,24 @@ import { radioSongPlayFailed } from "./lib/radio-song";
               <p class="playlist-creator">By {#if currentPlaylistCreator.ownerUrl}<button class="creator-profile-link" title="Browse Spotify creator playlists" onclick={() => void openCurrentPlaylistCreator()}>{currentPlaylistCreator.ownerName || currentPlaylistCreator.ownerId} ↗</button>{:else}{currentPlaylistCreator.ownerName || currentPlaylistCreator.ownerId}{/if}</p>
             {/if}
           {/snippet}
+      {#snippet playlistHeroHeader()}
+                <header class="playlist-header playlist-scroll-header">
+      <div class="playlist-identity">
+        {#if playlistHeroVisible}<div class="playlist-hero-cover" aria-hidden="true">
+          <PlaylistArtwork coverUrl={view === "collections" ? (currentCollection as { artworkUrl?: string | null } | undefined)?.artworkUrl : undefined} urls={playlistHeroArtwork} fallback={view === "favorites" ? "♥" : "♫"} />
+        </div>{/if}
+        <div class="playlist-title-copy">
+        {#if playlistHeroVisible}<span class="playlist-kind">Playlist</span>{/if}
+        <p class="playlist-hero-name" aria-hidden="true">{pageHeading}</p>
+        {@render playlistCreator()}
+        {#if playlistHeroVisible}<p class="playlist-summary">{playlistHeroCount.toLocaleString()} tracks</p>{/if}
+        {#if view === "collections" && collectionId}<NoteCard kind="playlist" label={pageHeading} args={{ playlistId: collectionId }} heading="About this playlist" addLabel="Add playlist note" />{/if}
+        </div>
+      </div>
+      {#if playlistHeroVisible && playlistHeroArtwork[0]}<img class="playlist-ambient" src={playlistHeroArtwork[0]} alt="" aria-hidden="true" />{/if}
+                </header>
+      {/snippet}
+
           {#snippet mainTrackFilters()}
           {#if phoneToolsOpen}<button type="button" class="phone-sheet-scrim" aria-label="Close sort and filter" onclick={() => phoneToolsOpen = false}></button>{/if}
           <div bind:this={trackTools} class="table-tools" class:phone-sheet-open={phoneToolsOpen} class:compact-tools={playlistHeroVisible || view === "library"}
@@ -11532,11 +11614,7 @@ import { radioSongPlayFailed } from "./lib/radio-song";
             {:else}
               <button aria-label="Select tracks for batch actions" onclick={() => batchSelectionMode = true}>Select</button>
             {/if}
-            <input
-              bind:value={filter}
-              placeholder="Filter this view…"
-              aria-label="Filter tracks"
-            />
+            <ListFilter bind:value={filter} label="Filter tracks" placeholder="Filter this view…" />
             {#if view === "library"}
               <label class="hide-duplicates" title="Show one row for tracks saved more than once (same artist, title and version)">
                 <input type="checkbox" checked={settings.hideLibraryDuplicates === true} onchange={event => void setHideLibraryDuplicates(event.currentTarget.checked)} />
@@ -11631,23 +11709,11 @@ import { radioSongPlayFailed } from "./lib/radio-song";
             bind:clientHeight={viewportHeight}
             onscroll={(e) => (scrollTop = e.currentTarget.scrollTop)}
           >
-            {#if playlistHeroVisible && !phone}
+            {#if playlistHeroVisible && phone}
+              <div class="playlist-scroll-intro phone-playlist-intro" bind:offsetHeight={playlistIntroHeight}>{@render playlistHeroHeader()}</div>
+            {:else if playlistHeroVisible}
               <div class="playlist-scroll-intro" bind:offsetHeight={playlistIntroHeight}>
-                <header class="playlist-header playlist-scroll-header">
-      <div class="playlist-identity">
-        {#if playlistHeroVisible}<div class="playlist-hero-cover" aria-hidden="true">
-          <PlaylistArtwork urls={playlistHeroArtwork} fallback={view === "favorites" ? "♥" : "♫"} />
-        </div>{/if}
-        <div class="playlist-title-copy">
-        {#if playlistHeroVisible}<span class="playlist-kind">Playlist</span>{/if}
-        <p class="playlist-hero-name" aria-hidden="true">{pageHeading}</p>
-        {@render playlistCreator()}
-        {#if playlistHeroVisible}<p class="playlist-summary">{playlistHeroCount.toLocaleString()} tracks</p>{/if}
-        {#if view === "collections" && collectionId}<NoteCard kind="playlist" label={pageHeading} args={{ playlistId: collectionId }} heading="About this playlist" addLabel="Add playlist note" />{/if}
-        </div>
-      </div>
-      {#if playlistHeroVisible && playlistHeroArtwork[0]}<img class="playlist-ambient" src={playlistHeroArtwork[0]} alt="" aria-hidden="true" />{/if}
-                </header>
+                {@render playlistHeroHeader()}
                 {@render mainTrackActions()}
                 {@render mainChartActions()}
               </div>
