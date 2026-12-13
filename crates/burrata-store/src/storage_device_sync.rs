@@ -18,6 +18,10 @@ pub const KIND_PLAYLIST: &str = "playlist";
 pub const KIND_ENTRY: &str = "playlist_entry";
 pub const KIND_SAVED_ENTITY: &str = "saved_entity";
 pub const KIND_RADIO: &str = "radio_station";
+/// Playlist sections, the playlist-to-section assignments and playlist display names: one record.
+pub const KIND_SIDEBAR: &str = "sidebar_layout";
+const SIDEBAR_KEY: &str = "layout";
+const SIDEBAR_PREFERENCE: &str = "sidebarLayout.v1";
 /// Play history events (a domain registered by the engine layer).
 pub const KIND_HISTORY: &str = "play_history";
 /// A saved (library) track from a provider; local files are not synced.
@@ -47,7 +51,8 @@ pub const ALL_CATEGORIES: [&str; 4] = [
 ];
 /// Deleted records stay recoverable (and are not purged) for this long.
 pub const TRASH_DAYS: i64 = 30;
-pub const LIBRARY_KINDS: [&str; 8] = [
+pub const LIBRARY_KINDS: [&str; 9] = [
+    KIND_SIDEBAR,
     KIND_SETTING,
     KIND_BOOKMARK,
     KIND_NOTE,
@@ -1313,6 +1318,11 @@ impl Store {
                 }
             }
         }
+        // playlist sections and names (absent until the user has made one)
+        snap.kinds.insert(KIND_SIDEBAR);
+        if let Some(layout @ Value::Object(_)) = self.get_json_preference(SIDEBAR_PREFERENCE)? {
+            snap.put(KIND_SIDEBAR, SIDEBAR_KEY.to_owned(), layout);
+        }
         // saved albums and artists
         snap.kinds.insert(KIND_SAVED_ENTITY);
         {
@@ -1588,6 +1598,13 @@ impl Store {
                 self.apply_radio(key, *dead, payload).is_ok(),
             );
         }
+        for (_, key, dead, payload) in of(KIND_SIDEBAR) {
+            note(
+                KIND_SIDEBAR,
+                key,
+                self.apply_sidebar_layout(key, *dead, payload).is_ok(),
+            );
+        }
         for (_, key, dead, payload) in of(KIND_SAVED_ENTITY) {
             note(
                 KIND_SAVED_ENTITY,
@@ -1784,6 +1801,29 @@ impl Store {
             (None, true) => return Ok(()),
         }
         self.set_json_preference("radioStations.v1", &Value::Array(items))
+    }
+
+    /// A removed layout never wipes this device's sections: it only matters that a peer has one.
+    fn apply_sidebar_layout(&self, key: &str, dead: bool, p: &Value) -> Result<()> {
+        if dead || key != SIDEBAR_KEY {
+            return Ok(());
+        }
+        let (Some(sections), Some(assignments)) = (
+            p.get("sections").filter(|v| v.is_array()),
+            p.get("assignments").filter(|v| v.is_object()),
+        ) else {
+            return Err(err("sidebar layout is malformed"));
+        };
+        // Only the fields this version knows: the reader refuses unknown ones.
+        let mut layout = serde_json::Map::new();
+        layout.insert("sections".into(), sections.clone());
+        layout.insert("assignments".into(), assignments.clone());
+        for field in ["names", "showAccountPlaylists"] {
+            if let Some(v) = p.get(field).filter(|v| v.is_object()) {
+                layout.insert(field.into(), v.clone());
+            }
+        }
+        self.set_json_preference(SIDEBAR_PREFERENCE, &Value::Object(layout))
     }
 
     fn apply_saved_entity(&self, id: &str, dead: bool, p: &Value) -> Result<()> {
@@ -2323,6 +2363,43 @@ mod tests {
             payload: json!("/etc"),
         };
         assert_eq!(b.sync_apply(&[bad], &all()).unwrap().rejected, 1);
+    }
+
+    #[test]
+    fn playlist_sections_and_names_follow_to_the_other_device() {
+        let (_da, a) = open();
+        let (_db, b) = open();
+        let layout = json!({
+            "sections": [{"id": "s1", "name": "Dance"}],
+            "assignments": {"p1": "s1"},
+            "names": {"p1": "Friday"},
+            "showAccountPlaylists": {"spotify": true, "youtube": false},
+        });
+        a.set_json_preference(SIDEBAR_PREFERENCE, &layout).unwrap();
+        settle(&a, &b);
+        assert_eq!(
+            b.get_json_preference(SIDEBAR_PREFERENCE).unwrap(),
+            Some(layout)
+        );
+        // A device without a layout never removes the other's.
+        let (_dc, c) = open();
+        settle(&b, &c);
+        settle(&c, &a);
+        assert!(a.get_json_preference(SIDEBAR_PREFERENCE).unwrap().is_some());
+        // A field this version does not know is dropped, not stored (the reader refuses it).
+        let extra = SyncOp {
+            kind: KIND_SIDEBAR.into(),
+            key: SIDEBAR_KEY.into(),
+            hlc: format_hlc(chrono::Utc::now().timestamp_millis(), 0, "peer"),
+            origin: "peer".into(),
+            deleted: false,
+            payload: json!({"sections": [], "assignments": {}, "futureField": 1}),
+        };
+        b.sync_apply(&[extra], &all()).unwrap();
+        assert_eq!(
+            b.get_json_preference(SIDEBAR_PREFERENCE).unwrap(),
+            Some(json!({"sections": [], "assignments": {}}))
+        );
     }
 
     #[test]
