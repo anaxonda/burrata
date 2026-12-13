@@ -90,3 +90,22 @@ The existing picker returns a path derived from the tree document id, which only
   `saf_library` module (host trait, `parse_listing`) gives three tools: `list_saf_library_folders`,
   `scan_saf_library_folder` (read only, nothing imported) and `remove_saf_library_folder`.
 - Next (phase 3): import scanned documents as listings with `saf` locators, tags and duration from a file descriptor.
+
+### Status: phases 3 to 5 built and verified on a phone (debug, 2026-12-13)
+
+- Phase 3 (import): `import_saf_library_folder` reads tags and duration through the open document
+  (`/proc/self/fd/N`), hashes it, and saves an asset with a `saf` locator and the pseudo-path
+  `saf://<folderId>/<relative path>`. An untagged file is titled by its file name.
+- Phase 4 (playback and jobs): `burrata_core::local_source` opens `saf://` paths through the host (seeking works because the
+  result is a `File`); ffmpeg fallback decode, loudness and analysis use `open_for_child` / `stage`.
+  Verified on the phone with a debug test folder: import, play and seek of a 3 s tone.
+- Phase 5 (missing files and delete): code that holds the database lock never calls the host (that deadlocked startup:
+  the opener reads the asset locator from the same store). It reads the outcome of `refresh_availability`, which opens
+  every `saf` asset through the host with no lock held (daemon start, in the background, and after each import) and records which ones are gone
+  (`local_source::set_saf_missing`). `delete_track_file` removes a granted-folder document through
+  `DocumentsContract.deleteDocument` (same dry-run plus confirmation token as the desktop; the host refuses anything
+  outside the granted folders). The picker asks for read and write for a library folder and falls back to read-only
+  when the provider refuses; a read-only grant reports "grant it again to allow deleting files".
+- Forgetting a missing record also forgets its locator, so the same document can be imported again.
+- The debug test folder (`DebugSafProvider`, receiver `DEBUG_ADD_TEST_FOLDER`) lives only in `src/debug`; a contract test keeps it out of the release manifest.
+- Not covered yet: the system folder picker UI itself (not browsed on a user's phone), a rescan that compares size and modified time, the "Choose the folder again" prompt for a lapsed grant.

@@ -141,3 +141,8 @@ Format: `- [area] problem → proposed fix (found by, date)`
 - [notes] No batched marker read for `work` / `work_recording` notes: the Composers page pages `list_notes` by kind instead of one `notes_markers`-style call per recording.
 - [artist] `list_artist_local_assets_page` now has `scope: library` (every library track credited to the artist, `provider` source filter); it is a name-based scan over `list_tracks_page` candidates (25 pages per name cap), a proper artist filter inside the track-page SQL would be cheaper.
 - [playback] The startup deadline is absolute across engine and providers, so an accepted exact search candidate cannot be given an "extension"; the fix reserves a fair fallback window instead (own-source attempt and retry leave search plus one extraction).
+
+- 2026-12-13 (android): `delete_track_file` for a granted-folder (`saf`) file needs a write grant; a read-only grant reports a text error only → return a structured `NEEDS_WRITE_GRANT` code and a `request_saf_write_access` tool (or picker call) so CLI/MCP clients and the UI can offer "grant it again".
+- 2026-12-13 (android): there is no tool to run the granted-folder availability check on demand (it runs at start and after import) → expose `refresh_saf_availability` (read-safe) that returns the missing count.
+- 2026-12-13 (sync): a record replaced by a merge or the radio-song conversion now carries `replacedBy` in its tombstone and is hidden from `get_device_sync_status.trash`; the trash has no `reason` field for clients → add `reason` (deleted, replaced) to each trash item.
+- 2026-12-13 (sync): `delete_track_bookmark` takes `id`, while `create_track_bookmark` returns `id` and the pairing tools use `deviceId`/`peer` → unify argument names across the bookmark and sync tools.
