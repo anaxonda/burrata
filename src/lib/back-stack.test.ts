@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { armPageBack, installBackStack, pushLayer, resetBackStackForTests } from "./back-stack";
+import { armPageBack, claimPageStep, installBackStack, pushLayer, resetBackStackForTests } from "./back-stack";
 
 // jsdom traverses history asynchronously. A buried, released sheet causes a
 // second traversal, which must finish before the next test installs its handler.
@@ -99,5 +99,37 @@ describe("back stack", () => {
     await traverse();
     expect(events).toEqual([]);
     expect(handlers.goBack).toHaveBeenCalledTimes(1);
+  });
+
+  it("goes back exactly one page per gesture through Library -> Albums -> album and Search -> album -> artist", async () => {
+    pages = 3; // Library home, Albums, album
+    installBackStack(handlers);
+    await traverse();
+    expect(handlers.goBack).toHaveBeenCalledTimes(1);
+    expect(pages).toBe(2);
+    await new Promise(resolve => setTimeout(resolve, 750));
+    await traverse();
+    expect(handlers.goBack).toHaveBeenCalledTimes(2);
+    expect(pages).toBe(1);
+  });
+
+  it("an album menu sheet closes on one Back without stepping a page", async () => {
+    pages = 1;
+    installBackStack(handlers);
+    const closeSheet = vi.fn();
+    pushLayer(closeSheet);
+    await traverse();
+    expect(closeSheet).toHaveBeenCalledTimes(1);
+    expect(handlers.goBack).not.toHaveBeenCalled();
+    await traverse();
+    expect(handlers.goBack).toHaveBeenCalledTimes(1);
+  });
+
+  it("one gesture reaching both the OS back and the edge swipe steps back once", async () => {
+    pages = 2;
+    installBackStack(handlers);
+    expect(claimPageStep()).toBe(true); // the edge swipe commits first
+    await traverse(); // the OS back arrives for the same gesture
+    expect(handlers.goBack).not.toHaveBeenCalled();
   });
 });

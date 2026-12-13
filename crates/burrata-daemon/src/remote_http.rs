@@ -281,6 +281,12 @@ async fn gated_call(
                 &spec.name,
             )?;
         }
+        if device.is_party_guest() && spec.name == "search_source" {
+            crate::party::check_guest_search_source(
+                &crate::party::current_settings(&state.service.ctx),
+                &call.arguments,
+            )?;
+        }
         // Suggestions can use signed-in providers. Guests may search only the public catalog.
         if device.is_guest()
             && spec.name == "catalog_artist_suggestions"

@@ -55,7 +55,7 @@
 
   type ClassicalCredit = NonNullable<ReturnType<typeof classicalTrackDisplay>>["credits"][number];
   let {
-    tracks, orderedRows, videoDescription, classicalHeading = "work", onPlay, onPlayWork, onDownload, onFavorite, onNext, onQueue, onSwipeRemove, onPlaylist, onArtist, onAlbum, onInfo, showLibraryStatus = false, libraryMembership, showProviderCounts = false, showUpcomingAvailability = false,
+    tracks, orderedRows, videoDescription, classicalHeading = "work", onPlay, onPlayWork, onDownload, onFavorite, onNext, onQueue, onSwipeRemove, onPlaylist, onArtist, onAlbum, onInfo, queueOnly = false, showLibraryStatus = false, libraryMembership, showProviderCounts = false, showUpcomingAvailability = false,
     hideSelectStart = false, hideNeedsSource = false, selectRequest = 0, onContext, onSelect, onRowSelect, onAddSelectedToPlaylist, onQueueSelected, onInvertSelection, selectionContext, selectionKeys, rowKeys, selectionTracks, selectionTrackKeys, selectedTrackIds = [], selectedTrackId, focusedRowKey, selectionLabel, trackTitle, selectionMode: controlledSelectionMode, position, meta, timestamp, playingTrack, bufferingTrack, isCurrentRow, playingTrackId = "", bufferingTrackId = "", playingFromStream, paused = false, playbackFailed = false, listLabel = "Tracks", logicalRowCount, initialScroll, onScroll, virtualizationThreshold = 200, fixedRowHeight, presentation = "default", reorderable = false, reorderCount, onReorder, notesPlaylistId = null, showNotes = true,
   }: {
     tracks: Track[];
@@ -67,6 +67,8 @@
     orderedRows?: Array<ClassicalTrackListRow | { kind: "status"; key: string; title: string; detail: string }>;
     /** "work": recognised classical movements outside a work group show the work on line 1 and the movement on line 2. "movement": always lead with the movement (a list of one work's movements). */
     classicalHeading?: "work" | "movement";
+    /** Party guests: the row menu offers the queue actions only. */
+    queueOnly?: boolean;
     onPlay?: (track: Track, tracks: Track[], index: number) => void | Promise<void>;
     onPlayWork?: (programme: WorkProgramme) => void | Promise<void>;
     onDownload?: (track: Track) => void | Promise<void>;
@@ -548,7 +550,8 @@
 
 {#if menu}
   {@const selected = menu}
-  <TrackMenu track={selected.track} anchor={selected.anchor} onClose={() => menu = null}
+  <TrackMenu {queueOnly} track={selected.track} anchor={selected.anchor} onClose={() => menu = null}
+    onPlay={onPlay ? () => void onPlay(selected.track, tracks, selected.index) : undefined}
     onNext={onNext ? () => onNext(selected.track) : undefined} onQueue={onQueue ? () => onQueue(selected.track) : undefined}
     onPlaylist={onPlaylist ? () => onPlaylist(selected.track) : undefined} onFavorite={onFavorite ? () => onFavorite(selected.track) : undefined}
     onDownload={onDownload ? () => onDownload(selected.track) : undefined} onDetails={onInfo ? () => onInfo(selected.track) : undefined}

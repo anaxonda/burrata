@@ -84,8 +84,50 @@ pub const PARTY_GUEST_TOOLS: &[&str] = &[
     "playback_state",
     "search_albums",
     "search_artists",
+    "search_source",
     "search_tracks",
 ];
+
+/// Sources a party guest may search through `search_source`: public online
+/// catalogs only. Signed-in sources (Spotify) and Soulseek (peer downloads)
+/// stay the host's; `library` is allowed only while the host shares it.
+pub const GUEST_SEARCH_SOURCES: &[&str] = &[
+    "musicbrainz",
+    "deezer",
+    "itunes",
+    "discogs",
+    "youtube",
+    "youtube-music",
+    "soundcloud",
+    "bandcamp",
+    "monochrome",
+];
+
+/// The argument rules for a party guest's `search_source`: explicit,
+/// allowed sources only, and no Soulseek session polling by `searchId`.
+pub fn check_guest_search_source(
+    settings: &PartySettings,
+    arguments: &Value,
+) -> Result<(), CommandError> {
+    let denied = |message: &str| Err(CommandError::new(ErrorCode::TokenScopeDenied, message));
+    if arguments.get("searchId").is_some_and(|v| !v.is_null()) {
+        return denied("Party guests cannot poll a running search");
+    }
+    let Some(ids) = arguments.get("sourceIds").and_then(Value::as_array) else {
+        return denied("Party guests must name the sources to search");
+    };
+    for id in ids {
+        match id.as_str() {
+            Some("library") if settings.share_library => {}
+            Some("library") => return denied(
+                "The host has not shared their library with party guests; search online instead",
+            ),
+            Some(other) if GUEST_SEARCH_SOURCES.contains(&other) => {}
+            _ => return denied("Party guests cannot search that source"),
+        }
+    }
+    Ok(())
+}
 
 /// Whether a party guest may call `spec` at all (before the sharing check of
 /// [`check_library_access`]).
@@ -1649,6 +1691,25 @@ mod tests {
         );
         s.share_library = true;
         assert!(check_library_access(&s, true, "search_library").is_ok());
+    }
+
+    #[test]
+    fn party_guest_search_source_rules() {
+        let mut s = settings();
+        let ok = |s: &PartySettings, v: Value| check_guest_search_source(s, &v).is_ok();
+        assert!(ok(&s, json!({"sourceIds":["youtube","deezer"]})));
+        assert!(
+            !ok(&s, json!({"sourceIds":["library"]})),
+            "library not shared"
+        );
+        assert!(!ok(&s, json!({"sourceIds":["spotify"]})));
+        assert!(!ok(&s, json!({"sourceIds":["soulseek"]})));
+        assert!(!ok(&s, json!({"sourceIds":["youtube","spotify"]})));
+        assert!(!ok(&s, json!({})), "sources must be named");
+        assert!(!ok(&s, json!({"sourceIds":["youtube"],"searchId":"x"})));
+        s.share_library = true;
+        assert!(ok(&s, json!({"sourceIds":["library","youtube"]})));
+        assert!(!ok(&s, json!({"sourceIds":["soulseek"]})));
     }
 
     #[test]

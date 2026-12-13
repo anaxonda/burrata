@@ -339,6 +339,52 @@ async fn a_party_runs_from_link_to_end_with_server_side_limits() {
     assert_eq!(body["displayName"], "Ann");
     assert_eq!(body["role"], "guest");
     assert_eq!(body["party"], true);
+    // Guest search: per-source `search_source` is open for public sources only.
+    for (label, args) in [
+        (
+            "library unshared",
+            json!({"query":"x","sourceIds":["library"],"kinds":["track"]}),
+        ),
+        (
+            "spotify",
+            json!({"query":"x","sourceIds":["spotify"],"kinds":["track"]}),
+        ),
+        (
+            "soulseek",
+            json!({"query":"x","sourceIds":["soulseek"],"kinds":["track"]}),
+        ),
+        (
+            "poll",
+            json!({"query":"x","sourceIds":["youtube"],"kinds":["track"],"searchId":"s"}),
+        ),
+    ] {
+        let (_, body) = net.cookie_call(&ann, "search_source", args).await;
+        assert_eq!(error_code(&body), "TOKEN_SCOPE_DENIED", "{label}: {body}");
+    }
+    let (_, open) = net
+        .cookie_call(
+            &ann,
+            "search_source",
+            json!({"query":"x","sourceIds":[],"kinds":["track"]}),
+        )
+        .await;
+    assert_ne!(
+        open["structuredContent"]["error"]["code"]
+            .as_str()
+            .or_else(|| open["error"]["code"].as_str()),
+        Some("TOKEN_SCOPE_DENIED"),
+        "{open}"
+    );
+    for tool in [
+        "poll_search_source",
+        "cancel_slskd_search",
+        "list_search_sources",
+        "get_settings",
+        "set_party_settings",
+    ] {
+        let (_, body) = net.cookie_call(&ann, tool, json!({})).await;
+        assert_eq!(error_code(&body), "TOKEN_SCOPE_DENIED", "{tool}: {body}");
+    }
     let session: Value = net
         .http
         .get(net.url("/v1/web/session"))

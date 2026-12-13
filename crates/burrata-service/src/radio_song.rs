@@ -144,6 +144,10 @@ pub async fn resolve(
     if !needs_resolution(radio) {
         return Resolution::NotNeeded;
     }
+    // Tests and offline runs set this so a save never reaches the catalog providers.
+    if std::env::var_os("BURRATA_NO_RADIO_RESOLUTION").is_some() {
+        return Resolution::Unresolved("Radio song resolution is turned off".into());
+    }
     if radio.artist.trim().is_empty() || radio.title.trim().is_empty() {
         return Resolution::Unresolved("The station gave no artist or title".into());
     }
@@ -433,6 +437,35 @@ mod tests {
         assert_eq!(
             pick_from(&radio(), &[row], "deezer").unwrap().provider_id,
             "d1"
+        );
+    }
+
+    #[test]
+    fn a_remix_never_resolves_to_the_original_recording_or_the_reverse() {
+        let mut remix = radio();
+        remix.title = "Walking on a Dream (Kaskade Remix)".into();
+        remix.artist = "Empire of the Sun".into();
+        let original = recording(
+            "o1",
+            "Walking on a Dream",
+            "Empire of the Sun",
+            "Walking on a Dream",
+            198.0,
+        );
+        assert!(pick(&remix, std::slice::from_ref(&original)).is_err());
+        let mut plain = remix.clone();
+        plain.title = "Walking on a Dream".into();
+        let kaskade = recording(
+            "k1",
+            "Walking on a Dream (Kaskade Remix)",
+            "Empire of the Sun",
+            "Remixes",
+            250.0,
+        );
+        assert!(pick(&plain, std::slice::from_ref(&kaskade)).is_err());
+        assert_eq!(
+            pick(&remix, &[original, kaskade]).unwrap().provider_id,
+            "k1"
         );
     }
 

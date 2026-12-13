@@ -1,0 +1,57 @@
+<script lang="ts">
+  import { capabilities } from "./lib/api";
+  import { errorText, partyTool, type PartyHostState } from "./lib/party";
+    import ShareQrView from "./ShareQrView.svelte";
+
+  /** The Party subsection of Settings → Share on network: start, guest QR and link, show on a screen, end. Guest limits live under Advanced. Same on every platform. */
+  let { running, intervalMs = 4000, busy = false, party = $bindable(null) }: { running: boolean; intervalMs?: number; busy?: boolean; party?: PartyHostState | null } = $props();
+
+  let error = $state("");
+  let qr = $state(false);
+  const canHost = $derived(capabilities().guest !== true);
+
+  async function refresh(): Promise<void> {
+    try { party = await partyTool<PartyHostState>("get_party"); } catch { party = null; }
+  }
+  $effect(() => {
+    if (!running) { party = null; return; }
+    void refresh();
+    const timer = setInterval(() => void refresh(), intervalMs);
+    return () => clearInterval(timer);
+  });
+
+  async function start(): Promise<void> {
+    error = "";
+    try { await partyTool("party_start"); await refresh(); qr = true; }
+    catch (failure) { error = errorText(failure, "Could not start the party."); }
+  }
+  async function end(): Promise<void> {
+    error = "";
+    try { await partyTool("party_end"); party = null; await refresh(); }
+    catch (failure) { error = errorText(failure, "Could not end the party."); }
+  }
+</script>
+
+{#if running && canHost}
+  <div class="party-section" data-testid="party-section">
+    <div class="setting-row">
+      <span>Party</span>
+      {#if party?.active}
+        <span class="party-actions">
+          <button type="button" data-testid="party-qr" onclick={() => (qr = true)}>Guest QR &amp; link</button>
+          <button type="button" data-testid="party-kiosk" onclick={() => window.dispatchEvent(new CustomEvent("burrata:open-kiosk"))}>Show on a screen</button>
+          <button type="button" class="party-end" data-testid="party-end" disabled={busy} onclick={() => void end()}>End party</button>
+        </span>
+      {:else}
+        <button type="button" data-testid="party-start" disabled={busy} onclick={() => void start()}>Start party</button>
+      {/if}
+    </div>
+    {#if error}<p class="settings-error" role="alert">{error}</p>{/if}
+  </div>
+{/if}
+{#if qr}<ShareQrView role="party" onclose={() => (qr = false)} />{/if}
+
+<style>
+  .party-actions { display: inline-flex; flex-wrap: wrap; gap: 0.4rem; justify-content: flex-end; }
+  .party-section { margin-top: 0.4rem; }
+</style>

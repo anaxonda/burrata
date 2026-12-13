@@ -19,7 +19,7 @@
 </script>
 
 <div class="party-panel" data-testid="party-panel">
-  <h4>Party settings</h4>
+  <h4>Guest limits</h4>
   <label><input type="checkbox" checked={party.settings.allowPlayNext} onchange={(e) => void setting({ allowPlayNext: e.currentTarget.checked })} /> Guests can play next</label>
   <label><input type="checkbox" checked={party.settings.shareLibrary} onchange={(e) => void setting({ shareLibrary: e.currentTarget.checked })} /> Share library with guests <small>(off: guests search online only)</small></label>
   <label>
@@ -54,21 +54,21 @@
   </ul>
 
   {#if party.skip && party.skip.mode === "vote"}<p class="party-votes" data-testid="party-host-votes">{skipText(party.skip)}</p>{/if}
-  <p class="party-queue-note">The party queue is in the main Queue panel, with who added each track.</p>
   {#if error}<p class="party-error" role="alert">{error}</p>{/if}
 </div>
 
 <style>
-  .party-panel { display: grid; gap: 0.35rem; font-size: 0.8rem; }
+  .party-panel { display: grid; justify-items: start; gap: 0.5rem; font-size: 0.9rem; }
   .party-panel h4 { margin: 0.5rem 0 0.1rem; font-size: 0.8rem; }
-  label { display: flex; align-items: center; gap: 0.4rem; }
-  label input[type="number"] { width: 4.5rem; }
+  .party-panel label { display: flex; flex-direction: row; align-items: center; justify-content: flex-start; gap: 0.5rem; margin: 0; text-align: left; }
+  .party-panel label input[type="checkbox"] { flex: none; }
+  .party-panel label input[type="number"] { width: 4.5rem; }
   ul { list-style: none; margin: 0; padding: 0; max-height: 8rem; overflow: auto; }
   li { display: flex; align-items: center; gap: 0.4rem; padding: 0.1rem 0; }
   li small { margin-left: auto; opacity: 0.65; }
   .dot { width: 7px; height: 7px; border-radius: 50%; background: #666; }
   .connected .dot { background: #e879f9; }
   .none { opacity: 0.6; }
-  .party-queue-note, .party-votes { margin: 0.3rem 0 0; opacity: 0.7; }
+  .party-votes { margin: 0.3rem 0 0; opacity: 0.7; }
   .party-error { color: #ff8a80; margin: 0; }
 </style>

@@ -28,7 +28,7 @@ const MAX_TOKENS: usize = 16;
 
 static TOKENS: Mutex<Vec<(String, String, Instant)>> = Mutex::new(Vec::new());
 
-fn issue(tool: &str) -> String {
+pub(super) fn issue(tool: &str) -> String {
     let token = uuid::Uuid::new_v4().simple().to_string();
     if let Ok(mut tokens) = TOKENS.lock() {
         tokens.retain(|(_, _, at)| at.elapsed() < TOKEN_TTL);
@@ -41,7 +41,7 @@ fn issue(tool: &str) -> String {
 }
 
 /// Spends the token (it works once, for the tool that issued it).
-fn consume(tool: &str, a: &Value) -> Result<(), CommandError> {
+pub(super) fn consume(tool: &str, a: &Value) -> Result<(), CommandError> {
     let given = a.get("confirmationToken").and_then(Value::as_str);
     let valid = given.is_some_and(|given| {
         TOKENS.lock().is_ok_and(|mut tokens| {

@@ -18,6 +18,7 @@ pub(super) const NAMES: &[&str] = &[
     "check_library_files",
     "locate_missing_track_file",
     "remove_missing_track_file_record",
+    "delete_track_file",
     "remove_missing_downloads",
     "preview_relocate_assets",
     "relocate_assets",
@@ -286,6 +287,63 @@ pub(super) fn call<'a>(
                 blocking(move || store.remove_missing_track_file_record(&t, &s)).await?;
                 ctx.notify_library();
                 Ok(json!({"trackId": track_id, "assetId": asset_id, "removed": true}))
+            }
+            "delete_track_file" => {
+                let track_id = str_arg(&a, "trackId", 300)?;
+                let asset_id = str_arg(&a, "assetId", 300)?;
+                let asset = file_record(ctx, &track_id, &asset_id)?;
+                let locator = ctx
+                    .store
+                    .get_asset_locator(&asset_id)
+                    .map_err(CommandError::failed)?;
+                if dry_run_requested(&a)? {
+                    return Ok(planned_change(
+                        "delete_track_file",
+                        json!({
+                            "trackId": track_id,
+                            "assetId": asset_id,
+                            "deletesFile": true,
+                            "storage": locator.as_ref().map(|l| l.kind.clone()).unwrap_or_else(|| "filesystem".into()),
+                            "label": locator.as_ref().map(|l| l.label.clone()),
+                            "confirmationToken": super::destructive::issue("delete_track_file"),
+                        }),
+                    ));
+                }
+                super::destructive::consume("delete_track_file", &a)?;
+                let _guard = ctx.mutations.lock().await;
+                let store = ctx.store.clone();
+                let (t, s2, path) = (track_id.clone(), asset_id.clone(), asset.path.clone());
+                blocking(move || -> Result<(), String> {
+                    match (&locator, crate::storage_export::host_exporter()) {
+                        (Some(l), Some(exporter)) if exporter.handles(&l.kind) => {
+                            exporter.delete(&l.kind, &path, &l.locator)?;
+                            // A copy in the user's folder leaves the library file in place: remove it too.
+                            if l.kind != "mediastore" {
+                                match std::fs::remove_file(&path) {
+                                    Ok(()) => {}
+                                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                                    Err(e) => {
+                                        return Err(format!("Could not delete the file: {e}"))
+                                    }
+                                }
+                            }
+                        }
+                        (Some(_), _) => {
+                            return Err("This file's storage is not available on this device".into())
+                        }
+                        (None, _) => match std::fs::remove_file(&path) {
+                            Ok(()) => {}
+                            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                            Err(e) => return Err(format!("Could not delete the file: {e}")),
+                        },
+                    }
+                    store.remove_missing_track_file_record(&t, &s2)?;
+                    store.delete_asset_locator(&s2)?;
+                    Ok(())
+                })
+                .await?;
+                ctx.notify_library();
+                Ok(json!({"trackId": track_id, "assetId": asset_id, "deleted": true}))
             }
             "remove_missing_downloads" => {
                 let track_id = optional_str_arg(&a, "trackId", 300)?;

@@ -161,6 +161,7 @@ const UI_REQUESTS: Record<string, Record<string, unknown>> = {
   inspect_candidate: { track, candidate: { id: "youtube:abc", provider: "youtube" } },
   cancel_download: { jobId: "j1" },
   retry_download: { jobId: "j1" },
+  remove_download_job: { jobId: "j1" },
   search_radio_stations: { query: "jazz", country: null, tag: "jazz", limit: 20 },
 };
 
@@ -239,9 +240,7 @@ describe("command to tool table", () => {
     console.info(`core commands without a web mapping (${missing.length}/${CORE_COMMANDS.length}): ${missing.join(", ")}`);
     expect(missing.every((command) => !supportsOnWeb(command))).toBe(true);
     expect(new Set(CORE_COMMANDS).size).toBe(CORE_COMMANDS.length);
-    expect(missing).toEqual([
-      "poll_radio_station",
-    ].sort((a, b) => CORE_COMMANDS.indexOf(a) - CORE_COMMANDS.indexOf(b)));
+    expect(missing).toEqual([]);
   });
 
   it("answers open_external_url in the browser, not on the server", () => {
@@ -372,7 +371,7 @@ describe("web parity adapters", () => {
 
 describe("one path: every UI command reaches a shared tool or is desktop-only by nature", () => {
   const ui = uiCommands();
-  const nature = ["native file or folder dialogs", "operating system integration", "test and automation hooks of the desktop app", "desktop remote mode plumbing (a browser is already a remote client)", "destructive or local-only (the server refuses them from the network)"];
+  const nature = ["watches the machine running Burrata (browser companion, playlist folder watcher); the UI asks only when supported", "uses file paths of the machine running Burrata (a web client never holds them)", "opens a provider sign-in window on the machine running Burrata", "native file or folder dialogs", "operating system integration", "test and automation hooks of the desktop app", "desktop remote mode plumbing (a browser is already a remote client)", "destructive or local-only (the server refuses them from the network)"];
   /** Adapters that still reduce a track to its id and so lose a name-only row. The list may only shrink. */
   const LOSSY_ADAPTERS: string[] = [];
 
@@ -381,6 +380,7 @@ describe("one path: every UI command reaches a shared tool or is desktop-only by
     const byNature = nature.flatMap((reason) => DESKTOP_ONLY_BY_REASON[reason]);
     const remaining = DESKTOP_ONLY_COMMANDS.filter((command) => !byNature.includes(command) && !(DESKTOP_ONLY_BY_REASON["called through partyTool(), which reaches the tools directly on the web"] ?? []).includes(command));
     console.info(`one-path: ui=${ui.length} shared=${shared.length} desktop-only-by-nature=${byNature.length} remaining=${remaining.length}`);
+    console.info("one-path-remaining: " + remaining.join(","));
     expect(shared.length + byNature.length + remaining.length + 5).toBeGreaterThanOrEqual(ui.length);
   });
 

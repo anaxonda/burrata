@@ -591,6 +591,7 @@ mod tests {
                 "save_library_connectors",
                 "locate_missing_track_file",
                 "remove_missing_track_file_record",
+                "delete_track_file",
                 "remove_missing_downloads",
                 "relocate_assets",
                 "undo_relocate_assets",
@@ -626,6 +627,7 @@ mod tests {
                 "set_playlist_shortcut",
                 "set_playlist_shortcut_binding",
                 "set_favorites_playlist",
+                "revoke_paired_device",
                 "apply_local_folder_import"
             ]
         );

@@ -14,6 +14,8 @@
     setupComplete: boolean;
     musicDirectory: string | null;
     radioRecognition: boolean;
+    /** False when the SongRec recognizer is not installed on the device that listens to the stream. */
+    recognizerAvailable?: boolean;
     mcpCommand: string[];
     browser: InstallStatus;
     toolPaths: { name: string; path: string; origin: string }[];
@@ -316,6 +318,7 @@
   <SettingRow id="radio-recognition-setting" label="Recognize songs on radio" infoLabel="About radio recognition" info="Burrata sends a short sample of the radio stream for identification. This uses network data and processing.">
     <input type="checkbox" class="setting-switch" checked={radioRecognition} disabled={busy || loading} onchange={(event) => void saveRecognition(event.currentTarget.checked)} />
   </SettingRow>
+  {#if radioRecognition && setup?.recognizerAvailable === false}<p class="release-setup-note" id="radio-recognizer-missing">Song recognition is turned on, but the SongRec recognizer is not installed on the device that listens to the stream, so radio songs cannot be identified yet.</p>{/if}
   {#if error && !loading}<p class="release-setup-error" role="alert">{error}</p>{/if}
 {:else if !onboarding && (category === "integrations" || category === "connections")}
   <section class="settings-group release-setup" aria-labelledby="browser-companion-title">
@@ -409,6 +412,7 @@
   .settings-group-hint{margin:4px 0 10px}
   .assistant-command{display:grid;gap:6px;margin:10px 0;font-size:12px;color:var(--muted)}
   .release-setup-error{margin:4px 0;font-size:12px}
+  .release-setup-note{margin:4px 0;font-size:12px;opacity:.8}
   .section-heading{display:flex;align-items:center;gap:8px}.section-heading h3{margin:0}
   h3{margin:0 0 8px;font-size:15px}.directory-row,.browser-row{display:flex;align-items:center;justify-content:space-between;gap:10px;min-width:0}
   .directory-row{margin:12px 0}.directory-row span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--muted)}

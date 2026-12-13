@@ -66,57 +66,38 @@ describe("ShareIndicator", () => {
     handlers = { get_network_share: () => ({ running: false }) };
     const target = render(ShareIndicator);
     await settle();
-    expect(target.querySelector(".share-indicator")).toBeNull();
+    expect(target.querySelector(".share-indicator-button")).toBeNull();
   });
 
-  it("shows a quiet indicator with a tooltip, and a panel with status and devices but no pairing or addresses", async () => {
+  it("is a small display-only icon that opens Settings, with no panel, pairing or controls", async () => {
     handlers = { get_network_share: () => running };
-    const target = render(ShareIndicator);
+    const onOpen = vi.fn();
+    const target = render(ShareIndicator, { onOpen });
     await settle();
     const button = target.querySelector<HTMLButtonElement>(".share-indicator-button")!;
     expect(button.title).toBe("Sharing on network · 2 connected");
-    expect(target.querySelector(".share-indicator")!.getAttribute("data-state")).toBe("sharing");
+    expect(button.getAttribute("data-state")).toBe("sharing");
     button.click();
     await settle();
-    // Address and fingerprint live under Share on network, Advanced.
-    expect(target.querySelector("[data-testid=share-address]")).toBeNull();
-    expect(target.querySelector("[data-testid=share-fingerprint]")).toBeNull();
-    expect(target.querySelectorAll(".share-clients li").length).toBe(2);
-    expect(target.textContent).toContain("guest");
-    // Pairing is only in Settings, Share on network, Pair.
-    const labels = [...target.querySelectorAll("button")].map((b) => b.textContent ?? "");
-    expect(labels.some((label) => /pair|QR/i.test(label) && !/Party/.test(label))).toBe(false);
-    expect(labels).toContain("Start a party");
-    expect(labels).toContain("Stop sharing");
+    expect(onOpen).toHaveBeenCalledTimes(1);
+    expect(target.querySelector("[role=dialog], .share-panel")).toBeNull();
+    expect([...target.querySelectorAll("button")]).toHaveLength(1);
   });
 
-  it("uses the party colour state and stops sharing from the panel on the desktop", async () => {
-    let state: Record<string, unknown> = { ...running, party: true };
-    handlers = {
-      get_network_share: () => state,
-      set_network_share: () => (state = { running: false }),
-    };
+  it("uses a distinct party state and shows the party's guest count", async () => {
+    handlers = { get_network_share: () => ({ ...running, party: true, connected: 5 }), get_party: () => ({ active: true, connected: 3, recentAdds: [] }) };
     const target = render(ShareIndicator);
     await settle();
-    expect(target.querySelector(".share-indicator")!.getAttribute("data-state")).toBe("party");
-    target.querySelector<HTMLButtonElement>(".share-indicator-button")!.click();
-    await settle();
-    [...target.querySelectorAll("button")].find((b) => /Stop sharing/.test(b.textContent ?? ""))!.click();
-    await settle();
-    expect(calls.some((c) => c.command === "set_network_share" && c.args?.enabled === false)).toBe(true);
-    expect(target.querySelector(".share-indicator")).toBeNull();
+    expect(target.querySelector(".share-indicator-button")!.getAttribute("data-state")).toBe("party");
+    expect(target.querySelector(".share-indicator-count")!.textContent).toBe("3");
   });
 
-  it("the web owner view has no Stop button, and guests never poll", async () => {
+  it("the web owner view shows the same icon, and guests never poll", async () => {
     caps = { tauri: false, web: true };
     handlers = { get_network_share: () => running };
     const target = render(ShareIndicator);
     await settle();
-    target.querySelector<HTMLButtonElement>(".share-indicator-button")!.click();
-    await settle();
-    expect(target.textContent).not.toContain("Stop sharing");
-    expect(target.textContent).not.toContain("Show QR");
-    expect(target.textContent).not.toContain("Pair a device");
+    expect(target.querySelector(".share-indicator-button")).not.toBeNull();
     destroy?.();
     calls.length = 0;
     caps = { tauri: false, web: true, guest: true };
@@ -124,9 +105,7 @@ describe("ShareIndicator", () => {
     await settle();
     expect(calls).toEqual([]);
   });
-
 });
-
 describe("ShareQrView expiry", () => {
   it("marks the code expired once the link runs out", async () => {
     handlers = { get_network_share: () => running, create_share_invite: () => ({ role: "owner", code: "ABCDEFGH", display: "ABCD-EFGH", expiresInSeconds: 1, expiresAt: Math.floor(Date.now() / 1000) - 5, singleUse: true, url: null, link: "https://h:1/#pair=ABCDEFGH", appLink: "burrata://pair?code=ABCDEFGH", fingerprint: "SHA256:AB", qrSvg: "<svg></svg>", appQrSvg: "<svg></svg>" }) };
@@ -152,29 +131,6 @@ describe("ShareIndicator party mode", () => {
     recentAdds: [] as { seq: number; name: string; title: string; at: number }[],
   };
 
-  it("shows the party state with connected guests, the guest list and End party", async () => {
-    let status: Record<string, unknown> = { ...running, party: true, connected: 5 };
-    handlers = {
-      get_network_share: () => status,
-      get_party: () => party,
-      party_end: () => { status = { ...running }; return { ended: true }; },
-    };
-    const target = render(ShareIndicator);
-    await settle();
-    expect(target.querySelector(".share-indicator")!.getAttribute("data-state")).toBe("party");
-    // The count is the party's connected guests, not every paired device.
-    expect(target.querySelector(".share-indicator-count")!.textContent).toBe("3");
-    target.querySelector<HTMLButtonElement>(".share-indicator-button")!.click();
-    await settle();
-    expect(target.querySelector("h3")!.textContent).toBe("Party mode on");
-    expect(target.querySelector("[data-testid=party-panel]")!.textContent).toContain("Ann");
-    expect(target.querySelector("[data-testid=party-host-votes]")!.textContent).toBe("1 of 3 want to skip");
-    target.querySelector<HTMLButtonElement>("[data-testid=party-end]")!.click();
-    await settle();
-    expect(calls.some((c) => c.command === "party_end")).toBe(true);
-    expect(target.querySelector(".share-indicator")!.getAttribute("data-state")).toBe("sharing");
-  });
-
   it("toasts the host when a guest adds a track (not for adds from before it looked)", async () => {
     let adds = [{ seq: 1, name: "Old", title: "Earlier", at: 1 }];
     handlers = { get_network_share: () => ({ ...running, party: true }), get_party: () => ({ ...party, recentAdds: adds }) };
@@ -188,23 +144,37 @@ describe("ShareIndicator party mode", () => {
     void target;
   });
 
-  it("starts a party from the sharing panel and sends settings changes as tools", async () => {
+  it("Settings starts a party with a QR, lists guests and ends it", async () => {
     let status: Record<string, unknown> = { ...running };
     handlers = {
       get_network_share: () => status,
       party_start: () => { status = { ...running, party: true }; return party; },
-      get_party: () => party,
+      get_party: () => (status.party ? party : { active: false }),
+      party_end: () => { status = { ...running }; return { ended: true }; },
       set_party_settings: () => party,
     };
-    const target = render(ShareIndicator);
-    await settle();
-    target.querySelector<HTMLButtonElement>(".share-indicator-button")!.click();
+    const target = render(NetworkShareSettings);
     await settle();
     target.querySelector<HTMLButtonElement>("[data-testid=party-start]")!.click();
     await settle();
     expect(calls.some((c) => c.command === "party_start")).toBe(true);
     expect(document.body.querySelector("#share-qr-title")!.textContent).toBe("Join the party");
     expect(document.body.querySelector("[data-testid=share-link]")!.textContent).toContain("#party=");
+    expect(target.querySelector("[data-testid=party-panel]")!.textContent).toContain("Ann");
+    const kiosk = target.querySelector<HTMLButtonElement>("[data-testid=party-kiosk]")!;
+    expect(kiosk.textContent).toBe("Show on a screen");
+    // Opening the screen must not change the URL: a new history entry reads as Back on the phone.
+    const opened = vi.fn();
+    window.addEventListener("burrata:open-kiosk", opened);
+    const before = location.hash;
+    kiosk.click();
+    window.removeEventListener("burrata:open-kiosk", opened);
+    expect(opened).toHaveBeenCalledTimes(1);
+    expect(location.hash).toBe(before);
+    target.querySelector<HTMLButtonElement>("[data-testid=party-end]")!.click();
+    await settle();
+    expect(calls.some((c) => c.command === "party_end")).toBe(true);
+    expect(target.querySelector("[data-testid=party-start]")).not.toBeNull();
   });
 });
 
@@ -397,24 +367,14 @@ describe("sharing persistence and roles", () => {
       get_network_share: () => ({ running: false, enabled: true, offSavePending: true }),
       set_network_share: () => ({ running: false, enabled: false }),
     };
-    const target = render(ShareIndicator);
+    const target = render(NetworkShareSettings);
     await settle();
-    const retry = target.querySelector("button")!;
+    const retry = [...target.querySelectorAll("button")].find((b) => /Retry saving Off/.test(b.textContent ?? ""))!;
     expect(retry.textContent).toContain("Retry saving Off");
     retry.click();
     await settle();
-    expect(calls[calls.length - 1]?.args).toEqual({ enabled: false });
-    expect(target.querySelector("button")).toBeNull();
-  });
-  it("labels native and expiring browser owners by tier and only the guest as guest", async () => {
-    handlers = { get_network_share: () => ({ ...running, clients: [
-      ...running.clients, { ...running.clients[0], name: "Browser", id: "3", expiresAt: 1234, tier: "manage" },
-    ] }) };
-    const target = render(ShareIndicator);
-    await settle();
-    target.querySelector<HTMLButtonElement>(".share-indicator-button")!.click();
-    await settle();
-    expect(Array.from(target.querySelectorAll("li small"), el => el.textContent)).toEqual(["control","guest","manage"]);
+    expect(calls.find((c) => c.command === "set_network_share")?.args).toMatchObject({ enabled: false });
+    expect([...target.querySelectorAll("button")].some((b) => /Retry saving Off/.test(b.textContent ?? ""))).toBe(false);
   });
 });
 
@@ -465,7 +425,8 @@ describe("Share on network settings", () => {
       handlers = { get_network_share: () => ({ ...ready, tls }) };
       const target = render(NetworkShareSettings, { intervalMs: 1000 });
       await settle();
-      expect(target.querySelector("[data-testid=share-status-line]")!.textContent).toContain("Preparing the HTTPS certificate");
+      // Preparing is not an action for the user: no status line, Pair waits.
+      expect(target.querySelector("[data-testid=share-status-line]")).toBeNull();
       expect(target.querySelector<HTMLButtonElement>("[data-testid=pair-button]")!.disabled).toBe(true);
       tls = { state: "ready", message: "Ready: open https://192.168.1.5:8787" };
       await vi.advanceTimersByTimeAsync(1100);
@@ -476,10 +437,38 @@ describe("Share on network settings", () => {
       tls = { state: "needsTrust", message: "One step needed: trust this server's certificate once on each device, then open https://x" };
       await vi.advanceTimersByTimeAsync(1100);
       await settle();
-      expect(target.querySelector("[data-testid=share-status-line]")!.textContent).toContain("trust");
+      expect(target.querySelector("[data-testid=share-status-line]")!.textContent).toContain("approve the connection");
     } finally { destroy?.(); destroy = undefined; vi.useRealTimers(); }
   });
 
+  it("shows only the switch, Pair and Party by default; everything technical is under one collapsed Advanced", async () => {
+    handlers = {
+      get_network_share: () => ({ ...ready, plainHttp: { enabled: false, reason: "no local network address was found" }, plainHttpEnabled: true }),
+      get_party: () => ({ active: true, settings: { allowPlayNext: true, skipMode: "off", voteThreshold: null, queueLimit: 5, rateLimitSeconds: 30, explicitFilter: false, autoStart: false, shareLibrary: false }, guests: [] }),
+    };
+    const target = render(NetworkShareSettings);
+    await settle();
+    const advanced = target.querySelector<HTMLDetailsElement>("[data-testid=share-advanced]")!;
+    expect(target.querySelectorAll("details")).toHaveLength(1);
+    expect(advanced.open).toBe(false);
+    const outside = (selector: string) => [...target.querySelectorAll(selector)].filter((node) => !advanced.contains(node));
+    expect(outside("button").map((b) => b.textContent?.trim())).toEqual(["Pair", "Guest QR & link", "Show on a screen", "End party"]);
+    expect(outside("input")).toHaveLength(1);
+    expect(outside("dl, select, [data-testid=party-panel], .paired-devices, [data-testid=plain-http-problem]")).toHaveLength(0);
+    expect(advanced.querySelector("[data-testid=party-panel]")).not.toBeNull();
+    expect(advanced.querySelector(".paired-devices")).not.toBeNull();
+    expect(advanced.querySelector("[data-testid=plain-http-problem]")).not.toBeNull();
+    const visible = target.cloneNode(true) as HTMLElement;
+    visible.querySelector("[data-testid=share-advanced]")!.remove();
+    expect(visible.textContent).not.toMatch(/fingerprint|certificate|tailnet|HTTPS|port\b/i);
+  });
+  it("offers Start party before a party exists", async () => {
+    handlers = { get_network_share: () => ready, get_party: () => ({ active: false, settings: {} }) };
+    const target = render(NetworkShareSettings);
+    await settle();
+    expect(target.querySelector("[data-testid=party-start]")!.textContent).toBe("Start party");
+    expect(target.querySelector("[data-testid=party-end]")).toBeNull();
+  });
   it("Pair opens one QR and one numeric code", async () => {
     handlers = {
       get_network_share: () => ready,
@@ -491,5 +480,33 @@ describe("Share on network settings", () => {
     await settle();
     expect(document.querySelectorAll(".share-qr svg").length).toBe(1);
     expect(document.querySelector("[data-testid=share-code]")!.textContent).toBe("1234 5678");
+  });
+});
+
+describe("Share on network settings are one component on every platform", () => {
+  const structure = (target: HTMLElement) => [
+    target.querySelector("h2")?.textContent,
+    ...[...target.querySelectorAll(".setting-row > span, .setting-row > label")].map((el) => el.textContent?.trim()),
+    ...[...target.querySelectorAll("button")].map((b) => b.textContent?.trim()),
+    target.querySelector("[data-testid=share-advanced] summary")?.textContent,
+  ];
+  it("desktop, web owner and the Android app render the same switch, Pair, Party and Advanced", async () => {
+    const seen: unknown[][] = [];
+    for (const [mode, setup] of [
+      ["desktop", () => { caps = { tauri: true }; }],
+      ["web owner", () => { caps = { tauri: false, web: true }; }],
+      ["android", () => { caps = { tauri: false, web: true }; (globalThis as { __BURRATA_NATIVE_OUTPUT__?: boolean }).__BURRATA_NATIVE_OUTPUT__ = true; }],
+    ] as const) {
+      setup();
+      handlers = { get_network_share: () => running, get_party: () => ({ active: false }) };
+      const target = render(NetworkShareSettings);
+      await settle();
+      seen.push(structure(target));
+      expect(target.querySelector("[data-testid=party-start]"), mode).not.toBeNull();
+      destroy?.(); document.body.innerHTML = "";
+      delete (globalThis as { __BURRATA_NATIVE_OUTPUT__?: boolean }).__BURRATA_NATIVE_OUTPUT__;
+    }
+    expect(seen[1]).toEqual(seen[0]);
+    expect(seen[2]).toEqual(seen[0]);
   });
 });

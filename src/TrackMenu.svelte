@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { inAndroidApp } from "./lib/android-app";
   import HeartIcon from "./HeartIcon.svelte";
   import { getContext } from "svelte";
   import { FAVORITE_MEMBERSHIP, type FavoriteMembership } from "./lib/favorite-membership";
@@ -8,21 +9,24 @@
   import { trackSource } from "./lib/source-link";
   import type { Track } from "./lib/types";
   import { webDevice } from "./lib/web-device.svelte";
-  let { track, onClose, onNext, onQueue, onPlaylist, onFavorite, onDownload, onLocate, onUpgrade: _onUpgrade, onDetails, onCheckChapters, onShowRecordingCredits, onAddNote, catalogAlternatives = [], onSelect, onRemove, onRadio, onMoreInfo, onOpenMpv, onGoToAlbum, onArtist, onSearchYouTube, onOpenSource, albumActionLabel = "Go to album", onGoToAlbumUnavailable = false, radioBusy = false, anchor = null, playerHeight = 90 }: {
-    track: Track; onClose: () => void; onNext?: () => void; onQueue?: () => void;
+  let { track, onClose, onPlay, onNext, onQueue, onPlaylist, onFavorite, onDownload, onLocate, onUpgrade: _onUpgrade, onDetails, onCheckChapters, onShowRecordingCredits, onAddNote, catalogAlternatives = [], onSelect, onRemove, onRadio, onMoreInfo, onOpenMpv, queueOnly = false, onGoToAlbum, onArtist, onSearchYouTube, onOpenSource, albumActionLabel = "Go to album", onGoToAlbumUnavailable = false, radioBusy = false, anchor = null, playerHeight = 90 }: {
+    /** Party guests: only the queue actions, no source links, device download or album hints. */
+    queueOnly?: boolean;
+    track: Track; onClose: () => void; onPlay?: () => void; onNext?: () => void; onQueue?: () => void;
     catalogAlternatives?: readonly { label: string; title: string; subtitle?: string | null; play: () => void }[];
     albumActionLabel?: "Go to album" | "Find album";
     onPlaylist?: () => void; onFavorite?: () => void; onDownload?: () => void; onLocate?: () => void; onUpgrade?: () => void;
     onDetails?: () => void; onCheckChapters?: () => void; onShowRecordingCredits?: () => void; onAddNote?: () => void; onSelect?: () => void; onArtist?: () => void; onSearchYouTube?: () => void; onOpenSource?: () => void; onRemove?: () => void; onRadio?: () => void; onMoreInfo?: () => void; onOpenMpv?: () => void; onGoToAlbum?: () => void; onGoToAlbumUnavailable?: boolean; radioBusy?: boolean; anchor?: { x: number; y: number } | null; playerHeight?: number;
   } = $props();
   let showCatalogAlternatives = $state(false);
-  let hasSource = $derived(Boolean(trackSource(track)) || Boolean(onOpenSource));
+  let hasSource = $derived(!queueOnly && (Boolean(trackSource(track)) || Boolean(onOpenSource)));
   const favoriteMembership = getContext<FavoriteMembership | undefined>(FAVORITE_MEMBERSHIP);
   const favorite = $derived(favoriteMembership?.(track) ?? track.favorite);
   function action(callback: () => void) { callback(); onClose(); }
 </script>
 <ActionMenu class="track-menu" label={`Actions for ${track.title}`} title={track.title} subtitle={track.artist || undefined} closeLabel="Close track actions" {anchor} {playerHeight} {onClose}>
   {#snippet badge()}{#if track.localAvailability === "available" || (!track.localAvailability && track.localPath)}<span class="downloaded"><span aria-hidden="true">✓</span> Downloaded</span>{/if}{/snippet}
+  {#if onPlay}<button class="primary-action" onclick={() => action(onPlay!)}><MenuIcon name="play"/><span>Play</span></button>{/if}
   {#if onNext}<button onclick={() => action(onNext!)}><MenuIcon name="play"/><span>Play next</span></button>{/if}
   {#if onQueue}<button onclick={() => action(onQueue!)}><MenuIcon name="queue"/><span>Add to queue</span></button>{/if}
   {#if onPlaylist}<button class="primary-action" onclick={() => action(onPlaylist!)}><MenuIcon name="plus"/><span>Add to playlist…</span></button>{/if}
@@ -30,8 +34,8 @@
   {#if onRadio}<button class="menu-section" disabled={radioBusy} onclick={() => action(onRadio!)}><MenuIcon name="radio"/><span>{radioBusy ? "Finding radio…" : "Start song radio"}</span></button>{/if}
   {#if onArtist}<button class="menu-section" onclick={() => action(onArtist!)}><MenuIcon name="search"/><span>Open artist</span></button>{/if}
   {#if onGoToAlbum}<button class:menu-section={!onArtist} onclick={() => action(onGoToAlbum!)}><MenuIcon name="album"/><span>{albumActionLabel}</span></button>{/if}
-  {#if !onGoToAlbum && onGoToAlbumUnavailable}<button class:menu-section={!onArtist} disabled aria-label="Go to album. Album link unavailable for this track." title="Album link unavailable for this track."><MenuIcon name="album"/><span>Go to album</span></button>{/if}
-  {#if onOpenSource}<button class="source-action" class:menu-section={!onArtist && !onGoToAlbum && !onGoToAlbumUnavailable} onclick={() => action(onOpenSource!)}><MenuIcon name="external"/><span>Open source</span></button>{:else if hasSource}<div class="source-row" class:menu-section={!onArtist && !onGoToAlbum && !onGoToAlbumUnavailable}><SourceLink {track} trailingArrow={false} onOpened={onClose}>{#snippet leadingIcon()}<MenuIcon name="external"/>{/snippet}</SourceLink></div>{/if}
+  {#if !queueOnly && !onGoToAlbum && onGoToAlbumUnavailable}<button class:menu-section={!onArtist} disabled aria-label="Go to album. Album link unavailable for this track." title="Album link unavailable for this track."><MenuIcon name="album"/><span>Go to album</span></button>{/if}
+  {#if queueOnly}{:else if onOpenSource}<button class="source-action" class:menu-section={!onArtist && !onGoToAlbum && !onGoToAlbumUnavailable} onclick={() => action(onOpenSource!)}><MenuIcon name="external"/><span>Open source</span></button>{:else if hasSource}<div class="source-row" class:menu-section={!onArtist && !onGoToAlbum && !onGoToAlbumUnavailable}><SourceLink {track} trailingArrow={false} onOpened={onClose}>{#snippet leadingIcon()}<MenuIcon name="external"/>{/snippet}</SourceLink></div>{/if}
   {#if onSearchYouTube}<button type="button" onclick={() => action(onSearchYouTube!)}><MenuIcon name="search"/><span>Search YouTube</span></button>{/if}
   {#if catalogAlternatives.length}
     <button type="button" aria-expanded={showCatalogAlternatives} onclick={() => showCatalogAlternatives = !showCatalogAlternatives}>
@@ -47,7 +51,7 @@
   {/if}
   {#if onLocate}<button type="button" onclick={() => action(onLocate!)}><MenuIcon name="search"/><span>Locate file…</span></button>{/if}
   {#if onDownload}<button onclick={() => action(onDownload!)}><MenuIcon name="download"/><span>{track.localAvailability === "missing" ? "Re-download…" : "Download options…"}</span></button>{/if}
-  {#if webDevice.active}<button onclick={() => action(() => void webDevice.downloadTrack(track.id))}><MenuIcon name="download"/><span>Download to this device</span></button>{/if}
+  {#if webDevice.active && !queueOnly && !inAndroidApp()}<button onclick={() => action(() => void webDevice.downloadTrack(track.id))}><MenuIcon name="download"/><span>Download to this device</span></button>{/if}
   {#if onDetails}<button onclick={() => action(onDetails!)}><MenuIcon name="info"/><span>Track information</span></button>{/if}
   {#if onShowRecordingCredits}<button onclick={() => action(onShowRecordingCredits!)}><MenuIcon name="info"/><span>Recording credits</span></button>{/if}
   {#if onAddNote}<button onclick={() => action(onAddNote!)}><MenuIcon name="info"/><span>Add note…</span></button>{/if}

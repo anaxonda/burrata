@@ -1,8 +1,10 @@
 <script lang="ts">
   import { playable } from "./lib/api";
   import QueueRow from "./QueueRow.svelte";
+  import SearchPanel, { type SearchPage, type Source } from "./SearchPanel.svelte";
+  import type { Track } from "./lib/types";
   import {
-    addBlockedReason, errorText, limitText, partyTool, skipText, trackLine,
+    GUEST_SEARCH_SOURCES, addBlockedReason, errorText, limitText, partyTool, skipText, trackLine,
     type PartyGuestState, type PartyTrack,
   } from "./lib/party";
 
@@ -11,10 +13,6 @@
   let view = $state<PartyGuestState | null>(null);
   let fetchedAt = $state(Date.now());
   let now = $state(Date.now());
-  let query = $state("");
-  let results = $state<PartyTrack[]>([]);
-  let searching = $state(false);
-  let searched = $state(false);
   let notice = $state("");
   /** Confirmations ("Added ...") fade after a few seconds; errors stay until the next action. */
   const NOTICE_SECONDS = 4;
@@ -56,33 +54,20 @@
     return () => { clearInterval(poll); clearInterval(tick); clearTimeout(noticeTimer); };
   });
 
-  async function search(): Promise<void> {
-    const text = query.trim();
-    if (!text) return;
-    searching = true;
-    notice = "";
-    results = [];
-    try {
-      // The host's library answers at once; online sources add to the list as they come.
-      const seen = new Set<string>();
-      const merge = (items: PartyTrack[] | undefined) => {
-        for (const item of items ?? []) if (!seen.has(item.id)) { seen.add(item.id); results = [...results, item]; }
-      };
-      // The host's library is searched only when the host shares it; otherwise guests search online only.
-      const online = partyTool<{ items: PartyTrack[] }>("search_tracks", { query: text }).then((r) => merge(r.items));
-      const shared = view?.settings?.shareLibrary !== false;
-      const library = shared
-        ? partyTool<{ items: PartyTrack[] }>("search_library", { query: text, limit: 20 }).then((r) => merge(r.items))
-        : Promise.resolve();
-      await library.catch((failure) => { fail(errorText(failure, "Search failed.")); });
-      await online.catch((failure) => { if (!shared) fail(errorText(failure, "Search failed.")); });
-      searched = true;
-    } finally {
-      searching = false;
-    }
+  /** The shared search runs one source at a time through the one read-only search tool the party tier allows. */
+  function searchSource(request: { query: string; sourceIds: string[]; kinds: string[]; cursor?: string | null; limit: number }): Promise<SearchPage> {
+    return partyTool<SearchPage>("search_source", {
+      query: request.query, sourceIds: request.sourceIds, kinds: request.kinds, limit: request.limit,
+      ...(request.cursor ? { cursor: request.cursor } : {}),
+    });
   }
+  /** The host's library is a source only while the host shares it (the server enforces this too). */
+  const sources = $derived<Source[]>([
+    ...(view?.settings?.shareLibrary === true ? [{ id: "library", name: "My library" } satisfies Source] : []),
+    ...GUEST_SEARCH_SOURCES,
+  ]);
 
-  async function add(track: PartyTrack, playNext = false): Promise<void> {
+  async function add(track: PartyTrack | Track, playNext = false): Promise<void> {
     busy = true;
     notice = "";
     try {
@@ -94,6 +79,13 @@
       busy = false;
       await refresh();
     }
+  }
+
+  /** The rate and queue limits are the server's; the page only says why an add is held back. */
+  async function guardedAdd(track: Track, playNext = false): Promise<void> {
+    if (busy) return;
+    if (blocked) { fail(blocked); return; }
+    await add(track, playNext);
   }
 
   async function voteSkip(): Promise<void> {
@@ -125,25 +117,12 @@
 
   <div class="panes">
     <section class="pane" aria-label="Search" hidden={tab !== "search"}>
-      <form onsubmit={(event) => { event.preventDefault(); void search(); (document.activeElement as HTMLElement | null)?.blur?.(); }}>
-        <input type="search" enterkeyhint="search" autocomplete="off" bind:value={query} placeholder="Search for a track" aria-label="Search for a track" data-testid="party-search" />
-        <button type="submit" disabled={searching || !query.trim()}>Search</button>
-      </form>
-      {#if view && view.settings?.shareLibrary === false}<p class="muted" data-testid="party-online-only">Searching online sources only.</p>{/if}
+      {#if view && view.settings?.shareLibrary !== true}<p class="muted" data-testid="party-online-only">Searching online sources only.</p>{/if}
       {#if blocked}<p class="muted" data-testid="party-blocked">{blocked}</p>{/if}
-      <ul class="results" data-testid="party-results">
-        {#each results as track (track.id)}
-          <QueueRow {track}>
-            {#snippet actions()}
-              <button type="button" disabled={busy || blocked !== null} onclick={() => void add(track)}>Add</button>
-              {#if view?.settings?.allowPlayNext}
-                <button type="button" disabled={busy || blocked !== null} onclick={() => void add(track, true)}>Play next</button>
-              {/if}
-            {/snippet}
-          </QueueRow>
-        {/each}
-      </ul>
-      {#if searched && !searching && !results.length}<p class="muted">No results.</p>{/if}
+      <div class="shared-search" data-testid="party-search-panel">
+        <SearchPanel guest availableSources={sources} {searchSource}
+          onQueue={(track) => void guardedAdd(track)} onNext={view?.settings?.allowPlayNext ? (track) => void guardedAdd(track, true) : undefined} />
+      </div>
     </section>
 
     <section class="pane" aria-label="Queue" hidden={tab !== "queue"}>
@@ -206,8 +185,7 @@
   .limits { margin: 0; padding: 0 1rem 0.4rem; font-size: 0.9rem; }
   .panes { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 0 1rem 1rem; }
   .pane[hidden] { display: none; }
-  form { display: flex; gap: 0.5rem; position: sticky; top: 0; padding: 0.25rem 0; background: var(--bg, #101412); z-index: 1; }
-  form input { flex: 1; min-height: 48px; font-size: 16px; }
+  .shared-search { min-height: 0; }
   ul { list-style: none; margin: 0.5rem 0 0; padding: 0; display: grid; gap: 0.15rem; }
   .now { display: grid; gap: 0.35rem; justify-items: center; text-align: center; }
   .now-art { width: min(100%, 18rem); aspect-ratio: 1; border-radius: 12px; overflow: hidden; display: grid; place-items: center; background: rgba(255,255,255,.08); font-size: 3rem; }

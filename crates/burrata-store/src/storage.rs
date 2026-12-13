@@ -37,6 +37,8 @@ pub mod local_albums;
 mod local_match_tests;
 #[path = "storage_local_matches.rs"]
 pub mod local_matches;
+#[path = "storage_locators.rs"]
+pub mod locators;
 #[path = "storage_notes.rs"]
 pub mod notes;
 #[path = "storage_playlist_artwork.rs"]
@@ -1723,6 +1725,7 @@ impl Store {
         }
         server_library::initialize(&conn)?;
         bookmarks::initialize(&conn)?;
+        locators::initialize(&conn)?;
         notes::initialize(&conn)?;
         download_operations::initialize(&conn)?;
         enrichment::initialize(&conn)?;
@@ -6782,73 +6785,6 @@ impl Store {
         sync_hierarchy_occurrences(&tx, collection_id, &occurrences)?;
         tx.commit().map_err(err)
     }
-    /// Explicit user verification is required; names alone never invoke this operation.
-    pub fn merge_recordings(&self, primary_id: &str, other_ids: &[String]) -> Result<()> {
-        if other_ids.is_empty() {
-            return Err("Choose at least two recordings to merge".into());
-        }
-        let mut conn = self.lock_connection()?;
-        let tx = conn.transaction().map_err(err)?;
-        let primary: String = tx
-            .query_row(
-                "SELECT recording_id FROM catalog_listings WHERE id=?1",
-                [primary_id],
-                |r| r.get(0),
-            )
-            .map_err(err)?;
-        for listing in other_ids {
-            let other: String = tx
-                .query_row(
-                    "SELECT recording_id FROM catalog_listings WHERE id=?1",
-                    [listing],
-                    |r| r.get(0),
-                )
-                .map_err(err)?;
-            if primary == other {
-                continue;
-            }
-            tx.execute("UPDATE recordings SET favorite=MAX(favorite,(SELECT favorite FROM recordings WHERE id=?2)),disposition=COALESCE(disposition,(SELECT disposition FROM recordings WHERE id=?2)) WHERE id=?1",params![primary,other]).map_err(err)?;
-            let merged_membership: bool = tx
-                .query_row(
-                    "SELECT EXISTS(SELECT 1 FROM catalog_listings WHERE recording_id IN (?1,?2) AND in_library=1)",
-                    params![primary, other],
-                    |row| row.get(0),
-                )
-                .map_err(err)?;
-            tx.execute("INSERT OR IGNORE INTO collection_members(collection_id,recording_id,position) SELECT collection_id,?1,position FROM collection_members WHERE recording_id=?2",params![primary,other]).map_err(err)?;
-            tx.execute(
-                "DELETE FROM collection_members WHERE recording_id=?1",
-                [&other],
-            )
-            .map_err(err)?;
-            tx.execute(
-                "UPDATE catalog_listings SET recording_id=?1 WHERE recording_id=?2",
-                params![primary, other],
-            )
-            .map_err(err)?;
-            if merged_membership {
-                tx.execute(
-                    "UPDATE catalog_listings SET in_library=1 WHERE id=?1 AND recording_id=?1",
-                    [&primary],
-                )
-                .map_err(err)?;
-            }
-            tx.execute(
-                "UPDATE local_assets SET recording_id=?1 WHERE recording_id=?2",
-                params![primary, other],
-            )
-            .map_err(err)?;
-            // A source confirmed for the duplicate identity must not become
-            // a remembered source for the surviving recording implicitly.
-            tx.execute(
-                "DELETE FROM verified_playback_sources WHERE recording_id=?1",
-                [&other],
-            )
-            .map_err(err)?;
-            // Preserve original work/recording rows as identity history; incoming refreshes do not undo the merge.
-        }
-        tx.commit().map_err(err)
-    }
     /// What `merge_recordings(primary, [other])` will change, captured so it can be undone.
     /// Refuses a duplicate that owns local files or confirmed sources: those are not restorable here.
     pub fn recording_merge_snapshot(
@@ -6971,6 +6907,73 @@ impl Store {
                 params![collection, other_recording, position],
             )
             .map_err(err)?;
+        }
+        tx.commit().map_err(err)
+    }
+    /// Explicit user verification is required; names alone never invoke this operation.
+    pub fn merge_recordings(&self, primary_id: &str, other_ids: &[String]) -> Result<()> {
+        if other_ids.is_empty() {
+            return Err("Choose at least two recordings to merge".into());
+        }
+        let mut conn = self.lock_connection()?;
+        let tx = conn.transaction().map_err(err)?;
+        let primary: String = tx
+            .query_row(
+                "SELECT recording_id FROM catalog_listings WHERE id=?1",
+                [primary_id],
+                |r| r.get(0),
+            )
+            .map_err(err)?;
+        for listing in other_ids {
+            let other: String = tx
+                .query_row(
+                    "SELECT recording_id FROM catalog_listings WHERE id=?1",
+                    [listing],
+                    |r| r.get(0),
+                )
+                .map_err(err)?;
+            if primary == other {
+                continue;
+            }
+            tx.execute("UPDATE recordings SET favorite=MAX(favorite,(SELECT favorite FROM recordings WHERE id=?2)),disposition=COALESCE(disposition,(SELECT disposition FROM recordings WHERE id=?2)) WHERE id=?1",params![primary,other]).map_err(err)?;
+            let merged_membership: bool = tx
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM catalog_listings WHERE recording_id IN (?1,?2) AND in_library=1)",
+                    params![primary, other],
+                    |row| row.get(0),
+                )
+                .map_err(err)?;
+            tx.execute("INSERT OR IGNORE INTO collection_members(collection_id,recording_id,position) SELECT collection_id,?1,position FROM collection_members WHERE recording_id=?2",params![primary,other]).map_err(err)?;
+            tx.execute(
+                "DELETE FROM collection_members WHERE recording_id=?1",
+                [&other],
+            )
+            .map_err(err)?;
+            tx.execute(
+                "UPDATE catalog_listings SET recording_id=?1 WHERE recording_id=?2",
+                params![primary, other],
+            )
+            .map_err(err)?;
+            if merged_membership {
+                tx.execute(
+                    "UPDATE catalog_listings SET in_library=1 WHERE id=?1 AND recording_id=?1",
+                    [&primary],
+                )
+                .map_err(err)?;
+            }
+            tx.execute(
+                "UPDATE local_assets SET recording_id=?1 WHERE recording_id=?2",
+                params![primary, other],
+            )
+            .map_err(err)?;
+            // A source confirmed for the duplicate identity must not become
+            // a remembered source for the surviving recording implicitly.
+            tx.execute(
+                "DELETE FROM verified_playback_sources WHERE recording_id=?1",
+                [&other],
+            )
+            .map_err(err)?;
+            // Preserve original work/recording rows as identity history; incoming refreshes do not undo the merge.
         }
         tx.commit().map_err(err)
     }
@@ -7295,6 +7298,18 @@ impl Store {
         }
         self.lock_connection()?.execute("INSERT INTO download_jobs(id,state,payload) VALUES(?1,?2,?3) ON CONFLICT(id) DO UPDATE SET state=excluded.state,payload=excluded.payload", params![job.id,job.state,encode(job)?]).map_err(err)?;
         Ok(())
+    }
+    /// Delete a finished-without-success job record (failed, cancelled or interrupted). Never touches files.
+    pub fn delete_failed_job(&self, id: &str) -> Result<()> {
+        let removed = self.lock_connection()?.execute(
+            "DELETE FROM download_jobs WHERE id=?1 AND state IN ('failed','cancelled','interrupted')",
+            params![id],
+        ).map_err(err)?;
+        if removed == 1 {
+            Ok(())
+        } else {
+            Err("Only failed, cancelled or interrupted download jobs can be removed".into())
+        }
     }
     pub fn get_job(&self, id: &str) -> Result<DownloadJob> {
         let raw: String = self
@@ -9243,6 +9258,13 @@ impl Store {
         .map_err(err)?;
         tx.execute("DELETE FROM local_assets WHERE id=?1", [asset_id])
             .map_err(err)?;
+        // A local listing left with no file at all is only a dead row: forget it too when nothing else refers to it.
+        let _ = tx.execute(
+            "DELETE FROM catalog_listings WHERE id=?1 AND id LIKE 'local:%'
+             AND NOT EXISTS(SELECT 1 FROM local_assets WHERE recording_id=?2)
+             AND NOT EXISTS(SELECT 1 FROM playlist_ordered_entries WHERE listing_id=?1)",
+            params![track_id, asset.recording_id],
+        );
         tx.commit().map_err(err)
     }
 

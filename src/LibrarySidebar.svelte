@@ -1,4 +1,5 @@
 <script lang="ts">
+  import SettingsIcon from "./SettingsIcon.svelte";
   import { untrack, onMount } from "svelte";
   import PlaylistArtwork from "./PlaylistArtwork.svelte";
   import { searchFold } from "./lib/search-fold";
@@ -439,7 +440,7 @@
       <img class="brand-mark" src={burrataLogo} alt="" width="30" height="30" /><span>burrata</span>
     </div>
     <button type="button" class="header-settings" class:active={view === "settings"} title={settingsBadge ? "Settings: an update is available" : "Settings"} aria-label={settingsBadge ? "Settings, update available" : "Settings"} onclick={() => { onSettings(); closeDrawer(); }}>
-      <span aria-hidden="true">⚙</span>{#if settingsBadge}<span class="settings-badge" aria-hidden="true"></span>{/if}
+      <SettingsIcon size={18} />{#if settingsBadge}<span class="settings-badge" aria-hidden="true"></span>{/if}
     </button>
     {#if onToggleCollapsed || compact}
       <button bind:this={toggleButton} type="button" class="rail-toggle" aria-label={toggleLabel}
@@ -470,14 +471,7 @@
   <!-- svelte-ignore a11y_no_noninteractive_element_interactions (Keyboard menu shortcuts delegate from the focused section heading.) -->
   <div id="library-sidebar-content" class="library-scroll" role="group" aria-label="Playlists and sources"
     inert={!expanded} bind:this={sidebarContent} oncontextmenu={openSidebarMenu} onkeydown={openSidebarMenu}>
-    <div class="drawer-heading"><strong>{sheetMode === "playlists" ? "Playlists" : "More"}</strong><button aria-label="Close library menu" onclick={closeDrawer}>×</button></div>
-    <div class="phone-more-groups">
-      {@render moreRow("phone-more-settings", "⚙", "Settings", onSettings, view === "settings")}
-      {@render moreRow("phone-more-connections", "⇄", "Connections", () => onSettingsCategory?.("connections"), false)}
-      {@render moreRow("phone-more-share", "◎", sharing === "off" ? "Share on network · Off" : "Share on network · On · QR", () => onSharing?.(), sharing !== "off")}
-      {@render moreRow("phone-more-party", "♫", sharing === "party" ? "Party · On" : "Party", () => onSharing?.(), sharing === "party")}
-      {@render moreRow("phone-more-about", "ⓘ", "About / updates", () => onSettingsCategory?.("advanced"), false, settingsBadge ? "Update available" : "")}
-    </div>
+    <div class="drawer-heading"><strong>Playlists</strong><button aria-label="Close library menu" onclick={closeDrawer}>×</button></div>
     <div class="sidebar-tools">
       <details class="sidebar-filter-dropdown">
         <summary class="dropdown-trigger" aria-label="Filter playlists and sources"><span aria-hidden="true">⌕</span><span>Filter sidebar</span>{#if playlistFilter.trim()}<small>Active</small>{/if}<span class="disclosure" aria-hidden="true">⌄</span></summary>

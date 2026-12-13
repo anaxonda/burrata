@@ -204,6 +204,10 @@
       "reason": "",
       "status": "supported"
     },
+    "complete_release_setup": {
+      "reason": "",
+      "status": "supported"
+    },
     "confirm_managed_provider_account": {
       "reason": "",
       "status": "supported"
@@ -249,6 +253,10 @@
       "status": "supported"
     },
     "delete_track_bookmark": {
+      "reason": "",
+      "status": "supported"
+    },
+    "delete_track_file": {
       "reason": "",
       "status": "supported"
     },
@@ -330,6 +338,10 @@
     },
     "factory_reset": {
       "reason": "not probed here (network or host state); same shared handler as the daemon",
+      "status": "supported"
+    },
+    "filter_owned_for_download": {
+      "reason": "",
       "status": "supported"
     },
     "find_download_candidates": {
@@ -416,6 +428,10 @@
       "reason": "",
       "status": "supported"
     },
+    "get_chart": {
+      "reason": "",
+      "status": "supported"
+    },
     "get_chart_memberships": {
       "reason": "",
       "status": "supported"
@@ -481,6 +497,10 @@
       "status": "supported"
     },
     "get_managed_slskd_download_settings": {
+      "reason": "",
+      "status": "supported"
+    },
+    "get_musicbrainz_recording_credits": {
       "reason": "",
       "status": "supported"
     },
@@ -552,6 +572,10 @@
       "reason": "",
       "status": "supported"
     },
+    "get_radio_history_setting": {
+      "reason": "",
+      "status": "supported"
+    },
     "get_radio_playlist_option": {
       "reason": "",
       "status": "supported"
@@ -561,6 +585,10 @@
       "status": "supported"
     },
     "get_release_editions": {
+      "reason": "",
+      "status": "supported"
+    },
+    "get_release_setup": {
       "reason": "",
       "status": "supported"
     },
@@ -654,6 +682,10 @@
     },
     "identify_playing_track": {
       "reason": "not probed here (network or host state); same shared handler as the daemon",
+      "status": "supported"
+    },
+    "identify_radio_station": {
+      "reason": "",
       "status": "supported"
     },
     "import_local_playlist": {
@@ -832,6 +864,10 @@
       "reason": "not probed here (network or host state); same shared handler as the daemon",
       "status": "supported"
     },
+    "list_snapshots": {
+      "reason": "",
+      "status": "supported"
+    },
     "list_track_bookmarks": {
       "reason": "",
       "status": "supported"
@@ -848,6 +884,10 @@
       "reason": "",
       "status": "supported"
     },
+    "list_track_prefix": {
+      "reason": "",
+      "status": "supported"
+    },
     "list_tracks": {
       "reason": "",
       "status": "supported"
@@ -856,7 +896,19 @@
       "reason": "",
       "status": "supported"
     },
+    "load_snapshot": {
+      "reason": "",
+      "status": "supported"
+    },
+    "load_youtube_transcript": {
+      "reason": "",
+      "status": "supported"
+    },
     "load_youtube_video_description": {
+      "reason": "",
+      "status": "supported"
+    },
+    "local_ownership": {
       "reason": "",
       "status": "supported"
     },
@@ -964,6 +1016,10 @@
       "reason": "",
       "status": "supported"
     },
+    "poll_radio_station": {
+      "reason": "",
+      "status": "supported"
+    },
     "poll_search_source": {
       "reason": "",
       "status": "supported"
@@ -1048,6 +1104,10 @@
       "reason": "",
       "status": "supported"
     },
+    "read_analysis_cache_record": {
+      "reason": "",
+      "status": "supported"
+    },
     "refresh_remote_playlist": {
       "reason": "",
       "status": "supported"
@@ -1069,6 +1129,10 @@
       "status": "supported"
     },
     "remove_directory_root": {
+      "reason": "",
+      "status": "supported"
+    },
+    "remove_download_job": {
       "reason": "",
       "status": "supported"
     },
@@ -1236,6 +1300,10 @@
       "reason": "",
       "status": "supported"
     },
+    "revoke_paired_device": {
+      "reason": "",
+      "status": "supported"
+    },
     "rollback_youtube_support": {
       "reason": "not probed here (network or host state); same shared handler as the daemon",
       "status": "supported"
@@ -1384,6 +1452,10 @@
       "reason": "",
       "status": "supported"
     },
+    "set_loudness_settings": {
+      "reason": "",
+      "status": "supported"
+    },
     "set_network_share": {
       "reason": "",
       "status": "supported"
@@ -1424,7 +1496,15 @@
       "reason": "",
       "status": "supported"
     },
+    "set_radio_history_setting": {
+      "reason": "",
+      "status": "supported"
+    },
     "set_radio_playlist_option": {
+      "reason": "",
+      "status": "supported"
+    },
+    "set_radio_recognition": {
       "reason": "",
       "status": "supported"
     },
@@ -1549,6 +1629,10 @@
       "status": "supported"
     },
     "wait_for": {
+      "reason": "",
+      "status": "supported"
+    },
+    "write_analysis_cache_record": {
       "reason": "",
       "status": "supported"
     }

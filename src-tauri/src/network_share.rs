@@ -279,6 +279,14 @@ impl NetworkShare {
         Ok(self.status_locked(&transition).await)
     }
 
+    pub async fn revoke_device(&self, id: &str, dry_run: bool) -> Result<Value, String> {
+        let slot = self.host.lock().await;
+        let host = slot
+            .as_ref()
+            .ok_or("Share on network is off. Turn it on first")?;
+        host.control().revoke_device(id, dry_run)
+    }
+
     pub async fn invite(
         &self,
         role: &str,
@@ -502,6 +510,21 @@ pub(crate) async fn tool(
             };
             share
                 .set_enabled(enabled, port, acknowledged, plain_http)
+                .await
+                .map_err(ToolError::failed)
+        }
+        "revoke_paired_device" => {
+            let id = object
+                .get("deviceId")
+                .and_then(Value::as_str)
+                .filter(|id| !id.is_empty() && id.len() <= 64)
+                .ok_or_else(|| ToolError::bad("deviceId is required"))?;
+            let dry_run = object
+                .get("dryRun")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            share
+                .revoke_device(id, dry_run)
                 .await
                 .map_err(ToolError::failed)
         }

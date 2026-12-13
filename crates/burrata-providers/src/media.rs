@@ -1648,7 +1648,20 @@ fn publish_release_cover(stage: &Path, audio_path: &Path, cover: &[u8]) -> std::
     let mut temp = tempfile::NamedTempFile::new_in(stage)?;
     temp.write_all(cover)?;
     temp.as_file().sync_all()?;
-    match fs::hard_link(temp.path(), directory.join("cover.jpg")) {
+    let linked = {
+        #[cfg(target_os = "android")]
+        {
+            // No hard links in app storage on Android: take the name by moving the temp file.
+            temp.persist_noclobber(directory.join("cover.jpg"))
+                .map(|_| ())
+                .map_err(|e| e.error)
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            fs::hard_link(temp.path(), directory.join("cover.jpg"))
+        }
+    };
+    match linked {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
         Err(error) => Err(error),
@@ -4511,6 +4524,24 @@ fn flush_staged_audio(path: &Path) -> std::io::Result<()> {
         .open(path)?
         .sync_all()
 }
+/// Give a staged file its library name. Hard links are used where allowed; Android's SELinux policy denies
+/// them in app storage, so there the staged file is renamed into place (the caller has checked that the name
+/// is free). Returns true when the staged name no longer exists.
+fn link_into_library(staged: &Path, target: &Path) -> std::io::Result<bool> {
+    #[cfg(target_os = "android")]
+    {
+        if fs::symlink_metadata(target).is_ok() {
+            return Err(std::io::ErrorKind::AlreadyExists.into());
+        }
+        fs::rename(staged, target)?;
+        Ok(true)
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        fs::hard_link(staged, target).map(|()| false)
+    }
+}
+
 #[cfg(test)]
 fn publish(
     path: &Path,
@@ -4639,8 +4670,8 @@ pub fn journaled_publish_with_layout(
             return Err("Unacknowledged publication exists; recover it before retrying".into());
         }
         burrata_core::safe_copy::sync_tree(&stage)?;
-        match fs::hard_link(path, &target) {
-            Ok(()) => {
+        match link_into_library(path, &target) {
+            Ok(moved) => {
                 #[cfg(unix)]
                 File::open(&directory)
                     .and_then(|directory| directory.sync_all())
@@ -4652,10 +4683,13 @@ pub fn journaled_publish_with_layout(
                 burrata_core::safe_copy::durable(&target, &asset.hash)?;
                 if let Some(expected) = &expected {
                     if &burrata_core::safe_copy::seal(&target)? != expected
-                        || burrata_core::safe_copy::seal(path).ok() != journal.seal
+                        || (!moved && burrata_core::safe_copy::seal(path).ok() != journal.seal)
                     {
                         return Err("Publication changed during link".into());
                     }
+                }
+                if moved {
+                    return Ok(());
                 }
                 if same_file::is_same_file(path, &target).unwrap_or(false) {
                     burrata_core::safe_copy::remove_staging_entry(
@@ -4739,10 +4773,14 @@ pub fn recover_publications(settings: &Settings) -> Result<Vec<(String, LocalAss
                 && burrata_core::safe_copy::seal(staged).ok() == journal.seal
                 && burrata_core::safe_copy::digest(staged)? == journal.asset.hash
             {
+                let mut moved = false;
                 if burrata_core::safe_copy::regular(target)?.is_none() {
-                    fs::hard_link(staged, target).map_err(|e| e.to_string())?;
+                    moved = link_into_library(staged, target).map_err(|e| e.to_string())?;
                 }
-                if same_file::is_same_file(staged, target).unwrap_or(false) {
+                if moved {
+                    // Renamed into place (Android): the staged name is already gone.
+                    burrata_core::safe_copy::durable(target, &journal.asset.hash)?;
+                } else if same_file::is_same_file(staged, target).unwrap_or(false) {
                     burrata_core::safe_copy::durable(target, &journal.asset.hash)?;
                     burrata_core::safe_copy::remove_staging_entry(
                         staged,
