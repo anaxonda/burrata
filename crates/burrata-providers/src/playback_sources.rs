@@ -14858,10 +14858,15 @@ mod tests {
         assert!(
             twenty - own_source_first_attempt_budget(twenty, true, cap) >= FAIR_FALLBACK_WINDOW
         );
-        // A short startup caps the first attempt at 60% of the deadline.
+        // A short startup never drops below the minimum that fits a 4-7 s extraction.
         assert_eq!(
             own_source_first_attempt_budget(Duration::from_secs(15), true, cap),
-            Duration::from_secs(9)
+            OWN_SOURCE_FIRST_ATTEMPT_MIN
+        );
+        // 60% of the deadline still caps it when that is lower than the minimum rule.
+        assert_eq!(
+            own_source_first_attempt_budget(Duration::from_secs(40), true, cap),
+            Duration::from_secs(12)
         );
         // Other providers keep the half-deadline rule.
         assert_eq!(

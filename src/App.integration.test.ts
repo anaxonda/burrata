@@ -13950,6 +13950,14 @@ describe("narrow phone navigation", () => {
     expect(page.querySelector('button[aria-label="New playlist"]')).not.toBeNull();
     for (const name of ["Liked Songs", "History"]) expect(page.querySelector(`button[aria-label="More actions for ${name}"]`)).not.toBeNull();
     expect(document.querySelector(".sheet-playlists.drawer-open")).toBeNull();
+    // The shared filter: a search icon that expands, then narrows the list instantly.
+    page.querySelector<HTMLButtonElement>('button[aria-label="Filter playlists"]')!.click();
+    await settle();
+    const field = page.querySelector<HTMLInputElement>('input[aria-label="Filter playlists"]')!;
+    field.value = "history"; field.dispatchEvent(new Event("input", { bubbles: true }));
+    await settle();
+    expect(page.querySelector('button[aria-label="More actions for Liked Songs"]')).toBeNull();
+    expect(page.querySelector('button[aria-label="More actions for History"]')).not.toBeNull();
   });
   it("lists the Library sections as a home list, opens one, and Back, Library re-tap and the remembered section behave", async () => {
     await mountPhone();

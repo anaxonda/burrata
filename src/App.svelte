@@ -307,6 +307,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import ActionMenu from "./ActionMenu.svelte";
   import PlaylistMenu from "./PlaylistMenu.svelte";
   import AccountPlaylistSidebar from "./AccountPlaylistSidebar.svelte";
+  import ListFilter from "./ListFilter.svelte";
   import PlaylistMirrorSettings from "./PlaylistMirrorSettings.svelte";
   let radioActions=$state<{station:RadioStation;anchor:{x:number;y:number}}|null>(null);
   let showReleaseSetup=$state(false);
@@ -10384,6 +10385,7 @@ import { radioSongPlayFailed } from "./lib/radio-song";
   import { WEB_CLIENT } from "./lib/server-version";
   import { defaults, readSection, readTabs, savePreference, sectionIds, sectionKey, sections, tabKey, type PhoneTab, type Section } from "./lib/phone-navigation";
   type PhoneTabId = "library" | "search" | "settings";
+  let phonePlaylistFilter = $state("");
   let phoneSheetMode = $state<"more" | "playlists">("playlists");
   let lastPhoneTab = $state<PhoneTabId>("library");
   let phoneTabs = $state<PhoneTab[]>(defaults);
@@ -10962,7 +10964,9 @@ import { radioSongPlayFailed } from "./lib/radio-song";
     {/if}
     {#if autotagReviewId && currentTagJob && currentTagAsset}<section class="autotag-page"><button onclick={()=>{autotagReviewId=null;autotagReviewAsset=null;}}>← Back</button><AutotagReview job={currentTagJob} asset={currentTagAsset} onReview={(assetId,providerId)=>call<AutotagJob>("review_autotag_candidate",{assetId,providerId})} onApply={async(assetId,fieldKeys)=>{await call("apply_autotag_review",{assetId,fieldKeys});autotagReviewAsset=await call<LocalAsset|null>("get_asset_by_id",{assetId});await loadAutotagState();}} onApplyRecognition={async(assetId,fieldKeys)=>{await call("apply_recognition_review",{assetId,fieldKeys});autotagReviewAsset=await call<LocalAsset|null>("get_asset_by_id",{assetId});await loadAutotagState();}} onRepairSource={desktop()?recoverDownloadSourceTags:undefined} onRetry={async(assetId)=>{await call("retry_autotag",{assetId});await loadAutotagState();}} /></section>
     {:else if phone && phoneRoot === "playlists"}
-      {@const ownCollections = namedCollections.filter(item => item.id !== DOWNLOADS_PLAYLIST_ID && item.id !== playlistPreferences.favoritesPlaylistId)}
+      {@const needle = phonePlaylistFilter.trim().toLowerCase()}
+      {@const shows = (name: string) => !needle || name.toLowerCase().includes(needle)}
+      {@const ownCollections = namedCollections.filter(item => item.id !== DOWNLOADS_PLAYLIST_ID && item.id !== playlistPreferences.favoritesPlaylistId && shows(item.name))}
       {@const importedIds = new Set(browserImports.map(item => item.collectionId))}
       {@const importedGroups = [...new Set(browserImports.map(item => item.provider))].map(provider => ({ provider, items: browserImports.filter(item => item.provider === provider) }))}
       {@const accountSources = (["spotify", "youtube"] as const).filter(source => sidebarLayout.showAccountPlaylists?.[source])}
@@ -10973,14 +10977,14 @@ import { radioSongPlayFailed } from "./lib/radio-song";
         </div>
       {/snippet}
       <section class="phone-page-list phone-playlists-page" aria-label="Playlists">
-        <header class="phone-playlists-header"><button type="button" class="new-playlist-row" aria-label="New playlist" title="New playlist" onclick={() => void createNewPlaylist()}>＋</button></header>
-        {@render playlistRow("favorites", sidebarLayout.names?.favorites ?? "Liked Songs", null, "♥ ")}
-        {@render playlistRow("history", sidebarLayout.names?.history ?? "History", null)}
+        <header class="phone-playlists-header"><ListFilter compact bind:value={phonePlaylistFilter} label="Filter playlists" placeholder="Filter playlists…" /><button type="button" class="new-playlist-row" aria-label="New playlist" title="New playlist" onclick={() => void createNewPlaylist()}>＋</button></header>
+        {#if shows(sidebarLayout.names?.favorites ?? "Liked Songs")}{@render playlistRow("favorites", sidebarLayout.names?.favorites ?? "Liked Songs", null, "♥ ")}{/if}
+        {#if shows(sidebarLayout.names?.history ?? "History")}{@render playlistRow("history", sidebarLayout.names?.history ?? "History", null)}{/if}
         {#each ownCollections.filter(item => !importedIds.has(item.id)) as item (item.id)}{@render playlistRow(item.id, item.name, item.trackCount)}{/each}
         {#each importedGroups as group (group.provider)}
           <details class="phone-source-group" open>
             <summary>{group.provider}<small>{group.items.length}</small></summary>
-            {#each group.items as imported (imported.id)}{@render playlistRow(imported.collectionId, imported.title, namedCollections.find(item => item.id === imported.collectionId)?.trackCount ?? 0)}{/each}
+            {#each group.items.filter(item => shows(item.title)) as imported (imported.id)}{@render playlistRow(imported.collectionId, imported.title, namedCollections.find(item => item.id === imported.collectionId)?.trackCount ?? 0)}{/each}
           </details>
         {/each}
         {#each accountSources as source (source)}
