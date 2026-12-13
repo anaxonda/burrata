@@ -6657,6 +6657,16 @@ impl AutomationService {
                     self.status()
                 }
             }
+            // Asking a server this device linked needs no sharing on this device.
+            "request_device_sync_access" if a["peer"].is_string() => {
+                let sync = self
+                    .device_sync
+                    .get()
+                    .ok_or_else(|| ToolError::failed("Device sync is not ready"))?;
+                sync.request_access_from(a["peer"].as_str().unwrap_or_default())
+                    .await
+                    .map_err(ToolError::from)?
+            }
             "get_network_share"
             | "set_network_share"
             | "create_share_invite"
@@ -6665,9 +6675,26 @@ impl AutomationService {
             | "update_paired_device"
             | "request_device_sync_access" => crate::network_share::tool(name, a).await?,
             "get_server_link_status" | "link_server" | "unlink_server" => {
-                crate::remote_mode::server_link_tool(&self.data_dir, name, a)
-                    .await
-                    .map_err(ToolError::failed)?
+                if a["kind"].as_str() == Some("device") {
+                    let sync = self
+                        .device_sync
+                        .get()
+                        .ok_or_else(|| ToolError::failed("Device sync is not ready"))?;
+                    sync.server_link_tool(name, &a)
+                        .await
+                        .map_err(ToolError::from)?
+                } else {
+                    let mut value =
+                        crate::remote_mode::server_link_tool(&self.data_dir, name, a.clone())
+                            .await
+                            .map_err(ToolError::failed)?;
+                    if name == "get_server_link_status" && a["kind"].is_null() {
+                        if let Some(sync) = self.device_sync.get() {
+                            value["devices"] = json!(sync.linked_devices());
+                        }
+                    }
+                    value
+                }
             }
             // Party mode (item 73c): state lives in the embedded server.
             n if burrata_daemon::party::TOOLS.contains(&n) => {

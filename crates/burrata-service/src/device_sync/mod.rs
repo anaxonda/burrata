@@ -1715,6 +1715,72 @@ impl DeviceSyncService {
         Err(last)
     }
 
+    /// Pair with a server from the text a person has: a pairing link (`burrata://pair?...` or the
+    /// https `#pair=` link, also inside the whole text `burrata-daemon pair` printed), a typed
+    /// number (searched on this network, the tailnet and servers seen before), or an address and
+    /// code. This device only dials out: its own "Share on network" can stay off. Returns the
+    /// paired device's id (`peer`), which `start_device_sync` and `unlink_server` take.
+    pub async fn link_device(&self, args: &Value) -> Result<Value, String> {
+        let payload = resolve_pairing(args).await?;
+        let fingerprint = payload.fingerprint.map(|f| f.to_string());
+        let mut paired = self
+            .pair_peer(&payload.addresses, &payload.code, fingerprint.as_deref())
+            .await
+            .map_err(explain_pin_mismatch)?;
+        paired["kind"] = json!("device");
+        paired["address"] = json!(payload.addresses.first());
+        Ok(paired)
+    }
+
+    /// The devices this one dials out to (servers and other devices it paired as a client).
+    pub fn linked_devices(&self) -> Vec<Value> {
+        self.peers
+            .list()
+            .into_iter()
+            .map(|p| json!({"peer": p.id, "name": p.name}))
+            .collect()
+    }
+
+    /// Forget a linked device and its token. Synced data stays; sync with it stops.
+    pub fn unlink_device(&self, peer: &str) -> Result<Value, CommandError> {
+        let dir = self.resolve_directory(peer)?;
+        self.peers.remove(&dir.id);
+        Ok(json!({"unlinked": {"peer": dir.id, "name": dir.name}}))
+    }
+
+    /// Ask the owner of a linked server to let this device sync with it (the server shows the
+    /// request; no sharing needs to be on here).
+    pub async fn request_access_from(&self, peer: &str) -> Result<Value, CommandError> {
+        let dir = self.resolve_directory(peer)?;
+        self.dial(&dir.id)?
+            .call_tool("request_device_sync_access", json!({}))
+            .await
+            .map_err(remote_error)
+    }
+
+    /// `Ok(self)` for a caller at this device, a refusal for a remote token: linking dials out
+    /// and stores a connection, which only a person at this device may do.
+    pub fn require_local_then(self: Arc<Self>) -> Result<Arc<Self>, CommandError> {
+        self.require_local()?;
+        Ok(self)
+    }
+
+    /// `link_server`, `get_server_link_status` and `unlink_server` for `kind: "device"`: the
+    /// servers and devices this one pairs with to sync. The app-side kinds (library, downloads)
+    /// belong to the desktop.
+    pub async fn server_link_tool(&self, name: &str, args: &Value) -> Result<Value, CommandError> {
+        match name {
+            "link_server" => self.link_device(args).await.map_err(CommandError::failed),
+            "unlink_server" => self.unlink_device(
+                args["peer"]
+                    .as_str()
+                    .filter(|p| !p.is_empty())
+                    .ok_or_else(|| CommandError::invalid_argument("peer is required"))?,
+            ),
+            _ => Ok(json!({"devices": self.linked_devices()})),
+        }
+    }
+
     /// The `request` message: keys plus the role and sequence this device
     /// proves with its own signing key (bound to the request nonce).
     fn request_args(&self, nonce: &str, categories: Vec<String>) -> Result<Value, CommandError> {
@@ -2417,4 +2483,58 @@ fn ring_random<const N: usize>() -> Result<[u8; N], CommandError> {
         .fill(&mut out)
         .map_err(|_| fail("no secure random source"))?;
     Ok(out)
+}
+
+/// The pairing payload for `link_server`: the pasted link or code, the optional address and
+/// fingerprint arguments, and discovery for a typed number with no address.
+pub async fn resolve_pairing(
+    args: &Value,
+) -> Result<burrata_remote::pairing::PairingPayload, String> {
+    use burrata_remote::{pairing::PairingPayload, Fingerprint};
+    let text = args["link"]
+        .as_str()
+        .or_else(|| args["code"].as_str())
+        .filter(|t| !t.trim().is_empty());
+    let mut payload = PairingPayload::parse(text.ok_or("give the pairing link or code")?)?;
+    if let Some(addresses) = args["addresses"].as_array() {
+        payload.addresses = addresses
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect();
+    }
+    if let Some(fingerprint) = args["fingerprint"].as_str().filter(|f| !f.is_empty()) {
+        payload.fingerprint = Some(Fingerprint::parse(fingerprint)?);
+    }
+    if payload.addresses.is_empty() {
+        let hosts = args["hosts"]
+            .as_array()
+            .map(|list| {
+                list.iter()
+                    .filter_map(Value::as_str)
+                    .filter_map(|h| h.trim().trim_matches(['[', ']']).parse().ok())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let found = burrata_remote::discover::find_with_hosts(payload.code.clone(), hosts).await?;
+        payload.addresses = vec![found.address];
+        payload.fingerprint = Some(found.fingerprint);
+    }
+    Ok(payload)
+}
+
+/// A pin mismatch is the one pairing failure a person cannot read from the raw error: a server
+/// presents a different certificate by name than by IP address, and each form has its own pin.
+pub fn explain_pin_mismatch(error: String) -> String {
+    let lower = error.to_lowercase();
+    if lower.contains("certificate") || lower.contains("tls") || lower.contains("handshake") {
+        format!(
+            "{error}. The server's certificate does not match the fingerprint that was given. \
+             A server presents one certificate by IP address and another by its name, each with its \
+             own fingerprint: use the link printed by `burrata-daemon pair` (it carries the right one), \
+             or the typed number, which asks the server itself."
+        )
+    } else {
+        error
+    }
 }

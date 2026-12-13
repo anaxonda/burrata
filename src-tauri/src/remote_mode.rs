@@ -515,38 +515,7 @@ pub async fn server_link_tool(
         "link_server" => {
             let kind = kind.ok_or("kind is required")?;
             let target = link_target(dir, kind)?;
-            let text = args["link"].as_str().or(args["code"].as_str());
-            let mut payload = match text {
-                Some(text) => PairingPayload::parse(text)?,
-                None => PairingPayload {
-                    addresses: Vec::new(),
-                    code: burrata_remote::pairing::normalize_code(
-                        args["code"].as_str().unwrap_or_default(),
-                    )?,
-                    fingerprint: None,
-                },
-            };
-            if let Some(addresses) = args["addresses"].as_array() {
-                payload.addresses = addresses
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .map(str::to_owned)
-                    .collect();
-            }
-            if let Some(fingerprint) = args["fingerprint"].as_str().filter(|f| !f.is_empty()) {
-                payload.fingerprint = Some(Fingerprint::parse(fingerprint)?);
-            }
-            if payload.addresses.is_empty() {
-                let found =
-                    burrata_service::ui_gaps::discover_pairing_host(&payload.code, &[]).await?;
-                payload.addresses = vec![found["addresses"][0]
-                    .as_str()
-                    .unwrap_or_default()
-                    .to_owned()];
-                payload.fingerprint = Some(Fingerprint::parse(
-                    found["fingerprint"].as_str().unwrap_or_default(),
-                )?);
-            }
+            let payload = burrata_service::device_sync::resolve_pairing(&args).await?;
             if payload.fingerprint.is_none() {
                 return Err("Give the server's certificate fingerprint (a pairing link carries it, or run `burrata-daemon fingerprint` on the server).".into());
             }

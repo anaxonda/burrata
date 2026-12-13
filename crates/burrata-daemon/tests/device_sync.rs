@@ -258,6 +258,141 @@ async fn confirmed_source_matches_sync_as_a_category_and_stay_advisory() {
         .is_none());
 }
 
+/// A device that does not listen on the network at all (its "Share on network" is off).
+async fn offline_node(name: &str) -> Node {
+    let dir = tempfile::tempdir().unwrap();
+    let keyring = Arc::new(MemoryKeyring::default());
+    let mut config = DaemonConfig::new(dir.path().to_path_buf());
+    config.start_playback = false;
+    config.credentials = Some(keyring.clone());
+    config.sync_name = Some(name.into());
+    config.sync_hub = Some(false);
+    let daemon = start(config).await.unwrap();
+    assert!(daemon.network_addr.is_none());
+    Node {
+        name: name.into(),
+        dir,
+        daemon,
+        keyring,
+    }
+}
+
+fn pairing_link(server: &Node, fingerprint: &str) -> String {
+    let (code, _) = server.daemon.web.invites.issue(
+        burrata_daemon::web::Role::Owner,
+        std::time::Duration::from_secs(300),
+        false,
+    );
+    let enc =
+        |text: &str| url::form_urlencoded::byte_serialize(text.as_bytes()).collect::<String>();
+    format!(
+        "burrata://pair?address={}&code={}&fp={}",
+        enc(&format!(
+            "https://127.0.0.1:{}",
+            server.daemon.network_addr.unwrap().port()
+        )),
+        code,
+        enc(fingerprint)
+    )
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_device_with_sharing_off_links_a_server_and_syncs_out_to_it() {
+    let server = node("Server", true).await;
+    let desktop = offline_node("Desktop").await;
+    let fingerprint = server.daemon.tls_fingerprint.clone().unwrap();
+
+    // The pasted link links the server; the device id comes back.
+    let linked = desktop
+        .sync()
+        .server_link_tool(
+            "link_server",
+            &json!({"kind": "device", "link": pairing_link(&server, &fingerprint)}),
+        )
+        .await
+        .unwrap();
+    let peer = linked["peer"].as_str().unwrap().to_owned();
+    assert_eq!(linked["kind"], "device");
+    let status = desktop
+        .sync()
+        .server_link_tool("get_server_link_status", &json!({"kind": "device"}))
+        .await
+        .unwrap();
+    assert_eq!(status["devices"][0]["peer"], peer.as_str());
+
+    // Asking the server for sync access needs nothing on this device.
+    desktop.sync().request_access_from(&peer).await.unwrap();
+
+    // The desktop dials out for the whole exchange; the server never dials back.
+    desktop
+        .sync()
+        .start(&peer, cats(all()), false)
+        .await
+        .unwrap();
+    server.sync().accept(None, true, None).unwrap();
+    let code = server.sync().status().unwrap()["incoming"][0]["code"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    desktop.sync().confirm("Server", &code).await.unwrap();
+    assert_eq!(peer_state(&desktop, "Server"), "active");
+    let track = desktop.track("out");
+    desktop.store().save_track(&track).unwrap();
+    desktop.sync().sync_now(None).await.unwrap();
+    assert!(server.store().get_track(&track.id).unwrap().is_some());
+
+    // Unlinking forgets the connection and nothing else.
+    desktop
+        .sync()
+        .server_link_tool("unlink_server", &json!({"kind": "device", "peer": peer}))
+        .await
+        .unwrap();
+    let status = desktop
+        .sync()
+        .server_link_tool("get_server_link_status", &json!({"kind": "device"}))
+        .await
+        .unwrap();
+    assert_eq!(status["devices"].as_array().unwrap().len(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn linking_with_a_fingerprint_that_does_not_fit_explains_the_two_certificates() {
+    let server = node("Server", true).await;
+    let desktop = offline_node("Desktop").await;
+    let wrong = format!("SHA256:{}", vec!["AB"; 32].join(":"));
+    let error = desktop
+        .sync()
+        .server_link_tool(
+            "link_server",
+            &json!({"kind": "device", "link": pairing_link(&server, &wrong)}),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        error.message.contains("one certificate by IP address"),
+        "{}",
+        error.message
+    );
+    assert!(desktop.sync().linked_devices().is_empty());
+    // The right pin, typed as a bare number plus an address, links.
+    let (code, _) = server.daemon.web.invites.issue(
+        burrata_daemon::web::Role::Owner,
+        std::time::Duration::from_secs(300),
+        false,
+    );
+    desktop
+        .sync()
+        .server_link_tool(
+            "link_server",
+            &json!({"kind": "device", "code": code,
+                "addresses": [format!("https://127.0.0.1:{}", server.daemon.network_addr.unwrap().port())],
+                "fingerprint": server.daemon.tls_fingerprint.clone().unwrap()}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(desktop.sync().linked_devices().len(), 1);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn pairing_needs_both_devices_the_right_code_and_an_owner_token() {
     let (desktop, phone) = (node("Desktop", false).await, node("Phone", false).await);

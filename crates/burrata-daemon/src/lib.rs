@@ -781,6 +781,9 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         },
         web.signer(),
     );
+    let _ = service.device_tools.set(Arc::new(embedded::DeviceTools {
+        devices: devices.clone(),
+    }));
     let share_manager = config.share_toggle.then(|| {
         // Devices paired over the network never manage this host (only its loopback owner
         // does), whatever `remote_manage` says for the loopback listener.
