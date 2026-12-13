@@ -942,6 +942,11 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
   .app-shell.phone.phone-np.seek-full > footer.player .player-scrubber .seek-control,
   .app-shell.phone.phone-np.seek-full > footer.player .player-scrubber .seek { min-height: 48px; }
   .app-shell.phone.phone-np.seek-full .now-playing-view { height: calc(100dvh - var(--np-seek-room)); }
+  /* Bookmark pins live inside the bar row: small pins above the line, hit areas clipped to the row so they never cover the tabs or controls. */
+  .app-shell.phone.phone-np.seek-full > footer.player .player-scrubber { overflow: hidden; }
+  .app-shell.phone.phone-np.seek-full > footer.player .player-scrubber .seek-control .bookmark-marker { top: 6px; }
+  .app-shell.phone.phone-np.seek-full > footer.player .player-scrubber .seek-control .bookmark-cluster { top: 4px; }
+  .app-shell.phone.phone-np.seek-full > footer.player .player-scrubber .bookmark-marker::after { inset: -6px -14px; }
   .app-shell.phone.phone-np.seek-full:not(.np-expanded) > footer.player { padding-bottom: calc(var(--np-seek-room) + 48px); }
   .app-shell.phone.phone-np.seek-full:not(.np-expanded) .phone-player-tabs { bottom: var(--np-seek-room); }
   .app-shell.phone.phone-np.seek-full:not(.np-expanded) > footer.player :is(.device-chip, .player-overflow) { bottom: var(--np-seek-room); }

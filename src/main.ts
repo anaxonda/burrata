@@ -29,6 +29,7 @@ function resetBurrataStorage(storage: Storage) {
 async function startWeb(): Promise<boolean> {
   const http = new HttpTransport({
     onUnauthorized: () => location.reload(),
+    confirmDeletion: request => import("./lib/confirm-deletion").then(module => module.confirmDeletion(request)),
     onVersion: (check) => {
       if (check.level === "error") {
         // The server and this page cannot work together: say so instead of failing call by call.
