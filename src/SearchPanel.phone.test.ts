@@ -67,13 +67,18 @@ describe("SearchPanel on a phone", () => {
     expect(toolbar.classList.contains("phone-sheet-open")).toBe(false);
   });
 
-  it("shows recent searches as chips before typing", async () => {
+  it("shows recent searches as the desktop dropdown never as chips", async () => {
     storage.set("burrata.discovery.search-history.v1", JSON.stringify({ version: 1, entries: [{ query: "aurora", mode: "online", sourceChoice: "all", kind: "all", customSourceIds: [], savedAt: Date.now() }] }));
     const { target } = render();
     await settle();
-    const chips = [...target.querySelectorAll(".phone-recent-chip")].map(c => c.textContent);
-    expect(chips).toContain("aurora");
-    expect(target.querySelector("#search-history-menu")).toBeNull();
+    expect(target.querySelector(".phone-recent-chip")).toBeNull();
+    const input = target.querySelector<HTMLInputElement>("input[type=search], input[type=text]")!;
+    input.focus();
+    input.dispatchEvent(new FocusEvent("focus"));
+    await settle();
+    const menu = target.querySelector("#search-history-menu");
+    expect(menu?.textContent).toContain("aurora");
+    expect(menu?.textContent).toContain("Clear history");
   });
 });
 

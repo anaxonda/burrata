@@ -1116,8 +1116,10 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   setContext<FavoriteMembership>(FAVORITE_MEMBERSHIP, isFavorite);
   // Phone landscape Now Playing: the seek bar stays beside the controls (compact) or spans the screen bottom (full width). Device-local.
   const landscapeSeekKey = "burrata.landscape-seek.v1";
-  let landscapeSeekFull = $state((() => { try { return localStorage.getItem(landscapeSeekKey) === "full"; } catch { return false; } })());
-  $effect(() => { try { localStorage.setItem(landscapeSeekKey, landscapeSeekFull ? "full" : "compact"); } catch {} });
+  type LandscapeSeek = "compact" | "bottom" | "top";
+  let landscapeSeek = $state<LandscapeSeek>((() => { try { const saved = localStorage.getItem(landscapeSeekKey); return saved === "top" ? "top" : saved === "full" || saved === "bottom" ? "bottom" : "compact"; } catch { return "compact"; } })());
+  const landscapeSeekFull = $derived(landscapeSeek !== "compact");
+  $effect(() => { try { localStorage.setItem(landscapeSeekKey, landscapeSeek); } catch {} });
   let bookmarksDialogTrack = $state<Track | null>(null);
   setContext<TrackBookmarksContext>(TRACK_BOOKMARKS, {
     count: async track => {
@@ -10961,7 +10963,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   {/if}
 {/snippet}
 <!-- Keep the compact rail and 280px pane minimums in sync with the 624px docking rule in desktop-layout.css. -->
-<div class:light={settings.theme === "light" || settings.theme === "system" && systemLight} class:has-player-panel={showPlayingInfo || showQueue} class:phone class:phone-np={phoneNowPlaying} class:phone-landscape={phone && isPhoneLandscape()} class:seek-full={phone && landscapeSeekFull} class:np-expanded={phoneNowPlaying && Boolean(phonePanel)} class:phone-more={phone && phoneMoreOpen} class="app-shell" inert={startupPending} aria-busy={startupPending} style={`--player-height: ${playerHeight}px; --library-sidebar-width:${sidebarLayoutWidth}px; --info-panel-width:clamp(280px, calc(${screenWidth - 280}px - var(--library-sidebar-width)), ${infoPanelWidth}px)`}>
+<div class:light={settings.theme === "light" || settings.theme === "system" && systemLight} class:has-player-panel={showPlayingInfo || showQueue} class:phone class:phone-np={phoneNowPlaying} class:phone-landscape={phone && isPhoneLandscape()} class:seek-top={phone && landscapeSeek === "top"} class:seek-full={phone && landscapeSeekFull} class:np-expanded={phoneNowPlaying && Boolean(phonePanel)} class:phone-more={phone && phoneMoreOpen} class="app-shell" inert={startupPending} aria-busy={startupPending} style={`--player-height: ${playerHeight}px; --library-sidebar-width:${sidebarLayoutWidth}px; --info-panel-width:clamp(280px, calc(${screenWidth - 280}px - var(--library-sidebar-width)), ${infoPanelWidth}px)`}>
   {#if !showFullNowPlaying}<a class="skip-navigation" href="#main-content">Skip to main content</a>{/if}
   <LibrarySidebar bind:drawerRequested={phoneMoreOpen} sheetMode={phoneSheetMode} {sharing} onSharing={phoneSharing} onSettingsCategory={(category) => void phoneSettings(category)} inert={showFullNowPlaying} call={startupPending && !startupError ? undefined : call} signedInSources={signedInSidebarSources} showAccountPlaylists={sidebarLayout.showAccountPlaylists} onRemotePlaylist={(source,url) => void openRemotePlaylist(source,url)} compact={sidebarCompact} drawerMode={sidebarNarrow} onToggleCollapsed={toggleSidebarCollapsed} favoritesPlaylistId={playlistPreferences.favoritesPlaylistId} playlistNames={sidebarLayout.names??{}} onRadioContext={(station,event)=>radioActions={station,anchor:{x:event.clientX,y:event.clientY}}} {radioStations} activeRadioStationId={selectedRadioStationId} {playingRadioStationId} radioPaused={paused} onRadioStation={selectRadioStation} onAddRadio={()=>{showAddRadio=true;}} width={sidebarWidth} onWidthChange={(width)=>saveLayoutWidth("sidebar",width)} {view} collections={namedCollections} browserImports={sidebarImports} {localPlaylistIds} activeSource="all" activeCollectionId={view === "collections" || view === "charts" ? collectionId : ""}
     onDirectoryBrowser={() => { directoryBrowserVisited = true; if (view !== "directory-browser") void navigate("directory-browser"); }}
@@ -11185,7 +11187,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         <section class="settings-group" aria-labelledby="appearance-settings-title">
           <h2 id="appearance-settings-title">Appearance</h2>
           <SettingRow label="Theme"><select id="appearance-theme" bind:value={settings.theme} onchange={()=>void saveSettingsFields(["theme"],"Appearance saved.")}><option value="dark">Dark</option><option value="light">Light</option><option value="system">System</option></select></SettingRow>
-          <SettingRow label="Compact playback bar" hint="Shrinks the bottom player."><input type="checkbox" class="setting-switch" id="compact-playback-setting" aria-label="Compact playback bar" checked={settings.compactPlaybackBar !== false} onchange={(event) => { settings.compactPlaybackBar = event.currentTarget.checked; void saveSettingsFields(["compactPlaybackBar"], "Playback bar preference saved."); }} /></SettingRow>
+          {#if !phone}<SettingRow label="Compact playback bar" hint="Shrinks the bottom player."><input type="checkbox" class="setting-switch" id="compact-playback-setting" aria-label="Compact playback bar" checked={settings.compactPlaybackBar !== false} onchange={(event) => { settings.compactPlaybackBar = event.currentTarget.checked; void saveSettingsFields(["compactPlaybackBar"], "Playback bar preference saved."); }} /></SettingRow>{/if}
           <SettingRow label="Show play and view counts" hint="On artist pages and search results." info="Shows Spotify play counts and YouTube views where they are available."><input type="checkbox" class="setting-switch" id="provider-counts-setting" aria-label="Show play and view counts" checked={showProviderCounts} onchange={(event) => { settings.showProviderCounts = event.currentTarget.checked; void saveSettingsFields(["showProviderCounts"], "Track count preference saved."); }} /></SettingRow>
           <SettingRow label="Search suggestions" hint="Suggest artists as you type in online search."><input type="checkbox" class="setting-switch" id="search-suggestions-setting" aria-label="Search suggestions" checked={settings.searchSuggestionsEnabled !== false} onchange={(event) => { settings.searchSuggestionsEnabled = event.currentTarget.checked; void saveSettingsFields(["searchSuggestionsEnabled"], "Search suggestion preference saved."); }} /></SettingRow>
         </section>
@@ -11213,9 +11215,9 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         {#if phone}
         <section class="settings-group" aria-labelledby="landscape-seek-title">
           <h2 id="landscape-seek-title">Now Playing</h2>
-          <SettingRow label="Seek bar in landscape" hint="Full width puts the seek bar (or waveform) along the bottom of the whole screen.">
-            <select id="landscape-seek-layout" aria-label="Seek bar in landscape" value={landscapeSeekFull ? "full" : "compact"} onchange={(event) => { landscapeSeekFull = event.currentTarget.value === "full"; }}>
-              <option value="compact">Compact</option><option value="full">Full width</option>
+          <SettingRow label="Seek bar in landscape" hint="Full width puts the seek bar (or waveform) along the bottom or top of the whole screen.">
+            <select id="landscape-seek-layout" aria-label="Seek bar in landscape" value={landscapeSeek} onchange={(event) => { landscapeSeek = event.currentTarget.value as LandscapeSeek; }}>
+              <option value="compact">Compact</option><option value="bottom">Full width at the bottom</option><option value="top">Full width at the top</option>
             </select>
           </SettingRow>
         </section>

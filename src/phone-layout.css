@@ -971,3 +971,36 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 .app-shell.phone.phone-np > footer.player .player-live-pill .station-link, .app-shell.phone.phone-np > footer.player .player-live-pill .radio-status-copy {
   min-width: 0; flex: 1 1 auto; white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; text-align: start;
 }
+
+/* Seek bar at the top: a slim row directly under the top edge (below the status bar); controls, tabs and panes sit below it. */
+@media (orientation: landscape) and (max-height: 500px) {
+  .app-shell.phone.phone-np.seek-top { --np-seek-top: calc(52px + env(safe-area-inset-top, 0px)); --np-seek-room: 0px; }
+  .app-shell.phone.phone-np.seek-top > footer.player .player-scrubber { top: calc(4px + env(safe-area-inset-top, 0px)); bottom: auto; }
+  .app-shell.phone.phone-np.seek-top::after { top: 0; bottom: auto; height: var(--np-seek-top); }
+  .app-shell.phone.phone-np.seek-top .now-playing-view { margin-top: var(--np-seek-top); height: calc(100dvh - var(--np-seek-top)); }
+  .app-shell.phone.phone-np.seek-top > footer.player { top: var(--np-seek-top); padding-bottom: calc(8px + env(safe-area-inset-bottom, 0px)); }
+  .app-shell.phone.phone-np.seek-top:not(.np-expanded) > footer.player { padding-bottom: calc(8px + env(safe-area-inset-bottom, 0px)); }
+  .app-shell.phone.phone-np.seek-top .phone-player-tabs,
+  .app-shell.phone.phone-np.seek-top > footer.player :is(.device-chip, .player-overflow) { bottom: 0; }
+  /* Everything below the bar row: the artwork and the stage are sized from the room that is left. */
+  .app-shell.phone.phone-np.seek-top { --np-art: max(96px, min(calc(100dvh - var(--np-seek-top) - 16px - env(safe-area-inset-bottom, 0px)), 44vw)); --np-stage: calc(var(--np-seek-top) + var(--np-art) + 16px); }
+  .app-shell.phone.phone-np.seek-top.np-expanded { --np-art: max(72px, min(32vw, calc(100dvh - 200px - 48px))); }
+  .app-shell.phone.phone-np.seek-top:not(.np-expanded) > footer.player { top: var(--np-seek-top); padding-top: 44px; }
+  .app-shell.phone.phone-np.seek-top > footer.player { top: var(--np-seek-top); }
+  .app-shell.phone.phone-np.seek-top.np-expanded > footer.player { top: var(--np-stage); }
+  .app-shell.phone.phone-np.seek-top .phone-np-handle { top: var(--np-seek-top); }
+  .app-shell.phone.phone-np.seek-top .phone-player-tabs { top: var(--np-seek-top); }
+  .app-shell.phone.phone-np.seek-top:not(.np-expanded) .phone-player-tabs { top: auto; }
+}
+
+/* Portrait Now Playing: the bar spans nearly edge to edge, the times sit under its ends. */
+@media (orientation: portrait) {
+  .app-shell.phone.phone-np > footer.player .player-scrubber {
+    display: grid; grid-template-columns: 1fr 1fr; row-gap: 0; column-gap: 0;
+    margin-inline: calc(6px - clamp(2px, calc(50vw - 164px), 20px)); width: auto; min-height: 0;
+  }
+  .app-shell.phone.phone-np > footer.player .player-scrubber > :is(.seek-control, .seek, .waveform-seek) { grid-column: 1 / -1; grid-row: 1; }
+  .app-shell.phone.phone-np > footer.player .player-scrubber > .time { grid-row: 2; margin-inline: 8px; }
+  .app-shell.phone.phone-np > footer.player .player-scrubber > .time:first-child { grid-column: 1; justify-self: start; }
+  .app-shell.phone.phone-np > footer.player .player-scrubber > .time:last-child { grid-column: 2; justify-self: end; text-align: right; }
+}
