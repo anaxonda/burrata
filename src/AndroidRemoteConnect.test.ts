@@ -4,11 +4,20 @@ import { mount, tick, unmount } from "../node_modules/svelte/src/index-client.js
 import { afterEach, describe, expect, it, vi } from "vitest";
 // @ts-expect-error Match the browser runtime used by the direct import above.
 vi.mock("svelte", async () => await import("../node_modules/svelte/src/index-client.js"));
+const calls: { command: string; args?: Record<string, unknown> }[] = [];
+let discover: (args?: Record<string, unknown>) => unknown = () => { throw new Error("unexpected"); };
+vi.mock("./lib/api", () => ({
+  call: async (command: string, args?: Record<string, unknown>) => {
+    calls.push({ command, args });
+    if (command !== "discover_pairing_host") throw new Error(`unexpected ${command}`);
+    return discover(args);
+  },
+}));
 import AndroidRemoteConnect from "./AndroidRemoteConnect.svelte";
 
 const g = globalThis as unknown as Record<string, unknown>;
 let destroy: (() => void) | undefined;
-afterEach(() => { destroy?.(); destroy = undefined; document.body.innerHTML = ""; delete g.BurrataAndroid; delete g.__burrataHostFound; delete g.__burrataQrScanned; });
+afterEach(() => { destroy?.(); destroy = undefined; document.body.innerHTML = ""; delete g.BurrataAndroid; calls.length = 0; delete g.__burrataQrScanned; });
 async function settle() { for (let i = 0; i < 8; i++) await Promise.resolve(); await new Promise((r) => setTimeout(r, 0)); await tick(); }
 function render() {
   const target = document.createElement("div");
@@ -32,8 +41,8 @@ describe("Android: connect to another Burrata", () => {
 
   it("pairs as soon as the number is typed: finds the host, then connects through the pinned link", async () => {
     const connectRemote = vi.fn(() => "");
-    const discoverHost = vi.fn(() => (g.__burrataHostFound as (r: unknown) => void)({ address: "https://192.168.1.5:8787", fingerprint: FP }));
-    g.BurrataAndroid = { connectRemote, discoverHost };
+    discover = () => ({ addresses: ["https://192.168.1.5:8787"], fingerprint: FP });
+    g.BurrataAndroid = { connectRemote };
     const target = render();
     expect(target.querySelector("[data-testid=scan-qr]")).toBeNull();
     expect(target.querySelector<HTMLDetailsElement>("[data-testid=android-remote-advanced]")!.open).toBe(false);
@@ -41,13 +50,14 @@ describe("Android: connect to another Burrata", () => {
     number.value = "1234 5678";
     number.dispatchEvent(new Event("input", { bubbles: true }));
     await settle();
-    expect(discoverHost).toHaveBeenCalledWith("12345678");
+    expect(calls).toEqual([{ command: "discover_pairing_host", args: { code: "12345678" } }]);
     expect(connectRemote).toHaveBeenCalledExactlyOnceWith(`burrata://pair?address=https%3A%2F%2F192.168.1.5%3A8787&code=12345678&fp=${FP}`);
   });
 
   it("says when nothing on the network shows that number, and keeps the pasted link under Advanced", async () => {
     const connectRemote = vi.fn(() => "");
-    g.BurrataAndroid = { connectRemote, discoverHost: () => (g.__burrataHostFound as (r: unknown) => void)({ error: "No device on this network is showing that code." }) };
+    discover = () => { throw "No device on this network is showing that code."; };
+    g.BurrataAndroid = { connectRemote };
     const target = render();
     const number = target.querySelector<HTMLInputElement>("[data-testid=pair-number]")!;
     number.value = "00000000";

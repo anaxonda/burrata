@@ -11,6 +11,8 @@ publish = false
 [dependencies]
 burrata-core.workspace = true
 hmac = "0.12"
+spake2 = "0.4"
+rand_core = { version = "0.6", default-features = false }
 serde = { workspace = true }
 serde_json = { workspace = true }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }

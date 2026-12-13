@@ -56,6 +56,7 @@ pub(super) const NAMES: &[&str] = &[
     "poll_radio_station",
     "identify_radio_station",
     "load_youtube_transcript",
+    "discover_pairing_host",
 ];
 
 const MAX_ROWS: usize = 200;
@@ -350,6 +351,10 @@ async fn run(ctx: &ServiceCtx, name: &str, a: Value) -> Result<Value, CommandErr
             let store = ctx.store.clone();
             blocking(move || ui_gaps::set_radio_recognition(&store, enabled)).await?;
             Ok(Value::Null)
+        }
+        "discover_pairing_host" => {
+            let code = str_arg(&a, "code", 64)?;
+            ui_gaps::discover_pairing_host(&code).await.map_err(failed)
         }
         "get_radio_history_setting" => {
             let store = ctx.store.clone();

@@ -3,7 +3,7 @@
 //! or the certificate pin: it asks these commands, which talk to the daemon
 //! through `burrata_remote` (pinned TLS, bearer token from the OS keyring).
 //!
-//! - pairing: `remote_parse_pairing`, `remote_probe_fingerprint`, `remote_discover`, `remote_pair`;
+//! - pairing: `remote_parse_pairing`, `remote_probe_fingerprint`, `discover_pairing_host`, `remote_pair`;
 //! - mode: `remote_status`, `remote_set_enabled`, `remote_forget`;
 //! - transport: `remote_http` (one request), `remote_events_open/close`
 //!   (server-sent events re-emitted as the Tauri event `remote-sse`);
@@ -332,12 +332,8 @@ pub async fn remote_probe_fingerprint(address: String) -> Result<String, String>
 /// its address and the certificate fingerprint to pin (see
 /// `burrata_remote::discover`). The caller then pairs with `remote_pair`.
 #[tauri::command]
-pub async fn remote_discover(code: String) -> Result<Value, String> {
-    let found = burrata_remote::discover::find(code).await?;
-    Ok(json!({
-        "addresses": [found.address],
-        "fingerprint": found.fingerprint.to_string(),
-    }))
+pub async fn discover_pairing_host(code: String) -> Result<Value, String> {
+    burrata_service::ui_gaps::discover_pairing_host(&code).await
 }
 
 #[tauri::command]

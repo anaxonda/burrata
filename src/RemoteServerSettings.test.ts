@@ -40,7 +40,7 @@ describe("RemoteServerSettings", () => {
     let paired = false;
     handlers = {
       remote_status: () => (paired ? { paired: true, enabled: false, address: "https://10.0.0.2:7878", fingerprint: FP, name: "Burrata desktop abc", tier: "control" } : { paired: false, enabled: false }),
-      remote_discover: () => ({ addresses: ["https://10.0.0.2:7878"], fingerprint: FP }),
+      discover_pairing_host: () => ({ addresses: ["https://10.0.0.2:7878"], fingerprint: FP }),
       remote_pair: () => { paired = true; return { paired: true, enabled: false, address: "https://10.0.0.2:7878", fingerprint: FP, name: "Burrata desktop abc", tier: "control" }; },
     };
     const { target } = render();
@@ -49,7 +49,7 @@ describe("RemoteServerSettings", () => {
     expect(target.querySelector<HTMLDetailsElement>("[data-testid=remote-advanced]")!.open).toBe(false);
     await type(target, "[data-testid=pair-number]", "1234 5678");
     await settle();
-    expect(calls.find((c) => c.command === "remote_discover")!.args).toEqual({ code: "12345678" });
+    expect(calls.find((c) => c.command === "discover_pairing_host")!.args).toEqual({ code: "12345678" });
     expect(calls.find((c) => c.command === "remote_pair")!.args).toEqual({ addresses: ["https://10.0.0.2:7878"], code: "12345678", fingerprint: FP });
     expect(calls.some((c) => c.command === "remote_probe_fingerprint")).toBe(false);
     expect(target.textContent).toContain("Paired as Burrata desktop abc");
@@ -58,7 +58,7 @@ describe("RemoteServerSettings", () => {
   it("shows why a typed number found nothing and does not pair", async () => {
     handlers = {
       remote_status: () => ({ paired: false, enabled: false }),
-      remote_discover: () => { throw "No device on this network is showing that code."; },
+      discover_pairing_host: () => { throw "No device on this network is showing that code."; },
     };
     const { target } = render();
     await settle();

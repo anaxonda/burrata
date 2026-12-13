@@ -98,7 +98,7 @@
     error = "";
     notice = "";
     try {
-      const found = await call<{ addresses: string[]; fingerprint: string }>("remote_discover", { code });
+      const found = await call<{ addresses: string[]; fingerprint: string }>("discover_pairing_host", { code });
       status = await call<RemoteStatus>("remote_pair", { addresses: found.addresses, code, fingerprint: found.fingerprint });
       notice = "Paired. Choose “Use this server” to open its library.";
       clearForm();

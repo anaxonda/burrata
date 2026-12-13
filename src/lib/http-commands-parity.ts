@@ -57,6 +57,7 @@ const visibleTrack = (a: Args): Args => ({ visibleTrack: a.visibleTrack ? pickKe
 export const PARITY_EXACT_TOOLS = [
   "match_artist_playback_sources",
   "list_artist_local_assets_page",
+  "discover_pairing_host",
   "list_release_owned_tracks",
   "catalog_search_verified_playback_links",
   "inspect_youtube_source",
@@ -385,7 +386,7 @@ export const DESKTOP_ONLY_BY_REASON: Readonly<Record<string, readonly string[]>>
   ],
   "desktop remote mode plumbing (a browser is already a remote client)": [
     "remote_audio_control", "remote_audio_load", "remote_audio_preload", "remote_events_close", "remote_events_open",
-    "remote_forget", "remote_http", "remote_pair", "remote_parse_pairing", "remote_probe_fingerprint", "remote_discover",
+    "remote_forget", "remote_http", "remote_pair", "remote_parse_pairing", "remote_probe_fingerprint",
     "remote_proxy_base", "remote_set_enabled", "remote_status",
   ],
   "destructive or local-only (the server refuses them from the network)": [

@@ -1,51 +1,61 @@
 //! Finding the Burrata that is showing a numeric pairing code, on the local
 //! network, so typing the number is enough (no address, no link).
 //!
-//! The wire format is two small UDP datagrams (see `docs/specs/pairing-discovery.md`):
+//! The number is the password of a SPAKE2 exchange (Ed25519 group, the
+//! RustCrypto `spake2` crate), carried by two small UDP datagrams (see
+//! `docs/specs/pairing-discovery.md`):
 //!
-//! - probe, from the device that typed the code: `"BPR1" | nonce(16) | tag(8)`;
-//! - reply, from a host that is offering that code:
-//!   `"BPA1" | nonce(16) | port(2, big endian) | fingerprint(32) | mac(32)`.
+//! - probe, from the device that typed the code: `"BPR2" | A(33)`;
+//! - reply, from a host that is offering a code:
+//!   `"BPA2" | B(33) | port(2, big endian) | fingerprint(32) | mac(32)`
+//!   where `mac = HMAC-SHA-256(K, label | A | B | port | fingerprint)` and `K`
+//!   is the shared key the exchange derives from the code.
 //!
-//! Both are derived from the code through a deliberately slow key stretch
-//! ([`STRETCH_ROUNDS`] SHA-256 rounds), so a device that merely overhears a
-//! broadcast cannot recover an eight-digit code within its short life. The
-//! reply is authenticated with a key only the two ends know (HMAC over the
-//! nonce, port and certificate fingerprint), so the fingerprint that the
-//! caller then pins comes from a host that really knows the code. The code
-//! itself still goes only over the pinned HTTPS connection, is single use,
+//! A device that only listens learns nothing about the code (an eight-digit
+//! number cannot be tested offline against what it sees). A device that
+//! answers or probes actively gets one guess per exchange, and hosts count
+//! exchanges ([`ProbeBudget`]). The client trusts the certificate fingerprint
+//! in a reply only when its MAC verifies under `K`, i.e. when the host knows
+//! the code; the caller then pins exactly that certificate. The code itself
+//! still goes only over that pinned HTTPS connection, is single use,
 //! expires, and is rate limited by the host.
 use crate::pin::Fingerprint;
 use hmac::{Hmac, Mac};
+use rand_core::{CryptoRng, RngCore};
 use serde::Serialize;
-use sha2::{Digest, Sha256};
+use spake2::{Ed25519Group, Identity, Password, Spake2};
 use std::collections::{HashMap, VecDeque};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4, UdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+type HmacSha256 = Hmac<sha2::Sha256>;
+
 /// The UDP port a host listens on while it offers a pairing code.
 pub const DISCOVERY_PORT: u16 = 47870;
 /// Probes are also sent to this multicast group (some networks drop broadcast).
 pub const MULTICAST_GROUP: Ipv4Addr = Ipv4Addr::new(239, 255, 71, 87);
-/// SHA-256 rounds of the key stretch. About a tenth of a second on a phone;
-/// out of reach of a guesser who sees only a probe or a reply.
-pub const STRETCH_ROUNDS: u32 = 100_000;
 /// How long a typed code is searched for.
 pub const FIND_TIMEOUT: Duration = Duration::from_millis(3000);
 
-const PROBE_MAGIC: &[u8; 4] = b"BPR1";
-const REPLY_MAGIC: &[u8; 4] = b"BPA1";
-const NONCE_LEN: usize = 16;
-const TAG_LEN: usize = 8;
-const PROBE_LEN: usize = 4 + NONCE_LEN + TAG_LEN;
-const REPLY_LEN: usize = 4 + NONCE_LEN + 2 + 32 + 32;
-/// Unanswered probes one source may send per window before it is ignored.
-const MISSES_PER_WINDOW: usize = 8;
-const MISS_WINDOW: Duration = Duration::from_secs(60);
-const MISS_PENALTY: Duration = Duration::from_secs(300);
-const MAX_TRACKED_SOURCES: usize = 512;
+const PROBE_MAGIC: &[u8; 4] = b"BPR2";
+const REPLY_MAGIC: &[u8; 4] = b"BPA2";
+/// A SPAKE2 message on the Ed25519 group: one side byte and a 32-byte point.
+const PAKE_LEN: usize = 33;
+const PROBE_LEN: usize = 4 + PAKE_LEN;
+const REPLY_LEN: usize = 4 + PAKE_LEN + 2 + 32 + 32;
+const ID_CLIENT: &[u8] = b"burrata/pair/client/v2";
+const ID_HOST: &[u8] = b"burrata/pair/host/v2";
+const CONFIRM_LABEL: &[u8] = b"burrata/pair/confirm/v2\0";
+/// Distinct exchanges one source may start per window.
+const PER_SOURCE: usize = 8;
+/// Distinct exchanges all sources together may start per window.
+const GLOBAL: usize = 40;
+const WINDOW: Duration = Duration::from_secs(60);
+/// The same probe repeated within this long is one exchange (the client resends it).
+const REPEAT: Duration = Duration::from_secs(30);
+const MAX_TRACKED: usize = 512;
 
 /// A numeric code reduced to digits; discovery only serves the eight-digit
 /// owner codes.
@@ -61,96 +71,138 @@ pub fn digits_only(code: &str) -> Result<String, String> {
     }
 }
 
-/// The secrets derived from one code: the probe tag and the reply key.
-#[derive(Clone)]
-pub struct PairKey {
-    key: [u8; 32],
-    tag: [u8; TAG_LEN],
+/// A random source that replays one fixed seed, so the client can rebuild the
+/// state of the exchange it started (the exchange consumes its state).
+struct SeedRng {
+    seed: [u8; 64],
+    at: usize,
 }
 
-impl PairKey {
-    pub fn new(code: &str) -> Result<Self, String> {
-        let code = digits_only(code)?;
-        let mut hash = Sha256::new();
-        hash.update(b"burrata/pair/v1\0");
-        hash.update(code.as_bytes());
-        let mut key: [u8; 32] = hash.finalize().into();
-        for _ in 0..STRETCH_ROUNDS {
-            key = Sha256::digest(key).into();
+impl RngCore for SeedRng {
+    fn next_u32(&mut self) -> u32 {
+        let mut bytes = [0u8; 4];
+        self.fill_bytes(&mut bytes);
+        u32::from_le_bytes(bytes)
+    }
+    fn next_u64(&mut self) -> u64 {
+        let mut bytes = [0u8; 8];
+        self.fill_bytes(&mut bytes);
+        u64::from_le_bytes(bytes)
+    }
+    fn fill_bytes(&mut self, dest: &mut [u8]) {
+        for byte in dest {
+            *byte = self.seed[self.at % self.seed.len()];
+            self.at += 1;
         }
-        let mut tag_hash = Sha256::new();
-        tag_hash.update(b"burrata/pair/tag\0");
-        tag_hash.update(key);
-        let mut tag = [0u8; TAG_LEN];
-        tag.copy_from_slice(&tag_hash.finalize()[..TAG_LEN]);
-        Ok(Self { key, tag })
     }
-
-    pub fn tag(&self) -> [u8; TAG_LEN] {
-        self.tag
-    }
-
-    fn mac(&self, nonce: &[u8], port: u16, fingerprint: &Fingerprint) -> Hmac<Sha256> {
-        let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(&self.key).expect("any key length");
-        mac.update(b"burrata/pair/reply/v1\0");
-        mac.update(nonce);
-        mac.update(&port.to_be_bytes());
-        mac.update(&fingerprint.0);
-        mac
+    fn try_fill_bytes(&mut self, dest: &mut [u8]) -> Result<(), rand_core::Error> {
+        self.fill_bytes(dest);
+        Ok(())
     }
 }
+impl CryptoRng for SeedRng {}
 
-pub fn probe_packet(nonce: &[u8; NONCE_LEN], key: &PairKey) -> Vec<u8> {
+fn random_seed() -> [u8; 64] {
+    let mut seed = [0u8; 64];
+    for chunk in seed.chunks_mut(16) {
+        chunk.copy_from_slice(uuid::Uuid::new_v4().as_bytes());
+    }
+    seed
+}
+
+/// The client's side of the exchange for `digits` and `seed`: its state and
+/// the message `A` that goes in the probe. The same inputs give the same pair.
+fn client_start(digits: &str, seed: [u8; 64]) -> (Spake2<Ed25519Group>, Vec<u8>) {
+    Spake2::<Ed25519Group>::start_a_with_rng(
+        &Password::new(digits.as_bytes()),
+        &Identity::new(ID_CLIENT),
+        &Identity::new(ID_HOST),
+        SeedRng { seed, at: 0 },
+    )
+}
+
+fn confirmation(
+    key: &[u8],
+    a: &[u8],
+    b: &[u8],
+    port: u16,
+    fingerprint: &Fingerprint,
+) -> HmacSha256 {
+    let mut mac = <HmacSha256 as Mac>::new_from_slice(key).expect("any key length");
+    mac.update(CONFIRM_LABEL);
+    mac.update(a);
+    mac.update(b);
+    mac.update(&port.to_be_bytes());
+    mac.update(&fingerprint.0);
+    mac
+}
+
+pub fn probe_packet(a: &[u8]) -> Vec<u8> {
     let mut packet = Vec::with_capacity(PROBE_LEN);
     packet.extend_from_slice(PROBE_MAGIC);
-    packet.extend_from_slice(nonce);
-    packet.extend_from_slice(&key.tag);
+    packet.extend_from_slice(a);
     packet
 }
 
-/// The host's side: answer a probe whose tag belongs to one of the codes it is
-/// offering. Anything else gets no reply at all.
-pub fn answer(
-    packet: &[u8],
-    keys: &[PairKey],
-    port: u16,
-    fingerprint: &Fingerprint,
-) -> Option<Vec<u8>> {
-    if packet.len() != PROBE_LEN || &packet[..4] != PROBE_MAGIC {
-        return None;
-    }
-    let nonce = &packet[4..4 + NONCE_LEN];
-    let tag = &packet[4 + NONCE_LEN..];
-    let key = keys.iter().find(|key| key.tag.as_slice() == tag)?;
-    let mac = key.mac(nonce, port, fingerprint).finalize().into_bytes();
-    let mut reply = Vec::with_capacity(REPLY_LEN);
-    reply.extend_from_slice(REPLY_MAGIC);
-    reply.extend_from_slice(nonce);
-    reply.extend_from_slice(&port.to_be_bytes());
-    reply.extend_from_slice(&fingerprint.0);
-    reply.extend_from_slice(&mac);
-    Some(reply)
+/// The message `A` of a well-formed probe.
+pub fn parse_probe(packet: &[u8]) -> Option<&[u8]> {
+    (packet.len() == PROBE_LEN && &packet[..4] == PROBE_MAGIC).then(|| &packet[4..])
 }
 
-/// The client's side: the port and certificate fingerprint of a reply that
-/// answers `nonce` and proves knowledge of the code.
-pub fn verify_reply(
+/// The host's side: one reply per outstanding code (normally one), each from
+/// its own exchange with the probe's message. A device that does not know the
+/// code cannot read anything out of a reply.
+pub fn answer(
     packet: &[u8],
-    nonce: &[u8; NONCE_LEN],
-    key: &PairKey,
-) -> Option<(u16, Fingerprint)> {
-    if packet.len() != REPLY_LEN
-        || &packet[..4] != REPLY_MAGIC
-        || &packet[4..4 + NONCE_LEN] != nonce
-    {
+    codes: &[String],
+    port: u16,
+    fingerprint: &Fingerprint,
+) -> Vec<Vec<u8>> {
+    let Some(a) = parse_probe(packet) else {
+        return Vec::new();
+    };
+    codes
+        .iter()
+        .filter_map(|code| {
+            let digits = digits_only(code).ok()?;
+            let (state, b) = Spake2::<Ed25519Group>::start_b(
+                &Password::new(digits.as_bytes()),
+                &Identity::new(ID_CLIENT),
+                &Identity::new(ID_HOST),
+            );
+            let key = state.finish(a).ok()?;
+            let mac = confirmation(&key, a, &b, port, fingerprint)
+                .finalize()
+                .into_bytes();
+            let mut reply = Vec::with_capacity(REPLY_LEN);
+            reply.extend_from_slice(REPLY_MAGIC);
+            reply.extend_from_slice(&b);
+            reply.extend_from_slice(&port.to_be_bytes());
+            reply.extend_from_slice(&fingerprint.0);
+            reply.extend_from_slice(&mac);
+            Some(reply)
+        })
+        .collect()
+}
+
+/// The client's side: the port and certificate fingerprint of a reply whose
+/// confirmation verifies under the key derived from `digits` for the probe it
+/// answers (`seed` rebuilds that probe's exchange).
+pub fn verify_reply(packet: &[u8], digits: &str, seed: [u8; 64]) -> Option<(u16, Fingerprint)> {
+    if packet.len() != REPLY_LEN || &packet[..4] != REPLY_MAGIC {
         return None;
     }
-    let port = u16::from_be_bytes([packet[4 + NONCE_LEN], packet[5 + NONCE_LEN]]);
-    let mut fingerprint = [0u8; 32];
-    fingerprint.copy_from_slice(&packet[6 + NONCE_LEN..6 + NONCE_LEN + 32]);
-    let fingerprint = Fingerprint(fingerprint);
-    let mac = &packet[6 + NONCE_LEN + 32..];
-    key.mac(nonce, port, &fingerprint).verify_slice(mac).ok()?;
+    let b = &packet[4..4 + PAKE_LEN];
+    let port = u16::from_be_bytes([packet[4 + PAKE_LEN], packet[5 + PAKE_LEN]]);
+    let mut fp = [0u8; 32];
+    fp.copy_from_slice(&packet[6 + PAKE_LEN..6 + PAKE_LEN + 32]);
+    let fingerprint = Fingerprint(fp);
+    let mac = &packet[6 + PAKE_LEN + 32..];
+    let (state, a) = client_start(digits, seed);
+    let key = state.finish(b).ok()?;
+    confirmation(&key, &a, b, port, &fingerprint)
+        .verify_slice(mac)
+        .ok()?;
     (port != 0).then_some((port, fingerprint))
 }
 
@@ -161,10 +213,6 @@ pub struct Found {
     /// `https://ip:port`
     pub address: String,
     pub fingerprint: Fingerprint,
-}
-
-fn random_nonce() -> [u8; NONCE_LEN] {
-    *uuid::Uuid::new_v4().as_bytes()
 }
 
 /// Where probes go: the local broadcast, the multicast group, the subnet's
@@ -190,9 +238,10 @@ pub fn default_targets() -> Vec<SocketAddr> {
 
 /// Look for the host offering `code`. Blocking; call from a worker thread.
 pub fn find_at(code: &str, targets: &[SocketAddr], timeout: Duration) -> Result<Found, String> {
-    let key = PairKey::new(code)?;
-    let nonce = random_nonce();
-    let packet = probe_packet(&nonce, &key);
+    let digits = digits_only(code)?;
+    let seed = random_seed();
+    let (_, a) = client_start(&digits, seed);
+    let packet = probe_packet(&a);
     let socket = UdpSocket::bind("0.0.0.0:0")
         .map_err(|error| format!("cannot search the network: {error}"))?;
     let _ = socket.set_broadcast(true);
@@ -211,7 +260,7 @@ pub fn find_at(code: &str, targets: &[SocketAddr], timeout: Duration) -> Result<
         if now >= deadline {
             return Err("No device on this network is showing that code. Check the number and that both are on the same network.".into());
         }
-        // Broadcasts are not guaranteed: send the probe again once or twice.
+        // Broadcasts are not guaranteed: send the same probe again once or twice.
         if now >= resend {
             for target in targets {
                 let _ = socket.send_to(&packet, target);
@@ -224,7 +273,7 @@ pub fn find_at(code: &str, targets: &[SocketAddr], timeout: Duration) -> Result<
             .map_err(|error| error.to_string())?;
         match socket.recv_from(&mut buffer) {
             Ok((length, from)) => {
-                if let Some((port, fingerprint)) = verify_reply(&buffer[..length], &nonce, &key) {
+                if let Some((port, fingerprint)) = verify_reply(&buffer[..length], &digits, seed) {
                     let host = match from.ip() {
                         IpAddr::V4(ip) => ip.to_string(),
                         IpAddr::V6(ip) => format!("[{ip}]"),
@@ -260,51 +309,54 @@ pub struct Offer {
     pub fingerprint: Fingerprint,
 }
 
-/// Probes that matched nothing, per source: a source that keeps missing is
-/// ignored for a while. (Guessing is already hopeless because every guess
-/// costs the stretch; this keeps a noisy device from costing the host more.)
+/// How many exchanges a host starts. An active guesser gets one guess per
+/// exchange, so this is what bounds guessing during a code's few minutes: a
+/// source may start 8 per minute, all sources together 40. A repeated probe
+/// (the client resends the same one) is the same exchange and is free.
 #[derive(Default)]
-pub struct MissBudget {
-    misses: HashMap<IpAddr, VecDeque<Instant>>,
-    blocked: HashMap<IpAddr, Instant>,
+pub struct ProbeBudget {
+    seen: HashMap<Vec<u8>, Instant>,
+    per_source: HashMap<IpAddr, VecDeque<Instant>>,
+    global: VecDeque<Instant>,
 }
 
-impl MissBudget {
-    pub fn allowed(&mut self, source: IpAddr, now: Instant) -> bool {
-        match self.blocked.get(&source) {
-            Some(until) if *until > now => false,
-            Some(_) => {
-                self.blocked.remove(&source);
-                true
-            }
-            None => true,
+impl ProbeBudget {
+    pub fn allow(&mut self, source: IpAddr, a: &[u8], now: Instant) -> bool {
+        self.seen.retain(|_, at| now.duration_since(*at) < REPEAT);
+        if self.seen.contains_key(a) {
+            return true;
         }
-    }
-
-    pub fn miss(&mut self, source: IpAddr, now: Instant) {
-        if self.misses.len() >= MAX_TRACKED_SOURCES && !self.misses.contains_key(&source) {
-            self.misses.retain(|_, times| {
+        while self
+            .global
+            .front()
+            .is_some_and(|first| now.duration_since(*first) > WINDOW)
+        {
+            self.global.pop_front();
+        }
+        if self.per_source.len() >= MAX_TRACKED && !self.per_source.contains_key(&source) {
+            self.per_source.retain(|_, times| {
                 times
                     .back()
-                    .is_some_and(|last| now.duration_since(*last) < MISS_WINDOW)
+                    .is_some_and(|last| now.duration_since(*last) < WINDOW)
             });
-            self.blocked.retain(|_, until| *until > now);
-            if self.misses.len() >= MAX_TRACKED_SOURCES {
-                return;
-            }
         }
-        let times = self.misses.entry(source).or_default();
+        if self.global.len() >= GLOBAL || self.seen.len() >= MAX_TRACKED {
+            return false;
+        }
+        let times = self.per_source.entry(source).or_default();
         while times
             .front()
-            .is_some_and(|first| now.duration_since(*first) > MISS_WINDOW)
+            .is_some_and(|first| now.duration_since(*first) > WINDOW)
         {
             times.pop_front();
         }
-        times.push_back(now);
-        if times.len() >= MISSES_PER_WINDOW {
-            times.clear();
-            self.blocked.insert(source, now + MISS_PENALTY);
+        if times.len() >= PER_SOURCE {
+            return false;
         }
+        times.push_back(now);
+        self.global.push_back(now);
+        self.seen.insert(a.to_vec(), now);
+        true
     }
 }
 
@@ -337,33 +389,23 @@ impl Responder {
         std::thread::Builder::new()
             .name("pair-announce".into())
             .spawn(move || {
-                let mut keys: HashMap<String, PairKey> = HashMap::new();
-                let mut budget = MissBudget::default();
+                let mut budget = ProbeBudget::default();
                 let mut buffer = [0u8; 128];
                 while !flag.load(Ordering::Relaxed) {
                     let Ok((length, from)) = socket.recv_from(&mut buffer) else {
                         continue;
                     };
-                    let now = Instant::now();
-                    if !budget.allowed(from.ip(), now) {
+                    let packet = &buffer[..length];
+                    let Some(a) = parse_probe(packet) else {
+                        continue;
+                    };
+                    // Nothing on offer: say nothing and spend nothing.
+                    let Some(offer) = offer() else { continue };
+                    if !budget.allow(from.ip(), a, Instant::now()) {
                         continue;
                     }
-                    let Some(offer) = offer() else { continue };
-                    // Stretch each code once while it is on offer.
-                    keys.retain(|code, _| offer.codes.contains(code));
-                    for code in &offer.codes {
-                        if !keys.contains_key(code) {
-                            if let Ok(key) = PairKey::new(code) {
-                                keys.insert(code.clone(), key);
-                            }
-                        }
-                    }
-                    let active: Vec<PairKey> = keys.values().cloned().collect();
-                    match answer(&buffer[..length], &active, offer.port, &offer.fingerprint) {
-                        Some(reply) => {
-                            let _ = socket.send_to(&reply, from);
-                        }
-                        None => budget.miss(from.ip(), now),
+                    for reply in answer(packet, &offer.codes, offer.port, &offer.fingerprint) {
+                        let _ = socket.send_to(&reply, from);
                     }
                 }
             })
@@ -392,34 +434,132 @@ mod tests {
     use super::*;
 
     const FP: &str = "SHA256:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99";
+    const PORT: u16 = 8787;
 
     fn fingerprint() -> Fingerprint {
         Fingerprint::parse(FP).unwrap()
     }
 
-    /// Reference values computed independently (Python hashlib/hmac) for
-    /// code 12345678, nonce 00..0f, port 8787 and the fingerprint above. The
-    /// Android app implements the same functions in Kotlin against these.
-    #[test]
-    fn known_answer_vector() {
-        let key = PairKey::new("1234 5678").unwrap();
-        assert_eq!(hex(&key.tag()), "a57e34603c3e1a75");
-        let nonce: [u8; 16] = std::array::from_fn(|i| i as u8);
-        let probe = probe_packet(&nonce, &key);
-        assert_eq!(
-            hex(&probe),
-            "42505231000102030405060708090a0b0c0d0e0fa57e34603c3e1a75"
-        );
-        let reply = answer(&probe, &[key.clone()], 8787, &fingerprint()).unwrap();
-        assert_eq!(hex(&reply), "42504131000102030405060708090a0b0c0d0e0f2253aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899cdd01710a57af84e0c03fe1e48fcd23506caab9a265bd10ef33228ea762869af");
-        assert_eq!(
-            verify_reply(&reply, &nonce, &key),
-            Some((8787, fingerprint()))
-        );
+    /// One whole exchange on the client side: its probe, and what it makes of
+    /// each packet it is sent back.
+    struct Client {
+        digits: String,
+        seed: [u8; 64],
+        probe: Vec<u8>,
     }
 
-    fn hex(bytes: &[u8]) -> String {
-        bytes.iter().map(|b| format!("{b:02x}")).collect()
+    impl Client {
+        fn new(code: &str) -> Self {
+            let digits = digits_only(code).unwrap();
+            let seed = random_seed();
+            let (_, a) = client_start(&digits, seed);
+            Self {
+                probe: probe_packet(&a),
+                digits,
+                seed,
+            }
+        }
+        fn accepts(&self, reply: &[u8]) -> Option<(u16, Fingerprint)> {
+            verify_reply(reply, &self.digits, self.seed)
+        }
+    }
+
+    #[test]
+    fn the_same_seed_gives_the_same_probe_and_a_new_seed_a_new_one() {
+        let seed = random_seed();
+        assert_eq!(
+            client_start("12345678", seed).1,
+            client_start("12345678", seed).1
+        );
+        assert_ne!(
+            client_start("12345678", seed).1,
+            client_start("12345678", random_seed()).1
+        );
+        assert_eq!(client_start("12345678", seed).1.len(), PAKE_LEN);
+    }
+
+    #[test]
+    fn a_probe_and_reply_round_trip_gives_the_certificate_to_pin() {
+        let client = Client::new("1234 5678");
+        assert_eq!(client.probe.len(), PROBE_LEN);
+        let replies = answer(&client.probe, &["12345678".into()], PORT, &fingerprint());
+        assert_eq!(replies.len(), 1);
+        assert_eq!(replies[0].len(), REPLY_LEN);
+        assert_eq!(client.accepts(&replies[0]), Some((PORT, fingerprint())));
+    }
+
+    #[test]
+    fn a_host_with_several_codes_answers_for_each_and_only_the_right_one_verifies() {
+        let client = Client::new("12345678");
+        let replies = answer(
+            &client.probe,
+            &["87654321".into(), "12345678".into(), "not a code".into()],
+            PORT,
+            &fingerprint(),
+        );
+        assert_eq!(replies.len(), 2);
+        let verified: Vec<_> = replies
+            .iter()
+            .filter_map(|reply| client.accepts(reply))
+            .collect();
+        assert_eq!(verified, vec![(PORT, fingerprint())]);
+    }
+
+    #[test]
+    fn the_wrong_code_derives_a_different_key_and_is_refused() {
+        let client = Client::new("12345678");
+        let replies = answer(&client.probe, &["12345679".into()], PORT, &fingerprint());
+        assert_eq!(replies.len(), 1);
+        assert!(client.accepts(&replies[0]).is_none());
+    }
+
+    #[test]
+    fn an_impostor_that_does_not_know_the_code_cannot_make_the_client_pin_its_certificate() {
+        let client = Client::new("12345678");
+        let evil = Fingerprint([0xEE; 32]);
+        // It answers honestly in form, with its own certificate, for every code it can think of.
+        for guess in ["00000000", "12345679", "87654321"] {
+            for reply in answer(&client.probe, &[guess.into()], PORT, &evil) {
+                assert!(client.accepts(&reply).is_none(), "{guess}");
+            }
+        }
+        // It cannot lift a genuine reply and swap in its own certificate or port either.
+        let genuine = answer(&client.probe, &["12345678".into()], PORT, &fingerprint()).remove(0);
+        let mut swapped = genuine.clone();
+        swapped[6 + PAKE_LEN..6 + PAKE_LEN + 32].copy_from_slice(&evil.0);
+        assert!(client.accepts(&swapped).is_none());
+        let mut moved = genuine.clone();
+        moved[4 + PAKE_LEN] ^= 1;
+        assert!(client.accepts(&moved).is_none());
+        let mut forged_mac = genuine.clone();
+        *forged_mac.last_mut().unwrap() ^= 1;
+        assert!(client.accepts(&forged_mac).is_none());
+        let mut other_point = genuine.clone();
+        other_point[5] ^= 1;
+        assert!(client.accepts(&other_point).is_none());
+        // The genuine reply still verifies.
+        assert!(client.accepts(&genuine).is_some());
+    }
+
+    #[test]
+    fn a_reply_does_not_carry_over_to_another_probe_and_garbage_is_ignored() {
+        let first = Client::new("12345678");
+        let second = Client::new("12345678");
+        let reply = answer(&first.probe, &["12345678".into()], PORT, &fingerprint()).remove(0);
+        assert!(
+            second.accepts(&reply).is_none(),
+            "a recorded reply is useless against a fresh probe"
+        );
+        assert!(first.accepts(&reply[..REPLY_LEN - 1]).is_none());
+        assert!(first.accepts(b"BPA2").is_none());
+        assert!(answer(b"BPR2", &["12345678".into()], PORT, &fingerprint()).is_empty());
+        assert!(answer(
+            &[b'x'; PROBE_LEN],
+            &["12345678".into()],
+            PORT,
+            &fingerprint()
+        )
+        .is_empty());
     }
 
     #[test]
@@ -432,62 +572,13 @@ mod tests {
     }
 
     #[test]
-    fn a_wrong_code_gets_no_answer_and_a_forged_reply_is_refused() {
-        let right = PairKey::new("12345678").unwrap();
-        let wrong = PairKey::new("12345679").unwrap();
-        let nonce = [7u8; 16];
-        assert!(answer(
-            &probe_packet(&nonce, &wrong),
-            &[right.clone()],
-            1,
-            &fingerprint()
-        )
-        .is_none());
-        // A host that does not know the code cannot make a reply the client accepts.
-        let forged = answer(
-            &probe_packet(&nonce, &wrong),
-            &[wrong.clone()],
-            8787,
-            &fingerprint(),
-        )
-        .unwrap();
-        assert!(verify_reply(&forged, &nonce, &right).is_none());
-        // A reply for another probe is refused, as is a tampered port or fingerprint.
-        let reply = answer(
-            &probe_packet(&nonce, &right),
-            &[right.clone()],
-            8787,
-            &fingerprint(),
-        )
-        .unwrap();
-        assert!(verify_reply(&reply, &[8u8; 16], &right).is_none());
-        let mut port = reply.clone();
-        port[4 + NONCE_LEN] ^= 1;
-        assert!(verify_reply(&port, &nonce, &right).is_none());
-        let mut fp = reply.clone();
-        fp[8 + NONCE_LEN] ^= 1;
-        assert!(verify_reply(&fp, &nonce, &right).is_none());
-        // Garbage and truncated packets are ignored.
-        assert!(answer(b"BPR1", &[right.clone()], 1, &fingerprint()).is_none());
-        assert!(verify_reply(&reply[..REPLY_LEN - 1], &nonce, &right).is_none());
-    }
-
-    #[test]
     fn a_host_is_found_by_the_typed_code_over_udp() {
-        let offered = Offer {
-            codes: vec!["12345678".into()],
-            port: 8787,
-            fingerprint: fingerprint(),
-        };
-        let responder = Responder::spawn("127.0.0.1:0".parse().unwrap(), {
-            let codes = offered.codes.clone();
-            move || {
-                Some(Offer {
-                    codes: codes.clone(),
-                    port: 8787,
-                    fingerprint: fingerprint(),
-                })
-            }
+        let responder = Responder::spawn("127.0.0.1:0".parse().unwrap(), || {
+            Some(Offer {
+                codes: vec!["12345678".into()],
+                port: PORT,
+                fingerprint: fingerprint(),
+            })
         })
         .unwrap();
         let target = [responder.local_addr()];
@@ -495,28 +586,53 @@ mod tests {
         assert_eq!(
             found,
             Found {
-                address: "https://127.0.0.1:8787".into(),
+                address: format!("https://127.0.0.1:{PORT}"),
                 fingerprint: fingerprint()
             }
         );
         // Another code finds nothing.
-        assert!(find_at("87654321", &target, Duration::from_millis(600)).is_err());
-        // Nothing is on offer once the code is gone.
-        drop(responder);
+        assert!(find_at("87654321", &target, Duration::from_millis(1200)).is_err());
     }
 
     #[test]
-    fn a_source_that_keeps_missing_is_ignored_for_a_while() {
-        let mut budget = MissBudget::default();
+    fn a_host_with_nothing_on_offer_stays_silent() {
+        let responder = Responder::spawn("127.0.0.1:0".parse().unwrap(), || None).unwrap();
+        assert!(find_at(
+            "12345678",
+            &[responder.local_addr()],
+            Duration::from_millis(1200)
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn guessing_is_bounded_per_source_and_overall_and_repeats_are_free() {
+        let mut budget = ProbeBudget::default();
+        let now = Instant::now();
         let source: IpAddr = "192.168.1.9".parse().unwrap();
         let other: IpAddr = "192.168.1.10".parse().unwrap();
-        let now = Instant::now();
-        for _ in 0..MISSES_PER_WINDOW {
-            assert!(budget.allowed(source, now));
-            budget.miss(source, now);
+        let probe = |n: u8| vec![n; PAKE_LEN];
+        for n in 0..PER_SOURCE as u8 {
+            assert!(budget.allow(source, &probe(n), now));
+            // The client's resend of the same probe is the same exchange.
+            assert!(budget.allow(source, &probe(n), now));
         }
-        assert!(!budget.allowed(source, now));
-        assert!(budget.allowed(other, now));
-        assert!(budget.allowed(source, now + MISS_PENALTY + Duration::from_secs(1)));
+        assert!(
+            !budget.allow(source, &probe(100), now),
+            "a ninth distinct exchange from one source is refused"
+        );
+        assert!(budget.allow(other, &probe(101), now));
+        // All sources together are bounded too.
+        let mut overall = ProbeBudget::default();
+        let mut allowed = 0;
+        for n in 0..=255u8 {
+            let from: IpAddr = format!("10.0.{}.{}", n / 4, n % 4 + 1).parse().unwrap();
+            if overall.allow(from, &probe(n), now) {
+                allowed += 1;
+            }
+        }
+        assert_eq!(allowed, GLOBAL);
+        // A minute later the budget has recovered.
+        assert!(budget.allow(source, &probe(100), now + WINDOW + Duration::from_secs(1)));
     }
 }

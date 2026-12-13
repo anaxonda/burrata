@@ -187,21 +187,6 @@ class MainActivity : TauriActivity() {
       }
       return ""
     }
-    /** Search the local network for the device showing this number; the answer goes to window.__burrataHostFound. */
-    @android.webkit.JavascriptInterface
-    fun discoverHost(code: String) {
-      if (remoteOrigin != null) return
-      Thread {
-        val result = org.json.JSONObject()
-        try {
-          val found = PairDiscovery.find(code)
-          if (found == null) result.put("error", "No device on this network is showing that code. Check the number and that both are on the same network.")
-          else { result.put("address", found.address); result.put("fingerprint", found.fingerprint) }
-        } catch (e: Exception) { result.put("error", "Cannot search the network.") }
-        ui.post { webView?.evaluateJavascript("(function(){if(typeof window.__burrataHostFound==='function')window.__burrataHostFound($result);})()", null) }
-      }.start()
-    }
-
     /** The camera scanner; the text of the QR code goes to window.__burrataQrScanned (empty text: cancelled). */
     @android.webkit.JavascriptInterface
     fun scanQr() {

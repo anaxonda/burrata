@@ -276,6 +276,10 @@
       "reason": "",
       "status": "supported"
     },
+    "discover_pairing_host": {
+      "reason": "not probed here (searches the local network); same shared handler as the daemon",
+      "status": "supported"
+    },
     "dismiss_enrichment_suggestion": {
       "reason": "",
       "status": "supported"

@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { connectRemote, discoverAvailable, discoverHost, scanAvailable, scanPairingQr } from "./lib/android-app";
+  import { call } from "./lib/api";
+  import { connectRemote, scanAvailable, scanPairingQr } from "./lib/android-app";
   import { pairLink } from "./lib/pairing-code";
   import PairCodeField from "./PairCodeField.svelte";
 
@@ -31,10 +32,11 @@
     busy = true;
     error = "";
     try {
-      const found = await discoverHost(code);
-      error = connectRemote(pairLink(found.address, code, found.fingerprint));
+      // The shared Rust discovery (the app embeds the core): the host that proves it knows the number, and its certificate.
+      const found = await call<{ addresses: string[]; fingerprint: string }>("discover_pairing_host", { code });
+      error = connectRemote(pairLink(found.addresses[0] ?? "", code, found.fingerprint));
     } catch (failure) {
-      error = failure instanceof Error ? failure.message : "Could not find that device.";
+      error = typeof failure === "string" ? failure : failure instanceof Error ? failure.message : "Could not find that device.";
     } finally {
       busy = false;
     }
@@ -45,7 +47,7 @@
   <h2 id="android-remote-title">Connect to another Burrata</h2>
   <p class="settings-group-hint">Opens the Burrata on your computer or another phone in this app. On that device choose Settings, Share on network, Pair. Press Back on its first screen to return to this phone.</p>
   {#if scanAvailable()}<div class="setting-row"><button type="button" data-testid="scan-qr" disabled={busy} onclick={() => void scan()}>Scan QR code</button></div>{/if}
-  {#if discoverAvailable()}<PairCodeField {busy} onComplete={byNumber} hint="Or type the number it shows. It pairs when the last digit is in." />{/if}
+  <PairCodeField {busy} onComplete={byNumber} hint="Or type the number it shows. It pairs when the last digit is in." />
   <details data-testid="android-remote-advanced">
     <summary>Advanced</summary>
     <p class="settings-group-hint">Paste the pairing link when the other device is not on this network.</p>
