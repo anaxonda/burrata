@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import LibrarySourcePicker from "./LibrarySourcePicker.svelte";
+  import ListFilter from "./ListFilter.svelte";
   import { libraryOriginLabel, matchesLibraryCopySource } from "./lib/library";
   import ActionMenu from "./ActionMenu.svelte";
   import BookmarkEditDialog from "./BookmarkEditDialog.svelte";
@@ -137,7 +138,7 @@
 
 <section class="library-bookmarks" aria-label="Bookmarks">
   <div class="controls">
-    <input type="search" aria-label="Filter bookmarks" placeholder="Filter by name, note, title or artist…" value={query} oninput={event => onQuery(event.currentTarget.value)} />
+    <ListFilter bind:value={() => query, onQuery} label="Filter bookmarks" placeholder="Filter by name, note, title or artist…" />
     {#if onEntitySource}<LibrarySourcePicker entity value={entitySource} servers={libraryServers} onchange={onEntitySource} />{/if}
     {#if sources.length > 1 || source}
       <select aria-label="Added from" bind:value={source}>
@@ -184,7 +185,7 @@
 <style>
   .library-bookmarks{display:flex;flex-direction:column;gap:.75rem;min-width:0}
   .controls{display:flex;flex-wrap:wrap;align-items:center;gap:.5rem}
-  .controls input{min-width:160px;flex:0 1 360px}
+  .controls :global(.list-filter input){min-width:160px;flex:0 1 360px}
   .controls small{color:var(--muted)}
   .bookmark-groups,.bookmark-group ul,.bookmark-flat{list-style:none;margin:0;padding:0;min-width:0}
   .bookmark-groups{display:flex;flex-direction:column;gap:.35rem}

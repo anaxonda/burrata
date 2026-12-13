@@ -3,6 +3,7 @@
   import { onMount } from "svelte";
   import NoteBody from "./NoteBody.svelte";
   import { openNoteEditor } from "./lib/note-editor";
+  import ListFilter from "./ListFilter.svelte";
   import { LEVEL_LABEL, NOTES_CHANGED_EVENT, listNotes, removeNote, type Note, type NoteKind } from "./lib/notes";
 
   let { query = "", onQuery }: { query?: string; onQuery: (query: string) => void } = $props();
@@ -64,7 +65,7 @@
 
 <section class="library-notes" aria-label="Notes">
   <div class="controls">
-    <input type="search" aria-label="Filter notes" placeholder="Search note text or names…" value={query} oninput={event => onQuery(event.currentTarget.value)} />
+    <ListFilter bind:value={() => query, onQuery} label="Filter notes" placeholder="Search note text or names…" />
     <select aria-label="Note type" bind:value={kind}>{#each KIND_FILTERS as filter (filter.value)}<option value={filter.value}>{filter.label}</option>{/each}</select>
     <small>{items.length} of {total} notes</small>
   </div>
@@ -94,7 +95,7 @@
 <style>
   .library-notes{display:flex;flex-direction:column;gap:.75rem;min-width:0}
   .controls{display:flex;flex-wrap:wrap;align-items:center;gap:.5rem}
-  .controls input{min-width:160px;flex:0 1 360px}
+  .controls :global(.list-filter input){min-width:160px;flex:0 1 360px}
   .controls small{color:var(--muted)}
   ul{list-style:none;margin:0;padding:0;display:flex;flex-direction:column}
   li{padding:.5rem .4rem;border-bottom:1px solid var(--line)}

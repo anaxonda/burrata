@@ -219,7 +219,7 @@ describe("command to tool table", () => {
     expect(toolFor("move_playlist_entry")!.result!({ playlistId: "c2", changed: true })).toBe("c2");
     expect(toolFor("move_playlist_entry")!.args).toBeUndefined();
     const history = toolFor("search_playback_history")!.args!(UI_REQUESTS.search_playback_history);
-    expect(history.limit).toBe(100);
+    expect(history.limit).toBe(200);
     expect("availability" in history).toBe(false);
   });
 

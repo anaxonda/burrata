@@ -42,6 +42,19 @@ function render(props: Record<string, unknown> = {}) {
   return target;
 }
 
+describe("PlaybackQueuePanel filter", () => {
+  it("narrows the queue rows with the shared filter field", async () => {
+    const rows = [["a", "Blue Train"], ["b", "Kind of Blue"], ["c", "So What"]].map(([id, title]) => ({ ...track, id, providerId: id, title }));
+    const target = render({ tracks: rows });
+    await tick();
+    expect(target.querySelectorAll("article[data-queue-index]")).toHaveLength(3);
+    const field = target.querySelector<HTMLInputElement>('input[aria-label="Filter queue"]')!;
+    field.value = "blue"; field.dispatchEvent(new Event("input", { bubbles: true }));
+    await tick();
+    expect(target.querySelectorAll("article[data-queue-index]")).toHaveLength(2);
+  });
+});
+
 describe("PlaybackQueuePanel during a party", () => {
   it("shows who added each party track and offers Block guest from the row menu", async () => {
     const rows = ["a", "b"].map(id => ({...track, id, providerId:id, title:id}));

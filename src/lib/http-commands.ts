@@ -160,15 +160,15 @@ export const COMMAND_TOOLS: Readonly<Record<string, ToolMapping>> = Object.freez
     args: (a) => ({ ...a, release: pick(a.release, RELEASE_KEYS) }),
     result: field("tracks"),
   },
-  // The UI nests the filters under `options`, asks for 200 rows and an availability filter; the tool is flat, caps at 100 and refuses availability.
+  // The UI nests the filters under `options`, asks for 200 rows and an availability filter; the tool is flat and caps at 200; the history page filters downloaded rows itself, so availability is not sent on the web.
   search_playback_history: {
     tool: "search_playback_history",
     shape: "adapted",
     args: (a) => {
       const options = { ...((a.options ?? {}) as Record<string, unknown>) };
-      // The tool's schema lists `availability` but its handler rejects it; the history page filters downloaded rows itself.
+      // The web filters downloaded rows on the client.
       delete options.availability;
-      if (typeof options.limit === "number") options.limit = Math.min(options.limit, 100);
+      if (typeof options.limit === "number") options.limit = Math.min(options.limit, 200);
       return options;
     },
   },
