@@ -129,6 +129,13 @@ pub fn is_file(path: &Path) -> bool {
     path.is_file()
 }
 
+/// Availability for code that holds a database lock: a granted folder's file is assumed present, because
+/// opening it resolves the document through the library store (which would wait for that same lock). The real
+/// open at playback time reports a missing document.
+pub fn is_file_without_host(path: &Path) -> bool {
+    is_saf(path) || path.is_file()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -180,5 +187,11 @@ mod tests {
         );
         drop(staged);
         assert!(!copy.exists());
+    }
+
+    #[test]
+    fn lock_holding_callers_can_check_a_saf_path_without_a_host() {
+        assert!(is_file_without_host(Path::new("saf://folder/a/b.wav")));
+        assert!(!is_file_without_host(Path::new("/definitely/not/here.wav")));
     }
 }

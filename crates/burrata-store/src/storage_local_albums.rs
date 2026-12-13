@@ -527,7 +527,7 @@ pub(super) fn reconcile(
 
 fn asset_rank(asset: &LocalAsset) -> (bool, bool, u64, std::cmp::Reverse<String>) {
     (
-        burrata_core::local_source::is_file(Path::new(&asset.path)),
+        burrata_core::local_source::is_file_without_host(Path::new(&asset.path)),
         matches!(
             asset.final_codec.to_lowercase().as_str(),
             "flac" | "alac" | "wav" | "pcm" | "aiff"
@@ -683,7 +683,7 @@ pub(super) fn overlay(
         .collect::<Result<Vec<_>>>()?;
     if let Some(asset) = assets
         .iter()
-        .filter(|a| burrata_core::local_source::is_file(Path::new(&a.path)))
+        .filter(|a| burrata_core::local_source::is_file_without_host(Path::new(&a.path)))
         .max_by_key(|asset| asset_rank(asset))
     {
         track.local_path = Some(asset.path.clone());
@@ -932,7 +932,9 @@ fn infer_cached_release_ownership(
                         .iter()
                         .any(|asset| {
                             asset.recording_id == local
-                                && burrata_core::local_source::is_file(Path::new(&asset.path))
+                                && burrata_core::local_source::is_file_without_host(Path::new(
+                                    &asset.path,
+                                ))
                         })
                         .then(|| catalog.tracks[position].id.clone())
                 })
@@ -1004,7 +1006,7 @@ impl Store {
         for row in rows {
             let (id, path) = row.map_err(err)?;
             if requested_once.get(id.as_str()) == Some(&1)
-                && burrata_core::local_source::is_file(Path::new(&path))
+                && burrata_core::local_source::is_file_without_host(Path::new(&path))
             {
                 owned.insert(id);
             }
