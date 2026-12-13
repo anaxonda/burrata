@@ -30,6 +30,11 @@ pub(super) const NAMES: &[&str] = &[
     "save_autotag_settings",
     "remote_playlist_connection_status",
     "resolve_radio_song",
+    "record_radio_song_playback",
+    "list_local_album_matches",
+    "set_local_album_match",
+    "enrich_chapters",
+    "register_chapter_track",
     "migrate_radio_songs",
     "get_chart",
     "list_snapshots",
@@ -506,6 +511,62 @@ async fn run(ctx: &ServiceCtx, name: &str, a: Value) -> Result<Value, CommandErr
                 ctx.notify_library();
             }
             Ok(result)
+        }
+        "list_local_album_matches" => {
+            let id = str_arg(&a, "localAlbumId", 512)?;
+            let query = optional_str_arg(&a, "query", 200)?.unwrap_or_default();
+            let store = ctx.store.clone();
+            blocking(move || ui_gaps::local_album_matches(&store, &id, &query, false)).await
+        }
+        "set_local_album_match" => {
+            let local = str_arg(&a, "localAlbumId", 512)?;
+            let target = optional_str_arg(&a, "targetAlbumId", 512)?.unwrap_or_default();
+            let decision = str_arg(&a, "decision", 16)?;
+            let token = optional_str_arg(&a, "token", 200)?;
+            let _guard = ctx.mutations.lock().await;
+            let store = ctx.store.clone();
+            let entity = blocking(move || {
+                let _permit = store.try_library_write()?;
+                store.set_local_album_match(&local, &target, &decision, token.as_deref())
+            })
+            .await?;
+            ctx.notify_library();
+            serde_json::to_value(entity).map_err(failed)
+        }
+        "enrich_chapters" => {
+            let candidate: burrata_core::models::Candidate = decode(&a, "candidate")?;
+            let credentials = crate::artist_support::artist_credentials(ctx.connections.clone())
+                .await
+                .map_err(failed)?;
+            let enriched = ctx
+                .artists
+                .enrich_candidate_chapters(&candidate, &credentials)
+                .await;
+            serde_json::to_value(enriched).map_err(failed)
+        }
+        "register_chapter_track" => {
+            let track: Track = decode(&a, "track")?;
+            let _guard = ctx.mutations.lock().await;
+            let saved = ui_gaps::register_chapter_track(&ctx.store, track)
+                .await
+                .map_err(failed)?;
+            ctx.notify_library();
+            let mut value = serde_json::to_value(saved).map_err(failed)?;
+            strip_native_playback_fields(&mut value);
+            Ok(value)
+        }
+        "record_radio_song_playback" => {
+            let track_id = str_arg(&a, "trackId", 512)?;
+            let did_fail = a
+                .get("failed")
+                .and_then(Value::as_bool)
+                .ok_or_else(|| invalid("failed must be a boolean"))?;
+            let _guard = ctx.mutations.lock().await;
+            ctx.store
+                .record_radio_song_playback(&track_id, did_fail)
+                .map_err(failed)?;
+            ctx.notify_library();
+            Ok(json!({"trackId": track_id, "failed": did_fail}))
         }
         "resolve_radio_song" => {
             let track = super::navigation::listing(&ctx.store, &a)?;

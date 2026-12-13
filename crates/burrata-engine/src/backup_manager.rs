@@ -267,7 +267,7 @@ pub struct FrontendCheckpointResponse {
     pub webview_playback: Option<Value>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RestorePreviewOptions {
     pub mode: RestoreMode,
@@ -276,7 +276,7 @@ pub struct RestorePreviewOptions {
     pub path_mappings: Vec<RestorePathToken>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RestorePathToken {
     pub root_key: String,

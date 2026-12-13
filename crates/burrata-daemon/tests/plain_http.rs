@@ -1195,9 +1195,18 @@ async fn plain_listener_changes_are_serialised_and_failures_are_reported() {
 
     // Every port in the search range busy: the share still runs.
     let (_blockers, start) = 'search: {
-        for _ in 0..40 {
-            let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-            let start = probe.local_addr().unwrap().port();
+        // Outside the ephemeral range, where parallel tests keep taking ports
+        // and a run of 51 free ones is often impossible to find.
+        let seed = std::process::id() as u32
+            ^ std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .subsec_nanos();
+        for attempt in 0..400u32 {
+            let start = 20_000 + ((seed.wrapping_add(attempt.wrapping_mul(7_919))) % 12_000) as u16;
+            let Ok(probe) = std::net::TcpListener::bind(("127.0.0.1", start)) else {
+                continue;
+            };
             let mut held = vec![probe];
             let mut ok = true;
             for port in start + 1..=start + 50 {

@@ -233,6 +233,11 @@ export const PARITY_UI_REQUESTS: Record<string, Record<string, unknown>> = {
   list_track_prefix: { view: "library", limit: 20 },
   remote_playlist_connection_status: { provider: "spotify" },
   get_saved_track_detections: { track },
+  list_local_album_matches: { localAlbumId: "local:album", query: "x" },
+  set_local_album_match: { localAlbumId: "local:album", targetAlbumId: "musicbrainz:a", decision: "confirm", token: "t" },
+  enrich_chapters: { candidate: { id: "c", url: "https://www.youtube.com/watch?v=x", provider: "youtube", title: "t" } },
+  register_chapter_track: { track },
+  record_radio_song_playback: { trackId: "radio_song:x", failed: true },
   resolve_radio_song: { track },
   youtube_support_update: { channel: "stable", operationId: "00000000-0000-0000-0000-000000000000" },
 };

@@ -22,6 +22,8 @@ use tokio::sync::{OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock};
 pub mod artist_links;
 #[path = "storage_bookmarks.rs"]
 pub mod bookmarks;
+#[path = "storage_device_sync.rs"]
+pub mod device_sync;
 #[path = "storage_download_operations.rs"]
 mod download_operations;
 #[path = "storage_downloads_playlist.rs"]
@@ -264,6 +266,9 @@ pub struct Store {
     connection: Mutex<Connection>,
     read_connections: Vec<Mutex<Connection>>,
     next_reader: AtomicU64,
+    /// Extra device-sync record kinds owned by crates above the store (play history).
+    sync_domains: Mutex<Vec<Arc<dyn device_sync::SyncDomain>>>,
+    sync_verifier: Mutex<Option<device_sync::RecordVerifier>>,
     library_barrier: LibraryWriteBarrier,
     connection_metrics_enabled: bool,
     connection_wait_metrics: ConnectionWaitMetrics,
@@ -1727,6 +1732,7 @@ impl Store {
         bookmarks::initialize(&conn)?;
         locators::initialize(&conn)?;
         notes::initialize(&conn)?;
+        device_sync::initialize(&conn)?;
         download_operations::initialize(&conn)?;
         enrichment::initialize(&conn)?;
         mark(crate::startup_phases::Phase::Migrations);
@@ -1879,6 +1885,8 @@ impl Store {
             connection: Mutex::new(conn),
             read_connections,
             next_reader: AtomicU64::new(0),
+            sync_domains: Mutex::new(Vec::new()),
+            sync_verifier: Mutex::new(None),
             library_barrier: Arc::new(RwLock::new(())),
             connection_metrics_enabled: db_wait_metrics_enabled(),
             connection_wait_metrics: ConnectionWaitMetrics::default(),
@@ -6787,6 +6795,28 @@ impl Store {
     }
     /// What `merge_recordings(primary, [other])` will change, captured so it can be undone.
     /// Refuses a duplicate that owns local files or confirmed sources: those are not restorable here.
+    /// Remember whether the last attempt to play a radio-identified song found a source, so the
+    /// library can mark only the songs that genuinely cannot play. Name-only (unsaved) rows are ignored.
+    pub fn record_radio_song_playback(&self, id: &str, failed: bool) -> Result<()> {
+        self.lock_connection()?
+            .execute(
+                "UPDATE catalog_listings
+                 SET metadata=json_set(
+                      CASE WHEN json_type(metadata,'$.provenance')='object' THEN metadata
+                           ELSE json_set(metadata,'$.provenance',json_object()) END,
+                      '$.provenance.radioPlayback',json(?1))
+                 WHERE id=?2 AND provider='radio_song'
+                   AND COALESCE(json_type(metadata,'$.provenance'),'null') IN ('object','null')",
+                params![
+                    serde_json::json!({"failed": failed, "at": chrono::Utc::now().to_rfc3339()})
+                        .to_string(),
+                    id
+                ],
+            )
+            .map_err(err)?;
+        Ok(())
+    }
+
     pub fn recording_merge_snapshot(
         &self,
         primary_listing: &str,

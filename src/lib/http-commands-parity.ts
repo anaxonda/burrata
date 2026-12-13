@@ -213,6 +213,11 @@ export const PARITY_COMMAND_TOOLS: Readonly<Record<string, ToolMapping>> = Objec
   complete_release_setup: adapted("complete_release_setup", (a) => ({ radioRecognition: a.radioRecognition })),
   identify_radio_station: adapted("identify_radio_station", (a) => ({ stationId: a.stationId })),
   get_current_youtube_transcript: adapted("load_youtube_transcript", (a) => ({ videoId: a.videoId })),
+  list_local_album_matches: exact("list_local_album_matches"),
+  set_local_album_match: exact("set_local_album_match"),
+  enrich_chapters: exact("enrich_chapters"),
+  register_chapter_track: exact("register_chapter_track"),
+  record_radio_song_playback: exact("record_radio_song_playback"),
   resolve_radio_song: adapted("resolve_radio_song", (a) => listingRef(a.track)),
 
   // --- search results and library saves: the server holds the rows its searches cached, so the app sends ids ---
@@ -378,7 +383,7 @@ export const DESKTOP_ONLY_BY_REASON: Readonly<Record<string, readonly string[]>>
     "review_restored_automatic_work", "set_network_share", "submit_backup_checkpoint",
   ],
   "desktop playback, capture and live recognition": [
-    "detect_playing_track_segment", "enrich_chapters", "get_cached_stream_analysis", "get_cached_stream_media_analysis", "redownload_legacy_chapters", "register_chapter_track", "start_stream_media_analysis", ],
+    "detect_playing_track_segment", "get_cached_stream_analysis", "get_cached_stream_media_analysis", "redownload_legacy_chapters", "start_stream_media_analysis", ],
   "uses file paths of the machine running Burrata (a web client never holds them)": [
     "list_assets_for_paths", "list_asset_presence_for_paths",
   ],
@@ -392,7 +397,7 @@ export const DESKTOP_ONLY_BY_REASON: Readonly<Record<string, readonly string[]>>
   "local library and folder management (host paths)": [
     "cancel_directory_browser_sort_availability",
     "cancel_organize_downloads", "check_downloads_page", "get_directory_browser_sort_availability", "get_organize_downloads",
-    "list_local_album_matches", "load_browser_import", "preview_organize_downloads", "preview_unsorted_library_entries", "remove_unsorted_library_entries", "set_local_album_match",
+    "load_browser_import", "preview_organize_downloads", "preview_unsorted_library_entries", "remove_unsorted_library_entries",
     "start_directory_browser_sort_availability", "start_organize_downloads",
     ],
   "not done: a registry tool exists but its request or result shape differs from the app command": [
