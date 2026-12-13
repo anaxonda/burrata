@@ -454,7 +454,7 @@ describe('saved library views', () => {
     const call = vi.fn(async (_command: string, _args?: Record<string, unknown>) => ({ tracks: [saved], total: 1 }));
     const { target, props } = render({ browserState: { ...initialLibraryBrowserState(), tab: 'artists', entity: artist, section: 'tracks' }, call });
     await settle();
-    [...target.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent === 'Play saved tracks')!.click();
+    target.querySelector<HTMLButtonElement>('.collection-play')!.click();
     await settle();
     expect(props.onPlay).toHaveBeenCalledWith(saved, [saved], 0);
     expect(call.mock.calls.every(([command]) => command === 'list_library_entity_tracks')).toBe(true);
@@ -486,7 +486,7 @@ describe('saved library views', () => {
       return { tracks: all.slice(offset, offset + 200), total: all.length };
     });
     const { target, props } = render({ browserState: { ...initialLibraryBrowserState(), tab: 'artists', entity: artist, section: 'tracks' }, call }); await settle();
-    [...target.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent === 'Play saved tracks')!.click(); await settle();
+    target.querySelector<HTMLButtonElement>('.collection-play')!.click(); await settle();
     expect(props.onPlay).toHaveBeenCalledWith(all[0], all, 0);
   });
 
@@ -557,7 +557,7 @@ describe('saved library views', () => {
     expect(target.querySelector('.album-detail h1')?.textContent).toBe('Borrowed Light');
     expect(target.querySelector('.album-detail .artists')?.textContent).toBe('Nora Vale');
     expect(target.textContent).toContain('2 of 5 catalog tracks saved');
-    expect(target.textContent).toContain('Play saved tracks');
+    expect(target.querySelector('.collection-play')?.getAttribute('title')).toBe('Play saved tracks');
     expect(target.textContent).toContain('Queue saved tracks');
     expect(target.textContent).toContain('No saved tracks match this filter');
     expect(target.querySelector('[aria-label="More album actions for Borrowed Light"]')).toBeNull();

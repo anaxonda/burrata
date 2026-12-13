@@ -484,3 +484,6 @@ section .sticky-toolbar.compact-track-filter-bar > select { flex: 0 1 128px; min
 .action-menu > button.album-choice-row { padding: 7px 9px; }
 .album-choice-row strong, .album-choice-row small { display: block; }
 .album-choice-row small { margin-top: 2px; color: var(--muted); font-size: 11px; }
+
+/* Small play for the open collection, shown in the top bar once the page's own Play row has scrolled away. */
+.app-shell > main > header button.header-collection-play { display:grid; place-items:center; min-width:36px; min-height:36px; padding:0; border-radius:50%; }

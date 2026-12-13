@@ -33,6 +33,43 @@ function render(props: Record<string, unknown> = {}) {
 }
 
 describe("AlbumDetailView", () => {
+  it("shows one compact Play / Shuffle row with named, 44px-minimum controls and no sticky bar", async () => {
+    const onPlayAlbum = vi.fn();
+    const target = render({ actionTrackCount: 2, resolveAlbumTracks: async () => [trackA, trackB], onPlayAlbum });
+    await settle();
+    expect(target.querySelector(".phone-sticky-actions")).toBeNull();
+    expect(target.querySelectorAll(".collection-actions")).toHaveLength(1);
+    const play = target.querySelector<HTMLButtonElement>('[aria-label="Play Example Album"]')!;
+    const shuffle = target.querySelector<HTMLButtonElement>('[aria-label="Shuffle Example Album"]')!;
+    expect(play.closest(".artist-banner")).not.toBeNull();
+    expect(play.classList.contains("collection-play")).toBe(true);
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    play.click(); await settle();
+    expect(onPlayAlbum).toHaveBeenLastCalledWith([trackA, trackB], null);
+    shuffle.click(); await settle();
+    expect(onPlayAlbum).toHaveBeenLastCalledWith([trackB, trackA], null);
+  });
+
+  it("offers Play in the top bar only while the action row is scrolled out of view", async () => {
+    const { collectionPlay } = await import("./lib/collection-play.svelte");
+    let notify: ((entries: Partial<IntersectionObserverEntry>[]) => void) | undefined;
+    globalThis.IntersectionObserver = class { constructor(cb: never) { notify = cb; } observe() {} unobserve() {} disconnect() {} } as unknown as typeof IntersectionObserver;
+    const onPlayAlbum = vi.fn();
+    const target = render({ actionTrackCount: 1, onPlayAlbum });
+    await settle();
+    expect(collectionPlay.current).toBeNull();
+    notify!([{ isIntersecting: false }]); await settle();
+    expect(collectionPlay.current?.label).toBe("Example Album");
+    collectionPlay.current!.play(); await settle();
+    expect(onPlayAlbum).toHaveBeenCalled();
+    notify!([{ isIntersecting: true }]); await settle();
+    expect(collectionPlay.current).toBeNull();
+    notify!([{ isIntersecting: false }]); await settle();
+    cleanup?.(); cleanup = undefined; await settle();
+    expect(collectionPlay.current).toBeNull();
+    target.remove();
+  });
+
   it("uses one evidence batch for an album count and track badges", async () => {
     vi.mocked(call).mockImplementation(async (command: string) => command === "local_ownership" ? [
       { kind: "track", status: "owned", localAssetId: "a-local", copies: 2 },
@@ -159,8 +196,8 @@ describe("AlbumDetailView", () => {
     const onPlayAlbum = vi.fn(); const onQueueAlbum = vi.fn(); const onDownloadAlbum = vi.fn();
     const target = render({ actionTrackCount: 2, resolveAlbumTracks, onPlayAlbum, onQueueAlbum, onDownloadAlbum });
     await settle();
-    target.querySelector<HTMLButtonElement>(".hero-actions .primary")!.click(); await settle();
-    target.querySelector<HTMLButtonElement>(".hero-actions button:not(.primary)")!.click(); await settle();
+    target.querySelector<HTMLButtonElement>('[aria-label="Play Example Album"]')!.click(); await settle();
+    target.querySelector<HTMLButtonElement>(".hero-actions button:not(.primary):not(.collection-shuffle)")!.click(); await settle();
     target.querySelector<HTMLButtonElement>(".download-menu .download-album-action")!.click(); await settle();
     expect(resolveAlbumTracks).toHaveBeenCalledTimes(3);
     expect(onPlayAlbum).toHaveBeenCalledWith([trackB, trackA], null);

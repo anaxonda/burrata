@@ -176,6 +176,8 @@
 
   import { measurePlaybackLayout } from "./lib/playback-layout";
   import PlaylistArtwork from "./PlaylistArtwork.svelte";
+  import CollectionActions from "./CollectionActions.svelte";
+  import { collectionPlay } from "./lib/collection-play.svelte";
   import PlaylistSections from "./PlaylistSections.svelte";
   import { groupPlaylistsBySource } from "./lib/playlist-groups";
   import WorkspaceTabs from "./WorkspaceTabs.svelte";
@@ -3129,7 +3131,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   let notedOnly = $state(false);
   const activeDurationFilterCount = $derived([durationMinimum, durationMaximum].filter(value => parseDurationBound(value) !== null).length + (view === "library" && classicalOnly ? 1 : 0) + ((view === "library" || view === "collections") && notedOnly ? 1 : 0));
   let localPageTotal = $state(0), localPageLoading = $state(false);
-  let playlistPlaybackAction = $state<"play" | "queue" | null>(null);
+  let playlistPlaybackAction = $state<"play" | "queue" | "shuffle" | null>(null);
   let playlistPlaybackRequest = 0;
   let localSortPending = $state(false);
   let localSortAvailability = $state<TrackSortAvailability | null>(null);
@@ -8224,7 +8226,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     }
     return await queueSelected(items,onReceipt,undefined,isDisplayedImport ? undefined : savedPlaylistContext(id));
   }
-  async function playCurrentPlaylist(mode: "play" | "queue") {
+  async function playCurrentPlaylist(mode: "play" | "queue" | "shuffle") {
     const id = collectionId;
     if (view !== "collections" || !id || playlistPlaybackAction) return;
     const request = ++playlistPlaybackRequest;
@@ -8244,7 +8246,11 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         setNotice("This playlist has no saved tracks to play.");
         return;
       }
-      if (mode === "play") await startPreview(items[0]!, false, false, items, 0);
+      if (mode === "shuffle") {
+        const order = [...items];
+        for (let i = order.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [order[i], order[j]] = [order[j]!, order[i]!]; }
+        await startPreview(order[0]!, false, false, order, 0);
+      } else if (mode === "play") await startPreview(items[0]!, false, false, items, 0);
       else await nativeCommand({ action: "queue", tracks: items, mode: "append", origin: "userQueued" });
     } catch (failure) {
       if (isCurrent()) error = String(failure);
@@ -10935,6 +10941,9 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         onSelect={id => void switchWorkspaceTab(id)} onClose={id => void closeWorkspaceTab(id)} onNew={() => void createWorkspaceTab()} />
     {/if}
     {#key activeWorkspaceTab}
+    {#snippet collectionTopPlay()}
+      {#if collectionPlay.current && !phoneHomeShown}{@const top = collectionPlay.current}<button type="button" class="header-collection-play" aria-label={`Play ${top.label}`} title={`Play ${top.label}`} disabled={top.disabled} onclick={top.play}><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M8 5.5v13l11-6.5z" fill="currentColor" /></svg></button>{/if}
+    {/snippet}
     <header class:compact-playlist-heading={playlistHeroVisible && !phone} class:phone-home-header={phoneHomeShown} use:touchGestures={{ accepts: () => phone && Boolean(phonePage) && !phoneHomeShown, }}>
       <div class="navigation-controls"><button aria-label="Go back" disabled={restoringRoute || !canPageBack} onclick={() => void goBackAnimated()}>←</button><button aria-label="Go forward" disabled={restoringRoute || !forwardRoutes.length} onclick={() => void travelRoute("forward")}>→</button>
         {#if workspaceTabs.length === 1}<button type="button" class="open-workspace-tab" aria-label="New tab" title="New tab" disabled={restoringRoute} onclick={() => void createWorkspaceTab()}>＋</button>{/if}
@@ -10944,17 +10953,18 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           <h1>{phoneHomeShown ? "Library" : sections[phoneRoot]}</h1>
           {#if phoneHomeShown}<button type="button" class="phone-home-settings" aria-label="Library settings" onclick={() => void phoneSettings()}><SettingsIcon size={22} /></button>{/if}
         </div>
-      {:else if playlistHeroVisible && !phone}<h1 class="playlist-heading-label">{pageHeading}</h1>
+      {:else if playlistHeroVisible && !phone}<h1 class="playlist-heading-label">{pageHeading}</h1>{@render collectionTopPlay()}
       {:else}<div><div class="eyebrow">DISCOVER · AUDITION · COLLECT</div><h1>{phone && phonePage && !showQueue ? phonePage.label : pageHeading}</h1></div>
       <div class="header-actions">
                 {#if phoneHomeShown}<button aria-label="Library settings" onclick={() => void phoneSettings()}><SettingsIcon size={22} /></button>{/if}
         {#if kioskOpen && (capabilities().tauri || (capabilities().web && !capabilities().guest))}<PartyKiosk onclose={closeKiosk} />{/if}
+        {@render collectionTopPlay()}
         {#if busy}<span class="busy">Working…</span>{/if}{#if !phone && view !== "directory-browser" && view !== "artist" && view !== "settings" && !searchRelease && !phoneHomeShown}<button
           class="header-new-playlist" aria-label="New playlist" title="New playlist"
           onclick={() => void createNewPlaylist()}><span class="header-new-playlist-label">＋ New playlist</span><span class="header-new-playlist-compact" aria-hidden="true">♫＋</span></button
         >{/if}
         {#if view === "library" && !phone}
-          <details class="library-tools header-library-tools"><summary class="dropdown-trigger" aria-label="Library options" title="Library options">Library options</summary><div class="dropdown-menu"><button class="dropdown-option" onclick={openPlaylistImport}>Import charts or playlists</button>
+          <details use:dismissDetails class="library-tools header-library-tools"><summary class="dropdown-trigger" aria-label="Library options" title="Library options">Library options</summary><div class="dropdown-menu"><button class="dropdown-option" onclick={openPlaylistImport}>Import charts or playlists</button>
             {#if settings.playlistMirroringEnabled === false}
               <button onclick={() => { settingsCategory = "library"; void navigate("settings"); }}>M3U mirroring is off · Settings</button>
             {:else}
@@ -11440,7 +11450,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         <form class="history-filters" onsubmit={(event)=>{event.preventDefault();void loadHistory();}}>
           <label class="history-search">Search history<ListFilter bind:value={historyQuery} label="Search playback history" placeholder="Track, artist, album or station" /></label>
           <button class="history-search-submit" disabled={historyBusy}>Search</button>
-          <details class="history-advanced-filters">
+          <details use:dismissDetails class="history-advanced-filters">
             <summary class="dropdown-trigger" aria-label="Show history filters">Filters{#if historyProvider || historyStationId || historyFrom || historyTo || historyOrder !== "newest" || historySortField !== "sourceOrder" || historyMinDuration || historyMaxDuration}<span> · active</span>{/if}</summary>
             <div class="history-advanced-fields dropdown-menu">
           <label>Source<select aria-label="History source" bind:value={historyProvider} onchange={()=>{if(historyProvider!=="radio")historyStationId="";void loadHistory();}}><option value="">All sources</option><option value="radio">Radio</option><option value="non-radio">Other playback</option><option value="youtube">YouTube</option><option value="soundcloud">SoundCloud</option><option value="local">Local files</option></select></label>
@@ -11588,7 +11598,6 @@ import { radioMarking } from "./lib/radio-marking.svelte";
             <button disabled={Boolean(busy)} onclick={() => void deletePlaylist()}>Remove playlist</button>
           {/if}
           {@const savedCount = currentCollection?.trackCount ?? 0}
-          <button class="primary" aria-label={`Play all ${savedCount} saved tracks in playlist order, ignoring filters`} title="Plays every saved playlist track in saved order, including tracks hidden by filters" disabled={!collectionId || savedCount === 0 || playlistPlaybackAction !== null} aria-busy={playlistPlaybackAction === "play"} onclick={() => void playCurrentPlaylist("play")}>{playlistPlaybackAction === "play" ? "Starting…" : "▶ Play full playlist"}</button>
           <span class="playlist-action-scope">All {savedCount} saved tracks · filters ignored</span>
           <button onclick={openPlaylistImport}>Import tracks</button>
           {#if renamingPlaylist}<input aria-label="Playlist name" bind:value={renamePlaylistName} onkeydown={(event)=>{if(event.key==="Enter")void renameCurrentPlaylist();if(event.key==="Escape")renamingPlaylist=false;}} /><button onclick={()=>void renameCurrentPlaylist()}>Save name</button>{/if}
@@ -11674,6 +11683,12 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         <p class="playlist-hero-name" aria-hidden="true">{pageHeading}</p>
         {@render playlistCreator()}
         {#if playlistHeroVisible}<p class="playlist-summary">{playlistHeroCount.toLocaleString()} tracks</p>{/if}
+        {#if view === "collections" && collectionId}
+          {@const savedCount = currentCollection?.trackCount ?? 0}
+          <CollectionActions name={pageHeading} disabled={savedCount === 0 || playlistPlaybackAction !== null} busy={playlistPlaybackAction === "play"}
+            playTitle={`Play all ${savedCount} saved tracks in playlist order, ignoring filters`}
+            onPlay={() => void playCurrentPlaylist("play")} onShuffle={() => void playCurrentPlaylist("shuffle")} />
+        {/if}
         {#if view === "collections" && collectionId}<NoteCard kind="playlist" label={pageHeading} args={{ playlistId: collectionId }} heading="About this playlist" addLabel="Add playlist note" />{/if}
         </div>
       </div>
@@ -11723,7 +11738,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
             </select>
             {#if playlistHeroVisible || view === "library"}
               <button class="sort-direction" aria-label="Toggle sort direction" title={descending ? "Descending" : "Ascending"} onclick={()=>descending=!descending}><span aria-hidden="true">{descending ? "↓" : "↑"}</span><span>{descending?"Desc":"Asc"}</span></button>
-              <details class="duration-filter-tools">
+              <details use:dismissDetails class="duration-filter-tools">
                 <summary class="dropdown-trigger" aria-label={activeDurationFilterCount ? `Duration filters, ${activeDurationFilterCount} active` : "Duration filters"}>Filters{#if activeDurationFilterCount}<span class="active-filter-count" aria-hidden="true">{activeDurationFilterCount}</span>{/if}</summary>
                 <div class="duration-filter-fields dropdown-menu">
             <label class="local-filter">Availability

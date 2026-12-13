@@ -17,6 +17,7 @@
   import ArtworkImage from './ArtworkImage.svelte';
   import type { ArtworkLookup } from './lib/visible-artwork';
   import ArtistBanner from './ArtistBanner.svelte';
+  import CollectionActions from './CollectionActions.svelte';
   import { musicBrainzCover } from './lib/catalog-artwork';
   import TrackList from './TrackList.svelte';
   import InfoPopover from './InfoPopover.svelte';
@@ -401,7 +402,7 @@
     if (!onAnalyzeLoudness) throw new Error('Album loudness analysis is unavailable.');
     return await onAnalyzeLoudness(items, gapSeconds);
   }
-  async function runTrackAction(action: 'play' | 'queue') {
+  async function runTrackAction(action: 'play' | 'shuffle' | 'queue') {
     const request = ++trackActionGeneration;
     const snapshot = { ...browserState };
     const snapshotKey = queryKey;
@@ -411,7 +412,11 @@
     try {
       const all = await readAllMatchingTracks(snapshot, isCurrent);
       if (!isCurrent() || !all?.length) return;
-      if (action === 'play') await onPlay(all[0]!, all, 0);
+      if (action === 'shuffle') {
+        const order = [...all];
+        for (let i = order.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [order[i], order[j]] = [order[j]!, order[i]!]; }
+        await onPlay(order[0]!, order, 0);
+      } else if (action === 'play') await onPlay(all[0]!, all, 0);
       else onQueue(all, 'append');
     } catch (reason) {
       if (isCurrent()) trackActionError = reason instanceof Error ? reason.message : String(reason);
@@ -547,7 +552,7 @@
       {#snippet notices()}{#if notice}<p role="status">{notice}</p>{/if}{#if error}<p role="alert">{error}</p><button onclick={() => void load({ ...browserState })}>Retry</button>{/if}{#if trackActionError}<p role="alert">{trackActionError}</p>{/if}{#if loading}<p role="status">Loading saved music…</p>{/if}{/snippet}
     </AlbumDetailView>
   {:else if trackView}
-    <div class="controls"><button disabled={!total || Boolean(trackActionPending)} onclick={() => void runTrackAction('play')}>Play saved tracks</button><button disabled={!total || Boolean(trackActionPending)} onclick={() => void runTrackAction('queue')}>Queue saved tracks</button><small>{tracks.length} of {total} saved tracks loaded</small></div>
+    <div class="controls"><CollectionActions name={browserState.entity?.name ?? 'saved tracks'} playTitle="Play saved tracks" disabled={!total || Boolean(trackActionPending)} busy={trackActionPending === 'play'} onPlay={() => void runTrackAction('play')} onShuffle={() => void runTrackAction('shuffle')} /><button disabled={!total || Boolean(trackActionPending)} onclick={() => void runTrackAction('queue')}>Queue saved tracks</button><small>{tracks.length} of {total} saved tracks loaded</small></div>
     <TrackList showProviderCounts={showProviderCounts && browserState.entity?.kind === "artist"} presentation="playlist" position={(_, index) => index + 1} {tracks} {onPlay} {onDownload} {onFavorite} {onPlaylist} {onArtist} {onAlbum} {onContext} {onAddSelectedToPlaylist} onQueue={track => onQueue([track], 'append')} onQueueSelected={items => onQueue(items, 'append')} onNext={track => onQueue([track], 'next')} {playingTrack} {bufferingTrack} {bufferingTrackId} {playbackFailed} {paused} listLabel="Saved tracks" selectionContext={`library:${browserState.entity?.id}`} />
   {:else}
     <small>{items.length} of {total} {combinationListView ? 'credited combinations' : artistListView ? 'artists' : 'albums'} · {countLabel(entityGroups.length, 'card')}</small>
