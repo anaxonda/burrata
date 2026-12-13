@@ -166,6 +166,24 @@ fn fail(message: impl Into<String>) -> CommandError {
     CommandError::failed(message)
 }
 
+/// Run store work on the blocking pool. Store calls hold a SQLite connection
+/// for as long as a batch takes; on an async worker they starve the accept
+/// path of a small runtime (an Android daemon has two workers).
+async fn on_store<T, E>(
+    store: &Arc<Store>,
+    work: impl FnOnce(&Store) -> Result<T, E> + Send + 'static,
+) -> Result<T, CommandError>
+where
+    T: Send + 'static,
+    E: Into<String> + Send + 'static,
+{
+    let store = store.clone();
+    tokio::task::spawn_blocking(move || work(&store))
+        .await
+        .map_err(|e| fail(format!("store task failed: {e}")))?
+        .map_err(fail)
+}
+
 fn denied(message: impl Into<String>) -> CommandError {
     CommandError::new(ErrorCode::TokenScopeDenied, message)
 }
@@ -1553,24 +1571,31 @@ impl DeviceSyncService {
         // say is starting a session).
         let first = !a["continue"].as_bool().unwrap_or(false);
         let _gate = self.gate.lock().await;
-        let outcome = self
-            .store
-            .sync_apply_with(&ops, &link.categories, first)
-            .map_err(fail)?;
-        self.store
-            .sync_peer_progress(&id, Some(&peer_vv), outcome.conflicts as i64, None)
-            .map_err(fail)?;
+        let categories = link.categories.clone();
+        let outcome = on_store(&self.store, move |s| {
+            s.sync_apply_with(&ops, &categories, first)
+        })
+        .await?;
+        {
+            let (id, peer_vv) = (id.clone(), peer_vv.clone());
+            on_store(&self.store, move |s| {
+                s.sync_peer_progress(&id, Some(&peer_vv), outcome.conflicts as i64, None)
+            })
+            .await?;
+        }
         self.note_skew(&id, outcome.skewed > 0);
         if first {
             self.apply_removals();
             let _ = self.publish_device();
-            self.store.sync_collect().map_err(fail)?;
+            on_store(&self.store, |s| s.sync_collect()).await?;
         }
-        let (out, more) = self
-            .store
-            .sync_ops_for(&peer_vv, &link.categories, BATCH)
-            .map_err(fail)?;
-        Ok(json!({"vv": self.store.sync_vv().map_err(fail)?, "ops": out, "more": more}))
+        let categories = link.categories.clone();
+        let (out, more, vv) = on_store(&self.store, move |s| {
+            let (out, more) = s.sync_ops_for(&peer_vv, &categories, BATCH)?;
+            Ok::<_, String>((out, more, s.sync_vv()?))
+        })
+        .await?;
+        Ok(json!({"vv": vv, "ops": out, "more": more}))
     }
 
     // -------------------------------------------------------- initiator side
@@ -1869,14 +1894,15 @@ impl DeviceSyncService {
             // network, so two devices linked both ways cannot deadlock.
             let (ops, more_out, our_vv) = {
                 let _gate = self.gate.lock().await;
-                if first {
-                    self.store.sync_collect().map_err(fail)?;
-                }
-                let (ops, more) = self
-                    .store
-                    .sync_ops_for(&peer_vv, &link.categories, BATCH)
-                    .map_err(fail)?;
-                (ops, more, self.store.sync_vv().map_err(fail)?)
+                let (pv, categories) = (peer_vv.clone(), link.categories.clone());
+                on_store(&self.store, move |s| {
+                    if first {
+                        s.sync_collect()?;
+                    }
+                    let (ops, more) = s.sync_ops_for(&pv, &categories, BATCH)?;
+                    Ok::<_, String>((ops, more, s.sync_vv()?))
+                })
+                .await?
             };
             let mut message = json!({"op":"exchange","from": me,"vv": our_vv,"ops": ops});
             if round > 0 && !older_peer {
@@ -1900,19 +1926,20 @@ impl DeviceSyncService {
                 serde_json::from_value(reply["ops"].clone()).map_err(|_| fail("bad reply"))?;
             let outcome = {
                 let _gate = self.gate.lock().await;
-                self.store
-                    .sync_apply_with(&incoming, &link.categories, false)
-                    .map_err(fail)?
+                let categories = link.categories.clone();
+                on_store(&self.store, move |s| {
+                    s.sync_apply_with(&incoming, &categories, false)
+                })
+                .await?
             };
             peer_vv = serde_json::from_value(reply["vv"].clone()).unwrap_or_default();
-            self.store
-                .sync_peer_progress(
-                    &link.peer_id,
-                    Some(&peer_vv),
-                    outcome.conflicts as i64,
-                    None,
-                )
-                .map_err(fail)?;
+            {
+                let (peer_id, vv) = (link.peer_id.clone(), peer_vv.clone());
+                on_store(&self.store, move |s| {
+                    s.sync_peer_progress(&peer_id, Some(&vv), outcome.conflicts as i64, None)
+                })
+                .await?;
+            }
             self.note_skew(&link.peer_id, outcome.skewed > 0);
             if !more_out && reply["more"].as_bool() != Some(true) {
                 break;
@@ -1940,9 +1967,12 @@ impl DeviceSyncService {
         let _ = self.publish_device();
         let _ = self.reseal(false).await;
         let _ = self.receive_sealed().await;
-        let _ = self.store.sync_retry_unmaterialized();
-        let _ = self.store.sync_compact();
-        let _ = self.store.sync_expire_unconfirmed(7 * 24 * 3600 * 1000);
+        let _ = on_store(&self.store, |s| {
+            let _ = s.sync_retry_unmaterialized();
+            let _ = s.sync_compact();
+            s.sync_expire_unconfirmed(7 * 24 * 3600 * 1000)
+        })
+        .await;
     }
 
     fn publish_device(&self) -> Result<(), CommandError> {

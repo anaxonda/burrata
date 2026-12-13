@@ -1643,20 +1643,12 @@ async fn a_hub_introduction_needs_a_confirmed_non_hub_introducer_and_a_hub_that_
 /// A phone pairs with a desktop that already holds a large library; the first sync, a second sync
 /// started at the same moment, the desktop's own loop and ordinary local writes on both devices all
 /// run at once. None may fail with a locked database, and the phone ends up with everything.
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn first_sync_of_a_large_library_survives_concurrent_syncs_and_local_writes() {
     // Measured (12,000 entries, three concurrent syncs, local writes): about 85 s per phone sync and
-    // 135 s for the whole sync phase at opt-level 1 on a lightly loaded machine; 230 to 315 s for the
-    // whole test in a plain debug build while other builds run. One request can then pass the client's
-    // default 60 s call timeout (or the 8 s connect timeout while the busy runtime accepts), which is a
-    // slow host, not a lock wait or a lost request, so this test allows more time. Both daemons, three
-    // sync clients and the writers share this runtime; with 4 workers the blocking store work starved the
-    // server's accept path past its 10 s TLS handshake timeout ("Cannot connect" at about 35 s), so it
-    // gets 8 workers.
-    burrata_remote::client::set_timeouts(
-        std::time::Duration::from_secs(30),
-        std::time::Duration::from_secs(300),
-    );
+    // 135 s for the whole sync phase at opt-level 1; 230 to 315 s for the whole test in a plain debug
+    // build while other builds run. Store work runs on the blocking pool, so four runtime workers keep
+    // accepting connections (see `a_two_worker_daemon_accepts_new_connections_during_a_large_sync`).
     let (desktop, phone) = (node("Desktop", false).await, node("Phone", false).await);
     phone.pair_to(&desktop, Tier::Manage);
     // 100 playlists of 120 distinct tracks: 12,000 tracks and as many playlist entries.
@@ -1750,4 +1742,82 @@ async fn first_sync_of_a_large_library_survives_concurrent_syncs_and_local_write
             "the phone has playlist {pid}"
         );
     }
+}
+
+/// A phone-sized daemon (two runtime workers) keeps accepting connections while a large first sync runs
+/// against it: the store work of a sync batch runs on the blocking pool, never on the workers that accept
+/// and answer requests. A fresh TLS connection and a cheap call, made from a separate thread and runtime
+/// every 200 ms for as long as the sync runs, each finish well inside the clients' 8 s connect timeout.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_two_worker_daemon_accepts_new_connections_during_a_large_sync() {
+    let (desktop, phone) = (node("Desktop", false).await, node("Phone", false).await);
+    let token = phone.pair_to_with_token(&desktop, Tier::Manage).1;
+    for p in 0..40 {
+        let pid = desktop
+            .store()
+            .create_collection(&format!("List {p}"))
+            .unwrap()
+            .id;
+        let tracks: Vec<Track> = (0..120)
+            .map(|i| desktop.track(&format!("{p}-{i}")))
+            .collect();
+        desktop
+            .store()
+            .replace_playlist_entries(&pid, &tracks)
+            .unwrap();
+    }
+    join(&phone, &desktop, all()).await;
+
+    let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let probe = {
+        let done = done.clone();
+        let (port, fingerprint) = (
+            desktop.daemon.network_addr.unwrap().port(),
+            desktop.daemon.tls_fingerprint.clone(),
+        );
+        std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            let mut slowest = std::time::Duration::ZERO;
+            let mut probes = 0;
+            while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                let started = std::time::Instant::now();
+                let client = burrata_remote::RemoteClient::new(&burrata_remote::Connection {
+                    address: format!("https://127.0.0.1:{port}"),
+                    fingerprint: fingerprint
+                        .as_deref()
+                        .map(|f| burrata_remote::Fingerprint::parse(f).unwrap()),
+                    token: token.clone(),
+                })
+                .unwrap();
+                runtime
+                    .block_on(client.call_tool("playback_state", json!({})))
+                    .expect("a new connection is answered while a sync runs");
+                slowest = slowest.max(started.elapsed());
+                probes += 1;
+                std::thread::sleep(std::time::Duration::from_millis(200));
+            }
+            (probes, slowest)
+        })
+    };
+    let started = std::time::Instant::now();
+    let report = phone.sync().sync_now(None).await.unwrap().to_string();
+    let elapsed = started.elapsed();
+    done.store(true, std::sync::atomic::Ordering::Relaxed);
+    let (probes, slowest) = probe.join().unwrap();
+    assert!(
+        !report.contains("\"ok\":false"),
+        "the sync itself failed: {report}"
+    );
+    eprintln!(
+        "{probes} new connections during the sync; slowest {slowest:?}; 4,800 entries in {elapsed:?} ({:.0}/s)",
+        4800.0 / elapsed.as_secs_f64()
+    );
+    assert!(probes >= 3, "the sync was too short to probe ({probes})");
+    assert!(
+        slowest < std::time::Duration::from_secs(2),
+        "a new connection took {slowest:?} while a sync ran"
+    );
 }
