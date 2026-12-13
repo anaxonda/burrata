@@ -569,6 +569,8 @@ pub struct Web {
     urls: std::sync::RwLock<Vec<String>>,
     /// SHA-256 of the pinned (self-signed) certificate, `AB:CD:..`, once networked.
     fingerprint: OnceLock<String>,
+    /// The TLS identity, to learn which certificate each advertised address serves.
+    identity: OnceLock<Arc<crate::tls::TlsIdentity>>,
     /// The browser TLS chain result shown by the setup screen.
     setup: std::sync::RwLock<Value>,
     /// The LAN plain-HTTP address of the party guest listener, while it runs.
@@ -612,6 +614,7 @@ impl Web {
             remote_manage,
             urls: std::sync::RwLock::new(Vec::new()),
             fingerprint: OnceLock::new(),
+            identity: OnceLock::new(),
             setup: std::sync::RwLock::new(json!({"state":"pending"})),
             plain_url: std::sync::RwLock::new(None),
             plain_note: std::sync::RwLock::new(None),
@@ -747,16 +750,52 @@ impl Web {
         let _ = self.fingerprint.set(fingerprint);
     }
 
+    pub fn set_identity(&self, identity: Arc<crate::tls::TlsIdentity>) {
+        let _ = self.identity.set(identity);
+    }
+
+    /// The fingerprint of the certificate a client opening `base` is served: the
+    /// browser-trusted chain's for its names, the pinned one for an IP (no
+    /// SNI). A pairing link must carry this one or the app's pin mismatches.
+    pub fn served_fingerprint(&self, base: &str) -> Option<String> {
+        let pinned = self.fingerprint.get()?;
+        let Some(identity) = self.identity.get() else {
+            return Some(pinned.clone());
+        };
+        let host = url::Url::parse(base).ok().and_then(|url| {
+            url.host_str()
+                .map(|h| h.trim_matches(['[', ']']).to_owned())
+        });
+        let sni = host.filter(|host| host.parse::<std::net::IpAddr>().is_err());
+        Some(identity.served_fingerprint(sni.as_deref()))
+    }
+
     /// `burrata://pair?...` for the Burrata apps: every https address, the
     /// one-time code and the certificate fingerprint to pin. Browsers use the
     /// `#pair=` link instead. Loopback addresses are included only when they
     /// are the only ones (a same-machine app).
     pub fn app_link(&self, code: &str) -> String {
-        app_pairing_link(
-            &self.urls(),
-            code,
-            self.fingerprint.get().map(String::as_str),
-        )
+        // One fingerprint covers the link: keep only the addresses that serve
+        // the same certificate as the first one (the primary address).
+        let urls = self.urls();
+        let lead = self
+            .primary_url()
+            .filter(|primary| urls.contains(primary))
+            .or_else(|| urls.iter().find(|u| u.starts_with("https://")).cloned());
+        let fingerprint = lead
+            .as_deref()
+            .and_then(|base| self.served_fingerprint(base));
+        let urls: Vec<String> = match (&lead, &fingerprint) {
+            (Some(_), Some(fp)) => urls
+                .into_iter()
+                .filter(|url| {
+                    !url.starts_with("https://")
+                        || self.served_fingerprint(url).as_ref() == Some(fp)
+                })
+                .collect(),
+            _ => urls,
+        };
+        app_pairing_link(&urls, code, fingerprint.as_deref())
     }
 
     pub(crate) fn owner_tier(&self) -> Tier {
@@ -1476,7 +1515,10 @@ async fn create_invitation(
     }
     let urls: Vec<_> = state.web.primary_url().into_iter().collect();
     // One link for browsers and apps: owners' links also carry the pinned fingerprint.
-    let fragment = match (role, state.web.fingerprint()) {
+    let served = urls
+        .first()
+        .and_then(|url| state.web.served_fingerprint(url));
+    let fragment = match (role, served.as_deref().or(state.web.fingerprint())) {
         (Role::Owner, Some(fingerprint)) => format!("pair={code}&fp=SHA256:{fingerprint}"),
         _ => format!("pair={code}"),
     };
@@ -1493,7 +1535,7 @@ async fn create_invitation(
             // Opening a URL with the fragment pairs without typing.
             "links": urls.iter().map(|url| format!("{url}/#{fragment}")).collect::<Vec<_>>(),
             "appLink": (role == Role::Owner).then(|| state.web.app_link(&code)),
-            "fingerprint": state.web.fingerprint.get().map(|fp| format!("SHA256:{fp}")),
+            "fingerprint": served.as_deref().or(state.web.fingerprint()).map(|fp| format!("SHA256:{fp}")),
             "urls": urls,
             "setup": state.web.setup(),
         }),
@@ -2067,6 +2109,47 @@ mod tests {
         // A same-machine daemon only has loopback addresses.
         let local = app_pairing_link(&["http://127.0.0.1:41000".to_owned()], "ABCDEFGH", None);
         assert!(local.contains("address=http%3A%2F%2F127.0.0.1%3A41000") && !local.contains("fp="));
+    }
+
+    #[test]
+    fn pairing_links_pin_the_certificate_their_own_address_serves() {
+        let dir = tempfile::tempdir().unwrap();
+        let devices = Arc::new(TokenStore::open(dir.path()).unwrap());
+        let web = Web::new(None, dir.path().to_owned(), devices, false);
+        let identity = Arc::new(
+            crate::tls::load_or_create(dir.path(), vec!["localhost".into(), "10.0.0.5".into()])
+                .unwrap(),
+        );
+        let ca = crate::ca::load_or_create(dir.path()).unwrap();
+        let issued = crate::ca::issue_server_cert(&ca, &["box.example.ts.net".to_owned()]).unwrap();
+        identity
+            .install_chain(
+                vec!["box.example.ts.net".into()],
+                &issued.chain_pem,
+                &issued.key_pem,
+            )
+            .unwrap();
+        web.set_fingerprint(identity.fingerprint.clone());
+        web.set_identity(identity.clone());
+        // The IP serves the pinned certificate; the name serves the chain's.
+        let by_ip = web.served_fingerprint("https://10.0.0.5:8787").unwrap();
+        let by_name = web
+            .served_fingerprint("https://box.example.ts.net:8787")
+            .unwrap();
+        assert_eq!(by_ip, identity.fingerprint);
+        assert_ne!(by_name, identity.fingerprint);
+        assert_eq!(
+            by_name,
+            identity.served_fingerprint(Some("box.example.ts.net"))
+        );
+        // The app link keeps only addresses that serve the fingerprint it carries.
+        web.set_urls(vec![
+            "https://10.0.0.5:8787".into(),
+            "https://box.example.ts.net:8787".into(),
+        ]);
+        let link = web.app_link("ABCDEFGH");
+        assert!(link.contains("10.0.0.5") && !link.contains("box.example"));
+        assert!(link.contains(&by_ip.replace(':', "%3A")) || link.contains(&by_ip));
     }
 
     #[test]

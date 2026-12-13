@@ -756,6 +756,7 @@ pub async fn start_embedded(
     let sans = chain::lan_sans(listen, &config.tls_sans, chain::primary_lan_ip());
     let identity = Arc::new(tls::load_or_create(&data_dir, sans.clone())?);
     web.set_fingerprint(identity.fingerprint.clone());
+    web.set_identity(identity.clone());
     let mut urls: Vec<String> = sans
         .iter()
         .filter(|san| !matches!(san.as_str(), "localhost" | "127.0.0.1" | "::1"))
@@ -959,6 +960,7 @@ impl ShareManager {
         let sans = chain::lan_sans(listen, &self.tls_sans, chain::primary_lan_ip());
         let identity = Arc::new(tls::load_or_create(&self.data_dir, sans.clone())?);
         self.web.set_fingerprint(identity.fingerprint.clone());
+        self.web.set_identity(identity.clone());
         let mut urls: Vec<String> = sans
             .iter()
             .filter(|san| !matches!(san.as_str(), "localhost" | "127.0.0.1" | "::1"))

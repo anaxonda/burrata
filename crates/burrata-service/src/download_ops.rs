@@ -953,7 +953,16 @@ impl DownloadService {
                     "isrc": t.isrc, "durationSeconds": t.duration_seconds,
                     "recordingId": t.provenance["recordingId"]
                 });
-                // Do not forward raw provider failures or paths to the linked client.
+                // Do not forward raw provider failures or paths to the linked client:
+                // only a small vocabulary of reasons the client can explain.
+                let reason = row["reason"].as_str().unwrap_or_default().to_lowercase();
+                row["reasonCode"] = if reason.contains("no suitable source") {
+                    json!("noSource")
+                } else if reason.contains("timed out") || reason.contains("timedout") {
+                    json!("timeout")
+                } else {
+                    Value::Null
+                };
                 row["reason"] = Value::Null;
                 if row["job"].is_object() {
                     row["job"]["error"] = Value::Null;
