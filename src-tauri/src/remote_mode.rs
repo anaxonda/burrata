@@ -525,7 +525,8 @@ pub async fn server_link_tool(
                 payload.fingerprint = Some(Fingerprint::parse(fingerprint)?);
             }
             if payload.addresses.is_empty() {
-                let found = burrata_service::ui_gaps::discover_pairing_host(&payload.code, &[]).await?;
+                let found =
+                    burrata_service::ui_gaps::discover_pairing_host(&payload.code, &[]).await?;
                 payload.addresses = vec![found["addresses"][0]
                     .as_str()
                     .unwrap_or_default()

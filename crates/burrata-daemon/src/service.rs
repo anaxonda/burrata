@@ -252,10 +252,12 @@ impl Handler for DaemonService {
                 | "request_device_sync_access" => {
                     crate::embedded::share_tool(self.share.get(), &spec.name, &arguments)
                 }
-                "get_server_link_status" | "link_server" | "unlink_server" => Err(CommandError::new(
-                    ErrorCode::Unsupported,
-                    "Linking servers is only available in the desktop app".to_owned(),
-                )),
+                "get_server_link_status" | "link_server" | "unlink_server" => {
+                    Err(CommandError::new(
+                        ErrorCode::Unsupported,
+                        "Linking servers is only available in the desktop app".to_owned(),
+                    ))
+                }
                 // Observes the engine, the store and the playback frontend,
                 // woken early by any bus event.
                 "wait_for" => {
