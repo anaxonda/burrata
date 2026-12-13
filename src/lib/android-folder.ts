@@ -38,6 +38,22 @@ export function pickAndroidLibraryFolder(host: Host = window as unknown as Host,
   });
 }
 
+/**
+ * Grant a music folder through the system picker and return it as a directory root (`saf:<id>`) of the shared
+ * folder list. Nothing is imported here: the folder browser indexes the root in the background.
+ */
+export async function grantAndroidMusicFolder(
+  call: <T>(tool: string, args?: Record<string, unknown>) => Promise<T>,
+  host: Host = window as unknown as Host,
+): Promise<{ rootId: string; label: string } | null> {
+  const label = await pickAndroidLibraryFolder(host);
+  if (!label) return null;
+  const listed = await call<{ items: { id: string; label: string }[] }>("list_saf_library_folders");
+  const folder = [...listed.items].reverse().find((item) => item.label === label);
+  if (!folder) throw new Error("The folder was not granted");
+  return { rootId: `saf:${folder.id}`, label };
+}
+
 export type SafImportProgress = { label: string; imported: number; failed: number; remaining: number };
 
 /**

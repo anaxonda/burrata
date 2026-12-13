@@ -192,14 +192,21 @@ fn root_view(
 }
 
 fn saf_host() -> Result<Arc<dyn crate::saf_library::SafLibraryHost>, CommandError> {
-    crate::saf_library::host()
-        .ok_or_else(|| CommandError::new(ErrorCode::Unsupported, "This device has no granted folders"))
+    crate::saf_library::host().ok_or_else(|| {
+        CommandError::new(ErrorCode::Unsupported, "This device has no granted folders")
+    })
 }
 
 /// A granted folder and its audio listing, for the shared browse tools.
 async fn saf_listing(
     folder_id: &str,
-) -> Result<(crate::saf_library::SafFolder, Vec<crate::saf_library::SafAudio>), CommandError> {
+) -> Result<
+    (
+        crate::saf_library::SafFolder,
+        Vec<crate::saf_library::SafAudio>,
+    ),
+    CommandError,
+> {
     let host = saf_host()?;
     let id = folder_id.to_owned();
     blocking(move || {
@@ -605,7 +612,10 @@ pub(super) fn call<'a>(
                 let mut items = match browser(ctx) {
                     Ok(browser) => {
                         let roots = blocking(move || browser.roots()).await?;
-                        roots.iter().map(|root| root_json(ctx, root)).collect::<Vec<_>>()
+                        roots
+                            .iter()
+                            .map(|root| root_json(ctx, root))
+                            .collect::<Vec<_>>()
                     }
                     Err(_) if crate::saf_library::host().is_some() => Vec::new(),
                     Err(error) => return Err(error),
@@ -669,7 +679,9 @@ pub(super) fn call<'a>(
                     let (_, audio) = saf_listing(folder_id).await?;
                     let directories = crate::saf_library::child_directories(&audio, &relative)
                         .map_err(CommandError::failed)?;
-                    return Ok(json!({"rootId": root_id, "relativePath": relative, "directories": directories}));
+                    return Ok(
+                        json!({"rootId": root_id, "relativePath": relative, "directories": directories}),
+                    );
                 }
                 let browser = browser(ctx)?;
                 let children = blocking(move || browser.children(&root_id, &relative)).await?;
@@ -692,7 +704,15 @@ pub(super) fn call<'a>(
                     let store = ctx.store.clone();
                     let query = options.query.clone();
                     return blocking(move || {
-                        crate::saf_library::browse_page(&store, &folder, &audio, &relative, offset, limit, query.as_deref())
+                        crate::saf_library::browse_page(
+                            &store,
+                            &folder,
+                            &audio,
+                            &relative,
+                            offset,
+                            limit,
+                            query.as_deref(),
+                        )
                     })
                     .await;
                 }
@@ -714,8 +734,14 @@ pub(super) fn call<'a>(
                 let root_id = str_arg(&a, "rootId", 300)?;
                 if let Some(folder_id) = crate::saf_library::folder_id_of_root(&root_id) {
                     let (folder, _) = saf_listing(folder_id).await?;
-                    let job = crate::saf_library::start_index(ctx.store.clone(), saf_host()?, folder, ctx.mutations.clone());
-                    return Ok(serde_json::to_value(job).map_err(|e| CommandError::failed(e.to_string()))?);
+                    let job = crate::saf_library::start_index(
+                        ctx.store.clone(),
+                        saf_host()?,
+                        folder,
+                        ctx.mutations.clone(),
+                    );
+                    return Ok(serde_json::to_value(job)
+                        .map_err(|e| CommandError::failed(e.to_string()))?);
                 }
                 let browser = browser(ctx)?;
                 if dry_run_requested(&a)? {
@@ -731,7 +757,8 @@ pub(super) fn call<'a>(
             "get_directory_scan" => {
                 let job_id = str_arg(&a, "jobId", 300)?;
                 if let Some(job) = crate::saf_library::scan_status(&job_id) {
-                    return Ok(serde_json::to_value(job).map_err(|e| CommandError::failed(e.to_string()))?);
+                    return Ok(serde_json::to_value(job)
+                        .map_err(|e| CommandError::failed(e.to_string()))?);
                 }
                 let browser = browser(ctx)?;
                 let scan = browser.scan_status(&job_id).map_err(not_found_or_failed)?;
@@ -739,6 +766,11 @@ pub(super) fn call<'a>(
             }
             "cancel_directory_scan" => {
                 let job_id = str_arg(&a, "jobId", 300)?;
+                // A granted folder's index runs to completion in batches; report where it is.
+                if let Some(job) = crate::saf_library::scan_status(&job_id) {
+                    return Ok(serde_json::to_value(job)
+                        .map_err(|e| CommandError::failed(e.to_string()))?);
+                }
                 let browser = browser(ctx)?;
                 let scan = browser.cancel_scan(&job_id).map_err(not_found_or_failed)?;
                 scan_json(ctx, &scan)

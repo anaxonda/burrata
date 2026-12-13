@@ -151,9 +151,16 @@ fn breadcrumbs(folder_label: &str, relative: &str) -> Vec<serde_json::Value> {
 }
 
 /// Immediate sub-folders of `relative` in a granted folder's listing.
-pub fn child_directories(audio: &[SafAudio], relative: &str) -> Result<Vec<serde_json::Value>, String> {
+pub fn child_directories(
+    audio: &[SafAudio],
+    relative: &str,
+) -> Result<Vec<serde_json::Value>, String> {
     let relative = clean_relative(relative)?;
-    let prefix = if relative.is_empty() { String::new() } else { format!("{relative}/") };
+    let prefix = if relative.is_empty() {
+        String::new()
+    } else {
+        format!("{relative}/")
+    };
     let mut names: Vec<String> = audio
         .iter()
         .filter_map(|doc| {
@@ -186,9 +193,15 @@ pub fn browse_page(
     query: Option<&str>,
 ) -> Result<serde_json::Value, String> {
     let relative = clean_relative(relative)?;
-    let prefix = if relative.is_empty() { String::new() } else { format!("{relative}/") };
+    let prefix = if relative.is_empty() {
+        String::new()
+    } else {
+        format!("{relative}/")
+    };
     let directories = child_directories(audio, &relative)?;
-    let needle = query.map(|q| q.trim().to_lowercase()).filter(|q| !q.is_empty());
+    let needle = query
+        .map(|q| q.trim().to_lowercase())
+        .filter(|q| !q.is_empty());
     let mut files: Vec<(&SafAudio, String)> = audio
         .iter()
         .filter_map(|doc| {
@@ -206,7 +219,12 @@ pub fn browse_page(
             .flatten();
         if let Some(needle) = &needle {
             let hay = match &asset {
-                Some(a) => format!("{name} {} {} {}", a.track.title, a.track.artist, a.track.album.as_deref().unwrap_or("")),
+                Some(a) => format!(
+                    "{name} {} {} {}",
+                    a.track.title,
+                    a.track.artist,
+                    a.track.album.as_deref().unwrap_or("")
+                ),
                 None => name.clone(),
             }
             .to_lowercase();
@@ -264,7 +282,11 @@ pub struct ScanStatus {
 static JOBS: std::sync::Mutex<Vec<ScanStatus>> = std::sync::Mutex::new(Vec::new());
 
 pub fn scan_status(job_id: &str) -> Option<ScanStatus> {
-    JOBS.lock().ok()?.iter().find(|j| j.job_id == job_id).cloned()
+    JOBS.lock()
+        .ok()?
+        .iter()
+        .find(|j| j.job_id == job_id)
+        .cloned()
 }
 
 fn update_job(job_id: &str, change: impl FnOnce(&mut ScanStatus)) {
@@ -316,7 +338,8 @@ pub fn start_index(
                         j.failed = batch.failed;
                         j.inspected = j.indexed + j.failed;
                         j.completed = j.indexed + j.reused;
-                        j.total = Some(j.completed + batch.remaining + batch.failed.min(batch.remaining));
+                        j.total =
+                            Some(j.completed + batch.remaining + batch.failed.min(batch.remaining));
                     });
                     if batch.imported == 0 || batch.remaining == 0 {
                         break;
@@ -660,10 +683,18 @@ mod tests {
             doc("root.flac"),
             doc("Beta/Album/01 a.flac"),
         ];
-        let folder = SafFolder { id: "f1".into(), label: "Music".into() };
+        let folder = SafFolder {
+            id: "f1".into(),
+            label: "Music".into(),
+        };
         let top = browse_page(&store, &folder, &audio, "", 0, 50, None).unwrap();
         assert_eq!(top["rootId"], "saf:f1");
-        let names: Vec<_> = top["directories"].as_array().unwrap().iter().map(|d| d["name"].as_str().unwrap()).collect();
+        let names: Vec<_> = top["directories"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|d| d["name"].as_str().unwrap())
+            .collect();
         assert_eq!(names, ["alpha", "Beta"]);
         assert_eq!(top["total"], 1);
         assert_eq!(top["files"][0]["name"], "root.flac");
