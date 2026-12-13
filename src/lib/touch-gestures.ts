@@ -22,6 +22,12 @@ export type TouchGestureOptions = {
 export const SWIPE_THRESHOLD = 72;
 export const LONG_PRESS_MS = 500;
 const MOVE_SLOP = 10;
+/**
+ * A horizontal swipe only starts after the finger has travelled this far sideways. A finger resting on a row
+ * drifts a few millimetres during an ordinary tap (about 10 to 15 CSS px on a phone); that must stay a tap and
+ * must not slide the row. The row then follows the finger from zero (the dead zone is subtracted), so it never jumps.
+ */
+export const SWIPE_START = 24;
 import { EASING, MOTION_MS, prefersReducedMotion, resist } from "./phone-motion";
 
 export function touchGestures(node: HTMLElement, initial: TouchGestureOptions) {
@@ -69,6 +75,8 @@ export function touchGestures(node: HTMLElement, initial: TouchGestureOptions) {
       clearTimeout(timer);
       const horizontal = Math.abs(dx) > Math.abs(dy) * 1.4;
       const wanted = dx > 0 ? options.onSwipeRight : options.onSwipeLeft;
+      // Mostly sideways but still inside the dead zone: keep waiting, the row stays where it is and a release is a tap.
+      if (horizontal && wanted && Math.abs(dx) < SWIPE_START && Math.abs(dy) < MOVE_SLOP * 2) return;
       if (horizontal && wanted) {
         mode = "swipe";
         try { node.setPointerCapture(event.pointerId); } catch { /* synthetic pointers */ }
@@ -76,7 +84,7 @@ export function touchGestures(node: HTMLElement, initial: TouchGestureOptions) {
     }
     if (mode === "swipe") {
       const allowed = dx > 0 ? options.onSwipeRight : options.onSwipeLeft;
-      const limited = allowed ? resist(dx, options.threshold ?? SWIPE_THRESHOLD) : 0;
+      const limited = allowed ? resist(dx - Math.sign(dx) * Math.min(SWIPE_START, Math.abs(dx)), options.threshold ?? SWIPE_THRESHOLD) : 0;
       node.style.setProperty("--swipe-x", `${limited}px`);
       node.dataset.swipe = limited > 0 ? "right" : limited < 0 ? "left" : "";
     }
