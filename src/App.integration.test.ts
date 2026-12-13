@@ -887,7 +887,7 @@ beforeEach(() => {
         return { collectionId, options, defaults, effective: { included: options.included, includeMediaLinks: options.includeMediaLinks ?? defaults.includeMediaLinks, includeYtdlpSearch: options.includeYtdlpSearch ?? defaults.includeYtdlpSearch }, globallyEnabled: configuredPlaylistMirroringEnabled !== false } satisfies PlaylistMirrorOptionsView;
       }
       case "get_sidebar_layout": return sidebarLayoutState;
-      case "list_track_bookmarks": return bookmarkFixtures;
+      case "list_track_bookmarks": return { items: bookmarkFixtures, hasMore: false };
       case "create_track_bookmark": { const made = { id: "bm-new", recordingId: null, sourceKey: "k", track: (args as { track: Track }).track, positionSeconds: (args as { positionSeconds: number }).positionSeconds, name: "Bookmark", note: "", createdAt: "", updatedAt: "" }; bookmarkFixtures.push(made); return made; }
       case "delete_track_bookmark": { const at = bookmarkFixtures.findIndex(item => item.id === (args as { id: string }).id); if (at >= 0) bookmarkFixtures.splice(at, 1); return at >= 0; }
       case "save_sidebar_layout": {

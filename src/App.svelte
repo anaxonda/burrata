@@ -5000,7 +5000,9 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     playingBookmarks = [];
     seekBookmarkRequest = null;
     if (!track || !key) return;
-    void call<TrackBookmark[]>("list_track_bookmarks", { track }).then(items => {
+    // The tool answers with a page ({ items, hasMore }); older hosts answered with the bare list.
+    void call<TrackBookmark[] | { items: TrackBookmark[] }>("list_track_bookmarks", { track }).then(page => {
+      const items = Array.isArray(page) ? page : page?.items;
       if (token === bookmarkLoadToken && Array.isArray(items)) playingBookmarks = items;
     }).catch(() => {});
   });
