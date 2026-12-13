@@ -1717,6 +1717,24 @@ mod tests {
     }
 
     #[test]
+    fn a_long_icy_title_splits_at_the_first_dash_and_keeps_the_qualifiers_with_the_title() {
+        let track = icy_track_metadata(
+            &station(),
+            "Cassius - Toop Toop (Mousse T. Remix) [Because Music]",
+        );
+        assert_eq!(track.artist, "Cassius");
+        assert_eq!(track.title, "Toop Toop (Mousse T. Remix) [Because Music]");
+        // A dash inside the title stays in the title.
+        let track = icy_track_metadata(&station(), "Daft Punk - Around the World - Radio Edit");
+        assert_eq!(track.artist, "Daft Punk");
+        assert_eq!(track.title, "Around the World - Radio Edit");
+        // No separator: the whole line is the title.
+        let track = icy_track_metadata(&station(), "Morning show jingle");
+        assert_eq!(track.artist, "");
+        assert_eq!(track.title, "Morning show jingle");
+    }
+
+    #[test]
     fn nova_branding_as_artist_is_not_a_song() {
         let mut nova = station();
         nova.name = "Radio Nova".into();

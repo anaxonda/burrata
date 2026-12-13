@@ -1237,6 +1237,8 @@ async fn session(State(state): State<WebState>, headers: HeaderMap) -> Response 
             "name": device.name,
             "tier": device.tier.as_str(),
             "remoteManage": state.web.remote_manage,
+            // The shell re-pairs an older session that predates the embedded role.
+            "embedded": device.is_embedded(),
         }),
     )
 }
