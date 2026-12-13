@@ -9,8 +9,8 @@ Goal: each feature exists once in the shared crates (burrata-service handlers an
 |---|---|
 | UI commands | 407 |
 | Reach a shared tool over HTTP | 299 (pass-through 252, adapted 47) |
-| Desktop command calls the shared service code | 200 of 299 |
-| Desktop command still has its own copy of the logic | 99 of 299 |
+| Desktop command calls the shared service code | 210 of 299 |
+| Desktop command still has its own copy of the logic | 89 of 299 |
 | Browser-local or empty result | 13 |
 | Desktop-only by nature | 78 |
 | Open (no shared tool yet) | 17 |
@@ -462,6 +462,6 @@ Open (41): cancel_playing_track_identification, cancel_selected_stream_analysis,
 
 Radio recognition on Android: recognition runs through the shared `poll_radio_station` / `identify_radio_station` tools and the shared stream capture (HLS included). The recognizer itself is the external `songrec` program found through `tools::executable`; nothing in `android-shell/` or the Android scripts bundles or builds it, so on a phone it reports "not installed" (`recognizerAvailable: false` in `get_release_setup`, shown in Settings). It needs either an Android arm64 build of the songrec CLI bundled with the app or a pure-Rust fingerprint path; neither exists yet.
 
-### Desktop commands that stay on their own copy until the caller-visibility context lands
+### Track-row commands and the caller-visibility context
 
-`get_artist_tracks`, `browse_remote_album_tracks`, `get_artist_top_tracks`, `load_snapshot` and `list_snapshots` return track rows. The shared tools strip host paths (`localPath`, local availability), which the desktop needs for local playback and Track info, so these five desktop commands keep their own code until the explicit caller-visibility context (desktop in-process sees host paths, HTTP never) exists. The tools themselves are unchanged and serve web and Android.
+The shared tools strip host paths unless the caller is the desktop app (`ServiceCtx.caller`, `CallerScope::LocalApp`, set only by the in-process `service_tool`). With that context `get_artist_tracks`, `get_artist_top_tracks`, `get_artist_profile`, `search_playback_history`, `search_source`, `get_radio_song_track` and `list_snapshots` now run the shared code on desktop and keep local paths there; HTTP callers still never see them. Still on their own copy: `list_tracks_page` (the desktop result carries sort-availability state and a different shape, owned with the directory-browser sort work), `search_tracks` (legacy provider ids on desktop) and `browse_remote_album_tracks` / `load_snapshot` (already shared).
