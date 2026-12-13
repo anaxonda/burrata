@@ -178,6 +178,7 @@ const COMMANDS: &[&str] = &[
     "remote_audio_preload",
     "remote_audio_control",
     "remote_proxy_base",
+    "call_shared_tool",
     "get_network_share",
     "set_network_share",
     "create_share_invite",

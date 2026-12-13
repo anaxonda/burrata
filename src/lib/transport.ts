@@ -1,3 +1,4 @@
+import { SHARED_ONLY_TOOLS } from "./shared-tools";
 import { trackStartupIpc } from "./startup-timing";
 
 /** Tauri's supported global API, enabled by app.withGlobalTauri. */
@@ -74,6 +75,8 @@ export class TauriTransport implements Transport {
       throw new Error(
         "Open Burrata as a desktop application to access providers and your library.",
       );
+    if (SHARED_ONLY_TOOLS.has(command))
+      return trackStartupIpc(command, window.__TAURI__.core.invoke<T>("call_shared_tool", { name: command, arguments: args }));
     return trackStartupIpc(command, window.__TAURI__.core.invoke<T>(command, args));
   }
   async listen<T>(
