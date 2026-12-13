@@ -3294,6 +3294,8 @@ const PURE_READ_TOOLS: &[&str] = &[
     "get_radio_song_track",
     "get_release_editions",
     "get_release_setup",
+    "find_soulseek_album_candidates",
+    "get_playback_waveform",
     "list_local_album_matches",
     "enrich_chapters",
     "get_relocate_assets_undo",

@@ -15,6 +15,10 @@ import type { ToolMapping } from "./http-commands";
 type Args = Record<string, unknown>;
 
 const exact = (tool: string): ToolMapping => ({ tool, shape: "exact" });
+const applySelection = (selection: unknown) => {
+  const { fields, policies } = (selection ?? {}) as { fields?: Iterable<string>; policies?: Record<string, string> };
+  return { fields: [...(fields ?? [])], policies: policies ?? {} };
+};
 const same = (name: string): [string, ToolMapping] => [name, exact(name)];
 const adapted = (tool: string, args?: (a: Args) => Args, result?: (r: unknown) => unknown): ToolMapping => ({
   tool,
@@ -217,6 +221,11 @@ export const PARITY_COMMAND_TOOLS: Readonly<Record<string, ToolMapping>> = Objec
   set_local_album_match: exact("set_local_album_match"),
   enrich_chapters: exact("enrich_chapters"),
   register_chapter_track: exact("register_chapter_track"),
+  find_soulseek_album_candidates: exact("find_soulseek_album_candidates"),
+  merge_recordings: exact("merge_recordings"),
+  get_playback_waveform: exact("get_playback_waveform"),
+  apply_selected_asset_analysis: adapted("apply_selected_analysis", (a) => ({ kind: "asset", jobId: a.jobId, id: a.assetId, ...applySelection(a.selection) })),
+  apply_selected_stream_analysis: adapted("apply_selected_analysis", (a) => ({ kind: "stream", jobId: a.jobId, id: a.trackId, ...applySelection(a.selection) })),
   record_radio_song_playback: exact("record_radio_song_playback"),
   resolve_radio_song: adapted("resolve_radio_song", (a) => listingRef(a.track)),
 
@@ -400,13 +409,8 @@ export const DESKTOP_ONLY_BY_REASON: Readonly<Record<string, readonly string[]>>
     "load_browser_import", "preview_organize_downloads", "preview_unsorted_library_entries", "remove_unsorted_library_entries",
     "start_directory_browser_sort_availability", "start_organize_downloads",
     ],
-  "not done: a registry tool exists but its request or result shape differs from the app command": [
-    "apply_selected_asset_analysis", "apply_selected_stream_analysis",
-  ],
   "not done: no registry tool yet": [ "connect_remote_playlist_provider",
-    "disconnect_remote_playlist_provider", "find_soulseek_album_candidates",
-    "get_playback_waveform",
-    "import_onetagger_discogs", "merge_recordings",
+    "disconnect_remote_playlist_provider", "import_onetagger_discogs",
     "preview_import_tracks",
   ],
   "called through partyTool(), which reaches the tools directly on the web": [

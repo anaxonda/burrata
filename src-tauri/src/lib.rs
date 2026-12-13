@@ -7567,12 +7567,17 @@ async fn append_playlist_entries(
     .map_err(|error| error.to_string())?
 }
 #[tauri::command]
-fn merge_recordings(
+async fn merge_recordings(
     state: State<'_, AppState>,
     primary_id: String,
     other_ids: Vec<String>,
-) -> Result<()> {
-    state.store.merge_recordings(&primary_id, &other_ids)
+) -> Result<serde_json::Value> {
+    shared_tool(
+        &state,
+        "merge_recordings",
+        serde_json::json!({"primaryId": primary_id, "otherIds": other_ids}),
+    )
+    .await
 }
 #[tauri::command]
 fn import_tracks(state: State<'_, AppState>, text: String, kind: String) -> Result<Vec<Track>> {
@@ -7838,12 +7843,13 @@ async fn find_soulseek_album_candidates(
     state: State<'_, AppState>,
     tracks: Vec<Track>,
     request_id: String,
-) -> Result<Vec<acquisition::SoulseekAlbumAssignment>> {
-    let guard = state.provider_reads.begin(request_id)?;
-    state
-        .acquisition
-        .find_soulseek_album_candidates(&tracks, guard.cancellation())
-        .await
+) -> Result<serde_json::Value> {
+    shared_tool(
+        &state,
+        "find_soulseek_album_candidates",
+        serde_json::json!({"tracks": tracks, "requestId": request_id}),
+    )
+    .await
 }
 
 #[tauri::command]
@@ -8894,16 +8900,13 @@ async fn get_playback_waveform(
     state: State<'_, AppState>,
     start_seconds: Option<f64>,
     duration_seconds: Option<f64>,
-) -> Result<pcm_tap::ObservedWaveform> {
-    let playback = state.playback.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        playback.waveform_snapshot(
-            start_seconds.unwrap_or(0.0),
-            duration_seconds.unwrap_or(0.0),
-        )
-    })
+) -> Result<serde_json::Value> {
+    shared_tool(
+        &state,
+        "get_playback_waveform",
+        serde_json::json!({"startSeconds": start_seconds, "durationSeconds": duration_seconds}),
+    )
     .await
-    .map_err(|error| error.to_string())?
 }
 #[tauri::command]
 fn get_cached_stream_analysis(
