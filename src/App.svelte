@@ -946,7 +946,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     soulseekWaitForSource: false, autoPickDownloadSource: false,
     soulseekLosslessUpgrades: false,
     playlistMirroringEnabled: true,
-    compactPlaybackBar: false,
+    compactPlaybackBar: true,
     ytDlpPath: "yt-dlp",
     ffmpegPath: "ffmpeg",
     ffprobePath: "ffprobe",
@@ -11105,7 +11105,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         <section class="settings-group" aria-labelledby="appearance-settings-title">
           <h2 id="appearance-settings-title">Appearance</h2>
           <SettingRow label="Theme"><select id="appearance-theme" bind:value={settings.theme} onchange={()=>void saveSettingsFields(["theme"],"Appearance saved.")}><option value="dark">Dark</option><option value="light">Light</option><option value="system">System</option></select></SettingRow>
-          <SettingRow label="Compact playback bar" hint="Shrinks the bottom player."><input type="checkbox" class="setting-switch" id="compact-playback-setting" aria-label="Compact playback bar" checked={settings.compactPlaybackBar === true} onchange={(event) => { settings.compactPlaybackBar = event.currentTarget.checked; void saveSettingsFields(["compactPlaybackBar"], "Playback bar preference saved."); }} /></SettingRow>
+          <SettingRow label="Compact playback bar" hint="Shrinks the bottom player."><input type="checkbox" class="setting-switch" id="compact-playback-setting" aria-label="Compact playback bar" checked={settings.compactPlaybackBar !== false} onchange={(event) => { settings.compactPlaybackBar = event.currentTarget.checked; void saveSettingsFields(["compactPlaybackBar"], "Playback bar preference saved."); }} /></SettingRow>
           <SettingRow label="Show play and view counts" hint="On artist pages and search results." info="Shows Spotify play counts and YouTube views where they are available."><input type="checkbox" class="setting-switch" id="provider-counts-setting" aria-label="Show play and view counts" checked={showProviderCounts} onchange={(event) => { settings.showProviderCounts = event.currentTarget.checked; void saveSettingsFields(["showProviderCounts"], "Track count preference saved."); }} /></SettingRow>
           <SettingRow label="Search suggestions" hint="Suggest artists as you type in online search."><input type="checkbox" class="setting-switch" id="search-suggestions-setting" aria-label="Search suggestions" checked={settings.searchSuggestionsEnabled !== false} onchange={(event) => { settings.searchSuggestionsEnabled = event.currentTarget.checked; void saveSettingsFields(["searchSuggestionsEnabled"], "Search suggestion preference saved."); }} /></SettingRow>
         </section>
@@ -12340,7 +12340,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   {/if}
   <PhoneTabs tabs={phoneTabs} active={phoneTab} badge={ytSupportBadge} onSelect={(tab) => void selectPhoneTab(tab)} />
   <footer use:touchGestures={{ accepts: () => phone && !showFullNowPlaying && Boolean(playingTrack),
-    onSwipeLeft: () => void advanceQueue(1), onSwipeRight: () => void advanceQueue(-1), threshold: 56 }} use:swipeUp={{ enabled: phone && !showFullNowPlaying && Boolean(playingTrack), onSwipeUp: openPhonePlayer }} id="burrata-playback-controls" class:immersive-hidden={immersedNowPlaying && !playerRevealed && !showQueue && !showPlayingInfo} aria-label="Playback controls" class="player" class:has-offer={!phone && Boolean(webDevice.other)} class:compact={settings.compactPlaybackBar === true} class:radio-live={liveRadioPlayback} data-tier={playbarLayout} bind:offsetHeight={playerHeight} bind:clientWidth={playerWidth}>
+    onSwipeLeft: () => void advanceQueue(1), onSwipeRight: () => void advanceQueue(-1), threshold: 56 }} use:swipeUp={{ enabled: phone && !showFullNowPlaying && Boolean(playingTrack), onSwipeUp: openPhonePlayer }} id="burrata-playback-controls" class:immersive-hidden={immersedNowPlaying && !playerRevealed && !showQueue && !showPlayingInfo} aria-label="Playback controls" class="player" class:has-offer={!phone && Boolean(webDevice.other)} class:compact={settings.compactPlaybackBar !== false} class:radio-live={liveRadioPlayback} data-tier={playbarLayout} bind:offsetHeight={playerHeight} bind:clientWidth={playerWidth}>
     {#if !phone}<WebOfferBanner />{/if}
     {#if capabilities().tauri || inAndroidApp() || (capabilities().web && !capabilities().guest)}<ShareIndicator here={view === "settings" && settingsCategory === "connections"} onMode={mode => sharing = mode} onOpen={openShareSettings} />{/if}
       {#snippet playingHeart()}

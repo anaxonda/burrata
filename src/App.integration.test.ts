@@ -8353,7 +8353,7 @@ describe("saved recording navigation", () => {
     expect((save[1] as {settings:Settings}).settings).toMatchObject({backgroundSourcePreparation:false,streamingFallbackEnabled:true});
   });
 
-  it("defaults the compact playback bar off and persists the general setting", async () => {
+  it("defaults the compact playback bar on and persists turning it off", async () => {
     const instance = mount(App, { target: document.body });
     unmountApp = () => { void unmount(instance); };
     await settle();
@@ -8363,14 +8363,15 @@ describe("saved recording navigation", () => {
       .find((item) => item.textContent?.trim() === "General")!.click();
     await settle();
     const compact = document.querySelector<HTMLInputElement>('[aria-label="Compact playback bar"]')!;
-    expect(compact.checked).toBe(false);
+    expect(compact.checked).toBe(true);
+    expect(document.querySelector("footer.player")?.classList.contains("compact")).toBe(true);
     expect(compact.closest("label")?.textContent).toContain("Shrinks the bottom player.");
-    compact.checked = true;
+    compact.checked = false;
     compact.dispatchEvent(new Event("change", { bubbles: true }));
     await settle();
     const saved = mocks.call.mock.calls.filter(([command]) => command === "save_settings").slice(-1)[0]!;
-    expect((saved[1] as { settings: Settings }).settings.compactPlaybackBar).toBe(true);
-    expect(document.querySelector("footer.player")?.classList.contains("compact")).toBe(true);
+    expect((saved[1] as { settings: Settings }).settings.compactPlaybackBar).toBe(false);
+    expect(document.querySelector("footer.player")?.classList.contains("compact")).toBe(false);
   });
 
   it("defaults provider counts on for older settings and saves the appearance toggle", async () => {
@@ -8565,10 +8566,10 @@ describe("saved recording navigation", () => {
     const theme = [...document.querySelectorAll<HTMLLabelElement>("label")].find(label => label.textContent?.trim().startsWith("Theme"))!.querySelector("select")!;
     theme.value = "light"; theme.dispatchEvent(new Event("change", { bubbles: true })); await settle();
     const compact = document.querySelector<HTMLInputElement>('[aria-label="Compact playback bar"]')!;
-    compact.checked = true; compact.dispatchEvent(new Event("change", { bubbles: true })); await settle();
+    compact.checked = false; compact.dispatchEvent(new Event("change", { bubbles: true })); await settle();
     expect(mocks.call.mock.calls.filter(([command]) => command === "save_settings")).toHaveLength(1);
     releaseFirst?.(); await settle(); await settle();
-    expect(persisted).toMatchObject({ theme: "light", compactPlaybackBar: true, musicDirectory: "/saved/music" });
+    expect(persisted).toMatchObject({ theme: "light", compactPlaybackBar: false, musicDirectory: "/saved/music" });
   });
 
   it("opens the AcoustID connection from download settings", async () => {
