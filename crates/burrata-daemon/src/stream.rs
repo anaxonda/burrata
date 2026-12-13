@@ -644,11 +644,29 @@ async fn plan_uncached(
     let ctx = &service.ctx;
     let store = ctx.store.clone();
     let owned_id = id.to_owned();
-    let track = tokio::task::spawn_blocking(move || store.get_track(&owned_id))
-        .await
-        .map_err(|_| unavailable())?
-        .map_err(|_| unavailable())?
-        .ok_or_else(|| PlanError(error(StatusCode::NOT_FOUND, "NOT_FOUND", "No such track")))?;
+    // A radio station is not a catalog listing until a native play caches it;
+    // a browser signs `radio:<id>` directly, so rebuild it from the saved
+    // station list (the same track `play_radio_station` caches).
+    let track = tokio::task::spawn_blocking(move || {
+        if let Some(track) = store.get_track(&owned_id).map_err(|_| ())? {
+            return Ok(Some(track));
+        }
+        let Some(station_id) = owned_id.strip_prefix("radio:") else {
+            return Ok(None);
+        };
+        let stations =
+            burrata_providers::radio::get_radio_stations_saved(&store).map_err(|_| ())?;
+        Ok::<_, ()>(
+            stations
+                .iter()
+                .find(|station| station.id == station_id)
+                .map(burrata_service::support::radio_station_track),
+        )
+    })
+    .await
+    .map_err(|_| unavailable())?
+    .map_err(|_| unavailable())?
+    .ok_or_else(|| PlanError(error(StatusCode::NOT_FOUND, "NOT_FOUND", "No such track")))?;
     let mut track = track;
     if let Err(reason) = burrata_providers::chapter_hydration::hydrate_chapter_range(&mut track) {
         return Err(resolution_error(

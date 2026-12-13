@@ -4499,7 +4499,7 @@ pub async fn embed_lyrics(
                 asset: updated.clone(),
             },
         )?;
-        fs::rename(&temporary, &target).map_err(|e| e.to_string())?;
+        commit_staged_replacement(&temporary, &target, |from, to| fs::rename(from, to))?;
         #[cfg(unix)]
         File::open(target.parent().ok_or("Audio parent missing")?)
             .and_then(|f| f.sync_all())
@@ -4507,10 +4507,22 @@ pub async fn embed_lyrics(
         Ok(updated)
     }
     .await;
-    if result.is_err() {
-        let _ = fs::remove_file(&temporary);
-    }
+    // After a successful rename the temporary no longer exists; on any failure
+    // only the scratch copy is removed and the original is untouched.
+    let _ = fs::remove_file(&temporary);
     result
+}
+
+/// Make the staged copy durable, then replace `target` with one atomic rename.
+/// The original is never removed first: if the rename fails, `target` is exactly
+/// as it was and the caller deletes only the staged copy.
+fn commit_staged_replacement(
+    staged: &Path,
+    target: &Path,
+    rename: impl FnOnce(&Path, &Path) -> std::io::Result<()>,
+) -> Result<(), String> {
+    flush_staged_audio(staged).map_err(|e| format!("Cannot flush retagged audio: {e}"))?;
+    rename(staged, target).map_err(|e| format!("Cannot atomically replace retagged audio: {e}"))
 }
 
 pub use burrata_core::file_identity::hash_file;
@@ -5300,11 +5312,41 @@ async fn finalize_download_inner(
         let _ = fs::remove_file(&staged);
     }
     let asset = result?;
+    discard_published_source_copy(path, settings, job_id, &asset);
     if profile == "mp3" {
         set_finalize_diagnostic_stage(&mut failure_stage, "finalize_mp3_export");
         export_mp3(&asset, settings).await
     } else {
         Ok(asset)
+    }
+}
+
+/// A transferred `source.<ext>` staged under `.burrata-staging/<job>/` is only an
+/// input of finalize. Once the published copy exists with the recorded hash it is
+/// a pure duplicate, so remove it (best effort) instead of leaving two copies.
+fn discard_published_source_copy(
+    source: &Path,
+    settings: &Settings,
+    job_id: &str,
+    asset: &LocalAsset,
+) {
+    let Some(dir) = source.parent() else { return };
+    let owned = Path::new(&settings.music_directory)
+        .join(".burrata-staging")
+        .join(job_id);
+    let is_staged_source = dir == owned
+        && source
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.starts_with("source."));
+    if !is_staged_source || Path::new(&asset.path) == source {
+        return;
+    }
+    if !hash_file(Path::new(&asset.path)).is_ok_and(|h| h == asset.hash) {
+        return;
+    }
+    if fs::remove_file(source).is_ok() {
+        let _ = fs::remove_dir(dir);
     }
 }
 
@@ -5604,8 +5646,7 @@ pub async fn analyze_locked_asset(
             asset: updated.clone(),
         };
         write_retag_journal(&journal_directory, &journal)?;
-        fs::rename(&temporary, &target)
-            .map_err(|e| format!("Cannot atomically replace retagged audio: {e}"))?;
+        commit_staged_replacement(&temporary, &target, |from, to| fs::rename(from, to))?;
         #[cfg(unix)]
         File::open(parent)
             .and_then(|directory| directory.sync_all())
@@ -5734,9 +5775,12 @@ pub fn recover_retag_journals(settings: &Settings) -> Result<Vec<(String, LocalA
             fs::rename(temporary, target)
                 .map_err(|e| format!("Cannot recover atomic retag: {e}"))?;
             recovered.push((journal.id, journal.asset));
-        } else if target_hash.as_deref() == Some(journal.previous_hash.as_str())
-            && temporary_hash.is_none()
-        {
+        } else if target_hash.as_deref() == Some(journal.previous_hash.as_str()) {
+            // Crash before the rename: the original is intact. Drop the partial
+            // scratch copy (if any) and the journal instead of leaving both.
+            if temporary_hash.is_some() {
+                fs::remove_file(temporary).map_err(|e| e.to_string())?;
+            }
             fs::remove_file(entry.path()).map_err(|e| e.to_string())?;
         } else {
             return Err(format!(
@@ -6095,6 +6139,49 @@ pub async fn open_in_file_manager(path: &Path) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn failed_rename_keeps_original_and_staged_copy_is_removable() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("a.mp3");
+        let staged = dir.path().join(".burrata-retag-x.mp3");
+        fs::write(&target, b"original").unwrap();
+        fs::write(&staged, b"retagged").unwrap();
+        let error = commit_staged_replacement(&staged, &target, |_, _| {
+            Err(std::io::Error::other("injected rename failure"))
+        })
+        .unwrap_err();
+        assert!(error.contains("injected"));
+        assert_eq!(fs::read(&target).unwrap(), b"original");
+        fs::remove_file(&staged).unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"original");
+    }
+
+    #[test]
+    fn missing_staged_copy_fails_before_touching_original() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("a.mp3");
+        fs::write(&target, b"original").unwrap();
+        let mut renamed = false;
+        let result = commit_staged_replacement(&dir.path().join("gone.mp3"), &target, |_, _| {
+            renamed = true;
+            Ok(())
+        });
+        assert!(result.is_err() && !renamed);
+        assert_eq!(fs::read(&target).unwrap(), b"original");
+    }
+
+    #[test]
+    fn successful_commit_replaces_target_and_leaves_no_staged_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("a.mp3");
+        let staged = dir.path().join(".burrata-retag-x.mp3");
+        fs::write(&target, b"original").unwrap();
+        fs::write(&staged, b"retagged").unwrap();
+        commit_staged_replacement(&staged, &target, |f, t| fs::rename(f, t)).unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"retagged");
+        assert!(!staged.exists());
+    }
+
     #[test]
     fn streamhash_requires_one_sha256_audio_stream_in_both_formats() {
         let digest = "ad".repeat(32);

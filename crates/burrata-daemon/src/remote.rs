@@ -131,7 +131,10 @@ impl RemotePolicy {
         let tier_allows = if tier == Tier::Downloads {
             matches!(
                 spec.name.as_str(),
-                "download_on_server" | "list_download_operations" | "resolve_album_import"
+                "download_on_server"
+                    | "list_download_operations"
+                    | "resolve_album_import"
+                    | "find_server_candidates"
             )
         } else {
             match spec.scope {
@@ -237,6 +240,13 @@ struct Pending {
 /// Any read tool not named here is allowed, so new read tools need a decision:
 /// the `guest_policy` test pins the resulting allowed set.
 pub const GUEST_DENIED_READ: &[&str] = &[
+    "browse_jellyfin",
+    "get_jellyfin_status",
+    "get_jellyfin_track_artwork",
+    "get_subsonic_status",
+    "get_subsonic_track_artwork",
+    "browse_subsonic",
+    "preview_orphaned_retag_temps",
     "preview_import_tracks",
     "load_browser_import",
     "check_downloads_page",
@@ -273,6 +283,7 @@ pub const GUEST_DENIED_READ: &[&str] = &[
     "estimate_backup",
     "explain_playback_failure",
     "find_download_candidates",
+    "find_server_candidates",
     "get_acquisition_preferences",
     "get_artist_overrides",
     "get_automation_audit",

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { downloadLink as link, linkedPhase, linkCall } from "./lib/download-link.svelte";
+  import { downloadLink as link, linkedPhase, linkedSteps, linkCall } from "./lib/download-link.svelte";
   import { PHASE_LABELS } from "./lib/server-download-phase";
   import type { Track } from "./lib/types";
   let { play }: { play?: (track: Track) => void } = $props();
@@ -24,6 +24,7 @@
       {@const phase = linkedPhase(op, matches.length)}
       <article>
         <strong>{op.name}</strong> · <span role="status">{PHASE_LABELS[phase]}</span>
+        <ol class="steps" aria-label="Download steps">{#each linkedSteps(phase) as step (step.label)}<li data-state={step.state}>{step.label}</li>{/each}</ol>
         {#if phase === "downloading"}
           <progress max={op.counts.requested * 100} value={op.tracks.reduce((n,t) => n + (t.job?.progress ?? 0), 0)}></progress>
         {/if}
@@ -53,4 +54,10 @@
   article { margin: 8px 0; font-size: 13px; }
   small, progress { display: block; margin-top: 4px; }
   p { color: var(--muted); margin: 4px 0; }
+  .steps { display: flex; flex-wrap: wrap; gap: 4px 10px; margin: 4px 0; padding: 0; list-style: none; font-size: 11px; color: var(--muted); }
+  .steps li::before { content: "○ "; }
+  .steps li[data-state="done"]::before { content: "✓ "; color: var(--accent); }
+  .steps li[data-state="current"] { color: var(--text); font-weight: 650; }
+  .steps li[data-state="current"]::before { content: "● "; color: var(--accent); }
+  .steps li[data-state="failed"] { color: var(--danger, #f99b82); }
 </style>

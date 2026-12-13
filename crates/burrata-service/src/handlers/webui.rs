@@ -459,6 +459,11 @@ pub(super) fn call<'a>(
                     }
                     _ => None,
                 };
+                if sort_pending || (pending && args.offset == 0) {
+                    if let Some(backfill) = ctx.library_backfill.as_ref() {
+                        backfill.request_sort_availability();
+                    }
+                }
                 let mut sort_availability = to_json(sort_availability)?;
                 strip_file_fields_for(ctx.caller, &mut sort_availability);
                 Ok(json!({
@@ -768,7 +773,9 @@ pub(super) fn call<'a>(
             "get_connections" => safe_json(ctx, ctx.connections.status().map_err(failed)?),
             "get_playback_snapshot" => {
                 let mut snapshot = native(ctx)?.snapshot();
-                strip_native_playback_fields(&mut snapshot);
+                if !ctx.caller.shows_host_paths() {
+                    strip_native_playback_fields(&mut snapshot);
+                }
                 Ok(snapshot)
             }
             "get_live_playback_estimates" => to_json(

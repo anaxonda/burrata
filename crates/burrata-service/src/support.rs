@@ -206,6 +206,9 @@ pub const DISCOVERY_SOURCE_IDS: &[&str] = &[
     "soulseek",
     "monochrome",
     "spotify",
+    "jellyfin",
+    "subsonic",
+    "navidrome",
 ];
 
 pub fn validate_discovery_sources(sources: &[String]) -> Result<(), CommandError> {

@@ -24,6 +24,8 @@ fn write_ui(dir: &Path) {
     std::fs::write(dir.join("assets/app-abc123.js"), "console.log(1)").unwrap();
     std::fs::write(dir.join("assets/app.css"), "body{}").unwrap();
     std::fs::write(dir.join("assets/logo.svg"), "<svg/>").unwrap();
+    std::fs::write(dir.join("manifest.webmanifest"), "{\"name\":\"Burrata\"}").unwrap();
+    std::fs::write(dir.join("icon-192.png"), [0x89, b'P', b'N', b'G']).unwrap();
 }
 
 async fn web(with_ui: bool, remote_manage: bool) -> Web {
@@ -167,8 +169,12 @@ async fn serves_the_ui_with_mime_types_csp_and_spa_fallback() {
     for (path, mime) in [
         ("/assets/app.css", "text/css; charset=utf-8"),
         ("/assets/logo.svg", "image/svg+xml"),
+        // Installable web app: served without a session, so guest and party pages can install too.
+        ("/manifest.webmanifest", "application/manifest+json"),
+        ("/icon-192.png", "image/png"),
     ] {
         let response = w.req(Method::GET, path).send().await.unwrap();
+        assert_eq!(response.status(), 200, "{path}");
         assert_eq!(response.headers()[header::CONTENT_TYPE], mime, "{path}");
     }
     let head = w.req(Method::HEAD, "/assets/app.css").send().await.unwrap();

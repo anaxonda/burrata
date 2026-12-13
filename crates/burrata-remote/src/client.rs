@@ -4,11 +4,29 @@ use crate::{pairing::normalize_address, pin::Fingerprint};
 use burrata_core::api_version::{self, ClientInfo, Compatibility, ServerInfo};
 use bytes::Bytes;
 use serde_json::{json, Value};
-use std::time::Duration;
+use std::{
+    sync::atomic::{AtomicU64, Ordering},
+    time::Duration,
+};
 
 const MAX_BODY: usize = 16 * 1024 * 1024;
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
-const CALL_TIMEOUT: Duration = Duration::from_secs(60);
+static CONNECT_TIMEOUT_MS: AtomicU64 = AtomicU64::new(8_000);
+static CALL_TIMEOUT_MS: AtomicU64 = AtomicU64::new(60_000);
+
+/// Lengthen the connect and call timeouts for this process: a test host running debug builds
+/// under load (three concurrent 12,000-entry syncs) needs more than a phone on a network does.
+pub fn set_timeouts(connect: Duration, call: Duration) {
+    CONNECT_TIMEOUT_MS.store(connect.as_millis() as u64, Ordering::Relaxed);
+    CALL_TIMEOUT_MS.store(call.as_millis() as u64, Ordering::Relaxed);
+}
+
+fn connect_timeout() -> Duration {
+    Duration::from_millis(CONNECT_TIMEOUT_MS.load(Ordering::Relaxed))
+}
+
+fn call_timeout() -> Duration {
+    Duration::from_millis(CALL_TIMEOUT_MS.load(Ordering::Relaxed))
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RemoteError {
@@ -107,6 +125,8 @@ pub struct RemoteClient {
     token: String,
     client: ClientInfo,
     server: std::sync::Mutex<Option<ServerInfo>>,
+    /// Overrides the process-wide call timeout for this client (a sync batch may queue behind another).
+    call_timeout: Option<Duration>,
 }
 
 static APP_INFO: std::sync::OnceLock<ClientInfo> = std::sync::OnceLock::new();
@@ -229,7 +249,7 @@ fn build(
 ) -> Result<(reqwest::Client, String), RemoteError> {
     let base = normalize_address(address).map_err(RemoteError::Invalid)?;
     let mut builder = reqwest::Client::builder()
-        .connect_timeout(CONNECT_TIMEOUT)
+        .connect_timeout(connect_timeout())
         // The token must never travel through a system proxy or a redirect.
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none());
@@ -258,7 +278,14 @@ impl RemoteClient {
             token: connection.token.clone(),
             client: default_client_info(),
             server: std::sync::Mutex::new(None),
+            call_timeout: None,
         })
+    }
+
+    /// Allow each call of this client this long instead of the default.
+    pub fn with_call_timeout(mut self, timeout: Duration) -> Self {
+        self.call_timeout = Some(timeout);
+        self
     }
 
     /// Identify the embedding app (its version and build) to the server.
@@ -318,7 +345,7 @@ impl RemoteClient {
         }
         let response = http
             .post(format!("{base}/v1/pair/device"))
-            .timeout(CALL_TIMEOUT)
+            .timeout(call_timeout())
             .header(
                 api_version::CLIENT_HEADER,
                 default_client_info().header_value(),
@@ -391,7 +418,9 @@ impl RemoteClient {
         target: &str,
         body: Option<Vec<u8>>,
     ) -> Result<Fetched, RemoteError> {
-        let mut request = self.builder(method, target)?.timeout(CALL_TIMEOUT);
+        let mut request = self
+            .builder(method, target)?
+            .timeout(self.call_timeout.unwrap_or_else(call_timeout));
         if let Some(body) = body {
             request = request
                 .header(reqwest::header::CONTENT_TYPE, "application/json")

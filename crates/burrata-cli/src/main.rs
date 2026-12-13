@@ -987,7 +987,7 @@ data commands (read-only):
           [--min-duration S] [--max-duration S]
   radio | radio search <q> [--country C] [--tag T] | radio info <id>
   sync status | sync pair <address> [code] [--fingerprint SHA256:..] | sync start <device> [--categories library,history,settings,connections] [--dry-run] | sync accept|decline [device] | sync confirm <device> [code] | sync approve <device-id-or-fingerprint> | sync allow-hub <hub> <provider>... | sync forget-removal <device> | sync now | sync stop <device> | sync remove <device> | sync restore <kind> <key> | sync use-connections <provider>...
-  download --on-server [--album|--playlist] ID...  use the desktop download link
+  download --on-server [--source S] [--album|--playlist] ID...  use the desktop download link (S: best, slskd, youtube, bandcamp, soundcloud, monochrome)
   downloads [--on-server]     download jobs or linked operations
   settings get [key]          app settings (host paths hidden), or one setting
   note list [TEXT] [--kind artist|album|track|playlist|playlist_entry]   (also: notes)
@@ -2327,12 +2327,15 @@ fn parse_roots(rest: &[String]) -> Result<Action, String> {
 /// relocate|undo-relocate|remove-missing-downloads` (mutating, `--dry-run`).
 fn parse_files(rest: &[String]) -> Result<Action, String> {
     let (verb, tail) = rest.split_first().ok_or(
-        "files needs check, locate, forget, relocate-preview, relocate, undo-relocate, undo-info or remove-missing-downloads",
+        "files needs check, leftovers, remove-leftovers, locate, forget, relocate-preview, relocate, undo-relocate, undo-info or remove-missing-downloads",
     )?;
-    let o = parse_opts(tail, &[], &["--dry-run"])?;
+    let o = parse_opts(tail, &[], &["--dry-run", "--include-unmatched"])?;
     let mut m = Map::new();
     if o.has("--dry-run") {
         m.insert("dryRun".into(), json!(true));
+    }
+    if o.has("--include-unmatched") {
+        m.insert("includeUnmatched".into(), json!(true));
     }
     let need = |n: usize, usage: &str| -> Result<(), String> {
         if o.pos.len() == n {
@@ -2361,6 +2364,24 @@ fn parse_files(rest: &[String]) -> Result<Action, String> {
                 true,
                 None,
             ))
+        }
+        "leftovers" => {
+            need(0, "")?;
+            let mut q = Map::new();
+            if o.has("--include-unmatched") {
+                q.insert("includeUnmatched".into(), json!(true));
+            }
+            Ok(query(
+                "preview_orphaned_retag_temps",
+                q,
+                Shape::Record,
+                true,
+                None,
+            ))
+        }
+        "remove-leftovers" => {
+            need(0, "")?;
+            Ok(mutating("remove_orphaned_retag_temps", Value::Object(m)))
         }
         "undo-info" => {
             need(0, "")?;
@@ -2860,7 +2881,11 @@ fn parse_command(cmd: &str, rest: &[String], g: &Globals) -> Result<Action, Stri
             query("get_playlist", m, Shape::Tracks, true, None)
         }
         "download" => {
-            let opts = parse_opts(rest, &[], &["--on-server", "--album", "--playlist"])?;
+            let opts = parse_opts(
+                rest,
+                &["--source"],
+                &["--on-server", "--album", "--playlist"],
+            )?;
             let album = opts.has("--album");
             let playlist = opts.has("--playlist");
             if !opts.has("--on-server")
@@ -2869,13 +2894,16 @@ fn parse_command(cmd: &str, rest: &[String], g: &Globals) -> Result<Action, Stri
                 || (!album && opts.pos.len() != 1)
                 || opts.pos.len() > 500
             {
-                return Err("usage: download --on-server [--album|--playlist] ID...".into());
+                return Err("usage: download --on-server [--source best|slskd|youtube|bandcamp|soundcloud|monochrome] [--album|--playlist] ID...".into());
             }
-            let args = if playlist {
+            let mut args = if playlist {
                 json!({"playlistId":opts.pos[0]})
             } else {
                 json!({"kind":if album{"album"}else{"track"},"trackIds":opts.pos})
             };
+            if let Some(source) = opts.val("--source") {
+                args["sourceProvider"] = json!(source);
+            }
             mutating("download_on_server", args)
         }
         "downloads" if rest == ["--on-server"] => query(
@@ -3312,7 +3340,9 @@ const PURE_READ_TOOLS: &[&str] = &[
     "analysis_status",
     "assess_download_source",
     "browse_directory",
+    "browse_jellyfin",
     "browse_remote_artist_tracks",
+    "browse_subsonic",
     "browse_youtube_channel_videos",
     "cached_spotify_artist_ref",
     "cancel_slskd_search",
@@ -3320,6 +3350,7 @@ const PURE_READ_TOOLS: &[&str] = &[
     "catalog_search_verified_playback_links",
     "check_dependencies",
     "check_library_files",
+    "preview_orphaned_retag_temps",
     "check_youtube_support_update",
     "count_assets",
     "diagnose_youtube_support",
@@ -3328,6 +3359,7 @@ const PURE_READ_TOOLS: &[&str] = &[
     "explain_playback_failure",
     "filter_owned_for_download",
     "find_download_candidates",
+    "find_server_candidates",
     "get_acquisition_preferences",
     "get_app_status",
     "get_artist_artwork",
@@ -3351,6 +3383,8 @@ const PURE_READ_TOOLS: &[&str] = &[
     "get_download_operation",
     "get_history_mirror_options",
     "get_library_entity",
+    "get_jellyfin_status",
+    "get_jellyfin_track_artwork",
     "get_library_track_membership",
     "get_lidarr_status",
     "get_live_bpm",
@@ -3380,6 +3414,8 @@ const PURE_READ_TOOLS: &[&str] = &[
     "get_radio_song_track",
     "get_release_editions",
     "get_release_setup",
+    "get_subsonic_status",
+    "get_subsonic_track_artwork",
     "get_cached_stream_analysis",
     "get_cached_stream_media_analysis",
     "find_soulseek_album_candidates",
@@ -4423,6 +4459,11 @@ mod tests {
         let call = call_of(&["download", "--on-server", "t"]);
         assert_eq!(call.tool, "download_on_server");
         assert_eq!(call.args, json!({"kind":"track","trackIds":["t"]}));
+        assert_eq!(
+            call_of(&["download", "--on-server", "--source", "youtube", "t"]).args
+                ["sourceProvider"],
+            "youtube"
+        );
         assert_eq!(
             call_of(&["download", "--on-server", "--playlist", "p"]).args["playlistId"],
             "p"

@@ -61,6 +61,10 @@ pub struct ServiceCtx {
     pub playback_frontend: Option<Arc<dyn crate::PlaybackFrontend>>,
     /// The desktop app's live-playback checks; only its own in-process context has one.
     pub local_guard: Option<Arc<dyn crate::LocalPlaybackGuard>>,
+    /// Connected Subsonic/Jellyfin servers; absent on hosts without a media-server session.
+    pub server_library: Option<Arc<dyn crate::ServerLibraryHost>>,
+    /// App-run background library work (sort-availability backfill).
+    pub library_backfill: Option<Arc<dyn crate::LibraryBackfillHost>>,
 }
 
 impl ServiceCtx {

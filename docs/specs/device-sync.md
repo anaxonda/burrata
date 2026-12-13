@@ -49,6 +49,7 @@ never used.
 | `history` | play history | category and kind slot exist; the adapter is *not yet* built (history lives in the engine crate) |
 | `settings` | shared settings | only the allow-list `SYNCED_SETTING_KEYS`; never audio device, paths, window, tab bar, secrets |
 | `connections` | sealed connection secrets | section 7; YouTube is never included |
+| `sources` | confirmed source matches of saved provider tracks (the verified playback source cache: recording, fingerprint, provider, provider id, permanent URL, expiry, match evidence) | advisory: the receiving device re-checks the evidence before it plays from a source; the evidence keeps only its known fields (no secrets, no file paths); an expired match or one for a track the receiver does not have is not applied (kept and retried when the track arrives) |
 
 A link carries the **intersection** of what both owners kept on: the requester proposes, the accepting
 device may narrow (`accept` with `categories`). A device never receives categories it switched off,

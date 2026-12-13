@@ -55,6 +55,18 @@ const visibleTrack = (a: Args): Args => ({ visibleTrack: a.visibleTrack ? pickKe
 
 /** UI commands that are also registry tools taking and returning the UI's shapes. */
 export const PARITY_EXACT_TOOLS = [
+  "get_jellyfin_status",
+  "connect_jellyfin",
+  "disconnect_jellyfin",
+  "set_jellyfin_preferences",
+  "get_subsonic_status",
+  "connect_subsonic",
+  "disconnect_subsonic",
+  "set_subsonic_preferences",
+  "browse_jellyfin",
+  "browse_subsonic",
+  "refresh_jellyfin",
+  "refresh_subsonic",
   "youtube_upload_dates",
   "match_artist_playback_sources",
   "list_artist_local_assets_page",
@@ -142,6 +154,8 @@ export const PARITY_EXACT_TOOLS = [
   "list_radio_playlist_targets",
   "list_track_files",
   "locate_missing_track_file",
+  "preview_orphaned_retag_temps",
+  "remove_orphaned_retag_temps",
   "notes_album_summaries",
   "place_imported_playlist_items",
   "preview_collection_import",
@@ -324,6 +338,8 @@ export const PARITY_COMMAND_TOOLS: Readonly<Record<string, ToolMapping>> = Objec
   // --- backups (owner): the folder picker and restore stay on the desktop ---
   // The app's own `{options}` form; the server saves to its default backup folder (the picker is desktop-only).
   // The server downloads to the server; a host that auto-waits for Soulseek answers a watch, not a job.
+  get_jellyfin_track_artwork: resultOnly("get_jellyfin_track_artwork", field("artwork")),
+  get_subsonic_track_artwork: resultOnly("get_subsonic_track_artwork", field("artwork")),
   enqueue_download: resultOnly("enqueue_download", field("job")),
   apply_collection_import: exact("apply_collection_import"),
   update_track: resultOnly("update_track", field("track")),
@@ -395,7 +411,6 @@ export const DESKTOP_ONLY_BY_REASON: Readonly<Record<string, readonly string[]>>
     "automation_search_controls_complete", "automation_search_ui_complete", "automation_ui_navigation_complete",
     "get_automation_status", "set_automation_frontend_ready", "set_automation_permissions",
   ],
-  "local desktop Jellyfin catalog for linked downloads": ["browse_jellyfin", "refresh_jellyfin"],
   "desktop remote mode plumbing (a browser is already a remote client)": [
     "remote_audio_control", "remote_audio_load", "remote_audio_preload", "remote_events_close", "remote_events_open",
     "remote_download", "remote_forget", "remote_http", "remote_pair", "remote_parse_pairing", "remote_probe_fingerprint",

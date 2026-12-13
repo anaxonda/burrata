@@ -296,7 +296,23 @@ impl Registry {
         outcome
     }
 
+    /// Every error leaving a call has the call's secret arguments scrubbed from its text.
     async fn dispatch_inner(
+        &self,
+        handler: &dyn Handler,
+        idempotency: &IdempotencyCache,
+        request: Request,
+    ) -> Result<Value, CommandError> {
+        let secrets = self
+            .lookup(&request.name)
+            .map(|spec| crate::secrets::secret_values(&spec.input_schema, &request.arguments))
+            .unwrap_or_default();
+        self.dispatch_checked(handler, idempotency, request)
+            .await
+            .map_err(|error| crate::secrets::scrub_error(error, &secrets))
+    }
+
+    async fn dispatch_checked(
         &self,
         handler: &dyn Handler,
         idempotency: &IdempotencyCache,
@@ -590,6 +606,7 @@ mod tests {
                 "save_managed_slskd_download_settings",
                 "start_organize_downloads",
                 "save_library_connectors",
+                "remove_orphaned_retag_temps",
                 "locate_missing_track_file",
                 "remove_missing_track_file_record",
                 "delete_track_file",

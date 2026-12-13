@@ -27,56 +27,12 @@ use std::{
 use tauri::Manager;
 use tokio::sync::watch;
 
-/// Subsonic and Jellyfin share one service type, so each is registered under
-/// its own wrapper.
-pub(crate) struct SubsonicService(pub(crate) Arc<crate::subsonic::Service>);
-pub(crate) struct JellyfinService(pub(crate) Arc<crate::subsonic::Service>);
-
-pub(crate) fn media_server_service(
-    acquisition: &AcquisitionManager,
-    provider: &str,
-) -> Option<Arc<crate::subsonic::Service>> {
-    match provider {
-        "subsonic" => acquisition
-            .app_service::<SubsonicService>()
-            .map(|service| service.0.clone()),
-        "jellyfin" => acquisition
-            .app_service::<JellyfinService>()
-            .map(|service| service.0.clone()),
-        _ => None,
-    }
-}
+pub(crate) use burrata_service::media_server::media_server_service;
 
 pub(crate) fn monochrome_playback_service(
     acquisition: &AcquisitionManager,
 ) -> Option<Arc<crate::monochrome_playback::MonochromePlaybackService>> {
     acquisition.app_service::<crate::monochrome_playback::MonochromePlaybackService>()
-}
-
-#[async_trait]
-impl MediaServerPlayback for crate::subsonic::Service {
-    async fn open_lease(
-        &self,
-        input: &str,
-        range: Option<&str>,
-    ) -> Result<reqwest::Response, String> {
-        self.open_resolved_lease(input, range).await
-    }
-
-    fn pin_lease(&self, input: &str) -> Option<Box<dyn std::any::Any + Send + Sync>> {
-        self.pin_resolved_lease(input)
-    }
-
-    fn fallback_track(&self, track: &Track) -> Option<Track> {
-        crate::subsonic::Service::fallback_track(self, track)
-    }
-    async fn resolve(
-        &self,
-        track: &Track,
-        settings: &crate::models::Settings,
-    ) -> Result<crate::playback_sources::ResolvedSource, String> {
-        crate::subsonic::Service::resolve(self, track, settings).await
-    }
 }
 
 /// The playback resolver's app-side environment (see `PlaybackSourcesHost`).

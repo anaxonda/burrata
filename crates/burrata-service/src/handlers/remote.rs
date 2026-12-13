@@ -564,7 +564,7 @@ pub(super) fn call<'a>(
                     .set_preferred_track_file(&track_id, &asset_id)
                     .map_err(CommandError::failed)?;
                 ctx.notify_library();
-                serde_json::to_value(track).map_err(|e| CommandError::failed(e.to_string()))?
+                crate::tracks::track_for(ctx.caller, track)
             }
             "import_remote_playlists" => {
                 let service = remote_service(ctx)?;

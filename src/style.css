@@ -2757,3 +2757,8 @@ input[type="checkbox"].setting-switch:focus-visible { outline:2px solid var(--ac
 .settings .settings-advanced-body > .settings-card { margin:12px 0 0; padding:10px 0 0; border:0; border-top:1px solid var(--line); border-radius:0; background:transparent; }
 .settings .settings-advanced-body > .settings-card > h2 { font-size:13px; }
 .settings .media-server-settings { display:grid; gap:10px; }
+
+/* Installed from the home screen: no pull-to-refresh bounce over the player. */
+@media (display-mode: standalone) {
+  html, body { overscroll-behavior: none; }
+}

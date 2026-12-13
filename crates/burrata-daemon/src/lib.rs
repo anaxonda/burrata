@@ -93,6 +93,8 @@ pub struct DaemonConfig {
     /// Let the owner switch the LAN listener on and off at runtime (`set_network_share`),
     /// as the Android app does. Off by default; `listen`/`allow_network` stay the static route.
     pub share_toggle: bool,
+    /// Connected Subsonic/Jellyfin sessions, when the host owns them (the desktop app does).
+    pub server_library: Option<Arc<dyn burrata_service::ServerLibraryHost>>,
     /// Offer this machine's speakers to clients as an output target
     /// (`--no-speakers`, config `speakers: false` turn it off). Needs
     /// `start_playback` and an audio output device. Turning it off also
@@ -151,6 +153,7 @@ impl DaemonConfig {
             youtube_support_host: None,
             storage_exporter: None,
             share_toggle: false,
+            server_library: None,
             speakers: true,
             web_ui: None,
             chain: chain::ChainConfig::default(),
@@ -401,6 +404,7 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         ));
     }
     config.chain.validate()?;
+    burrata_service::handlers::register_task_context(&party::CALLER_CONTEXT);
     stream::set_direct_youtube_streams(config.direct_youtube_streams);
     let data_dir = config.data_dir.clone();
     std::fs::create_dir_all(&data_dir)
@@ -628,6 +632,21 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
     let directory_browser = Arc::new(burrata_providers::directory_browser::DirectoryBrowser::new(
         store.clone(),
     ));
+    let media_secrets: Arc<dyn burrata_service::media_server::ServerSecrets> = Arc::new(
+        burrata_service::media_server::StoreSecrets(credentials.clone()),
+    );
+    let subsonic = burrata_service::media_server::Service::new(
+        store.clone(),
+        &data_dir,
+        media_secrets.clone(),
+    );
+    let jellyfin = burrata_service::media_server::Service::new_for(
+        store.clone(),
+        &data_dir,
+        burrata_service::media_server::Protocol::Jellyfin,
+        media_secrets,
+    );
+    burrata_service::media_server::register_with(&acquisition, &subsonic, &jellyfin);
     let device_sync = burrata_service::device_sync::DeviceSyncService::new(
         store.clone(),
         Arc::new(sync_peers::StoredPeerDirectory::new(
@@ -639,7 +658,12 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
             burrata_service::device_sync::connections::BuiltinConnections {
                 store: store.clone(),
                 manager: connections.clone(),
-                sign_ins: None,
+                sign_ins: Some(Arc::new(
+                    burrata_service::media_server::MediaServerSignIns {
+                        subsonic: subsonic.clone(),
+                        jellyfin: jellyfin.clone(),
+                    },
+                )),
             },
         ),
         config.sync_name.clone().unwrap_or_else(|| {
@@ -651,6 +675,14 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         history.clone(),
     )));
     let sync_task = device_sync.spawn();
+    let server_library: Option<Arc<dyn burrata_service::ServerLibraryHost>> =
+        config.server_library.clone().or_else(|| {
+            Some(Arc::new(burrata_service::media_server::MediaServers {
+                store: store.clone(),
+                subsonic: subsonic.clone(),
+                jellyfin: jellyfin.clone(),
+            }))
+        });
     let ctx = ServiceCtx {
         caller: Default::default(),
         store,
@@ -693,6 +725,8 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         playback,
         playback_frontend,
         local_guard: None,
+        server_library,
+        library_backfill: None,
         device_sync: Some(device_sync.clone()),
     };
     // Remote management enabled on the server (daemon.json `remoteManage` or
@@ -765,7 +799,11 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         Some(loopback_tokens),
         false,
     ))
-    .layer(axum::middleware::from_fn(version::negotiate));
+    .layer(axum::middleware::from_fn(version::negotiate))
+    // The loopback audio relay the playback engine reads Subsonic and Jellyfin streams through
+    // (lease tokens in the path; no other client is told the address).
+    .merge(subsonic.router())
+    .merge(jellyfin.router());
 
     // Loopback listener: plain HTTP for the discovery files and the local CLI.
     // With a network listen it binds its own ephemeral port; the configured
@@ -779,6 +817,8 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         .await
         .map_err(|error| format!("cannot listen on {local_bind}: {error}"))?;
     let addr = listener.local_addr().map_err(|error| error.to_string())?;
+    subsonic.set_base_url(format!("http://{addr}"));
+    jellyfin.set_base_url(format!("http://{addr}"));
     let app = web::guard_host(app, addr, None);
     let (shutdown, mut stop) = watch::channel(false);
 

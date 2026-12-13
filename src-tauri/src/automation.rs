@@ -1454,7 +1454,123 @@ impl From<burrata_service::CommandError> for ToolError {
     }
 }
 
+impl burrata_service::LibraryBackfillHost for AutomationService {
+    fn request_sort_availability(&self) {
+        self.state_with(|state| state.sort_availability_backfill.request());
+    }
+}
+
+impl AutomationService {
+    /// The shared media-server host over the app's Subsonic and Jellyfin sessions.
+    fn media_servers(&self) -> Option<burrata_service::media_server::MediaServers> {
+        self.state_with(|state| burrata_service::media_server::MediaServers {
+            store: state.store.clone(),
+            subsonic: state.subsonic.clone(),
+            jellyfin: state.jellyfin.clone(),
+        })
+    }
+}
+
+const SERVERS_NOT_READY: &str = "The app is not ready";
+
+impl burrata_service::ServerLibraryHost for AutomationService {
+    fn browse(
+        &self,
+        provider: &str,
+        query: &str,
+        offset: usize,
+        limit: usize,
+        scope: Option<Value>,
+    ) -> Result<Value, String> {
+        self.media_servers()
+            .ok_or(SERVERS_NOT_READY)?
+            .browse(provider, query, offset, limit, scope)
+    }
+
+    fn refresh<'a>(
+        &'a self,
+        provider: &'a str,
+    ) -> burrata_service::BoxFuture<'a, Result<Value, String>> {
+        Box::pin(async move {
+            self.media_servers()
+                .ok_or(SERVERS_NOT_READY)?
+                .refresh(provider)
+                .await
+        })
+    }
+
+    fn status<'a>(
+        &'a self,
+        provider: &'a str,
+    ) -> burrata_service::BoxFuture<'a, Result<Value, String>> {
+        Box::pin(async move {
+            self.media_servers()
+                .ok_or(SERVERS_NOT_READY)?
+                .status(provider)
+                .await
+        })
+    }
+
+    fn connect<'a>(
+        &'a self,
+        provider: &'a str,
+        endpoint: &'a str,
+        username: &'a str,
+        password: String,
+    ) -> burrata_service::BoxFuture<'a, Result<Value, String>> {
+        Box::pin(async move {
+            self.media_servers()
+                .ok_or(SERVERS_NOT_READY)?
+                .connect(provider, endpoint, username, password)
+                .await
+        })
+    }
+
+    fn disconnect<'a>(
+        &'a self,
+        provider: &'a str,
+    ) -> burrata_service::BoxFuture<'a, Result<Value, String>> {
+        Box::pin(async move {
+            self.media_servers()
+                .ok_or(SERVERS_NOT_READY)?
+                .disconnect(provider)
+                .await
+        })
+    }
+
+    fn preferences<'a>(
+        &'a self,
+        provider: &'a str,
+        visible: bool,
+        allow_fallback: bool,
+    ) -> burrata_service::BoxFuture<'a, Result<Value, String>> {
+        Box::pin(async move {
+            self.media_servers()
+                .ok_or(SERVERS_NOT_READY)?
+                .preferences(provider, visible, allow_fallback)
+                .await
+        })
+    }
+
+    fn track_artwork<'a>(
+        &'a self,
+        provider: &'a str,
+        track_id: &'a str,
+    ) -> burrata_service::BoxFuture<'a, Result<Option<String>, String>> {
+        Box::pin(async move {
+            self.media_servers()
+                .ok_or(SERVERS_NOT_READY)?
+                .track_artwork(provider, track_id)
+                .await
+        })
+    }
+}
+
 impl burrata_service::LocalPlaybackGuard for AutomationService {
+    fn playback_tracking_snapshot(&self) -> Value {
+        AutomationService::playback_tracking_snapshot(self)
+    }
+
     fn lyrics_snapshot(&self) -> Value {
         self.state_with(|state| crate::current_lyrics_snapshot(state))
             .unwrap_or_else(|| serde_json::json!({}))
@@ -4592,6 +4708,14 @@ impl AutomationService {
                 .map(|service| service as Arc<dyn burrata_service::PlaybackFrontend>),
             device_sync: self.device_sync.get().cloned(),
             local_guard: None,
+            server_library: self
+                .this
+                .upgrade()
+                .map(|service| service as Arc<dyn burrata_service::ServerLibraryHost>),
+            library_backfill: self
+                .this
+                .upgrade()
+                .map(|service| service as Arc<dyn burrata_service::LibraryBackfillHost>),
         }
     }
 
@@ -5992,6 +6116,26 @@ impl AutomationService {
     /// is not saved is read from the Spotify catalog (honouring the shared
     /// rate-limit gate) and played unsaved, like Spotify artist and album
     /// pages in the UI do.
+    /// A Jellyfin or Subsonic id from the connected server's catalog that was never saved:
+    /// read from the cached snapshot or the server, and saved so playback can find it again.
+    async fn server_catalog_track(&self, id: &str) -> Result<Option<Track>, ToolError> {
+        let service = if id.starts_with("jellyfin:") {
+            self.state_with(|state| state.jellyfin.clone())
+        } else if id.starts_with("subsonic:") {
+            self.state_with(|state| state.subsonic.clone())
+        } else {
+            return Ok(None);
+        };
+        let Some(service) = service else {
+            return Ok(None);
+        };
+        let track = service.catalog_track(id).await.map_err(ToolError::failed)?;
+        if let Some(track) = &track {
+            self.store.cache_track(track).map_err(ToolError::failed)?;
+        }
+        Ok(track)
+    }
+
     async fn playback_tracks(&self, ids: &[String]) -> Result<Vec<Track>, ToolError> {
         if ids.len() > 500 {
             return Err(ToolError::bad("At most 500 tracks can be requested"));
@@ -6000,6 +6144,10 @@ impl AutomationService {
         let mut remote_lookups = 0usize;
         for id in ids {
             if let Some(track) = self.store.get_track(id).map_err(ToolError::failed)? {
+                tracks.push(track);
+                continue;
+            }
+            if let Some(track) = self.server_catalog_track(id).await? {
                 tracks.push(track);
                 continue;
             }

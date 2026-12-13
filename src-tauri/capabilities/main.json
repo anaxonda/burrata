@@ -362,6 +362,8 @@
     "allow-list-track-files",
     "allow-list-track-info-files",
     "allow-locate-missing-track-file",
+    "allow-preview-orphaned-retag-temps",
+    "allow-remove-orphaned-retag-temps",
     "allow-remove-missing-track-file-record",
     "allow-set-preferred-track-file",
     "allow-remote-playlist-connection-status",
