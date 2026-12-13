@@ -65,7 +65,6 @@ pub use burrata_providers::import_metadata;
 pub mod install_integration;
 pub(crate) use burrata_providers::isrc_crosswalk;
 pub use burrata_providers::jellyfin_client;
-mod legacy_chapter_playlist;
 mod legacy_discogs_credit;
 pub use burrata_providers::library_files;
 pub use burrata_providers::lidarr_metadata;
@@ -1589,13 +1588,13 @@ async fn save_connections(
 async fn import_onetagger_discogs(
     state: State<'_, AppState>,
     session_only: Option<bool>,
-) -> Result<connections::ConnectionStatus> {
-    let manager = state.connections.clone();
-    tokio::task::spawn_blocking(move || {
-        connections::import_onetagger_discogs(&manager, session_only.unwrap_or(false))
-    })
+) -> Result<serde_json::Value> {
+    service_tool(
+        &state,
+        "import_onetagger_discogs",
+        serde_json::json!({"sessionOnly": session_only}),
+    )
     .await
-    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -1669,42 +1668,32 @@ async fn start_directory_browser_sort_availability(
     query: Option<String>,
     duration_min: Option<f64>,
     duration_max: Option<f64>,
-) -> Result<directory_browser::DirectorySortAvailabilityJob> {
-    let manager = state.directory_browser.clone();
-    tauri::async_runtime::spawn(async move {
-        manager.start_sort_availability(
-            &root_id,
-            &relative_path,
-            directory_browser::DirectoryBrowseOptions {
-                query,
-                duration_min,
-                duration_max,
-                ..Default::default()
-            },
-        )
-    })
-    .await
-    .map_err(|error| error.to_string())?
+) -> Result<serde_json::Value> {
+    service_tool(&state, "start_directory_sort_availability", serde_json::json!({"rootId": root_id, "relativePath": relative_path, "query": query, "durationMin": duration_min, "durationMax": duration_max})).await
 }
 #[tauri::command]
 async fn get_directory_browser_sort_availability(
     state: State<'_, AppState>,
     job_id: String,
-) -> Result<directory_browser::DirectorySortAvailabilityJob> {
-    let manager = state.directory_browser.clone();
-    tokio::task::spawn_blocking(move || manager.get_sort_availability(&job_id))
-        .await
-        .map_err(|error| error.to_string())?
+) -> Result<serde_json::Value> {
+    service_tool(
+        &state,
+        "get_directory_sort_availability",
+        serde_json::json!({"jobId": job_id}),
+    )
+    .await
 }
 #[tauri::command]
 async fn cancel_directory_browser_sort_availability(
     state: State<'_, AppState>,
     job_id: String,
-) -> Result<directory_browser::DirectorySortAvailabilityJob> {
-    let manager = state.directory_browser.clone();
-    tokio::task::spawn_blocking(move || manager.cancel_sort_availability(&job_id))
-        .await
-        .map_err(|error| error.to_string())?
+) -> Result<serde_json::Value> {
+    service_tool(
+        &state,
+        "cancel_directory_sort_availability",
+        serde_json::json!({"jobId": job_id}),
+    )
+    .await
 }
 #[tauri::command]
 async fn browse_directory_browser(
@@ -3023,27 +3012,41 @@ async fn get_analysis_status(state: State<'_, AppState>) -> Result<Vec<serde_jso
 }
 
 #[tauri::command]
-fn start_selected_asset_analysis(
+async fn start_selected_asset_analysis(
     state: State<'_, AppState>,
     asset_ids: Vec<String>,
     fields: std::collections::BTreeSet<stream_analysis::AnalysisMetric>,
-) -> Result<analysis_selection::SelectedAssetAnalysisJob> {
-    state
-        .analysis_selection_jobs
-        .start(state.store.clone(), asset_ids, fields)
+) -> Result<serde_json::Value> {
+    service_tool(
+        &state,
+        "start_selected_analysis",
+        serde_json::json!({"kind": "asset", "ids": asset_ids, "fields": fields}),
+    )
+    .await
 }
 
 #[tauri::command]
-fn get_selected_asset_analysis(
+async fn get_selected_asset_analysis(
     state: State<'_, AppState>,
     job_id: String,
-) -> Result<analysis_selection::SelectedAssetAnalysisJob> {
-    state.analysis_selection_jobs.get(&job_id)
+) -> Result<serde_json::Value> {
+    service_tool(
+        &state,
+        "get_selected_analysis",
+        serde_json::json!({"kind": "asset", "jobId": job_id}),
+    )
+    .await
 }
 
 #[tauri::command]
-fn cancel_selected_asset_analysis(state: State<'_, AppState>, job_id: String) -> Result<()> {
-    state.analysis_selection_jobs.cancel(&job_id)
+async fn cancel_selected_asset_analysis(state: State<'_, AppState>, job_id: String) -> Result<()> {
+    service_tool(
+        &state,
+        "cancel_selected_analysis",
+        serde_json::json!({"kind": "asset", "jobId": job_id}),
+    )
+    .await?;
+    Ok(())
 }
 
 #[tauri::command]
@@ -3053,30 +3056,31 @@ async fn apply_selected_asset_analysis(
     asset_id: String,
     selection: stream_analysis::ApplyAnalysisSelection,
 ) -> Result<Track> {
-    let _writer_lease = state.store.try_library_write()?;
-    state
-        .analysis_selection_jobs
-        .apply(&state.store, &job_id, &asset_id, &selection)
-        .await
+    service_typed(
+        &state,
+        "apply_selected_analysis",
+        serde_json::json!({"kind": "asset", "jobId": job_id, "id": asset_id,
+            "fields": selection.fields, "policies": selection.policies}),
+    )
+    .await
 }
 
 #[tauri::command]
-fn start_selected_stream_analysis(
+async fn start_selected_stream_analysis(
     state: State<'_, AppState>,
     track_ids: Vec<String>,
     fields: std::collections::BTreeSet<stream_analysis::AnalysisMetric>,
-) -> Result<analysis_stream_selection::SelectedStreamAnalysisJob> {
-    state.stream_analysis_selection_jobs.start(
-        state.store.clone(),
-        state.acquisition.clone(),
-        state.playback.observed_analysis_manager(),
-        track_ids,
-        fields,
+) -> Result<serde_json::Value> {
+    service_tool(
+        &state,
+        "start_selected_analysis",
+        serde_json::json!({"kind": "stream", "ids": track_ids, "fields": fields}),
     )
+    .await
 }
 
 #[tauri::command]
-fn start_stream_media_analysis(
+async fn start_stream_media_analysis(
     state: State<'_, AppState>,
     track: analysis_stream_selection::StreamMediaTrackContext,
     provider: String,
@@ -3085,45 +3089,19 @@ fn start_stream_media_analysis(
     audio_variant: Option<stream_analysis::StreamAudioVariant>,
     automatic: Option<bool>,
     webview_generation: Option<u64>,
-) -> Result<analysis_stream_selection::SelectedStreamAnalysisJob> {
-    restore_work_policy::ensure_stream_media_analysis_allowed(
-        &state.store,
-        automatic.unwrap_or(false),
-    )?;
-    let selected_candidate = if let Some(generation) = webview_generation {
-        let gate = state
-            .playback_resolution
-            .lock()
-            .map_err(|_| "Playback resolver unavailable")?;
-        active_stream_candidate_for_context(
-            &gate,
-            generation,
-            &track,
-            duration_seconds,
-            &provider,
-            &source_id,
-        )?
-    } else {
-        None
-    };
-    state.stream_analysis_selection_jobs.start_media_analysis(
-        state.store.clone(),
-        state.acquisition.clone(),
-        state.playback.observed_analysis_manager(),
-        analysis_stream_selection::SelectedStreamMediaAnalysisRequest {
-            track,
-            provider,
-            source_id,
-            duration_seconds,
-            audio_variant,
-            webview_generation,
-        },
-        selected_candidate,
+) -> Result<serde_json::Value> {
+    service_tool(
+        &state,
+        "start_stream_media_analysis",
+        serde_json::json!({"track": track, "provider": provider, "sourceId": source_id,
+            "durationSeconds": duration_seconds, "audioVariant": audio_variant,
+            "automatic": automatic, "webviewGeneration": webview_generation}),
     )
+    .await
 }
 
 #[tauri::command]
-fn get_cached_stream_media_analysis(
+async fn get_cached_stream_media_analysis(
     state: State<'_, AppState>,
     track: analysis_stream_selection::StreamMediaTrackContext,
     provider: String,
@@ -3131,36 +3109,37 @@ fn get_cached_stream_media_analysis(
     duration_seconds: f64,
     audio_variant: Option<stream_analysis::StreamAudioVariant>,
 ) -> Result<Option<stream_analysis::WholeTrackAnalysis>> {
-    let track = {
-        let gate = state
-            .playback_resolution
-            .lock()
-            .map_err(|_| "Playback resolver unavailable")?;
-        stream_media_cache_lookup_track(&gate, &track, duration_seconds, &provider, &source_id)?
-    };
-    Ok(state
-        .playback
-        .observed_analysis_manager()
-        .cached_stream_media(
-            &track,
-            &provider,
-            &source_id,
-            duration_seconds,
-            audio_variant.as_ref(),
-        ))
+    service_typed(
+        &state,
+        "get_cached_stream_media_analysis",
+        serde_json::json!({"track": track, "provider": provider, "sourceId": source_id,
+            "durationSeconds": duration_seconds, "audioVariant": audio_variant}),
+    )
+    .await
 }
 
 #[tauri::command]
-fn get_selected_stream_analysis(
+async fn get_selected_stream_analysis(
     state: State<'_, AppState>,
     job_id: String,
-) -> Result<analysis_stream_selection::SelectedStreamAnalysisJob> {
-    state.stream_analysis_selection_jobs.get(&job_id)
+) -> Result<serde_json::Value> {
+    service_tool(
+        &state,
+        "get_selected_analysis",
+        serde_json::json!({"kind": "stream", "jobId": job_id}),
+    )
+    .await
 }
 
 #[tauri::command]
-fn cancel_selected_stream_analysis(state: State<'_, AppState>, job_id: String) -> Result<()> {
-    state.stream_analysis_selection_jobs.cancel(&job_id)
+async fn cancel_selected_stream_analysis(state: State<'_, AppState>, job_id: String) -> Result<()> {
+    service_tool(
+        &state,
+        "cancel_selected_analysis",
+        serde_json::json!({"kind": "stream", "jobId": job_id}),
+    )
+    .await?;
+    Ok(())
 }
 
 #[tauri::command]
@@ -3170,11 +3149,13 @@ async fn apply_selected_stream_analysis(
     track_id: String,
     selection: stream_analysis::ApplyAnalysisSelection,
 ) -> Result<Track> {
-    let _writer_lease = state.store.try_library_write()?;
-    state
-        .stream_analysis_selection_jobs
-        .apply(&state.store, &job_id, &track_id, &selection)
-        .await
+    service_typed(
+        &state,
+        "apply_selected_analysis",
+        serde_json::json!({"kind": "stream", "jobId": job_id, "id": track_id,
+            "fields": selection.fields, "policies": selection.policies}),
+    )
+    .await
 }
 
 #[derive(Default)]
@@ -4878,12 +4859,8 @@ async fn list_browser_imports(state: State<'_, AppState>) -> Result<serde_json::
     service_tool(&state, "list_browser_imports", serde_json::json!({})).await
 }
 #[tauri::command]
-async fn load_browser_import(state: State<'_, AppState>, id: String) -> Result<Chart> {
-    // Store reads run on the blocking pool so lock waits never freeze the main thread.
-    let store = state.store.clone();
-    tokio::task::spawn_blocking(move || store.load_browser_import(&id))
-        .await
-        .map_err(|error| error.to_string())?
+async fn load_browser_import(state: State<'_, AppState>, id: String) -> Result<serde_json::Value> {
+    service_tool(&state, "load_browser_import", serde_json::json!({"id": id})).await
 }
 #[tauri::command]
 fn import_browser_snapshot(
@@ -6153,11 +6130,13 @@ async fn list_tracks(
 async fn check_downloads_page(
     state: State<'_, AppState>,
     track_ids: Vec<String>,
-) -> Result<Vec<storage::downloads_playlist::DownloadPageAvailability>> {
-    let store = state.store.clone();
-    tokio::task::spawn_blocking(move || store.check_downloads_page(&track_ids))
-        .await
-        .map_err(|error| error.to_string())?
+) -> Result<serde_json::Value> {
+    service_tool(
+        &state,
+        "check_downloads_page",
+        serde_json::json!({"trackIds": track_ids}),
+    )
+    .await
 }
 
 #[tauri::command]
@@ -6267,9 +6246,14 @@ async fn get_tracks(state: State<'_, AppState>, ids: Vec<String>) -> Result<serd
 async fn identify_playing_track(
     state: State<'_, AppState>,
     capture_id: Option<String>,
-) -> Result<playback::PlayingTrackIdentification> {
+) -> Result<serde_json::Value> {
     if state.playback.native_enabled() {
-        state.playback.identify_playing_track_for(capture_id).await
+        service_typed(
+            &state,
+            "identify_playing_track",
+            serde_json::json!({"captureId": capture_id}),
+        )
+        .await
     } else {
         let snapshot = state.automation.playback_snapshot();
         let generation = snapshot["sourceGeneration"]
@@ -6283,7 +6267,11 @@ async fn identify_playing_track(
             .as_f64()
             .or_else(|| snapshot["position"].as_f64())
             .ok_or("Current playback position is unavailable")?;
-        identify_webview_track_for(&*state, generation, track_id, position, None, None, None).await
+        serde_json::to_value(
+            identify_webview_track_for(&*state, generation, track_id, position, None, None, None)
+                .await?,
+        )
+        .map_err(|error| error.to_string())
     }
 }
 
@@ -6844,19 +6832,20 @@ async fn detection_resource_key_blocking(
     .map_err(|error| error.to_string())
 }
 
-fn current_detection_resource_key(
-    state: &AppState,
+/// The playback a detection request must still match: the current finite recording, the
+/// source generation and the seek serial the request was made for.
+fn check_detection_playback(
+    snapshot: &serde_json::Value,
+    native: bool,
     generation: u64,
     seek_serial: u64,
     track_id: &str,
-) -> Result<playing_track_detections::DetectionResourceKey> {
-    let snapshot = state.automation.playback_tracking_snapshot();
+) -> Result<()> {
     if !matches!(snapshot["status"].as_str(), Some("playing" | "paused"))
         || snapshot["trackId"].as_str() != Some(track_id)
     {
         return Err("Play the current finite recording before changing detection options".into());
     }
-    let native = state.playback.native_enabled();
     let current_generation = if native {
         snapshot["generation"].as_u64()
     } else {
@@ -6868,6 +6857,46 @@ fn current_detection_resource_key(
     if snapshot["seekSerial"].as_u64() != Some(seek_serial) {
         return Err("Playback position changed before detection options were read".into());
     }
+    Ok(())
+}
+
+#[cfg(test)]
+mod detection_playback_tests {
+    use super::check_detection_playback;
+    use serde_json::json;
+
+    fn playing() -> serde_json::Value {
+        json!({"status":"playing","trackId":"t1","generation":7,"sourceGeneration":3,"seekSerial":2})
+    }
+
+    #[test]
+    fn the_current_generation_and_seek_serial_pass() {
+        assert!(check_detection_playback(&playing(), true, 7, 2, "t1").is_ok());
+        assert!(check_detection_playback(&playing(), false, 3, 2, "t1").is_ok());
+    }
+
+    #[test]
+    fn a_stale_generation_or_seek_serial_is_refused() {
+        let stale_generation = check_detection_playback(&playing(), true, 6, 2, "t1");
+        assert!(stale_generation.unwrap_err().contains("Playback changed"));
+        let stale_seek = check_detection_playback(&playing(), true, 7, 1, "t1");
+        assert!(stale_seek.unwrap_err().contains("position changed"));
+        let other_track = check_detection_playback(&playing(), true, 7, 2, "t2");
+        assert!(other_track.unwrap_err().contains("Play the current"));
+        let stopped = json!({"status":"stopped","trackId":"t1","generation":7,"seekSerial":2});
+        assert!(check_detection_playback(&stopped, true, 7, 2, "t1").is_err());
+    }
+}
+
+fn current_detection_resource_key(
+    state: &AppState,
+    generation: u64,
+    seek_serial: u64,
+    track_id: &str,
+) -> Result<playing_track_detections::DetectionResourceKey> {
+    let snapshot = state.automation.playback_tracking_snapshot();
+    let native = state.playback.native_enabled();
+    check_detection_playback(&snapshot, native, generation, seek_serial, track_id)?;
     if !native
         && !state
             .webview_identification
@@ -6936,23 +6965,17 @@ async fn current_detection_resource_key_blocking(
 
 #[tauri::command]
 async fn get_playing_track_detections(
-    app: tauri::AppHandle,
+    state: State<'_, AppState>,
     track_id: String,
     generation: u64,
     seek_serial: u64,
-) -> Result<playing_track_detections::DetectionResourceView> {
-    let app = app.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        let state = app.state::<AppState>();
-        let key = current_detection_resource_key(&state, generation, seek_serial, &track_id)?;
-        let view = playing_track_detections::read(&state.store, &key)?;
-        if current_detection_resource_key(&state, generation, seek_serial, &track_id)? != key {
-            return Err("Playback source changed while detection options were read".into());
-        }
-        Ok(view)
-    })
+) -> Result<serde_json::Value> {
+    service_tool(
+        &state,
+        "get_track_detections",
+        serde_json::json!({"trackId": track_id, "generation": generation, "seekSerial": seek_serial}),
+    )
     .await
-    .map_err(|error| error.to_string())?
 }
 
 /// Read detections for a saved or currently displayed track without requiring
@@ -7133,28 +7156,19 @@ async fn notes_album_summaries(
 
 #[tauri::command]
 async fn set_playing_track_detection_enabled(
-    app: tauri::AppHandle,
+    state: State<'_, AppState>,
     track_id: String,
     generation: u64,
     seek_serial: u64,
     enabled: bool,
-) -> Result<playing_track_detections::DetectionResourceView> {
-    let app = app.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        let state = app.state::<AppState>();
-        let key = current_detection_resource_key(&state, generation, seek_serial, &track_id)?;
-        if current_detection_resource_key(&state, generation, seek_serial, &track_id)? != key {
-            return Err("Playback source changed while detection options were updated".into());
-        }
-        let view =
-            playing_track_detections::set_enabled(&state.store, &key, enabled, Some(&track_id))?;
-        if current_detection_resource_key(&state, generation, seek_serial, &track_id)? != key {
-            return Err("Playback source changed while detection options were updated".into());
-        }
-        Ok(view)
-    })
+) -> Result<serde_json::Value> {
+    service_tool(
+        &state,
+        "set_track_detection_enabled",
+        serde_json::json!({"trackId": track_id, "generation": generation,
+            "seekSerial": seek_serial, "enabled": enabled}),
+    )
     .await
-    .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
@@ -7166,6 +7180,16 @@ async fn detect_playing_track_segment(
     seek_serial: u64,
     capture_id: String,
 ) -> Result<playing_track_detections::DetectionResourceView> {
+    if state.playback.native_enabled() {
+        // The engine plays and listens itself: the shared tool does the whole detection.
+        return service_typed(
+            &state,
+            "detect_playing_track_segment",
+            serde_json::json!({"trackId": track_id, "generation": generation,
+                "seekSerial": seek_serial, "captureId": capture_id}),
+        )
+        .await;
+    }
     let current = state.automation.playback_tracking_snapshot();
     if current["status"].as_str() != Some("playing") {
         return Err("Resume this recording to detect tracks in it".into());
@@ -7263,23 +7287,25 @@ async fn preview_unsorted_library_entries(
     state: State<'_, AppState>,
     limit: usize,
     offset: usize,
-) -> Result<storage::UnsortedLibraryPreview> {
-    let store = state.store.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        store.preview_unsorted_library_entries(limit, offset)
-    })
+) -> Result<serde_json::Value> {
+    service_tool(
+        &state,
+        "preview_unsorted_library_entries",
+        serde_json::json!({"limit": limit, "offset": offset}),
+    )
     .await
-    .map_err(|e| e.to_string())?
 }
 #[tauri::command]
 async fn remove_unsorted_library_entries(
     state: State<'_, AppState>,
     selections: Vec<storage::LibraryEntrySelection>,
-) -> Result<storage::UnsortedLibraryRemovalResult> {
-    let store = state.store.clone();
-    tauri::async_runtime::spawn_blocking(move || store.remove_unsorted_library_entries(&selections))
-        .await
-        .map_err(|e| e.to_string())?
+) -> Result<serde_json::Value> {
+    service_tool(
+        &state,
+        "remove_unsorted_library_entries",
+        serde_json::json!({"selections": selections}),
+    )
+    .await
 }
 #[tauri::command]
 async fn update_track(
@@ -7298,6 +7324,18 @@ async fn update_track(
         .store
         .get_track(&track.id)?
         .ok_or_else(|| "Track was not found".to_string())
+}
+#[tauri::command]
+async fn redownload_legacy_chapters(
+    state: State<'_, AppState>,
+    collection_id: String,
+) -> Result<serde_json::Value> {
+    service_tool(
+        &state,
+        "redownload_legacy_chapters",
+        serde_json::json!({"collectionId": collection_id}),
+    )
+    .await
 }
 #[tauri::command]
 async fn list_collections(state: State<'_, AppState>) -> Result<Vec<Collection>> {
@@ -7431,8 +7469,17 @@ fn import_tracks(state: State<'_, AppState>, text: String, kind: String) -> Resu
         .collect()
 }
 #[tauri::command]
-fn preview_import_tracks(text: String, kind: String) -> Result<Vec<Track>> {
-    imports::parse(&text, &kind)
+async fn preview_import_tracks(
+    state: State<'_, AppState>,
+    text: String,
+    kind: String,
+) -> Result<serde_json::Value> {
+    service_tool(
+        &state,
+        "preview_import_tracks",
+        serde_json::json!({"text": text, "kind": kind}),
+    )
+    .await
 }
 #[tauri::command]
 async fn pick_import_audio_sources(
@@ -8402,33 +8449,40 @@ async fn get_current_youtube_transcript(
 #[tauri::command]
 async fn get_current_track_lyrics(
     state: State<'_, AppState>,
-    visible_track: Option<lyrics::LyricsRequestInput>,
-) -> Result<lyrics_discovery::Document> {
-    let snapshot = current_lyrics_snapshot(&state);
-    let visible_track = authorize_detected_lyrics_input(&state, &snapshot, visible_track)?;
-    Ok(lyrics_discovery::current(&snapshot, visible_track, &state.store, &state.artists).await)
+    visible_track: Option<serde_json::Value>,
+) -> Result<serde_json::Value> {
+    service_tool(
+        &state,
+        "get_lyrics",
+        serde_json::json!({"visibleTrack": visible_track}),
+    )
+    .await
 }
 #[tauri::command]
 async fn search_current_track_lyric_candidates(
     state: State<'_, AppState>,
-    visible_track: Option<lyrics::LyricsRequestInput>,
-) -> Result<lyrics_discovery::Page> {
-    let snapshot = current_lyrics_snapshot(&state);
-    let visible_track = authorize_detected_lyrics_input(&state, &snapshot, visible_track)?;
-    Ok(lyrics_discovery::search(&snapshot, visible_track, &state.store, &state.artists).await)
+    visible_track: Option<serde_json::Value>,
+) -> Result<serde_json::Value> {
+    service_tool(
+        &state,
+        "search_lyric_candidates",
+        serde_json::json!({"visibleTrack": visible_track}),
+    )
+    .await
 }
 #[tauri::command]
-fn select_current_track_lyric_candidate(
+async fn select_current_track_lyric_candidate(
     state: State<'_, AppState>,
-    visible_track: Option<lyrics::LyricsRequestInput>,
+    visible_track: Option<serde_json::Value>,
     scope_id: String,
     candidate_id: String,
-) -> Result<lyrics_discovery::Document> {
-    let snapshot = current_lyrics_snapshot(&state);
-    let visible_track = authorize_detected_lyrics_input(&state, &snapshot, visible_track)?;
-    let result = lyrics_discovery::choose(&snapshot, visible_track, &scope_id, &candidate_id)?;
-    lyrics_discovery::remember(&state.store, &scope_id, &candidate_id)?;
-    Ok(result)
+) -> Result<serde_json::Value> {
+    service_tool(
+        &state,
+        "select_lyric_candidate",
+        serde_json::json!({"visibleTrack": visible_track, "scopeId": scope_id, "candidateId": candidate_id}),
+    )
+    .await
 }
 #[tauri::command]
 async fn export_current_track_lyrics_text(
@@ -8544,63 +8598,20 @@ async fn translate_current_track_lyrics(
     state: State<'_, AppState>,
     source_hash: String,
     lines: Vec<lyrics::LyricsLine>,
-    visible_track: Option<lyrics::LyricsRequestInput>,
+    visible_track: Option<serde_json::Value>,
     line_start: Option<usize>,
     line_end: Option<usize>,
     use_fallback: Option<bool>,
 ) -> Result<lyrics_translation::LyricsTranslationResponse> {
-    let snapshot = current_lyrics_snapshot(&state);
-    let visible_track = authorize_detected_lyrics_input(&state, &snapshot, visible_track)?;
-    let selected = lyrics_discovery::selected(&snapshot, visible_track.clone())
-        .or_else(|| lyrics_discovery::remembered(&state.store, &snapshot, visible_track.clone()));
-    let current = if let Some(selected) = selected {
-        selected.document
-    } else {
-        lyrics::get_current_track_lyrics_with_catalog(
-            &snapshot,
-            visible_track,
-            &state.store,
-            &state.artists,
-        )
-        .await
-    };
-    if !matches!(current.status.as_str(), "synced" | "unsynced") {
-        return Err("Current playback does not have available lyrics to translate".into());
-    }
-    if !lyrics::displayed_document_matches(&current, &source_hash, &lines) {
-        return Err("Current lyrics changed; reload them before translating".into());
-    }
-    let current_lines = current
-        .lines
-        .ok_or("Current playback does not have translatable lyrics")?;
-    let manager = state.connections.clone();
-    let connection = tokio::task::spawn_blocking(move || {
-        if use_fallback.unwrap_or(false) {
-            manager.lyrics_translation_using_fallback()
-        } else {
-            manager.lyrics_translation()
-        }
-    })
+    service_typed(
+        &state,
+        "translate_lyrics",
+        serde_json::json!({
+            "sourceHash": source_hash, "lines": lines, "visibleTrack": visible_track,
+            "lineStart": line_start, "lineEnd": line_end, "useFallback": use_fallback
+        }),
+    )
     .await
-    .map_err(|error| error.to_string())??
-    .ok_or("Lyrics translation is disabled in Connections")?;
-    match (line_start, line_end) {
-        (None, None) => {
-            lyrics_translation::translate_current_document(connection, source_hash, current_lines)
-                .await
-        }
-        (Some(start), Some(end)) => {
-            lyrics_translation::translate_current_chunk(
-                connection,
-                source_hash,
-                current_lines,
-                start,
-                end,
-            )
-            .await
-        }
-        _ => Err("Incomplete lyric translation batch".into()),
-    }
 }
 
 #[tauri::command]
@@ -8745,12 +8756,17 @@ async fn get_playback_waveform(
     .await
 }
 #[tauri::command]
-fn get_cached_stream_analysis(
+async fn get_cached_stream_analysis(
     state: State<'_, AppState>,
     track_id: String,
     generation: u64,
-) -> Option<stream_analysis::WholeTrackAnalysis> {
-    state.playback.cached_stream_analysis(&track_id, generation)
+) -> Result<Option<stream_analysis::WholeTrackAnalysis>> {
+    service_typed(
+        &state,
+        "get_cached_stream_analysis",
+        serde_json::json!({"trackId": track_id, "generation": generation}),
+    )
+    .await
 }
 
 #[tauri::command]
@@ -8973,15 +8989,25 @@ async fn remote_playlist_connection_status(
 async fn connect_remote_playlist_provider(
     state: State<'_, AppState>,
     provider: String,
-) -> Result<remote_playlists::RemoteProviderStatus> {
-    state.remote_playlists.connect(&provider).await
+) -> Result<serde_json::Value> {
+    service_tool(
+        &state,
+        "connect_remote_playlist_provider",
+        serde_json::json!({"provider": provider}),
+    )
+    .await
 }
 #[tauri::command]
-fn disconnect_remote_playlist_provider(
+async fn disconnect_remote_playlist_provider(
     state: State<'_, AppState>,
     provider: String,
-) -> Result<remote_playlists::RemoteProviderStatus> {
-    state.remote_playlists.disconnect(&provider)
+) -> Result<serde_json::Value> {
+    service_tool(
+        &state,
+        "disconnect_remote_playlist_provider",
+        serde_json::json!({"provider": provider}),
+    )
+    .await
 }
 #[tauri::command]
 async fn list_remote_playlists(
@@ -10617,7 +10643,7 @@ pub fn run() {
             inspect_backup, consume_import_drop, create_backup, estimate_backup, get_backup_job, get_active_backup_job, cancel_backup_job, restore_backup, get_restore_work_policy, review_restored_automatic_work, choose_backup_restore_root, get_backup_schedule, set_backup_schedule, choose_backup_schedule_destination, get_backup_frontend_preferences, ack_backup_frontend_preferences, get_backup_playback_restore, ack_backup_playback_restore,
             get_release_setup, complete_release_setup, check_library_files, pick_directory, preview_relocate_assets, relocate_assets, undo_relocate_assets, get_relocate_assets_undo, repair_soulseek_metadata,  set_radio_recognition, choose_music_directory,
             migrate_native_playback, get_playback_snapshot, playback_command,
-            remote_mode::remote_parse_pairing, remote_mode::remote_probe_fingerprint, remote_mode::remote_pair, remote_mode::remote_status, remote_mode::remote_set_enabled, remote_mode::remote_forget, remote_mode::remote_http, remote_mode::remote_events_open, remote_mode::remote_events_close, remote_mode::remote_audio_load, remote_mode::remote_audio_preload, remote_mode::remote_audio_control, remote_mode::remote_proxy_base, network_share::get_network_share, network_share::set_network_share, network_share::create_share_invite, network_share::party_start, network_share::party_end, network_share::get_party, network_share::set_party_settings, network_share::party_block_guest, network_share::party_remove_queue_item,
+            remote_mode::remote_parse_pairing, remote_mode::remote_probe_fingerprint, remote_mode::discover_pairing_host, remote_mode::remote_pair, remote_mode::remote_status, remote_mode::remote_set_enabled, remote_mode::remote_forget, remote_mode::remote_http, remote_mode::remote_events_open, remote_mode::remote_events_close, remote_mode::remote_audio_load, remote_mode::remote_audio_preload, remote_mode::remote_audio_control, remote_mode::remote_proxy_base, network_share::get_network_share, network_share::set_network_share, network_share::create_share_invite, network_share::party_start, network_share::party_end, network_share::get_party, network_share::set_party_settings, network_share::party_block_guest, network_share::party_remove_queue_item,
              register_browser_host, unregister_browser_host,
             get_subsonic_status, connect_subsonic, disconnect_subsonic, set_subsonic_preferences,
             browse_subsonic, get_subsonic_track_artwork, refresh_subsonic, seed_subsonic,
@@ -10736,7 +10762,7 @@ pub fn run() {
             media::organize::start_organize_downloads,
             media::organize::get_organize_downloads,
             media::organize::cancel_organize_downloads,
-            legacy_chapter_playlist::redownload_legacy_chapters,
+            redownload_legacy_chapters,
             get_asset_by_id,
             list_assets_for_paths,
             list_asset_presence_for_paths,

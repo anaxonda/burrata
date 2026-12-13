@@ -666,3 +666,57 @@ async fn no_network_tier_ever_sees_host_paths() {
     );
     net.daemon.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn removal_and_account_tools_need_the_manage_tier_and_a_selection_token() {
+    let net = net(true).await;
+    let calls = [
+        (
+            "remove_unsorted_library_entries",
+            json!({"selections":[{"id":"x","selectionToken":"t"}]}),
+        ),
+        (
+            "disconnect_remote_playlist_provider",
+            json!({"provider":"spotify"}),
+        ),
+        ("redownload_legacy_chapters", json!({"collectionId":"c1"})),
+    ];
+    for (name, tier) in [("read", Tier::Read), ("control", Tier::Control)] {
+        let token = net.mint(name, tier);
+        for (tool, args) in &calls {
+            assert_eq!(
+                net.call(&token, tool, args.clone()).await.unwrap_err(),
+                "TOKEN_SCOPE_DENIED",
+                "{name} {tool}"
+            );
+        }
+    }
+    // Removal is a destructive tool: a manage token never reaches it remotely, and the admin
+    // token is never accepted for a wildcard or for entries without the preview's token.
+    let manage = net.mint("manage", Tier::Manage);
+    assert_eq!(
+        net.call(
+            &manage,
+            "remove_unsorted_library_entries",
+            calls[0].1.clone()
+        )
+        .await
+        .unwrap_err(),
+        "TOKEN_SCOPE_DENIED"
+    );
+    let admin = net.mint("admin", Tier::Admin);
+    for args in [
+        json!({}),
+        json!({"selections":[]}),
+        json!({"selections":[{"id":"x"}]}),
+        json!({"all":true}),
+    ] {
+        assert!(
+            net.call(&admin, "remove_unsorted_library_entries", args.clone())
+                .await
+                .is_err(),
+            "{args}"
+        );
+    }
+    net.daemon.shutdown().await;
+}

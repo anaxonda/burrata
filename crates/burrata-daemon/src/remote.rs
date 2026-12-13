@@ -215,6 +215,12 @@ struct Pending {
 /// Any read tool not named here is allowed, so new read tools need a decision:
 /// the `guest_policy` test pins the resulting allowed set.
 pub const GUEST_DENIED_READ: &[&str] = &[
+    "preview_import_tracks",
+    "load_browser_import",
+    "check_downloads_page",
+    "preview_unsorted_library_entries",
+    "start_directory_sort_availability",
+    "get_directory_sort_availability",
     "search_remote_playlists",
     "load_youtube_transcript",
     "get_release_setup",

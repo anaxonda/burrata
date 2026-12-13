@@ -4,12 +4,36 @@ export const inAndroidApp = (host: { __BURRATA_NATIVE_OUTPUT__?: boolean } = glo
 
 type RemoteBridge = {
   connectRemote?: (link: string) => string;
+  /** Open the camera scanner; the text of the QR code arrives through `window.__burrataQrScanned`. */
+  scanQr?: () => void;
   remoteInfo?: () => string;
   forgetRemote?: () => void;
 };
 const bridge = (): RemoteBridge | undefined => (globalThis as { BurrataAndroid?: RemoteBridge }).BurrataAndroid;
 
 export const remoteConnectAvailable = (b: RemoteBridge | undefined = bridge()): boolean => typeof b?.connectRemote === "function";
+
+type Callbacks = {
+  __burrataQrScanned?: (result: { text?: string; error?: string }) => void;
+};
+const host = (): Callbacks => globalThis as unknown as Callbacks;
+
+export const scanAvailable = (b: RemoteBridge | undefined = bridge()): boolean => typeof b?.scanQr === "function";
+
+/** Scan a pairing QR code with the camera. Resolves with its text, or null when cancelled. */
+export function scanPairingQr(b: RemoteBridge | undefined = bridge(), timeoutMs = 120_000): Promise<string | null> {
+  return new Promise((resolve, reject) => {
+    if (!scanAvailable(b)) return reject(new Error("Scanning is not available here"));
+    const done = () => { clearTimeout(timer); host().__burrataQrScanned = undefined; };
+    const timer = setTimeout(() => { done(); resolve(null); }, timeoutMs);
+    host().__burrataQrScanned = (result) => {
+      done();
+      if (result.error) reject(new Error(result.error));
+      else resolve(result.text ? result.text : null);
+    };
+    try { b!.scanQr!(); } catch (error) { done(); reject(error instanceof Error ? error : new Error(String(error))); }
+  });
+}
 
 /** What the user pasted: a `burrata://pair?...` link or an https address with `#pair=CODE`. */
 export function parseRemoteLink(text: string): { address: string; code: string; fingerprint: string | null } | null {

@@ -596,6 +596,8 @@ pub struct EmbeddedHost {
     stop: watch::Sender<bool>,
     server: JoinHandle<()>,
     chain_task: JoinHandle<()>,
+    /// Answers devices on the network that search for a typed owner code.
+    _announce: Option<burrata_remote::discover::Responder>,
     _lock: File,
 }
 
@@ -822,6 +824,7 @@ pub async fn start_embedded(
         stop_rx,
         config.lan_only,
     ));
+    let announce = web.announce_pairing(bound.port());
     let inner = Arc::new(Inner {
         web,
         devices,
@@ -851,6 +854,7 @@ pub async fn start_embedded(
         stop: stop_tx,
         server,
         chain_task,
+        _announce: announce,
         _lock: lock,
     })
 }
@@ -862,6 +866,8 @@ struct ActiveShare {
     stop: watch::Sender<bool>,
     server: JoinHandle<()>,
     chain_task: JoinHandle<()>,
+    /// Answers devices on the network that search for a typed owner code.
+    _announce: Option<burrata_remote::discover::Responder>,
 }
 
 /// "Share on network" for a daemon that serves its own UI on loopback (the Android app):
@@ -1024,6 +1030,7 @@ impl ShareManager {
             stop: stop_tx,
             server,
             chain_task,
+            _announce: self.web.announce_pairing(bound.port()),
         });
         drop(active);
         // Party guests join over plain HTTP on the LAN (no certificate warning); it is on whenever sharing is.

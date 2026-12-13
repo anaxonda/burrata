@@ -330,6 +330,7 @@
     "allow-migrate-native-playback",
     "allow-remote-parse-pairing",
     "allow-remote-probe-fingerprint",
+    "allow-discover-pairing-host",
     "allow-remote-pair",
     "allow-remote-status",
     "allow-remote-set-enabled",
