@@ -2030,6 +2030,20 @@ impl Store {
         let result = self.connection.lock().map_err(err)?;
         let wait_ns = started.elapsed().as_nanos().min(u64::MAX as u128) as u64;
         self.connection_wait_metrics.record_wait(operation, wait_ns);
+        if wait_ns >= 2_000_000_000 {
+            let holder = self
+                .connection_wait_metrics
+                .writer_holder
+                .lock()
+                .ok()
+                .and_then(|h| h.clone())
+                .map(|(op, since)| format!("{op} for {}ms", since.elapsed().as_millis()))
+                .unwrap_or_default();
+            eprintln!(
+                "[db] long_lock_wait op={operation} wait_ms={} holder_at_acquire={holder}",
+                wait_ns / 1_000_000
+            );
+        }
         if !operation.starts_with("read:") {
             if let Ok(mut holder) = self.connection_wait_metrics.writer_holder.lock() {
                 *holder = Some((operation.to_string(), Instant::now()));
@@ -2047,7 +2061,7 @@ impl Store {
     /// TEMP tables or custom SQL functions. Readers return committed state
     /// without delaying restore; staged restore files install after restart.
     #[track_caller]
-    fn lock_read_connection(&self) -> Result<MeasuredConnectionGuard<'_>> {
+    pub(crate) fn lock_read_connection(&self) -> Result<MeasuredConnectionGuard<'_>> {
         if self.read_connections.is_empty() {
             return self.lock_connection_inner("read:primary", None);
         }
