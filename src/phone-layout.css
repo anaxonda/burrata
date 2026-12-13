@@ -102,7 +102,7 @@
 /* ---- Page header and chips ---------------------------------------------------------- */
 .app-shell.phone > main > header { padding: env(safe-area-inset-top, 0px) 8px 0; min-height: 44px; }
 .app-shell.phone > main > header h1 { font-size: 22px; }
-.app-shell.phone > main button:not(.track-title):not(.artist-link):not(.album-link):not(.note-mark),
+.app-shell.phone > main button:not(.track-title):not(.artist-link):not(.album-link):not(.station-link):not(.note-mark),
 .app-shell.phone > main select,
 .app-shell.phone > main summary { min-height: 44px; }
 .app-shell.phone > main > header { display: flex; flex-wrap: nowrap; align-items: center; gap: 8px; }
@@ -835,7 +835,7 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 /* Heart: a plain icon, no box. */
 .app-shell.phone.phone-np .now-playing .player-heart { background: transparent; border: 0; box-shadow: none; }
 /* Artist and album links read as plain text on the phone. */
-.app-shell.phone .phone-recording-links :is(.artist-link, .album-link),
+.app-shell.phone .phone-recording-links :is(.artist-link, .album-link, .station-link),
 .app-shell.phone.phone-np > footer.player .phone-recording-links button { text-decoration: none; }
 .app-shell.phone :is(.artist-link, .album-link, .artist-credit, .album-artist) { text-decoration: none; }
 .app-shell.phone .library-browser .entity-list .album-copy { align-content: center; row-gap: 1px; }
@@ -891,3 +891,7 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 /* Settings → Tab bar opens as its own page: nothing else of Settings shows while it is open. */
 .app-shell.phone .settings.tab-page > :not(.phone-tab-page) { display: none; }
 .app-shell.phone .phone-tab-open { min-height: 44px; padding: 0 14px; white-space: nowrap; }
+
+/* The station name in Now Playing opens the station page: a plain-text link like the artist and album links. */
+.station-link { border: 0; background: transparent; color: inherit; padding: 0; min-height: 0; min-width: 0; font: inherit; text-align: start; cursor: pointer; }
+.app-shell.phone .phone-recording-links .station-link { display: block; flex-basis: 100%; min-height: 44px; color: var(--muted); }

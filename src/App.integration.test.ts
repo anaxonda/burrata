@@ -14256,6 +14256,24 @@ describe("narrow phone navigation", () => {
     expect(footer.querySelector(".device-chip")).not.toBeNull();
     expect(document.querySelector(".phone-player-tabs")).not.toBeNull();
   });
+  it("opens the station page from the station name in the phone player, never an artist search", async () => {
+    radioStationState = [{ id: "main", name: "Main Mix", streamUrl: "https://radio.example/main", sourceUrl: "https://radio.example", provider: "radio_paradise", isCustom: false }];
+    const track: Track = { ...savedTrack, id: "radio:main", provider: "radio", providerId: "main", title: "Main Mix", artist: "Radio Paradise", sourceUrl: "https://radio.example", provenance: { stationId: "main", sourceKind: "radio", radioStreamUrl: "https://radio.example/main" } };
+    nativePlaybackSnapshot = makeNativeSnapshot({ revision: 50, generation: 9, status: "playing", trackId: track.id, track, queue: [track], currentIndex: 0, paused: false, position: 12, duration: 0 });
+    explicitNativeFixture = true;
+    await mountPhone();
+    document.querySelector<HTMLButtonElement>("footer.player .now-playing-open")!.click();
+    await settle();
+    mocks.call.mockClear();
+    const stationLink = document.querySelector<HTMLButtonElement>(".phone-recording-links .station-link")!;
+    expect(stationLink.textContent).toBe("Main Mix");
+    stationLink.click();
+    await settle();
+    expect(document.querySelector(".radio-page")).not.toBeNull();
+    expect(document.querySelector(".phone-np")).toBeNull();
+    // The artist line of an unidentified station is the station too: it goes to the same page.
+    expect(mocks.call.mock.calls.map(([command]) => String(command)).filter(command => /^(search_source|discover_music|discover_artist|get_artist)/.test(command))).toEqual([]);
+  });
   it("retries only failed downloads and badges running downloads", async () => {
     downloadJobs = (["failed", "downloading"] as const).map(state => ({
       id: state, track: savedTrack, candidate: youtubeCandidate(savedTrack), state, progress: 0,

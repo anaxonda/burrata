@@ -10426,8 +10426,17 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   });
   // ---- Phone layout (single breakpoint, see phone-layout.css) -----------------
   $effect(() => { const failure = webDevice.error; if (failure) { error = failure; untrack(() => { webDevice.error = ""; }); } });
+  /** The station's own page (Library → Radio). Used wherever the station name is what is shown. */
+  function openPlayingRadioStation() {
+    const station = playingRadioStation;
+    if (!station) return;
+    if (phone) closePhonePlayer(); else showFullNowPlaying = false;
+    openRadioStation(station);
+  }
   function openPlayingArtist() {
     if (!playingTrack) return;
+    // A live station without an identified song: the "artist" shown is the station, not a musician.
+    if (liveRadioPlayback && playingRadioStation && !currentRadioSong?.artist) { openPlayingRadioStation(); return; }
     const track = showSetTitleChoice && playbackDisplay.title === "full" ? playingTrack : expandedPlayingTrack ?? playingTrack;
     const displayArtist = showSetTitleChoice ? playerDisplayText.artist : track.artist;
     const unbound = displayArtist !== track.artist || activeRecordingMatch?.assessment.relationship === "alternative";
@@ -12376,6 +12385,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           <div class="phone-recording-links">
             {#if playerArtistLine.text}<button class="artist-link" title={playerArtistLine.full} onclick={openPlayingArtist}>{playerArtistLine.text}</button>{/if}
             {#if playingAlbumTarget?.album}<button class="album-link" title={playingAlbumTarget.album} onclick={openPlayingAlbum}>{playingAlbumTarget.album}</button>{/if}
+            {#if liveRadioPlayback && playingRadioStation}<button class="station-link" title={`Open ${playingRadioStationName}`} onclick={openPlayingRadioStation}>{playingRadioStationName}</button>{/if}
           </div>
           <AlternativeSourceNotice matching={activeRecordingMatch} requestedTitle={activeRecordingMatch?.requestedRecording?.title ?? playingTrack?.title} requestedArtist={activeRecordingMatch?.requestedRecording?.artist ?? playingTrack?.artist} />
         </div>
@@ -12415,7 +12425,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       </div>
 
       {#if liveRadioPlayback && (playbarLayout === "medium" || phoneNowPlaying)}<div class="player-live-pill" role="status" aria-label={`Live radio. Station: ${playingRadioStationName}. Elapsed ${time(playerPosition)}`}>
-        <span class="live-dot" aria-hidden="true"></span><span class="radio-live-label">LIVE</span><span class="pill-sep" aria-hidden="true">·</span><span class="radio-status-copy" title={playingRadioStationName}>{playingRadioStationName}</span><span class="time">{time(playerPosition)}</span>
+        <span class="live-dot" aria-hidden="true"></span><span class="radio-live-label">LIVE</span><span class="pill-sep" aria-hidden="true">·</span>{#if playingRadioStation}<button type="button" class="radio-status-copy station-link" title={`Open ${playingRadioStationName}`} onclick={openPlayingRadioStation}>{playingRadioStationName}</button>{:else}<span class="radio-status-copy" title={playingRadioStationName}>{playingRadioStationName}</span>{/if}<span class="time">{time(playerPosition)}</span>
       </div>{/if}
       {#if !liveRadioPlayback}<div class="player-scrubber">
         <span class="time">{time(playerPosition)}</span>
