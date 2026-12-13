@@ -1183,7 +1183,7 @@ async fn only_a_certificate_from_a_trusted_non_hub_device_removes_a_device() {
     sync_all(&[&desktop, &phone, &hub]).await;
     let phone_id = phone.sync().device_id().unwrap();
     let hub_id = hub.sync().device_id().unwrap();
-    let at = chrono::Utc::now().timestamp();
+    let at = chrono::Utc::now().timestamp_millis();
     let cert = |by: &str, keys: &burrata_service::device_sync::seal::SyncKeys| {
         json!({"id": phone_id, "by": by, "at": at,
             "sig": keys.sign(&burrata_service::device_sync::removal_message(&phone_id, by, at))})
@@ -1226,14 +1226,38 @@ async fn only_a_certificate_from_a_trusted_non_hub_device_removes_a_device() {
     // A real removal by the owner works, and can be taken back to re-pair.
     desktop.sync().remove_device("Phone").await.unwrap();
     assert!(desktop.store().sync_device_removed(&phone_id).unwrap());
+    let old_cert = desktop
+        .store()
+        .sync_record(KIND_REMOVAL, &phone_id)
+        .unwrap()
+        .unwrap()
+        .1;
     assert!(desktop.sync().forget_removal("nobody").is_err());
     desktop.sync().forget_removal(&phone_id).unwrap();
     assert!(!desktop.store().sync_device_removed(&phone_id).unwrap());
     join(&desktop, &phone, all()).await;
     assert_eq!(peer_state(&desktop, "Phone"), "active");
-    // The cleared certificate is not applied again.
+    // The cleared certificate is not applied again, and a relay replaying the
+    // old one (newer clock, forged origin) cannot evict the re-paired device.
     desktop.sync().sync_now(None).await.unwrap();
     assert!(!desktop.store().sync_device_removed(&phone_id).unwrap());
+    desktop
+        .store()
+        .sync_apply(
+            &[op_at(
+                KIND_REMOVAL,
+                &phone_id,
+                "evil",
+                20_000,
+                false,
+                old_cert,
+            )],
+            &cats(all()),
+        )
+        .unwrap();
+    desktop.sync().sync_now(None).await.unwrap();
+    assert!(!desktop.store().sync_device_removed(&phone_id).unwrap());
+    assert_eq!(peer_state(&desktop, "Phone"), "active");
 }
 
 /// R3-3 and R3-4: approval is by key fingerprint (a shared name is refused),
@@ -1358,12 +1382,12 @@ async fn a_clock_warning_does_not_mark_an_active_link_offline() {
     join(&desktop, &phone, all()).await;
     let desktop_id = desktop.sync().device_id().unwrap();
     let far = op_at(
-        "device",
-        &desktop_id,
+        "device_removal",
+        "x",
         &desktop_id,
         10 * 60 * 1000,
         false,
-        json!({"name": "D"}),
+        json!({"by": "y"}),
     );
     let client = remote_client(&phone, &token);
     let reply = client
@@ -1437,4 +1461,181 @@ async fn a_token_that_could_not_be_revoked_is_retried() {
     svc.remove_device("ghost").await.unwrap();
     assert!(store.sync_meta("admit:ghost").unwrap().is_none());
     assert!(store.sync_meta("link:ghost").unwrap().is_none());
+}
+
+/// N4-1: junk device records neither fill the registry nor block a real removal.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_flood_of_device_records_does_not_block_a_real_removal() {
+    let (desktop, phone, hub) = (
+        node("Desktop", false).await,
+        node("Phone", false).await,
+        node("Home server", true).await,
+    );
+    desktop.pair_to(&hub, Tier::Manage);
+    phone.pair_to(&hub, Tier::Manage);
+    join(&desktop, &hub, all()).await;
+    join(&phone, &hub, all()).await;
+    sync_all(&[&desktop, &phone, &hub]).await;
+    let phone_id = phone.sync().device_id().unwrap();
+    // Unsigned junk is refused outright; signed but unconfirmed junk is evicted.
+    let unsigned: Vec<_> = (0..70)
+        .map(|i| {
+            let id = format!("junk-{i}");
+            op_at(
+                "device",
+                &id,
+                &id,
+                2000,
+                false,
+                json!({"name": "J", "pubkey": "00", "sigkey": "00", "sig": "00"}),
+            )
+        })
+        .collect();
+    let out = hub.store().sync_apply(&unsigned, &cats(all())).unwrap();
+    assert_eq!((out.applied, out.rejected), (0, 70));
+    let signed: Vec<_> = (0..100)
+        .map(|i| {
+            let id = format!("signed-{i}");
+            let k = burrata_service::device_sync::seal::SyncKeys::generate().unwrap();
+            op_at(
+                "device",
+                &id,
+                &id,
+                2000,
+                false,
+                record_with(&id, "S", &k, false, true, Value::Null, 1),
+            )
+        })
+        .collect();
+    hub.store().sync_apply(&signed, &cats(all())).unwrap();
+    desktop.sync().remove_device("Phone").await.unwrap();
+    sync_all(&[&desktop, &hub]).await;
+    assert!(
+        hub.store().sync_device_removed(&phone_id).unwrap(),
+        "the certificate still got in and applied"
+    );
+}
+
+/// N4-3: an approved device that says it is a hub is treated as one.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_approved_device_that_claims_to_be_a_hub_stays_restricted() {
+    let (desktop, phone) = (node("Desktop", false).await, node("Phone", false).await);
+    desktop.pair_to(&phone, Tier::Manage);
+    join(&desktop, &phone, all()).await;
+    desktop.keyring.set("slskd", "slskd-secret-key").unwrap();
+    let phone_id = phone.sync().device_id().unwrap();
+    let k = burrata_service::device_sync::seal::SyncKeys::generate().unwrap();
+    desktop
+        .store()
+        .sync_apply(
+            &[op_at(
+                "device",
+                "srv",
+                "srv",
+                2000,
+                false,
+                record_with("srv", "Srv", &k, true, true, Value::Null, 1),
+            )],
+            &cats(all()),
+        )
+        .unwrap();
+    let status = desktop.sync().status().unwrap();
+    assert_eq!(status["pendingApproval"][0]["claimsHub"], true);
+    desktop.sync().approve_device("srv").await.unwrap();
+    desktop.sync().reseal(true).await.unwrap();
+    assert!(
+        !sealed_for(&desktop, "slskd", "srv"),
+        "a hub gets nothing without allowHub"
+    );
+    // Its removal certificates do not count either.
+    let at = chrono::Utc::now().timestamp_millis();
+    let cert = json!({"id": phone_id, "by": "srv", "at": at,
+        "sig": k.sign(&burrata_service::device_sync::removal_message(&phone_id, "srv", at))});
+    desktop
+        .store()
+        .sync_apply(
+            &[op_at("device_removal", &phone_id, "srv", 3000, false, cert)],
+            &cats(all()),
+        )
+        .unwrap();
+    desktop.sync().sync_now(None).await.unwrap();
+    assert!(!desktop.store().sync_device_removed(&phone_id).unwrap());
+}
+
+/// The single-hop hub introduction: who may introduce, and what the hub must prove.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hub_introduction_needs_a_confirmed_non_hub_introducer_and_a_hub_that_proves_itself() {
+    let (desktop, phone, hub, other) = (
+        node("Desktop", false).await,
+        node("Phone", false).await,
+        node("Home server", true).await,
+        node("Other", false).await,
+    );
+    let (_, hub_tok) = desktop.pair_to_with_token(&hub, Tier::Manage);
+    join(&desktop, &hub, all()).await;
+    let (_, phone_tok) = desktop.pair_to_with_token(&phone, Tier::Manage);
+    join(&desktop, &phone, all()).await;
+    let hub_id = hub.sync().device_id().unwrap();
+    let phone_id = phone.sync().device_id().unwrap();
+    let hub_keys = keys_of(&hub);
+    let grant_for = |token: &str, id: &str, server: &Node, pubkey: &str, sigkey: &str| {
+        json!({"op":"receive_hub","hubId": id,"hubName": server.name,
+            "address": format!("https://127.0.0.1:{}", server.daemon.network_addr.unwrap().port()),
+            "fingerprint": server.daemon.tls_fingerprint,
+            "token": token, "hubPubkey": pubkey, "hubSigkey": sigkey})
+    };
+    let phone_client = remote_client(&phone, &phone_tok);
+    // Linking the desktop to the phone already introduced the hub to the phone.
+    assert_eq!(peer_state(&phone, "Home server"), "active");
+    let _ = (hub_tok, phone_id);
+    let token = "t".to_owned();
+    let stranger = burrata_service::device_sync::seal::SyncKeys::generate().unwrap();
+    // The hub's keys must be the ones the introducer pinned.
+    let wrong = grant_for(
+        &token,
+        &hub_id,
+        &hub,
+        &stranger.public_hex(),
+        &stranger.sign_public_hex(),
+    );
+    assert!(phone_client
+        .call_tool("device_sync_peer", wrong)
+        .await
+        .is_err());
+    // A device that is not a hub cannot be introduced as one.
+    let _ = other.sync().status(); // creates its keys
+    let not_hub = grant_for(
+        "t",
+        &other.sync().device_id().unwrap(),
+        &other,
+        &keys_of(&other).public_hex(),
+        &keys_of(&other).sign_public_hex(),
+    );
+    assert!(phone_client
+        .call_tool("device_sync_peer", not_hub)
+        .await
+        .is_err());
+    let status = phone.sync().status().unwrap();
+    let row = status["peers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["name"] == "Home server")
+        .unwrap();
+    assert_eq!(row["introducedBy"], "Desktop");
+    assert_eq!(row["hub"], true);
+    // A hub never introduces: the hub, linked to the phone, is refused.
+    let (_, hub_to_phone) = hub.pair_to_with_token(&phone, Tier::Manage);
+    join(&hub, &phone, all()).await;
+    let again = grant_for(
+        "t",
+        &hub_id,
+        &hub,
+        &hub_keys.public_hex(),
+        &hub_keys.sign_public_hex(),
+    );
+    assert!(remote_client(&phone, &hub_to_phone)
+        .call_tool("device_sync_peer", again)
+        .await
+        .is_err());
 }

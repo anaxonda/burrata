@@ -288,6 +288,10 @@ fn valid_kind(kind: &str) -> bool {
         || kind == KIND_REMOVAL
 }
 
+/// Checks a live record's own signature before it is stored (device records).
+/// It must not touch the store.
+pub type RecordVerifier = Arc<dyn Fn(&str, &str, &Value) -> bool + Send + Sync>;
+
 /// A record kind owned by a crate above the store (play history).
 pub trait SyncDomain: Send + Sync {
     fn kind(&self) -> &'static str;
@@ -879,10 +883,19 @@ impl Store {
             let device = sync_device_id_in(&conn)?;
             let tx = conn.transaction().map_err(err)?;
             let now = chrono::Utc::now().timestamp_millis();
+            let verifier = self.sync_verifier.lock().map_err(err)?.clone();
             for op in ops {
                 if validate_op(op).is_err() || !kind_allowed(&op.kind, categories) {
                     outcome.rejected += 1;
                     continue;
+                }
+                if !op.deleted && op.kind == KIND_DEVICE {
+                    if let Some(check) = &verifier {
+                        if !check(&op.kind, &op.key, &op.payload) {
+                            outcome.rejected += 1;
+                            continue;
+                        }
+                    }
                 }
                 let (wall, _, origin) = parse_hlc(&op.hlc).expect("validated");
                 if wall - now > MAX_CLOCK_SKEW_MS || origin != op.origin {
@@ -919,8 +932,36 @@ impl Store {
                         )
                         .map_err(err)?;
                     if held >= MAX_DEVICE_RECORDS {
-                        outcome.rejected += 1;
-                        continue;
+                        // Make room by dropping the oldest record nobody confirmed.
+                        let mut stmt = tx
+                            .prepare(
+                                "SELECT kind,key FROM sync_records WHERE kind IN (?1,?2) ORDER BY hlc",
+                            )
+                            .map_err(err)?;
+                        let all: Vec<(String, String)> = stmt
+                            .query_map(params![KIND_DEVICE, KIND_REMOVAL], |r| {
+                                Ok((r.get(0)?, r.get(1)?))
+                            })
+                            .map_err(err)?
+                            .collect::<std::result::Result<_, _>>()
+                            .map_err(err)?;
+                        drop(stmt);
+                        let mut evicted = false;
+                        for (k, key) in all {
+                            if !record_protected(&tx, &device, &k, &key)? {
+                                tx.execute(
+                                    "DELETE FROM sync_records WHERE kind=?1 AND key=?2",
+                                    params![k, key],
+                                )
+                                .map_err(err)?;
+                                evicted = true;
+                                break;
+                            }
+                        }
+                        if !evicted {
+                            outcome.rejected += 1;
+                            continue;
+                        }
                     }
                 }
                 if let Some((hlc, cur_origin, cur_fp, cur_dead)) = &current {
@@ -1125,6 +1166,17 @@ fn ops_for_in(
         ops.push(op);
     }
     Ok((ops, false))
+}
+
+/// A device record is protected once someone confirmed it here (or it is this
+/// device); a removal record once it has been applied.
+fn record_protected(conn: &Connection, me: &str, kind: &str, key: &str) -> Result<bool> {
+    if kind == KIND_REMOVAL {
+        return Ok(meta_get(conn, &format!("removed:{key}"))?.is_some());
+    }
+    Ok(key == me
+        || meta_get(conn, &format!("member:{key}"))?.is_some()
+        || meta_get(conn, &format!("approved:{key}"))?.is_some())
 }
 
 fn meta_get(conn: &Connection, key: &str) -> Result<Option<String>> {
@@ -1618,6 +1670,44 @@ impl Store {
     }
 
     /// Register a record kind owned by a higher layer (play history).
+    /// Device records that fail this check are refused and not counted.
+    pub fn set_sync_verifier(&self, verifier: RecordVerifier) {
+        if let Ok(mut slot) = self.sync_verifier.lock() {
+            *slot = Some(verifier);
+        }
+    }
+
+    /// Drop unconfirmed device records older than `max_age_ms` (a relay's junk).
+    pub fn sync_expire_unconfirmed(&self, max_age_ms: i64) -> Result<usize> {
+        let conn = self.lock_connection()?;
+        let me = sync_device_id_in(&conn)?;
+        let cutoff = chrono::Utc::now().timestamp_millis() - max_age_ms;
+        let mut stmt = conn
+            .prepare("SELECT kind,key,hlc FROM sync_records WHERE kind IN (?1,?2)")
+            .map_err(err)?;
+        let rows: Vec<(String, String, String)> = stmt
+            .query_map(params![KIND_DEVICE, KIND_REMOVAL], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })
+            .map_err(err)?
+            .collect::<std::result::Result<_, _>>()
+            .map_err(err)?;
+        drop(stmt);
+        let mut dropped = 0;
+        for (kind, key, hlc) in rows {
+            let old = parse_hlc(&hlc).is_some_and(|(wall, _, _)| wall < cutoff);
+            if old && !record_protected(&conn, &me, &kind, &key)? {
+                conn.execute(
+                    "DELETE FROM sync_records WHERE kind=?1 AND key=?2",
+                    params![kind, key],
+                )
+                .map_err(err)?;
+                dropped += 1;
+            }
+        }
+        Ok(dropped)
+    }
+
     pub fn register_sync_domain(&self, domain: Arc<dyn SyncDomain>) -> Result<()> {
         let mut domains = self.sync_domains.lock().map_err(err)?;
         domains.retain(|d| d.kind() != domain.kind());
@@ -2443,12 +2533,24 @@ mod tests {
         };
         let out = a.sync_apply(&[op("phone".into(), true)], &all()).unwrap();
         assert_eq!((out.applied, out.rejected), (0, 1));
+        // A confirmed device is never evicted; unconfirmed junk is, oldest first.
+        a.sync_set_meta("member:fake-0", "k|k|0").unwrap();
         let flood: Vec<SyncOp> = (0..MAX_DEVICE_RECORDS + 10)
             .map(|i| op(format!("fake-{i}"), false))
             .collect();
         let out = a.sync_apply(&flood, &all()).unwrap();
-        assert_eq!(out.applied as i64, MAX_DEVICE_RECORDS);
-        assert_eq!(out.rejected, 10);
+        assert_eq!(out.rejected, 0);
+        let held = a.sync_records_of_kind(KIND_DEVICE).unwrap();
+        assert_eq!(held.len() as i64, MAX_DEVICE_RECORDS);
+        assert!(held.iter().any(|(k, _, _)| k == "fake-0"));
+        assert!(
+            held.iter().any(|(k, _, _)| k == "fake-73"),
+            "the newest got in"
+        );
+        // A verifier keeps unsigned records out entirely.
+        a.set_sync_verifier(Arc::new(|_, _, _| false));
+        let out = a.sync_apply(&[op("late".into(), false)], &all()).unwrap();
+        assert_eq!((out.applied, out.rejected), (0, 1));
     }
 
     #[test]
