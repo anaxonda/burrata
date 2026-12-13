@@ -11,7 +11,7 @@ This pass covers Settings, search and album navigation, album loading states, th
 - Settings puts routine playback controls first, moves playback timing and optional audio analysis into disclosures, and places the compact player preference under Appearance. Simple preferences save individually; serialized saves prevent rapid edits from overwriting each other or saving an unrelated folder draft.
 - Recording matching, volume adjustment, analysis, and source timing explanations use information popups. Popups stay inside clipping containers on narrow layouts and use the active theme surface for readable light/dark contrast. Matching remains an app-wide policy; its acceptance rules were not relaxed.
 - Radio recognition saves immediately and rolls back its control on failure. Settings categories that do not need YouTube support no longer wait for that status request.
-- AcoustID setup opens the actual connection settings. Local playlist copy controls are grouped, redundant Save actions and headings are removed, and playlist shortcut/export sections no longer interrupt one another.
+- AcoustID setup opens the actual connection settings. Playlist file controls are grouped, redundant Save actions and headings are removed, and playlist shortcut/export sections no longer interrupt one another.
 - Tool configuration hides unused custom-path fields and duplicate links. Assistant setup has one location for its connection command and separate permission controls.
 
 ## Playback incidents investigated during the audit

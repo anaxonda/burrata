@@ -14,7 +14,7 @@
   {#if onDownload}<button onclick={() => action(onDownload!)}><MenuIcon name="download"/><span>{onDownloadServer ? "Download playlist to this device" : "Download playlist"}</span></button>{/if}
   {#if onDownloadServer}<button class="download-on-server" onclick={() => action(onDownloadServer!)}><MenuIcon name="download"/><span>Download playlist {serverLabel().replace(/^On/, "on")}</span></button>{/if}
   {#if onCopy}<button onclick={() => action(onCopy!)}><MenuIcon name="copy"/><span>Make editable copy</span></button>{/if}
-  {#if onMirrorSettings}<button onclick={() => action(onMirrorSettings!)}><MenuIcon name="folder"/><span>Local playlist copies…</span></button>{/if}
+  {#if onMirrorSettings}<button onclick={() => action(onMirrorSettings!)}><MenuIcon name="folder"/><span>Playlist files…</span></button>{/if}
   {#if onExport}<button onclick={() => action(onExport!)}><MenuIcon name="export"/><span>Export playlist</span></button>{/if}
   {#if onMoveToFolder}<button onclick={() => action(onMoveToFolder!)}><MenuIcon name="folder"/><span>Move to folder…</span></button>{/if}
   {#if onDelete}<button class="menu-section destructive" onclick={() => action(onDelete!)}><MenuIcon name="remove"/><span>{kind === "radio station" ? "Remove station" : "Delete playlist"}</span></button>{/if}
