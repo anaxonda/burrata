@@ -14210,7 +14210,15 @@ mod tests {
 
     #[test]
     fn exact_cached_mcp_ready_path_skips_single_asset_materialization_and_pending_falls_back() {
-        let (dir, store) = db();
+        let (dir, mut store) = db();
+        // These tests inspect the writer's page TEMP tables, so page on the writer.
+        store.read_connections.clear();
+        store
+            .connection
+            .lock()
+            .unwrap()
+            .execute_batch("CREATE TEMP TABLE IF NOT EXISTS page_effective_metadata(id TEXT PRIMARY KEY,metadata TEXT NOT NULL,sort_mask INTEGER NOT NULL);")
+            .unwrap();
         let source = track("mcp-routing", "");
         store.save_track(&source).unwrap();
         let path = dir.path().join("mcp-routing.flac");
@@ -15031,7 +15039,15 @@ mod tests {
 
     #[test]
     fn stale_projection_partial_index_bounds_pending_and_multiasset_discovery() {
-        let (directory, store) = db();
+        let (directory, mut store) = db();
+        // These tests inspect the writer's page TEMP tables, so page on the writer.
+        store.read_connections.clear();
+        store
+            .connection
+            .lock()
+            .unwrap()
+            .execute_batch("CREATE TEMP TABLE IF NOT EXISTS page_effective_metadata(id TEXT PRIMARY KEY,metadata TEXT NOT NULL,sort_mask INTEGER NOT NULL);")
+            .unwrap();
         let canonical = track("stale-index-canonical", "");
         let alias = track("stale-index-alias", "");
         store.save_track(&canonical).unwrap();
