@@ -666,14 +666,17 @@ pub(super) fn call<'a>(
                     .apply_recognition_review(&asset_id, &fields)
                     .await
                     .map_err(failed)?;
-                if let Some(obj) = value.as_object_mut() {
-                    obj.remove("path");
-                    if let Some(track) = obj.get_mut("track").and_then(Value::as_object_mut) {
-                        track.remove("localPath");
-                        crate::tracks::strip_file_fields(&mut track["provenance"]);
+                // The desktop app keeps the asset's paths; network callers never see them.
+                if !ctx.caller.shows_host_paths() {
+                    if let Some(obj) = value.as_object_mut() {
+                        obj.remove("path");
+                        if let Some(track) = obj.get_mut("track").and_then(Value::as_object_mut) {
+                            track.remove("localPath");
+                            crate::tracks::strip_file_fields(&mut track["provenance"]);
+                        }
                     }
+                    strip_host_paths(&mut value);
                 }
-                strip_host_paths(&mut value);
                 Ok(value)
             }
             other => Err(CommandError::new(

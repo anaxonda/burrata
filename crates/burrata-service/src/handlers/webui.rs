@@ -768,7 +768,9 @@ pub(super) fn call<'a>(
             "get_connections" => safe_json(ctx, ctx.connections.status().map_err(failed)?),
             "get_playback_snapshot" => {
                 let mut snapshot = native(ctx)?.snapshot();
-                strip_native_playback_fields(&mut snapshot);
+                if !ctx.caller.shows_host_paths() {
+                    strip_native_playback_fields(&mut snapshot);
+                }
                 Ok(snapshot)
             }
             "get_live_playback_estimates" => to_json(

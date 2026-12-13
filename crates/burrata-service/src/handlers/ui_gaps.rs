@@ -96,7 +96,9 @@ pub(super) fn call<'a>(
 ) -> BoxFuture<'a, Result<Value, CommandError>> {
     Box::pin(async move {
         let mut result = run(ctx, name, a).await?;
-        strip_native_playback_fields(&mut result);
+        if !ctx.caller.shows_host_paths() {
+            strip_native_playback_fields(&mut result);
+        }
         Ok(result)
     })
 }
@@ -228,8 +230,16 @@ async fn run(ctx: &ServiceCtx, name: &str, a: Value) -> Result<Value, CommandErr
                 .map_err(failed)?))
         }
         "prepare_search_result_sources" => {
-            let ids = string_array(&a, "trackIds", MAX_ROWS)?;
-            let tracks = saved_tracks(ctx, &ids)?;
+            // The app names the search rows it shows; a client may name saved tracks by id instead.
+            let tracks: Vec<Track> = if a.get("tracks").is_some_and(|v| !v.is_null()) {
+                let rows: Vec<Track> = decode(&a, "tracks")?;
+                if rows.len() > 200 {
+                    return Err(invalid("Too many search results to prepare"));
+                }
+                rows
+            } else {
+                saved_tracks(ctx, &string_array(&a, "trackIds", MAX_ROWS)?)?
+            };
             let queued = burrata_providers::search_result_preparation::schedule(
                 ctx.acquisition.clone(),
                 tracks,
@@ -396,9 +406,17 @@ async fn run(ctx: &ServiceCtx, name: &str, a: Value) -> Result<Value, CommandErr
         }
         "identify_radio_station" => {
             let station_id = str_arg(&a, "stationId", 120)?;
-            let metadata = burrata_providers::radio::identify_radio_station(station_id, &ctx.store)
-                .await
-                .map_err(failed)?;
+            let capture_id = optional_str_arg(&a, "captureId", 120)?;
+            // A host that plays through the engine listens to its own decoded audio; others fetch the stream.
+            let metadata = match ctx.playback.as_ref().filter(|p| p.native_enabled()) {
+                Some(playback) => playback
+                    .identify_radio_for(&station_id, capture_id)
+                    .await
+                    .map_err(failed)?,
+                None => burrata_providers::radio::identify_radio_station(station_id, &ctx.store)
+                    .await
+                    .map_err(failed)?,
+            };
             Ok(json!(metadata))
         }
         "load_youtube_transcript" => {

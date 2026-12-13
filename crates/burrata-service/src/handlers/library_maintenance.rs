@@ -100,15 +100,17 @@ pub(super) fn call<'a>(
                 ctx.notify_library();
                 let mut value = serde_json::to_value(&exported)
                     .map_err(|e| CommandError::failed(e.to_string()))?;
-                strip_file_fields(&mut value);
-                // The processing note names the source file's path.
-                if let Some(note) = value["processing"].as_str() {
-                    let note = note
-                        .split_once("; source preserved at ")
-                        .map_or(note.to_owned(), |(head, _)| {
-                            format!("{head}; source preserved")
-                        });
-                    value["processing"] = json!(note);
+                if !ctx.caller.shows_host_paths() {
+                    strip_file_fields(&mut value);
+                    // The processing note names the source file's path.
+                    if let Some(note) = value["processing"].as_str() {
+                        let note = note
+                            .split_once("; source preserved at ")
+                            .map_or(note.to_owned(), |(head, _)| {
+                                format!("{head}; source preserved")
+                            });
+                        value["processing"] = json!(note);
+                    }
                 }
                 Ok(value)
             }
