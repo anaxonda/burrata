@@ -4572,7 +4572,7 @@ pub fn reconcile_stale_local_asset(
             return Ok(without_stale_local_asset(incoming));
         }
     }
-    if Path::new(path).is_file()
+    if burrata_core::local_source::is_file(Path::new(path))
         || incoming.playback_range.is_some() && !incoming.provenance["chapter"].is_object()
     {
         return Ok(incoming.clone());
@@ -4587,7 +4587,9 @@ pub fn reconcile_stale_local_asset(
     if refreshed
         .local_path
         .as_deref()
-        .is_some_and(|refreshed_path| Path::new(refreshed_path).is_file())
+        .is_some_and(|refreshed_path| {
+            burrata_core::local_source::is_file(Path::new(refreshed_path))
+        })
     {
         let mut prepared = incoming.clone();
         prepared.local_path = refreshed.local_path;
@@ -7876,7 +7878,7 @@ async fn resolve_serial(
         let asset = store
             .get_asset_by_path(path)?
             .ok_or("Local audio is not registered in the library")?;
-        if !Path::new(path).is_file() {
+        if !burrata_core::local_source::is_file(Path::new(path)) {
             return Err("Downloaded audio file is missing".into());
         }
         let approximate_excerpt = asset.track.provenance["automaticExcerpt"].is_object();

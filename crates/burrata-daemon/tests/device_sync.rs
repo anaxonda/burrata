@@ -1639,3 +1639,90 @@ async fn a_hub_introduction_needs_a_confirmed_non_hub_introducer_and_a_hub_that_
         .await
         .is_err());
 }
+
+/// A phone pairs with a desktop that already holds a large library; the first sync, a second sync
+/// started at the same moment, the desktop's own loop and ordinary local writes on both devices all
+/// run at once. None may fail with a locked database, and the phone ends up with everything.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn first_sync_of_a_large_library_survives_concurrent_syncs_and_local_writes() {
+    let (desktop, phone) = (node("Desktop", false).await, node("Phone", false).await);
+    phone.pair_to(&desktop, Tier::Manage);
+    // 100 playlists of 120 distinct tracks: 12,000 tracks and as many playlist entries.
+    let mut playlists = Vec::new();
+    for p in 0..100 {
+        let pid = desktop
+            .store()
+            .create_collection(&format!("List {p}"))
+            .unwrap()
+            .id;
+        let tracks: Vec<Track> = (0..120)
+            .map(|i| desktop.track(&format!("{p}-{i}")))
+            .collect();
+        desktop
+            .store()
+            .replace_playlist_entries(&pid, &tracks)
+            .unwrap();
+        playlists.push(pid);
+    }
+    join(&phone, &desktop, all()).await;
+
+    let writers_done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let write_on = |node: &Node, label: &'static str| {
+        let store = node.store();
+        let done = writers_done.clone();
+        tokio::task::spawn_blocking(move || {
+            let mut n = 0;
+            while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                store
+                    .set_note(
+                        "artist",
+                        &format!("name:{label}{n}"),
+                        label,
+                        "local write",
+                        None,
+                    )
+                    .expect("a local write is never refused while syncing");
+                n += 1;
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        })
+    };
+    let writers = [write_on(&phone, "p"), write_on(&desktop, "d")];
+
+    let started = std::time::Instant::now();
+    let (phone_sync, desktop_sync) = (phone.sync(), desktop.sync());
+    let (a, b, c) = tokio::join!(
+        phone_sync.sync_now(None),
+        phone_sync.sync_now(None),
+        desktop_sync.sync_now(None),
+    );
+    writers_done.store(true, std::sync::atomic::Ordering::Relaxed);
+    for writer in writers {
+        writer.await.unwrap();
+    }
+    for result in [a, b, c] {
+        let report = result.unwrap().to_string();
+        assert!(
+            !report.contains("locked") && !report.contains("\"ok\":false"),
+            "sync failed: {report}"
+        );
+    }
+    sync_all(&[&phone, &desktop]).await;
+    let elapsed = started.elapsed();
+    eprintln!(
+        "12,000 entry first sync (three concurrent syncs, local writes, debug build): {elapsed:?}"
+    );
+    // Measured on CI at about 110 s in a debug build with three syncs competing; the bound catches a return to
+    // the per-batch full collect (which made this scale with library size times batches), not machine speed.
+    assert!(
+        elapsed < std::time::Duration::from_secs(170),
+        "a 12,000 entry first sync took {elapsed:?}"
+    );
+    for pid in &playlists {
+        assert_eq!(
+            phone.playlist_ids(pid).len(),
+            120,
+            "the phone has playlist {pid}"
+        );
+    }
+}

@@ -133,3 +133,22 @@ describe("back stack", () => {
     expect(handlers.goBack).not.toHaveBeenCalled();
   });
 });
+
+describe("host back request", () => {
+  it("closes the top sheet first, then steps a page, then reports nothing to go back to", async () => {
+    const { handleHostBack, installBackStack, pushLayer, resetBackStackForTests } = await import("./back-stack");
+    resetBackStackForTests();
+    let page = true;
+    const goBack = vi.fn(() => { page = false; });
+    installBackStack({ canGoBack: () => page, goBack });
+    let sheetOpen = true;
+    const release = pushLayer(() => { sheetOpen = false; release(); });
+    expect(handleHostBack()).toBe(true);
+    expect(sheetOpen).toBe(false);
+    expect(goBack).not.toHaveBeenCalled();
+    expect(handleHostBack()).toBe(true);
+    expect(goBack).toHaveBeenCalledTimes(1);
+    expect(handleHostBack()).toBe(false);
+    resetBackStackForTests();
+  });
+});

@@ -433,6 +433,18 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
     let downloads = burrata_service::download_ops::DownloadService::new(
         burrata_service::download_ops::DESTINATION_SERVER,
     );
+    // Files of folders granted through the Android folder picker are opened through the host.
+    if let Some(host) = burrata_service::saf_library::host() {
+        burrata_core::local_source::set_opener(Arc::new(burrata_service::saf_library::SafOpener {
+            store: store.clone(),
+            host,
+        }));
+        // Which granted-folder files are gone is checked off the database lock, in the background.
+        let check = store.clone();
+        std::thread::spawn(move || {
+            burrata_service::saf_library::refresh_availability(&check);
+        });
+    }
     if let Some(exporter) = &config.storage_exporter {
         burrata_service::storage_export::set_host_exporter(exporter.clone());
     }

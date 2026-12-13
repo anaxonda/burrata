@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { androidFolderPickerAvailable, pickAndroidFolder, requestBatteryExemptionIfNeeded, androidDownloadFolder } from "./android-folder";
+import { androidFolderPickerAvailable, pickAndroidFolder, requestBatteryExemptionIfNeeded, androidDownloadFolder, pickAndroidLibraryFolder, addAndroidLibraryFolder } from "./android-folder";
 
 describe("android folder picker bridge", () => {
   it("is unavailable without the native bridge", async () => {
@@ -21,6 +21,38 @@ describe("android folder picker bridge", () => {
     expect(androidDownloadFolder({ BurrataAndroid: { exportFolder: () => "Download/Burrata" } })).toBe("Download/Burrata");
     expect(androidDownloadFolder({ BurrataAndroid: { exportFolder: () => "" } })).toBe("");
     expect(androidDownloadFolder({})).toBe("");
+  });
+});
+
+describe("library folder grant", () => {
+  it("asks for a library folder and resolves with its readable name", async () => {
+    const host: Parameters<typeof pickAndroidLibraryFolder>[0] = {};
+    host.BurrataAndroid = { pickLibraryFolder: vi.fn(() => queueMicrotask(() => host.__burrataFolderPicked?.("Music/Albums"))) };
+    await expect(pickAndroidLibraryFolder(host)).resolves.toBe("Music/Albums");
+    await expect(pickAndroidLibraryFolder({})).rejects.toThrow();
+  });
+});
+
+describe("add a library folder", () => {
+  it("grants the folder, then imports in batches until nothing is left", async () => {
+    const host: Parameters<typeof pickAndroidLibraryFolder>[0] = {};
+    host.BurrataAndroid = { pickLibraryFolder: vi.fn(() => queueMicrotask(() => host.__burrataFolderPicked?.("Music"))) };
+    const batches = [{ imported: 100, failed: 1, remaining: 40 }, { imported: 40, failed: 0, remaining: 0 }];
+    const call = vi.fn(async (tool: string) => (tool === "list_saf_library_folders" ? { items: [{ id: "f1", label: "Music" }] } : batches.shift()));
+    const seen: number[] = [];
+    const done = await addAndroidLibraryFolder(call as never, (p) => seen.push(p.imported), host);
+    expect(done).toEqual({ label: "Music", imported: 140, failed: 1, remaining: 0 });
+    expect(seen).toEqual([100, 140]);
+  });
+  it("stops when a batch imports nothing, and does nothing when cancelled", async () => {
+    const host: Parameters<typeof pickAndroidLibraryFolder>[0] = {};
+    host.BurrataAndroid = { pickLibraryFolder: vi.fn(() => queueMicrotask(() => host.__burrataFolderPicked?.(""))) };
+    expect(await addAndroidLibraryFolder(vi.fn() as never, undefined, host)).toBeNull();
+    host.BurrataAndroid = { pickLibraryFolder: vi.fn(() => queueMicrotask(() => host.__burrataFolderPicked?.("Music"))) };
+    const call = vi.fn(async (tool: string) => (tool === "list_saf_library_folders" ? { items: [{ id: "f1", label: "Music" }] } : { imported: 0, failed: 3, remaining: 3 }));
+    const done = await addAndroidLibraryFolder(call as never, undefined, host);
+    expect(done?.imported).toBe(0);
+    expect(call).toHaveBeenCalledTimes(2);
   });
 });
 

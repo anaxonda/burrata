@@ -3341,6 +3341,8 @@ const PURE_READ_TOOLS: &[&str] = &[
     "list_deleted_collections",
     "list_directory_children",
     "list_directory_roots",
+    "list_saf_library_folders",
+    "scan_saf_library_folder",
     "list_download_operations",
     "list_download_watches",
     "list_enrichment_suggestions",

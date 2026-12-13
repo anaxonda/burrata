@@ -127,7 +127,7 @@ describe('saved library views', () => {
     const artistCall = vi.fn(async () => ({ items: profiles, total: profiles.length }));
     const artistView = render({ showCatalogProviderFilter: true, browserState: { ...initialLibraryBrowserState(), tab: 'artists' }, call: artistCall }); await settle();
     const artistCard = artistView.target.querySelector<HTMLElement>('.artist-family')!;
-    expect(artistCard.querySelector(':scope > strong')?.textContent).toBe(longName);
+    expect(artistCard.querySelector(':scope > .family-open > strong')?.textContent).toBe(longName);
     expect(artistCard.querySelectorAll('.version-choice')).toHaveLength(2);
     expect(artistCard.querySelector('details')?.hasAttribute('open')).toBe(false);
     expect(artistView.target.querySelector<HTMLSelectElement>('[aria-label="Filter artists by source"]')?.innerHTML).toContain('value="beatport"');
@@ -161,6 +161,15 @@ describe('saved library views', () => {
     expect(target.querySelector('.artist-family')).not.toBeNull();
     target.querySelector<HTMLElement>('.artist-family summary')!.click();
     expect(target.querySelectorAll('.artist-family .version-choice')).toHaveLength(2);
+  });
+
+  it('tapping a grouped artist card opens the best profile directly (saved first, then most tracks)', async () => {
+    const discogs = { ...artist, id: 'artist:ref:discogs:one', provider: 'discogs', providerId: 'one', trackCount: 9, explicitlySaved: false };
+    const saved = { ...artist, id: 'artist:ref:spotify:saved', providerId: 'saved', explicitlySaved: true, trackCount: 1 };
+    const call = vi.fn(async () => ({ items: [discogs, saved], total: 2 }));
+    const { target, props } = render({ call }); await settle();
+    target.querySelector<HTMLButtonElement>('.artist-family .family-open')!.click(); await settle();
+    expect(props.onNavigate).toHaveBeenLastCalledWith(expect.objectContaining({ entity: expect.objectContaining({ id: 'artist:ref:spotify:saved' }) }));
   });
 
   it.each(['list', 'grid'] as const)('opens the grouped artist source chooser in %s layout', async artistLayout => {

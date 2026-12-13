@@ -1,0 +1,62 @@
+import type { PlaylistSection } from "./playlist-sections";
+
+/** The grouping the Library sidebar and the phone Playlists page share: personal playlists, then one group per import source. */
+export type GroupableCollection = { id: string; sourceProvider?: string | null };
+export type GroupableImport = { id: string; provider: string; collectionId: string };
+
+export const KNOWN_PLAYLIST_SOURCES = [
+  { id: "beatport", label: "Beatport", mark: "B" },
+  { id: "traxsource", label: "Traxsource", mark: "T" },
+  { id: "spotify", label: "Spotify", mark: "S" },
+  { id: "youtube", label: "YouTube", mark: "▶" },
+  { id: "shazam", label: "Shazam", mark: "Z" },
+  { id: "lastfm", label: "Last.fm", mark: "L" },
+  { id: "bandcamp", label: "Bandcamp", mark: "b" },
+];
+
+export function normalizePlaylistProvider(provider: string): string {
+  return provider.trim().toLowerCase().replace(/[^a-z0-9_-]/g, "-");
+}
+
+export function playlistSourceLabel(id: string): string {
+  if (id === "lastfm") return "Last.fm";
+  return id.split(/[-_]/).filter(Boolean).map((part) => part[0]!.toUpperCase() + part.slice(1)).join(" ") || "Other";
+}
+
+export function isTopPlaylistId(id: string, downloadsId: string, favoritesPlaylistId?: string | null): boolean {
+  return id === downloadsId || id === "history" || id === "favorites" || Boolean(favoritesPlaylistId && id === favoritesPlaylistId);
+}
+
+export function groupPlaylistsBySource<C extends GroupableCollection, I extends GroupableImport>(input: {
+  collections: C[];
+  browserImports: I[];
+  localPlaylistIds: string[];
+  sections: PlaylistSection[];
+  assignments: Record<string, string>;
+  downloadsId: string;
+  favoritesPlaylistId?: string | null;
+}) {
+  const { collections, browserImports, localPlaylistIds, sections, assignments, downloadsId, favoritesPlaylistId } = input;
+  const hasSection = (id: string) => sections.some((section) => section.id === assignments[id]);
+  const isTop = (id: string) => isTopPlaylistId(id, downloadsId, favoritesPlaylistId);
+  const knownIds = new Set([...KNOWN_PLAYLIST_SOURCES.map((source) => source.id), "local"]);
+  const providerIds = new Set([
+    ...browserImports.map((item) => normalizePlaylistProvider(item.provider)).filter(Boolean),
+    ...collections.map((item) => normalizePlaylistProvider(item.sourceProvider ?? "")).filter(Boolean),
+  ]);
+  const additional = [...providerIds].filter((id) => !knownIds.has(id)).sort()
+    .map((id) => ({ id, label: playlistSourceLabel(id), mark: playlistSourceLabel(id).slice(0, 1).toUpperCase() }));
+  const sources = [...KNOWN_PLAYLIST_SOURCES, ...additional, { id: "local", label: "Local", mark: "▧" }];
+  const groups = sources.map((source) => {
+    const imports = source.id === "local" ? [] : browserImports.filter((item) => normalizePlaylistProvider(item.provider) === source.id && !hasSection(item.collectionId) && !isTop(item.collectionId));
+    const importedIds = new Set(imports.map((item) => item.collectionId));
+    const sourceCollections = source.id === "local"
+      ? collections.filter((item) => localPlaylistIds.includes(item.id) && !hasSection(item.id) && !isTop(item.id))
+      : collections.filter((item) => normalizePlaylistProvider(item.sourceProvider ?? "") === source.id && !hasSection(item.id) && !isTop(item.id));
+    const own = sourceCollections.filter((item) => !importedIds.has(item.id));
+    return { ...source, imports, collections: own, count: imports.length + own.length };
+  });
+  const importedCollectionIds = new Set([...browserImports.map((item) => item.collectionId), ...localPlaylistIds]);
+  const personal = collections.filter((item) => !importedCollectionIds.has(item.id) && !hasSection(item.id) && !isTop(item.id));
+  return { groups, personal };
+}

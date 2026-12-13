@@ -72,3 +72,23 @@ describe("every overlay can be closed", () => {
     expect(target.querySelector("dialog")).toBeNull();
   });
 });
+
+describe("phone sheets and Back", () => {
+  it("a phone sheet owns one history entry, Back closes it in one step, and no field is focused on open", async () => {
+    const { installBackStack, resetBackStackForTests } = await import("./lib/back-stack");
+    const PhoneSheet = (await import("./PhoneSheet.svelte")).default;
+    const { createRawSnippet } = await import("svelte");
+    resetBackStackForTests();
+    installBackStack({ canGoBack: () => false, goBack: () => {} });
+    const onClose = vi.fn();
+    const children = createRawSnippet(() => ({ render: () => '<input aria-label="Filter albums" />' }));
+    render(PhoneSheet, { label: "Sort and filter", title: "Sort & filter", onClose, children });
+    await settle();
+    expect(document.activeElement?.tagName).not.toBe("INPUT");
+    expect(history.state?.burrataLayer).toBeGreaterThan(0);
+    history.back();
+    await new Promise((r) => setTimeout(r, 30));
+    expect(onClose).toHaveBeenCalledTimes(1);
+    resetBackStackForTests();
+  });
+});

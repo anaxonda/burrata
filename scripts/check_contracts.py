@@ -76,6 +76,16 @@ class Contracts(unittest.TestCase):
             for include in re.findall(r'include_(?:str|bytes)!\(\s*"([^"]+)"',source.read_text(encoding='utf-8')):
                 self.assertTrue((source.parent/include).is_file(),f'Missing include source: {source}: {include}')
 
+class AndroidRelease(unittest.TestCase):
+    def test_release_manifest_and_sources_have_no_debug_test_folder(self):
+        main = ROOT / "android-shell/gen/android/app/src/main"
+        self.assertNotIn("testdocs", (main / "AndroidManifest.xml").read_text())
+        for source in (main / "java").rglob("*.kt"):
+            self.assertFalse(source.name.startswith("Debug"), f"{source.name} belongs in src/debug")
+        debug = ROOT / "android-shell/gen/android/app/src/debug"
+        self.assertIn("org.burrata.discovery.testdocs", (debug / "AndroidManifest.xml").read_text())
+
+
 class Schema(unittest.TestCase):
     def setUp(self):
         self.db=sqlite3.connect(':memory:')

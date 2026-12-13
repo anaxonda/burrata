@@ -1,4 +1,8 @@
 <script lang="ts">
+  /** The profile a tap on an artist family opens: explicitly saved first, then the one with the most saved tracks. */
+  function bestArtistProfile<T extends { explicitlySaved?: boolean; trackCount?: number }>(profiles: T[]): T {
+    return [...profiles].sort((a, b) => Number(Boolean(b.explicitlySaved)) - Number(Boolean(a.explicitlySaved)) || (b.trackCount ?? 0) - (a.trackCount ?? 0))[0]!;
+  }
   import { albumOwnershipCounts } from "./lib/album-ownership.svelte";
   import ListGridToggle from "./ListGridToggle.svelte";
   import LetterScrubber from "./LetterScrubber.svelte";
@@ -610,9 +614,12 @@
         </CompactAlbumCard>
       {:else if entry.kind === 'artist' && group.entries.length > 1}
       <article class="entity-card artist-family" oncontextmenu={handleArtistProfileChooser}>
-        <div class="card-art"><ArtworkImage urls={group.entries.map(profile => profile.artworkUrl)} artworkLookup={group.entries.map(entityArtworkLookup).find(Boolean)} /></div>
-        <strong>{entry.name}</strong>
-        <small>{countLabel(group.entries.length, 'profile')} · {countLabel(new Set(group.entries.map(profile => artistSourceLabel(profile.provider))).size, 'source')}</small>
+        <!-- Tapping the card opens the best profile (explicitly saved first, then the one with most tracks); the other profiles stay in the chooser below. -->
+        <button type="button" class="family-open" aria-label={`Open ${entry.name}`} onclick={() => open(bestArtistProfile(group.entries))}>
+          <div class="card-art"><ArtworkImage urls={group.entries.map(profile => profile.artworkUrl)} artworkLookup={group.entries.map(entityArtworkLookup).find(Boolean)} /></div>
+          <strong>{entry.name}</strong>
+          <small>{countLabel(group.entries.length, 'profile')} · {countLabel(new Set(group.entries.map(profile => artistSourceLabel(profile.provider))).size, 'source')}</small>
+        </button>
         <!-- svelte-ignore a11y_no_noninteractive_element_interactions (Keyboard shortcuts delegate from the summary and source profile buttons.) -->
         <details onkeydown={handleArtistProfileChooser}>
           <summary aria-keyshortcuts="Shift+F10 ContextMenu">Choose a source profile</summary>
@@ -641,6 +648,9 @@
 <style>
   .entity-grid.album-grid { grid-template-columns:repeat(auto-fill,minmax(min(190px,100%),1fr)); }
   .album-card-meta,.album-status { color:var(--muted); }
+  .family-open { all:unset; box-sizing:border-box; display:grid; gap:inherit; width:100%; cursor:pointer; }
+  .family-open>strong,.family-open>small { min-width:0; overflow-wrap:anywhere; }
+  .family-open:focus-visible { outline:2px solid var(--accent, currentColor); outline-offset:2px; }
   .album-status { margin:0; }
   .album-status[role="alert"] { color:var(--danger); }
   .album-edition-select { display:grid; gap:.2rem; min-width:0; }

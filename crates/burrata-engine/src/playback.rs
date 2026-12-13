@@ -1788,7 +1788,7 @@ fn validate_activation_track(
         {
             return Err("Local audio is not registered in the library".into());
         }
-        if !Path::new(path).is_file() {
+        if !burrata_core::local_source::is_file(Path::new(path)) {
             return Err(
                 "Local file is missing or has changed. Reconnect its folder or choose another file."
                     .into(),
@@ -1806,7 +1806,7 @@ fn validate_activation_track(
                     .into(),
             );
         }
-        if !Path::new(&asset.path).is_file() {
+        if !burrata_core::local_source::is_file(Path::new(&asset.path)) {
             return Err(
                 "Local file is missing or has changed. Reconnect its folder or choose another file."
                     .into(),
@@ -6160,7 +6160,7 @@ impl PlaybackService {
             && track
                 .local_path
                 .as_deref()
-                .is_some_and(|path| !Path::new(path).is_file())
+                .is_some_and(|path| !burrata_core::local_source::is_file(Path::new(path)))
         {
             track.local_path = None;
             track.asset_id = None;

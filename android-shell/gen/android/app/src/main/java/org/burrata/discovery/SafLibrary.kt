@@ -1,0 +1,147 @@
+package org.burrata.discovery
+
+import android.content.Context
+import android.provider.DocumentsContract
+import java.io.File
+
+/**
+ * Music folders granted through the system folder picker (Storage Access Framework). Only a persisted tree
+ * grant is kept: no path to the folder is ever read or stored, files are opened through their document URIs.
+ */
+object SafLibrary {
+  private const val MAX_FILES = 100_000
+  private val AUDIO_EXT = setOf("mp3", "flac", "ogg", "oga", "opus", "m4a", "aac", "wav", "aiff", "aif", "wma", "alac", "ape", "wv")
+
+  private fun file(context: Context) = File(context.applicationContext.filesDir, "saf-library.json")
+
+  private fun read(context: Context): org.json.JSONArray = try {
+    org.json.JSONArray(file(context).readText())
+  } catch (_: Exception) { org.json.JSONArray() }
+
+  /** Remember a granted tree; returns its id (the same tree granted twice keeps one id). */
+  @JvmStatic
+  fun addRoot(context: Context, uri: String, label: String): String {
+    val roots = read(context)
+    for (i in 0 until roots.length()) {
+      val o = roots.getJSONObject(i)
+      if (o.getString("uri") == uri) return o.getString("id")
+    }
+    val id = java.util.UUID.randomUUID().toString().replace("-", "").take(16)
+    roots.put(org.json.JSONObject().put("id", id).put("uri", uri).put("label", label))
+    file(context).writeText(roots.toString())
+    return id
+  }
+
+  private fun granted(context: Context, uri: String): Boolean =
+    // The debug-only test folder (src/debug) is served by the app itself, so no picker grant exists for it.
+    (uri.startsWith("content://org.burrata.discovery.testdocs/") &&
+      (context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0) ||
+      context.applicationContext.contentResolver.persistedUriPermissions.any { it.uri.toString() == uri && it.isReadPermission }
+
+  /** `id<TAB>label` per granted folder whose grant is still held. */
+  @JvmStatic
+  fun folders(context: Context): String {
+    val roots = read(context)
+    val out = StringBuilder()
+    for (i in 0 until roots.length()) {
+      val o = roots.getJSONObject(i)
+      if (granted(context, o.getString("uri"))) out.append(o.getString("id")).append('\t').append(o.getString("label")).append('\n')
+    }
+    return out.toString()
+  }
+
+  private fun uriOf(context: Context, id: String): String? {
+    val roots = read(context)
+    for (i in 0 until roots.length()) { val o = roots.getJSONObject(i); if (o.getString("id") == id) return o.getString("uri") }
+    return null
+  }
+
+  /** Audio documents under a granted folder: `locator<TAB>size<TAB>modifiedMs<TAB>mime<TAB>relativePath` per line. */
+  @JvmStatic
+  fun scan(context: Context, id: String): String {
+    val uriText = uriOf(context, id) ?: return "ERR: unknown folder"
+    if (!granted(context, uriText)) return "ERR: access to the folder was lost; choose it again"
+    val resolver = context.applicationContext.contentResolver
+    val tree = android.net.Uri.parse(uriText)
+    val out = StringBuilder()
+    var count = 0
+    // Iterative walk: (document id, relative path)
+    val pending = ArrayDeque<Pair<String, String>>()
+    pending.add(Pair(DocumentsContract.getTreeDocumentId(tree), ""))
+    try {
+      while (pending.isNotEmpty() && count < MAX_FILES) {
+        val (docId, prefix) = pending.removeFirst()
+        val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, docId)
+        resolver.query(
+          children,
+          arrayOf(
+            DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+            DocumentsContract.Document.COLUMN_MIME_TYPE, DocumentsContract.Document.COLUMN_SIZE,
+            DocumentsContract.Document.COLUMN_LAST_MODIFIED,
+          ),
+          null, null, null,
+        )?.use { c ->
+          while (c.moveToNext() && count < MAX_FILES) {
+            val childId = c.getString(0)
+            val name = c.getString(1) ?: continue
+            if (name.contains('\t') || name.contains('\n') || name == "." || name == "..") continue
+            val mime = c.getString(2) ?: ""
+            val rel = if (prefix.isEmpty()) name else "$prefix/$name"
+            if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
+              pending.add(Pair(childId, rel))
+            } else if (mime.startsWith("audio/") || AUDIO_EXT.contains(name.substringAfterLast('.', "").lowercase())) {
+              val locator = DocumentsContract.buildDocumentUriUsingTree(tree, childId).toString()
+              out.append(locator).append('\t').append(if (c.isNull(3)) 0 else c.getLong(3)).append('\t')
+                .append(if (c.isNull(4)) 0 else c.getLong(4)).append('\t').append(mime).append('\t').append(rel).append('\n')
+              count++
+            }
+          }
+        }
+      }
+    } catch (e: Exception) { return "ERR: ${e.message}" }
+    return out.toString()
+  }
+
+  /** Open a document for reading; returns the detached file descriptor number (the caller owns and closes it). */
+  @JvmStatic
+  fun openFd(context: Context, locator: String): String = try {
+    val pfd = context.applicationContext.contentResolver.openFileDescriptor(android.net.Uri.parse(locator), "r")
+      ?: throw java.io.FileNotFoundException("no document")
+    pfd.detachFd().toString()
+  } catch (e: Exception) { "ERR: ${e.message}" }
+
+  /** Delete a document that lies under a granted folder. `ERR: ...` when that is not allowed or fails. */
+  @JvmStatic
+  fun deleteDocument(context: Context, locator: String): String {
+    val app = context.applicationContext
+    val roots = read(app)
+    var inside = false
+    for (i in 0 until roots.length()) {
+      val uri = roots.getJSONObject(i).getString("uri")
+      if (granted(app, uri) && locator.startsWith(uri.trimEnd('/') + "/")) inside = true
+    }
+    if (!inside) return "ERR: not inside a folder you granted"
+    return try {
+      if (android.provider.DocumentsContract.deleteDocument(app.contentResolver, android.net.Uri.parse(locator))) "ok"
+      else "ERR: the folder's provider did not delete it"
+    } catch (e: SecurityException) {
+      "ERR: this folder was granted read-only; grant it again to allow deleting files"
+    } catch (e: Exception) { "ERR: ${e.message}" }
+  }
+
+  /** Release the grant and forget the folder. */
+  @JvmStatic
+  fun remove(context: Context, id: String): String {
+    val app = context.applicationContext
+    val roots = read(app)
+    val kept = org.json.JSONArray()
+    for (i in 0 until roots.length()) {
+      val o = roots.getJSONObject(i)
+      if (o.getString("id") == id) {
+        try { app.contentResolver.releasePersistableUriPermission(android.net.Uri.parse(o.getString("uri")), android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: Exception) {}
+      } else kept.put(o)
+    }
+    file(app).writeText(kept.toString())
+    return "ok"
+  }
+}
