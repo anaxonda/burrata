@@ -136,6 +136,14 @@ class MainActivity : TauriActivity() {
   private fun handleBack() {
     val view = webView
     if (remoteOrigin != null && view != null && !view.canGoBack()) { leaveRemote(); return }
+    if (view != null && remoteOrigin == null) {
+      // The page decides (close the top sheet, step back one page): its history entries can be skipped by the
+      // WebView, so canGoBack() is not a reliable answer.
+      view.evaluateJavascript("(typeof window.__burrataBack==='function'&&window.__burrataBack())===true") { handled ->
+        if (handled != "true") ui.post { if (view.canGoBack()) view.goBack() else moveTaskToBack(true) }
+      }
+      return
+    }
     if (view != null && view.canGoBack()) { view.goBack(); return }
     moveTaskToBack(true)
   }
