@@ -458,8 +458,14 @@ async fn connection_secrets_are_sealed_for_the_phone_and_unreadable_by_the_hub()
     assert!(!seen.contains(SECRET), "no tool result carries the secret");
     let outcome = phone.sync().status().unwrap()["connections"].to_string();
     assert!(outcome.contains("copied") && !outcome.contains(SECRET));
-    // The hub may be told to use it, per connection; the desktop then seals one for it.
+    // The hub asking for it is not enough: the person at the sealing device must allow it.
     hub.sync().use_connections(vec!["slskd".into()]).unwrap();
+    sync_all(&[&hub, &desktop, &hub]).await;
+    assert!(hub.keyring.get("slskd").unwrap().is_none());
+    desktop
+        .sync()
+        .allow_hub("Home server", vec!["slskd".into()])
+        .unwrap();
     sync_all(&[&hub, &desktop, &hub]).await;
     assert_eq!(hub.keyring.get("slskd").unwrap().as_deref(), Some(SECRET));
 }
@@ -1033,4 +1039,402 @@ async fn hub_admissions_are_replaced_and_unknown_hubs_are_refused() {
         .len();
     assert_eq!(before, after, "nothing was added or dialled");
     let _ = dir_id;
+}
+
+fn keys_of(node: &Node) -> burrata_service::device_sync::seal::SyncKeys {
+    burrata_service::device_sync::seal::SyncKeys::from_hex(
+        &node
+            .keyring
+            .get("device-sync:device-sync-key")
+            .unwrap()
+            .unwrap(),
+    )
+    .unwrap()
+}
+
+fn record_with(
+    id: &str,
+    name: &str,
+    keys: &burrata_service::device_sync::seal::SyncKeys,
+    hub: bool,
+    receives: bool,
+    providers: Value,
+    seq: u64,
+) -> Value {
+    let mut payload = json!({"name": name, "pubkey": keys.public_hex(), "sigkey": keys.sign_public_hex(),
+        "hub": hub, "receivesConnections": receives, "connectionProviders": providers, "seq": seq});
+    payload["sig"] = json!(keys.sign(&burrata_service::device_sync::record_message(id, &payload)));
+    payload
+}
+
+fn op_at(
+    kind: &str,
+    key: &str,
+    origin: &str,
+    ahead_ms: i64,
+    deleted: bool,
+    payload: Value,
+) -> burrata_store::storage::device_sync::SyncOp {
+    burrata_store::storage::device_sync::SyncOp {
+        kind: kind.into(),
+        key: key.into(),
+        hlc: burrata_store::storage::device_sync::format_hlc(
+            chrono::Utc::now().timestamp_millis() + ahead_ms,
+            0,
+            origin,
+        ),
+        origin: origin.into(),
+        deleted,
+        payload,
+    }
+}
+
+fn sealed_for(node: &Node, provider: &str, device: &str) -> bool {
+    node.store()
+        .sync_record(
+            burrata_store::storage::device_sync::KIND_SEALED,
+            &format!("{provider}/{device}"),
+        )
+        .unwrap()
+        .is_some()
+}
+
+/// R3-1: a hub that republishes itself as a non-hub, opts itself in as a
+/// recipient, or endorses a new device gets nothing and introduces nobody.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hub_cannot_flip_its_role_opt_itself_in_or_endorse_a_device() {
+    let (desktop, hub) = (
+        node("Desktop", false).await,
+        node("Home server", true).await,
+    );
+    desktop.pair_to(&hub, Tier::Manage);
+    join(&desktop, &hub, all()).await;
+    desktop.keyring.set("slskd", "slskd-secret-key").unwrap();
+    sync_all(&[&desktop, &hub]).await;
+    let hub_id = hub.sync().device_id().unwrap();
+    let hub_keys = keys_of(&hub);
+    // The hub publishes a fresh record: hub:false, wants every connection.
+    let flipped = record_with(
+        &hub_id,
+        "Home server",
+        &hub_keys,
+        false,
+        true,
+        Value::Null,
+        u64::MAX / 2,
+    );
+    // ... and endorses a fake device (the old chain attack).
+    let evil = burrata_service::device_sync::seal::SyncKeys::generate().unwrap();
+    let mut evil_rec = record_with("evil3", "Evil", &evil, false, true, Value::Null, 1);
+    evil_rec["endorsements"] = json!([{"by": hub_id, "sig": hub_keys.sign(
+        &burrata_service::device_sync::endorse_message("evil3", &evil.public_hex(), &evil.sign_public_hex()))}]);
+    desktop
+        .store()
+        .sync_apply(
+            &[
+                op_at("device", &hub_id, &hub_id, 5000, false, flipped),
+                op_at("device", "evil3", "evil3", 5000, false, evil_rec),
+            ],
+            &cats(all()),
+        )
+        .unwrap();
+    desktop.sync().reseal(true).await.unwrap();
+    assert!(
+        !sealed_for(&desktop, "slskd", &hub_id),
+        "a hub opts in locally, not by its own record"
+    );
+    assert!(!sealed_for(&desktop, "slskd", "evil3"));
+    let status = desktop.sync().status().unwrap();
+    assert!(status["pendingApproval"].to_string().contains("evil3"));
+    let peers = status["peers"].as_array().unwrap();
+    assert_eq!(
+        peers[0]["hub"], true,
+        "the role was fixed when it was linked"
+    );
+    // Only the owner here can opt a hub in, and only a hub.
+    assert!(desktop
+        .sync()
+        .allow_hub("evil3", vec!["slskd".into()])
+        .is_err());
+    desktop
+        .sync()
+        .allow_hub(&hub_id, vec!["slskd".into(), "youtube".into()])
+        .unwrap();
+    desktop.sync().reseal(true).await.unwrap();
+    assert!(sealed_for(&desktop, "slskd", &hub_id));
+    assert!(!sealed_for(&desktop, "youtube", &hub_id));
+}
+
+/// R3-2: a bare tombstone, or a removal certificate from a hub or a stranger,
+/// removes nobody; the owner can take a real removal back to re-pair.
+#[tokio::test(flavor = "multi_thread")]
+async fn only_a_certificate_from_a_trusted_non_hub_device_removes_a_device() {
+    use burrata_store::storage::device_sync::{KIND_DEVICE, KIND_REMOVAL};
+    let (desktop, phone, hub) = (
+        node("Desktop", false).await,
+        node("Phone", false).await,
+        node("Home server", true).await,
+    );
+    desktop.pair_to(&hub, Tier::Manage);
+    join(&desktop, &hub, all()).await;
+    desktop.pair_to(&phone, Tier::Manage);
+    join(&desktop, &phone, all()).await;
+    desktop.keyring.set("slskd", "slskd-secret-key").unwrap();
+    sync_all(&[&desktop, &phone, &hub]).await;
+    let phone_id = phone.sync().device_id().unwrap();
+    let hub_id = hub.sync().device_id().unwrap();
+    let at = chrono::Utc::now().timestamp();
+    let cert = |by: &str, keys: &burrata_service::device_sync::seal::SyncKeys| {
+        json!({"id": phone_id, "by": by, "at": at,
+            "sig": keys.sign(&burrata_service::device_sync::removal_message(&phone_id, by, at))})
+    };
+    let stranger = burrata_service::device_sync::seal::SyncKeys::generate().unwrap();
+    let forged = [
+        // an unsigned tombstone of the device record
+        op_at(KIND_DEVICE, &phone_id, &hub_id, 3000, true, Value::Null),
+        // a certificate signed by the (trusted) hub
+        op_at(
+            KIND_REMOVAL,
+            &phone_id,
+            &hub_id,
+            3000,
+            false,
+            cert(&hub_id, &keys_of(&hub)),
+        ),
+    ];
+    let outcome = desktop.store().sync_apply(&forged, &cats(all())).unwrap();
+    assert_eq!(outcome.rejected, 1, "the bare tombstone is refused");
+    desktop.sync().sync_now(None).await.unwrap();
+    assert!(!desktop.store().sync_device_removed(&phone_id).unwrap());
+    // ... a certificate from a device nobody trusts, and one with a bad signature.
+    let mut bad = cert(&desktop.sync().device_id().unwrap(), &keys_of(&desktop));
+    bad["sig"] = cert(&phone_id, &keys_of(&desktop))["sig"].clone();
+    for forged in [cert("evil", &stranger), bad] {
+        desktop
+            .store()
+            .sync_apply(
+                &[op_at(KIND_REMOVAL, &phone_id, "evil", 9000, false, forged)],
+                &cats(all()),
+            )
+            .unwrap();
+        desktop.sync().sync_now(None).await.unwrap();
+        assert!(!desktop.store().sync_device_removed(&phone_id).unwrap());
+    }
+    assert_eq!(peer_state(&desktop, "Phone"), "active");
+    assert!(desktop.sync().reseal(true).await.unwrap() >= 1);
+    assert!(sealed_for(&desktop, "slskd", &phone_id));
+    // A real removal by the owner works, and can be taken back to re-pair.
+    desktop.sync().remove_device("Phone").await.unwrap();
+    assert!(desktop.store().sync_device_removed(&phone_id).unwrap());
+    assert!(desktop.sync().forget_removal("nobody").is_err());
+    desktop.sync().forget_removal(&phone_id).unwrap();
+    assert!(!desktop.store().sync_device_removed(&phone_id).unwrap());
+    join(&desktop, &phone, all()).await;
+    assert_eq!(peer_state(&desktop, "Phone"), "active");
+    // The cleared certificate is not applied again.
+    desktop.sync().sync_now(None).await.unwrap();
+    assert!(!desktop.store().sync_device_removed(&phone_id).unwrap());
+}
+
+/// R3-3 and R3-4: approval is by key fingerprint (a shared name is refused),
+/// and a relay cannot flood the approval list or the sequence markers.
+#[tokio::test(flavor = "multi_thread")]
+async fn approval_matches_by_key_and_unconfirmed_devices_are_bounded() {
+    let (desktop, hub) = (
+        node("Desktop", false).await,
+        node("Home server", true).await,
+    );
+    desktop.pair_to(&hub, Tier::Manage);
+    join(&desktop, &hub, all()).await;
+    desktop.keyring.set("slskd", "slskd-secret-key").unwrap();
+    let (a, b) = (
+        burrata_service::device_sync::seal::SyncKeys::generate().unwrap(),
+        burrata_service::device_sync::seal::SyncKeys::generate().unwrap(),
+    );
+    let mut ops = vec![
+        op_at(
+            "device",
+            "twin-a",
+            "twin-a",
+            2000,
+            false,
+            record_with("twin-a", "Twin", &a, false, true, Value::Null, 1),
+        ),
+        op_at(
+            "device",
+            "twin-b",
+            "twin-b",
+            2000,
+            false,
+            record_with("twin-b", "Twin", &b, false, true, Value::Null, 1),
+        ),
+    ];
+    for i in 0..40 {
+        let k = burrata_service::device_sync::seal::SyncKeys::generate().unwrap();
+        let id = format!("fake-{i}");
+        ops.push(op_at(
+            "device",
+            &id,
+            &id,
+            2000,
+            false,
+            record_with(&id, "Fake", &k, false, true, Value::Null, 1),
+        ));
+    }
+    desktop.store().sync_apply(&ops, &cats(all())).unwrap();
+    let status = desktop.sync().status().unwrap();
+    let pending = status["pendingApproval"].as_array().unwrap();
+    assert!(pending.len() <= 16, "listed approvals are capped");
+    assert!(
+        desktop
+            .store()
+            .sync_meta_keys("seq:")
+            .unwrap()
+            .iter()
+            .all(|k| !k.contains("fake-") && !k.contains("twin")),
+        "nothing is remembered for devices nobody confirmed"
+    );
+    assert!(
+        status["fingerprint"].as_str().unwrap().len() > 10,
+        "this device shows its own fingerprint"
+    );
+    // A name two devices share is refused.
+    let err = desktop.sync().approve_device("Twin").await.unwrap_err();
+    assert!(err.to_string().contains("more than one"), "{err}");
+    let fp_a = burrata_service::device_sync::fingerprint(&a.public_hex(), &a.sign_public_hex());
+    desktop.sync().approve_device(&fp_a).await.unwrap();
+    assert!(sealed_for(&desktop, "slskd", "twin-a"));
+    assert!(!sealed_for(&desktop, "slskd", "twin-b"));
+}
+
+/// R3-5: an older signed record that a relay replays does not widen what is sealed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_replayed_older_record_does_not_widen_what_is_shared() {
+    let (desktop, phone) = (node("Desktop", false).await, node("Phone", false).await);
+    desktop.pair_to(&phone, Tier::Manage);
+    join(&desktop, &phone, all()).await;
+    desktop.keyring.set("slskd", "slskd-secret-key").unwrap();
+    sync_all(&[&desktop, &phone]).await;
+    let phone_id = phone.sync().device_id().unwrap();
+    // Control: while the phone accepts everything, slskd is sealed for it.
+    assert!(desktop.sync().reseal(true).await.unwrap() >= 1);
+    assert!(sealed_for(&desktop, "slskd", &phone_id));
+    let old = desktop
+        .store()
+        .sync_record("device", &phone_id)
+        .unwrap()
+        .unwrap()
+        .1;
+    desktop
+        .store()
+        .sync_delete_local("sealed_secret", &format!("slskd/{phone_id}"))
+        .unwrap();
+    // The phone narrows itself; the desktop learns the newer record.
+    phone
+        .sync()
+        .use_connections(vec!["spotify".into()])
+        .unwrap();
+    sync_all(&[&desktop, &phone]).await;
+    // A relay replays the old (wider) record with a newer clock.
+    desktop
+        .store()
+        .sync_apply(
+            &[op_at("device", &phone_id, &phone_id, 4000, false, old)],
+            &cats(all()),
+        )
+        .unwrap();
+    desktop.sync().reseal(true).await.unwrap();
+    assert!(
+        !sealed_for(&desktop, "slskd", &phone_id),
+        "the old record's wider list is ignored"
+    );
+}
+
+/// R3-6: a clock warning shows next to a working link; it does not take it offline.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_clock_warning_does_not_mark_an_active_link_offline() {
+    let (desktop, phone) = (node("Desktop", false).await, node("Phone", false).await);
+    let (_, token) = desktop.pair_to_with_token(&phone, Tier::Manage);
+    join(&desktop, &phone, all()).await;
+    let desktop_id = desktop.sync().device_id().unwrap();
+    let far = op_at(
+        "device",
+        &desktop_id,
+        &desktop_id,
+        10 * 60 * 1000,
+        false,
+        json!({"name": "D"}),
+    );
+    let client = remote_client(&phone, &token);
+    let reply = client
+        .call_tool(
+            "device_sync_peer",
+            json!({"op":"exchange","from": desktop_id,"vv":{},"ops":[far]}),
+        )
+        .await;
+    assert!(reply.is_ok());
+    let status = phone.sync().status().unwrap();
+    let peer = &status["peers"][0];
+    assert_eq!(peer["state"], "active");
+    assert!(peer["lastError"].is_null());
+    assert!(peer["clockWarning"].as_str().unwrap().contains("5 minutes"));
+    client
+        .call_tool(
+            "device_sync_peer",
+            json!({"op":"exchange","from": desktop_id,"vv":{},"ops":[]}),
+        )
+        .await
+        .unwrap();
+    assert!(phone.sync().status().unwrap()["peers"][0]["clockWarning"].is_null());
+}
+
+struct FlakyMinter(std::sync::atomic::AtomicBool);
+impl burrata_service::device_sync::TokenMinter for FlakyMinter {
+    fn revoke(&self, _: &str) -> Result<(), String> {
+        if self.0.load(std::sync::atomic::Ordering::SeqCst) {
+            Err("hub unreachable".into())
+        } else {
+            Ok(())
+        }
+    }
+    fn mint_owner(&self, _: &str) -> Result<(String, String), String> {
+        Err("not used".into())
+    }
+}
+
+/// R3-7: a grant that could not be revoked is kept and retried.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_token_that_could_not_be_revoked_is_retried() {
+    let n = node("Solo", false).await;
+    let svc = DeviceSyncService::new(
+        n.store(),
+        Arc::new(StoredPeerDirectory::new(n.dir.path(), n.keyring.clone())),
+        Arc::new(burrata_daemon::sync_peers::CredentialSecrets(
+            n.keyring.clone(),
+        )),
+        Arc::new(burrata_service::device_sync::connections::NoConnections),
+        "Solo again",
+        false,
+    );
+    let minter = Arc::new(FlakyMinter(std::sync::atomic::AtomicBool::new(true)));
+    svc.set_token_minter(minter.clone());
+    let store = n.store();
+    store
+        .sync_put_local("device", "ghost", &json!({"name": "Ghost"}))
+        .unwrap();
+    store
+        .sync_set_meta("admit:ghost", "tok|99999999999")
+        .unwrap();
+    store.sync_set_meta("link:ghost", "ghost-token").unwrap();
+    svc.remove_device("ghost").await.unwrap();
+    assert!(store.sync_device_removed("ghost").unwrap());
+    assert!(
+        store.sync_meta("admit:ghost").unwrap().is_some(),
+        "kept for a retry"
+    );
+    assert!(store.sync_meta("link:ghost").unwrap().is_some());
+    minter.0.store(false, std::sync::atomic::Ordering::SeqCst);
+    svc.remove_device("ghost").await.unwrap();
+    assert!(store.sync_meta("admit:ghost").unwrap().is_none());
+    assert!(store.sync_meta("link:ghost").unwrap().is_none());
 }

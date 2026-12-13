@@ -28,6 +28,12 @@ pub const KIND_GRANT: &str = "link_grant";
 pub const KIND_DEVICE: &str = "device";
 /// A connection secret sealed to one recipient device (ciphertext only).
 pub const KIND_SEALED: &str = "sealed_secret";
+/// A signed certificate that a device was removed from the group. Only a
+/// removal certificate (checked by the service) makes a removal count; the
+/// store never trusts a tombstone of a device record.
+pub const KIND_REMOVAL: &str = "device_removal";
+/// Most device and removal records one store keeps (a relay cannot flood it).
+pub const MAX_DEVICE_RECORDS: i64 = 64;
 pub const CATEGORY_LIBRARY: &str = "library";
 pub const CATEGORY_CONNECTIONS: &str = "connections";
 pub const CATEGORY_HISTORY: &str = "history";
@@ -279,6 +285,7 @@ fn valid_kind(kind: &str) -> bool {
         || kind == KIND_DEVICE
         || kind == KIND_SEALED
         || kind == KIND_GRANT
+        || kind == KIND_REMOVAL
 }
 
 /// A record kind owned by a crate above the store (play history).
@@ -296,7 +303,7 @@ pub trait SyncDomain: Send + Sync {
 pub fn kind_allowed(kind: &str, categories: &[String]) -> bool {
     let has = |c: &str| categories.iter().any(|x| x == c);
     match kind {
-        KIND_DEVICE | KIND_GRANT => !categories.is_empty(),
+        KIND_DEVICE | KIND_GRANT | KIND_REMOVAL => !categories.is_empty(),
         KIND_HISTORY => has(CATEGORY_HISTORY),
         KIND_SEALED => has(CATEGORY_CONNECTIONS),
         KIND_SETTING => has(CATEGORY_SETTINGS),
@@ -318,6 +325,10 @@ pub fn validate_op(op: &SyncOp) -> std::result::Result<(), String> {
     }
     if !op.deleted && op.payload.to_string().len() > MAX_PAYLOAD_BYTES {
         return Err("payload too large".into());
+    }
+    // A device is removed by a signed certificate, never by a bare tombstone.
+    if op.deleted && op.kind == KIND_DEVICE {
+        return Err("a device record is removed with a removal certificate".into());
     }
     // A live device record is authored by that device; a live sealed secret by its sender.
     if !op.deleted && op.kind == KIND_DEVICE && op.origin != op.key {
@@ -501,8 +512,10 @@ impl Store {
     /// Insert or change a record that is not mirrored from a live table
     /// (device records, sealed secrets). Returns true when a new op was made.
     pub fn sync_put_local(&self, kind: &str, key: &str, payload: &Value) -> Result<bool> {
-        if kind != KIND_DEVICE && kind != KIND_SEALED {
-            return Err("only device and sealed-secret records are written directly".into());
+        if kind != KIND_DEVICE && kind != KIND_SEALED && kind != KIND_REMOVAL {
+            return Err(
+                "only device, removal and sealed-secret records are written directly".into(),
+            );
         }
         let mut conn = self.lock_connection()?;
         let device = sync_device_id_in(&conn)?;
@@ -605,8 +618,10 @@ impl Store {
     /// Delete a device or sealed record (membership changes). A tombstone,
     /// so it replicates; nothing else is touched.
     pub fn sync_delete_local(&self, kind: &str, key: &str) -> Result<bool> {
-        if kind != KIND_DEVICE && kind != KIND_SEALED {
-            return Err("only device and sealed-secret records are deleted directly".into());
+        if kind != KIND_DEVICE && kind != KIND_SEALED && kind != KIND_REMOVAL {
+            return Err(
+                "only device, removal and sealed-secret records are deleted directly".into(),
+            );
         }
         let mut conn = self.lock_connection()?;
         let device = sync_device_id_in(&conn)?;
@@ -642,30 +657,7 @@ impl Store {
         let conn = self.lock_connection()?;
         // A removal is permanent: the marker outlives the tombstone and no later
         // record can clear it.
-        if meta_get(&conn, &format!("removed:{device_id}"))?.is_some() {
-            return Ok(true);
-        }
-        Ok(conn
-            .query_row(
-                "SELECT deleted FROM sync_records WHERE kind=?1 AND key=?2",
-                params![KIND_DEVICE, device_id],
-                |r| r.get::<_, i64>(0),
-            )
-            .optional()
-            .map_err(err)?
-            == Some(1))
-    }
-
-    /// Devices whose record is a tombstone here (someone removed them).
-    pub fn sync_removed_devices(&self) -> Result<Vec<String>> {
-        let conn = self.lock_connection()?;
-        let mut stmt = conn
-            .prepare("SELECT key FROM sync_records WHERE kind=?1 AND deleted=1")
-            .map_err(err)?;
-        let rows = stmt
-            .query_map([KIND_DEVICE], |r| r.get::<_, String>(0))
-            .map_err(err)?;
-        rows.collect::<std::result::Result<_, _>>().map_err(err)
+        Ok(meta_get(&conn, &format!("removed:{device_id}"))?.is_some())
     }
 
     /// Records that could not be written into the live tables (kept, not deleted).
@@ -794,6 +786,20 @@ impl Store {
             .map_err(err)
     }
 
+    /// Meta keys that start with `prefix` (no wildcards in the prefix).
+    pub fn sync_meta_keys(&self, prefix: &str) -> Result<Vec<String>> {
+        let conn = self.lock_connection()?;
+        let mut stmt = conn
+            .prepare("SELECT key FROM sync_meta WHERE substr(key,1,?1)=?2")
+            .map_err(err)?;
+        let rows = stmt
+            .query_map(params![prefix.len() as i64, prefix], |r| {
+                r.get::<_, String>(0)
+            })
+            .map_err(err)?;
+        rows.collect::<std::result::Result<_, _>>().map_err(err)
+    }
+
     pub fn sync_meta(&self, key: &str) -> Result<Option<String>> {
         let conn = self.lock_connection()?;
         meta_get(&conn, key)
@@ -901,6 +907,22 @@ impl Store {
                     )
                     .optional()
                     .map_err(err)?;
+                if current.is_none()
+                    && !op.deleted
+                    && (op.kind == KIND_DEVICE || op.kind == KIND_REMOVAL)
+                {
+                    let held: i64 = tx
+                        .query_row(
+                            "SELECT COUNT(*) FROM sync_records WHERE kind IN (?1,?2)",
+                            params![KIND_DEVICE, KIND_REMOVAL],
+                            |r| r.get(0),
+                        )
+                        .map_err(err)?;
+                    if held >= MAX_DEVICE_RECORDS {
+                        outcome.rejected += 1;
+                        continue;
+                    }
+                }
                 if let Some((hlc, cur_origin, cur_fp, cur_dead)) = &current {
                     let differs = *cur_fp != fp || *cur_dead != op.deleted;
                     let cross = *cur_origin == device && op.origin != device && differs;
@@ -2400,10 +2422,33 @@ mod tests {
         a.sync_put_local(KIND_DEVICE, "dev-x", &json!({"name":"X"}))
             .unwrap();
         assert!(!a.sync_device_removed("dev-x").unwrap());
-        assert!(a.sync_delete_local(KIND_DEVICE, "dev-x").unwrap());
+        // Only the service's removal marker (set after a signed certificate)
+        // counts; a bare tombstone does not.
+        a.sync_set_meta("removed:dev-x", "1").unwrap();
         assert!(a.sync_device_removed("dev-x").unwrap());
-        push(&a, &b);
-        assert!(b.sync_device_removed("dev-x").unwrap());
+        assert!(!b.sync_device_removed("dev-x").unwrap());
+    }
+
+    #[test]
+    fn a_bare_device_tombstone_is_refused_and_device_records_are_capped() {
+        let (_d, a) = open();
+        let now = chrono::Utc::now().timestamp_millis();
+        let op = |key: String, deleted: bool| SyncOp {
+            kind: KIND_DEVICE.into(),
+            key: key.clone(),
+            hlc: format_hlc(now, 0, &key),
+            origin: key,
+            deleted,
+            payload: json!({"name": "p"}),
+        };
+        let out = a.sync_apply(&[op("phone".into(), true)], &all()).unwrap();
+        assert_eq!((out.applied, out.rejected), (0, 1));
+        let flood: Vec<SyncOp> = (0..MAX_DEVICE_RECORDS + 10)
+            .map(|i| op(format!("fake-{i}"), false))
+            .collect();
+        let out = a.sync_apply(&flood, &all()).unwrap();
+        assert_eq!(out.applied as i64, MAX_DEVICE_RECORDS);
+        assert_eq!(out.rejected, 10);
     }
 
     #[test]

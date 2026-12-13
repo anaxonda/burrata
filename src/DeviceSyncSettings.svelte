@@ -114,10 +114,11 @@
     {/each}
   </ul>
 
+  {#if status.fingerprint}<small data-testid="own-fingerprint">This device's key fingerprint: <code>{status.fingerprint}</code></small>{/if}
   {#each status.pendingApproval ?? [] as device (device.deviceId)}
     <div class="sync-suggest" data-testid="pending-approval">
-      <span><strong>{device.name}</strong> joined your devices through a server. Approve it here before connections are shared with it.</span>
-      <button type="button" disabled={busy} onclick={() => run({ action: "approveDevice", peer: device.name })}>Approve {device.name}</button>
+      <span><strong>{device.name}</strong> joined your devices through a server. Check that its key fingerprint on that device reads <code data-testid="pending-fingerprint">{device.fingerprint}</code>, then approve it here before connections are shared with it.</span>
+      <button type="button" disabled={busy} onclick={() => run({ action: "approveDevice", peer: device.deviceId })}>Approve {device.name}</button>
     </div>
   {/each}
   {#if status.connections?.length}

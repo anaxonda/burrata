@@ -954,7 +954,7 @@ data commands (read-only):
           [--sort newest|oldest|FIELD[:dir]] [--availability all|downloaded|not-downloaded]
           [--min-duration S] [--max-duration S]
   radio | radio search <q> [--country C] [--tag T] | radio info <id>
-  sync status | sync pair <address> [code] [--fingerprint SHA256:..] | sync start <device> [--categories library,history,settings,connections] [--dry-run] | sync accept|decline [device] | sync confirm <device> [code] | sync approve <device> | sync now | sync stop <device> | sync remove <device> | sync restore <kind> <key> | sync use-connections <provider>...
+  sync status | sync pair <address> [code] [--fingerprint SHA256:..] | sync start <device> [--categories library,history,settings,connections] [--dry-run] | sync accept|decline [device] | sync confirm <device> [code] | sync approve <device-id-or-fingerprint> | sync allow-hub <hub> <provider>... | sync forget-removal <device> | sync now | sync stop <device> | sync remove <device> | sync restore <kind> <key> | sync use-connections <provider>...
   downloads                   download jobs
   settings get [key]          app settings (host paths hidden), or one setting
   note list [TEXT] [--kind artist|album|track|playlist|playlist_entry]   (also: notes)
@@ -3081,7 +3081,24 @@ fn parse_sync(rest: &[String]) -> Result<Action, String> {
             let o = parse_opts(tail, &[], &[])?;
             step(
                 "approveDevice",
-                json!({"peer": o.pos.first().ok_or("sync approve needs a device name")?}),
+                json!({"peer": o.pos.first().ok_or("sync approve needs a device id or key fingerprint")?}),
+            )
+        }
+        Some("allow-hub") => {
+            let o = parse_opts(tail, &[], &[])?;
+            let Some(hub) = o.pos.first() else {
+                return Err("sync allow-hub needs a hub and the providers to allow".into());
+            };
+            step(
+                "allowHub",
+                json!({"peer": hub, "providers": o.pos.iter().skip(1).collect::<Vec<_>>()}),
+            )
+        }
+        Some("forget-removal") => {
+            let o = parse_opts(tail, &[], &[])?;
+            step(
+                "forgetRemoval",
+                json!({"peer": o.pos.first().ok_or("sync forget-removal needs a device")?}),
             )
         }
         Some("now") => step("syncNow", json!({})),

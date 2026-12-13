@@ -36,17 +36,26 @@ impl Drop for ConnItem {
 
 impl ConnItem {
     pub fn to_plain_json(&self) -> Vec<u8> {
-        json!({"provider": self.provider, "secret": self.secret, "settings": self.settings})
-            .to_string()
-            .into_bytes()
+        let value =
+            json!({"provider": self.provider, "secret": self.secret, "settings": self.settings});
+        // The JSON text is written straight into one buffer the caller zeroizes.
+        let mut out = Vec::new();
+        let _ = serde_json::to_writer(&mut out, &value);
+        out
     }
 
     pub fn from_plain_json(bytes: &[u8]) -> Result<Self, String> {
-        let v: Value = serde_json::from_slice(bytes).map_err(|_| "unreadable".to_string())?;
+        let mut v: Value = serde_json::from_slice(bytes).map_err(|_| "unreadable".to_string())?;
+        let provider = v["provider"].as_str().ok_or("unreadable")?.to_owned();
+        // The secret is moved out of the parsed value, not copied.
+        let Value::String(secret) = v["secret"].take() else {
+            return Err("unreadable".into());
+        };
+        let settings = v["settings"].take();
         Ok(Self {
-            provider: v["provider"].as_str().ok_or("unreadable")?.to_owned(),
-            secret: v["secret"].as_str().ok_or("unreadable")?.to_owned(),
-            settings: v["settings"].clone(),
+            provider,
+            secret,
+            settings,
         })
     }
 }

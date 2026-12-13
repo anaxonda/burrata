@@ -49,6 +49,8 @@ pub(super) fn call<'a>(
                         | "sendConnections"
                         | "restore"
                         | "approveDevice"
+                        | "allowHub"
+                        | "forgetRemoval"
                 ) {
                     service.require_local()?;
                 }
@@ -104,6 +106,11 @@ pub(super) fn call<'a>(
                             .map_err(CommandError::failed)
                     }
                     "approveDevice" => service.approve_device(&str_arg(&a, "peer", 128)?).await,
+                    "allowHub" => service.allow_hub(
+                        &str_arg(&a, "peer", 128)?,
+                        string_array(&a, "providers", 16)?,
+                    ),
+                    "forgetRemoval" => service.forget_removal(&str_arg(&a, "peer", 128)?),
                     "syncNow" => {
                         service
                             .sync_now(optional_str_arg(&a, "peer", 128)?.as_deref())

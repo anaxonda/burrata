@@ -195,14 +195,14 @@ describe("pairing another device", () => {
 describe("approving a device that only a server vouched for", () => {
   it("asks the owner and sends approveDevice", async () => {
     handlers = {
-      get_device_sync_status: () => ({ ...base, pendingApproval: [{ deviceId: "d2", name: "Tablet" }] }),
+      get_device_sync_status: () => ({ ...base, pendingApproval: [{ deviceId: "d2", name: "Tablet", fingerprint: "aaaa-bbbb-cccc-dddd-eeee-ffff" }] }),
       start_device_sync: () => ({ approved: "d2" }),
     };
     const target = render();
     await settle();
-    expect(target.querySelector('[data-testid="pending-approval"]')?.textContent).toContain("Tablet");
+    expect(target.querySelector('[data-testid="pending-approval"]')?.textContent).toContain("aaaa-bbbb-cccc-dddd-eeee-ffff");
     buttons(target).find((b) => b.textContent === "Approve Tablet")!.click();
     await settle();
-    expect(calls.find((c) => c.command === "start_device_sync")?.args).toEqual({ action: "approveDevice", peer: "Tablet" });
+    expect(calls.find((c) => c.command === "start_device_sync")?.args).toEqual({ action: "approveDevice", peer: "d2" });
   });
 });

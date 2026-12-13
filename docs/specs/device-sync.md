@@ -27,11 +27,16 @@ never used.
 - Later (not now): accounts. The account id replaces the group id, device ids stay origins, nothing
   else in record keys, clocks, tombstones or sealing changes. Keep both opaque.
 - **Leaving / removing.** Turning sync off on a device (`stop_device_sync`) ends that link only;
-  nothing is deleted. *Removing a device from the group* (`removeDevice`) writes a tombstone of its
-  device record and of every secret sealed for it; this replicates, each member stops its link with
-  that device and refuses its exchanges. Its "group key" is its sync key pair: it is no longer
-  sealed to, and removal is how that key is revoked. Data already on the removed device is not
-  touched. (A device can rejoin later through a normal confirmed request.)
+  nothing is deleted. *Removing a device from the group* (`removeDevice`) publishes a signed
+  **removal certificate** (`device_removal` record: target id, signer id, time, signature) and
+  tombstones every secret sealed for it. Every device that receives the certificate acts on it only
+  if the signer is this device itself or a trusted device that is not a hub (section 14); a bare
+  tombstone of a device record is refused by the store. Each member then stops its link with that
+  device, refuses its exchanges and revokes its tokens. Its sync key is no longer sealed to. Data
+  already on the removed device is not touched. A removal is final until the owner takes it back
+  on a device with `forgetRemoval` (local only): the marker and the certificate are cleared there
+  and the device can be linked again through a normal confirmed request. Do the same on every
+  device that should accept it again.
 - Devices relay for each other: the group is a connected graph of links, not necessarily a star. A
   device joined through a phone receives the hub's data through the phone and vice versa; a hub only
   makes this always-available.
@@ -255,3 +260,52 @@ Spotify copy; an API-key sign-in mode for Jellyfin in the desktop app.
 - Secrets are zeroized after use (the connection secret, the key text read from the store); the CLI
   reads pairing and confirmation codes from stdin or a prompt, and warns if one is given as an
   argument.
+
+## 14. Hardening, round 3 (simplified trust model)
+
+- **No endorsement chains.** Nothing another device publishes makes a device trusted. A device is
+  trusted for sealing, and for opening its secrets, only if its record is validly self-signed with
+  a sequence number that never goes backwards, it was not removed, and its keys were (a) pinned
+  here over a direct, human-confirmed link, or (b) approved here by the person at this device
+  (`approveDevice`). The key exchange at confirmation still has each side prove it holds the
+  other's keys, but no endorsement is stored or published. Sections 12 and 13 that mention
+  endorsements are superseded by this one.
+- **One exception: a hub introduction.** A device that joins through another member (no code,
+  see section 11) learns the hub from that member, which passes the hub keys it pinned itself.
+  This is one hop from a device pinned here over a confirmed link that is not a hub; it is not
+  stored or published as an endorsement, and the hub must prove exactly those keys and its hub
+  role with its own signature before the device pins it (as a hub, which holds no secrets until
+  `allowHub`). A hub never introduces anyone, and nothing else is introduced this way.
+- **Approval by key.** `pendingApproval` shows name, id and a key fingerprint (six groups of four
+  hex digits, SHA-256 over both public keys); each device shows its own fingerprint in its status
+  so the person can compare them. `approveDevice` takes the id or the fingerprint; a name works
+  only when exactly one device has it, otherwise it is refused. The approval stores the exact
+  keys: a later record with other keys is not trusted.
+- **Hub role is fixed at pin time.** `member:<id>` stores `pubkey|sigkey|hub`. The hub flag and the
+  record sequence number are signed inside the challenge-verified `hello` (and, for the device that
+  was dialled, inside the signed `request`), so the role was proven by the device's own key when
+  the owner confirmed the link. The `hub` field of a later record is display only and is never
+  believed: a hub that republishes itself as a non-hub gains nothing, and a non-hub cannot become
+  a hub. Hub admission (`join_grant`) needs a device pinned as a hub.
+- **A hub receives sealed secrets only for providers the owner allowed here.** `allowHub` (local
+  only; peer + providers; CLI `sync allow-hub <hub> <provider>...`) stores `hubgrant:<id>` on the
+  sealing device. The `receivesConnections` and `connectionProviders` of a hub's own record are
+  ignored; by default a hub gets nothing. YouTube can never be granted. An empty list withdraws it.
+- **Removal needs a certificate.** See section 2. The certificate text is
+  `["remove", target, signer, time]` signed by the signer's Ed25519 key. A certificate by a hub, by
+  an unknown device, with a bad signature or naming its own signer is ignored. Removing on a hub's
+  own console works on that hub; to reach the other devices, remove from a non-hub device. A hub
+  that is removed from the group is removed by a non-hub's certificate like any device.
+- **Bounds.** At most 64 device and removal records are stored; unconfirmed devices are listed
+  (16 at most) but nothing is remembered for them, so injected records cannot grow the metadata.
+  The sequence high-water mark (`seq:<id>`) is only kept for pinned or approved devices and starts
+  from the sequence proven in `hello`. Residual: a device whose newest record has not reached
+  this one yet, and which proved no sequence at the link (sequence 0), can be shown an older signed
+  record once; with hubs no longer able to widen a device's role this only affects a non-hub's
+  own `connectionProviders`.
+- **Clock warning is not an error.** A clock difference over 5 minutes shows as `clockWarning` on
+  the peer; the link stays `active` and `lastSyncAt` keeps advancing.
+- **Revocation retry.** The `link:<id>` and `admit:<id>` metadata stay until the revoke succeeded
+  (revoking a token that no longer exists counts as done) and every exchange retries them.
+- **Memory.** The plaintext buffers used to seal and open a secret are zeroized after use, the
+  parsed secret is moved (not copied) into the connection item, which zeroizes it on drop.

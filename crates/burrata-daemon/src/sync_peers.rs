@@ -118,7 +118,12 @@ pub struct OwnerMinter(pub Arc<crate::tokens::TokenStore>);
 
 impl burrata_service::device_sync::TokenMinter for OwnerMinter {
     fn revoke(&self, token_id: &str) -> Result<(), String> {
-        self.0.revoke(token_id).map(|_| ())
+        match self.0.revoke(token_id) {
+            Ok(_) => Ok(()),
+            // Already gone is as good as revoked.
+            Err(e) if e.starts_with("no token") => Ok(()),
+            Err(e) => Err(e),
+        }
     }
 
     fn mint_owner(&self, name: &str) -> Result<(String, String), String> {
