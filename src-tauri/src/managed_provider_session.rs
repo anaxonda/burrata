@@ -474,7 +474,7 @@ impl ManagedProviderSession {
                 }
             },
             move || {
-                let entry = keyring::Entry::new(NATIVE_KEYRING_SERVICE, &username)
+                let entry = crate::subsonic::os_keyring_entry(NATIVE_KEYRING_SERVICE, &username)
                     .map_err(|_| entry_error.to_owned())?;
                 entry
                     .get_password()
@@ -526,7 +526,7 @@ impl ManagedProviderSession {
             .session_id
             .clone();
         let username = format!("spotify:{session_id}");
-        let entry = keyring::Entry::new(NATIVE_KEYRING_SERVICE, &username)
+        let entry = crate::subsonic::os_keyring_entry(NATIVE_KEYRING_SERVICE, &username)
             .map_err(|_| SPOTIFY_STORAGE_ERROR.to_owned())?;
         let saved = verify_persisted_spotify_cookie(
             cookie,
@@ -561,8 +561,11 @@ impl ManagedProviderSession {
             .persisted
             .session_id
             .clone();
-        let entry = keyring::Entry::new(NATIVE_KEYRING_SERVICE, &format!("youtube:{session_id}"))
-            .map_err(|_| YOUTUBE_STORAGE_ERROR.to_owned())?;
+        let entry = crate::subsonic::os_keyring_entry(
+            NATIVE_KEYRING_SERVICE,
+            &format!("youtube:{session_id}"),
+        )
+        .map_err(|_| YOUTUBE_STORAGE_ERROR.to_owned())?;
         let saved = verify_persisted_provider_credential(
             credential,
             YOUTUBE_STORAGE_ERROR,
@@ -3873,7 +3876,7 @@ pub(crate) fn reset_profile_credentials(old_profile: &Path) -> Option<String> {
         .filter(|provider| {
             let name = format!("{provider}:{}", session.session_id);
             !matches!(
-                keyring::Entry::new(NATIVE_KEYRING_SERVICE, &name)
+                crate::subsonic::os_keyring_entry(NATIVE_KEYRING_SERVICE, &name)
                     .and_then(|entry| entry.delete_credential()),
                 Ok(()) | Err(keyring::Error::NoEntry)
             )

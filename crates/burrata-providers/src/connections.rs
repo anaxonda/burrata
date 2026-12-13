@@ -58,6 +58,83 @@ fn reset_credentials(
     })
 }
 
+/// An in-memory credential store: what every test uses instead of the OS
+/// keyring, so a test run can never read, overwrite or delete the saved
+/// credentials of whoever runs it.
+#[derive(Default)]
+pub struct MemoryCredentialStore(Mutex<HashMap<String, String>>);
+
+impl MemoryCredentialStore {
+    pub fn new() -> Arc<Self> {
+        Arc::default()
+    }
+}
+
+impl CredentialStore for MemoryCredentialStore {
+    fn get(&self, provider: &str) -> Result<Option<String>, String> {
+        Ok(self.0.lock().unwrap().get(provider).cloned())
+    }
+    fn set(&self, provider: &str, secret: &str) -> Result<(), String> {
+        self.0
+            .lock()
+            .unwrap()
+            .insert(provider.into(), secret.into());
+        Ok(())
+    }
+    fn delete(&self, provider: &str) -> Result<(), String> {
+        self.0.lock().unwrap().remove(provider);
+        Ok(())
+    }
+}
+
+static MOCK_OS_KEYRING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// For a test of the OS-keyring code itself: route every keyring entry to the
+/// `keyring` crate's in-process mock, which never reaches the real keyring.
+/// Without this, the OS store panics inside a test.
+#[cfg(not(target_os = "android"))]
+pub fn use_mock_os_keyring() {
+    keyring::set_default_credential_builder(keyring::mock::default_credential_builder());
+    MOCK_OS_KEYRING.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Whether this process is a cargo test binary (unit or integration test).
+/// Cargo names those `<name>-<16 hex digits>` (and, depending on its layout,
+/// keeps them in `deps/`); no shipped or `cargo run` binary has either.
+fn running_in_test_binary() -> bool {
+    cfg!(test)
+        || std::env::var_os("BURRATA_FORBID_OS_KEYRING").is_some()
+        || std::env::current_exe().is_ok_and(|exe| is_cargo_test_binary(&exe))
+}
+
+fn is_cargo_test_binary(exe: &std::path::Path) -> bool {
+    let hashed = exe
+        .file_name()
+        .and_then(|name| name.to_str())
+        .and_then(|name| name.rsplit_once('-'))
+        .is_some_and(|(_, hash)| hash.len() == 16 && hash.bytes().all(|b| b.is_ascii_hexdigit()));
+    hashed
+        || exe
+            .parent()
+            .and_then(|dir| dir.file_name())
+            .is_some_and(|name| name == "deps")
+}
+
+/// A test must never touch the real OS keyring (it holds the runner's saved
+/// credentials, and Secret Service lookups are slow and racy under load).
+pub fn forbid_real_keyring_in_tests() {
+    if !cfg!(target_os = "android")
+        && running_in_test_binary()
+        && !MOCK_OS_KEYRING.load(std::sync::atomic::Ordering::SeqCst)
+    {
+        panic!(
+            "a test reached the real OS keyring: give it a MemoryCredentialStore \
+             (DaemonConfig::credentials or ConnectionManager::with_keyring), or call \
+             connections::use_mock_os_keyring() in a test of the keyring code itself"
+        );
+    }
+}
+
 pub trait CredentialStore: Send + Sync {
     fn get(&self, provider: &str) -> Result<Option<String>, String>;
     fn set(&self, provider: &str, secret: &str) -> Result<(), String>;
@@ -77,6 +154,7 @@ struct OsCredentialStore;
 #[cfg(not(target_os = "android"))]
 impl CredentialStore for OsCredentialStore {
     fn get(&self, provider: &str) -> Result<Option<String>, String> {
+        forbid_real_keyring_in_tests();
         let entry = Entry::new(KEYRING_SERVICE, provider).map_err(|e| e.to_string())?;
         match entry.get_password() {
             Ok(secret) => Ok(Some(secret)),
@@ -86,6 +164,7 @@ impl CredentialStore for OsCredentialStore {
     }
 
     fn set(&self, provider: &str, secret: &str) -> Result<(), String> {
+        forbid_real_keyring_in_tests();
         Entry::new(KEYRING_SERVICE, provider)
             .map_err(|e| e.to_string())?
             .set_password(secret)
@@ -93,6 +172,7 @@ impl CredentialStore for OsCredentialStore {
     }
 
     fn delete(&self, provider: &str) -> Result<(), String> {
+        forbid_real_keyring_in_tests();
         let entry = Entry::new(KEYRING_SERVICE, provider).map_err(|e| e.to_string())?;
         match entry.delete_credential() {
             Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
@@ -321,7 +401,12 @@ impl ConnectionManager {
         Self {
             store,
             session: Mutex::new(HashMap::new()),
-            keyring: Arc::new(OsCredentialStore),
+            // This crate's own tests never see the real keyring.
+            keyring: if cfg!(test) {
+                MemoryCredentialStore::new()
+            } else {
+                Arc::new(OsCredentialStore)
+            },
             credential_errors: Mutex::new(HashMap::new()),
             credential_error_ttl: CREDENTIAL_ERROR_TTL,
         }
@@ -844,6 +929,34 @@ mod tests {
         fn delete(&self, _: &str) -> Result<(), String> {
             Err("keyring locked".into())
         }
+    }
+
+    #[test]
+    fn cargo_test_binaries_are_recognized_and_shipped_ones_are_not() {
+        use std::path::Path;
+        for test in [
+            "/t/debug/deps/one_path-32325fcd0d287d91",
+            "/t/debug/build/burrata-daemon/32325fcd0d287d91/out/one_path-32325fcd0d287d91",
+            "/t/debug/deps/anything",
+        ] {
+            assert!(is_cargo_test_binary(Path::new(test)), "{test}");
+        }
+        for shipped in [
+            "/t/debug/burrata-daemon",
+            "/usr/bin/burrata",
+            "/opt/burrata-app/burrata",
+        ] {
+            assert!(!is_cargo_test_binary(Path::new(shipped)), "{shipped}");
+        }
+    }
+
+    #[test]
+    fn the_os_keyring_store_refuses_to_run_in_a_test() {
+        let result = std::panic::catch_unwind(|| OsCredentialStore.get("anything"));
+        assert!(
+            result.is_err(),
+            "the real keyring must be unreachable from tests"
+        );
     }
 
     #[derive(Default)]

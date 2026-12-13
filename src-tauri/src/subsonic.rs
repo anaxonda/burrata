@@ -421,7 +421,7 @@ impl Service {
         let key = self.keyring_id(&account);
         let protocol = self.protocol;
         let password = tokio::task::spawn_blocking(move || {
-            keyring::Entry::new(protocol.keyring_service(), &key)
+            crate::subsonic::os_keyring_entry(protocol.keyring_service(), &key)
                 .and_then(|entry| entry.get_password())
                 .map_err(|_| {
                     format!(
@@ -561,7 +561,7 @@ impl Service {
         self.cache()?;
         let key = self.keyring_id(&account);
         tokio::task::spawn_blocking(move || {
-            keyring::Entry::new(protocol.keyring_service(), &key)
+            crate::subsonic::os_keyring_entry(protocol.keyring_service(), &key)
                 .and_then(|entry| entry.set_password(&password))
                 .map_err(|_| {
                     format!(
@@ -604,7 +604,7 @@ impl Service {
         &self,
     ) -> Option<burrata_service::device_sync::connections::ConnItem> {
         let config = self.configuration().ok()??;
-        let password = keyring::Entry::new(
+        let password = crate::subsonic::os_keyring_entry(
             self.protocol.keyring_service(),
             &self.keyring_id(&config.account()),
         )
@@ -1222,7 +1222,7 @@ fn profile_scope(profile_dir: &Path) -> String {
 }
 
 fn delete_password(protocol: Protocol, key: &str) -> Option<String> {
-    match keyring::Entry::new(protocol.keyring_service(), key)
+    match crate::subsonic::os_keyring_entry(protocol.keyring_service(), key)
         .and_then(|entry| entry.delete_credential())
     {
         Ok(()) | Err(keyring::Error::NoEntry) => None,
@@ -2055,4 +2055,11 @@ impl burrata_service::device_sync::connections::SignInHost for DesktopSignIns {
         };
         Box::pin(async move { service.sync_store(item).await })
     }
+}
+
+/// Keyring entry for secrets this app keeps itself. Panics in a test: a test must
+/// never reach the real OS keyring (see `connections::forbid_real_keyring_in_tests`).
+pub(crate) fn os_keyring_entry(service: &str, user: &str) -> keyring::Result<keyring::Entry> {
+    burrata_providers::connections::forbid_real_keyring_in_tests();
+    keyring::Entry::new(service, user)
 }
