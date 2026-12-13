@@ -11556,7 +11556,7 @@ import { radioSongPlayFailed } from "./lib/radio-song";
                 <header class="playlist-header playlist-scroll-header">
       <div class="playlist-identity">
         {#if playlistHeroVisible}<div class="playlist-hero-cover" aria-hidden="true">
-          <PlaylistArtwork coverUrl={view === "collections" ? currentCollection?.artworkUrl : undefined} urls={playlistHeroArtwork} fallback={view === "favorites" ? "♥" : "♫"} />
+          <PlaylistArtwork coverUrl={view === "collections" ? (currentCollection as { artworkUrl?: string | null } | undefined)?.artworkUrl : undefined} urls={playlistHeroArtwork} fallback={view === "favorites" ? "♥" : "♫"} />
         </div>{/if}
         <div class="playlist-title-copy">
         {#if playlistHeroVisible}<span class="playlist-kind">Playlist</span>{/if}
