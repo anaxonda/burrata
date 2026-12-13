@@ -1677,12 +1677,15 @@ impl DeviceSyncService {
         // initiator marks the ones behind it `continue` so they reuse that collection (a peer that does not
         // say is starting a session).
         let first = !a["continue"].as_bool().unwrap_or(false);
+        let began = Instant::now();
         let _gate = self.gate.lock().await;
+        let gate_wait = began.elapsed();
         let categories = link.categories.clone();
         let outcome = on_store(&self.store, move |s| {
             s.sync_apply_with(&ops, &categories, first)
         })
         .await?;
+        let applied = began.elapsed();
         {
             let (id, peer_vv) = (id.clone(), peer_vv.clone());
             on_store(&self.store, move |s| {
@@ -1705,6 +1708,12 @@ impl DeviceSyncService {
         })
         .await?;
         self.note_progress(&id, ops_in, out.len(), None);
+        if began.elapsed() > Duration::from_secs(10) {
+            eprintln!(
+                "device sync: served an exchange of {ops_in} ops in {:?} (waited {gate_wait:?} for the gate, applied by {applied:?})",
+                began.elapsed()
+            );
+        }
         Ok(json!({"vv": vv, "ops": out, "more": more}))
     }
 
@@ -2250,6 +2259,7 @@ impl DeviceSyncService {
             if round > 0 && !older_peer {
                 message["continue"] = json!(true);
             }
+            let called = Instant::now();
             let reply = match client.call_tool("device_sync_peer", message.clone()).await {
                 // A peer from before `continue` refuses the unknown field: repeat without it.
                 Err(error)
@@ -2262,8 +2272,21 @@ impl DeviceSyncService {
                         .await
                         .map_err(remote_error)?
                 }
-                other => other.map_err(remote_error)?,
+                other => other.map_err(|error| {
+                    eprintln!(
+                        "device sync: exchange call (round {round}, {ops_sent} ops sent) failed after {:?}: {error}",
+                        called.elapsed()
+                    );
+                    remote_error(error)
+                })?,
             };
+            if called.elapsed() > Duration::from_secs(10) {
+                eprintln!(
+                    "device sync: exchange call (round {round}, {} ops sent) took {:?}",
+                    ops_sent,
+                    called.elapsed()
+                );
+            }
             let incoming: Vec<burrata_store::storage::device_sync::SyncOp> =
                 serde_json::from_value(reply["ops"].clone()).map_err(|_| fail("bad reply"))?;
             self.note_progress(&link.peer_id, incoming.len(), ops_sent, None);

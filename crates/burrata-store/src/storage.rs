@@ -3771,11 +3771,20 @@ impl Store {
                 }
             }
         }
-        if !later.is_empty() {
-            let writer = self.lock_connection()?;
-            for (index, track) in later {
-                out[index] = Some(hydrate(self.hooks.as_ref(), &writer, track)?);
+        // Tracks the reader cannot finish need the writer's file matching. Take the writer a few tracks at a
+        // time, never for the whole page: a big listing holding it for seconds starves every other writer
+        // (a device sync batch waited minutes behind repeated library listings).
+        const WRITER_CHUNK: usize = 16;
+        let mut later = later.into_iter().peekable();
+        while later.peek().is_some() {
+            {
+                let writer = self.lock_connection()?;
+                for (index, track) in later.by_ref().take(WRITER_CHUNK) {
+                    out[index] = Some(hydrate(self.hooks.as_ref(), &writer, track)?);
+                }
             }
+            // std mutexes are not fair: let a waiting writer take its turn.
+            std::thread::sleep(std::time::Duration::from_millis(1));
         }
         Ok(out.into_iter().flatten().collect())
     }

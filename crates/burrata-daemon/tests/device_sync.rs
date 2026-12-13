@@ -33,9 +33,10 @@ impl CredentialStore for MemoryKeyring {
 
 struct Node {
     name: String,
-    dir: tempfile::TempDir,
     daemon: RunningDaemon,
     keyring: Arc<MemoryKeyring>,
+    /// Declared last so it is removed after the daemon stops, on a panic too.
+    dir: tempfile::TempDir,
 }
 
 async fn node(name: &str, hub: bool) -> Node {
@@ -52,9 +53,9 @@ async fn node(name: &str, hub: bool) -> Node {
     let daemon = start(config).await.unwrap();
     Node {
         name: name.into(),
-        dir,
         daemon,
         keyring,
+        dir,
     }
 }
 
