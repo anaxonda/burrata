@@ -238,4 +238,22 @@ describe("Devices and Sharing", () => {
     await settle();
     expect(calls.find((c) => c.command === "remote_pair")!.args).toEqual({ addresses: ["https://100.64.0.9:7878"], code: "12345678", fingerprint: "SHA256:CD" });
   });
+
+  it("a paused sync device explains why and Turn on visibility starts sharing", async () => {
+    let on = false;
+    handlers = {
+      get_network_share: () => (on ? { ...base, clients: [] } : { running: false, enabled: false, acknowledged: true }),
+      get_device_sync_status: () => ({ peers: [{ peerId: "p1", name: "Android phone", state: on ? "active" : "paused", role: "responder", categories: ["library"], blockedReason: on ? null : "This computer isn't visible on your network, so the other device can't reach it", blockedFix: on ? null : "turnOnSharing", lastAttemptAt: "2026-12-13T09:14:00" }], incoming: [], outgoing: [] }),
+      get_party: () => ({ active: false, settings: {} }),
+      set_network_share: () => { on = true; return { ...base, clients: [] }; },
+    };
+    const target = render();
+    await settle();
+    expect(text(target.querySelector("[data-testid=device-blocked]"))).toContain("isn't visible on your network");
+    expect(text(target.querySelector("[data-testid=device-status]"))).toBe("Remote · Paused");
+    click(target.querySelector("[data-testid=device-fix]"));
+    await settle();
+    expect(calls.find((c) => c.command === "set_network_share")!.args).toMatchObject({ enabled: true });
+    expect(target.querySelector("[data-testid=device-blocked]")).toBeNull();
+  });
 });

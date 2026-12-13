@@ -19,6 +19,8 @@ export interface DeviceRow {
   syncSwitchable: boolean;
   offline: boolean;
   status: string;
+  /** Why the sync link is not moving, and the one-tap fix. */
+  blocked?: { reason: string; fix: string | null; waiting: string };
   /** A linked Burrata server (not a sync device): the library to use, or the place downloads go. */
   server?: { role: "remote" | "download"; enabled: boolean; address?: string; tier?: string };
 }
@@ -65,7 +67,8 @@ export const controlTier = (tier: string) => tier === "control" || tier === "man
 function statusLine(row: Omit<DeviceRow, "status">): string {
   const parts: string[] = [];
   if (!row.client) parts.push("Remote");
-  if (row.offline) parts.push("Offline");
+  if (row.blocked) parts.push("Paused");
+  else if (row.offline) parts.push("Offline");
   else {
     if (row.syncing) parts.push("Syncing");
     if (row.control) parts.push("Can control this");
@@ -73,6 +76,18 @@ function statusLine(row: Omit<DeviceRow, "status">): string {
     if (!row.syncing && !row.control && !row.client) parts.push("Not syncing");
   }
   return parts.join(" · ");
+}
+
+/** "Waiting for Pixel (last seen 09:14)" for a link that is paused. */
+function waitingLine(name: string, lastSeen?: string | null): string {
+  const at = lastSeen ? new Date(lastSeen) : null;
+  const time = at && !Number.isNaN(at.getTime()) ? ` (last seen ${at.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })})` : "";
+  return `Waiting for ${name}${time}`;
+}
+
+function blockedOf(peer: SyncPeerRow | null): DeviceRow["blocked"] {
+  if (!peer?.blockedReason || peer.state === "stopped") return undefined;
+  return { reason: peer.blockedReason, fix: peer.blockedFix ?? null, waiting: waitingLine(peer.name, peer.lastAttemptAt ?? peer.lastSyncAt) };
 }
 
 /** Merge paired devices and sync links (matched by name) into one list; guests are never listed. */
@@ -94,6 +109,7 @@ export function buildDeviceRows(clients: ShareClient[], sync: DeviceSyncStatus |
       controlSwitchable: client.tier === "read" || client.tier === "control",
       syncSwitchable: controlTier(client.tier),
       offline: !client.connected && peer?.state === "offline",
+      blocked: blockedOf(peer),
     };
     rows.push({ ...base, status: statusLine(base) });
   }
@@ -104,11 +120,12 @@ export function buildDeviceRows(clients: ShareClient[], sync: DeviceSyncStatus |
       name: peer.name,
       client: null,
       peer,
-      syncing: peer.state !== "stopped" && peer.state !== "offline",
+      syncing: peer.state !== "stopped" && peer.state !== "offline" && peer.state !== "paused",
       control: false,
       controlSwitchable: false,
       syncSwitchable: false,
       offline: peer.state === "offline",
+      blocked: blockedOf(peer),
     };
     rows.push({ ...base, status: statusLine(base) });
   }

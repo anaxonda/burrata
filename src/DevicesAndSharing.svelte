@@ -72,6 +72,14 @@
     }
   }
 
+  async function refreshSync(): Promise<void> {
+    try {
+      sync = await call<DeviceSyncStatus>("get_device_sync_status");
+    } catch {
+      sync = null;
+    }
+  }
+
   async function refresh(): Promise<void> {
     try {
       status = await call<ShareStatus>("get_network_share");
@@ -121,6 +129,8 @@
       syncChoice(status);
       pendingShare?.(status.running);
       pendingShare = null;
+      // Sync links that waited for this computer to be visible move again: show their state now.
+      void refreshSync();
     } catch (failure) {
       error = message(failure, "Could not change sharing.");
       confirming = false;
@@ -412,6 +422,12 @@
               <span class="devices-name">{row.name}</span>
             {/if}
             <span class="devices-status" data-testid="device-status">{row.status}</span>
+            {#if row.blocked}
+              <span class="devices-blocked" data-testid="device-blocked">{row.blocked.reason}. {row.blocked.waiting}.</span>
+              {#if row.blocked.fix === "turnOnSharing"}
+                <button type="button" class="devices-fix" data-testid="device-fix" disabled={busy} onclick={() => void ensureSharing()}>Turn on visibility</button>
+              {/if}
+            {/if}
             {#if row.peer?.lastError && row.peer.state !== "stopped"}<span class="settings-error">{row.peer.lastError}</span>{/if}
           </div>
           <div class="devices-menu">
@@ -576,6 +592,8 @@
   .devices-info { display: grid; min-width: 0; }
   .devices-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .devices-status { opacity: 0.7; font-size: 0.85em; }
+  .devices-blocked { font-size: 0.85em; color: var(--warn, #e8b44c); }
+  .devices-fix { justify-self: start; margin-top: 0.2rem; }
   .devices-rename { display: flex; flex-wrap: wrap; gap: 0.4rem; }
   .devices-menu { position: relative; }
   .devices-menu-list { position: absolute; right: 0; top: 100%; z-index: 20; min-width: 15rem; max-width: calc(100vw - 2rem); display: grid; gap: 0.4rem; padding: 0.6rem; background: var(--bg-elevated, var(--bg, #222)); border: 1px solid var(--border, #444); border-radius: 8px; }

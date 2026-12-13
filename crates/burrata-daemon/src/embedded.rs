@@ -1151,6 +1151,8 @@ impl ShareManager {
         party: Arc<crate::party::Party>,
     ) -> Arc<Self> {
         let loopback_urls = web.urls();
+        // Until sharing starts, nothing can dial in to this computer.
+        burrata_service::device_sync::set_listening(false);
         Arc::new(Self {
             web,
             devices,
@@ -1275,6 +1277,7 @@ impl ShareManager {
             plain_status: Default::default(),
         });
         *self.current.write().unwrap() = Some(inner.clone());
+        burrata_service::device_sync::set_listening(true);
         *active = Some(ActiveShare {
             stop: stop_tx,
             server,
@@ -1304,6 +1307,7 @@ impl ShareManager {
             self.devices.flush();
         }
         *self.current.write().unwrap() = None;
+        burrata_service::device_sync::set_listening(false);
         self.web.set_urls(self.loopback_urls.clone());
     }
 

@@ -330,3 +330,23 @@ Spotify copy; an API-key sign-in mode for Jellyfin in the desktop app.
   (revoking a token that no longer exists counts as done) and every exchange retries them.
 - **Memory.** The plaintext buffers used to seal and open a secret are zeroized after use, the
   parsed secret is moved (not copied) into the connection item, which zeroizes it on drop.
+
+## Paused links and who dials (spec)
+
+A link made by the other device dialling in (this computer is the `responder`) only moves while this computer is
+listening, that is while Settings, Devices and Sharing, "Visible on your network" is on. Before, such a link kept
+state `active` with no error while nothing could reach it. `get_device_sync_status` now reports, per peer:
+
+* `state: "paused"` when a responder link is waiting for this computer to become visible,
+* `blockedReason` (plain words, also set to the last error of an active link), `blockedFix: "turnOnSharing"`,
+* `lastAttemptAt` (the last time changes moved, shown as "last seen").
+
+The device row reads "Paused · This computer isn't visible on your network. Waiting for Android phone (last seen
+09:14)." with a "Turn on visibility" button. The listening flag is set by the sharing switch
+(`burrata_service::device_sync::set_listening`); a headless server never sets it (always reachable).
+
+Either side dialling (not built): the link role is pinned when the pairing is proven. For the desktop to dial a phone
+that dialled it, the phone would have to mint a token for the desktop and publish a reachable address (it is usually
+behind NAT or asleep, and its server is only on while the app runs). That needs a role-agnostic "reachability
+record" per link (last good address, token, who may dial), a second token on the phone, and a tie-break when both
+dial at once. Until then the desktop must be visible for a phone link to sync, and the row says so.

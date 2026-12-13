@@ -15,6 +15,12 @@ export type SyncPeerRow = {
   pendingLocal?: number;
   conflictsResolved?: number;
   lastError?: string | null;
+  /** When this link last moved changes (the last time the other device was seen). */
+  lastAttemptAt?: string | null;
+  /** Why the link is not moving right now, in plain words. */
+  blockedReason?: string | null;
+  /** The one-tap fix: "turnOnSharing" makes this computer visible on the network. */
+  blockedFix?: "turnOnSharing" | string | null;
 };
 
 export type SyncCandidate = { peer: string; name: string; reachable: boolean; hub: boolean };
