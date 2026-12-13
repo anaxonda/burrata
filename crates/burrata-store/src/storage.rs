@@ -9268,21 +9268,6 @@ impl Store {
         tx.commit().map_err(err)
     }
 
-    /// Forget local listings that have no file left and are in no playlist (dead rows from removed file records).
-    pub fn prune_dead_local_listings(&self) -> Result<usize> {
-        let conn = self.lock_connection()?;
-        conn.execute(
-            "DELETE FROM catalog_listings WHERE id LIKE 'local:%'
-             AND NOT EXISTS(SELECT 1 FROM local_assets a WHERE a.recording_id=catalog_listings.recording_id)
-             AND NOT EXISTS(SELECT 1 FROM playlist_ordered_entries WHERE listing_id=catalog_listings.id)
-             AND NOT EXISTS(SELECT 1 FROM collection_members m WHERE m.recording_id=catalog_listings.recording_id)
-             AND NOT EXISTS(SELECT 1 FROM download_jobs j WHERE json_extract(j.payload,'$.track.id')=catalog_listings.id)
-             AND NOT EXISTS(SELECT 1 FROM download_operations o WHERE instr(o.payload,catalog_listings.id)>0)",
-            [],
-        )
-        .map_err(err)
-    }
-
     /// Return active named collections that actually contain this listing's recording.
     /// The system Downloads collection is exposed separately as local-file availability.
     pub fn track_collection_memberships(&self, track_id: &str) -> Result<Vec<(String, String)>> {
