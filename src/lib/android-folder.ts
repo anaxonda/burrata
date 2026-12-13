@@ -38,6 +38,34 @@ export function pickAndroidLibraryFolder(host: Host = window as unknown as Host,
   });
 }
 
+export type SafImportProgress = { label: string; imported: number; failed: number; remaining: number };
+
+/**
+ * Add a music folder on Android: the system picker grants it, then its audio files are imported in batches
+ * (tags and duration are read through the open documents). Resolves with the folder's name and the totals,
+ * or null when the picker was cancelled.
+ */
+export async function addAndroidLibraryFolder(
+  call: <T>(tool: string, args?: Record<string, unknown>) => Promise<T>,
+  onProgress: (progress: SafImportProgress) => void = () => {},
+  host: Host = window as unknown as Host,
+): Promise<SafImportProgress | null> {
+  const label = await pickAndroidLibraryFolder(host);
+  if (!label) return null;
+  const listed = await call<{ items: { id: string; label: string }[] }>("list_saf_library_folders");
+  const folder = [...listed.items].reverse().find((item) => item.label === label);
+  if (!folder) throw new Error("The folder was not granted");
+  const totals: SafImportProgress = { label, imported: 0, failed: 0, remaining: 1 };
+  while (totals.remaining > 0) {
+    const batch = await call<{ imported: number; failed: number; remaining: number }>("import_saf_library_folder", { folderId: folder.id, limit: 100 });
+    totals.imported += batch.imported; totals.failed += batch.failed; totals.remaining = batch.remaining;
+    onProgress({ ...totals });
+    // Files that failed are retried on the next call: stop when a batch made no progress.
+    if (batch.imported === 0) break;
+  }
+  return totals;
+}
+
 /** The chosen download folder's readable name, or "" when none is set or its access was lost. */
 export function androidDownloadFolder(host: Host = window as unknown as Host): string {
   try { return host.BurrataAndroid?.exportFolder?.() ?? ""; } catch { return ""; }
