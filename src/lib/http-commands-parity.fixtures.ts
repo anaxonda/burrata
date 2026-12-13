@@ -172,6 +172,8 @@ export const PARITY_UI_REQUESTS: Record<string, Record<string, unknown>> = {
   youtube_support_diagnose: { url: "https://www.youtube.com/watch?v=abcdefghijk" },
   youtube_support_rollback: {},
   youtube_support_set_auto_update: { enabled: true },
+  youtube_upload_dates: { videoIds: ["abcdefghijk"] },
+  search_tracks: { query: "band", providerIds: ["beatport", "traxsource", "youtube"], uploaded: "week" },
   youtube_support_status: {},
   search_tracks: { query: "band song", providerIds: ["youtube", "musicbrainz", "beatport-chart"] },
   save_library_tracks: { tracks: [track] },

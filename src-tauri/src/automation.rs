@@ -7263,6 +7263,10 @@ mod tests {
                 .clone()
         };
         let discover = schema("discover_music");
+        for tool in ["search_source", "search_tracks"] {
+            assert_eq!(schema(tool)["uploaded"], discover["uploaded"]);
+        }
+        assert_eq!(schema("youtube_upload_dates")["videoIds"]["maxItems"], 40);
         assert_eq!(
             discover["sourceIds"]["items"]["enum"],
             json!(DISCOVERY_SOURCE_IDS)

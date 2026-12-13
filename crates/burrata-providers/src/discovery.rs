@@ -1838,7 +1838,10 @@ impl DiscoveryService {
     }
     /// MCP-facing aggregate API; each source is isolated so a failing provider
     /// produces its own warning page while other configured sources complete.
-    pub async fn async_shared_search(&self, request: DiscoveryRequest) -> Vec<DiscoveryPage> {
+    pub async fn async_shared_search(
+        &self,
+        request: DiscoveryRequest,
+    ) -> (Vec<DiscoveryPage>, Vec<SourceOutcome>) {
         self.async_shared_search_with_deadline(request, SHARED_SEARCH_SOURCE_DEADLINE)
             .await
     }
@@ -1850,7 +1853,7 @@ impl DiscoveryService {
         &self,
         request: DiscoveryRequest,
         deadline: std::time::Duration,
-    ) -> Vec<DiscoveryPage> {
+    ) -> (Vec<DiscoveryPage>, Vec<SourceOutcome>) {
         let remote = self.remote_service();
         let sources = if request.source_ids.is_empty() {
             source_registry_with_remote(&self.connections, remote.as_deref())
@@ -1870,32 +1873,58 @@ impl DiscoveryService {
         };
         let request_ref = &request;
         let pages = futures_util::future::join_all(sources.iter().map(|source| async move {
-            tokio::time::timeout(deadline, self.search_source(request_ref.clone(), source))
-                .await
-                .unwrap_or_else(|_| {
-                    Err(format!(
+            let (status, error) = match tokio::time::timeout(
+                deadline,
+                async {
+                    // The desktop chart search also uses search_tracks. Keep
+                    // these explicit providers out of default discovery.
+                    if matches!(source.as_str(), "beatport" | "traxsource") && request_ref.kinds == ["track"] {
+                        let tracks = crate::providers::provider(source)?.search_tracks(&request_ref.query).await?;
+                        return Ok(DiscoveryPage {
+                            source_id: source.clone(),
+                            results: tracks.into_iter().take(MAX_PAGE).map(|track| track_result(source,track)).collect(),
+                            next_cursor: None, complete: true, progress: None, warnings: vec![],
+                        });
+                    }
+                    self.search_source(request_ref.clone(), source).await
+                },
+            )
+            .await
+            {
+                Ok(Ok(page)) => return (page, SourceOutcome::Ok),
+                Ok(Err(error)) => (SourceOutcome::Error, error),
+                Err(_) => (
+                    SourceOutcome::Timeout,
+                    format!(
                         "{source} search timed out after {} seconds",
                         deadline.as_secs().max(1)
-                    ))
-                })
-        }))
-        .await;
-        pages
-            .into_iter()
-            .zip(sources)
-            .map(|(page, source)| {
-                page.unwrap_or_else(|error| DiscoveryPage {
-                    source_id: source,
+                    ),
+                ),
+            };
+            (
+                DiscoveryPage {
+                    source_id: source.clone(),
                     results: vec![],
                     next_cursor: None,
                     complete: false,
                     progress: Some("Partial results: this source failed".into()),
                     warnings: vec![error],
-                })
-            })
-            .collect()
+                },
+                status,
+            )
+        }))
+        .await;
+        pages.into_iter().unzip()
     }
 }
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SourceOutcome {
+    Ok,
+    Timeout,
+    Error,
+}
+
 /// Upper bound for one source inside the aggregate (MCP/CLI) search.
 const SHARED_SEARCH_SOURCE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(60);
 
@@ -2239,6 +2268,7 @@ pub async fn search_source(
     exact_video_url: bool,
     uploaded: Option<String>,
 ) -> Result<DiscoveryPage, String> {
+    let uploaded = crate::youtube_upload_date::validate_window(uploaded.as_deref())?;
     if let Some(id) = search_id {
         return service.poll_slskd(&id).await;
     }
@@ -2391,7 +2421,7 @@ mod tests {
         );
         *service.monochrome_test_base.write().unwrap() = Some(base);
         let started = std::time::Instant::now();
-        let pages = service
+        let (pages, outcomes) = service
             .async_shared_search_with_deadline(
                 DiscoveryRequest {
                     query: "Fixture Song".into(),
@@ -2418,7 +2448,7 @@ mod tests {
             assert!(page.results.is_empty());
             assert_eq!(page.warnings.len(), 1);
         }
-        assert!(pages[0].warnings[0].contains("timed out"));
+        assert_eq!(outcomes, [SourceOutcome::Timeout, SourceOutcome::Error]);
     }
 
     #[tokio::test]

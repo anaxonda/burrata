@@ -395,7 +395,12 @@ fn resolve_endpoint(data_dir: &Path, read_only: bool) -> Result<(Endpoint, Strin
     } else {
         "automation.json"
     };
-    let bytes = std::fs::read(data_dir.join(name)).map_err(|_| NOT_RUNNING.to_string())?;
+    let bytes = std::fs::read(data_dir.join(name)).map_err(|error| match error.kind() {
+        std::io::ErrorKind::NotFound if read_only => "Read-only automation discovery file is missing. Check that read-only automation is enabled.".to_owned(),
+        std::io::ErrorKind::NotFound => NOT_RUNNING.to_owned(),
+        std::io::ErrorKind::PermissionDenied => format!("Permission denied reading {name}"),
+        kind => format!("Cannot read {name} ({kind})"),
+    })?;
     parse_discovery(&bytes)
 }
 
@@ -2911,6 +2916,18 @@ fn parse_command(cmd: &str, rest: &[String], g: &Globals) -> Result<Action, Stri
                         .collect()
                 })
                 .unwrap_or_default();
+            let sources = if let Some(window) = o.val("--uploaded") {
+                if !matches!(window, "hour" | "today" | "week" | "month" | "year" | "any") {
+                    return Err("--uploaded needs any, hour, today, week, month or year".into());
+                }
+                if sources.is_empty() {
+                    vec!["youtube".to_owned()]
+                } else {
+                    sources
+                }
+            } else {
+                sources
+            };
             let artists_only = sources.is_empty() && kinds == ["artist"];
             if artists_only {
                 let mut m = Map::new();
@@ -4266,6 +4283,16 @@ fn run() -> Result<(), CliError> {
             if q.mutating {
                 print_value(&r, g.raw);
             } else {
+                if q.shape == Shape::Discover && !g.raw {
+                    for source in r["sources"].as_array().into_iter().flatten() {
+                        let id = source["id"].as_str().unwrap_or("source");
+                        match source["status"].as_str() {
+                            Some("timeout") => eprintln!("{id} search timed out"),
+                            Some("error") => eprintln!("{id} search failed"),
+                            _ => {}
+                        }
+                    }
+                }
                 let block = make_block(&q, &r, &g);
                 output(&[block], &r, &g);
             }
@@ -5530,6 +5557,11 @@ mod tests {
     fn missing_discovery_reports_not_running() {
         let e = resolve_endpoint(Path::new("/nonexistent-burrata-dir"), false).unwrap_err();
         assert_eq!(e, NOT_RUNNING);
+        assert!(
+            resolve_endpoint(Path::new("/nonexistent-burrata-dir"), true)
+                .unwrap_err()
+                .contains("Read-only")
+        );
     }
 }
 

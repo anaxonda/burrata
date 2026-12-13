@@ -5,10 +5,12 @@ use crate::{
     tracks::track_for,
     BoxFuture, CommandError, ErrorCode, ServiceCtx,
 };
-use burrata_providers::discovery::{DiscoveryPage, DiscoveryRequest, DiscoveryService};
+use burrata_providers::discovery::{
+    DiscoveryPage, DiscoveryRequest, DiscoveryService, SourceOutcome,
+};
 use serde_json::{json, Value};
 
-pub(super) const NAMES: &[&str] = &["discover_music", "search_tracks"];
+pub(super) const NAMES: &[&str] = &["discover_music", "search_tracks", "youtube_upload_dates"];
 
 pub(super) fn call<'a>(
     ctx: &'a ServiceCtx,
@@ -17,6 +19,12 @@ pub(super) fn call<'a>(
 ) -> BoxFuture<'a, Result<Value, CommandError>> {
     Box::pin(async move {
         let result = match name {
+            "youtube_upload_dates" => {
+                let ids = string_array(&a, "videoIds", 40)?;
+                burrata_providers::youtube_web_search::validate_video_ids(&ids)
+                    .map_err(CommandError::invalid_argument)?;
+                json!(burrata_providers::youtube_web_search::publish_dates(&ids).await)
+            }
             "discover_music" => {
                 let query = str_arg(&a, "query", 500)?;
                 let source_ids = if a.get("sourceIds").is_some() {
@@ -61,9 +69,9 @@ pub(super) fn call<'a>(
                 if let Some(remote) = ctx.remote_playlists.clone() {
                     discovery.set_remote_service(remote);
                 }
-                let mut pages = discovery.async_shared_search(request.clone()).await;
+                let (mut pages, outcomes) = discovery.async_shared_search(request.clone()).await;
                 let filtered = refine_album_pages(&request.query, &request.kinds, &mut pages);
-                let sources = source_statuses(&pages, &filtered);
+                let sources = source_statuses(&pages, &outcomes, &filtered);
                 for page in &pages {
                     for result in &page.results {
                         if let Some(track) = &result.track {
@@ -84,6 +92,8 @@ pub(super) fn call<'a>(
                     ![
                         "library",
                         "musicbrainz",
+                        "beatport",
+                        "traxsource",
                         "youtube",
                         "soundcloud",
                         "bandcamp",
@@ -114,8 +124,8 @@ pub(super) fn call<'a>(
                     ctx.store.clone(),
                     ctx.connections.clone(),
                 );
-                let pages = if legacy_only {
-                    Vec::new()
+                let (pages, outcomes) = if legacy_only {
+                    (Vec::new(), Vec::new())
                 } else {
                     discovery
                         .async_shared_search(DiscoveryRequest {
@@ -126,7 +136,7 @@ pub(super) fn call<'a>(
                             limit: Some(50),
                             isrc: None,
                             exact_video_url: false,
-                            uploaded: None,
+                            uploaded: uploaded_arg(&a)?,
                         })
                         .await
                 };
@@ -150,7 +160,7 @@ pub(super) fn call<'a>(
                         }
                     }
                 }
-                json!({"items":found.into_iter().map(|t| track_for(ctx.caller, t)).collect::<Vec<_>>(),"warnings":warnings,"pages":pages,"partial":pages.iter().any(|page|!page.complete)})
+                json!({"sources":source_statuses(&pages, &outcomes, &[]),"items":found.into_iter().map(|t| track_for(ctx.caller, t)).collect::<Vec<_>>(),"warnings":warnings,"pages":pages,"partial":pages.iter().any(|page|!page.complete)})
             }
             _ => {
                 return Err(CommandError::new(
@@ -219,13 +229,14 @@ fn refine_album_pages(
     pages: &mut [DiscoveryPage],
 ) -> Vec<(String, usize)> {
     let mut dropped = Vec::new();
-    if !kinds.iter().any(|kind| kind == "album") || !looks_like_artist_album(query) {
+    if !kinds.is_empty() && !kinds.iter().any(|kind| kind == "album") {
         return pages
             .iter()
             .map(|page| (page.source_id.clone(), 0))
             .collect();
     }
     let query_words = words(query);
+    let filter = looks_like_artist_album(query);
     for page in pages.iter_mut() {
         let scores = page
             .results
@@ -242,13 +253,15 @@ fn refine_album_pages(
             .filter(|score| **score >= ALBUM_RELEVANCE_MIN)
             .count();
         let mut count = 0;
-        if albums > 0 && keepable > 0 {
+        if albums > 0 && (!filter || keepable > 0) {
             let mut keyed = std::mem::take(&mut page.results)
                 .into_iter()
                 .zip(scores)
-                .filter(|(_, score)| score.is_none_or(|score| score >= ALBUM_RELEVANCE_MIN))
+                .filter(|(_, score)| {
+                    !filter || score.is_none_or(|score| score >= ALBUM_RELEVANCE_MIN)
+                })
                 .collect::<Vec<_>>();
-            count = albums - keepable;
+            count = if filter { albums - keepable } else { 0 };
             // Rank only the album rows among themselves; other kinds keep their slots.
             let mut ranked = keyed
                 .iter()
@@ -271,22 +284,16 @@ fn refine_album_pages(
 }
 
 /// Additive per-source report: `{id, status: ok|timeout|error, count}`.
-fn source_statuses(pages: &[DiscoveryPage], dropped: &[(String, usize)]) -> Vec<Value> {
+fn source_statuses(
+    pages: &[DiscoveryPage],
+    outcomes: &[SourceOutcome],
+    dropped: &[(String, usize)],
+) -> Vec<Value> {
     pages
         .iter()
         .enumerate()
         .map(|(index, page)| {
-            let timed_out = page.warnings.iter().any(|warning| {
-                let warning = warning.to_lowercase();
-                warning.contains("timed out") || warning.contains("timeout")
-            });
-            let status = if timed_out {
-                "timeout"
-            } else if !page.warnings.is_empty() && page.results.is_empty() {
-                "error"
-            } else {
-                "ok"
-            };
+            let status = outcomes[index];
             let mut entry = json!({"id":page.source_id,"status":status,"count":page.results.len()});
             if let Some((_, count)) = dropped.get(index).filter(|(_, count)| *count > 0) {
                 entry["filteredUnrelated"] = json!(count);
@@ -298,17 +305,10 @@ fn source_statuses(pages: &[DiscoveryPage], dropped: &[(String, usize)]) -> Vec<
 
 /// Validated YouTube "uploaded since" window; `any` and absent mean no filter.
 fn uploaded_arg(a: &Value) -> Result<Option<String>, CommandError> {
-    match a.get("uploaded").and_then(Value::as_str) {
-        None | Some("any") | Some("") => Ok(None),
-        Some(window)
-            if burrata_providers::youtube_upload_date::upload_filter_param(window).is_some() =>
-        {
-            Ok(Some(window.to_owned()))
-        }
-        Some(_) => Err(CommandError::invalid_argument(
-            "uploaded must be any, hour, today, week, month or year",
-        )),
-    }
+    burrata_providers::youtube_upload_date::validate_window(
+        a.get("uploaded").and_then(Value::as_str),
+    )
+    .map_err(CommandError::invalid_argument)
 }
 
 #[cfg(test)]
@@ -429,12 +429,27 @@ mod tests {
     }
 
     #[test]
+    fn short_implicit_album_query_ranks_without_dropping() {
+        let mut pages = vec![page(
+            "a",
+            vec![album("a", "Other", "Band"), album("a", "Björk", "Björk")],
+            &[],
+        )];
+        refine_album_pages("bjork", &[], &mut pages);
+        assert_eq!(titles(&pages[0]), ["Björk", "Other"]);
+    }
+
+    #[test]
     fn source_statuses_report_ok_timeout_and_error_additively() {
         let pages = vec![
             page("spotify", vec![album("spotify", "A", "B")], &[]),
-            page("discogs", vec![], &["discogs: search timed out"]),
+            page("discogs", vec![], &["no response"]),
             page("musicbrainz", vec![], &["HTTP 503"]),
-            page("bandcamp", vec![album("bandcamp", "A", "B")], &["note"]),
+            page(
+                "bandcamp",
+                vec![album("bandcamp", "A", "B")],
+                &["timeout advisory"],
+            ),
         ];
         let dropped = vec![
             ("spotify".into(), 2),
@@ -442,7 +457,16 @@ mod tests {
             ("musicbrainz".into(), 0),
             ("bandcamp".into(), 0),
         ];
-        let statuses = source_statuses(&pages, &dropped);
+        let statuses = source_statuses(
+            &pages,
+            &[
+                SourceOutcome::Ok,
+                SourceOutcome::Timeout,
+                SourceOutcome::Error,
+                SourceOutcome::Ok,
+            ],
+            &dropped,
+        );
         assert_eq!(
             statuses,
             vec![

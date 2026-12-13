@@ -50,7 +50,7 @@ pub(super) fn title_key(value: &str) -> Option<String> {
         .flatten()
 }
 
-pub(super) fn install(conn: &Connection) -> Result<()> {
+pub(super) fn register_title_key(conn: &Connection) -> Result<()> {
     // Query-only function: persisted indexes intentionally do not depend on it.
     conn.create_scalar_function(
         "local_recording_title_key",
@@ -63,7 +63,10 @@ pub(super) fn install(conn: &Connection) -> Result<()> {
                 .and_then(title_key))
         },
     )
-    .map_err(err)?;
+    .map_err(err)
+}
+
+pub(super) fn install(conn: &Connection) -> Result<()> {
     // Persistent indexes use only SQLite built-ins. Backup/restore and older
     // executables can read/write the profile without app-specific functions.
     conn.execute_batch("DROP INDEX IF EXISTS local_asset_artist_runtime_v1;

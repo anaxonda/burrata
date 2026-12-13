@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { searchFold } from "./lib/search-fold";
   import PlaylistArtwork from "./PlaylistArtwork.svelte";
   import { onDestroy, untrack } from "svelte";
   import { ProviderReadCancellation } from "./lib/provider-read-cancellation";
@@ -49,7 +50,7 @@
   onDestroy(() => { requestGeneration++; providerReads.cancelAll(); });
   const visibleItems = $derived(items.filter(item =>
     !item.imported && !importedUrls.some(url => normalizePlaylistUrl(url) === normalizePlaylistUrl(item.url)) &&
-    (!filter.trim() || `${item.title} ${item.ownerName ?? ""}`.toLocaleLowerCase().includes(filter.trim().toLocaleLowerCase()))
+    (!filter.trim() || searchFold(`${item.title} ${item.ownerName ?? ""}`).includes(searchFold(filter.trim())))
   ));
   let providerName = $derived(provider === "spotify" ? "Spotify" : "YouTube");
 

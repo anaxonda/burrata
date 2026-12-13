@@ -867,6 +867,7 @@ mod tests {
         "search_radio_stations",
         "search_source",
         "search_tracks",
+        "youtube_upload_dates",
         "ui_list_library_entities",
         "ui_list_tracks_page",
         "wait_for",

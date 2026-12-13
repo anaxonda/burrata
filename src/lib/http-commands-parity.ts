@@ -209,7 +209,7 @@ export const PARITY_COMMAND_TOOLS: Readonly<Record<string, ToolMapping>> = Objec
   lookup_media_context: adapted("lookup_media_context", (a) => ({ request: a.request, confirmed: true })),
 
   // --- search and save: the tool searches the sources the app lists and answers `{items,...}`; the app reads the tracks ---
-  search_tracks: adapted("search_tracks", (a) => ({ query: a.query, providers: ((a.providerIds ?? []) as string[]).filter((id) => SEARCHABLE_TRACK_SOURCES.includes(id)) }), field("items")),
+  search_tracks: adapted("search_tracks", (a) => ({ query: a.query, uploaded: a.uploaded, providers: ((a.providerIds ?? []) as string[]).filter((id) => SEARCHABLE_TRACK_SOURCES.includes(id)) }), field("items")),
   // The server saves the tracks its search cached; the app sends the rows it shows.
   save_library_tracks: exact("save_library_tracks"),
 

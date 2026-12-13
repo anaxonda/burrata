@@ -8348,9 +8348,9 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     ? { ...tab, label: activeWorkspaceLabel } : tab));
 
   const playlistDestinationName = $derived(playlistDestinationQuery.trim());
-  const playlistDestinationSearch = $derived(playlistDestinationName.toLocaleLowerCase());
-  const playlistDestinations = $derived(namedCollections.filter(item => item.name.toLocaleLowerCase().includes(playlistDestinationSearch)));
-  const exactPlaylistDestination = $derived(playlistDestinations.find(item => item.name.toLocaleLowerCase() === playlistDestinationSearch));
+  const playlistDestinationSearch = $derived(searchFold(playlistDestinationName));
+  const playlistDestinations = $derived(namedCollections.filter(item => searchFold(item.name).includes(playlistDestinationSearch)));
+  const exactPlaylistDestination = $derived(playlistDestinations.find(item => item.name.toLocaleLowerCase() === playlistDestinationName.toLocaleLowerCase()));
   const canCreatePlaylistDestination = $derived(Boolean(playlistDestinationName && !exactPlaylistDestination));
   const newPlaylistDestinationName = $derived(
     canCreatePlaylistDestination && (!playlistDestinations.length || playlistDestinationId === CREATE_PLAYLIST_DESTINATION) ? playlistDestinationName : ""

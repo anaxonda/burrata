@@ -255,6 +255,7 @@
     "allow-automation-ui-navigation-complete",
     "allow-get-song-radio",
     "allow-search-source",
+    "allow-youtube-upload-dates",
     "allow-catalog-artist-crosswalk",
     "allow-catalog-search-identity-links",
     "allow-catalog-search-release-links",

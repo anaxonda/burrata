@@ -11,6 +11,12 @@ function track(id: string, fields: Partial<Track> = {}): Track {
 }
 
 describe("sortTracks", () => {
+  it("prefers upload dates and preserves source order for equal ages in both directions", () => {
+    const rows = ["2023-02-01", "2022-03-01", "2023-02-01"].map((uploadDateIso, i) =>
+      track(String(i), { releaseDate: "199" + i, provenance: { uploadDateIso, uploadDateApproximate: true } }));
+    expect(sortTracks(rows, "releaseDate", "asc").map(t => t.id)).toEqual(["1","0","2"]);
+    expect(sortTracks(rows, "releaseDate", "desc").map(t => t.id)).toEqual(["0","2","1"]);
+  });
   it("matches shared Unicode query, ICU base collation, numeric, and occurrence fixtures", () => {
     expect(fixtures.locale).toBe(TRACK_SORT_LOCALE);
     for (const testCase of fixtures.queryCases) {

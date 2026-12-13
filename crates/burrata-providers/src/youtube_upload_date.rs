@@ -5,6 +5,14 @@
 use chrono::{DateTime, Datelike, Duration, Utc};
 use serde_json::Value;
 
+pub fn validate_window(window: Option<&str>) -> Result<Option<String>, String> {
+    match window {
+        None | Some("any" | "") => Ok(None),
+        Some(value) if upload_filter_param(value).is_some() => Ok(Some(value.to_owned())),
+        _ => Err("uploaded must be any, hour, today, week, month or year".into()),
+    }
+}
+
 /// InnerTube `sp` values that combine an upload-date filter with the
 /// "Video" type filter (protobuf `{2: {1: upload_date, 2: 1}}`).
 pub fn upload_filter_param(filter: &str) -> Option<&'static str> {

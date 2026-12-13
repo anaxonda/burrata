@@ -1030,15 +1030,45 @@ describe("SearchPanel", () => {
     expect(requests.some(request => request.sourceIds.includes("soundcloud"))).toBe(!exact);
   });
 
-  it("sends the Uploaded filter for YouTube Videos searches and sorts by upload date", async () => {
-    const row = (id: string, uploadDateIso?: string) => ({ id: `youtube:${id}`, sourceId: "youtube", kind: "video", title: id, url: `https://www.youtube.com/watch?v=${id}`,
+  it("shows undated results before a bounded lookup and ignores a stale date response", async () => {
+    const dates = deferred<Record<string,string>>();
+    apiCall.mockImplementation((name: string) => name === "youtube_upload_dates" ? dates.promise : undefined);
+    const results = Array.from({ length: 12 }, (_, i) => {
+      const id = String(i).padStart(11, "0");
+      return { id: "youtube:" + id, kind: "video", title: id, sourceId: "youtube",
+        track: { id: "youtube:" + id, title: id, provider: "youtube", providerId: id, artist: "", provenance: {} } };
+    });
+    const searchSource = vi.fn().mockResolvedValueOnce({complete:true,results})
+      .mockResolvedValue({complete:true,results:[{...results[0],track:{...results[0].track, provenance:{uploadDateIso:"2022-01-01"}}}]});
+    const target = render({ initialSources: ["youtube"], searchSource, availableSources: [
+      { id: "youtube", name: "YouTube", enabled: true, kinds: ["video","set"] },
+    ] });
+    await settle();
+    [...target.querySelectorAll<HTMLButtonElement>(".filters button")].find(b => b.textContent?.trim() === "Videos / Sets")!.click();
+    const input = target.querySelector<HTMLInputElement>('[aria-label="Search music"]')!;
+    for (const query of ["first", "second"]) {
+      input.value = query;
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      target.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+      await settle();
+      expect(target.textContent).toContain("00000000000");
+    }
+    expect(apiCall.mock.calls.find(([name]) => name === "youtube_upload_dates")?.[1].videoIds).toHaveLength(8);
+    dates.resolve({ "00000000000": "2010-01-01" });
+    await settle();
+    expect(target.textContent).not.toContain("2010-01-01");
+    expect(target.textContent).toContain("2022-01-01");
+  });
+
+  it.each(["Tracks", "Videos / Sets"])("sends the Uploaded filter for YouTube %s and sorts by upload date", async label => {
+    const row = (id: string, uploadDateIso?: string) => ({ id: `youtube:${id}`, sourceId: "youtube", kind: label === "Tracks" ? "track" : "video", title: id, url: `https://www.youtube.com/watch?v=${id}`,
       track: { id: `youtube:${id}`, provider: "youtube", providerId: id, sourceUrl: `https://www.youtube.com/watch?v=${id}`, title: id, artist: "", favorite: false, provenance: uploadDateIso ? { uploadDateIso, uploadDateApproximate: true } : {} } });
     const searchSource = vi.fn(async (_request: { sourceIds: string[]; uploaded?: string }) => ({ complete: true, results: [row("aaaaaaaaaaa"), row("bbbbbbbbbbb", "2023-01-01")] }));
     const target = render({ initialSources: ["youtube"], searchSource, availableSources: [
-      { id: "youtube", name: "YouTube", enabled: true, kinds: ["video", "set"] },
+      { id: "youtube", name: "YouTube", enabled: true, kinds: ["track", "video", "set"] },
     ] });
     await settle();
-    [...target.querySelectorAll<HTMLButtonElement>(".filters button")].find(button => button.textContent?.trim() === "Videos / Sets")!.click();
+    [...target.querySelectorAll<HTMLButtonElement>(".filters button")].find(button => button.textContent?.trim() === label)!.click();
     const input = target.querySelector<HTMLInputElement>('[aria-label="Search music"]')!;
     input.value = "fred again";
     input.dispatchEvent(new Event("input", { bubbles: true }));
