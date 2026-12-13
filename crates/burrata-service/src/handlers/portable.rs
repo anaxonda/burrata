@@ -404,13 +404,44 @@ pub(super) fn call<'a>(
                 let _guard = ctx.mutations.lock().await;
                 let store = ctx.store.clone();
                 let history = ctx.history.clone();
-                let status = blocking(move || {
+                let (status, folder_id) = blocking(move || {
                     let settings = store.settings().map_err(|e| e.to_string())?;
-                    playlist_sync::force_sync_playlists_with_history(&store, &settings, &history)
+                    let status = playlist_sync::force_sync_playlists_with_history(
+                        &store, &settings, &history,
+                    )?;
+                    Ok((status, settings.playlist_folder_id.clone()))
                 })
                 .await?;
                 ctx.notify_library();
-                encode(ctx, &status)
+                let mirrors = status.mirrors_directory.clone();
+                let mut value = encode(ctx, &status)?;
+                // Android: copy the managed playlist files into the chosen granted folder, one way.
+                if !folder_id.is_empty() {
+                    if let (Some(host), Some(dir)) = (crate::saf_library::host(), mirrors) {
+                        let copied = blocking(move || {
+                            crate::saf_library::copy_playlist_files(
+                                host.as_ref(),
+                                &folder_id,
+                                std::path::Path::new(&dir),
+                            )
+                        })
+                        .await;
+                        match copied {
+                            Ok(count) => value["playlistFolderCopied"] = json!(count),
+                            Err(error) => {
+                                let warning = format!(
+                                    "Could not copy playlist files to the playlist folder: {error}"
+                                );
+                                if let Some(list) = value["warnings"].as_array_mut() {
+                                    list.push(json!(warning));
+                                } else {
+                                    value["warnings"] = json!([warning]);
+                                }
+                            }
+                        }
+                    }
+                }
+                Ok(value)
             }
             "resume_playlist_mirror" => {
                 let id = str_arg(&a, "collectionId", 300)?;
