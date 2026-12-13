@@ -296,6 +296,10 @@
       "reason": "download_loaded_local_playlist (it drives the desktop window) is not available in the headless daemon",
       "status": "unsupported"
     },
+    "download_on_server": {
+      "reason": "Linking to a download server is a desktop feature; the phone is already a client of its server",
+      "status": "unsupported"
+    },
     "download_playlist": {
       "reason": "",
       "status": "supported"
