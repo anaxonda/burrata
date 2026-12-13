@@ -59,6 +59,20 @@ use std::{
 use tokio::{sync::watch, task::JoinHandle};
 
 pub const DEFAULT_LISTEN: &str = "127.0.0.1:0";
+/// Run a short blocking store read from request code without pinning an async
+/// worker: on a multi-thread runtime the worker's other tasks move to a new
+/// thread while it waits (a small runtime, like a phone's two workers, would
+/// otherwise stop accepting connections behind a busy store).
+pub(crate) fn off_worker<T>(operation: impl FnOnce() -> T) -> T {
+    let multi = tokio::runtime::Handle::try_current()
+        .is_ok_and(|h| h.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread);
+    if multi {
+        tokio::task::block_in_place(operation)
+    } else {
+        operation()
+    }
+}
+
 /// How long open SSE/WebSocket streams get to finish after shutdown starts.
 pub const SHUTDOWN_GRACE: Duration = Duration::from_secs(3);
 pub(crate) const LOCK_FILE: &str = "daemon.lock";

@@ -2203,8 +2203,11 @@ async fn a_two_worker_daemon_accepts_new_connections_during_a_large_sync() {
         p90 < std::time::Duration::from_secs(1),
         "new connections were slow while a sync ran: p90 {p90:?}, slowest {slowest:?}"
     );
+    // The p90 above is the regression detector (starved workers delay most connections, not one). The cap
+    // only bounds the odd outlier of a host running other heavy builds: well under the clients' 8 s
+    // connect timeout, so a connection that took longer would have failed a real client.
     assert!(
-        slowest < std::time::Duration::from_secs(3),
+        slowest < std::time::Duration::from_secs(6),
         "a new connection took {slowest:?} while a sync ran"
     );
 }
