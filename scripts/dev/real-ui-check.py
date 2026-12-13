@@ -132,19 +132,20 @@ class Rig:
         while time.time() < deadline and sh(["curl", "-s", "-o", "/dev/null", "http://127.0.0.1:1420/"]).returncode:
             time.sleep(0.5)
 
-    def launch(self):
+    def launch(self, extra_env=None):
         env = {"PATH": "/usr/bin:/bin", "HOME": str(self.home), "TMPDIR": str(self.home / "tmp"),
                "XDG_DATA_HOME": str(self.data.parent), "XDG_CONFIG_HOME": str(self.home / ".config"),
                "XDG_CACHE_HOME": str(self.home / ".cache"), "BURRATA_APP_DATA": str(self.data),
                "BURRATA_MULTI_INSTANCE": "1", "BURRATA_AUTOMATION_UI_CONTROL": "1",
                "XDG_RUNTIME_DIR": os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}"),
                "GDK_BACKEND": "x11", "DISPLAY": self.display, "LIBGL_ALWAYS_SOFTWARE": "1",
-               "WEBKIT_DISABLE_COMPOSITING_MODE": "1", "APPIMAGE_EXTRACT_AND_RUN": "1"}
+               "WEBKIT_DISABLE_COMPOSITING_MODE": "1", "APPIMAGE_EXTRACT_AND_RUN": "1", **(extra_env or {})}
         self.env = env
         out = (self.temp / "app.log").open("wb")
         p = subprocess.Popen(["dbus-run-session", "--", str(self.app)], env=env, stdin=subprocess.DEVNULL,
                              stdout=out, stderr=subprocess.STDOUT, start_new_session=True)
         self.procs.append(p)
+        self.app_proc = p
         deadline = time.time() + 90
         while time.time() < deadline and not (self.data / "automation.json").exists():
             if p.poll() is not None:
@@ -155,6 +156,19 @@ class Rig:
         if g:
             kv = dict(l.split("=") for l in self.xdo("getwindowgeometry", "--shell", g[-1]).stdout.split() if "=" in l)
             self.off = (int(kv.get("X", 0)), int(kv.get("Y", 0)))
+
+    def relaunch(self, extra_env=None):
+        """Quit the app (not vite, not the display) and start it again on the same profile."""
+        try:
+            os.killpg(self.app_proc.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        try:
+            self.app_proc.wait(15)
+        except subprocess.TimeoutExpired:
+            os.killpg(self.app_proc.pid, signal.SIGKILL)
+        (self.data / "automation.json").unlink(missing_ok=True)
+        self.launch(extra_env)
 
     # ---- drivers -----------------------------------------------------------------------------
     def cli(self, *args):
@@ -360,6 +374,29 @@ def paging(rig):
     detail = f"auto pages {seen} (want 200->..->{total}); fast-scroll {fast[0]}->{fast[-1]}; scroll jumps after paging: {jumps or 'none'}"
     return auto_ok and fast_ok and not jumps, detail
 
+
+
+@scenario("relaunch")
+def relaunch(rig):
+    """The Library's last first page paints on the next launch while the live page is still loading (debug builds
+    hold it back with BURRATA_DEV_DELAY_LIST_TRACKS_MS), then the live page replaces it."""
+    library_tracks_tab(rig)
+    if rig.wait_for("attr", ".track-scroll ol.shared-track-list", "data-loaded-logical-rows", pred=lambda v: v == "200", timeout=30) != "200":
+        return False, "first page of 200 rows never loaded"
+    if not rig.wait_for("cacheSize", pred=bool, timeout=10):
+        return False, "no cached first page was stored"
+    rig.probe("markCache")  # a title only the cache can show
+    time.sleep(5)  # WebKit flushes localStorage to disk lazily; quitting at once would lose the mark
+    rig.relaunch({"BURRATA_DEV_DELAY_LIST_TRACKS_MS": "8000"})
+    rig.wait_for("count", "body", timeout=60)
+    first = rig.wait_for("firstRows", pred=bool, timeout=60, interval=0.1)
+    if not first:
+        return False, "no Library rows after relaunch"
+    rig.shot("relaunch-first-paint")
+    from_cache = any("CACHED-MARKER" in text for text in first["texts"])
+    live = rig.wait_for("texts", ".track-scroll ol.shared-track-list li", 3, 100, pred=lambda v: bool(v) and not any("CACHED-MARKER" in t for t in v), timeout=60, interval=0.2)
+    replaced = bool(live) and not any("CACHED-MARKER" in t for t in live)
+    return from_cache and replaced, f"first paint {first['n']} rows at {first['at']} ms {first['texts'][:1]!r}; from the cache: {from_cache}; replaced by the live page: {replaced}"
 
 
 def fill(rig, selector, text):

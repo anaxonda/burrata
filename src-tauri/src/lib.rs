@@ -6396,6 +6396,16 @@ async fn list_tracks_page(
     has_note: Option<bool>,
 ) -> Result<serde_json::Value> {
     let limit = limit.clamp(1, 1000);
+    // Debug builds only: hold the first page back so UI checks can see a cached paint.
+    #[cfg(debug_assertions)]
+    if offset == 0 {
+        if let Some(ms) = std::env::var("BURRATA_DEV_DELAY_LIST_TRACKS_MS")
+            .ok()
+            .and_then(|value| value.parse::<u64>().ok())
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+        }
+    }
     let store = state.store.clone();
     let result = tokio::task::spawn_blocking(move || {
         store.list_tracks_page_filtered(
