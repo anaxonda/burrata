@@ -89,7 +89,7 @@ pub async fn resolve_station_artwork(
     };
     // Failure is a clean placeholder. Cache it briefly so navigating does not
     // continually retry a dead homepage; successful sanitized thumbnails last 7d.
-    let data = tokio::time::timeout(Duration::from_secs(8), work)
+    let data = tokio::time::timeout(Duration::from_secs(15), work)
         .await
         .ok()
         .and_then(Result::ok);
@@ -458,7 +458,7 @@ async fn fetch_bounded(
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(Duration::from_secs(2))
-            .timeout(Duration::from_secs(4))
+            .timeout(Duration::from_secs(8))
             .resolve_to_addrs(
                 url.host_str().ok_or("Station artwork has no host")?,
                 &addresses,
