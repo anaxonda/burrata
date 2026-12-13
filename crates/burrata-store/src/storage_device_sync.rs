@@ -2133,7 +2133,11 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(5));
         b.set_note("artist", "name:x", "X", "edit on b", None)
             .unwrap();
+        // A change is stamped when it is collected, not when it is made. Two
+        // collects in the same millisecond tie on time and counter and fall back
+        // to the random device id, so keep b's collect strictly later than a's.
         a.sync_collect().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(5));
         b.sync_collect().unwrap();
         let before = push(&a, &b);
         let after = push(&b, &a);

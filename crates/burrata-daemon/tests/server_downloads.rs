@@ -848,8 +848,10 @@ async fn album_files_use_the_real_track_number_and_no_scratch_is_left_behind() {
             "{title} should be numbered {prefix}: {names:?}"
         );
     }
-    // Let background analysis and tagging settle, then look for scratch.
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    // Let background analysis and tagging settle, then look for scratch. It is
+    // in-flight work until then (a loaded machine takes far longer than 5 s), so
+    // this polls and returns as soon as it is gone.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
     while !h.scratch_leftovers().is_empty() && tokio::time::Instant::now() < deadline {
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
