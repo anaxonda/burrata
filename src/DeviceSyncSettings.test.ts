@@ -44,6 +44,7 @@ describe("device sync helpers", () => {
   });
   it("describes categories, peers and routes", () => {
     expect(categoriesLabel(["library", "connections"])).toBe("Library data and Connections");
+    expect(categoriesLabel(["sources"])).toBe("Source matches");
     const now = Date.parse("2026-12-12T12:00:00Z");
     expect(peerLine({ peerId: "1", name: "P", state: "active", categories: ["library"], lastSyncAt: "2026-12-12T11:58:00Z", pendingLocal: 3, conflictsResolved: 1 }, now))
       .toBe("Last sync 2 min ago · 3 changes waiting · 1 conflict resolved");
@@ -80,12 +81,12 @@ describe("Sync with another device settings", () => {
     buttons(target).find((b) => b.textContent?.includes("Sync through Home server"))!.click();
     await settle();
     const boxes = Array.from(target.querySelectorAll<HTMLInputElement>(".sync-pick input[type=checkbox]"));
-    expect(boxes.map((b) => b.checked)).toEqual([true, true, true, true]);
+    expect(boxes.map((b) => b.checked)).toEqual([true, true, true, true, true]);
     boxes[1].click(); // switch play history off for this device
     await settle();
     buttons(target).find((b) => b.textContent === "Send request")!.click();
     await settle();
-    expect(calls.find((c) => c.command === "start_device_sync")?.args).toEqual({ action: "request", peer: "srv", categories: ["library", "settings", "connections"] });
+    expect(calls.find((c) => c.command === "start_device_sync")?.args).toEqual({ action: "request", peer: "srv", categories: ["library", "settings", "connections", "sources"] });
   });
 
   it("shows the hub badge and 'Synced via', and turns a link off", async () => {

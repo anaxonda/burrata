@@ -90,6 +90,7 @@ impl Harness {
         let dir = tempfile::tempdir().unwrap();
         let fake = Arc::new(Fake::default());
         let mut config = DaemonConfig::new(dir.path().join("data"));
+        config.use_memory_credentials();
         config.start_playback = false;
         config.server_library = Some(fake.clone());
         let daemon = start(config).await.unwrap();
@@ -256,6 +257,7 @@ async fn a_read_only_token_may_read_status_but_not_sign_in() {
 async fn the_daemon_owns_media_server_sessions_by_default() {
     let dir = tempfile::tempdir().unwrap();
     let mut config = DaemonConfig::new(dir.path().join("data"));
+    config.use_memory_credentials();
     config.start_playback = false;
     let daemon = start(config).await.unwrap();
     daemon
@@ -421,6 +423,7 @@ mod relay {
 
         let dir = tempfile::tempdir().unwrap();
         let mut config = DaemonConfig::new(dir.path().join("data"));
+        config.use_memory_credentials();
         config.start_playback = true;
         let daemon = start(config).await.unwrap();
         daemon

@@ -18,6 +18,7 @@
   let history = $state(true);
   let settings = $state(true);
   let connections = $state(true);
+  let sources = $state(true);
   let codes = $state<Record<string, string>>({});
   // Pair another device that is not in the list yet (its address and one-time code).
   let pairing = $state(false);
@@ -34,6 +35,7 @@
     ...(history ? ["history" as const] : []),
     ...(settings ? ["settings" as const] : []),
     ...(connections ? ["connections" as const] : []),
+    ...(sources ? ["sources" as const] : []),
   ]);
 
   async function refresh(): Promise<void> {
@@ -160,6 +162,7 @@
       <label><input type="checkbox" bind:checked={history} /> Play history</label>
       <label><input type="checkbox" bind:checked={settings} /> Shared settings (not audio device, folders or window)</label>
       <label><input type="checkbox" bind:checked={connections} /> Connections (Jellyfin, Navidrome, Spotify, Lidarr, slskd; never YouTube)</label>
+      <label><input type="checkbox" bind:checked={sources} /> Source matches (confirmed matches for saved tracks, so a first play elsewhere skips matching; no passwords or file paths)</label>
       <button type="button" disabled={busy || chosen.length === 0} onclick={() => void request()}>Send request</button>
       <button type="button" onclick={() => (picking = null)}>Cancel</button>
     </div>

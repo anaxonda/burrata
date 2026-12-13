@@ -172,3 +172,4 @@ Format: `- [area] problem → proposed fix (found by, date)`
 - [pairing] Typed-number pairing needs a LAN search: `burrata_remote::discover` (SPAKE2 host responder + client), reached
   through the shared tool `discover_pairing_host` (desktop Tauri command of the same name, Android over the embedded
   daemon, and the `pairPeer` action internally). Not offered to guests (manage scope). The CLI has no verb for it yet.
+- [device sync] New sync category `sources` (kind `playback_source`): confirmed source matches of saved tracks sync between paired devices so a first play skips matching. `start_device_sync` / accept `categories` enum gains "sources"; it defaults on with the others. Existing links keep the categories they agreed; relink to add it. Retained locators and matching evidence caches do not sync yet.

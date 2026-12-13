@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 use uuid::Uuid;
@@ -183,11 +183,63 @@ struct State {
     /// the device after a restart.
     revocation_pending: bool,
     persisted_at: Instant,
+    /// Bumped for every snapshot taken for the disk; a stale snapshot never overwrites a newer one.
+    sequence: u64,
+}
+
+/// Write snapshot `sequence`, unless a newer one is already on disk.
+fn write_snapshot(
+    written: &Mutex<u64>,
+    path: &Path,
+    sequence: u64,
+    bytes: &[u8],
+) -> Result<(), String> {
+    let mut newest = written
+        .lock()
+        .map_err(|_| "token store is unavailable".to_owned())?;
+    if sequence <= *newest {
+        return Ok(());
+    }
+    write_atomic(path, bytes)?;
+    *newest = sequence;
+    Ok(())
+}
+
+/// Write `bytes` to `path` through a private temp file and an atomic rename, with an fsync.
+fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let temp = path.with_extension(format!("{}.tmp", Uuid::new_v4()));
+    let result = (|| {
+        #[cfg(unix)]
+        {
+            use std::io::Write;
+            use std::os::unix::fs::OpenOptionsExt;
+            let mut file = std::fs::OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .mode(0o600)
+                .open(&temp)?;
+            file.write_all(bytes)?;
+            file.sync_all()?;
+        }
+        #[cfg(not(unix))]
+        std::fs::write(&temp, bytes)?;
+        #[cfg(windows)]
+        if path.exists() {
+            std::fs::remove_file(path)?;
+        }
+        std::fs::rename(&temp, path)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temp);
+    }
+    result.map_err(|error| format!("cannot write {}: {error}", path.display()))
 }
 
 pub struct TokenStore {
     path: PathBuf,
     state: Mutex<State>,
+    /// The newest snapshot sequence on disk; also serializes the writes.
+    written: Arc<Mutex<u64>>,
     /// Bumped on every revocation so open streams re-check their device.
     revoked: tokio::sync::watch::Sender<u64>,
 }
@@ -212,7 +264,9 @@ impl TokenStore {
                 dirty: false,
                 revocation_pending: false,
                 persisted_at: Instant::now(),
+                sequence: 0,
             }),
+            written: Arc::new(Mutex::new(0)),
             revoked: tokio::sync::watch::channel(0).0,
         })
     }
@@ -225,32 +279,8 @@ impl TokenStore {
 
     fn persist(&self, state: &mut State) -> Result<(), String> {
         let bytes = serde_json::to_vec_pretty(&state.file).map_err(|error| error.to_string())?;
-        let temp = self.path.with_extension(format!("{}.tmp", Uuid::new_v4()));
-        let result = (|| {
-            #[cfg(unix)]
-            {
-                use std::io::Write;
-                use std::os::unix::fs::OpenOptionsExt;
-                let mut file = std::fs::OpenOptions::new()
-                    .create_new(true)
-                    .write(true)
-                    .mode(0o600)
-                    .open(&temp)?;
-                file.write_all(&bytes)?;
-                file.sync_all()?;
-            }
-            #[cfg(not(unix))]
-            std::fs::write(&temp, &bytes)?;
-            #[cfg(windows)]
-            if self.path.exists() {
-                std::fs::remove_file(&self.path)?;
-            }
-            std::fs::rename(&temp, &self.path)
-        })();
-        if result.is_err() {
-            let _ = std::fs::remove_file(&temp);
-        }
-        result.map_err(|error| format!("cannot write {}: {error}", self.path.display()))?;
+        state.sequence += 1;
+        write_snapshot(&self.written, &self.path, state.sequence, &bytes)?;
         state.dirty = false;
         state.revocation_pending = false;
         state.persisted_at = Instant::now();
@@ -434,8 +464,23 @@ impl TokenStore {
             sync_allowed: record.sync_allowed,
         };
         state.dirty = true;
-        if state.persisted_at.elapsed() >= PERSIST_INTERVAL {
-            let _ = self.persist(&mut state);
+        // The last-used time is only a convenience: write it from a background thread, so a slow disk
+        // (an fsync behind a busy sync) never holds the request or the token lock.
+        let snapshot = (state.persisted_at.elapsed() >= PERSIST_INTERVAL
+            && !state.revocation_pending)
+            .then(|| serde_json::to_vec_pretty(&state.file).ok())
+            .flatten();
+        let sequence = snapshot.as_ref().map(|_| {
+            state.persisted_at = Instant::now();
+            state.sequence += 1;
+            state.sequence
+        });
+        drop(state);
+        if let (Some(bytes), Some(sequence)) = (snapshot, sequence) {
+            let (written, path) = (self.written.clone(), self.path.clone());
+            std::thread::spawn(move || {
+                let _ = write_snapshot(&written, &path, sequence, &bytes);
+            });
         }
         Some(device)
     }

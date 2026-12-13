@@ -106,7 +106,7 @@ impl Node {
 }
 
 fn all() -> Value {
-    json!(["library", "history", "settings", "connections"])
+    json!(["library", "history", "settings", "connections", "sources"])
 }
 
 fn cats(v: Value) -> Vec<String> {
@@ -154,6 +154,108 @@ fn peer_state(node: &Node, name: &str) -> String {
         .find(|p| p["name"] == name)
         .map(|p| p["state"].as_str().unwrap().to_owned())
         .unwrap_or_default()
+}
+
+const SOURCE_FINGERPRINT: &str = "ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12";
+
+fn confirm_source(node: &Node, track: &Track, proof: Value) {
+    node.store().save_library_tracks(&[track.clone()]).unwrap();
+    node.store()
+        .save_verified_playback_source_with_proof(
+            &track.id,
+            SOURCE_FINGERPRINT,
+            "youtube",
+            "4-XSYttqtls",
+            "https://www.youtube.com/watch?v=4-XSYttqtls",
+            &proof,
+        )
+        .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn confirmed_source_matches_sync_as_a_category_and_stay_advisory() {
+    let (desktop, phone, other) = (
+        node("Desktop", false).await,
+        node("Phone", false).await,
+        node("Other", false).await,
+    );
+    desktop.pair_to(&phone, Tier::Manage);
+    desktop.pair_to(&other, Tier::Manage);
+    join(&desktop, &phone, all()).await;
+    // The second device leaves the source category off.
+    join(
+        &desktop,
+        &other,
+        json!(["library", "history", "settings", "connections"]),
+    )
+    .await;
+    let track = desktop.track("matched");
+    // The proof carries a field the cache never writes: it must not travel.
+    confirm_source(
+        &desktop,
+        &track,
+        json!({"version":1,"kind":"recording","localPath":"/home/someone/secret.flac"}),
+    );
+    let clean = desktop.track("clean");
+    confirm_source(
+        &desktop,
+        &clean,
+        json!({"version":2,"kind":"recording","videoId":"4-XSYttqtls",
+               "channelId":"UCabcdefghijklmnopqrstuv","title":"Song","durationSeconds":200.0}),
+    );
+    sync_all(&[&desktop, &phone, &other]).await;
+    let on_phone = phone
+        .store()
+        .verified_playback_source(&track.id, SOURCE_FINGERPRINT, "youtube")
+        .unwrap()
+        .expect("the confirmed match reaches the phone");
+    assert_eq!(on_phone.provider_id, "4-XSYttqtls");
+    assert_eq!(
+        on_phone.permanent_url,
+        "https://www.youtube.com/watch?v=4-XSYttqtls"
+    );
+    assert!(
+        on_phone.verification_proof.is_none(),
+        "an unknown proof field is dropped, so the phone verifies again"
+    );
+    let kept = phone
+        .store()
+        .verified_playback_source(&clean.id, SOURCE_FINGERPRINT, "youtube")
+        .unwrap()
+        .unwrap();
+    assert_eq!(kept.verification_proof.unwrap()["videoId"], "4-XSYttqtls");
+    assert!(
+        String::from_utf8_lossy(&all_bytes(phone.dir.path()))
+            .find("/home/someone")
+            .is_none(),
+        "no local path reaches the phone"
+    );
+    // The saved track itself syncs on the library category; the match did not on the other device.
+    assert!(other.store().get_track(&track.id).unwrap().is_some());
+    assert!(other
+        .store()
+        .verified_playback_source(&track.id, SOURCE_FINGERPRINT, "youtube")
+        .unwrap()
+        .is_none());
+    // A match that arrives for a track the receiver does not have is not invented.
+    let alone = desktop.track("unsaved");
+    desktop.store().cache_track(&alone).unwrap();
+    desktop
+        .store()
+        .save_verified_playback_source(
+            &alone.id,
+            SOURCE_FINGERPRINT,
+            "youtube",
+            "4-XSYttqtls",
+            "https://www.youtube.com/watch?v=4-XSYttqtls",
+        )
+        .unwrap();
+    sync_all(&[&desktop, &phone]).await;
+    assert!(phone
+        .store()
+        .verified_playback_source(&alone.id, SOURCE_FINGERPRINT, "youtube")
+        .unwrap()
+        .is_none());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1824,6 +1926,7 @@ async fn a_two_worker_daemon_accepts_new_connections_during_a_large_sync() {
                 .build()
                 .unwrap();
             let mut slowest = std::time::Duration::ZERO;
+            let mut all = Vec::new();
             let mut probes = 0;
             let mut saw_progress = false;
             while !done.load(std::sync::atomic::Ordering::Relaxed) {
@@ -1839,7 +1942,17 @@ async fn a_two_worker_daemon_accepts_new_connections_during_a_large_sync() {
                 runtime
                     .block_on(client.call_tool("playback_state", json!({})))
                     .expect("a new connection is answered while a sync runs");
-                slowest = slowest.max(started.elapsed());
+                let first = started.elapsed();
+                let again = std::time::Instant::now();
+                runtime
+                    .block_on(client.call_tool("playback_state", json!({})))
+                    .expect("a second call on the same connection is answered");
+                let second = again.elapsed();
+                if first > slowest {
+                    eprintln!("slow probe: first call {first:?}, second call {second:?}");
+                }
+                slowest = slowest.max(first);
+                all.push(first);
                 probes += 1;
                 // The status shows what the running sync has moved so far (read in-process: the remote
                 // status also dials candidate devices, which is slow and not what is being checked).
@@ -1849,14 +1962,16 @@ async fn a_two_worker_daemon_accepts_new_connections_during_a_large_sync() {
                     .is_some_and(|peers| peers.iter().any(|p| p["syncing"]["received"].is_u64()));
                 std::thread::sleep(std::time::Duration::from_millis(200));
             }
-            (probes, slowest, saw_progress)
+            all.sort();
+            let p90 = all[(all.len() * 9 / 10).min(all.len().saturating_sub(1))];
+            (probes, slowest, p90, saw_progress)
         })
     };
     let started = std::time::Instant::now();
     let report = phone.sync().sync_now(None).await.unwrap().to_string();
     let elapsed = started.elapsed();
     done.store(true, std::sync::atomic::Ordering::Relaxed);
-    let (probes, slowest, saw_progress) = probe.join().unwrap();
+    let (probes, slowest, p90, saw_progress) = probe.join().unwrap();
     assert!(
         saw_progress,
         "the status never showed the sync's progress: report {report}; desktop {}; phone {}",
@@ -1874,12 +1989,18 @@ async fn a_two_worker_daemon_accepts_new_connections_during_a_large_sync() {
         "the sync itself failed: {report}"
     );
     eprintln!(
-        "{probes} new connections during the sync; slowest {slowest:?}; 4,800 entries in {elapsed:?} ({:.0}/s)",
+        "{probes} new connections during the sync; p90 {p90:?}, slowest {slowest:?}; 4,800 entries in {elapsed:?} ({:.0}/s)",
         4800.0 / elapsed.as_secs_f64()
     );
     assert!(probes >= 3, "the sync was too short to probe ({probes})");
+    // Starved accept workers make most new connections wait (the old code: every one for seconds); a busy
+    // shared host only adds the odd outlier, so the check is on the 90th percentile, with a hard cap well under the 4.9 s stall of the old code.
     assert!(
-        slowest < std::time::Duration::from_secs(2),
+        p90 < std::time::Duration::from_secs(1),
+        "new connections were slow while a sync ran: p90 {p90:?}, slowest {slowest:?}"
+    );
+    assert!(
+        slowest < std::time::Duration::from_secs(3),
         "a new connection took {slowest:?} while a sync ran"
     );
 }

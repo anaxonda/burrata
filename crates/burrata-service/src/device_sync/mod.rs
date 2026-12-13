@@ -374,7 +374,7 @@ fn clean_categories(value: &Value) -> Result<Vec<String>, CommandError> {
             }
             _ => {
                 return Err(CommandError::invalid_argument(
-                    "categories may only be library, history, settings and connections",
+                    "categories may only be library, history, settings, connections and sources",
                 ))
             }
         }
