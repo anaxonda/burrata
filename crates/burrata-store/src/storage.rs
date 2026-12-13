@@ -22,6 +22,8 @@ use tokio::sync::{OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock};
 pub mod artist_links;
 #[path = "storage_bookmarks.rs"]
 pub mod bookmarks;
+#[path = "storage_device_sync.rs"]
+pub mod device_sync;
 #[path = "storage_download_operations.rs"]
 mod download_operations;
 #[path = "storage_downloads_playlist.rs"]
@@ -264,6 +266,9 @@ pub struct Store {
     connection: Mutex<Connection>,
     read_connections: Vec<Mutex<Connection>>,
     next_reader: AtomicU64,
+    /// Extra device-sync record kinds owned by crates above the store (play history).
+    sync_domains: Mutex<Vec<Arc<dyn device_sync::SyncDomain>>>,
+    sync_verifier: Mutex<Option<device_sync::RecordVerifier>>,
     library_barrier: LibraryWriteBarrier,
     connection_metrics_enabled: bool,
     connection_wait_metrics: ConnectionWaitMetrics,
@@ -1727,6 +1732,7 @@ impl Store {
         bookmarks::initialize(&conn)?;
         locators::initialize(&conn)?;
         notes::initialize(&conn)?;
+        device_sync::initialize(&conn)?;
         download_operations::initialize(&conn)?;
         enrichment::initialize(&conn)?;
         mark(crate::startup_phases::Phase::Migrations);
@@ -1879,6 +1885,8 @@ impl Store {
             connection: Mutex::new(conn),
             read_connections,
             next_reader: AtomicU64::new(0),
+            sync_domains: Mutex::new(Vec::new()),
+            sync_verifier: Mutex::new(None),
             library_barrier: Arc::new(RwLock::new(())),
             connection_metrics_enabled: db_wait_metrics_enabled(),
             connection_wait_metrics: ConnectionWaitMetrics::default(),

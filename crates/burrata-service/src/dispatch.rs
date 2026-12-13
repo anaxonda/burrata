@@ -628,7 +628,8 @@ mod tests {
                 "set_playlist_shortcut_binding",
                 "set_favorites_playlist",
                 "revoke_paired_device",
-                "apply_local_folder_import"
+                "apply_local_folder_import",
+                "start_device_sync"
             ]
         );
         let mock = Mock::default();

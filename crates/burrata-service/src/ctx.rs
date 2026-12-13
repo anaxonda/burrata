@@ -53,6 +53,8 @@ pub struct ServiceCtx {
     pub analysis_jobs: Option<Arc<crate::analysis_jobs::AnalysisJobs>>,
     /// Native playback engine, once the host has started it.
     pub playback: Option<Arc<burrata_engine::playback::PlaybackService>>,
+    /// Device sync (links, hub relay, sealed connection secrets); absent where unsupported.
+    pub device_sync: Option<Arc<crate::device_sync::DeviceSyncService>>,
     /// App-only playback seam (webview fallback, queued receipts, queue undo).
     pub playback_frontend: Option<Arc<dyn crate::PlaybackFrontend>>,
 }

@@ -18,6 +18,7 @@ pub mod backups;
 pub mod catalog;
 pub mod connectors;
 mod ctx;
+pub mod device_sync;
 pub mod discovery;
 mod dispatch;
 pub mod download_ops;

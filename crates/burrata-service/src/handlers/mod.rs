@@ -11,6 +11,7 @@ mod bookmarks;
 pub mod catalog_enrichment;
 mod connections;
 mod destructive;
+mod device_sync;
 mod diagnostics;
 mod discovery;
 mod downloads;
@@ -43,6 +44,33 @@ mod ui_gaps;
 mod watches;
 mod webui;
 mod youtube_support;
+
+pub(crate) fn device_sync_categories(v: &Value) -> Result<Vec<String>, CommandError> {
+    let mut out = Vec::new();
+    for item in v
+        .as_array()
+        .ok_or_else(|| CommandError::invalid_argument("categories must be a list"))?
+    {
+        match item.as_str() {
+            Some(c) if burrata_store::storage::device_sync::ALL_CATEGORIES.contains(&c) => {
+                if !out.iter().any(|x: &String| x == c) {
+                    out.push(c.to_owned());
+                }
+            }
+            _ => {
+                return Err(CommandError::invalid_argument(
+                    "categories may only be library, history, settings and connections",
+                ))
+            }
+        }
+    }
+    if out.is_empty() {
+        return Err(CommandError::invalid_argument(
+            "choose at least one category",
+        ));
+    }
+    Ok(out)
+}
 
 type Call =
     for<'a> fn(&'a ServiceCtx, &'a str, Value) -> BoxFuture<'a, Result<Value, CommandError>>;
@@ -87,6 +115,7 @@ const GROUPS: &[(&[&str], Call)] = &[
     (navigation::NAMES, navigation::call),
     (webui::NAMES, webui::call),
     (speakers::NAMES, speakers::call),
+    (device_sync::NAMES, device_sync::call),
 ];
 
 /// Whether `name` has been migrated to a service handler.

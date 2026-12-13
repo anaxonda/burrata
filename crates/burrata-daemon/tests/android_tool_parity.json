@@ -260,6 +260,10 @@
       "reason": "",
       "status": "supported"
     },
+    "device_sync_peer": {
+      "reason": "",
+      "status": "supported"
+    },
     "diagnose_youtube_support": {
       "reason": "not probed here (network or host state); same shared handler as the daemon",
       "status": "supported"
@@ -437,6 +441,10 @@
       "status": "supported"
     },
     "get_connections": {
+      "reason": "",
+      "status": "supported"
+    },
+    "get_device_sync_status": {
       "reason": "",
       "status": "supported"
     },
@@ -1544,6 +1552,10 @@
       "reason": "needs the playback engine (present in the app)",
       "status": "supported"
     },
+    "start_device_sync": {
+      "reason": "",
+      "status": "supported"
+    },
     "start_directory_scan": {
       "reason": "",
       "status": "supported"
@@ -1573,6 +1585,10 @@
       "status": "supported"
     },
     "start_waveform_analysis": {
+      "reason": "",
+      "status": "supported"
+    },
+    "stop_device_sync": {
       "reason": "",
       "status": "supported"
     },
