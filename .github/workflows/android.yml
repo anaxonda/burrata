@@ -104,9 +104,9 @@ jobs:
           echo "checking $apk"
           # Only public certificate data is printed.
           "$APKSIGNER" verify --verbose --print-certs "$apk" > "$RUNNER_TEMP/signer.txt" 2>&1 || true
-          grep -E "^(Verifies|Verified using|Number of signers)|certificate (DN|SHA-256 digest)|DOES NOT VERIFY|ERROR" "$RUNNER_TEMP/signer.txt" || cat "$RUNNER_TEMP/signer.txt"
+          cat "$RUNNER_TEMP/signer.txt"
           if [ "${{ steps.sign.outputs.mode }}" = "release" ]; then
-            digest="$(grep -E "certificate SHA-256 digest" "$RUNNER_TEMP/signer.txt" | head -1 | sed 's/.*: //' | tr 'a-f' 'A-F' | tr -d ':')"
+            digest="$(grep -iE "SHA-256 digest" "$RUNNER_TEMP/signer.txt" | head -1 | sed 's/.*: //' | tr 'a-f' 'A-F' | tr -d ':')"
             echo "release signer digest begins ${digest:0:8}"
             case "$digest" in 6579F625*) ;; *) echo "unexpected release signing certificate"; exit 1;; esac
           fi
