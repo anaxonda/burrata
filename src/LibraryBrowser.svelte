@@ -11,7 +11,7 @@
   import MenuIcon from "./MenuIcon.svelte";
   import { isPhone } from "./lib/phone.svelte";
   const phone = $derived(isPhone());
-  let phoneFilterOpen = $state(false), phoneToolsSheet = $state(false);
+  let phoneToolsSheet = $state(false);
   import CompactAlbumCard from "./CompactAlbumCard.svelte";
   import { tick, onMount, onDestroy, untrack } from 'svelte';
   import ArtworkImage from './ArtworkImage.svelte';
@@ -492,10 +492,9 @@
     {#if phone}
       <div class="phone-list-tools" role="group" aria-label="List tools">
         <span class="phone-list-count">{total} {total === 1 ? 'item' : 'items'}</span>
-        <button type="button" aria-label="Filter" aria-expanded={phoneFilterOpen || Boolean(browserState.query)} onclick={() => phoneFilterOpen = !phoneFilterOpen}><MenuIcon name="search" /></button>
+        <ListFilter compact label="Filter list" placeholder="Filter…" bind:value={() => browserState.query, value => change({ query: value })} />
         <button type="button" aria-label="Sort and filter" aria-haspopup="dialog" onclick={() => phoneToolsSheet = true}><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M4 7h16M7 12h10M10 17h4" /></svg></button>
       </div>
-      {#if phoneFilterOpen || browserState.query}<input class="phone-filter-input" type="search" aria-label="Filter list" placeholder="Filter" value={browserState.query} oninput={event => change({ query: event.currentTarget.value })} />{/if}
       {#if phoneToolsSheet}<PhoneSheet label="Sort and filter" title="Sort & filter" onClose={() => phoneToolsSheet = false}>{@render controlsBar()}</PhoneSheet>{/if}
     {:else}{@render controlsBar()}{/if}
   {/if}

@@ -593,7 +593,7 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 .app-shell.phone:not(.phone-np) > footer.player :is(.now-playing, .now-playing-open, .player-center, .player-transport) {
   min-height: 44px; height: 100%; padding-block: 0; box-sizing: border-box;
 }
-.app-shell.phone > main > header .phone-tools-open { padding: 0 10px; }
+.app-shell.phone > main > header :is(.phone-tools-open, .phone-search-open) { padding: 0 10px; }
 .app-shell.phone > main > header .eyebrow { display: none; }
 .app-shell.phone .table-tools.phone-sheet-open .toolbar { flex-wrap: wrap; padding: 0; }
 
@@ -647,7 +647,7 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
    edge still lands on the button. Does not touch the tab bar, the Library section switcher or the play button. */
 .app-shell.phone > main > header .navigation-controls button,
 .app-shell.phone > main > header > button[aria-label="Page options"],
-.app-shell.phone > main > header .phone-tools-open,
+.app-shell.phone > main > header :is(.phone-tools-open, .phone-search-open),
 .app-shell.phone .track-list-viewport li .row-actions button {
   background: transparent; border-color: transparent; box-shadow: none;
 }
@@ -663,7 +663,7 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 .app-shell.phone > main > header .navigation-controls button,
 .app-shell.phone > main > header > button[aria-label="Page options"] { font-size: 20px; }
 /* Header icon buttons are all plain with a 44px hit area. */
-.app-shell.phone > main > header .phone-tools-open { min-width: 44px; min-height: 44px; padding: 0; display: grid; place-items: center; border: 0; box-shadow: none; }
+.app-shell.phone > main > header :is(.phone-tools-open, .phone-search-open) { min-width: 44px; min-height: 44px; padding: 0; display: grid; place-items: center; border: 0; box-shadow: none; }
 
 /* ---- Library home: a compact list of sections, one row each (phone) --------------------------------- */
 .app-shell.phone > main { position: relative; }
@@ -885,3 +885,8 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 .app-shell.phone .shared-track-list .track-subtitle > span:first-of-type { flex: 0 0 auto; max-width: 55%; }
 .app-shell.phone .shared-track-list .track-subtitle > span:last-of-type { flex: 0 0 auto; }
 .app-shell.phone .shared-track-list .track-subtitle > .album { display: block; }
+.app-shell.phone .library-browser .phone-list-tools .list-filter { flex: 1 1 auto; }
+.app-shell.phone .library-browser .phone-list-tools .list-filter input { min-height: 44px; }
+.app-shell.phone .library-browser .phone-list-tools .list-filter-close,
+.app-shell.phone .library-browser .phone-list-tools .list-filter-toggle { width: 44px; border-radius: 50%; }
+.app-shell.phone .table-tools.phone-sheet-open .hide-duplicates { justify-content: flex-start; gap: 12px; font-size: 14px; }
