@@ -634,6 +634,38 @@ mod tests {
     }
 
     #[test]
+    fn owner_devices_manage_by_default_and_the_lock_stops_everyone_remote() {
+        let open = RemotePolicy {
+            remote_manage: true,
+        };
+        let locked = RemotePolicy {
+            remote_manage: false,
+        };
+        for tool in ["update_settings", "link_server", "save_library_connectors"] {
+            // An owner (manage-tier) device may; a control device and a guest may not.
+            assert!(
+                open.check_device(&device(Tier::Manage), spec(tool)).is_ok(),
+                "{tool}"
+            );
+            assert!(
+                open.check_device(&device(Tier::Control), spec(tool))
+                    .is_err(),
+                "{tool}"
+            );
+            let mut guest = device(Tier::Read);
+            guest.name = format!("{}x", crate::tokens::GUEST_PREFIX);
+            assert!(open.check_device(&guest, spec(tool)).is_err(), "{tool}");
+            // "Only allow changes from this machine": not even an owner device.
+            assert!(
+                locked
+                    .check_device(&device(Tier::Manage), spec(tool))
+                    .is_err(),
+                "{tool}"
+            );
+        }
+    }
+
+    #[test]
     fn classification_of_the_registry() {
         let deletions: Vec<_> = registry()
             .list()

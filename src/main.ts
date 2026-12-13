@@ -69,6 +69,13 @@ async function startWeb(): Promise<boolean> {
     return false;
   }
   http.setGuest(session.role === "guest");
+  if (session.role === "owner") {
+    // Learn which tools this token may call, so the page never makes a call the server will refuse.
+    try {
+      const caps = await http.callTool<{ tools?: { name: string }[] }>("get_capabilities");
+      if (Array.isArray(caps?.tools) && caps.tools.length) http.setVisibleTools(caps.tools.map((tool) => tool.name));
+    } catch { /* keep every control; the server still enforces */ }
+  }
   // Audio plays in this browser; the queue is synced to the daemon (owner) or kept here (guest).
   const player = await installWebPlayer(http, { guest: session.role === "guest" });
   webDevice.attach(player, http, session.role === "guest");
