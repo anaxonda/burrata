@@ -429,6 +429,7 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
     if let Err(error) = burrata_engine::backup_manager::finalize_pending_restore(&data_dir) {
         eprintln!("burrata-daemon: restore cleanup needs review: {error}");
     }
+    burrata_engine::failure_log::initialize(&data_dir);
     let credentials = select_credential_store(&config, &data_dir);
     let connections = Arc::new(ConnectionManager::with_keyring(
         store.clone(),

@@ -102,7 +102,7 @@
 /* ---- Page header and chips ---------------------------------------------------------- */
 .app-shell.phone > main > header { padding: env(safe-area-inset-top, 0px) 8px 0; min-height: 44px; }
 .app-shell.phone > main > header h1 { font-size: 22px; }
-.app-shell.phone > main button:not(.track-title):not(.artist-link):not(.album-link):not(.note-mark),
+.app-shell.phone > main button:not(.track-title):not(.artist-link):not(.album-link):not(.station-link):not(.note-mark),
 .app-shell.phone > main select,
 .app-shell.phone > main summary { min-height: 44px; }
 .app-shell.phone > main > header { display: flex; flex-wrap: nowrap; align-items: center; gap: 8px; }
@@ -597,7 +597,9 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 .app-shell.phone > main > header .eyebrow { display: none; }
 .app-shell.phone .table-tools.phone-sheet-open .toolbar { flex-wrap: wrap; padding: 0; }
 
-/* Search: the field is the page header. The App header stays an in-flow row (reserved slot for the status indicator and the new-playlist icon). */
+/* Search: the field is the page header. The App header row only exists while it has something to show (the status indicator, the new-playlist icon); empty, it is no wasted band above the field. */
+.app-shell.phone > main:has(> .search-panel) > header:not(:has(.header-actions > *)) { display: none; }
+.app-shell.phone > main:has(> .search-panel) > header:not(:has(.header-actions > *)) + .search-panel { padding-top: 6px; }
 .app-shell.phone > main:has(> .search-panel) > header > div:nth-child(2) { display: none; }
 .app-shell.phone > main > header .header-actions { margin-inline-start: auto; }
 .app-shell.phone > main > header .header-new-playlist svg { display: block; }
@@ -834,7 +836,7 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 /* Heart: a plain icon, no box. */
 .app-shell.phone.phone-np .now-playing .player-heart { background: transparent; border: 0; box-shadow: none; }
 /* Artist and album links read as plain text on the phone. */
-.app-shell.phone .phone-recording-links :is(.artist-link, .album-link),
+.app-shell.phone .phone-recording-links :is(.artist-link, .album-link, .station-link),
 .app-shell.phone.phone-np > footer.player .phone-recording-links button { text-decoration: none; }
 .app-shell.phone :is(.artist-link, .album-link, .artist-credit, .album-artist) { text-decoration: none; }
 .app-shell.phone .library-browser .entity-list .album-copy { align-content: center; row-gap: 1px; }
@@ -891,3 +893,11 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 .app-shell.phone .library-browser .phone-list-tools .list-filter-close,
 .app-shell.phone .library-browser .phone-list-tools .list-filter-toggle { width: 44px; border-radius: 50%; }
 .app-shell.phone .table-tools.phone-sheet-open .hide-duplicates { justify-content: flex-start; gap: 12px; font-size: 14px; }
+
+/* Settings → Tab bar opens as its own page: nothing else of Settings shows while it is open. */
+.app-shell.phone .settings.tab-page > :not(.phone-tab-page) { display: none; }
+.app-shell.phone .phone-tab-open { min-height: 44px; padding: 0 14px; white-space: nowrap; }
+
+/* The station name in Now Playing opens the station page: a plain-text link like the artist and album links. */
+.station-link { border: 0; background: transparent; color: inherit; padding: 0; min-height: 0; min-width: 0; font: inherit; text-align: start; cursor: pointer; }
+.app-shell.phone .phone-recording-links .station-link { display: block; flex-basis: 100%; min-height: 44px; color: var(--muted); }
