@@ -9,6 +9,7 @@ use serde_json::Value;
 
 pub(super) const NAMES: &[&str] = &[
     "browse_jellyfin",
+    "remap_saved_server_tracks",
     "refresh_jellyfin",
     "browse_subsonic",
     "refresh_subsonic",
@@ -85,6 +86,21 @@ pub(super) fn call<'a>(
     Box::pin(async move {
         let provider = provider_of(name);
         match name {
+            "remap_saved_server_tracks" => {
+                let provider = match a.get("provider").and_then(Value::as_str) {
+                    Some(p @ ("jellyfin" | "subsonic")) => p,
+                    _ => {
+                        return Err(CommandError::invalid_argument(
+                            "provider must be jellyfin or subsonic",
+                        ))
+                    }
+                };
+                let dry_run = a.get("dryRun").and_then(Value::as_bool).unwrap_or(false);
+                host(ctx)?
+                    .remap_saved(provider, dry_run)
+                    .await
+                    .map_err(CommandError::failed)
+            }
             "browse_jellyfin" | "browse_subsonic" => browse_with(host(ctx)?, provider, &a),
             "refresh_jellyfin" | "refresh_subsonic" => host(ctx)?
                 .refresh(provider)

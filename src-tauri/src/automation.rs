@@ -1474,6 +1474,19 @@ impl AutomationService {
 const SERVERS_NOT_READY: &str = "The app is not ready";
 
 impl burrata_service::ServerLibraryHost for AutomationService {
+    fn remap_saved<'a>(
+        &'a self,
+        provider: &'a str,
+        dry_run: bool,
+    ) -> burrata_service::BoxFuture<'a, Result<Value, String>> {
+        Box::pin(async move {
+            self.media_servers()
+                .ok_or(SERVERS_NOT_READY)?
+                .remap_saved(provider, dry_run)
+                .await
+        })
+    }
+
     fn browse(
         &self,
         provider: &str,

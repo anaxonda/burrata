@@ -1199,36 +1199,117 @@ impl Service {
     }
 
     /// The catalog song that is the same recording as `track` under a new
-    /// server item ID, or None unless exactly one candidate agrees.
-    fn moved_song(&self, account: &str, track: &Track, old_id: &str) -> Option<Song> {
+    /// server item ID. MusicBrainz recording id first, then artist, title and
+    /// duration; only an unambiguous single candidate counts.
+    fn find_moved(&self, account: &str, track: &Track, old_id: &str) -> Moved {
         let artist = track.artist.to_lowercase();
-        let mut candidates = self
-            .with_cache(|conn| {
-                let mut found = Vec::new();
-                for title in [track.title.to_lowercase()]
-                    .into_iter()
-                    .chain(track.title.split_once(": ").map(|(t, _)| t.to_lowercase()))
-                {
-                    found.extend(subsonic_cache::songs_by_artist_title(
-                        conn, account, &artist, &title,
-                    )?);
-                }
-                Ok(found)
-            })
-            .ok()?;
-        candidates.retain(|song| {
-            song.id != old_id
-                && match (song.duration, track.duration_seconds) {
-                    (Some(a), Some(b)) => (a - b).abs() <= 1.0,
-                    _ => false,
-                }
+        let mbid = track.provenance["recordingId"]
+            .as_str()
+            .map(str::to_owned)
+            .filter(|mbid| !mbid.is_empty());
+        let searched = self.with_cache(|conn| {
+            let mut by_mbid = Vec::new();
+            if let Some(mbid) = &mbid {
+                by_mbid = subsonic_cache::songs_by_recording_mbid(conn, account, mbid)?;
+            }
+            let mut by_name = Vec::new();
+            for title in [track.title.to_lowercase()]
+                .into_iter()
+                .chain(track.title.split_once(": ").map(|(t, _)| t.to_lowercase()))
+            {
+                by_name.extend(subsonic_cache::songs_by_artist_title(
+                    conn, account, &artist, &title,
+                )?);
+            }
+            Ok((by_mbid, by_name))
+        });
+        let Ok((by_mbid, by_name)) = searched else {
+            return Moved::None;
+        };
+        let pick = |mut candidates: Vec<Song>| {
+            candidates.retain(|song| song.id != old_id);
+            candidates.sort_by(|a, b| a.id.cmp(&b.id));
+            candidates.dedup_by(|a, b| a.id == b.id);
+            candidates
+        };
+        let by_mbid = pick(by_mbid);
+        match by_mbid.len() {
+            1 => return Moved::One(by_mbid.into_iter().next().unwrap()),
+            0 => {}
+            _ => return Moved::Ambiguous,
+        }
+        let mut named = pick(by_name);
+        named.retain(|song| {
+            let close = match (song.duration, track.duration_seconds) {
+                (Some(a), Some(b)) => (a - b).abs() <= 1.0,
+                _ => false,
+            };
+            close
                 && (track.album.is_none()
                     || song.album.is_none()
                     || song.album.as_ref().map(|a| a.to_lowercase())
                         == track.album.as_ref().map(|a| a.to_lowercase()))
         });
-        candidates.dedup_by(|a, b| a.id == b.id);
-        (candidates.len() == 1).then(|| candidates.remove(0))
+        match named.len() {
+            0 => Moved::None,
+            1 => Moved::One(named.remove(0)),
+            _ => Moved::Ambiguous,
+        }
+    }
+
+    /// Point saved tracks and playlist entries whose server item ID no longer
+    /// exists in the refreshed catalog at the same recording's new ID. Records
+    /// are never deleted: what cannot be matched stays and is reported.
+    pub async fn remap_saved(&self, dry_run: bool) -> Result<serde_json::Value, String> {
+        let provider = self.protocol.provider();
+        let config = self.account_config()?;
+        let account = config.account();
+        let store = self.store.clone();
+        let (p, a) = (provider.to_owned(), account.clone());
+        let stale = tokio::task::spawn_blocking(move || store.stale_saved_server_listings(&p, &a))
+            .await
+            .map_err(|_| "Could not list the saved tracks")?
+            .map_err(|e| e.to_string())?;
+        let (mut remapped, mut ambiguous) = (0usize, 0usize);
+        let mut unresolved = Vec::new();
+        for id in &stale {
+            let Ok(Some(track)) = self.store.get_track(id) else {
+                continue;
+            };
+            let Some((_, old)) = server_track_reference(provider, &track) else {
+                continue;
+            };
+            match self.find_moved(&account, &track, &old) {
+                Moved::One(song) => {
+                    let new_id = server_track(provider, &account, &song).id;
+                    if !dry_run {
+                        match self.store.remap_server_listing(id, &new_id) {
+                            Ok(()) => remapped += 1,
+                            Err(_) => unresolved
+                                .push(unresolved_row(&track, "not in the library catalog")),
+                        }
+                    } else {
+                        remapped += 1;
+                    }
+                }
+                Moved::Ambiguous => {
+                    ambiguous += 1;
+                    unresolved.push(unresolved_row(&track, "more than one match"));
+                }
+                Moved::None => unresolved.push(unresolved_row(&track, "no match on the server")),
+            }
+        }
+        let unresolved_total = unresolved.len();
+        unresolved.truncate(50);
+        Ok(serde_json::json!({
+            "provider": provider,
+            "dryRun": dry_run,
+            "checked": stale.len(),
+            "remapped": remapped,
+            "ambiguous": ambiguous,
+            "unresolved": unresolved_total,
+            "unresolvedTracks": unresolved,
+        }))
     }
 
     pub async fn resolve(
@@ -1247,7 +1328,7 @@ impl Service {
                 // A server re-index can give a saved track's file a new item ID.
                 // Follow it through the verified catalog only when exactly one
                 // song agrees on artist, title and duration.
-                let Some(moved) = self.moved_song(account, track, &id) else {
+                let Moved::One(moved) = self.find_moved(account, track, &id) else {
                     return Err(error);
                 };
                 match client.song(&moved.id).await {
@@ -2279,6 +2360,17 @@ impl burrata_providers::playback_sources_host::MediaServerPlayback for Service {
     }
 }
 
+/// What `find_moved` concluded about a saved track whose server item ID is gone.
+enum Moved {
+    One(Song),
+    Ambiguous,
+    None,
+}
+
+fn unresolved_row(track: &Track, reason: &str) -> serde_json::Value {
+    serde_json::json!({"id": track.id, "title": track.title, "artist": track.artist, "reason": reason})
+}
+
 /// The connected servers as the `ServerLibraryHost` the tools use; the desktop and the daemon
 /// both hand the tools this one implementation.
 pub struct MediaServers {
@@ -2322,7 +2414,27 @@ impl crate::ServerLibraryHost for MediaServers {
         Box::pin(async move {
             let _write = self.store.try_library_write().map_err(|e| e.to_string())?;
             let status = self.service(provider).refresh().await?;
-            serde_json::to_value(status).map_err(|e| e.to_string())
+            let mut status = serde_json::to_value(status).map_err(|e| e.to_string())?;
+            // A re-indexed server gives files new IDs: follow the saved ones.
+            if let Ok(report) = self.service(provider).remap_saved(false).await {
+                status["remap"] = report;
+            }
+            Ok(status)
+        })
+    }
+
+    fn remap_saved<'a>(
+        &'a self,
+        provider: &'a str,
+        dry_run: bool,
+    ) -> crate::BoxFuture<'a, Result<serde_json::Value, String>> {
+        Box::pin(async move {
+            let _write = if dry_run {
+                None
+            } else {
+                Some(self.store.try_library_write().map_err(|e| e.to_string())?)
+            };
+            self.service(provider).remap_saved(dry_run).await
         })
     }
 

@@ -12,6 +12,7 @@ Format: `- [area] problem → proposed fix (found by, date)`
 
 ## Open
 
+- [media-server] Saved Jellyfin/Subsonic items went stale after a server re-index → added remap_saved_server_tracks (dry-run capable; also run by refresh_*): MusicBrainz id, then artist/title/duration; reports unresolved counts, never deletes (found by claude-s12, 2026-12-13)
 - [party] A delayed party_vote_skip request cannot identify the queue occurrence the guest saw → accept an optional expectedEntryId and reject a vote if playback changed before the request reached the host (found by codex party-fixes, 2026-12-11)
 - [radio] Station history can mask a failed now-playing read in the API → expose a typed station read status alongside history so clients can distinguish failure from an empty tag (found by codex metadata-fixes, 2026-12-11)
 - [enrichment] A recorded miss does not say which catalogs were disconnected or failed → return per-source availability and the next eligible retry time (found by codex metadata-fixes, 2026-12-11)

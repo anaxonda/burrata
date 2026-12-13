@@ -324,6 +324,16 @@ pub trait ServerLibraryHost: Send + Sync {
         visible: bool,
         allow_fallback: bool,
     ) -> BoxFuture<'a, Result<Value, String>>;
+    /// Point saved tracks and playlist entries whose server item ID is gone at the same
+    /// recording's new ID (MusicBrainz id, then artist, title, duration); reports counts of
+    /// what could not be matched. `dry_run` changes nothing.
+    fn remap_saved<'a>(
+        &'a self,
+        _provider: &'a str,
+        _dry_run: bool,
+    ) -> BoxFuture<'a, Result<Value, String>> {
+        Box::pin(async { Err("Remapping saved tracks is unavailable on this host".to_owned()) })
+    }
     /// The cover of a server track as a data URL, if the server has one.
     fn track_artwork<'a>(
         &'a self,

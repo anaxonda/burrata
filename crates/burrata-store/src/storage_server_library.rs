@@ -90,6 +90,82 @@ impl Store {
             .map_err(err)
     }
 
+    /// Saved tracks and playlist entries of this connection whose server item is no longer
+    /// in the current catalog (the server re-indexed and gave the files new IDs).
+    pub fn stale_saved_server_listings(
+        &self,
+        provider: &str,
+        account: &str,
+    ) -> Result<Vec<String>> {
+        let conn = self.lock_connection()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT l.id FROM catalog_listings l JOIN recordings r ON r.id=l.recording_id
+                 WHERE l.provider=?1 AND substr(l.provider_id,1,length(?2)+1)=?2||'.'
+                   AND (l.in_library=1 OR r.favorite=1
+                        OR EXISTS(SELECT 1 FROM playlist_ordered_entries p WHERE p.listing_id=l.id)
+                        OR EXISTS(SELECT 1 FROM collection_members c WHERE c.recording_id=r.id))
+                   AND NOT EXISTS(SELECT 1 FROM library_server_members m
+                        JOIN library_server_catalogs s ON s.provider=m.provider AND s.account=m.account AND s.revision=m.revision
+                        WHERE m.listing_id=l.id)
+                   AND NOT EXISTS(SELECT 1 FROM catalog_listings l2
+                        JOIN library_server_members m2 ON m2.listing_id=l2.id
+                        JOIN library_server_catalogs s2 ON s2.provider=m2.provider AND s2.account=m2.account AND s2.revision=m2.revision
+                        WHERE l2.recording_id=l.recording_id)
+                 ORDER BY l.id",
+            )
+            .map_err(err)?;
+        let ids = stmt
+            .query_map(params![provider, account], |row| row.get(0))
+            .map_err(err)?
+            .collect::<std::result::Result<Vec<String>, _>>()
+            .map_err(err)?;
+        Ok(ids)
+    }
+
+    /// The server gave `old_id`'s file the new item `new_id`: merge their recordings (favorite,
+    /// disposition, playlists keep working), point playlist entries at the new listing and keep
+    /// the saved flag on it. The old record stays, no longer shown as saved.
+    pub fn remap_server_listing(&self, old_id: &str, new_id: &str) -> Result<()> {
+        if old_id == new_id {
+            return Ok(());
+        }
+        let provider_of = |id: &str| id.split(':').next().unwrap_or_default().to_owned();
+        if provider_of(old_id) != provider_of(new_id) {
+            return Err("Both items must belong to the same server".into());
+        }
+        self.merge_recordings(new_id, &[old_id.to_owned()])?;
+        let mut conn = self.lock_connection()?;
+        let tx = conn.transaction().map_err(err)?;
+        let was_saved: bool = tx
+            .query_row(
+                "SELECT in_library FROM catalog_listings WHERE id=?1",
+                [old_id],
+                |row| row.get(0),
+            )
+            .map_err(err)?;
+        tx.execute(
+            "UPDATE playlist_ordered_entries SET listing_id=?2 WHERE listing_id=?1",
+            params![old_id, new_id],
+        )
+        .map_err(err)?;
+        if was_saved {
+            tx.execute(
+                "UPDATE catalog_listings SET in_library=1 WHERE id=?1",
+                [new_id],
+            )
+            .map_err(err)?;
+        }
+        tx.execute(
+            "UPDATE catalog_listings SET in_library=0 WHERE id=?1",
+            [old_id],
+        )
+        .map_err(err)?;
+        tx.execute("UPDATE library_entity_state SET dirty=1", [])
+            .map_err(err)?;
+        tx.commit().map_err(err)
+    }
+
     /// Persist account selection and fence the old projection atomically. A
     /// newly connected catalog is published separately after indexing it.
     pub fn save_server_library_connection(
@@ -201,6 +277,50 @@ mod tests {
             provenance: serde_json::json!({ "subsonicArtistId": "server-artist", "subsonicAlbumId": "album" }),
             ..Track::default()
         }
+    }
+
+    #[test]
+    fn a_reindexed_server_item_takes_over_the_saved_track_and_its_playlists() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_for_test(&dir.path().join("library.sqlite")).unwrap();
+        let account = "account";
+        let old = track("jellyfin", "account.old", "Song");
+        let new = track("jellyfin", "account.new", "Song");
+        // The user saved the old item and put it in a playlist.
+        store.save_track(&old).unwrap();
+        store.set_favorite(&old, true).unwrap();
+        let playlist = store.create_collection("mine").unwrap();
+        store
+            .append_playlist_entries(&playlist.id, &[old.clone()])
+            .unwrap();
+        // The server now lists only the new item.
+        store
+            .replace_server_library_catalog("jellyfin", account, "r2", &[new.clone()])
+            .unwrap();
+        assert_eq!(
+            store
+                .stale_saved_server_listings("jellyfin", account)
+                .unwrap(),
+            vec![old.id.clone()]
+        );
+        store.remap_server_listing(&old.id, &new.id).unwrap();
+        // Nothing is stale any more, the playlist plays the new item, which is saved and a favorite.
+        assert!(store
+            .stale_saved_server_listings("jellyfin", account)
+            .unwrap()
+            .is_empty());
+        let entries = store.list_tracks("collection", Some(&playlist.id)).unwrap();
+        assert_eq!(
+            entries.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(),
+            vec![new.id.as_str()]
+        );
+        assert!(store.has_saved_server_track(&new.id).unwrap());
+        // The old record is kept, only no longer shown as saved.
+        assert!(store.get_track(&old.id).unwrap().is_some());
+        // Items of different servers are never merged.
+        assert!(store
+            .remap_server_listing(&new.id, "subsonic:account.x")
+            .is_err());
     }
 
     #[test]

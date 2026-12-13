@@ -1040,14 +1040,6 @@
       "reason": "",
       "status": "supported"
     },
-    "preview_orphaned_retag_temps": {
-      "reason": "",
-      "status": "supported"
-    },
-    "remove_orphaned_retag_temps": {
-      "reason": "",
-      "status": "supported"
-    },
     "locate_missing_track_file": {
       "reason": "",
       "status": "supported"
@@ -1216,6 +1208,10 @@
       "reason": "",
       "status": "supported"
     },
+    "preview_orphaned_retag_temps": {
+      "reason": "",
+      "status": "supported"
+    },
     "preview_portable_playlist_export": {
       "reason": "",
       "status": "supported"
@@ -1288,6 +1284,10 @@
       "reason": "",
       "status": "supported"
     },
+    "remap_saved_server_tracks": {
+      "reason": "",
+      "status": "supported"
+    },
     "remember_track_album_choice": {
       "reason": "",
       "status": "supported"
@@ -1321,6 +1321,10 @@
       "status": "supported"
     },
     "remove_missing_track_file_record": {
+      "reason": "",
+      "status": "supported"
+    },
+    "remove_orphaned_retag_temps": {
       "reason": "",
       "status": "supported"
     },

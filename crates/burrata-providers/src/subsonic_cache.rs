@@ -273,6 +273,29 @@ pub fn songs_by_artist_title(
     .collect()
 }
 
+/// Songs of the verified server snapshot carrying this MusicBrainz recording id.
+pub fn songs_by_recording_mbid(
+    conn: &Connection,
+    account: &str,
+    mbid: &str,
+) -> Result<Vec<Song>, String> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT songs.payload FROM songs JOIN snapshots USING(account)
+             WHERE songs.account=?1 AND snapshots.source='server'
+               AND json_extract(songs.payload,'$.recordingMbid')=?2 LIMIT 20",
+        )
+        .map_err(|_| "Could not read the Subsonic catalog")?;
+    let rows = stmt
+        .query_map(params![account, mbid], |row| row.get::<_, String>(0))
+        .map_err(|_| "Could not read the Subsonic catalog")?;
+    rows.map(|row| {
+        let payload = row.map_err(|_| "Could not read the Subsonic catalog")?;
+        serde_json::from_str(&payload).map_err(|_| "Invalid cached Subsonic song".to_string())
+    })
+    .collect()
+}
+
 pub fn catalog_song(conn: &Connection, account: &str, id: &str) -> Result<Option<Song>, String> {
     read_song(conn, account, id, false)
 }
