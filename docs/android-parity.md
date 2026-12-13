@@ -16,8 +16,7 @@ driven it on the phone yet.
   `open_search_card`, `play_search_result`, `set_player_panel`, `set_search_continuation`, `resize_app_window`,
   `capture_main_ui`, `inspect_playback_layout`, `interact_queue_ui`, `return_youtube_login_to_music`). These have no
   meaning on a phone; the one shared UI is the surface. Not a parity gap.
-- 7 are real gaps (below): `identify_playing_track`/`cancel_playing_track_identification` (recognition),
-  `download_loaded_catalog_release_album`, `download_loaded_local_playlist`, `get_catalog_release_download_status`,
+- 5 are real gaps (below; recognition was fixed 2026-12-13): `download_loaded_catalog_release_album`, `download_loaded_local_playlist`, `get_catalog_release_download_status`,
   `get_local_playlist_download_status` (release and playlist downloads), `get_playlist_enrichment_status`,
   `start_managed_provider_login`.
 
@@ -29,7 +28,7 @@ driven it on the phone yet.
 | Playback: YouTube | works | Search result "One More Time" played from the Search tab (provider youtube, position advancing). Route used and update path: see the YouTube plan. |
 | Playback: other online sources | untested | Search returns SoundCloud and Bandcamp results; playing them was not driven on the phone. |
 | Playback: radio | works | Radio Paradise Main Mix plays and is restored after every test round; station logos resolve for Main, Mellow, Rock, Global. MansionNET logo unverified (timeouts raised, not re-tested). |
-| Radio: recognition (SongRec) | missing | `identify_playing_track` answers UNSUPPORTED ("UI bridge unavailable"). Needs a capture path (the station stream or microphone) on Android. |
+| Radio: recognition (SongRec) | works | `identify_playing_track` now runs through the engine without a window: on the phone it identified the Radio Paradise stream ("Trouble", TV on the Radio) in 1.1 s. Cancel works through `cancel_playing_track_identification`. Microphone recognition (outside playback) is not offered. |
 | Library: tracks, artists, albums, composers | works | Library tab lists them; 6.6k-track library synced from the desktop and browsed. |
 | Library: granted folders (SAF) | works | Import, play, seek, delete and re-import of a debug test folder; missing documents reported through the host check. The system picker UI itself was not exercised on a user's phone. |
 | Library: rescan by size and modified time | missing | Only import and the availability check exist. |
@@ -37,7 +36,7 @@ driven it on the phone yet.
 | Playlists | works | Playlists page: artwork rows (Liked, History, collage, provider cover), the desktop sidebar's grouping (personal, folders, one collapsible group per import source), + button, row menus, filter, header cover (screenshots `pl2`..`pl5`). |
 | Playlist enrichment status | missing | `get_playlist_enrichment_status` unsupported on this host. |
 | Artist and album pages | partial | Artist page reproduced; first-tap pending state and the reported scroll jump were not confirmed. Rows now play on tap and open pages from the ⋯ menu. Multi-credit ⋯ entries and every row surface (playlist, album, search, queue) were not all checked. |
-| Search | partial | Library, MusicBrainz, YouTube Music, SoundCloud, Bandcamp return results; Spotify is not a searchable catalog (by design); Soulseek needs configuration. Search result rows overflow: the subtitle text collides with the source and duration (screenshot `s3`). |
+| Search | works | Library, MusicBrainz, YouTube Music, SoundCloud, Bandcamp return results; Spotify is not a searchable catalog (by design); Soulseek needs configuration. The track-row subtitle overflow (screenshot `s3`) is fixed in CSS (checked live in the WebView, `s6`). |
 | Lyrics | works | `get_lyrics` returned lines on the phone. Display in the now-playing view not re-checked. |
 | Track info | untested | Tool exists; `list_track_info_files` was added for Android; not driven on the phone. |
 | Notes and bookmarks | works | Bookmark created on the phone, synced to the desktop, deleted there, synced back; the deletion landed in the trash. |
@@ -53,8 +52,8 @@ driven it on the phone yet.
 
 ## Next work (in order)
 
-1. Recognition on Android (capture path), then re-test on the phone.
-2. Release and playlist downloads, and playlist enrichment status.
+1. Release and playlist downloads, and playlist enrichment status.
+2. (done) recognition.
 3. Managed provider login and the Spotify and YouTube sign-in flows.
 4. Search row layout overflow; artist-page scroll and first-tap checks; ⋯ menu coverage on every row surface.
 5. SAF: rescan, lapsed-grant prompt.
