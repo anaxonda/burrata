@@ -19,7 +19,6 @@ use crate::{
     SHUTDOWN_GRACE,
 };
 use burrata_service::{events::EventBus, CommandError, ErrorCode, ServiceCtx};
-use hyper_util::{rt::TokioIo, service::TowerToHyperService};
 use serde_json::{json, Value};
 use std::{
     fs::File,
@@ -828,18 +827,15 @@ pub(crate) async fn serve_lan(
                 }
                 let acceptor = acceptor.clone();
                 let Ok(local) = tcp.local_addr() else { continue };
-                let app = app
-                    .clone()
+                crate::web::tune_socket(&tcp);
+                let app = crate::web::compressed(app.clone())
                     .layer(axum::Extension(crate::web::LocalIp(local.ip())))
                     .layer(axum::Extension(crate::web::PeerAddr(peer.ip())));
                 connections.spawn(async move {
                     let Ok(Ok(tls)) = tokio::time::timeout(Duration::from_secs(10), acceptor.accept(tcp)).await else {
                         return;
                     };
-                    let connection = hyper::server::conn::http1::Builder::new()
-                        .serve_connection(TokioIo::new(tls), TowerToHyperService::new(app))
-                        .with_upgrades();
-                    let _ = connection.await;
+                    crate::web::serve_tls_connection(tls, app).await;
                 });
                 while connections.try_join_next().is_some() {}
             }

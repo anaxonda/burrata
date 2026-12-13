@@ -85,16 +85,19 @@ export class HttpTransport implements Transport {
   }
 
   /** Mint signed stream/download URLs for a track (`<audio src>` cannot send headers). */
-  async signStream(trackId: string): Promise<{ url: string; downloadUrl: string; expiresInSeconds: number }> {
+  async signStream(
+    trackId: string,
+    options: { probe?: boolean; format?: string } = {},
+  ): Promise<{ url: string; downloadUrl: string; expiresInSeconds: number; info?: { transcoded: boolean; duration: number | null; mimeType: string | null } }> {
     const response = await this.fetchImpl(`${this.base}/v1/stream/sign`, {
       method: "POST",
       credentials: "same-origin",
       headers: { "Content-Type": "application/json", [CSRF_HEADER]: "1" },
-      body: JSON.stringify({ trackId }),
+      body: JSON.stringify(options.probe ? { trackId, probe: true, ...(options.format ? { format: options.format } : {}) } : { trackId }),
     });
     if (response.status === 401) this.options.onUnauthorized?.();
     if (!response.ok) throw new WebCallError("Could not authorize audio for this track.", "FAILED", response.status);
-    const body = (await response.json()) as { url: string; downloadUrl: string; expiresInSeconds: number };
+    const body = (await response.json()) as { url: string; downloadUrl: string; expiresInSeconds: number; info?: { transcoded: boolean; duration: number | null; mimeType: string | null } };
     return { ...body, url: `${this.base}${body.url}`, downloadUrl: `${this.base}${body.downloadUrl}` };
   }
 

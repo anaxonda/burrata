@@ -1066,6 +1066,59 @@ struct WebState {
     secure: bool,
 }
 
+/// Latency tuning for an accepted socket: small responses (a 500-byte page, a
+/// JSON answer) must not wait for a delayed ACK behind Nagle's algorithm.
+pub(crate) fn tune_socket(tcp: &tokio::net::TcpStream) {
+    let _ = tcp.set_nodelay(true);
+}
+
+/// gzip/br for JSON and text; never audio, images or event streams.
+pub(crate) fn compressed(app: Router) -> Router {
+    use tower_http::compression::{
+        predicate::{DefaultPredicate, NotForContentType, Predicate},
+        CompressionLayer,
+    };
+    // HTTP/2 carries the host as `:authority`, with no Host header; every host
+    // and origin check reads Host, so synthesize it before they run.
+    let app = app.layer(axum::middleware::from_fn(
+        |mut req: axum::extract::Request, next: axum::middleware::Next| async move {
+            if !req.headers().contains_key(header::HOST) {
+                if let Some(value) = req
+                    .uri()
+                    .authority()
+                    .and_then(|a| HeaderValue::from_str(a.as_str()).ok())
+                {
+                    req.headers_mut().insert(header::HOST, value);
+                }
+            }
+            next.run(req).await
+        },
+    ));
+    app.layer(
+        CompressionLayer::new().compress_when(
+            DefaultPredicate::new()
+                .and(NotForContentType::const_new("audio/"))
+                .and(NotForContentType::const_new("video/"))
+                .and(NotForContentType::const_new("application/octet-stream")),
+        ),
+    )
+}
+
+/// Serve one TLS connection: HTTP/2 when the client negotiated `h2`,
+/// HTTP/1.1 (with WebSocket upgrades) otherwise.
+pub(crate) async fn serve_tls_connection<I>(io: I, app: Router)
+where
+    I: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+{
+    let builder = hyper_util::server::conn::auto::Builder::new(hyper_util::rt::TokioExecutor::new());
+    let _ = builder
+        .serve_connection_with_upgrades(
+            hyper_util::rt::TokioIo::new(io),
+            hyper_util::service::TowerToHyperService::new(app),
+        )
+        .await;
+}
+
 fn json_response(status: StatusCode, body: Value) -> Response {
     (status, Json(body)).into_response()
 }
@@ -1687,6 +1740,12 @@ async fn sign_artwork(
 #[serde(rename_all = "camelCase")]
 struct StreamSignBody {
     track_id: String,
+    /// Also resolve the source now and answer what the browser would learn
+    /// from a `HEAD` (and warm the daemon's plan cache): one round trip.
+    #[serde(default)]
+    probe: bool,
+    #[serde(default)]
+    format: Option<String>,
 }
 
 /// Mint 1-hour signed stream and download links for one track, bound to the
@@ -1739,14 +1798,32 @@ async fn sign_stream(
     };
     let now = now_unix();
     let signer = state.web.signer();
-    json_response(
-        StatusCode::OK,
-        json!({
-            "url": signer.sign(&body.track_id, &device_id, false, now),
-            "downloadUrl": signer.sign(&body.track_id, &device_id, true, now),
-            "expiresInSeconds": crate::stream::SIGNED_TTL.as_secs(),
-        }),
-    )
+    let mut answer = json!({
+        "url": signer.sign(&body.track_id, &device_id, false, now),
+        "downloadUrl": signer.sign(&body.track_id, &device_id, true, now),
+        "expiresInSeconds": crate::stream::SIGNED_TTL.as_secs(),
+    });
+    if body.probe {
+        match crate::stream::probe(
+            state.remote.service(),
+            &body.track_id,
+            body.format.as_deref(),
+            false,
+        )
+        .await
+        {
+            Ok(info) => {
+                answer["info"] = json!({
+                    "transcoded": info.transcoded,
+                    "duration": info.duration,
+                    "mimeType": info.mime_type,
+                });
+            }
+            // The client falls back to a HEAD, which reports the same refusal.
+            Err(_) => {}
+        }
+    }
+    json_response(StatusCode::OK, answer)
 }
 
 /// Cached artwork by its source key: only files the artwork cache itself
