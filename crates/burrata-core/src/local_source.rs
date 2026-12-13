@@ -168,8 +168,8 @@ mod tests {
         assert!(is_file(&file));
         assert!(open(&file).is_ok());
         assert!(!is_file(&dir.path().join("missing")));
-        // No opener installed in this test binary.
-        assert!(!is_file(Path::new("saf://f1/Artist/a.flac")));
+        // The saf case lives in the descriptor test below: both tests share the process-wide opener, so only
+        // one of them may assume it is absent.
     }
 
     #[cfg(unix)]
@@ -189,6 +189,7 @@ mod tests {
             open(Path::new("saf://f1/a.flac")).unwrap_err().kind(),
             io::ErrorKind::NotFound
         );
+        assert!(!is_file(Path::new("saf://f1/Artist/a.flac")));
         set_opener(Arc::new(One(file)));
         let (keep, fd_path) = open_for_child(Path::new("saf://f1/doc.bin")).unwrap();
         let output = std::process::Command::new("cat")
