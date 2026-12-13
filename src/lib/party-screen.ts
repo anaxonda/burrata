@@ -49,7 +49,11 @@ export const plainLink = (link: string | null | undefined): string => (link ?? "
 
 /** Keep the screen awake with the Wake Lock API; re-acquired when the page becomes visible again. Returns a release function. */
 export function keepScreenAwake(nav: { wakeLock?: { request(type: "screen"): Promise<{ release(): Promise<void> }> } } | undefined = typeof navigator === "undefined" ? undefined : navigator, doc: Pick<Document, "addEventListener" | "removeEventListener" | "visibilityState"> | undefined = typeof document === "undefined" ? undefined : document): () => void {
-  if (!nav?.wakeLock || !doc) return () => {};
+  // The Android app's WebView has no reliable Wake Lock: its shell exposes a native keep-screen-on flag instead.
+  const native = (globalThis as unknown as { BurrataAndroid?: { keepScreenOn?: (on: boolean) => void } }).BurrataAndroid;
+  const setNative = (on: boolean) => { try { native?.keepScreenOn?.(on); } catch { /* the bridge is gone: nothing to hold */ } };
+  setNative(true);
+  if (!nav?.wakeLock || !doc) return () => setNative(false);
   let sentinel: { release(): Promise<void> } | null = null;
   let stopped = false;
   const acquire = async () => {
@@ -61,5 +65,5 @@ export function keepScreenAwake(nav: { wakeLock?: { request(type: "screen"): Pro
   const visible = () => { if (doc.visibilityState === "visible" && !stopped) void acquire(); };
   doc.addEventListener("visibilitychange", visible);
   void acquire();
-  return () => { stopped = true; doc.removeEventListener("visibilitychange", visible); void sentinel?.release().catch(() => {}); sentinel = null; };
+  return () => { stopped = true; setNative(false); doc.removeEventListener("visibilitychange", visible); void sentinel?.release().catch(() => {}); sentinel = null; };
 }
