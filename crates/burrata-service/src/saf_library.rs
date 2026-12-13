@@ -184,6 +184,13 @@ pub async fn import_folder(
             };
         drop(file);
         let pseudo_path = format!("{PATH_SCHEME}{}/{}", folder.id, doc.relative_path);
+        if track.title.trim().is_empty() {
+            // The tags are read from an unnamed descriptor, so an untagged file has no name to fall back on.
+            track.title = std::path::Path::new(&doc.relative_path)
+                .file_stem()
+                .map(|stem| stem.to_string_lossy().trim().to_owned())
+                .unwrap_or_default();
+        }
         track.provider = "local".into();
         track.provider_id = hash.clone();
         track.id = format!("local:{hash}");

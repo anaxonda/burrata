@@ -4661,7 +4661,7 @@ impl Store {
                 .map_err(err)?;
             for row in rows {
                 let (recording_id, path) = row.map_err(err)?;
-                if Path::new(&path).is_file() {
+                if burrata_core::local_source::is_file(Path::new(&path)) {
                     out.local_recordings.push(recording_id);
                 }
             }
@@ -6405,7 +6405,7 @@ impl Store {
             };
             let present = candidates
                 .into_iter()
-                .filter(|(path, _)| Path::new(path).is_file())
+                .filter(|(path, _)| burrata_core::local_source::is_file(Path::new(path)))
                 .collect::<Vec<_>>();
             if !present.is_empty() {
                 let mut conn = self.lock_connection()?;
@@ -7004,6 +7004,10 @@ impl Store {
             )
             .map_err(err)?;
             // Preserve original work/recording rows as identity history; incoming refreshes do not undo the merge.
+        }
+        for other in other_ids {
+            // Sync tells a replacement from a deletion: the old record's tombstone carries this.
+            device_sync::meta_set(&tx, &format!("replaced|{other}"), primary_id)?;
         }
         tx.commit().map_err(err)
     }
@@ -8764,7 +8768,10 @@ impl Store {
         let settings = current_matching_settings(&conn);
         for id in &ids {
             let files = grouped.entry(id.clone()).or_default();
-            if !files.iter().any(|file| Path::new(&file.path).is_file()) {
+            if !files
+                .iter()
+                .any(|file| burrata_core::local_source::is_file(Path::new(&file.path)))
+            {
                 let raw: Option<String> = conn
                     .query_row(
                         "SELECT metadata FROM catalog_listings WHERE id=?1",
@@ -9017,7 +9024,10 @@ impl Store {
         let mut files = rows
             .map(|row| hydrate_asset(self.hooks.as_ref(), &conn, decode(row.map_err(err)?)?))
             .collect::<Result<Vec<_>>>()?;
-        if !files.iter().any(|file| Path::new(&file.path).is_file()) {
+        if !files
+            .iter()
+            .any(|file| burrata_core::local_source::is_file(Path::new(&file.path)))
+        {
             let raw: Option<String> = conn
                 .query_row(
                     "SELECT metadata FROM catalog_listings WHERE id=?1",
@@ -9100,7 +9110,7 @@ impl Store {
         let _permit = self.try_library_write()?;
         let conn = self.lock_connection()?;
         let mut asset = Self::missing_track_file(&conn, track_id, asset_id)?;
-        if asset.hash != hash || !Path::new(path).is_file() {
+        if asset.hash != hash || !burrata_core::local_source::is_file(Path::new(path)) {
             return Err("Choose a copy of the original downloaded file".into());
         }
         #[cfg(windows)]
@@ -9161,7 +9171,9 @@ impl Store {
                     ))
                 }
             }
-            if asset.hash != entry.expected_hash || !Path::new(&entry.new_path).is_file() {
+            if asset.hash != entry.expected_hash
+                || !burrata_core::local_source::is_file(Path::new(&entry.new_path))
+            {
                 return Err(format!(
                     "Target file {} no longer matches the recorded file",
                     entry.new_path
@@ -10786,10 +10798,9 @@ fn hydrate_track_chunk(
                     (row.clone(), analysis, false)
                 });
             let selected = if (include_cross_recording_matches || selected.is_some())
-                && selected
-                    .as_ref()
-                    .is_none_or(|(row, _, _)| !Path::new(&row.1).is_file())
-            {
+                && selected.as_ref().is_none_or(|(row, _, _)| {
+                    !burrata_core::local_source::is_file(Path::new(&row.1))
+                }) {
                 let keyed =
                     *keyed.get_or_insert_with(|| local_matches::ensure_asset_keys(conn).is_ok());
                 local_matches::selected_with_keys(hooks, conn, &track, &matching_settings, keyed)?
@@ -11184,7 +11195,7 @@ impl Store {
                 let present_file_tags = row
                     .assets
                     .iter()
-                    .find(|asset| Path::new(&asset.path).is_file())
+                    .find(|asset| burrata_core::local_source::is_file(Path::new(&asset.path)))
                     .map(|asset| {
                         let probe_seed = Track {
                             id: row.listing_track.id.clone(),
@@ -11661,7 +11672,10 @@ fn load_hydration_asset(
         &current_matching_settings(conn),
     );
     let row = select_hydration_asset(&eligible, preferred.as_deref());
-    if row.as_ref().is_none_or(|row| !Path::new(&row.1).is_file()) {
+    if row
+        .as_ref()
+        .is_none_or(|row| !burrata_core::local_source::is_file(Path::new(&row.1)))
+    {
         if !allow_local_match {
             return Ok(HydrationAsset::NeedsWriter);
         }
@@ -11720,14 +11734,14 @@ fn select_hydration_asset(
 ) -> Option<AssetHydrationRow> {
     preferred
         .and_then(|id| {
-            asset_rows
-                .iter()
-                .find(|(asset_id, path, _, _)| asset_id == id && Path::new(path).is_file())
+            asset_rows.iter().find(|(asset_id, path, _, _)| {
+                asset_id == id && burrata_core::local_source::is_file(Path::new(path))
+            })
         })
         .or_else(|| {
             asset_rows
                 .iter()
-                .position(|(_, path, _, _)| Path::new(path).is_file())
+                .position(|(_, path, _, _)| burrata_core::local_source::is_file(Path::new(path)))
                 .map(|index| &asset_rows[index])
         })
         .or_else(|| (!asset_rows.is_empty()).then(|| &asset_rows[0]))
@@ -11798,7 +11812,7 @@ fn finish_hydration(
             track = serde_json::from_value(display).map_err(err)?;
             track.provenance["autotag"] = asset.track.provenance["autotag"].clone();
         }
-        let is_available = Path::new(&path).is_file();
+        let is_available = burrata_core::local_source::is_file(Path::new(&path));
         if !is_available
             && !cross_recording
             && !track.provenance["acquisition"].is_object()

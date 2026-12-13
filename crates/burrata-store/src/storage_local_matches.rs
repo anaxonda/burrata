@@ -239,7 +239,7 @@ pub fn accepts_with_aliases(
 }
 
 fn effective_asset(conn: &Connection, row: &AssetHydrationRow) -> Result<Option<LocalAsset>> {
-    if !Path::new(&row.1).is_file() {
+    if !burrata_core::local_source::is_file(Path::new(&row.1)) {
         return Ok(None);
     }
     let mut asset: LocalAsset = decode(row.3.clone())?;
@@ -607,7 +607,7 @@ impl Store {
                 continue;
             }
             let path: String = row.get(3).map_err(err)?;
-            if !Path::new(&path).is_file() {
+            if !burrata_core::local_source::is_file(Path::new(&path)) {
                 continue;
             }
             let mut asset: LocalAsset = decode(row.get(4).map_err(err)?)?;

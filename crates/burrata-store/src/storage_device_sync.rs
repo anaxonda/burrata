@@ -478,6 +478,12 @@ impl Store {
                 .ok()
                 .and_then(|p| serde_json::from_str(&p).ok())
                 .unwrap_or(Value::Null);
+            let mut last = last;
+            if let Some(new_id) = meta_get(&tx, &format!("replaced|{}", k.1))? {
+                if last.is_object() {
+                    last["replacedBy"] = Value::String(new_id);
+                }
+            }
             write_record(&tx, &k.0, &k.1, &hlc, &device, true, "", &last)?;
             changed += 1;
         }
@@ -726,7 +732,8 @@ impl Store {
                 continue;
             };
             let payload: Value = serde_json::from_str(&payload).unwrap_or(Value::Null);
-            if wall < cutoff || payload.is_null() {
+            // A record another recording replaced (a merge or the radio-song conversion) is not a deletion.
+            if wall < cutoff || payload.is_null() || payload["replacedBy"].is_string() {
                 continue;
             }
             let label = ["name", "label", "title"]
@@ -1209,7 +1216,7 @@ fn meta_get(conn: &Connection, key: &str) -> Result<Option<String>> {
     .map_err(err)
 }
 
-fn meta_set(conn: &Connection, key: &str, value: &str) -> Result<()> {
+pub(crate) fn meta_set(conn: &Connection, key: &str, value: &str) -> Result<()> {
     conn.execute(
         "INSERT INTO sync_meta(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=?2",
         params![key, value],
@@ -2486,6 +2493,44 @@ mod tests {
         assert_eq!(b.sync_apply(&all_ops, &library).unwrap().rejected, 1);
         assert!(b.sync_record(KIND_DEVICE, &me).unwrap().is_some());
         assert!(b.sync_record(KIND_SEALED, "slskd/dev-b").unwrap().is_none());
+    }
+
+    #[test]
+    fn replaced_recordings_are_not_trash_but_real_deletions_are() {
+        let (_da, a) = open();
+        let (_db, b) = open();
+        let radio = |id: &str| Track {
+            id: format!("radio_song:{id}"),
+            provider: "radio_song".into(),
+            provider_id: id.into(),
+            artist: "Artist".into(),
+            title: format!("Song {id}"),
+            ..Track::default()
+        };
+        a.save_library_tracks(&[radio("converted"), radio("removed")])
+            .unwrap();
+        settle(&a, &b);
+        // The conversion notes its replacement, then the legacy entry leaves the library.
+        meta_set(
+            &a.lock_connection().unwrap(),
+            "replaced|radio_song:converted",
+            "musicbrainz:new",
+        )
+        .unwrap();
+        a.lock_connection()
+            .unwrap()
+            .execute("UPDATE catalog_listings SET in_library=0 WHERE id IN ('radio_song:converted','radio_song:removed')", [])
+            .unwrap();
+        settle(&a, &b);
+        for store in [&a, &b] {
+            let labels: Vec<String> = store
+                .sync_trash()
+                .unwrap()
+                .into_iter()
+                .map(|item| item.label)
+                .collect();
+            assert_eq!(labels, vec!["Song removed".to_string()]);
+        }
     }
 
     #[test]
