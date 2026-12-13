@@ -8,7 +8,6 @@
 <script lang="ts">
   import PhoneSheet from "./PhoneSheet.svelte";
   import { supports } from "./lib/api";
-  import { androidFolderPickerAvailable, pickAndroidFolder } from "./lib/android-folder";
   import { isPhone } from "./lib/phone.svelte";
   import TrackDownloadFilter from "./TrackDownloadFilter.svelte";
   let downloadAvailability = $state<"all"|"downloaded"|"not-downloaded">("all");
@@ -216,9 +215,8 @@
     rootBusy = true;
     error = "";
     try {
-      const choice = supports("choose_directory_browser_root")
-        ? await call<{ path: string } | null>("choose_directory_browser_root")
-        : { path: (await pickAndroidFolder()) ?? "" };
+      if (!supports("choose_directory_browser_root")) return;
+      const choice = await call<{ path: string } | null>("choose_directory_browser_root");
       if (destroyed || !choice?.path) return;
       await registerRoot(choice.path);
     } catch (cause) {
@@ -235,7 +233,7 @@
     rootBusy = true; error = "";
     try { await registerRoot(path); typedPath = ""; } catch (cause) { error = String(cause); } finally { rootBusy = false; }
   }
-  const canPickFolder = $derived(supports("choose_directory_browser_root") || androidFolderPickerAvailable());
+  const canPickFolder = $derived(supports("choose_directory_browser_root"));
   const canAddByPath = $derived(!supports("choose_directory_browser_root") && supports("add_directory_browser_root"));
 
   type ImportSeal = { relativePath: string; sizeBytes: string; modifiedNs: string | null; fileIdentity: string };

@@ -46,32 +46,44 @@ fn call(_: &str, _: &str, _: &[&str]) -> Result<String, String> {
 }
 
 impl StorageExporter for MediaStoreExporter {
-    fn kind(&self) -> &'static str {
-        "mediastore"
+    fn handles(&self, kind: &str) -> bool {
+        matches!(kind, "mediastore" | "saf")
     }
 
     fn export(&self, source: &Path, relative_dir: &str, name: &str, mime: &str) -> Result<Exported, String> {
-        crate::log_line(&format!("export {} -> {relative_dir}/{name}", source.display()));
-        let out = call(
-            "export",
-            "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
-            &[&source.to_string_lossy(), relative_dir, name, mime],
-        )?;
+        let sig = "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;";
+        let target = call("target", "(Landroid/content/Context;)Ljava/lang/String;", &[])?;
+        crate::log_line(&format!("export ({target}) {} -> {relative_dir}/{name}", source.display()));
+        let args = [&*source.to_string_lossy(), relative_dir, name, mime];
+        let out = if target == "saf" {
+            call("exportToTree", sig, &args)?
+        } else {
+            call("export", sig, &args)?
+        };
         crate::log_line(&format!("export result: {out}"));
         if let Some(reason) = out.strip_prefix("ERR: ") {
             return Err(reason.to_string());
         }
-        let label = format!(
-            "Download/Burrata{}{}",
-            if relative_dir.is_empty() { "" } else { "/" },
-            relative_dir
-        );
-        Ok(Exported { locator: out.clone(), path: out, label })
+        let folder = if target == "saf" {
+            call("exportFolderLabel", "(Landroid/content/Context;)Ljava/lang/String;", &[])?
+        } else {
+            "Download/Burrata".to_string()
+        };
+        let label = if relative_dir.is_empty() { folder } else { format!("{folder}/{relative_dir}") };
+        if target == "saf" {
+            // A copy in the chosen folder: the library keeps its own file.
+            Ok(Exported { kind: "saf".into(), path: source.to_string_lossy().into_owned(), locator: out, label })
+        } else {
+            Ok(Exported { kind: "mediastore".into(), locator: out.clone(), path: out, label })
+        }
     }
 
-    fn delete(&self, path: &str, locator: &str) -> Result<(), String> {
-        let _ = locator;
-        let out = call("delete", "(Landroid/content/Context;Ljava/lang/String;)Ljava/lang/String;", &[path])?;
+    fn delete(&self, kind: &str, path: &str, locator: &str) -> Result<(), String> {
+        let out = if kind == "saf" {
+            call("deleteDocument", "(Landroid/content/Context;Ljava/lang/String;)Ljava/lang/String;", &[locator])?
+        } else {
+            call("delete", "(Landroid/content/Context;Ljava/lang/String;)Ljava/lang/String;", &[path])?
+        };
         match out.strip_prefix("ERR: ") {
             // Already gone is fine.
             Some("not found") | None => Ok(()),

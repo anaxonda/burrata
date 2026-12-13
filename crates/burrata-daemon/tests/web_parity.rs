@@ -290,3 +290,251 @@ async fn navigation_uses_stored_listings_and_fails_closed_without_spotify() {
     assert_eq!(h.read_only("catalog_artist_corroborate",json!({"seed":{"artist":{"provider":"bandcamp","id":"https://localhost"}},"provider":"musicbrainz"})).await.unwrap_err(),"INVALID_ARGUMENT");
     h.daemon.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn artist_source_matching_keeps_positions_and_never_returns_paths() {
+    let h = Harness::start().await;
+    let unknown = Track {
+        id: "spotify:abc".into(),
+        provider: "spotify".into(),
+        provider_id: "abc".into(),
+        title: "Nothing Local".into(),
+        artist: "Nobody".into(),
+        ..Default::default()
+    };
+    let matches = h
+        .read_only(
+            "match_artist_playback_sources",
+            json!({"artistNames":["Nobody"],"sourceTracks":[unknown, unknown]}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(matches, json!([null, null]));
+    assert_eq!(
+        h.read_only(
+            "match_artist_playback_sources",
+            json!({"artistNames":["Nobody"],"sourceTracks":"x"}),
+        )
+        .await
+        .unwrap_err(),
+        "INVALID_ARGUMENT"
+    );
+    let page = h
+        .read_only(
+            "list_artist_local_assets_page",
+            json!({"names":["Fixture Artist"],"limit":10,"offset":0}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(page["total"], json!(0), "{page}");
+    assert_eq!(
+        h.read_only(
+            "list_release_owned_tracks",
+            json!({"provider":"spotify","releaseId":"4aawyAB9vmqN3uQ7FjRGTy","listingIds":["spotify:abc"]}),
+        )
+        .await
+        .unwrap(),
+        json!([])
+    );
+    h.daemon.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn search_result_tools_resolve_server_ids_and_need_control() {
+    let h = Harness::start().await;
+    let track = h.save_track("gap");
+    // A read-only token cannot change dispositions or start preparation.
+    for (tool, args) in [
+        (
+            "set_disposition",
+            json!({"trackId":track.id,"value":"shortlist"}),
+        ),
+        (
+            "prepare_search_result_sources",
+            json!({"trackIds":[track.id]}),
+        ),
+        ("remove_library_entity_save", json!({"id":"artist:x"})),
+    ] {
+        assert_eq!(
+            h.read_only(tool, args).await.unwrap_err(),
+            "TOKEN_SCOPE_DENIED",
+            "{tool}"
+        );
+    }
+    h.full(
+        "set_disposition",
+        json!({"trackId":track.id,"value":"shortlist"}),
+    )
+    .await
+    .unwrap();
+    h.full("set_disposition", json!({"trackId":track.id}))
+        .await
+        .unwrap();
+    assert_eq!(
+        h.full("set_disposition", json!({"trackId":"missing"}))
+            .await
+            .unwrap_err(),
+        "NOT_FOUND"
+    );
+    assert_eq!(
+        h.full(
+            "prepare_search_result_sources",
+            json!({"trackIds":["missing"]})
+        )
+        .await
+        .unwrap_err(),
+        "NOT_FOUND"
+    );
+    let none = h
+        .full("prepare_search_result_sources", json!({"trackIds":[]}))
+        .await
+        .unwrap();
+    assert_eq!(none["scheduled"], json!(0));
+    h.daemon.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn library_artist_save_round_trips_and_album_save_needs_saved_tracks() {
+    let h = Harness::start().await;
+    let entry = json!({"id":"","kind":"artist","name":"Gap Band","provider":"musicbrainz","providerId":"5b11f4ce-a62d-471e-81fc-a69a8278c7da"});
+    let saved = h
+        .full("save_library_artist", json!({"entry":entry}))
+        .await
+        .unwrap();
+    let id = saved["id"].as_str().unwrap().to_owned();
+    assert_eq!(saved["name"], json!("Gap Band"));
+    h.full("remove_library_entity_save", json!({"id":id}))
+        .await
+        .unwrap();
+    assert_eq!(
+        h.full(
+            "save_library_album",
+            json!({"entry":{"id":"","kind":"album","name":"X","artist":"Y"},"trackIds":["missing"]}),
+        )
+        .await
+        .unwrap_err(),
+        "NOT_FOUND"
+    );
+    h.daemon.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn radio_song_album_lookup_uses_the_visible_names() {
+    let h = Harness::start().await;
+    // The stored radio row lacks the album the listener sees; a name-only row was never stored.
+    let stored = Track {
+        id: "radio_song:stromae-formidable".into(),
+        provider: "radio_song".into(),
+        provider_id: "stromae-formidable".into(),
+        source_url: "https://radio.example/live".into(),
+        title: "Formidable".into(),
+        artist: "Stromae".into(),
+        ..Default::default()
+    };
+    h.daemon.service.ctx.store.cache_track(&stored).unwrap();
+    for arguments in [
+        json!({"trackId":stored.id,"track":{"provider":"radio_song","title":"Formidable","artist":"Stromae","album":"Racine carrée"}}),
+        json!({"trackId":"radio_song:unknown","track":{"provider":"radio_song","title":"Formidable","artist":"Stromae","album":"Racine carrée"}}),
+    ] {
+        match h.read_only("resolve_track_album", arguments).await {
+            Ok(result) => assert!(
+                !result.to_string().contains("Album metadata is unavailable"),
+                "{result}"
+            ),
+            Err(code) => assert!(code != "NOT_FOUND" && code != "INVALID_ARGUMENT", "{code}"),
+        }
+    }
+    assert_eq!(
+        h.read_only(
+            "resolve_track_album",
+            json!({"trackId":"radio_song:unknown"})
+        )
+        .await
+        .unwrap_err(),
+        "NOT_FOUND"
+    );
+    h.daemon.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn chart_snapshots_analysis_cache_and_track_prefix_answer_over_the_service() {
+    let h = Harness::start().await;
+    let (provider, url) = ("beatport", "https://www.beatport.com/top-100");
+    assert_eq!(
+        h.read_only("list_snapshots", json!({"providerId":provider,"url":url}))
+            .await
+            .unwrap(),
+        json!([])
+    );
+    assert!(h
+        .read_only("load_snapshot", json!({"id":"missing"}))
+        .await
+        .is_err());
+    // A read-only token cannot write the cache; the full token round-trips a record.
+    let record = json!({"namespace":"loudness","key":"a".repeat(64),"payload":{"ok":true}});
+    assert_eq!(
+        h.read_only("write_analysis_cache_record", record.clone())
+            .await
+            .unwrap_err(),
+        "TOKEN_SCOPE_DENIED"
+    );
+    h.full("write_analysis_cache_record", record).await.unwrap();
+    let read = h
+        .read_only(
+            "read_analysis_cache_record",
+            json!({"namespace":"loudness","key":"a".repeat(64)}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(read["ok"], json!(true), "{read}");
+    h.save_track("pre");
+    let prefix = h
+        .read_only("list_track_prefix", json!({"view":"all","limit":5}))
+        .await
+        .unwrap();
+    assert!(prefix["total"].as_u64().is_some(), "{prefix}");
+    assert!(!prefix.to_string().contains("localPath"), "{prefix}");
+    h.daemon.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn radio_recognition_settings_round_trip_for_every_client() {
+    let h = Harness::start().await;
+    let setup = h.read_only("get_release_setup", json!({})).await.unwrap();
+    assert_eq!(setup["radioRecognition"], json!(true), "{setup}");
+    assert!(setup["recognizerAvailable"].is_boolean(), "{setup}");
+    assert!(
+        !setup.to_string().contains("musicDirectory") && setup.get("toolPaths").is_none(),
+        "no host paths: {setup}"
+    );
+    h.full("set_radio_recognition", json!({"enabled": false}))
+        .await
+        .unwrap();
+    assert_eq!(
+        h.read_only("get_release_setup", json!({})).await.unwrap()["radioRecognition"],
+        json!(false)
+    );
+    assert_eq!(
+        h.read_only("set_radio_recognition", json!({"enabled": true}))
+            .await
+            .unwrap_err(),
+        "TOKEN_SCOPE_DENIED"
+    );
+    h.full("set_radio_history_setting", json!({"enabled": false}))
+        .await
+        .unwrap();
+    assert_eq!(
+        h.read_only("get_radio_history_setting", json!({}))
+            .await
+            .unwrap(),
+        json!(false)
+    );
+    assert!(h
+        .read_only(
+            "poll_radio_station",
+            json!({"stationId": "no-such-station"})
+        )
+        .await
+        .is_err());
+    h.daemon.shutdown().await;
+}

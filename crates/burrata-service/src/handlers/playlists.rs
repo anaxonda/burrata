@@ -11,7 +11,6 @@ use serde_json::{json, Value};
 pub(super) const NAMES: &[&str] = &[
     "create_playlist",
     "add_tracks_to_playlist",
-    "create_track_bookmark",
     "move_playlist_entry",
     "remove_playlist_entries",
 ];
@@ -234,32 +233,14 @@ pub(super) fn call<'a>(
                 ctx.notify_library();
                 json!({"added":added,"playlistId":target_id,"copied":target_id!=id,"reused":false})
             }
-            "create_track_bookmark" => {
-                // Same keying as the seek-bar context menu, for automated checks.
-                let track_id = a
-                    .get("trackId")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| CommandError::invalid_argument("trackId is required"))?;
-                let position = a
-                    .get("positionSeconds")
-                    .and_then(Value::as_f64)
-                    .ok_or_else(|| CommandError::invalid_argument("positionSeconds is required"))?;
-                let name = a.get("name").and_then(Value::as_str);
-                let track = ctx
-                    .store
-                    .get_track(track_id)
-                    .map_err(CommandError::failed)?
-                    .ok_or_else(|| CommandError::invalid_argument("Track not found"))?;
-                let bookmark =
-                    crate::shared::create_track_bookmark(&ctx.store, &track, position, name)
-                        .map_err(CommandError::failed)?;
-                serde_json::to_value(bookmark)
-                    .map_err(|error| CommandError::failed(error.to_string()))?
-            }
             "move_playlist_entry" => {
                 let _guard = ctx.mutations.lock().await;
                 let dry_run = dry_run_requested(&a)?;
-                let id = str_arg(&a, "playlistId", 300)?;
+                // The UI names the playlist `collectionId`.
+                let id = match crate::args::optional_str_arg(&a, "collectionId", 300)? {
+                    Some(id) => id,
+                    None => str_arg(&a, "playlistId", 300)?,
+                };
                 let from = usize_arg(&a, "from", 1_000_000)?
                     .ok_or_else(|| CommandError::invalid_argument("from is required"))?;
                 let to = usize_arg(&a, "to", 1_000_000)?

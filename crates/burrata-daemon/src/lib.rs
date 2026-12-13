@@ -873,7 +873,6 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
                 .map_err(|e| e.to_string())?;
         }
     }
-    let _ = service.ctx.store.prune_dead_local_listings();
     burrata_providers::media::recover_download_publications(&service.ctx.store, &settings)?;
     burrata_providers::verification_staging::inventory_interrupted(
         &service.ctx.store,

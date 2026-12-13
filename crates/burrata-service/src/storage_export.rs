@@ -15,6 +15,9 @@ use crate::connectors::{PostDownloadEvent, PostDownloadHook, PostDownloadOutcome
 /// A verified copy in shared storage.
 #[derive(Debug, Clone)]
 pub struct Exported {
+    /// The storage kind of this copy (`mediastore`: the library moves to it; `saf`: a copy in a folder the
+    /// user chose, the library file stays where it is).
+    pub kind: String,
     /// The path readers use (the library path after the move).
     pub path: String,
     /// Opaque locator of the storage kind (a content URI for MediaStore).
@@ -24,8 +27,8 @@ pub struct Exported {
 }
 
 pub trait StorageExporter: Send + Sync {
-    /// The storage kind recorded with each exported file (`mediastore`).
-    fn kind(&self) -> &'static str;
+    /// Whether this host can delete files of that storage kind.
+    fn handles(&self, kind: &str) -> bool;
     /// Copy `source` into `relative_dir`/`name` in shared storage and verify it.
     fn export(
         &self,
@@ -35,7 +38,7 @@ pub trait StorageExporter: Send + Sync {
         mime: &str,
     ) -> Result<Exported, String>;
     /// Delete an exported file (and its storage entry). A file that is already gone is not an error.
-    fn delete(&self, path: &str, locator: &str) -> Result<(), String>;
+    fn delete(&self, kind: &str, path: &str, locator: &str) -> Result<(), String>;
 }
 
 static HOST: std::sync::OnceLock<Arc<dyn StorageExporter>> = std::sync::OnceLock::new();
@@ -104,6 +107,13 @@ impl ExportHook {
             .unwrap_or_default();
         let exported = self.exporter.export(path, &dir, &name, mime_for(&name))?;
         if exported.path == old {
+            // A copy elsewhere (the user's chosen folder): the library file stays; remember where the copy is.
+            self.store.set_asset_locator(&AssetLocator {
+                asset_id: asset.id.clone(),
+                kind: exported.kind.clone(),
+                locator: exported.locator.clone(),
+                label: exported.label.clone(),
+            })?;
             return Ok(None);
         }
         let mut last = String::new();
@@ -115,7 +125,7 @@ impl ExportHook {
                 Ok(()) => {
                     self.store.set_asset_locator(&AssetLocator {
                         asset_id: asset.id.clone(),
-                        kind: self.exporter.kind().into(),
+                        kind: exported.kind.clone(),
                         locator: exported.locator.clone(),
                         label: exported.label.clone(),
                     })?;
@@ -200,13 +210,13 @@ mod tests {
 
     struct Refuse;
     impl StorageExporter for Refuse {
-        fn kind(&self) -> &'static str {
-            "test"
+        fn handles(&self, _: &str) -> bool {
+            true
         }
         fn export(&self, _: &Path, _: &str, _: &str, _: &str) -> Result<Exported, String> {
             Err("refused".into())
         }
-        fn delete(&self, _: &str, _: &str) -> Result<(), String> {
+        fn delete(&self, _: &str, _: &str, _: &str) -> Result<(), String> {
             Ok(())
         }
     }

@@ -289,13 +289,13 @@ describe("HttpTransport web parity commands", () => {
     }
   });
 
-  it("sends the shown track to the lyrics tool and a bookmark list by saved track id", async () => {
+  it("sends the shown track to the lyrics tool and a bookmark list by the track itself", async () => {
     const fetchMock = vi.fn().mockImplementation(async () => reply(envelope({ items: [{ id: "b" }] })));
     const http = new HttpTransport({ fetch: fetchMock });
     expect(await http.call("list_track_bookmarks", { track: { id: "t1" } })).toEqual([{ id: "b" }]);
     await http.call("get_current_track_lyrics", { visibleTrack: { trackName: "S", artistName: "A", durationSeconds: 90, localPath: "/secret.flac" } });
     expect(bodies(fetchMock)).toEqual([
-      { name: "list_track_bookmarks", arguments: { trackId: "t1", limit: 100 } },
+      { name: "list_track_bookmarks", arguments: { track: { id: "t1" } } },
       { name: "get_lyrics", arguments: { visibleTrack: { trackName: "S", artistName: "A", durationSeconds: 90 } } },
     ]);
   });

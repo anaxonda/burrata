@@ -22,7 +22,7 @@ pub async fn identity_links(
     }
     Ok(result)
 }
-#[derive(serde::Deserialize)]
+#[derive(serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CatalogReleaseLinkRequest {
     #[serde(flatten)]

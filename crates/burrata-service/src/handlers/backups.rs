@@ -135,12 +135,34 @@ fn confirmation_token(a: &Value) -> String {
     digest.iter().take(10).map(|b| format!("{b:02x}")).collect()
 }
 
+/// Lifts the fields of `a[key]` to the top level, keeping the other keys
+/// (`dryRun`, `previewId`) as they are.
+fn flatten(mut a: Value, key: &str) -> Value {
+    if let Some(Value::Object(inner)) = a.get(key).cloned() {
+        if let Some(outer) = a.as_object_mut() {
+            outer.remove(key);
+            for (field, value) in inner {
+                if !value.is_null() {
+                    outer.entry(field).or_insert(value);
+                }
+            }
+        }
+    }
+    a
+}
+
 pub(super) fn call<'a>(
     ctx: &'a ServiceCtx,
     name: &'a str,
     a: Value,
 ) -> BoxFuture<'a, Result<Value, CommandError>> {
     Box::pin(async move {
+        // The app wraps its fields in `options` / `schedule`; a client may send them flat.
+        let a = match name {
+            "create_backup" | "preview_backup_restore" => flatten(a, "options"),
+            "set_backup_schedule" => flatten(a, "schedule"),
+            _ => a,
+        };
         let backups = service(ctx)?;
         let manager = backups.manager.clone();
         match name {

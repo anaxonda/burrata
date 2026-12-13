@@ -26,7 +26,12 @@ export interface ToolMapping {
   args?: (args: Record<string, unknown>) => Record<string, unknown>;
   /** Rewrite the tool's result into the shape the UI reads (default: verbatim). */
   result?: (result: unknown) => unknown;
-  shape: "exact" | "adapted";
+  /**
+   * `exact`: the UI's arguments and result pass through unchanged.
+   * `result`: the arguments pass through unchanged; only the result is projected (a page wrapper the UI does not read).
+   * `adapted`: the arguments are reshaped (tracked for removal in docs/one-path.md).
+   */
+  shape: "exact" | "result" | "adapted";
 }
 
 /** Commands the web client answers itself (never sent to the server). */
@@ -65,7 +70,6 @@ export const EXACT_TOOLS = [
   "get_library_entity",
   "get_live_playback_estimates",
   "create_share_invite",
-  "revoke_paired_device",
   "get_loudness_settings",
   "get_network_share",
   "get_playback_snapshot",
@@ -127,18 +131,13 @@ export const COMMAND_TOOLS: Readonly<Record<string, ToolMapping>> = Object.freez
     return page && Array.isArray(page.files) ? { ...page, files: page.files.map((file) => ({ ...file, path: file.path ?? file.relativePath ?? "" })) } : r;
   } },
   list_library_entities: exact("ui_list_library_entities"),
-  // The notes tools take the arguments object itself; the UI wraps it as {args}.
-  notes_get: { tool: "get_notes", shape: "adapted", args: (a) => (a.args ?? {}) as Record<string, unknown> },
-  notes_list: { tool: "list_notes", shape: "adapted", args: (a) => (a.args ?? {}) as Record<string, unknown> },
-  notes_set: { tool: "set_note", shape: "adapted", args: (a) => (a.args ?? {}) as Record<string, unknown> },
-  notes_delete: { tool: "delete_note", shape: "adapted", args: (a) => (a.args ?? {}) as Record<string, unknown> },
-  // The tool names the playlist `playlistId` and answers with an object.
-  move_playlist_entry: {
-    tool: "move_playlist_entry",
-    shape: "adapted",
-    args: (a) => ({ playlistId: a.collectionId, from: a.from, to: a.to }),
-    result: field("playlistId"),
-  },
+  // The notes tools take the UI's `{args}` wrapper (or the arguments flat).
+  notes_get: exact("get_notes"),
+  notes_list: exact("list_notes"),
+  notes_set: exact("set_note"),
+  notes_delete: exact("delete_note"),
+  // The tool takes the UI's arguments and answers with an object; the UI reads the edited playlist's id.
+  move_playlist_entry: { tool: "move_playlist_entry", shape: "result", result: field("playlistId") },
   // The tool has no page size (it uses its own default of 25).
   search_artists: { tool: "search_artists", shape: "adapted", args: (a) => pick(a, ["query", "page"]) },
   // The app's release objects carry extra fields (artwork URLs, identity links).
@@ -168,31 +167,9 @@ export const COMMAND_TOOLS: Readonly<Record<string, ToolMapping>> = Object.freez
   },
   // Candidate search for a download. The server searches for a saved track by id and ranks the candidates;
   // the UI reads the candidates (`find_candidates` names the providers, `find_download_candidates` one).
-  find_candidates: {
-    tool: "find_download_candidates",
-    shape: "adapted",
-    args: (a) => ({ trackId: (a.track as { id?: string } | undefined)?.id, providers: a.providerIds }),
-    result: (result) => ((result as { items?: { candidate: unknown }[] }).items ?? []).map((row) => row.candidate),
-  },
-  find_download_candidates: {
-    tool: "find_download_candidates",
-    shape: "adapted",
-    args: (a) => ({ trackId: (a.track as { id?: string } | undefined)?.id, providers: [a.providerId] }),
-    result: (result) => ((result as { items?: { candidate: unknown }[] }).items ?? []).map((row) => row.candidate),
-  },
-  inspect_candidate: {
-    tool: "inspect_audio_source",
-    shape: "adapted",
-    args: (a) => ({ trackId: (a.track as { id?: string } | undefined)?.id, candidate: a.candidate }),
-    // The tool wraps the inspected source in `{candidate}`; the picker reads the candidate itself.
-    result: (result) => (result as { candidate?: unknown } | null)?.candidate ?? result,
-  },
-  poll_radio_station: { tool: "poll_radio_station", shape: "exact" },
-  identify_radio_station: {
-    tool: "identify_radio_station",
-    shape: "adapted",
-    args: (a) => ({ stationId: a.stationId }),
-  },
+  find_candidates: { tool: "search_audio_sources", shape: "result", result: field("items") },
+  find_download_candidates: { tool: "find_download_candidates", shape: "result", result: (result) => ((result as { items?: { candidate: unknown }[] }).items ?? []).map((row) => row.candidate) },
+  inspect_candidate: { tool: "inspect_audio_source", shape: "result", result: field("candidate") },
   cancel_download: { tool: "cancel_download", shape: "exact" },
   retry_download: { tool: "retry_download", shape: "exact" },
   remove_download_job: { tool: "remove_download_job", shape: "exact" },

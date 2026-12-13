@@ -13,6 +13,13 @@ pub(super) fn call<'a>(
     a: Value,
 ) -> BoxFuture<'a, Result<Value, CommandError>> {
     Box::pin(async move {
+        // The app passes the notes arguments as `{args}`; the tools also take them flat.
+        let a = match a.get("args") {
+            Some(inner) if inner.is_object() && a.as_object().is_some_and(|o| o.len() == 1) => {
+                inner.clone()
+            }
+            _ => a,
+        };
         match name {
             "list_notes" => list_notes_value(&ctx.store, &a),
             "get_notes" => get_notes_value(&ctx.store, &a),

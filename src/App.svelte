@@ -632,9 +632,19 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     rowDownloadFeedback = $state<Record<string, string>>({}),
     downloadRequest = 0;
   type NoticeExpiry = "transient" | "persistent";
-  type NoticeOwner = "playbackSkip" | "albumLookup" | "artistLookup" | "queueUndo" | null;
+  type NoticeOwner = "playbackSkip" | "albumMissing" | "albumLookup" | "artistLookup" | "queueUndo" | null;
   let noticeState = $state<{message: string; expiry: NoticeExpiry; owner: NoticeOwner}>({message: "", expiry: "transient", owner: null});
   const notice = $derived(noticeState.message);
+  let albumMissingSearch = $state("");
+  async function searchInsteadOfAlbum() {
+    const text = albumMissingSearch;
+    albumMissingSearch = "";
+    setNotice("");
+    if (!text) return;
+    rememberRoute();
+    query = text; searchRelease = null; automationSearch = null; catalogSearchRequest++;
+    await navigate("search", false);
+  }
   function setNotice(message: string, expiry: NoticeExpiry = "transient", owner: NoticeOwner = null) {
     noticeState = {message, expiry, owner};
   }
@@ -858,6 +868,8 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     }
   }
   async function refreshStreamMediaAnalysisRestorePolicy(): Promise<void> {
+    // A server has no restored-profile review; stream analysis there is governed by the server's own settings.
+    if (!supports("get_restore_work_policy")) { streamMediaAnalysisRestorePolicyReady = true; streamMediaAnalysisRestorePaused = false; return; }
     try {
       const policy = await call<{ reviewRequired: boolean; categories: Array<{ kind: string; paused: boolean }> }>("get_restore_work_policy");
       updateStreamMediaAnalysisRestorePolicy(policy);
@@ -1557,9 +1569,13 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
         await call("open_external_url", { url: resolved.sourceAlbumUrl });
         return;
       }
-      setNotice(spotifyLookupError || resolved.reason || "No verified album was found for this track.");
+      const albumName = (target.album || track.album || "").trim(), artistName = albumLookupArtist(track).trim();
+      if (albumName && artistName) {
+        albumMissingSearch = `${artistName} ${albumName}`;
+        setNotice(`Couldn't find "${albumName}" by ${artistName}${spotifyLookupError || resolved.reason ? `. ${spotifyLookupError || resolved.reason}` : ""}`, "persistent", "albumMissing");
+      } else setNotice(`Couldn't find this album.${spotifyLookupError || resolved.reason ? ` ${spotifyLookupError || resolved.reason}` : ""}`);
     } catch (failure) {
-      if (stillOnSourceRoute()) setNotice(safePreviewError(failure));
+      if (stillOnSourceRoute()) setNotice(`Couldn't find this album. ${safePreviewError(failure)}`);
     } finally {
       if (request === trackAlbumLookupRequest) {
         activeAlbumRead = null;
@@ -2363,7 +2379,9 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     if (activeLiveMeasurementResourceToken === resourceToken) persistedLiveMeasurements = record;
   }
   const waveformTrackId = $derived(playingTrack?.id ?? null);
-  const waveformGeneration = $derived(nativeSnapshot?.generation ?? null);
+  // A browser or Android web player has no native playback generation; its waveform comes from the server's file analysis.
+  const webWaveform = $derived(!nativeSnapshot && capabilities().webPlayback === true);
+  const waveformGeneration = $derived(nativeSnapshot?.generation ?? (webWaveform ? 0 : null));
   const cachedStreamAnalysisTrackId = $derived(playingTrack?.id ?? null);
   const cachedStreamAnalysisGeneration = $derived(nativeSnapshot?.engine === "native" ? nativeSnapshot.generation : null);
   const cachedStreamAnalysisResource = $derived(currentStreamMediaResource());
@@ -2428,7 +2446,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     }
     await readCachedStreamAnalysis(event.trackId, event.generation, resource, revision);
   }
-  const waveformLocalAssetId = $derived(nativeSnapshot?.quality?.sourceKind === "localAsset" ? nativeSnapshot.quality.assetId ?? null : null);
+  const waveformLocalAssetId = $derived(nativeSnapshot?.quality?.sourceKind === "localAsset" ? nativeSnapshot.quality.assetId ?? null : webWaveform ? playingTrack?.assetId ?? null : null);
   const playbackWaveformForDisplay = $derived.by(() => {
     if (playbackWaveform?.source === "local-analysis") {
       const binding = verifiedLocalWaveformBinding;
@@ -2889,7 +2907,25 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       if (undo?.token === token && !notice) announceQueueUndo(undo);
     }
   }
+  // A radio-identified song has no catalog credits; the shared service step resolves it to its catalog recording
+  // before it is queued or played (cached per song, so repeated taps are instant).
+  const radioSongResolutions = new Map<string, Track>();
+  async function withCatalogRadioSongs(tracks: Track[]): Promise<Track[]> {
+    if (!tracks.some(track => track.provider === "radio_song")) return tracks;
+    return Promise.all(tracks.map(async track => {
+      if (track.provider !== "radio_song" || (track.provenance as { catalog?: { verified?: boolean } } | null)?.catalog?.verified === true) return track;
+      const cached = radioSongResolutions.get(track.id);
+      if (cached) return cached;
+      const result = await call<{ status: string; track?: Track }>("resolve_radio_song", { track }).catch(() => null);
+      if (result?.status !== "resolved" || !result.track) return track;
+      radioSongResolutions.set(track.id, result.track);
+      return result.track;
+    }));
+  }
   async function nativeCommand(command: Parameters<NativePlaybackBridge["command"]>[0]) {
+    if ((command.action === "play" || command.action === "queue") && Array.isArray((command as { tracks?: Track[] }).tracks)) {
+      command = { ...command, tracks: await withCatalogRadioSongs((command as { tracks: Track[] }).tracks) } as typeof command;
+    }
     const restoresReplacement = command.action === "restore_queue" && nativeSnapshot?.queueUndo?.token === command.token
       && Boolean(nativeSnapshot?.queueUndo?.droppedCount);
     if (["play", "select", "pause", "resume", "stop", "next", "previous", "seek", "restore"].includes(command.action)
@@ -4614,6 +4650,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
         playbackWaveform.trackId === trackId && playbackWaveform.generation === generation || currentStreamWaveformMatchesPlayback() &&
         playbackWaveform?.trackId === trackId && playbackWaveform.generation === generation;
       if (!active || inFlight || localWaveformAnalysisJobId || localWaveformCacheRebindOwnerKey === owner || completeAnalysisWaveformIsCurrent) return;
+      if (!supports("get_playback_waveform")) return;
       inFlight = true;
       try {
         const result = await call<{
@@ -8999,8 +9036,9 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     if (browserRefreshInFlight) return browserRefreshInFlight;
     browserRefreshInFlight = (async () => {
       try {
+        // The browser companion pairs with the desktop app; a server client only lists the imports.
         const [status, imports] = await Promise.all([
-          call<BrowserStatus>("get_browser_status"), call<BrowserImportResult[]>("list_browser_imports"),
+          supports("get_browser_status") ? call<BrowserStatus>("get_browser_status") : Promise.resolve(browserStatus), call<BrowserImportResult[]>("list_browser_imports"),
         ]);
         browserStatus = status; browserImports = imports;
       } finally { browserRefreshInFlight = null; }
@@ -9279,7 +9317,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       maintenancePublished = startupLibraryComplete;
       const args = { ready: true, startupLibraryComplete, startupLibraryPageMs, ...report };
       const publish = async () => {
-        if (!disposed) await call("set_automation_frontend_ready", args);
+        if (!disposed && supports("set_automation_frontend_ready")) await call("set_automation_frontend_ready", args);
       };
       readinessPublication = (readinessPublication ? readinessPublication.then(publish) : publish()).catch(() => {});
     };
@@ -9307,7 +9345,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     else if (desktop()) playbackControlsOwned = true;
     const deferred = (task: () => void) => afterStartup(() => { if (!disposed) task(); });
     if (playingTrack) void cacheCover(playingTrack);
-    if (desktop()) deferred(() => {
+    if (desktop() && !capabilities().webPlayback && supports("get_release_setup")) deferred(() => {
       void call<{ setupComplete: boolean; musicDirectory?: string | null }>("get_release_setup").then(status => {
         const musicDirectory = status?.musicDirectory === undefined ? settings.musicDirectory : status.musicDirectory;
         if (!disposed && status && !status.setupComplete && !musicDirectory) showReleaseSetup = true;
@@ -9318,7 +9356,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     void call<typeof sidebarLayout>("get_sidebar_layout").then(layout=>{if(layout?.sections&&layout?.assignments)sidebarLayout=layout;}).catch(()=>{});
     void call<PlaylistPreferences>("get_playlist_preferences").then(value=>{playlistPreferences=value;return refreshFavorites();}).catch(()=>{});
     deferred(() => {
-      void call<boolean>("get_radio_history_setting").then(value=>includeRadioHistory=value).catch(()=>{});
+      if (supports("get_radio_history_setting")) void call<boolean>("get_radio_history_setting").then(value=>includeRadioHistory=value).catch(()=>{});
       void call<RadioStation[]>("get_radio_stations").then(stations=>{radioStations=stations??[];}).catch(()=>{});
       if (desktop()) {
         void refreshSearchSources();
@@ -9366,12 +9404,12 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     window.addEventListener("focus", recheckDownloads);
     document.addEventListener("visibilitychange", recheckDownloads);
     const syncTimer = setInterval(() => {
-      if (desktop()) void runPeriodicPlaylistSyncFallback(
+      if (desktop() && supports("playlist_watcher_running")) void runPeriodicPlaylistSyncFallback(
         () => call<boolean>("playlist_watcher_running"),
         syncMirrors,
       );
     }, 60000);
-    if (desktop()) { deferred(() => void runPeriodicPlaylistSyncFallback(() => call<boolean>("playlist_watcher_running"), syncMirrors)); if (view !== "library") void navigate("library", false); }
+    if (desktop()) { if (supports("playlist_watcher_running")) deferred(() => void runPeriodicPlaylistSyncFallback(() => call<boolean>("playlist_watcher_running"), syncMirrors)); if (view !== "library") void navigate("library", false); }
     let unlisten: (() => void) | undefined;
     let unlistenWarning: (() => void) | undefined;
     const refreshOpenSearchSources = () => {
@@ -9409,7 +9447,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       }
     }).catch(() => { /* Older desktop builds do not emit sort-availability-updated. */ });
     const browserTimer = setInterval(() => {
-      if (!desktop()) return;
+      if (!desktop() || !supports("get_browser_status")) return;
       if (showImport) void refreshBrowser().catch((e) => (browserMessage = String(e)));
       else if (showReleaseSetup || (view === "settings" && settingsCategory === "integrations"))
         void call<BrowserStatus>("get_browser_status").then(status => { if (!disposed) browserStatus = status; }).catch(() => {});
@@ -9451,7 +9489,9 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
         // A link passed on the command line (OS URL handler) waits in the
         // backend until this listener exists.
         if (!ready || disposed) return;
-        void call<string | null>("take_launch_spotify_link").then(url => {
+        // Saved radio songs are moved to their catalog recordings in the background (same step on every device).
+        if (supports("migrate_radio_songs")) window.setTimeout(() => { if (!disposed) void call("migrate_radio_songs").catch(() => {}); }, 30_000);
+        if (supports("take_launch_spotify_link")) void call<string | null>("take_launch_spotify_link").then(url => {
           const link = typeof url === "string" ? parseSpotifyLink(url) : null;
           if (link && !disposed) void openSpotifyLink(link);
         }).catch(() => {});
@@ -9959,7 +9999,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       });
       register<unknown>("automation-ui-control", () => setNotice("An agent is controlling the app"));
       register<unknown>("automation-library-changed", () => { void refreshRemotePlaylistBindings(); void call<typeof browserImports>("list_browser_imports").then(value => browserImports = value).catch(() => {}); void refreshFavorites().catch(()=>{}); void runPeriodicPlaylistSyncFallback(() => call<boolean>("playlist_watcher_running"), syncMirrors); requestLocalPrefixRefresh(undefined, true); });
-      deferred(() => void call<{permissions: {control: boolean; manage: boolean; uiControl?: boolean}}>("get_automation_status").then((status) => { if (status?.permissions) automationPermissions = { ...automationPermissions, ...status.permissions }; }).catch(() => {}));
+      deferred(() => void (supports("get_automation_status") ? call<{permissions: {control: boolean; manage: boolean; uiControl?: boolean}}>("get_automation_status").then((status) => { if (status?.permissions) automationPermissions = { ...automationPermissions, ...status.permissions }; }).catch(() => {}) : undefined));
 
       register<{ assetId: string; inputHash?: string; version?: number; status: string; bpm?: number | null; key?: string | null; error?: string; payload?: Record<string, unknown> | null }>("analysis-progress", (status) => {
         analysisStatuses = [...analysisStatuses.filter((item) => item.assetId !== status.assetId), status];
@@ -10702,6 +10742,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
           <span>{notice}</span>
           {#if noticeState.owner === "playbackSkip" && skipNoticeNeedsYtDlp}<button type="button" disabled={ytUpdateBusy} onclick={() => void updateYoutubeSupportAndRetry(retrySkippedTrack)}>{ytUpdateLabel}</button>{/if}
           {#if noticeState.owner === "playbackSkip" && skippedFailureYouTubeQuery}<button type="button" onclick={() => void openRegularYouTubeSearch(skippedFailureYouTubeQuery)}>Choose a source</button>{/if}
+          {#if noticeState.owner === "albumMissing" && albumMissingSearch}<button type="button" onclick={() => void searchInsteadOfAlbum()}>Search instead</button>{/if}
           {#if noticeState.owner === "queueUndo" && queueUndoToken}<button type="button" onclick={() => void undoQueueReplacement()}>Undo</button>{/if}
           {#if noticeState.owner === "playbackSkip" && skippedFailureAnotherSource && !skippedFailureYouTubeQuery}<button type="button" class="choose-another-source" onclick={() => void openRegularYouTubeSearch(skippedFailureAnotherSource)}>Choose another source</button>{/if}
           {#if noticeState.owner === "playbackSkip" && skipNoticePlayAnyway}{@const choice = skipNoticePlayAnyway}<button type="button" disabled={playAnywayBusy} title={playAnywayDescription(choice.offer)} onclick={() => void playAnyway(choice.trackId, choice.offer, true)}>Play anyway</button>{/if}
