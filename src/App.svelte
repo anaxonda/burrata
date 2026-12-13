@@ -231,6 +231,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import DownloadWhereSource from "./DownloadWhereSource.svelte";
   import LinkedMatchPicker from "./LinkedMatchPicker.svelte";
   import DevicesAndSharing from "./DevicesAndSharing.svelte";
+  import InstallApp from "./InstallApp.svelte";
   import { inAndroidApp } from "./lib/android-app";
   import SettingsIcon from "./SettingsIcon.svelte";
   import { FAILED_NOTICE_MS, loadSeenFailures, saveSeenFailures, unseenFailures } from "./lib/failed-download-notice";
@@ -11408,6 +11409,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         <ToolSetup {settings} {dependencies} onChange={(value)=>(settings=value)} onCheck={()=>void refreshToolDependencies()} onSave={()=>void saveSettingsFields(["ytDlpPath","ffmpegPath","ffprobePath","jsRuntimePath"],"Tool paths saved.")} checking={busy>0} />
         {/if}
         {#if connectionsVisited}<div class="settings-connections" hidden={settingsCategory !== "connections"}>
+          {#if capabilities().web}<InstallApp />{/if}
           {#if capabilities().tauri || inAndroidApp() || (capabilities().web && !capabilities().guest)}<DevicesAndSharing />{/if}
           <BrowserConnections {call} onWriteSyncChange={(provider,enabled)=>remotePlaylistWriteSyncEnabled={...remotePlaylistWriteSyncEnabled,[provider]:enabled}} onChanged={() => { void refreshSearchSources(); }} onBrowse={(source)=>void searchProviderPlaylists(source)}
             sidebarPlaylists={sidebarLayout.showAccountPlaylists} onSidebarPlaylistsChange={(value) => void persistSidebar({...sidebarLayout,showAccountPlaylists:value})}>
