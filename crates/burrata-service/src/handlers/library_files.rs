@@ -163,8 +163,23 @@ fn preview_json(preview: &library_files::RelocateAssetsPreview) -> Result<Value,
     Ok(value)
 }
 
-fn root_json(root: &burrata_providers::directory_browser::DirectoryRoot) -> Value {
-    json!({"id": root.id, "name": root.name})
+/// A root as the caller may see it: the desktop app also gets the folder path.
+fn root_json(
+    ctx: &ServiceCtx,
+    root: &burrata_providers::directory_browser::DirectoryRoot,
+) -> Value {
+    root_view(ctx.caller.shows_host_paths(), root)
+}
+
+fn root_view(
+    shows_host_paths: bool,
+    root: &burrata_providers::directory_browser::DirectoryRoot,
+) -> Value {
+    if shows_host_paths {
+        json!({"id": root.id, "name": root.name, "path": root.path})
+    } else {
+        json!({"id": root.id, "name": root.name})
+    }
 }
 
 fn require_root(browser: &DirectoryBrowser, id: &str) -> Result<(), CommandError> {
@@ -524,7 +539,7 @@ pub(super) fn call<'a>(
                 let browser = browser(ctx)?;
                 let roots = blocking(move || browser.roots()).await?;
                 Ok(
-                    json!({"items": roots.iter().map(root_json).collect::<Vec<_>>(), "total": roots.len()}),
+                    json!({"items": roots.iter().map(|root| root_json(ctx, root)).collect::<Vec<_>>(), "total": roots.len()}),
                 )
             }
             "add_directory_root" => {
@@ -544,7 +559,7 @@ pub(super) fn call<'a>(
                 }
                 let _guard = ctx.mutations.lock().await;
                 let root = blocking(move || browser.add_root(&path)).await?;
-                Ok(json!({"root": root_json(&root)}))
+                Ok(json!({"root": root_json(ctx, &root)}))
             }
             "remove_directory_root" => {
                 let root_id = str_arg(&a, "rootId", 300)?;
@@ -767,4 +782,23 @@ fn scan_json(
         value["error"] = json!(safe_message(error));
     }
     Ok(value)
+}
+
+#[cfg(test)]
+mod root_view_tests {
+    use super::*;
+
+    #[test]
+    fn only_the_desktop_app_sees_a_root_path() {
+        let root = burrata_providers::directory_browser::DirectoryRoot {
+            id: "r1".into(),
+            name: "Music".into(),
+            path: "/home/listener/Music".into(),
+        };
+        assert_eq!(
+            root_view(true, &root),
+            json!({"id":"r1","name":"Music","path":"/home/listener/Music"})
+        );
+        assert_eq!(root_view(false, &root), json!({"id":"r1","name":"Music"}));
+    }
 }

@@ -60,6 +60,20 @@ tokio::task_local! {
     pub static CALLER: Device;
 }
 
+/// Carries the calling device into service handlers, which run on the blocking pool.
+pub static CALLER_CONTEXT: burrata_service::handlers::TaskContext =
+    burrata_service::handlers::TaskContext {
+        capture: || {
+            CALLER
+                .try_with(|d| Box::new(d.clone()) as Box<dyn std::any::Any + Send>)
+                .ok()
+        },
+        wrap: |value, work| match value.downcast::<Device>() {
+            Ok(device) => Box::pin(CALLER.scope(*device, work)),
+            Err(_) => work,
+        },
+    };
+
 pub fn is_guest_tool(name: &str) -> bool {
     GUEST_TOOLS.contains(&name)
 }

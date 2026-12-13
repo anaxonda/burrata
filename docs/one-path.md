@@ -9,8 +9,10 @@ Goal: each feature exists once in the shared crates (burrata-service handlers an
 |---|---|
 | UI commands | 407 |
 | Reach a shared tool over HTTP | 315 (pass-through 268, adapted 47) |
-| Desktop command calls the shared service code | 241 of 315 |
-| Desktop command still has its own copy of the logic | 74 of 315 |
+| Desktop command calls the shared service code | 304 of 315 |
+| Desktop command still has its own copy of the logic | 11 of 315 |
+| Own copy, reason recorded below | 8 |
+| Own copy, no reason recorded | 3 |
 | Browser-local or empty result | 13 |
 | Desktop-only by nature | 78 |
 | Open (no shared tool yet) | 1 |
@@ -445,6 +447,10 @@ Decision:
 
 `crates/burrata-service/src/radio_song.rs` resolves an unverified radio song to one confident catalog recording (MusicBrainz first, Deezer as the no-account fallback), links it back to the radio observation, and `migrate_saved` merges existing saved radio songs into their recordings (favorites and playlists kept). The identity policy is unchanged. Songs that match nothing stay as they are; playing one shows the existing failure notice with "Choose a source". Used on like, save, queue and play in every device; the UI also runs `migrate_radio_songs` once, 30 s after start.
 
+## Media servers
+
+`browse_jellyfin`, `refresh_jellyfin`, `browse_subsonic` and `refresh_subsonic` are shared tools; the desktop commands call them (`service_tool`). The server sessions stay in the app behind `ServerLibraryHost` (like the playback guard, a host seam: the session, keyring and streaming leases are app state). Unsaved `jellyfin:`/`subsonic:` ids resolve on demand in `AutomationService::playback_tracks` through `Service::catalog_track`; tests: `server_library::tests` (fake host, arguments and errors), `an_unsaved_jellyfin_id_resolves_from_the_server_then_the_cache` (mock Jellyfin server: server first, then cache, foreign account/protocol refused).
+
 ## Dual-path harness (one source for both sides)
 
 `crates/burrata-service/data/ui-requests.json` holds the four track kinds (library, catalog-only, radio song, local file) and the UI arguments for each migrated command. `src/lib/dual-path.ts` and `dual-path.test.ts` read it: the web mapping must send each request unchanged to the right tool with no descriptor lost (`compareFlow`, `descriptorLoss`). `crates/burrata-daemon/tests/one_path.rs` reads the same file and sends each request through HTTP (nulls dropped) and through the in-process call the desktop makes (typed arguments serialised again) on two identical stores, and requires the same answer. Add a command by adding one entry to the JSON. Mapping shape `result` means arguments pass through and only the result is unwrapped.
@@ -469,3 +475,57 @@ The shared tools strip host paths unless the caller is the desktop app (`Service
 ### Playback-bound commands and the local playback guard
 
 `LocalPlaybackGuard` (set only on the desktop app's in-process context) holds the checks that tie a call to the app's live playback: the lyrics snapshot and detection-claim authorization, the playing detection key (source generation and seek serial map to the same trackId-keyed key every caller uses, re-checked after the read or write), the streamed-media track lookup and the web-view stream candidate. The lyrics, detection, streamed-media analysis, selected-analysis and apply commands call the shared tools. `identify_playing_track` and `detect_playing_track_segment` call the shared tools when the engine plays; the web-view capture branch stays on the desktop because it records audio inside the app window.
+
+### Own-copy rows and why
+
+Every command whose desktop body does not call the shared service code has a reason here (the Status table counts the rows without one). Only DIALOG, WEBVIEW and STATE (window or OS state) are permanent. DIFF rows need a decision. WRAP, EMIT and PATH are not accepted reasons: those commands call the tool (EMIT: then emit the desktop event from the wrapper; PATH: the tool is caller-aware, so the desktop keeps paths).
+
+<!-- own-copy-reasons:begin -->
+| Command | Code | Reason |
+|---|---|---|
+| `create_backup` | DIALOG | Opens a native save dialog to choose the file, then runs the shared backup |
+| `create_share_invite` | STATE | Manages this desktop app's own network-share server (settings window state); the web client is served by that server |
+| `get_managed_provider_session_status` | STATE | Also records the observed provider session into the app's playback state |
+| `get_network_share` | STATE | Reads this desktop app's own network-share server state; the web client is served by that server |
+| `get_release_setup` | STATE | Needs the desktop app handle to find the bundled tools |
+| `youtube_support_check` | STATE | Desktop-owned yt-dlp manager; emits its state event to the window |
+| `youtube_support_set_auto_update` | STATE | Desktop-owned yt-dlp manager; the tool strips the status path the desktop shows |
+| `youtube_support_update` | STATE | Desktop-owned yt-dlp manager; streams update progress events to the window |
+<!-- own-copy-reasons:end -->
+
+## DIFF rows resolved (enqueue_download, list_tracks_page, poll_radio_station)
+
+- `enqueue_download`: the desktop command now calls the shared `enqueue_download` tool with the app's `{request}` form and returns its `job`; the tool's destination, release-group and track-number steps run for every client.
+- `list_tracks_page`: the desktop command calls `ui_list_tracks_page` (debug-only paint delay stays in the wrapper). The tool asks the host to run the sort-availability backfill through `LibraryBackfillHost` when the sort state is pending, as the desktop copy did.
+- `poll_radio_station`: the tool re-checks playback before and after the poll (native engine snapshot; the app's webview player through `LocalPlaybackGuard::playback_tracking_snapshot`), refuses a poll that overlapped a playback change, and reconciles the played-radio metadata. The desktop command calls it.
+
+## Media-server connection tools
+
+`get_*_status`, `connect_*`, `disconnect_*`, `set_*_preferences` and `get_*_track_artwork` for `jellyfin` and `subsonic` are shared tools over `ServerLibraryHost` (the desktop commands call them). Status and artwork are read tools denied to party guests; connect/disconnect/preferences are manage tools (the password is write-only). `seed_subsonic` (native file dialog / Strawberry import) stays desktop-only.
+
+## Media-server sessions live in the shared crate
+
+The Subsonic/Navidrome and Jellyfin session service (sign-in, catalog refresh, browse, audio leases, the loopback audio relay, device-sync sign-ins) moved from `src-tauri/src/subsonic.rs` to `crates/burrata-service/src/media_server.rs`; the desktop and the daemon run the same code. Passwords go through `ServerSecrets`: the desktop passes `KeyringSecrets` (the legacy `org.burrata.discovery.*` keyring entries, unchanged), the daemon passes `StoreSecrets` over its credential store (OS keyring, the encrypted file store or an injected Keystore store). The daemon builds both services by default, registers them with the acquisition manager (so playback resolves their tracks), mounts their relay routes on the loopback listener, gives device sync the sign-ins, and hands the tools `MediaServers` as the `ServerLibraryHost`. A host can still inject its own through `DaemonConfig.server_library`. Tests: the moved service tests (including the mock Jellyfin refresh/play flow and the unsaved-id resolution) run in burrata-service; `media_server_tools.rs` covers the daemon default and the fake host. The desktop-only part left in src-tauri is `KeyringSecrets`, the Strawberry file dialog (`seed_subsonic`) and the cover-art cache (`cache_server_track_artwork`; its end-to-end assertion was dropped from the moved Jellyfin test because it needs the app context).
+
+## Blocking work and the async workers
+
+Handlers read SQLite and the filesystem inline, and a daemon on a small runtime (Android runs two workers) stops
+accepting connections while a worker is blocked in a big query. Policy:
+
+- `handlers::call` (the one entry for every migrated tool, desktop and daemon) runs the whole handler on a
+  blocking-pool thread and drives its awaits there (`Handle::block_on`). Network and timer waits inside the handler
+  are still driven by the runtime. No per-handler routing is needed, so a new handler cannot forget it.
+- Code that is not a handler and does store work in an async fn (the device sync exchange, the daemon's stream and
+  artwork routes) uses `spawn_blocking` / `on_store` itself. Threshold: anything that scans or pages a table,
+  writes a batch, or touches a file larger than a few KB. A single-row read or settings read in such code may stay
+  inline.
+- The daemon's own token store is an in-memory map with a small file write; it stays inline.
+- Task-locals do not cross to the blocking thread, so `handlers::call` carries the device-sync caller itself and a host registers its own with `handlers::register_task_context` (the daemon registers the party caller).
+- Test: `a_two_worker_daemon_accepts_new_connections_during_a_large_sync` (crates/burrata-daemon/tests/device_sync.rs)
+  runs a 4,800 entry sync with two clients listing the whole library, searching and estimating a backup, and
+  requires fresh TLS connections to be answered in under 2 s.
+
+First sync: the exchange runs in batches of 500, each its own call (so the per-call timeout applies to a batch, not
+the whole sync; the sync's own client allows a batch 5 minutes, since a batch can queue behind the peer's other exchange) and each batch's progress is saved. Confirming a new link waits up to 20 s for the first sync, then
+returns `syncing: true` and the background loop carries on at once. The status carries `syncing` per peer
+(`received`, `sent`, `rounds`), and the device sync settings show it ("Syncing: 1,500 received, 500 sent").

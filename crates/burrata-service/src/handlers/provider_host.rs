@@ -176,11 +176,13 @@ pub(super) fn call<'a>(
                     .apply_review(&str_arg(&a, "assetId", 300)?, &fields)
                     .await
                     .map_err(CommandError::failed)?;
-                if let Some(obj) = value.as_object_mut() {
-                    obj.remove("path");
-                    if let Some(track) = obj.get_mut("track").and_then(Value::as_object_mut) {
-                        track.remove("localPath");
-                        strip_file_fields(&mut track["provenance"]);
+                if !ctx.caller.shows_host_paths() {
+                    if let Some(obj) = value.as_object_mut() {
+                        obj.remove("path");
+                        if let Some(track) = obj.get_mut("track").and_then(Value::as_object_mut) {
+                            track.remove("localPath");
+                            strip_file_fields(&mut track["provenance"]);
+                        }
                     }
                 }
                 value

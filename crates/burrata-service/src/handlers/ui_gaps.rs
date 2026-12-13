@@ -104,7 +104,9 @@ pub(super) fn call<'a>(
 ) -> BoxFuture<'a, Result<Value, CommandError>> {
     Box::pin(async move {
         let mut result = run(ctx, name, a).await?;
-        strip_native_playback_fields(&mut result);
+        if !ctx.caller.shows_host_paths() {
+            strip_native_playback_fields(&mut result);
+        }
         Ok(result)
     })
 }
@@ -244,8 +246,16 @@ async fn run(ctx: &ServiceCtx, name: &str, a: Value) -> Result<Value, CommandErr
                 .map_err(failed)?))
         }
         "prepare_search_result_sources" => {
-            let ids = string_array(&a, "trackIds", MAX_ROWS)?;
-            let tracks = saved_tracks(ctx, &ids)?;
+            // The app names the search rows it shows; a client may name saved tracks by id instead.
+            let tracks: Vec<Track> = if a.get("tracks").is_some_and(|v| !v.is_null()) {
+                let rows: Vec<Track> = decode(&a, "tracks")?;
+                if rows.len() > 200 {
+                    return Err(invalid("Too many search results to prepare"));
+                }
+                rows
+            } else {
+                saved_tracks(ctx, &string_array(&a, "trackIds", MAX_ROWS)?)?
+            };
             let queued = burrata_providers::search_result_preparation::schedule(
                 ctx.acquisition.clone(),
                 tracks,
@@ -417,20 +427,43 @@ async fn run(ctx: &ServiceCtx, name: &str, a: Value) -> Result<Value, CommandErr
                 .map_err(failed)?
                 .and_then(|v| v.as_bool())
                 .unwrap_or(true);
-            let metadata = burrata_providers::radio::poll_radio_station(
-                station_id,
+            // Playback must not change while the station is read: a native engine, or the
+            // app's webview player (through the guard), is checked before and after.
+            let tracked = |ctx: &ServiceCtx| -> Option<(Value, &'static str)> {
+                match ctx.playback.as_ref().filter(|p| p.native_enabled()) {
+                    Some(playback) => Some((playback.snapshot(), "generation")),
+                    None => ctx
+                        .local_guard
+                        .as_ref()
+                        .map(|guard| (guard.playback_tracking_snapshot(), "sourceGeneration")),
+                }
+            };
+            let before = tracked(ctx);
+            let mut metadata = burrata_providers::radio::poll_radio_station(
+                station_id.clone(),
                 recognize && enabled,
                 &ctx.store,
             )
             .await
             .map_err(failed)?;
+            if let (Some((before, field)), Some((after, _))) = (before, tracked(ctx)) {
+                reconcile_poll(&station_id, &before, &after, field, &mut metadata)?;
+            }
             Ok(json!(metadata))
         }
         "identify_radio_station" => {
             let station_id = str_arg(&a, "stationId", 120)?;
-            let metadata = burrata_providers::radio::identify_radio_station(station_id, &ctx.store)
-                .await
-                .map_err(failed)?;
+            let capture_id = optional_str_arg(&a, "captureId", 120)?;
+            // A host that plays through the engine listens to its own decoded audio; others fetch the stream.
+            let metadata = match ctx.playback.as_ref().filter(|p| p.native_enabled()) {
+                Some(playback) => playback
+                    .identify_radio_for(&station_id, capture_id)
+                    .await
+                    .map_err(failed)?,
+                None => burrata_providers::radio::identify_radio_station(station_id, &ctx.store)
+                    .await
+                    .map_err(failed)?,
+            };
             Ok(json!(metadata))
         }
         "load_youtube_transcript" => {
@@ -777,4 +810,74 @@ fn autotag(ctx: &ServiceCtx) -> Result<Arc<dyn crate::AutoTagHost>, CommandError
     ctx.autotag
         .clone()
         .ok_or_else(|| CommandError::failed("Autotag manager is not configured"))
+}
+
+/// A station poll must not overlap a playback change; when the station is what plays, the
+/// played-radio metadata is reconciled against the generation it was read for.
+fn reconcile_poll(
+    station_id: &str,
+    before: &Value,
+    after: &Value,
+    field: &str,
+    metadata: &mut burrata_providers::radio::RadioMetadata,
+) -> Result<(), CommandError> {
+    if before[field] != after[field] || before["sessionId"] != after["sessionId"] {
+        return Err(failed("Playback changed during station metadata lookup"));
+    }
+    let active = after["trackId"]
+        .as_str()
+        .or_else(|| after["track"]["id"].as_str());
+    if active == Some(format!("radio:{station_id}").as_str()) {
+        if let Some(generation) = after[field].as_u64() {
+            metadata.now_playing = burrata_providers::radio::reconcile_played_radio_metadata(
+                station_id,
+                generation,
+                metadata.now_playing.take(),
+            );
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod poll_race_tests {
+    use super::*;
+
+    fn meta() -> burrata_providers::radio::RadioMetadata {
+        burrata_providers::radio::RadioMetadata {
+            station_read_failed: false,
+            station_id: "r1".into(),
+            now_playing: None,
+            seconds_remaining: None,
+            history: Vec::new(),
+            history_available: false,
+            note: String::new(),
+        }
+    }
+
+    #[test]
+    fn a_poll_that_overlapped_a_source_change_is_refused() {
+        let before = json!({"sourceGeneration": 4, "sessionId": "s", "trackId": "radio:r1"});
+        let after = json!({"sourceGeneration": 5, "sessionId": "s", "trackId": "radio:r1"});
+        let error = reconcile_poll("r1", &before, &after, "sourceGeneration", &mut meta())
+            .expect_err("generation changed");
+        assert!(error.message.contains("Playback changed"));
+        let other_session = json!({"sourceGeneration": 4, "sessionId": "t", "trackId": "radio:r1"});
+        assert!(reconcile_poll(
+            "r1",
+            &before,
+            &other_session,
+            "sourceGeneration",
+            &mut meta()
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn an_unchanged_playback_passes_for_the_native_and_webview_fields() {
+        let native = json!({"generation": 2, "sessionId": "s", "trackId": "radio:r1"});
+        assert!(reconcile_poll("r1", &native, &native, "generation", &mut meta()).is_ok());
+        let webview = json!({"sourceGeneration": 9, "sessionId": "s", "track": {"id": "other"}});
+        assert!(reconcile_poll("r1", &webview, &webview, "sourceGeneration", &mut meta()).is_ok());
+    }
 }

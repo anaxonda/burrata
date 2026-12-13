@@ -1,12 +1,4 @@
 //! Burrata's read-only, account-scoped OpenSubsonic library and audio bridge.
-use crate::{
-    models::{Settings, Track},
-    native_output::{AudioSource, AudioSourceDecodePolicy, AudioSourceDecoderHint},
-    playback_sources::{ResolvedSource, ResolvedSourceOrigin},
-    storage::Store,
-    subsonic_cache,
-    subsonic_client::{canonical_endpoint, canonical_username, Client, Song},
-};
 use axum::{
     body::Body,
     extract::{Path as AxumPath, State},
@@ -18,6 +10,13 @@ use base64::{
     engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
     Engine as _,
 };
+use burrata_core::models::{Settings, Track};
+use burrata_engine::native_output::{AudioSource, AudioSourceDecodePolicy, AudioSourceDecoderHint};
+use burrata_providers::connections::CredentialStore;
+use burrata_providers::playback_sources::{ResolvedSource, ResolvedSourceOrigin};
+use burrata_providers::subsonic_client::{canonical_endpoint, canonical_username, Client, Song};
+use burrata_providers::{jellyfin_client, subsonic_cache, subsonic_login};
+use burrata_store::storage::Store;
 use futures_util::{stream, StreamExt, TryStreamExt};
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -33,6 +32,52 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// Where the sign-in passwords live. The desktop keeps its OS keyring entries (service and key
+/// are the legacy names); everything else adapts a [`CredentialStore`] with [`StoreSecrets`].
+pub trait ServerSecrets: Send + Sync {
+    /// `Ok(None)` only when there is really no entry.
+    fn get(&self, service: &str, key: &str) -> Result<Option<String>, String>;
+    fn set(&self, service: &str, key: &str, secret: &str) -> Result<(), String>;
+    /// Removing a missing entry is not an error.
+    fn delete(&self, service: &str, key: &str) -> Result<(), String>;
+}
+
+/// A [`CredentialStore`] (the daemon's encrypted file store, a Keystore store) as server secrets.
+pub struct StoreSecrets(pub Arc<dyn CredentialStore>);
+
+impl ServerSecrets for StoreSecrets {
+    fn get(&self, service: &str, key: &str) -> Result<Option<String>, String> {
+        self.0.get(&format!("{service}:{key}"))
+    }
+    fn set(&self, service: &str, key: &str, secret: &str) -> Result<(), String> {
+        self.0.set(&format!("{service}:{key}"), secret)
+    }
+    fn delete(&self, service: &str, key: &str) -> Result<(), String> {
+        self.0.delete(&format!("{service}:{key}"))
+    }
+}
+
+/// Passwords kept in memory for this run only (tests; a host with no credential store).
+#[derive(Default)]
+pub struct MemoryServerSecrets(Mutex<HashMap<String, String>>);
+
+impl ServerSecrets for MemoryServerSecrets {
+    fn get(&self, service: &str, key: &str) -> Result<Option<String>, String> {
+        let map = self.0.lock().map_err(|_| "credential store poisoned")?;
+        Ok(map.get(&format!("{service}:{key}")).cloned())
+    }
+    fn set(&self, service: &str, key: &str, secret: &str) -> Result<(), String> {
+        let mut map = self.0.lock().map_err(|_| "credential store poisoned")?;
+        map.insert(format!("{service}:{key}"), secret.to_owned());
+        Ok(())
+    }
+    fn delete(&self, service: &str, key: &str) -> Result<(), String> {
+        let mut map = self.0.lock().map_err(|_| "credential store poisoned")?;
+        map.remove(&format!("{service}:{key}"));
+        Ok(())
+    }
+}
+
 const PREF: &str = "subsonic.connection.v1";
 const KEYRING_SERVICE: &str = "org.burrata.discovery.subsonic";
 const ALBUM_PAGE: usize = 250;
@@ -47,7 +92,7 @@ const MAX_LIVE_LEASES: usize = 512;
 const LEASE_GRACE: Duration = Duration::from_secs(10 * 60);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Protocol {
+pub enum Protocol {
     Subsonic,
     Jellyfin,
 }
@@ -88,7 +133,7 @@ impl Protocol {
 #[derive(Clone)]
 enum ServerClient {
     Subsonic(Client),
-    Jellyfin(crate::jellyfin_client::Client),
+    Jellyfin(jellyfin_client::Client),
 }
 
 impl ServerClient {
@@ -103,7 +148,7 @@ impl ServerClient {
             Protocol::Subsonic => Client::connect(endpoint, username, password)
                 .await
                 .map(Self::Subsonic),
-            Protocol::Jellyfin => crate::jellyfin_client::Client::connect_with_device_id(
+            Protocol::Jellyfin => jellyfin_client::Client::connect_with_device_id(
                 endpoint,
                 username,
                 password,
@@ -188,13 +233,13 @@ fn read_configuration(store: &Store, protocol: Protocol) -> Result<Option<Config
         .transpose()
 }
 
-pub(crate) fn suppress_automatic_login(store: &Store) -> Result<(), String> {
+pub fn suppress_automatic_login(store: &Store) -> Result<(), String> {
     store.set_json_preference(PREF, &serde_json::Value::Null)
 }
 
 /// Library restores retain the existing device connection. The backup itself
 /// contains only saved track references and never carries a connection.
-pub(crate) fn preserve_current_connection(current: &Store, staged: &Store) -> Result<(), String> {
+pub fn preserve_current_connection(current: &Store, staged: &Store) -> Result<(), String> {
     for protocol in [Protocol::Subsonic, Protocol::Jellyfin] {
         if current
             .get_json_preference(protocol.preference())?
@@ -211,7 +256,7 @@ pub(crate) fn preserve_current_connection(current: &Store, staged: &Store) -> Re
 
 #[derive(Default, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct Status {
+pub struct Status {
     endpoint: Option<String>,
     username: Option<String>,
     visible: bool,
@@ -226,7 +271,7 @@ pub(crate) struct Status {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct Page {
+pub struct Page {
     tracks: Vec<Track>,
     total: usize,
     snapshot_id: Option<String>,
@@ -234,7 +279,7 @@ pub(crate) struct Page {
 
 #[derive(Deserialize)]
 #[serde(tag = "kind", content = "trackId", rename_all = "camelCase")]
-pub(crate) enum BrowseScope {
+pub enum BrowseScope {
     Artist(String),
     Album(String),
 }
@@ -321,8 +366,9 @@ fn admit_lease(
     Ok(())
 }
 
-pub(crate) struct Service {
+pub struct Service {
     store: Arc<Store>,
+    secrets: Arc<dyn ServerSecrets>,
     protocol: Protocol,
     cache_path: PathBuf,
     profile: String,
@@ -335,13 +381,23 @@ pub(crate) struct Service {
 }
 
 impl Service {
-    pub(crate) fn new(store: Arc<Store>, profile_dir: &Path) -> Arc<Self> {
-        Self::new_for(store, profile_dir, Protocol::Subsonic)
+    pub fn new(
+        store: Arc<Store>,
+        profile_dir: &Path,
+        secrets: Arc<dyn ServerSecrets>,
+    ) -> Arc<Self> {
+        Self::new_for(store, profile_dir, Protocol::Subsonic, secrets)
     }
 
-    pub(crate) fn new_for(store: Arc<Store>, profile_dir: &Path, protocol: Protocol) -> Arc<Self> {
+    pub fn new_for(
+        store: Arc<Store>,
+        profile_dir: &Path,
+        protocol: Protocol,
+        secrets: Arc<dyn ServerSecrets>,
+    ) -> Arc<Self> {
         Arc::new(Self {
             store,
+            secrets,
             protocol,
             cache_path: profile_dir.join(protocol.provider()).join("catalog.sqlite"),
             profile: profile_scope(profile_dir),
@@ -354,7 +410,7 @@ impl Service {
         })
     }
 
-    pub(crate) fn router(self: &Arc<Self>) -> Router {
+    pub fn router(self: &Arc<Self>) -> Router {
         Router::new()
             .route(
                 &format!("/{}/{{token}}", self.protocol.bridge_route()),
@@ -363,7 +419,7 @@ impl Service {
             .with_state(self.clone())
     }
 
-    pub(crate) fn set_base_url(&self, url: String) {
+    pub fn set_base_url(&self, url: String) {
         let _ = self.bridge_base.set(url.trim_end_matches('/').to_owned());
     }
 
@@ -420,12 +476,15 @@ impl Service {
         }
         let key = self.keyring_id(&account);
         let protocol = self.protocol;
+        let secrets = self.secrets.clone();
         let password = tokio::task::spawn_blocking(move || {
-            crate::subsonic::os_keyring_entry(protocol.keyring_service(), &key)
-                .and_then(|entry| entry.get_password())
-                .map_err(|_| {
+            secrets
+                .get(protocol.keyring_service(), &key)
+                .ok()
+                .flatten()
+                .ok_or_else(|| {
                     format!(
-                        "{} password unavailable in the system keyring",
+                        "{} password unavailable in the credential store",
                         protocol.label()
                     )
                 })
@@ -461,7 +520,7 @@ impl Service {
         }
     }
 
-    pub(crate) async fn status_with_existing_login(self: &Arc<Self>) -> Result<Status, String> {
+    pub async fn status_with_existing_login(self: &Arc<Self>) -> Result<Status, String> {
         // A saved connection or explicit disconnect (JSON null) always wins.
         if self.protocol == Protocol::Jellyfin
             || self
@@ -482,7 +541,7 @@ impl Service {
             }
             return Ok(status);
         }
-        let Some(login) = crate::subsonic_login::discover_strawberry().await else {
+        let Some(login) = subsonic_login::discover_strawberry().await else {
             return self.status();
         };
         let _update = self.updates.lock().await;
@@ -511,7 +570,7 @@ impl Service {
         }
     }
 
-    pub(crate) async fn connect(
+    pub async fn connect(
         self: &Arc<Self>,
         endpoint: &str,
         username: &str,
@@ -560,18 +619,19 @@ impl Service {
         // A usable cache is required before persisting a connection or password.
         self.cache()?;
         let key = self.keyring_id(&account);
+        let secrets = self.secrets.clone();
         tokio::task::spawn_blocking(move || {
-            crate::subsonic::os_keyring_entry(protocol.keyring_service(), &key)
-                .and_then(|entry| entry.set_password(&password))
+            secrets
+                .set(protocol.keyring_service(), &key, &password)
                 .map_err(|_| {
                     format!(
-                        "Could not save the {} password in the system keyring",
+                        "Could not save the {} password in the credential store",
                         protocol.label()
                     )
                 })
         })
         .await
-        .map_err(|_| format!("Could not open the {} keyring", protocol.label()))??;
+        .map_err(|_| format!("Could not open the {} credential store", protocol.label()))??;
         if let Err(error) = self.store.save_server_library_connection(
             protocol.provider(),
             protocol.preference(),
@@ -583,7 +643,7 @@ impl Service {
                 .as_ref()
                 .is_none_or(|previous| previous.account() != account)
             {
-                remove_password(protocol, self.keyring_id(&account)).await;
+                remove_password(&self.secrets, protocol, self.keyring_id(&account)).await;
             }
             return Err(error);
         }
@@ -593,24 +653,28 @@ impl Service {
         let mut status = self.status()?;
         status.refresh_after_login = status.track_count == 0;
         if let Some(previous) = previous.filter(|previous| previous.account() != account) {
-            status.warning = remove_password(protocol, self.keyring_id(&previous.account())).await;
+            status.warning = remove_password(
+                &self.secrets,
+                protocol,
+                self.keyring_id(&previous.account()),
+            )
+            .await;
         }
         Ok(status)
     }
 
     /// The saved sign-in for device sync: server, user and password, read from
     /// the system keyring. The password is never logged or shown.
-    pub(crate) fn sync_export(
-        &self,
-    ) -> Option<burrata_service::device_sync::connections::ConnItem> {
+    pub fn sync_export(&self) -> Option<crate::device_sync::connections::ConnItem> {
         let config = self.configuration().ok()??;
-        let password = crate::subsonic::os_keyring_entry(
-            self.protocol.keyring_service(),
-            &self.keyring_id(&config.account()),
-        )
-        .and_then(|entry| entry.get_password())
-        .ok()?;
-        Some(burrata_service::device_sync::connections::ConnItem {
+        let password = self
+            .secrets
+            .get(
+                self.protocol.keyring_service(),
+                &self.keyring_id(&config.account()),
+            )
+            .ok()??;
+        Some(crate::device_sync::connections::ConnItem {
             provider: match self.protocol {
                 Protocol::Subsonic => "navidrome",
                 Protocol::Jellyfin => "jellyfin",
@@ -625,14 +689,14 @@ impl Service {
         })
     }
 
-    pub(crate) fn sync_has(&self) -> bool {
+    pub fn sync_has(&self) -> bool {
         self.configuration().ok().flatten().is_some()
     }
 
     /// Sign in with a synced item on this device (checks the server first).
-    pub(crate) async fn sync_store(
+    pub async fn sync_store(
         self: &Arc<Self>,
-        item: burrata_service::device_sync::connections::ConnItem,
+        item: crate::device_sync::connections::ConnItem,
     ) -> Result<(), String> {
         let endpoint = item.settings["endpoint"].as_str().ok_or("missing server")?;
         let username = item.settings["username"].as_str().ok_or("missing user")?;
@@ -641,7 +705,7 @@ impl Service {
             .map(|_| ())
     }
 
-    pub(crate) async fn disconnect(&self) -> Result<Status, String> {
+    pub async fn disconnect(&self) -> Result<Status, String> {
         let _update = self.updates.lock().await;
         if let Some(config) = self.configuration()? {
             self.store.save_server_library_connection(
@@ -655,7 +719,7 @@ impl Service {
             self.clear_leases();
             let key = self.keyring_id(&config.account());
             return Ok(Status {
-                warning: remove_password(self.protocol, key).await,
+                warning: remove_password(&self.secrets, self.protocol, key).await,
                 ..Status::default()
             });
         }
@@ -668,7 +732,7 @@ impl Service {
         }
     }
 
-    pub(crate) async fn preferences(
+    pub async fn preferences(
         self: &Arc<Self>,
         visible: bool,
         allow_fallback: bool,
@@ -739,7 +803,7 @@ impl Service {
         })?
     }
 
-    pub(crate) fn status(&self) -> Result<Status, String> {
+    pub fn status(&self) -> Result<Status, String> {
         let Some(config) = self.configuration()? else {
             return Ok(Status::default());
         };
@@ -765,7 +829,7 @@ impl Service {
         })
     }
 
-    pub(crate) fn page(
+    pub fn page(
         &self,
         query: &str,
         offset: usize,
@@ -838,7 +902,7 @@ impl Service {
         })
     }
 
-    pub(crate) async fn track_artwork(&self, track_id: &str) -> Result<Option<String>, String> {
+    pub async fn track_artwork(&self, track_id: &str) -> Result<Option<String>, String> {
         let Some((account, id)) = track_id
             .strip_prefix(&format!("{}:", self.protocol.provider()))
             .and_then(reference_id)
@@ -897,7 +961,7 @@ impl Service {
         )))
     }
 
-    pub(crate) async fn refresh(self: &Arc<Self>) -> Result<Status, String> {
+    pub async fn refresh(self: &Arc<Self>) -> Result<Status, String> {
         let _update = self
             .updates
             .try_lock()
@@ -1010,7 +1074,7 @@ impl Service {
         Ok(songs)
     }
 
-    pub(crate) async fn import_strawberry(
+    pub async fn import_strawberry(
         self: &Arc<Self>,
         path: Option<PathBuf>,
     ) -> Result<Status, String> {
@@ -1076,7 +1140,40 @@ impl Service {
         }
     }
 
-    pub(crate) fn fallback_track(&self, track: &Track) -> Option<Track> {
+    /// The catalog track for a `<provider>:<account>.<id>` this app has not saved: from the
+    /// cached snapshot, else read from the server. `None` when the id is not this connection's.
+    pub async fn catalog_track(self: &Arc<Self>, id: &str) -> Result<Option<Track>, String> {
+        let Some((account, item)) = id
+            .strip_prefix(&format!("{}:", self.protocol.provider()))
+            .and_then(reference_id)
+        else {
+            return Ok(None);
+        };
+        let Some(config) = self
+            .configuration()?
+            .filter(|config| config.account() == account)
+        else {
+            return Ok(None);
+        };
+        let provider = self.protocol.provider();
+        if let Some(song) =
+            self.with_cache(|conn| subsonic_cache::catalog_song(conn, account, &item))?
+        {
+            return Ok(Some(server_track(provider, account, &song)));
+        }
+        let client = self.client(&config).await?;
+        self.check_current_account(account)?;
+        let song = client.song(&item).await?;
+        if song.id != item {
+            return Err(format!(
+                "The server did not return the requested {} song",
+                self.protocol.label()
+            ));
+        }
+        Ok(Some(server_track(provider, account, &song)))
+    }
+
+    pub fn fallback_track(&self, track: &Track) -> Option<Track> {
         let (account, id) = server_track_reference(self.protocol.provider(), track)?;
         let config = self.configuration().ok()??;
         if !config.allow_fallback
@@ -1101,7 +1198,7 @@ impl Service {
             .then_some(cached)
     }
 
-    pub(crate) async fn resolve(
+    pub async fn resolve(
         &self,
         track: &Track,
         settings: &Settings,
@@ -1178,7 +1275,7 @@ impl Service {
             origin: ResolvedSourceOrigin::MediaServer,
             source: AudioSource {
                 input: format!("{base}/{}/{token}", self.protocol.bridge_route()),
-                ffmpeg: crate::tools::executable(&settings.ffmpeg_path, "ffmpeg"),
+                ffmpeg: burrata_providers::tools::executable(&settings.ffmpeg_path, "ffmpeg"),
                 headers: Vec::new(),
                 decoder_hint: Some(AudioSourceDecoderHint {
                     mime_type: mime,
@@ -1221,28 +1318,42 @@ fn profile_scope(profile_dir: &Path) -> String {
     scope_hash(b"profile", profile_dir.as_os_str().as_encoded_bytes())
 }
 
-fn delete_password(protocol: Protocol, key: &str) -> Option<String> {
-    match crate::subsonic::os_keyring_entry(protocol.keyring_service(), key)
-        .and_then(|entry| entry.delete_credential())
-    {
-        Ok(()) | Err(keyring::Error::NoEntry) => None,
+fn delete_password(secrets: &dyn ServerSecrets, protocol: Protocol, key: &str) -> Option<String> {
+    match secrets.delete(protocol.keyring_service(), key) {
+        Ok(()) => None,
         Err(_) => Some(format!(
-            "The system keyring could not remove the previous {} password.",
+            "The credential store could not remove the previous {} password.",
             protocol.label()
         )),
     }
 }
 
-async fn remove_password(protocol: Protocol, key: String) -> Option<String> {
-    tokio::task::spawn_blocking(move || delete_password(protocol, &key))
+async fn remove_password(
+    secrets: &Arc<dyn ServerSecrets>,
+    protocol: Protocol,
+    key: String,
+) -> Option<String> {
+    let secrets = secrets.clone();
+    tokio::task::spawn_blocking(move || delete_password(secrets.as_ref(), protocol, &key))
         .await
-        .unwrap_or_else(|_| Some(format!("Could not open the {} keyring.", protocol.label())))
+        .unwrap_or_else(|_| {
+            Some(format!(
+                "Could not open the {} credential store.",
+                protocol.label()
+            ))
+        })
 }
 
-pub(crate) fn reset_profile_credentials(profile_dir: &Path, quarantine: &Path) -> Vec<String> {
+pub fn reset_profile_credentials(
+    profile_dir: &Path,
+    quarantine: &Path,
+    secrets: &dyn ServerSecrets,
+) -> Vec<String> {
     [Protocol::Subsonic, Protocol::Jellyfin]
         .into_iter()
-        .filter_map(|protocol| reset_connection_credentials(profile_dir, quarantine, protocol))
+        .filter_map(|protocol| {
+            reset_connection_credentials(profile_dir, quarantine, protocol, secrets)
+        })
         .collect()
 }
 
@@ -1250,6 +1361,7 @@ fn reset_connection_credentials(
     profile_dir: &Path,
     quarantine: &Path,
     protocol: Protocol,
+    secrets: &dyn ServerSecrets,
 ) -> Option<String> {
     let database = quarantine.join("burrata.sqlite");
     if !database.is_file() {
@@ -1286,6 +1398,7 @@ fn reset_connection_credentials(
         },
     };
     delete_password(
+        secrets,
         protocol,
         &format!("{}-{}", profile_scope(profile_dir), config.account()),
     )
@@ -1387,7 +1500,7 @@ fn seed_identity_agrees(expected: &Song, found: &Song) -> bool {
         }
 }
 
-pub(crate) use burrata_providers::resolved_source::verified_alternate;
+pub use burrata_providers::resolved_source::verified_alternate;
 
 fn empty(status: StatusCode) -> Response<Body> {
     let mut response = Response::new(Body::empty());
@@ -1396,7 +1509,7 @@ fn empty(status: StatusCode) -> Response<Body> {
 }
 
 impl Service {
-    pub(crate) async fn open_resolved_lease(
+    pub async fn open_resolved_lease(
         &self,
         input: &str,
         range: Option<&str>,
@@ -1416,10 +1529,7 @@ impl Service {
     }
 
     /// Pin the lease behind `input` for as long as the guard lives.
-    pub(crate) fn pin_resolved_lease(
-        &self,
-        input: &str,
-    ) -> Option<Box<dyn std::any::Any + Send + Sync>> {
+    pub fn pin_resolved_lease(&self, input: &str) -> Option<Box<dyn std::any::Any + Send + Sync>> {
         let base = self.bridge_base.get()?;
         let prefix = format!("{base}/{}/", self.protocol.bridge_route());
         let token = input.strip_prefix(&prefix)?;
@@ -1536,7 +1646,7 @@ async fn audio(
 }
 
 #[cfg(test)]
-#[path = "subsonic_jellyfin_tests.rs"]
+#[path = "media_server_tests.rs"]
 mod jellyfin_tests;
 
 #[cfg(test)]
@@ -1664,8 +1774,10 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let dir = tempfile::tempdir().unwrap();
-        let store =
-            Arc::new(crate::storage_open::open_store(&dir.path().join("library.sqlite")).unwrap());
+        let store = Arc::new(
+            burrata_providers::test_support::open_store(&dir.path().join("library.sqlite"))
+                .unwrap(),
+        );
         for (protocol, host) in [
             (Protocol::Subsonic, "localhost"),
             (Protocol::Jellyfin, "127.0.0.1"),
@@ -1693,7 +1805,12 @@ mod tests {
             store
                 .set_json_preference(protocol.preference(), &json!(config))
                 .unwrap();
-            let service = Service::new_for(store.clone(), dir.path(), protocol);
+            let service = Service::new_for(
+                store.clone(),
+                dir.path(),
+                protocol,
+                Arc::new(MemoryServerSecrets::default()),
+            );
             service.set_base_url("http://127.0.0.1:1".into());
             let account = config.account();
             *service.configured_client.lock().await = Some((account.clone(), client));
@@ -1817,8 +1934,10 @@ mod tests {
         let endpoint = format!("http://{}", listener.local_addr().unwrap());
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let dir = tempfile::tempdir().unwrap();
-        let store =
-            Arc::new(crate::storage_open::open_store(&dir.path().join("library.sqlite")).unwrap());
+        let store = Arc::new(
+            burrata_providers::test_support::open_store(&dir.path().join("library.sqlite"))
+                .unwrap(),
+        );
         let config = Configuration {
             endpoint: endpoint.clone(),
             username: "listener".into(),
@@ -1827,7 +1946,7 @@ mod tests {
             allow_fallback: false,
         };
         store.set_json_preference(PREF, &json!(config)).unwrap();
-        let service = Service::new(store, dir.path());
+        let service = Service::new(store, dir.path(), Arc::new(MemoryServerSecrets::default()));
         let account = config.account();
         let client = Client::connect(&endpoint, "listener", "test".into())
             .await
@@ -1860,7 +1979,8 @@ mod tests {
     #[test]
     fn tracks_from_the_server_can_be_saved_to_a_burrata_playlist() {
         let dir = tempfile::tempdir().unwrap();
-        let store = crate::storage_open::open_store(&dir.path().join("library.sqlite")).unwrap();
+        let store = burrata_providers::test_support::open_store(&dir.path().join("library.sqlite"))
+            .unwrap();
         let collection = store.create_collection("Saved server tracks").unwrap();
         let track = server_track(
             "subsonic",
@@ -1887,8 +2007,11 @@ mod tests {
     #[test]
     fn replacement_library_keeps_current_device_connection_and_discards_unknown_fields() {
         let dir = tempfile::tempdir().unwrap();
-        let current = crate::storage_open::open_store(&dir.path().join("current.sqlite")).unwrap();
-        let staged = crate::storage_open::open_store(&dir.path().join("staged.sqlite")).unwrap();
+        let current =
+            burrata_providers::test_support::open_store(&dir.path().join("current.sqlite"))
+                .unwrap();
+        let staged =
+            burrata_providers::test_support::open_store(&dir.path().join("staged.sqlite")).unwrap();
         current
             .set_json_preference(
                 PREF,
@@ -1915,7 +2038,7 @@ mod tests {
 
     #[test]
     fn fallback_requires_recording_proof_and_rejects_conflicting_versions_and_works() {
-        use crate::models::Candidate;
+        use burrata_core::models::Candidate;
         let mut source = ResolvedSource {
             origin: ResolvedSourceOrigin::Existing,
             source: AudioSource {
@@ -2023,15 +2146,14 @@ mod tests {
     }
 }
 
-/// Jellyfin and Navidrome sign-ins for device sync. Same code path as the
-/// headless server: only the sign-in storage (system keyring) is app-side.
-pub(crate) struct DesktopSignIns {
-    pub(crate) subsonic: Arc<Service>,
-    pub(crate) jellyfin: Arc<Service>,
+/// Jellyfin and Navidrome sign-ins for device sync (desktop and daemon share this).
+pub struct MediaServerSignIns {
+    pub subsonic: Arc<Service>,
+    pub jellyfin: Arc<Service>,
 }
 
-impl burrata_service::device_sync::connections::SignInHost for DesktopSignIns {
-    fn export(&self) -> Vec<burrata_service::device_sync::connections::ConnItem> {
+impl crate::device_sync::connections::SignInHost for MediaServerSignIns {
+    fn export(&self) -> Vec<crate::device_sync::connections::ConnItem> {
         [&self.subsonic, &self.jellyfin]
             .into_iter()
             .filter_map(|service| service.sync_export())
@@ -2046,8 +2168,8 @@ impl burrata_service::device_sync::connections::SignInHost for DesktopSignIns {
     }
     fn store(
         &self,
-        item: burrata_service::device_sync::connections::ConnItem,
-    ) -> burrata_service::BoxFuture<'_, Result<(), String>> {
+        item: crate::device_sync::connections::ConnItem,
+    ) -> crate::BoxFuture<'_, Result<(), String>> {
         let service = match item.provider.as_str() {
             "navidrome" => self.subsonic.clone(),
             "jellyfin" => self.jellyfin.clone(),
@@ -2057,9 +2179,169 @@ impl burrata_service::device_sync::connections::SignInHost for DesktopSignIns {
     }
 }
 
-/// Keyring entry for secrets this app keeps itself. Panics in a test: a test must
-/// never reach the real OS keyring (see `connections::forbid_real_keyring_in_tests`).
-pub(crate) fn os_keyring_entry(service: &str, user: &str) -> keyring::Result<keyring::Entry> {
-    burrata_providers::connections::forbid_real_keyring_in_tests();
-    keyring::Entry::new(service, user)
+/// Subsonic and Jellyfin share one service type, so each is registered with the acquisition
+/// manager under its own wrapper.
+pub struct SubsonicService(pub Arc<Service>);
+pub struct JellyfinService(pub Arc<Service>);
+
+/// Register both services where the playback resolver looks them up.
+pub fn register_with(
+    acquisition: &burrata_providers::acquisition::AcquisitionManager,
+    subsonic: &Arc<Service>,
+    jellyfin: &Arc<Service>,
+) {
+    acquisition.set_app_service_once(Arc::new(SubsonicService(subsonic.clone())));
+    acquisition.set_app_service_once(Arc::new(JellyfinService(jellyfin.clone())));
+}
+
+pub fn media_server_service(
+    acquisition: &burrata_providers::acquisition::AcquisitionManager,
+    provider: &str,
+) -> Option<Arc<Service>> {
+    match provider {
+        "subsonic" => acquisition
+            .app_service::<SubsonicService>()
+            .map(|service| service.0.clone()),
+        "jellyfin" => acquisition
+            .app_service::<JellyfinService>()
+            .map(|service| service.0.clone()),
+        _ => None,
+    }
+}
+
+#[async_trait::async_trait]
+impl burrata_providers::playback_sources_host::MediaServerPlayback for Service {
+    async fn open_lease(
+        &self,
+        input: &str,
+        range: Option<&str>,
+    ) -> Result<reqwest::Response, String> {
+        self.open_resolved_lease(input, range).await
+    }
+
+    fn pin_lease(&self, input: &str) -> Option<Box<dyn std::any::Any + Send + Sync>> {
+        self.pin_resolved_lease(input)
+    }
+
+    fn fallback_track(&self, track: &Track) -> Option<Track> {
+        Service::fallback_track(self, track)
+    }
+
+    async fn resolve(&self, track: &Track, settings: &Settings) -> Result<ResolvedSource, String> {
+        Service::resolve(self, track, settings).await
+    }
+}
+
+/// The connected servers as the `ServerLibraryHost` the tools use; the desktop and the daemon
+/// both hand the tools this one implementation.
+pub struct MediaServers {
+    pub store: Arc<Store>,
+    pub subsonic: Arc<Service>,
+    pub jellyfin: Arc<Service>,
+}
+
+impl MediaServers {
+    fn service(&self, provider: &str) -> &Arc<Service> {
+        if provider == "jellyfin" {
+            &self.jellyfin
+        } else {
+            &self.subsonic
+        }
+    }
+}
+
+impl crate::ServerLibraryHost for MediaServers {
+    fn browse(
+        &self,
+        provider: &str,
+        query: &str,
+        offset: usize,
+        limit: usize,
+        scope: Option<serde_json::Value>,
+    ) -> Result<serde_json::Value, String> {
+        let scope = scope
+            .map(serde_json::from_value::<BrowseScope>)
+            .transpose()
+            .map_err(|_| "scope must be {kind: artist|album, trackId}".to_owned())?;
+        self.service(provider)
+            .page(query, offset, limit, scope)
+            .and_then(|page| serde_json::to_value(page).map_err(|e| e.to_string()))
+    }
+
+    fn refresh<'a>(
+        &'a self,
+        provider: &'a str,
+    ) -> crate::BoxFuture<'a, Result<serde_json::Value, String>> {
+        Box::pin(async move {
+            let _write = self.store.try_library_write().map_err(|e| e.to_string())?;
+            let status = self.service(provider).refresh().await?;
+            serde_json::to_value(status).map_err(|e| e.to_string())
+        })
+    }
+
+    fn status<'a>(
+        &'a self,
+        provider: &'a str,
+    ) -> crate::BoxFuture<'a, Result<serde_json::Value, String>> {
+        Box::pin(async move {
+            let service = self.service(provider);
+            let status = match self.store.try_library_write() {
+                Ok(_write) => service.status_with_existing_login().await?,
+                Err(_) => service.status()?,
+            };
+            serde_json::to_value(status).map_err(|e| e.to_string())
+        })
+    }
+
+    fn connect<'a>(
+        &'a self,
+        provider: &'a str,
+        endpoint: &'a str,
+        username: &'a str,
+        password: String,
+    ) -> crate::BoxFuture<'a, Result<serde_json::Value, String>> {
+        Box::pin(async move {
+            let _write = self.store.try_library_write().map_err(|e| e.to_string())?;
+            let status = self
+                .service(provider)
+                .connect(endpoint, username, password)
+                .await?;
+            serde_json::to_value(status).map_err(|e| e.to_string())
+        })
+    }
+
+    fn disconnect<'a>(
+        &'a self,
+        provider: &'a str,
+    ) -> crate::BoxFuture<'a, Result<serde_json::Value, String>> {
+        Box::pin(async move {
+            let _write = self.store.try_library_write().map_err(|e| e.to_string())?;
+            let status = self.service(provider).disconnect().await?;
+            serde_json::to_value(status).map_err(|e| e.to_string())
+        })
+    }
+
+    fn preferences<'a>(
+        &'a self,
+        provider: &'a str,
+        visible: bool,
+        allow_fallback: bool,
+    ) -> crate::BoxFuture<'a, Result<serde_json::Value, String>> {
+        Box::pin(async move {
+            let _write = self.store.try_library_write().map_err(|e| e.to_string())?;
+            let status = self
+                .service(provider)
+                .preferences(visible, allow_fallback)
+                .await?;
+            serde_json::to_value(status).map_err(|e| e.to_string())
+        })
+    }
+
+    fn track_artwork<'a>(
+        &'a self,
+        provider: &'a str,
+        track_id: &'a str,
+    ) -> crate::BoxFuture<'a, Result<Option<String>, String>> {
+        Box::pin(async move { self.service(provider).track_artwork(track_id).await })
+    }
 }

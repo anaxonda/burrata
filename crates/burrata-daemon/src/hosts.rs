@@ -93,7 +93,7 @@ impl AcquisitionHost for HeadlessAcquisitionHost {
     }
 }
 
-/// Playback resolver environment: nothing paused, no media servers, no
+/// Playback resolver environment: nothing paused, the connected media servers, no
 /// playlist-sync candidates, no Deezer enrichment, no managed YouTube helper.
 pub struct HeadlessSourcesHost;
 
@@ -115,10 +115,11 @@ impl PlaybackSourcesHost for HeadlessSourcesHost {
     }
     fn media_server(
         &self,
-        _: &AcquisitionManager,
-        _: &str,
+        acquisition: &AcquisitionManager,
+        provider: &str,
     ) -> Option<Arc<dyn MediaServerPlayback>> {
-        None
+        burrata_service::media_server::media_server_service(acquisition, provider)
+            .map(|service| service as Arc<dyn MediaServerPlayback>)
     }
     async fn resolve_portable_candidate(
         &self,

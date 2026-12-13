@@ -78,10 +78,11 @@ pub async fn search_artist_payload(
 ) -> Result<Value, CommandError> {
     let query = str_arg(arguments, "query", 120)?;
     let page = usize_arg(arguments, "page", 200)?.map(|page| page as u32);
+    let page_size = usize_arg(arguments, "pageSize", 100)?.map(|size| size as u32);
     let credentials = artist_credentials(connections)
         .await
         .map_err(CommandError::failed)?;
-    let found = search_artist_request(artists, &credentials, &query, page, None)
+    let found = search_artist_request(artists, &credentials, &query, page, page_size)
         .await
         .map_err(CommandError::failed)?;
     Ok(json!(found))

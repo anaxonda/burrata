@@ -452,7 +452,7 @@
   {#if hub}
     <div class="devices-request" data-testid="hub-suggestion">
       <span>Your server <strong>{hub.name}</strong> can keep everything in step, even when your devices are not online together.</span>
-      <button type="button" disabled={busy} onclick={() => void run("start_device_sync", { action: "request", peer: hub.peer, categories: ["library", "history", "settings", "connections"] })}>Sync through {hub.name}</button>
+      <button type="button" disabled={busy} onclick={() => void run("start_device_sync", { action: "request", peer: hub.peer, categories: ["library", "history", "settings", "connections", "sources"] })}>Sync through {hub.name}</button>
     </div>
   {/if}
   <div class="setting-row"><button type="button" data-testid="add-device" disabled={busy} onclick={() => void openAdd()}>+ Add a device</button></div>
