@@ -121,7 +121,7 @@
 <style>
   .classical-works{display:grid;align-content:start;gap:.65rem;min-width:0}
   .classical-works h2,.classical-works p{margin:0}
-  .classical-works input{width:min(100%,28rem);box-sizing:border-box}
+  .classical-works :global(.list-filter input){width:min(100%,28rem);box-sizing:border-box}
   .works-back{justify-self:start}
   .work-composers,.work-results span{color:var(--muted)}
   .work-results{display:grid;gap:.3rem;list-style:none;margin:0;padding:0}

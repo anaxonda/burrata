@@ -95,7 +95,7 @@
 <style>
   .library-notes{display:flex;flex-direction:column;gap:.75rem;min-width:0}
   .controls{display:flex;flex-wrap:wrap;align-items:center;gap:.5rem}
-  .controls input{min-width:160px;flex:0 1 360px}
+  .controls :global(.list-filter input){min-width:160px;flex:0 1 360px}
   .controls small{color:var(--muted)}
   ul{list-style:none;margin:0;padding:0;display:flex;flex-direction:column}
   li{padding:.5rem .4rem;border-bottom:1px solid var(--line)}
