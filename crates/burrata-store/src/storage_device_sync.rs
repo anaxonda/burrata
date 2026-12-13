@@ -546,7 +546,8 @@ impl Store {
         categories: &[String],
         limit: usize,
     ) -> Result<(Vec<SyncOp>, bool)> {
-        let conn = self.lock_connection()?;
+        // Read-only: a WAL reader, so a batch listing never holds the writer.
+        let conn = self.lock_read_connection()?;
         ops_for_in(&conn, peer_vv, categories, Some(limit))
     }
 
@@ -555,7 +556,7 @@ impl Store {
         let Some(peer) = self.sync_peer(peer_id)? else {
             return Ok(0);
         };
-        let conn = self.lock_connection()?;
+        let conn = self.lock_read_connection()?;
         Ok(ops_for_in(&conn, &peer.vv, &peer.categories, None)?.0.len() as i64)
     }
 
