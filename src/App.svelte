@@ -309,6 +309,8 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import PlaylistMenu from "./PlaylistMenu.svelte";
   import AccountPlaylistSidebar from "./AccountPlaylistSidebar.svelte";
   import ListFilter from "./ListFilter.svelte";
+  import { matchesListFilter } from "./lib/list-filter";
+  let phoneRadioFilter = $state("");
   import PlaylistMirrorSettings from "./PlaylistMirrorSettings.svelte";
   let radioActions=$state<{station:RadioStation;anchor:{x:number;y:number}}|null>(null);
   let showReleaseSetup=$state(false);
@@ -10922,6 +10924,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       </div>
       {/if}
       {#if phone && trackTools && !showQueue && !phoneHomeShown}
+        <button type="button" class="phone-search-open" aria-label="Filter tracks" title="Filter tracks" onclick={() => { phoneToolsOpen = true; setTimeout(() => trackTools?.querySelector<HTMLInputElement>("input[type=search]")?.focus(), 60); }}><MenuIcon name="search" /></button>
         <button type="button" class="phone-tools-open" aria-label="Sort and filter" aria-expanded={phoneToolsOpen} onclick={() => phoneToolsOpen = !phoneToolsOpen}><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M4 7h16M7 12h10M10 17h4" /></svg></button>
       {/if}
       {#if phone && phonePage && !showQueue && !phoneHomeShown && view !== "directory-browser" && view !== "artist"}
@@ -11064,8 +11067,9 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       </section>
     {:else if phone && phoneRoot === "radio"}
       <section class="phone-page-list" aria-label="Radio stations">
+        <ListFilter bind:value={phoneRadioFilter} label="Filter stations" placeholder="Filter stations…" />
         <button onclick={() => showAddRadio = true}>＋ Add station</button>
-        {#each radioStations as station (station.id)}
+        {#each radioStations.filter(station => matchesListFilter(phoneRadioFilter, station.name, radioSecondary(station), station.country)) as station (station.id)}
           <PhoneListRow title={station.name} subtitle={radioSecondary(station)} active={playingRadioStationId === station.id} onclick={() => selectRadioStation(station)}>
             {#snippet art()}<StationLogo stationId={station.id} favicon={station.faviconUrl} />{/snippet}
           </PhoneListRow>

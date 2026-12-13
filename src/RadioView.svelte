@@ -2,6 +2,7 @@
   import TrackDownloadFilter from "./TrackDownloadFilter.svelte";
   import ListFilter from "./ListFilter.svelte";
   import { searchFold } from "./lib/search-fold";
+  import { matchesListFilter } from "./lib/list-filter";
   let downloadAvailability = $state<"all"|"downloaded"|"not-downloaded">("all");
   import TrackDurationFilter from "./TrackDurationFilter.svelte";
   import { trackSortAvailability, trackSortOptionLabel } from "./lib/track-sort-availability";
@@ -119,6 +120,7 @@
     await onQueueTracks?.(canonical, "append");
   }
   let stations = $state<RadioStation[]>([]);
+  let stationFilter = $state("");
   let activeStationId = $state("main");
   $effect(()=>{
     if(savedStations === undefined)return;
@@ -625,8 +627,8 @@
     {/if}
     <div><p class="eyebrow">LIVE RADIO</p><h1>{selectedStation?.name ?? "Radio"}</h1><p>{selectedStation?.description || (selectedStation?.country ? `Live internet radio from ${selectedStation.country}.` : "Live internet radio stream.")}</p></div></div><div class="heading-actions">{#if selectedStationWebsite}<a href={selectedStationWebsite} target="_blank" rel="noreferrer">Station website ↗</a>{/if}</div></header>
   {#if loadingStations && !stations.length}<p role="status">Loading stations…</p>{/if}
-  {#if stations.length && !requestedStationId}<nav class="stations" aria-label="Radio stations">
-    {#each stations as station (station.id)}
+  {#if stations.length && !requestedStationId}<ListFilter bind:value={stationFilter} label="Filter stations" placeholder="Filter stations…" /><nav class="stations" aria-label="Radio stations">
+    {#each stations.filter(station => matchesListFilter(stationFilter, station.name, station.country, station.description)) as station (station.id)}
       {#if isPhone()}
       <PhoneListRow title={station.name} subtitle={radioSecondary(station)} device={(station as { device?: string | null }).device ?? ""} active={selectedStationId === station.id} onclick={() => void chooseStation(station)}>
         {#snippet art()}<StationLogo stationId={station.id} favicon={station.faviconUrl || station.favicon} />{/snippet}

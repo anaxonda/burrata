@@ -192,6 +192,8 @@
 .table-tools.compact-tools .local-filter { flex:0 1 auto;font-size:0;min-width:0; }
 .table-tools.compact-tools .local-filter select { width:132px;min-width:0;font-size:12px; }
 .table-tools.compact-tools .track-sort { flex:0 0 140px;width:140px;min-width:0;padding-inline:8px;font-size:12px; }
+.table-tools .hide-duplicates input[type="checkbox"] { width:auto;min-height:0;padding:0; }
+.table-tools .hide-duplicates { font-size:12px; }
 .table-tools.compact-tools > span:not([aria-live]) { display:none; }
 .table-tools.compact-tools > span.track-count { display:inline-flex;flex:0 0 auto;max-width:110px;overflow:hidden;text-overflow:ellipsis;font-size:10px; }
 .duration-filter-tools { position:static;flex:none; }
