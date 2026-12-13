@@ -407,6 +407,16 @@ jobs:
             exit "$status"
           fi
           cargo test --workspace --locked --color never | tee "$fixture_dir/suite.log"
+      - name: Large-sync writer-lock metrics (diagnostic)
+        if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && inputs.linux_only && runner.os == 'Linux' }}
+        continue-on-error: true
+        shell: bash
+        env:
+          RUST_MIN_STACK: '16777216'
+        run: |
+          set -o pipefail
+          cargo test --locked -p burrata-daemon --test device_sync --color never -- --nocapture --test-threads 1 a_two_worker_daemon first_sync_of_a_large_library 2>&1 \
+            | grep -E "^\[db\]|device sync:|^test |test result|took|panicked" | tail -300
       - name: Verify exact Step A command receipts
         if: ${{ env.STEP_A_RECEIPTS == 'true' }}
         run: python3 scripts/produce_crate_qualification.py verify "$RUNNER_TEMP/step-a-receipts" --expected-sha "$GITHUB_SHA"

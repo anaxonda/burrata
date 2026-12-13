@@ -1952,6 +1952,8 @@ async fn a_hub_introduction_needs_a_confirmed_non_hub_introducer_and_a_hub_that_
 /// run at once. None may fail with a locked database, and the phone ends up with everything.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn first_sync_of_a_large_library_survives_concurrent_syncs_and_local_writes() {
+    // Long lock waits and holds (with the operation that caused them) go to stderr.
+    std::env::set_var("BURRATA_DB_METRICS", "1");
     // Measured (12,000 entries, three concurrent syncs, local writes): about 85 s per phone sync and
     // 135 s for the whole sync phase at opt-level 1; 230 to 315 s for the whole test in a plain debug
     // build while other builds run. Store work runs on the blocking pool, so four runtime workers keep
@@ -2059,6 +2061,8 @@ async fn first_sync_of_a_large_library_survives_concurrent_syncs_and_local_write
 /// handlers read SQLite and the filesystem inline, so they run on the blocking pool as well.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_two_worker_daemon_accepts_new_connections_during_a_large_sync() {
+    // Long lock waits and holds (with the operation that caused them) go to stderr.
+    std::env::set_var("BURRATA_DB_METRICS", "1");
     let (desktop, phone) = (node("Desktop", false).await, node("Phone", false).await);
     let token = phone.pair_to_with_token(&desktop, Tier::Manage).1;
     for p in 0..40 {

@@ -2068,9 +2068,10 @@ impl Store {
         let metrics = self
             .connection_metrics_enabled
             .then_some(&self.connection_wait_metrics);
+        // Captured outside the closure: a closure does not inherit track_caller.
+        let caller = std::panic::Location::caller();
         let operation = metrics
             .map(|_| {
-                let caller = std::panic::Location::caller();
                 format!(
                     "read:{}:{}",
                     caller.file().rsplit('/').next().unwrap_or(caller.file()),
