@@ -18,6 +18,7 @@ use std::{path::Path, sync::Arc, time::Duration};
 /// own listener is never used), standing in for the desktop's ServiceCtx.
 async fn host_services(dir: &Path) -> RunningDaemon {
     let mut config = DaemonConfig::new(dir.to_path_buf());
+    config.use_memory_credentials();
     config.start_playback = true;
     start(config).await.unwrap()
 }
