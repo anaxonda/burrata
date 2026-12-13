@@ -5220,7 +5220,10 @@ async fn finalize_download_inner(
         if remux {
             transcode(path, &staged, settings, false).await?;
         } else if path.starts_with(Path::new(&settings.music_directory).join(".burrata-staging"))
-            // Soulseek's recovery copy under transfers/ is proof for the purge; keep it.
+            // Soulseek sources are ticketed scratch/recovery copies: the purge proves the
+            // published file is a different inode before retiring them, so they are copied.
+            && track.provider != "slskd"
+            && candidate.provider != "slskd"
             && !path.starts_with(crate::slskd::transfer_root(&settings.music_directory))
             && fs::rename(path, &staged).is_ok()
         {

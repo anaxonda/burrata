@@ -13,7 +13,7 @@ stragglers after a crash.
    still writes a new file because the codec work needs a second output.
 3. The tagged file is hard-linked into the library and the staged name removed (`journaled_publish`);
    Android renames. The publication journal makes the step crash-safe.
-4. After a verified publish the job's own `source.*` and an emptied job folder are removed
+4. Soulseek sources (ticketed copies the purge proves are a different inode from the published file) are still copied, not renamed. After a verified publish the job's own `source.*` and an emptied job folder are removed
    (`discard_published_source_copy`). Soulseek's recovery copy under `.burrata-staging/transfers/`
    is never renamed or removed here: the purge machinery in `slskd.rs` retires it, together with
    slskd's own download, only after it verified the published file.
