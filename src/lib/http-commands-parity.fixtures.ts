@@ -175,7 +175,6 @@ export const PARITY_UI_REQUESTS: Record<string, Record<string, unknown>> = {
   youtube_upload_dates: { videoIds: ["abcdefghijk"] },
   search_tracks: { query: "band", providerIds: ["beatport", "traxsource", "youtube"], uploaded: "week" },
   youtube_support_status: {},
-  search_tracks: { query: "band song", providerIds: ["youtube", "musicbrainz", "beatport-chart"] },
   save_library_tracks: { tracks: [track] },
   get_autotag_jobs: {},
   get_analysis_status: {},
