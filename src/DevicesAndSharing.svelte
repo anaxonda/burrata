@@ -35,6 +35,8 @@
   let justAdded = $state<DeviceRow | null>(null);
   let askSync = $state(true);
   let askControl = $state(true);
+  /** Bumped to show a fresh single-use code for the next device. */
+  let round = $state(0);
   let pairAddress = $state("");
   let pairCode = $state("");
   let link = $state("");
@@ -322,7 +324,7 @@
     justAdded = null;
   }
   /** After pairing: apply the two answers (both on by default). */
-  async function finishAdd(): Promise<void> {
+  async function finishAdd(another = false): Promise<void> {
     const row = justAdded;
     if (row?.client) {
       if (row.syncSwitchable && askSync !== row.syncing) await setSync(row, askSync);
@@ -330,7 +332,12 @@
     } else if (row?.peer && !askSync) {
       await setSync(row, false);
     }
-    closeAdd();
+    if (!another) return closeAdd();
+    known = deviceKeys(rows);
+    justAdded = null;
+    askSync = true;
+    askControl = true;
+    round += 1;
   }
   const answerFor = $derived(justAdded ? rows.find((row) => row.key === justAdded!.key) ?? justAdded : null);
 </script>
@@ -518,13 +525,14 @@
   </details>
 </section>
 {#if adding}
-  <ShareQrView role="owner" onclose={closeAdd}>
+  {#key round}<ShareQrView role="owner" onclose={closeAdd}>
     {#if answerFor}
       <div class="devices-added" role="group" aria-label={`${answerFor.name} was added`} data-testid="device-added">
         <p><strong>{answerFor.name}</strong> was added.</p>
         <label><input type="checkbox" bind:checked={askSync} disabled={!answerFor.syncSwitchable && !answerFor.peer} /> Sync library and connections</label>
         <label><input type="checkbox" bind:checked={askControl} disabled={!answerFor.controlSwitchable} /> Allow it to control playback here</label>
         <button type="button" disabled={busy} onclick={() => void finishAdd()}>Done</button>
+        <button type="button" disabled={busy} data-testid="add-another" onclick={() => void finishAdd(true)}>Add another device</button>
       </div>
     {:else}
       {#if hasServers}
@@ -552,7 +560,7 @@
         </div>
       {/if}
     {/if}
-  </ShareQrView>
+  </ShareQrView>{/key}
 {/if}
 
 <style>

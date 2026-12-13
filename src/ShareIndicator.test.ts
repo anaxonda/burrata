@@ -69,11 +69,15 @@ describe("ShareIndicator", () => {
     expect(target.querySelector(".share-indicator-button")).toBeNull();
   });
 
-  it("is hidden while nothing is shared", async () => {
+  it("is neutral while nothing is shared and still opens Devices and Sharing", async () => {
     handlers = { get_network_share: () => ({ running: false }) };
-    const target = render(ShareIndicator);
+    const onOpen = vi.fn();
+    const target = render(ShareIndicator, { onOpen });
     await settle();
-    expect(target.querySelector(".share-indicator-button")).toBeNull();
+    const button = target.querySelector<HTMLButtonElement>(".share-indicator-button")!;
+    expect(button.getAttribute("data-state")).toBe("off");
+    button.click();
+    expect(onOpen).toHaveBeenCalled();
   });
 
   it("is a small display-only icon that opens Settings, with no panel, pairing or controls", async () => {

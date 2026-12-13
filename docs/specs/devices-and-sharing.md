@@ -35,7 +35,8 @@ Not offered: "Play on this device" (there is no tool that targets playback at an
 
 ## Indicator and entry points
 
-While sharing or a party is on, a small "Sharing" or "Party · N" chip shows in the header (desktop, web owner, Android). Tapping
+While sharing is on, a small icon (a "Party" pill during a party) shows on the playback bar (desktop player bar, phone mini-player and Now Playing). Tapping
 it opens Settings, Connections, Devices and Sharing; it is hidden while that page is open. There is exactly one way to add a
 device ("+ Add a device"); sync is a per-device switch in the device's menu and in the question after adding. No separate
 "Pair" or "Sync with another device" entry exists.
+After a device is added, "Add another device" shows a fresh code (codes stay single-use).

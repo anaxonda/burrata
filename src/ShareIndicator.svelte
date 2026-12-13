@@ -3,7 +3,7 @@
   import { indicatorLabel, indicatorState, type ShareStatus } from "./lib/network-share";
   import { partyTool, type PartyHostState } from "./lib/party";
 
-  /** Small status chip: shows that sharing or a party is on and opens Settings → Connections → Devices and Sharing (hidden while already there). No controls here. */
+  /** Status icon at the far left of the playback bar (neutral off, accent while sharing, accent plus a "Party" badge during a party): shows whether sharing or a party is on and sits on the playback bar and opens Settings → Connections → Devices and Sharing (hidden while already there). No controls here. */
   let { intervalMs = 15000, onMode, onOpen, here = false }: { intervalMs?: number; here?: boolean; onMode?: (mode: ReturnType<typeof indicatorState>) => void; onOpen?: () => void } = $props();
 
   let status = $state<ShareStatus | null>(null);
@@ -13,7 +13,7 @@
 
   const mode = $derived(indicatorState(status));
   $effect(() => onMode?.(mode));
-  const label = $derived(indicatorLabel(status));
+  const label = $derived(mode === "off" ? "Devices and Sharing" : indicatorLabel(status));
   const connectedCount = $derived(mode === "party" && party?.active ? party.connected ?? 0 : status?.connected ?? 0);
 
   async function refresh(): Promise<void> {
@@ -62,10 +62,10 @@
   });
 </script>
 
-{#if mode !== "off" && status && !here}
+{#if status && !here}
   <button type="button" class="share-indicator-button" data-state={mode} aria-label={label} title={label} onclick={() => onOpen?.()}>
-    <span class="share-dot" aria-hidden="true"></span>
-    <span class="share-indicator-text">{mode === "party" ? "Party" : "Sharing"}</span>
+    <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><circle cx="8" cy="8" r="2" fill="currentColor"/><path d="M4 4a5.7 5.7 0 0 0 0 8M12 4a5.7 5.7 0 0 1 0 8" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>
+    {#if mode === "party"}<span class="share-indicator-text">Party</span>{/if}
     {#if mode === "party"}<span class="share-indicator-count">{connectedCount}</span>{/if}
   </button>
 {/if}
@@ -77,8 +77,8 @@
 
 <style>
   .share-indicator-button { --share-colour: var(--accent, #b8ec8c); display: inline-flex; align-items: center; gap: 0.25rem; padding: 0.15rem 0.45rem; min-height: 24px; border-radius: 999px; background: transparent; color: var(--share-colour); border: 1px solid color-mix(in srgb, var(--share-colour) 50%, transparent); opacity: 0.85; }
+  .share-indicator-button[data-state="off"] { --share-colour: var(--muted, #8a8a8a); border-color: transparent; opacity: 0.7; }
   .share-indicator-button[data-state="party"] { --share-colour: #e879f9; }
-  .share-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--share-colour); }
   .share-indicator-text { font-size: 0.75rem; }
   .share-indicator-button:hover { opacity: 1; }
   .party-toasts { position: fixed; right: 1rem; bottom: 1rem; z-index: 300; display: grid; gap: 0.4rem; }

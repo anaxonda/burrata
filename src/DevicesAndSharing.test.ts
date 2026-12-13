@@ -174,6 +174,27 @@ describe("Devices and Sharing", () => {
     expect(calls.find((c) => c.command === "update_paired_device")!.args).toEqual({ deviceId: "9", control: true });
   });
 
+  it("after pairing, Add another device shows a fresh code", async () => {
+    let clients: unknown[] = [];
+    let n = 0;
+    standard({
+      get_network_share: () => ({ ...base, clients }),
+      create_share_invite: () => { n += 1; return { role: "owner", code: `1234567${n}`, display: `1234 567${n}`, expiresInSeconds: 300, expiresAt: Math.floor(Date.now() / 1000) + 300, singleUse: true, url: "https://x", link: "https://x/#pair=1", appLink: null, fingerprint: "SHA256:AB", qrSvg: "<svg></svg>", appQrSvg: null }; },
+    });
+    handlers.get_device_sync_status = () => ({ peers: [], incoming: [], outgoing: [] });
+    const target = render();
+    await settle();
+    click(target.querySelector("[data-testid=add-device]"));
+    await settle();
+    expect(document.querySelector("[data-testid=share-code]")!.textContent).toBe("1234 5671");
+    clients = [{ id: "9", name: "Laptop", tier: "control", guest: false, lastUsedAt: 1, connected: true, syncAllowed: true }];
+    for (let i = 0; i < 3 && !document.querySelector("[data-testid=add-another]"); i++) { await new Promise((r) => setTimeout(r, 1100)); await settle(); }
+    click(document.querySelector("[data-testid=add-another]"));
+    await settle();
+    expect(document.querySelector("[data-testid=share-code]")!.textContent).toBe("1234 5672");
+    expect(document.querySelector("[data-testid=device-added]")).toBeNull();
+  });
+
   it("starting a party turns sharing on first", async () => {
     let on = false;
     handlers = {
