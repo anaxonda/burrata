@@ -4745,10 +4745,10 @@ impl Store {
         let lock_started = profile_enabled.then(std::time::Instant::now);
         // OS-level SQLITE_OPEN_READ_ONLY protects main. Lift query_only only
         // while this request owns the connection, so TEMP remains writable.
-        // Reader-side page materialization is switched off until the local-match
-        // dependency table (a TEMP table on the writer) is reachable from readers:
-        // CI showed paging failing with "no such table: local_match_dependencies".
-        const READER_PAGING: bool = false;
+        // Pages are built on a WAL reader. The matching pass records its file
+        // dependencies in a scratch table on the reader and hands them to the
+        // writer's table afterwards, so readers never need the writer's TEMP state.
+        const READER_PAGING: bool = true;
         let reader =
             READER_PAGING && !legacy_writer_materialization && !self.read_connections.is_empty();
         let conn = if reader {
@@ -4764,6 +4764,10 @@ impl Store {
         }
         let restore = if reader {
             conn.execute_batch("PRAGMA query_only=OFF").map_err(err)?;
+            // This connection records the matching dependencies it discovers in
+            // its own TEMP table; they are handed to the writer after the match
+            // pass (see below) so the file watcher never misses one.
+            local_matches::install_dependency_scratch(&conn)?;
             Some(RestoreQueryOnly(&conn))
         } else {
             None
@@ -4842,6 +4846,14 @@ impl Store {
                 &conn,
                 &current_matching_settings(&conn),
             )?;
+            if reader {
+                let dependencies = local_matches::drain_dependency_scratch(&conn)?;
+                if !dependencies.is_empty() {
+                    // Short writer hold, only when the match pass found something new.
+                    let writer = self.lock_connection()?;
+                    local_matches::record_dependencies(&writer, &dependencies)?;
+                }
+            }
         }
         if view == "collection" {
             let active: bool = conn
@@ -12897,7 +12909,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "needs reader-side paging (READER_PAGING), disabled until local-match dependencies reach readers"]
     fn prefix_finds_stale_accented_credits_while_writer_is_busy() {
         let (_dir, store) = seed_library_search_store(1);
         let store = Arc::new(store);
@@ -12937,6 +12948,56 @@ mod tests {
                 1
             );
         }
+    }
+
+    /// Ranking and the page's rows come from one snapshot: a concurrent rename
+    /// must never yield a "bach" result whose returned title is no longer Bach.
+    #[test]
+    fn library_search_ranking_and_rows_share_one_snapshot_under_concurrent_renames() {
+        let (_dir, store) = seed_library_search_store(40);
+        let store = Arc::new(store);
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let renamer = {
+            let (store, stop) = (Arc::clone(&store), Arc::clone(&stop));
+            std::thread::spawn(move || {
+                let mut flip = false;
+                while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    let title = if flip { "Mozart Alpha" } else { "Bach Alpha" };
+                    flip = !flip;
+                    let writer = store.lock_connection().unwrap();
+                    writer
+                        .execute(
+                            "UPDATE catalog_listings SET search_text=NULL,metadata=json_set(metadata,'$.title',?1) WHERE id='fixture:seed-0'",
+                            [title],
+                        )
+                        .unwrap();
+                    drop(writer);
+                    std::thread::yield_now();
+                }
+            })
+        };
+        let deadline = Instant::now() + std::time::Duration::from_secs(3);
+        let mut seen = 0;
+        while Instant::now() < deadline {
+            let (tracks, total) = store
+                .search_library_tracks(&["bach".to_owned()], 50, 0)
+                .unwrap();
+            assert!(total >= tracks.len());
+            for track in tracks.iter().filter(|t| t.id == "fixture:seed-0") {
+                seen += 1;
+                assert!(
+                    track.title.to_lowercase().contains("bach"),
+                    "returned {:?} for a bach search",
+                    track.title
+                );
+            }
+        }
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        renamer.join().unwrap();
+        assert!(
+            seen > 0,
+            "the renamed row never matched; the test saw nothing"
+        );
     }
 
     #[test]
@@ -14149,7 +14210,15 @@ mod tests {
 
     #[test]
     fn exact_cached_mcp_ready_path_skips_single_asset_materialization_and_pending_falls_back() {
-        let (dir, store) = db();
+        let (dir, mut store) = db();
+        // These tests inspect the writer's page TEMP tables, so page on the writer.
+        store.read_connections.clear();
+        store
+            .connection
+            .lock()
+            .unwrap()
+            .execute_batch("CREATE TEMP TABLE IF NOT EXISTS page_effective_metadata(id TEXT PRIMARY KEY,metadata TEXT NOT NULL,sort_mask INTEGER NOT NULL);")
+            .unwrap();
         let source = track("mcp-routing", "");
         store.save_track(&source).unwrap();
         let path = dir.path().join("mcp-routing.flac");
@@ -14970,7 +15039,15 @@ mod tests {
 
     #[test]
     fn stale_projection_partial_index_bounds_pending_and_multiasset_discovery() {
-        let (directory, store) = db();
+        let (directory, mut store) = db();
+        // These tests inspect the writer's page TEMP tables, so page on the writer.
+        store.read_connections.clear();
+        store
+            .connection
+            .lock()
+            .unwrap()
+            .execute_batch("CREATE TEMP TABLE IF NOT EXISTS page_effective_metadata(id TEXT PRIMARY KEY,metadata TEXT NOT NULL,sort_mask INTEGER NOT NULL);")
+            .unwrap();
         let canonical = track("stale-index-canonical", "");
         let alias = track("stale-index-alias", "");
         store.save_track(&canonical).unwrap();
