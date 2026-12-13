@@ -6795,6 +6795,28 @@ impl Store {
     }
     /// What `merge_recordings(primary, [other])` will change, captured so it can be undone.
     /// Refuses a duplicate that owns local files or confirmed sources: those are not restorable here.
+    /// Remember whether the last attempt to play a radio-identified song found a source, so the
+    /// library can mark only the songs that genuinely cannot play. Name-only (unsaved) rows are ignored.
+    pub fn record_radio_song_playback(&self, id: &str, failed: bool) -> Result<()> {
+        self.lock_connection()?
+            .execute(
+                "UPDATE catalog_listings
+                 SET metadata=json_set(
+                      CASE WHEN json_type(metadata,'$.provenance')='object' THEN metadata
+                           ELSE json_set(metadata,'$.provenance',json_object()) END,
+                      '$.provenance.radioPlayback',json(?1))
+                 WHERE id=?2 AND provider='radio_song'
+                   AND COALESCE(json_type(metadata,'$.provenance'),'null') IN ('object','null')",
+                params![
+                    serde_json::json!({"failed": failed, "at": chrono::Utc::now().to_rfc3339()})
+                        .to_string(),
+                    id
+                ],
+            )
+            .map_err(err)?;
+        Ok(())
+    }
+
     pub fn recording_merge_snapshot(
         &self,
         primary_listing: &str,

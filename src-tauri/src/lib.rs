@@ -4169,6 +4169,20 @@ async fn resolve_radio_song(state: State<'_, AppState>, track: Track) -> Result<
     .await;
     Ok(burrata_service::radio_song::to_json(&resolution))
 }
+/// Remember whether the last play attempt of a saved radio song found a source.
+#[tauri::command]
+async fn record_radio_song_playback(
+    state: State<'_, AppState>,
+    track_id: String,
+    failed: bool,
+) -> Result<serde_json::Value> {
+    shared_tool(
+        &state,
+        "record_radio_song_playback",
+        serde_json::json!({"trackId": track_id, "failed": failed}),
+    )
+    .await
+}
 #[tauri::command]
 async fn inspect_youtube_source(state: State<'_, AppState>, url: String) -> Result<Candidate> {
     burrata_service::ui_gaps::inspect_source(&state.store, &url).await
@@ -10891,6 +10905,7 @@ pub fn run() {
             list_artist_local_assets_page,
             match_artist_playback_sources,
             resolve_radio_song,
+            record_radio_song_playback,
             migrate_radio_songs,
             list_asset_artist_matches_page,
             list_track_files_for_recordings,
