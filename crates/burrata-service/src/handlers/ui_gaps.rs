@@ -30,6 +30,7 @@ pub(super) const NAMES: &[&str] = &[
     "save_autotag_settings",
     "remote_playlist_connection_status",
     "resolve_radio_song",
+    "record_radio_song_playback",
     "migrate_radio_songs",
     "get_chart",
     "list_snapshots",
@@ -506,6 +507,19 @@ async fn run(ctx: &ServiceCtx, name: &str, a: Value) -> Result<Value, CommandErr
                 ctx.notify_library();
             }
             Ok(result)
+        }
+        "record_radio_song_playback" => {
+            let track_id = str_arg(&a, "trackId", 512)?;
+            let did_fail = a
+                .get("failed")
+                .and_then(Value::as_bool)
+                .ok_or_else(|| invalid("failed must be a boolean"))?;
+            let _guard = ctx.mutations.lock().await;
+            ctx.store
+                .record_radio_song_playback(&track_id, did_fail)
+                .map_err(failed)?;
+            ctx.notify_library();
+            Ok(json!({"trackId": track_id, "failed": did_fail}))
         }
         "resolve_radio_song" => {
             let track = super::navigation::listing(&ctx.store, &a)?;

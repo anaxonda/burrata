@@ -213,6 +213,7 @@ export const PARITY_COMMAND_TOOLS: Readonly<Record<string, ToolMapping>> = Objec
   complete_release_setup: adapted("complete_release_setup", (a) => ({ radioRecognition: a.radioRecognition })),
   identify_radio_station: adapted("identify_radio_station", (a) => ({ stationId: a.stationId })),
   get_current_youtube_transcript: adapted("load_youtube_transcript", (a) => ({ videoId: a.videoId })),
+  record_radio_song_playback: exact("record_radio_song_playback"),
   resolve_radio_song: adapted("resolve_radio_song", (a) => listingRef(a.track)),
 
   // --- search results and library saves: the server holds the rows its searches cached, so the app sends ids ---

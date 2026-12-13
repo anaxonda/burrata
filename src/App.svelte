@@ -498,6 +498,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     ChartMembership,
     BrowserStatus, BrowserImportResult, CollectionImportPreview, CandidatePreviewStatus, NativePlaybackSnapshot, NativePlaybackFailure, PlayAnywayOffer, PlaybackTrackFailure, LiveBpmEstimate, LiveKeyEstimate, LivePlaybackEstimates,
   } from "./lib/types";
+import { radioSongPlayFailed } from "./lib/radio-song";
   import { projectPlaylistMembershipsForDisplay, type TrackLibrarySummary } from "./lib/track-library-summary";
   type View =
     | "charts"
@@ -5551,6 +5552,14 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
   const resolvingPlayback = $derived(pendingTrackResolution || (nativeSnapshot?.engine === "native" && nativeSnapshot.status === "resolving"));
   const playbackLoading = $derived(resolvingPlayback || bufferingAudio || pendingArtistPlayback !== null);
   const playbackFailed = $derived(nativePlaybackStatus === "failed" && !playbackLoading);
+  // A saved radio song is marked "Needs a source" only after a play attempt found nothing to play; it clears once it plays.
+  $effect(() => {
+    const track = playingTrack;
+    if (!track || track.provider !== "radio_song" || !supports("record_radio_song_playback")) return;
+    const marked = radioSongPlayFailed(track);
+    if (playbackFailed && !marked) void call("record_radio_song_playback", { trackId: track.id, failed: true }).catch(() => {});
+    else if (nativePlaybackStatus === "playing" && marked) void call("record_radio_song_playback", { trackId: track.id, failed: false }).catch(() => {});
+  });
   const pendingSelectionTrack = $derived(nativeSnapshot?.pendingSelectionTrackId === lastRequestedPlaybackTrack?.id ? lastRequestedPlaybackTrack : null);
   const loadingPlaybackTrack = $derived(playbackLoading ? pendingPlaybackTrack ?? pendingSelectionTrack ?? playingTrack : null);
   const playbackLoadingLabel = $derived(bufferingAudio ? "Buffering audio" : resolvingPlayback ? "Finding audio" : "Preparing playback");

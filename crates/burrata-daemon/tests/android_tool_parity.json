@@ -1,4 +1,8 @@
 {
+  "record_radio_song_playback": {
+    "reason": "",
+    "status": "supported"
+  },
   "tools": {
     "accept_enrichment_suggestion": {
       "reason": "",

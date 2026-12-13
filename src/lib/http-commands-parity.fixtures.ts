@@ -233,6 +233,7 @@ export const PARITY_UI_REQUESTS: Record<string, Record<string, unknown>> = {
   list_track_prefix: { view: "library", limit: 20 },
   remote_playlist_connection_status: { provider: "spotify" },
   get_saved_track_detections: { track },
+  record_radio_song_playback: { trackId: "radio_song:x", failed: true },
   resolve_radio_song: { track },
   youtube_support_update: { channel: "stable", operationId: "00000000-0000-0000-0000-000000000000" },
 };
