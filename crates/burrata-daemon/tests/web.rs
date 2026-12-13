@@ -1541,7 +1541,9 @@ async fn https_negotiates_h2_compresses_json_and_never_audio() {
     // ALPN: h2 when offered, http/1.1 otherwise.
     use rustls::pki_types::{pem::PemObject, CertificateDer, ServerName};
     let mut roots = rustls::RootCertStore::empty();
-    roots.add(CertificateDer::from_pem_slice(&cert).unwrap()).unwrap();
+    roots
+        .add(CertificateDer::from_pem_slice(&cert).unwrap())
+        .unwrap();
     for (offer, expect) in [
         (vec![b"h2".to_vec(), b"http/1.1".to_vec()], b"h2".to_vec()),
         (vec![b"http/1.1".to_vec()], b"http/1.1".to_vec()),
@@ -1554,7 +1556,9 @@ async fn https_negotiates_h2_compresses_json_and_never_audio() {
         .with_root_certificates(roots.clone())
         .with_no_client_auth();
         client.alpn_protocols = offer;
-        let tcp = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        let tcp = tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .unwrap();
         let tls = tokio_rustls::TlsConnector::from(Arc::new(client))
             .connect(ServerName::try_from("127.0.0.1").unwrap(), tcp)
             .await
@@ -1574,7 +1578,9 @@ async fn https_negotiates_h2_compresses_json_and_never_audio() {
         .with_root_certificates(roots.clone())
         .with_no_client_auth();
         client.alpn_protocols = vec![b"h2".to_vec()];
-        let tcp = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        let tcp = tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .unwrap();
         let tls = tokio_rustls::TlsConnector::from(Arc::new(client))
             .connect(ServerName::try_from("127.0.0.1").unwrap(), tcp)
             .await
@@ -1612,7 +1618,12 @@ async fn https_negotiates_h2_compresses_json_and_never_audio() {
         .await
         .unwrap();
     assert_eq!(call.status(), 200);
-    assert_eq!(call.headers().get(header::CONTENT_ENCODING).map(|v| v.to_str().unwrap()), Some("gzip"));
+    assert_eq!(
+        call.headers()
+            .get(header::CONTENT_ENCODING)
+            .map(|v| v.to_str().unwrap()),
+        Some("gzip")
+    );
     daemon.shutdown().await;
 }
 

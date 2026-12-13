@@ -200,7 +200,9 @@ impl StreamLimits {
     fn cached_plan(&self, id: &str) -> Option<(Track, Plan)> {
         let mut plans = self.plans.lock().unwrap_or_else(|e| e.into_inner());
         match plans.get(id) {
-            Some((at, track, plan)) if at.elapsed() < PLAN_TTL => Some((track.clone(), plan.clone())),
+            Some((at, track, plan)) if at.elapsed() < PLAN_TTL => {
+                Some((track.clone(), plan.clone()))
+            }
             Some(_) => {
                 plans.remove(id);
                 None
@@ -617,7 +619,9 @@ pub async fn probe(
             "format must be auto, source, opus or aac",
         ));
     };
-    let (_, plan) = plan_for(service, id, owner).await.map_err(|PlanError(r)| r)?;
+    let (_, plan) = plan_for(service, id, owner)
+        .await
+        .map_err(|PlanError(r)| r)?;
     let direct = direct_for_format(plan.direct, format);
     let (transcoded, mime_type) = match direct {
         Some(container) => (false, container.content_type()),

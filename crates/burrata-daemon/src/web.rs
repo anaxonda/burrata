@@ -1110,7 +1110,8 @@ pub(crate) async fn serve_tls_connection<I>(io: I, app: Router)
 where
     I: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
 {
-    let builder = hyper_util::server::conn::auto::Builder::new(hyper_util::rt::TokioExecutor::new());
+    let builder =
+        hyper_util::server::conn::auto::Builder::new(hyper_util::rt::TokioExecutor::new());
     let _ = builder
         .serve_connection_with_upgrades(
             hyper_util::rt::TokioIo::new(io),
