@@ -151,7 +151,7 @@ describe("Devices and Sharing", () => {
     expect(document.querySelector("input[inputmode=numeric]")).not.toBeNull();
   });
 
-  it("a device that joins gets one short question with sync and control on, then applies the answers", async () => {
+  it("a device that joins gets one short question with sync off (opt-in) and control on, then applies the answers", async () => {
     let clients: unknown[] = [];
     standard({
       get_network_share: () => ({ ...base, clients }),
@@ -167,11 +167,12 @@ describe("Devices and Sharing", () => {
     const question = document.querySelector("[data-testid=device-added]")!;
     expect(question).not.toBeNull();
     const [sync, control] = [...question.querySelectorAll<HTMLInputElement>("input[type=checkbox]")];
-    expect([sync.checked, control.checked]).toEqual([true, true]);
+    expect([sync.checked, control.checked]).toEqual([false, true]);
     click(question.querySelector("button"));
     await settle();
-    // Control defaults to on: the read-only device is switched to control.
+    // Control defaults to on: the read-only device is switched to control. Sync stays off unless chosen.
     expect(calls.find((c) => c.command === "update_paired_device")!.args).toEqual({ deviceId: "9", control: true });
+    expect(calls.some((c) => c.command === "set_device_sync_access")).toBe(false);
   });
 
   it("after pairing, Add another device shows a fresh code", async () => {

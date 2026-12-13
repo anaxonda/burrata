@@ -33,7 +33,7 @@
   /** Devices known when the Add panel opened: a new one afterwards gets the short question. */
   let known = $state<Set<string> | null>(null);
   let justAdded = $state<DeviceRow | null>(null);
-  let askSync = $state(true);
+  let askSync = $state(false);
   let askControl = $state(true);
   /** Bumped to show a fresh single-use code for the next device. */
   let round = $state(0);
@@ -324,7 +324,7 @@
     if (!(await ensureSharing())) return;
     known = deviceKeys(rows);
     justAdded = null;
-    askSync = true;
+    askSync = false;
     askControl = true;
     adding = true;
   }
@@ -345,7 +345,7 @@
     if (!another) return closeAdd();
     known = deviceKeys(rows);
     justAdded = null;
-    askSync = true;
+    askSync = false;
     askControl = true;
     round += 1;
   }
