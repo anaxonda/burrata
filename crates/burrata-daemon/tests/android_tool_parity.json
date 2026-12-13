@@ -384,6 +384,10 @@
       "reason": "",
       "status": "supported"
     },
+    "find_server_candidates": {
+      "reason": "",
+      "status": "supported"
+    },
     "find_soulseek_album_candidates": {
       "reason": "",
       "status": "supported"
@@ -1308,6 +1312,10 @@
       "reason": "",
       "status": "supported"
     },
+    "request_device_sync_access": {
+      "reason": "",
+      "status": "supported"
+    },
     "rescan_slskd_shares": {
       "reason": "not probed here (network or host state); same shared handler as the daemon",
       "status": "supported"
@@ -1319,6 +1327,10 @@
     "resize_app_window": {
       "reason": "resize_app_window (it drives the desktop window) is not available in the headless daemon",
       "status": "unsupported"
+    },
+    "resolve_album_import": {
+      "reason": "",
+      "status": "supported"
     },
     "resolve_any": {
       "reason": "not probed here (network or host state); same shared handler as the daemon",
@@ -1412,19 +1424,7 @@
       "reason": "",
       "status": "supported"
     },
-    "request_device_sync_access": {
-      "reason": "",
-      "status": "supported"
-    },
-    "resolve_album_import": {
-      "reason": "",
-      "status": "supported"
-    },
     "revoke_paired_device": {
-      "reason": "",
-      "status": "supported"
-    },
-    "set_device_sync_access": {
       "reason": "",
       "status": "supported"
     },
@@ -1546,6 +1546,10 @@
     },
     "set_backup_schedule": {
       "reason": "not probed here (network or host state); same shared handler as the daemon",
+      "status": "supported"
+    },
+    "set_device_sync_access": {
+      "reason": "",
       "status": "supported"
     },
     "set_disposition": {

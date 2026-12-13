@@ -1,13 +1,13 @@
 <script lang="ts">
   import type { Candidate, LocalAsset } from "./lib/types";
-  import { candidateFormatsLabel, candidateSizeLabel, groupDownloadCandidates, type CandidateSort } from "./lib/download-source-chooser";
+  import { candidateFormatsLabel, candidateSizeLabel, filterCandidates, groupDownloadCandidates, peerAvailability, type CandidateFilters, type CandidateSort } from "./lib/download-source-chooser";
   import { parseDurationBound, type SortDirection } from "./lib/track-sort";
   import TrackDurationFilter from "./TrackDurationFilter.svelte";
   import TrackFiles from "./TrackFiles.svelte";
 
   let {
     candidates = [], selected = null, loading = false, onSelect,
-    preferredProvider = "", providerOrder = [], selectedFormatId, soulseekStatus = "", existingFiles = [], preferredAssetId = null, onPreferred, onReplace,
+    preferredProvider = "", providerOrder = [], selectedFormatId, soulseekStatus = "", existingFiles = [], preferredAssetId = null, onPreferred, onReplace, foldAfter = 0,
   }: {
     candidates?: Candidate[];
     selected?: Candidate | null;
@@ -21,15 +21,20 @@
     preferredAssetId?: string | null;
     onPreferred?: (assetId: string) => void;
     onReplace?: (assetId: string) => void;
+    /** Show this many sources per provider before a "Show more" fold (0 shows all). */
+    foldAfter?: number;
   } = $props();
 
   let sort = $state<CandidateSort>("match");
   let direction = $state<SortDirection>("asc");
   let minimumDuration = $state("");
   let maximumDuration = $state("");
+  let filters = $state<CandidateFilters>({});
+  let expanded = $state<Record<string, boolean>>({});
+  const filtersActive = $derived(Object.values(filters).some(value => value === true || (typeof value === "string" && value.trim() !== "")));
   const visibleCandidates = $derived.by(() => {
     const lower = parseDurationBound(minimumDuration), upper = parseDurationBound(maximumDuration);
-    return candidates.filter(candidate => {
+    return filterCandidates(candidates, filters).filter(candidate => {
       if (lower === null && upper === null) return true;
       const duration = candidate.durationSeconds;
       if (typeof duration !== "number" || !Number.isFinite(duration) || duration < 0) return false;
@@ -72,12 +77,23 @@
     {#if soulseekCount}<button type="button" onclick={(event) => event.currentTarget.closest(".source-chooser")?.querySelector('[aria-label="slskd sources"]')?.scrollIntoView({ block: "start" })}>Soulseek · {soulseekCount}</button>{/if}
   </div>
 
+  <details class="source-filters" open={filtersActive}>
+    <summary>Source filters{filtersActive ? " (on)" : ""}</summary>
+    <div class="filter-grid">
+      <label><input type="checkbox" bind:checked={filters.losslessOnly} /> Lossless only</label>
+      <label>Min kbps <input type="number" min="0" inputmode="numeric" aria-label="Minimum bitrate" bind:value={filters.minBitrate} /></label>
+      <label>Max MB <input type="number" min="0" inputmode="numeric" aria-label="Maximum size in MB" bind:value={filters.maxSizeMb} /></label>
+      <label>User <input type="search" aria-label="Filter by user or uploader" bind:value={filters.user} /></label>
+      <label><input type="checkbox" bind:checked={filters.freeSlotOnly} /> Free slot only</label>
+      <label>Max queue <input type="number" min="0" inputmode="numeric" aria-label="Maximum queue length" bind:value={filters.maxQueue} /></label>
+    </div>
+  </details>
   {#if soulseekStatus}<p class="source-status" role="status">{soulseekStatus}</p>{/if}
   {#if candidates.length === 0 && !loading}<p class="empty">No sources found yet.</p>{:else if !visibleCandidates.length && !loading}<p class="empty">No sources match these duration bounds.</p>{/if}
   {#each groups as group (group.provider)}
     <section class="provider-group" aria-label={`${group.provider} sources`}>
       <h4>{group.provider === "slskd" ? "Soulseek" : group.provider === "bandcamp" ? "Bandcamp" : group.provider}{#if group.provider === preferredProvider}<span>Preferred</span>{/if}</h4>
-      {#each group.candidates as candidate (`${candidate.provider}:${candidate.id}`)}
+      {#each (foldAfter > 0 && !expanded[group.provider] ? group.candidates.slice(0, foldAfter) : group.candidates) as candidate (`${candidate.provider}:${candidate.id}`)}
         {@const facts = qualityDetails(candidate)}
         <button class="candidate" class:selected={isSelected(candidate)} aria-pressed={isSelected(candidate)} onclick={() => onSelect(candidate)}>
           <span class="candidate-main">
@@ -93,18 +109,23 @@
                 {#if facts.sampleRate}<span>{(facts.sampleRate / 1000).toFixed(facts.sampleRate % 1000 ? 1 : 0)} kHz</span>{/if}
                 {#if facts.lossless}<span class="lossless">Lossless listed{#if candidate.source?.kind === "soulseek"} · unverified{/if}</span>{/if}
               {/if}
-              {#if candidate.reasons?.[0]}<span title={candidate.reasons.join(" · ")}>{candidate.reasons[0]}</span>{/if}
+              {#if candidate.reasons?.find(reason => !reason.startsWith("availability:"))}<span title={candidate.reasons.join(" · ")}>{candidate.reasons.find(reason => !reason.startsWith("availability:"))}</span>{/if}
             </span>
           </span>
-          <span class="candidate-side"><strong>{candidateSizeLabel(candidate, isSelected(candidate) ? selectedFormatId : undefined)}</strong><span>{availabilityLabel(candidate)}</span><span class="confidence">{candidate.confidence || "Match unknown"} match</span></span>
+          <span class="candidate-side"><strong>{candidateSizeLabel(candidate, isSelected(candidate) ? selectedFormatId : undefined)}</strong><span>{availabilityLabel(candidate)}{#if peerAvailability(candidate).freeSlot === true} · free slot{:else if peerAvailability(candidate).queue !== null} · queue {peerAvailability(candidate).queue}{/if}</span><span class="confidence">{candidate.confidence || "Match unknown"} match</span></span>
         </button>
       {/each}
+      {#if foldAfter > 0 && group.candidates.length > foldAfter}
+        <button type="button" class="fold-toggle" aria-expanded={!!expanded[group.provider]} onclick={() => expanded = { ...expanded, [group.provider]: !expanded[group.provider] }}>{expanded[group.provider] ? "Show fewer" : `Show ${group.candidates.length - foldAfter} more`}</button>
+      {/if}
     </section>
   {/each}
   {#if loading}<p class="loading" role="status"><span class="spinner" aria-hidden="true"></span>Searching for more sources…</p>{/if}
 </section>
 
 <style>
+  .source-filters summary{cursor:pointer;color:var(--muted);font-size:11px}.filter-grid{display:flex;flex-wrap:wrap;gap:6px 12px;margin-top:6px}.filter-grid label{display:flex;align-items:center;gap:5px;color:var(--muted);font-size:11px}.filter-grid input[type=checkbox]{width:auto;min-height:0;padding:0}.filter-grid input[type=number]{width:5.5rem}.filter-grid input[type=search]{width:8rem}
+  .fold-toggle{justify-self:start;padding:4px 10px;border:1px solid var(--line);border-radius:8px;background:transparent;color:var(--muted);font-size:11px;cursor:pointer}
   .source-status{margin:0;color:var(--muted);font-size:11px}
   .source-chooser{container-type:inline-size;min-width:0;display:grid;gap:10px;color:var(--text)}
   .chooser-heading{display:flex;align-items:center;justify-content:space-between;gap:10px}.chooser-heading>div{display:flex;align-items:baseline;gap:8px;min-width:0}.chooser-heading h3{margin:0;font-size:13px}.chooser-heading>div>span{color:var(--muted);font-size:11px}.chooser-heading label{display:flex;align-items:center;gap:6px;color:var(--muted);font-size:11px}.chooser-heading select{max-width:130px;min-height:34px;padding:5px 24px 5px 8px;border:1px solid var(--line);border-radius:7px;background:var(--surface);color:var(--text);font:inherit}

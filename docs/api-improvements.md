@@ -171,3 +171,5 @@ Format: `- [area] problem → proposed fix (found by, date)`
 - [pairing] Typed-number pairing needs a LAN search: `burrata_remote::discover` (SPAKE2 host responder + client), reached
   through the shared tool `discover_pairing_host` (desktop Tauri command of the same name, Android over the embedded
   daemon, and the `pairPeer` action internally). Not offered to guests (manage scope). The CLI has no verb for it yet.
+
+- Download sheet match picking (2026-12-13): new read tool `find_server_candidates` (downloads tier) lists what the linked server can fetch for one track from one source (display facts only); `download_on_server` takes `pickCandidateId` (kind track) and the server resolves it from its own short-lived offer cache, so no URL or file crosses the link. CLI and MCP can call the tool; the CLI has no `download --on-server --pick` flag yet. Queue length and free slot reach clients only as `availability:` reason codes; a typed field would be cleaner. The two Rita Payés policy-skipped tracks still cannot be picked by hand from a linked client for album operations (picks are per-track only).

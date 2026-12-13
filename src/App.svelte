@@ -229,6 +229,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import LinkedDownloads from "./LinkedDownloads.svelte";
   import { DOWNLOAD_SOURCES, downloadLink, linkCall, preferredDestination, preferredSource as preferredLinkedSource, rememberDestination, rememberSource, type Destination, type DownloadSourceChoice } from "./lib/download-link.svelte";
   import DownloadWhereSource from "./DownloadWhereSource.svelte";
+  import LinkedMatchPicker from "./LinkedMatchPicker.svelte";
   import RemoteServerSettings from "./RemoteServerSettings.svelte";
   import NetworkShareSettings from "./NetworkShareSettings.svelte";
   import DeviceSyncSettings from "./DeviceSyncSettings.svelte";
@@ -7886,24 +7887,29 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     if (requestId) void call("cancel_remote_read", { requestId }).catch(() => {});
   }
 
-  let linkPrompt = $state<{ name: string; resolve: (choice: Destination | null) => void } | null>(null);
+  let linkPrompt = $state<{ name: string; track?: Track; resolve: (choice: Destination | null) => void } | null>(null);
+  let linkChoosing = $state(false);
+  let linkPick = $state<{ key: string } | null>(null);
   let linkChoice = $state<Destination>("device");
   let linkSource = $state<DownloadSourceChoice>("best");
   function finishLinkChoice(choice: Destination | null) {
     linkPrompt?.resolve(choice);
     linkPrompt = null;
+    linkChoosing = false;
   }
   async function chooseLinked(items: Track[], kind: "track" | "album" | "playlist", name: string): Promise<AlbumBatchReceipt | null> {
     finishLinkChoice(null);
     linkChoice = preferredDestination();
     linkSource = preferredLinkedSource();
-    const choice = await new Promise<Destination | null>(resolve => linkPrompt = { name, resolve });
+    linkPick = null;
+    const choice = await new Promise<Destination | null>(resolve => linkPrompt = { name, track: kind === "track" && items.length === 1 ? items[0] : undefined, resolve });
+    const pick = choice === "server" ? (linkPick as { key: string } | null) : null;
     if (choice) { rememberDestination(choice); rememberSource(linkSource); }
     if (choice === "device") return null;
     const receipt: AlbumBatchReceipt = { status: "cancelled", requestedCount: items.length, completedCount: 0, queuedJobs: [], skipped: [], failed: [] };
     if (!choice) return receipt;
     try {
-      await linkCall("start", { tracks: items, kind, name: name.slice(0, 200), operationId: crypto.randomUUID(), sourceProvider: linkSource });
+      await linkCall("start", { tracks: items, kind, name: name.slice(0, 200), operationId: crypto.randomUUID(), sourceProvider: linkSource, ...(pick ? { pickCandidateId: pick.key } : {}) });
       receipt.status = "accepted";
       setNotice(`Downloading ${name} on ${downloadLink.profile.name}.`);
       void downloadLink.refresh();
@@ -12106,7 +12112,12 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     <dialog use:activateDownloadDialog={() => finishLinkChoice(null)} class="download-dialog" aria-label="Download destination">
       <h3>Download {linkPrompt.name}</h3>
       <DownloadWhereSource bind:destination={linkChoice} bind:source={linkSource} serverName={downloadLink.profile.name ?? "the server"} />
-      {#if linkChoice === "server"}<p>{linkSource === "best" ? "The server picks the best source it has." : `The server looks on ${DOWNLOAD_SOURCES.find(item => item.id === linkSource)?.label}.`} Follow the import in Downloads.</p>{/if}
+      {#if linkChoice === "server"}<p>{linkSource === "best" ? "The server picks the best source it has." : `The server looks on ${DOWNLOAD_SOURCES.find(item => item.id === linkSource)?.label}.`} Follow the import in Downloads.</p>
+        {#if linkPrompt.track}
+          <button type="button" class="choose-match" aria-expanded={linkChoosing} onclick={() => { linkChoosing = !linkChoosing; if (!linkChoosing) linkPick = null; }}>{linkChoosing ? "Let the server choose" : "Choose a match…"}</button>
+          {#if linkChoosing}<LinkedMatchPicker track={linkPrompt.track} source={linkSource} serverName={downloadLink.profile.name ?? "the server"} onPick={candidate => linkPick = candidate} />{/if}
+        {/if}
+      {/if}
       <footer><button onclick={() => finishLinkChoice(null)}>Cancel</button>
         <button class="primary" onclick={() => finishLinkChoice(linkChoice)}>{linkChoice === "device" ? "Continue" : "Download"}</button>
       </footer>

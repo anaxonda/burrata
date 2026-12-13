@@ -24,6 +24,7 @@
   fieldset { display: flex; flex-wrap: wrap; gap: 6px 16px; margin: 8px 0; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; }
   legend { padding: 0 4px; color: var(--muted); font-size: 11px; font-weight: 650; }
   label { display: flex; gap: 6px; align-items: center; font-size: 13px; }
-  .source { margin: 8px 0; color: var(--muted); }
-  .source select { min-width: 9rem; }
+  .source { display: grid; justify-items: start; gap: 4px; margin: 8px 0; color: var(--muted); }
+  .source select { min-width: 9rem; width: auto; }
+  fieldset input[type="radio"] { width: auto; min-height: 0; padding: 0; margin: 0; }
 </style>
