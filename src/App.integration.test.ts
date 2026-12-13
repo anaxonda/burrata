@@ -14014,6 +14014,10 @@ describe("narrow phone navigation", () => {
     localStorage.removeItem("burrata.phone.tabs");
     await mountPhone();
     await openPhoneSettings();
+    expect(document.querySelector(".phone-tab-editor")).toBeNull();
+    expect(document.querySelector(".phone-tab-row")?.textContent).toContain("Library, Search, Settings");
+    document.querySelector<HTMLButtonElement>('[aria-label="Edit the tab bar"]')!.click();
+    await settle();
     expect(document.querySelector(".phone-tab-editor")).not.toBeNull();
     for (const fixedLabel of ["Library", "Search", "Settings"]) expect(tabBox(fixedLabel).disabled, fixedLabel).toBe(true);
     tabBox("Queue").click(); await settle();
@@ -14208,6 +14212,8 @@ describe("narrow phone navigation", () => {
     await settle();
     expect(document.querySelector(".settings")).toBeNull();
     document.querySelector<HTMLButtonElement>('.phone-tabs [aria-label="Settings"]')!.click();
+    await settle();
+    document.querySelector<HTMLButtonElement>('[aria-label="Edit the tab bar"]')!.click();
     await settle();
     tabBox("Radio stations").click();
     await settle();

@@ -1014,6 +1014,11 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     };
   });
   let settingsCategory = $state<SettingsCategory>("general");
+  /** Phone Settings: the Tab bar editor is its own page, opened from a row. */
+  let phoneTabPage = $state(false);
+  /** Another device's sections and names arrive through sync: read them again whenever the playlists page opens. */
+  $effect(() => { if (phone && phoneRoot === "playlists") void call<typeof sidebarLayout>("get_sidebar_layout").then(layout => { if (layout?.sections && layout?.assignments) sidebarLayout = layout; }).catch(() => {}); });
+  $effect(() => { if (view !== "settings" || settingsCategory !== "general") phoneTabPage = false; });
   let connectionsVisited = $state(false);
   let subsonicStatus = $state<SubsonicStatus | null>(null);
   let jellyfinStatus = $state<SubsonicStatus | null>(null);
@@ -11042,12 +11047,12 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         <LazyView loader={loadArtistPage} label="artist" renderErrorLabel="Couldn't display this artist" componentProps={artistPageProps} volatileProps={artistPlaybackProps} onInstance={captureNativeArtistInstance} />{/if}
       </section>
     {:else if view === "settings"}
-      <section class="settings" aria-label="Settings">
+      <section class="settings" class:tab-page={phone && phoneTabPage} aria-label="Settings">
         <SettingsNavigation active={settingsCategory} desktop={desktop()} {soulseekConfigured} troubleshootingBadge={ytSupportBadge} onchange={(category, target) => void openSettingsCategory(category, target)} />
         {#if phone && settingsCategory === "advanced"}<h2>About Burrata · {WEB_CLIENT.appVersion}</h2>{/if}
         {#if settingsCategory === "general"}
         {#if phone}
-          <PhoneTabSettings tabs={phoneTabs} onChange={setPhoneTabs} />
+          <PhoneTabSettings tabs={phoneTabs} onChange={setPhoneTabs} open={phoneTabPage} onOpen={()=>phoneTabPage=true} onClose={()=>phoneTabPage=false} />
         {/if}
         <section class="settings-group" aria-labelledby="appearance-settings-title">
           <h2 id="appearance-settings-title">Appearance</h2>
@@ -12359,7 +12364,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       </div>{/if}
       {#if !liveRadioPlayback}<div class="player-scrubber">
         <span class="time">{time(playerPosition)}</span>
-        {#if waveformEnabled && playbarLayout !== "narrow"}
+        {#if waveformEnabled && (playbarLayout !== "narrow" || phoneNowPlaying)}
           <WaveformSeek position={playerPosition} duration={playerDuration} playing={!paused && !bufferingAudio} playbackIdentity={`${seekIdentity}:${nativeSnapshot?.generation}:${seekSerial}`} {seekIdentity}
             disabled={!nativeSnapshot?.canSeek}
             generation={waveformGeneration} trackId={waveformTrackId} waveform={playbackWaveformForDisplay}
