@@ -11900,11 +11900,9 @@ import { radioMarking } from "./lib/radio-marking.svelte";
                   </article>{/each}{/if}
             {/if}
             <h3>Full recording sources</h3>
-            <label
-              >Output profile<select bind:value={outputProfile}>
-                <option value="source">Preserve source audio</option>
-                <option value="mp3">Source + MP3 320 kbps export</option>
-              </select>
+            <label class="checkbox-row"
+              ><input type="checkbox" aria-label="Also save an MP3 copy" checked={outputProfile === "mp3"} onchange={(e) => (outputProfile = e.currentTarget.checked ? "mp3" : "source")} />
+              Also save an MP3 copy <small>Originals are always kept; the MP3 is an extra copy.</small>
             </label>
             <button class="full" onclick={() => void findSources()}
               >Find YouTube & SoundCloud matches</button
@@ -12187,9 +12185,6 @@ import { radioMarking } from "./lib/radio-marking.svelte";
                 <option value="">{downloadCandidate.provider === "bandcamp" ? "Bandcamp stream · MP3 · 128 kbps" : "Best available source audio"}</option>
                 {#each downloadCandidate.formats as format}<option value={format.id}>{format.codec} · {format.extension}{format.bitrate ? ` · ${Math.round(format.bitrate)} kbps` : ""}{format.sampleRate ? ` · ${format.sampleRate} Hz` : ""}{format.lossless ? " · lossless" : ""}</option>{/each}
               </select>
-            </label>
-            <label>Output profile
-              <select bind:value={outputProfile}><option value="source">Preserve source audio</option><option value="mp3">{downloadCandidate.provider === "bandcamp" ? "Source + MP3 compatibility copy" : "Source + MP3 320 kbps export"}</option></select>
             </label>
           </details>{:else if downloadCandidate}<button onclick={() => void inspectDownloadCandidate(downloadCandidate!)}>Check available audio quality</button>{/if}
         {/if}
