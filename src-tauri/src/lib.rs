@@ -182,10 +182,11 @@ mod storage_app_tests;
 pub mod storage_open;
 mod store_hooks;
 pub use burrata_engine::stream_analysis;
-mod subsonic;
+mod media_secrets;
 pub use burrata_providers::subsonic_cache;
 pub use burrata_providers::subsonic_client;
 pub use burrata_providers::subsonic_login;
+pub(crate) use burrata_service::media_server as subsonic;
 pub mod system_media;
 pub use burrata_providers::tools;
 
@@ -10020,7 +10021,7 @@ pub fn run() {
                 if default_profile {
                     warnings.extend(managed_provider_session::reset_profile_credentials(&quarantine));
                 }
-                warnings.extend(subsonic::reset_profile_credentials(&dir, &quarantine));
+                warnings.extend(subsonic::reset_profile_credentials(&dir, &quarantine, &media_secrets::KeyringSecrets));
                 subsonic::suppress_automatic_login(&store).map_err(std::io::Error::other)?;
                 factory_reset::finish(&dir, warnings).map_err(std::io::Error::other)?;
             }
@@ -10182,10 +10183,10 @@ pub fn run() {
             startup_mark("playback.ready");
             let system_media = match system_media::SystemMediaService::start(app.handle().clone(), playback.clone()) { Ok(service)=>Some(service),Err(error)=>{diagnostics.push(format!("System media controls unavailable: {error}"));None} };
             let local_audio = local_audio::LocalAudioManager::new(store.clone());
-            let subsonic = subsonic::Service::new(store.clone(), &dir);
-            acquisition.set_app_service_once(Arc::new(acquisition_host::SubsonicService(subsonic.clone())));
-            let jellyfin = subsonic::Service::new_for(store.clone(), &dir, subsonic::Protocol::Jellyfin);
-            acquisition.set_app_service_once(Arc::new(acquisition_host::JellyfinService(jellyfin.clone())));
+            let media_secrets: Arc<dyn subsonic::ServerSecrets> = Arc::new(media_secrets::KeyringSecrets);
+            let subsonic = subsonic::Service::new(store.clone(), &dir, media_secrets.clone());
+            let jellyfin = subsonic::Service::new_for(store.clone(), &dir, subsonic::Protocol::Jellyfin, media_secrets);
+            subsonic::register_with(&acquisition, &subsonic, &jellyfin);
             {
                 let _ = store.register_sync_domain(Arc::new(burrata_engine::playback_history::HistorySync(history.clone())));
                 // Device sync: the same service as the headless server. Only the
@@ -10199,7 +10200,7 @@ pub fn run() {
                     Arc::new(burrata_service::device_sync::connections::BuiltinConnections {
                         store: store.clone(),
                         manager: connections.clone(),
-                        sign_ins: Some(Arc::new(subsonic::DesktopSignIns { subsonic: subsonic.clone(), jellyfin: jellyfin.clone() })),
+                        sign_ins: Some(Arc::new(subsonic::MediaServerSignIns { subsonic: subsonic.clone(), jellyfin: jellyfin.clone() })),
                     }),
                     sync_name,
                     false,

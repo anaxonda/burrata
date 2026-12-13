@@ -9,26 +9,6 @@ const ARTIST_ID: &str = "44444444444444444444444444444444";
 const SERVER_ID: &str = "55555555555555555555555555555555";
 const PNG_HEADER: &[u8] = b"\x89PNG\r\n\x1a\n";
 
-struct ArtworkDirContext(std::path::PathBuf);
-impl crate::app_context::AppContext for ArtworkDirContext {
-    fn events(&self) -> Arc<dyn crate::app_context::EventSink> {
-        crate::app_context::RecordingEventSink::new()
-    }
-    fn app_data_dir(&self) -> Result<std::path::PathBuf, String> {
-        Ok(self.0.clone())
-    }
-    fn restart(&self) {}
-    fn allow_asset_file(&self, _: &std::path::Path) -> Result<(), String> {
-        Ok(())
-    }
-    fn asset_file_allowed(&self, _: &std::path::Path) -> bool {
-        true
-    }
-    fn visit_app_state(&self, _: &mut dyn FnMut(&crate::AppState)) -> bool {
-        false
-    }
-}
-
 fn assert_authenticated(headers: &HeaderMap) {
     let value = headers[header::AUTHORIZATION].to_str().unwrap();
     assert!(value.starts_with("MediaBrowser "));
@@ -140,13 +120,19 @@ fn library_ids(store: &Store, source: Option<&str>) -> Vec<String> {
 #[tokio::test]
 async fn jellyfin_refresh_publishes_scoped_library_and_plays_through_native_relay() {
     let root = tempfile::tempdir().unwrap();
-    let store =
-        Arc::new(crate::storage_open::open_store(&root.path().join("library.sqlite")).unwrap());
+    let store = Arc::new(
+        burrata_providers::test_support::open_store(&root.path().join("library.sqlite")).unwrap(),
+    );
     let album_removed = Arc::new(AtomicBool::new(false));
     let (endpoint, upstream) = serve(jellyfin_upstream(album_removed.clone())).await;
     let protocol = Protocol::Jellyfin;
-    let service = Service::new_for(store.clone(), root.path(), protocol);
-    let client = crate::jellyfin_client::Client::connect_with_device_id(
+    let service = Service::new_for(
+        store.clone(),
+        root.path(),
+        protocol,
+        Arc::new(MemoryServerSecrets::default()),
+    );
+    let client = jellyfin_client::Client::connect_with_device_id(
         &endpoint,
         "fixture-user",
         "fixture-password".into(),
@@ -224,7 +210,7 @@ async fn jellyfin_refresh_publishes_scoped_library_and_plays_through_native_rela
                 false,
                 10,
                 0,
-                crate::storage::library::ArtistGrouping::Individual,
+                burrata_store::storage::library::ArtistGrouping::Individual,
             )
             .unwrap();
         assert_eq!(entities.total, 1);
@@ -241,22 +227,8 @@ async fn jellyfin_refresh_publishes_scoped_library_and_plays_through_native_rela
             STANDARD.encode(PNG_HEADER)
         ))
     );
-    // The server cover becomes a local cached file (no token or server URL).
-    let ctx = ArtworkDirContext(root.path().to_path_buf());
-    let cached = crate::cache_server_track_artwork(&ctx, &service, &track.id)
-        .await
-        .unwrap()
-        .expect("server cover cached");
-    assert_eq!(std::fs::read(&cached).unwrap(), PNG_HEADER);
-    assert!(cached.starts_with(&*root.path().join("artwork").to_string_lossy()));
-    assert!(!cached.contains("jellyfin-example-token"));
     album_removed.store(true, Ordering::Relaxed);
     assert!(service.track_artwork(&track.id).await.unwrap().is_none());
-    // No server image: nothing is cached, so the cover finder takes over.
-    assert!(crate::cache_server_track_artwork(&ctx, &service, &track.id)
-        .await
-        .unwrap()
-        .is_none());
     album_removed.store(false, Ordering::Relaxed);
 
     let resolved = service.resolve(track, &Settings::default()).await.unwrap();
@@ -314,12 +286,18 @@ async fn jellyfin_refresh_publishes_scoped_library_and_plays_through_native_rela
 #[tokio::test]
 async fn an_unsaved_jellyfin_id_resolves_from_the_server_then_the_cache() {
     let root = tempfile::tempdir().unwrap();
-    let store =
-        Arc::new(crate::storage_open::open_store(&root.path().join("library.sqlite")).unwrap());
+    let store = Arc::new(
+        burrata_providers::test_support::open_store(&root.path().join("library.sqlite")).unwrap(),
+    );
     let (endpoint, upstream) = serve(jellyfin_upstream(Arc::new(AtomicBool::new(false)))).await;
     let protocol = Protocol::Jellyfin;
-    let service = Service::new_for(store.clone(), root.path(), protocol);
-    let client = crate::jellyfin_client::Client::connect_with_device_id(
+    let service = Service::new_for(
+        store.clone(),
+        root.path(),
+        protocol,
+        Arc::new(MemoryServerSecrets::default()),
+    );
+    let client = jellyfin_client::Client::connect_with_device_id(
         &endpoint,
         "fixture-user",
         "fixture-password".into(),

@@ -249,3 +249,46 @@ async fn a_read_only_token_may_read_status_but_not_sign_in() {
         .iter()
         .any(|line| line.starts_with("connect")));
 }
+
+/// A daemon with no injected host owns the media-server sessions itself: the tools answer
+/// (not connected) instead of "unavailable on this host".
+#[tokio::test]
+async fn the_daemon_owns_media_server_sessions_by_default() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = DaemonConfig::new(dir.path().join("data"));
+    config.start_playback = false;
+    let daemon = start(config).await.unwrap();
+    daemon
+        .service
+        .ctx
+        .store
+        .set_json_preference(
+            PERMISSIONS_KEY,
+            &json!({"read":true,"control":true,"manage":true}),
+        )
+        .unwrap();
+    let base = format!("http://{}", daemon.addr);
+    let client = reqwest::Client::new();
+    for (tool, arguments) in [
+        ("get_jellyfin_status", json!({})),
+        ("get_subsonic_status", json!({})),
+        (
+            "browse_jellyfin",
+            json!({"query": "", "offset": 0, "limit": 10}),
+        ),
+        ("browse_subsonic", json!({})),
+    ] {
+        let body: Value = client
+            .post(format!("{base}/v1/call"))
+            .bearer_auth(&daemon.tokens.full)
+            .json(&json!({"name": tool, "arguments": arguments}))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_ne!(body["isError"], json!(true), "{tool}: {body}");
+    }
+    daemon.shutdown().await;
+}

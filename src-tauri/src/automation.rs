@@ -1460,6 +1460,19 @@ impl burrata_service::LibraryBackfillHost for AutomationService {
     }
 }
 
+impl AutomationService {
+    /// The shared media-server host over the app's Subsonic and Jellyfin sessions.
+    fn media_servers(&self) -> Option<burrata_service::media_server::MediaServers> {
+        self.state_with(|state| burrata_service::media_server::MediaServers {
+            store: state.store.clone(),
+            subsonic: state.subsonic.clone(),
+            jellyfin: state.jellyfin.clone(),
+        })
+    }
+}
+
+const SERVERS_NOT_READY: &str = "The app is not ready";
+
 impl burrata_service::ServerLibraryHost for AutomationService {
     fn browse(
         &self,
@@ -1469,21 +1482,9 @@ impl burrata_service::ServerLibraryHost for AutomationService {
         limit: usize,
         scope: Option<Value>,
     ) -> Result<Value, String> {
-        let scope = scope
-            .map(serde_json::from_value::<crate::subsonic::BrowseScope>)
-            .transpose()
-            .map_err(|_| "scope must be {kind: artist|album, trackId}".to_owned())?;
-        self.state_with(|state| {
-            let service = if provider == "jellyfin" {
-                &state.jellyfin
-            } else {
-                &state.subsonic
-            };
-            service
-                .page(query, offset, limit, scope)
-                .and_then(|page| serde_json::to_value(page).map_err(|e| e.to_string()))
-        })
-        .unwrap_or_else(|| Err("The app is not ready".into()))
+        self.media_servers()
+            .ok_or(SERVERS_NOT_READY)?
+            .browse(provider, query, offset, limit, scope)
     }
 
     fn refresh<'a>(
@@ -1491,10 +1492,10 @@ impl burrata_service::ServerLibraryHost for AutomationService {
         provider: &'a str,
     ) -> burrata_service::BoxFuture<'a, Result<Value, String>> {
         Box::pin(async move {
-            let (store, service) = self.server_session(provider)?;
-            let _library_write = store.try_library_write().map_err(|e| e.to_string())?;
-            let status = service.refresh().await?;
-            serde_json::to_value(status).map_err(|e| e.to_string())
+            self.media_servers()
+                .ok_or(SERVERS_NOT_READY)?
+                .refresh(provider)
+                .await
         })
     }
 
@@ -1503,12 +1504,10 @@ impl burrata_service::ServerLibraryHost for AutomationService {
         provider: &'a str,
     ) -> burrata_service::BoxFuture<'a, Result<Value, String>> {
         Box::pin(async move {
-            let (store, service) = self.server_session(provider)?;
-            let status = match store.try_library_write() {
-                Ok(_library_write) => service.status_with_existing_login().await?,
-                Err(_) => service.status()?,
-            };
-            serde_json::to_value(status).map_err(|e| e.to_string())
+            self.media_servers()
+                .ok_or(SERVERS_NOT_READY)?
+                .status(provider)
+                .await
         })
     }
 
@@ -1520,10 +1519,10 @@ impl burrata_service::ServerLibraryHost for AutomationService {
         password: String,
     ) -> burrata_service::BoxFuture<'a, Result<Value, String>> {
         Box::pin(async move {
-            let (store, service) = self.server_session(provider)?;
-            let _library_write = store.try_library_write().map_err(|e| e.to_string())?;
-            let status = service.connect(endpoint, username, password).await?;
-            serde_json::to_value(status).map_err(|e| e.to_string())
+            self.media_servers()
+                .ok_or(SERVERS_NOT_READY)?
+                .connect(provider, endpoint, username, password)
+                .await
         })
     }
 
@@ -1532,10 +1531,10 @@ impl burrata_service::ServerLibraryHost for AutomationService {
         provider: &'a str,
     ) -> burrata_service::BoxFuture<'a, Result<Value, String>> {
         Box::pin(async move {
-            let (store, service) = self.server_session(provider)?;
-            let _library_write = store.try_library_write().map_err(|e| e.to_string())?;
-            let status = service.disconnect().await?;
-            serde_json::to_value(status).map_err(|e| e.to_string())
+            self.media_servers()
+                .ok_or(SERVERS_NOT_READY)?
+                .disconnect(provider)
+                .await
         })
     }
 
@@ -1546,10 +1545,10 @@ impl burrata_service::ServerLibraryHost for AutomationService {
         allow_fallback: bool,
     ) -> burrata_service::BoxFuture<'a, Result<Value, String>> {
         Box::pin(async move {
-            let (store, service) = self.server_session(provider)?;
-            let _library_write = store.try_library_write().map_err(|e| e.to_string())?;
-            let status = service.preferences(visible, allow_fallback).await?;
-            serde_json::to_value(status).map_err(|e| e.to_string())
+            self.media_servers()
+                .ok_or(SERVERS_NOT_READY)?
+                .preferences(provider, visible, allow_fallback)
+                .await
         })
     }
 
@@ -1559,29 +1558,11 @@ impl burrata_service::ServerLibraryHost for AutomationService {
         track_id: &'a str,
     ) -> burrata_service::BoxFuture<'a, Result<Option<String>, String>> {
         Box::pin(async move {
-            let (_, service) = self.server_session(provider)?;
-            service.track_artwork(track_id).await
+            self.media_servers()
+                .ok_or(SERVERS_NOT_READY)?
+                .track_artwork(provider, track_id)
+                .await
         })
-    }
-}
-
-impl AutomationService {
-    /// The store and the Subsonic or Jellyfin session behind a media-server provider.
-    fn server_session(
-        &self,
-        provider: &str,
-    ) -> Result<(Arc<Store>, Arc<crate::subsonic::Service>), String> {
-        self.state_with(|state| {
-            (
-                state.store.clone(),
-                if provider == "jellyfin" {
-                    state.jellyfin.clone()
-                } else {
-                    state.subsonic.clone()
-                },
-            )
-        })
-        .ok_or_else(|| "The app is not ready".to_owned())
     }
 }
 

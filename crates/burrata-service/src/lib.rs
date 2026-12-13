@@ -32,6 +32,7 @@ mod frontend;
 pub mod handlers;
 mod hosts;
 pub mod local_import;
+pub mod media_server;
 pub mod notes;
 pub mod ownership;
 pub mod policy;
