@@ -21,14 +21,13 @@ WHERE json_valid(a.payload)
 ORDER BY a.rowid LIMIT ?4
 "#;
 
-/// The same candidates as [`CANDIDATE_SQL`], read from the per-page key table built by
-/// [`prepare_asset_keys`] instead of re-parsing every asset's JSON for each request.
+/// The same candidates as [`CANDIDATE_SQL`], read from the persisted keys of
+/// [`ensure_asset_keys`] instead of parsing every asset's JSON for each request.
 const KEYED_CANDIDATE_SQL: &str = r#"
-SELECT a.id,a.path,a.hash,a.payload FROM page_asset_match_keys k
+SELECT a.id,a.path,a.hash,a.payload FROM local_asset_match_keys k
 JOIN local_assets a ON a.id=k.asset_id
-WHERE k.duration BETWEEN ?1 AND ?2
+WHERE k.title_key=?3 AND k.duration BETWEEN ?1 AND ?2
   AND k.artist_key IN (SELECT artist_key FROM request_local_match_artist_keys)
-  AND k.title_key=?3
 ORDER BY a.rowid LIMIT ?4
 "#;
 
@@ -74,8 +73,19 @@ pub(super) fn install(conn: &Connection) -> Result<()> {
         CREATE INDEX IF NOT EXISTS local_listing_runtime_v1 ON catalog_listings(CAST(json_extract(metadata,'$.durationSeconds') AS REAL)) WHERE json_valid(metadata);
         CREATE INDEX IF NOT EXISTS local_manual_runtime_v1 ON recordings(CAST(json_extract(manual_metadata,'$.durationSeconds') AS REAL)) WHERE json_valid(manual_metadata);
         CREATE TEMP TABLE IF NOT EXISTS local_match_dependencies(listing_id TEXT NOT NULL,asset_id TEXT NOT NULL,PRIMARY KEY(listing_id,asset_id));
-        CREATE INDEX IF NOT EXISTS local_match_dependencies_asset ON local_match_dependencies(asset_id);")
-        .map_err(err)
+        CREATE INDEX IF NOT EXISTS local_match_dependencies_asset ON local_match_dependencies(asset_id);
+        CREATE TABLE IF NOT EXISTS local_asset_match_keys(asset_id TEXT PRIMARY KEY,artist_key TEXT,title_key TEXT,duration REAL,revision INTEGER NOT NULL);
+        CREATE INDEX IF NOT EXISTS local_asset_match_keys_title_runtime ON local_asset_match_keys(title_key,duration);
+        CREATE TRIGGER IF NOT EXISTS local_asset_match_keys_asset_update AFTER UPDATE OF id,recording_id,payload ON local_assets
+            BEGIN DELETE FROM local_asset_match_keys WHERE asset_id=OLD.id; END;
+        CREATE TRIGGER IF NOT EXISTS local_asset_match_keys_asset_delete AFTER DELETE ON local_assets
+            BEGIN DELETE FROM local_asset_match_keys WHERE asset_id=OLD.id; END;
+        CREATE TRIGGER IF NOT EXISTS local_asset_match_keys_manual_update AFTER UPDATE OF manual_metadata ON recordings
+            WHEN OLD.manual_metadata IS NOT NEW.manual_metadata
+            BEGIN DELETE FROM local_asset_match_keys WHERE asset_id IN (SELECT id FROM local_assets WHERE recording_id=NEW.id); END;")
+        .map_err(err)?;
+    // Backfill once for an existing library: later opens find nothing stale.
+    ensure_asset_keys(conn)
 }
 
 fn runtime_window(duration: f64) -> (f64, f64) {
@@ -258,34 +268,48 @@ pub(super) fn find(
     request: &Track,
     settings: &Settings,
 ) -> Result<Option<AssetHydrationRow>> {
-    find_with_keys(hooks, conn, request, settings, false)
+    // A read-only connection cannot refresh the keys: it scans the payloads instead.
+    let keyed = ensure_asset_keys(conn).is_ok();
+    find_with_keys(hooks, conn, request, settings, keyed)
 }
 
-/// One scan of the asset table into a temporary keyed relation (same filters and key
-/// expressions as [`CANDIDATE_SQL`]), so a page of tracks needing file reuse matching
-/// does one scan instead of one per track. Valid until the assets or recordings change.
-pub(super) fn prepare_asset_keys(conn: &Connection) -> Result<()> {
-    conn.execute_batch(
-        "CREATE TEMP TABLE IF NOT EXISTS page_asset_match_keys(
-            asset_id TEXT PRIMARY KEY, artist_key TEXT, title_key TEXT, duration REAL);
-         CREATE INDEX IF NOT EXISTS page_asset_match_keys_title_runtime
-            ON page_asset_match_keys(title_key,duration);
-         DELETE FROM page_asset_match_keys;
-         INSERT INTO page_asset_match_keys(asset_id,artist_key,title_key,duration)
+/// Bump when the key functions change meaning: every stored key is then recomputed.
+const KEY_REVISION: i64 = 1;
+
+/// Brings the persisted match keys up to date: one row per asset holding the normalized
+/// artist and title keys and the runtime that [`CANDIDATE_SQL`] derives from its payload.
+/// Triggers (built-in SQL only, so older executables keep them valid) delete a row when
+/// the asset's payload or recording, or the recording's manual metadata, changes; this
+/// recomputes only the missing or outdated rows, so it is cheap when nothing changed.
+/// Assets whose payload the candidate query would skip keep NULL keys and never match.
+pub(super) fn ensure_asset_keys(conn: &Connection) -> Result<()> {
+    let stale: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM local_assets a JOIN recordings r ON r.id=a.recording_id
+             WHERE NOT EXISTS(SELECT 1 FROM local_asset_match_keys k WHERE k.asset_id=a.id AND k.revision=?1))",
+            [KEY_REVISION],
+            |row| row.get(0),
+        )
+        .map_err(err)?;
+    if !stale {
+        return Ok(());
+    }
+    conn.execute(
+        "INSERT OR REPLACE INTO local_asset_match_keys(asset_id,artist_key,title_key,duration,revision)
          SELECT a.id,
-            artist_match_key(COALESCE(json_extract(r.manual_metadata,'$.artist'),
-                json_extract(a.payload,'$.track.artist'))),
-            local_recording_title_key(COALESCE(json_extract(r.manual_metadata,'$.title'),
-                json_extract(a.payload,'$.track.title'))),
-            CAST(json_extract(a.payload,'$.durationSeconds') AS REAL)
-         FROM local_assets a JOIN recordings r ON r.id=a.recording_id
-         WHERE json_valid(a.payload) AND length(a.payload)<=262144;",
+            CASE WHEN eligible THEN artist_match_key(COALESCE(json_extract(r.manual_metadata,'$.artist'),
+                json_extract(a.payload,'$.track.artist'))) END,
+            CASE WHEN eligible THEN local_recording_title_key(COALESCE(json_extract(r.manual_metadata,'$.title'),
+                json_extract(a.payload,'$.track.title'))) END,
+            CASE WHEN eligible THEN CAST(json_extract(a.payload,'$.durationSeconds') AS REAL) END,
+            ?1
+         FROM (SELECT a.*, (json_valid(a.payload) AND length(a.payload)<=262144) AS eligible FROM local_assets a) a
+         JOIN recordings r ON r.id=a.recording_id
+         WHERE NOT EXISTS(SELECT 1 FROM local_asset_match_keys k WHERE k.asset_id=a.id AND k.revision=?1)",
+        [KEY_REVISION],
     )
-    .map_err(err)
-}
-
-pub(super) fn drop_asset_keys(conn: &Connection) {
-    let _ = conn.execute_batch("DELETE FROM page_asset_match_keys");
+    .map_err(err)?;
+    Ok(())
 }
 
 pub(super) fn find_with_keys(
@@ -368,7 +392,8 @@ pub(super) fn selected(
     request: &Track,
     settings: &Settings,
 ) -> Result<Option<SelectedHydrationAsset>> {
-    selected_with_keys(hooks, conn, request, settings, false)
+    let keyed = ensure_asset_keys(conn).is_ok();
+    selected_with_keys(hooks, conn, request, settings, keyed)
 }
 
 pub(super) fn selected_with_keys(

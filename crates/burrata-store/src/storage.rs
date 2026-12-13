@@ -10739,32 +10739,8 @@ fn hydrate_track_chunk(
             .collect::<std::result::Result<HashMap<_, _>, _>>()
             .map_err(err)?;
     }
-    // A page of tracks without a usable file each searches the assets for a reusable
-    // one; key the assets once instead of re-reading every payload per track.
-    let needs_match = |selected: &Option<SelectedHydrationAsset>| {
-        (include_cross_recording_matches || selected.is_some())
-            && selected
-                .as_ref()
-                .is_none_or(|(row, _, _)| !Path::new(&row.1).is_file())
-    };
-    let mut keyed = false;
-    if include_cross_recording_matches && tracks.len() >= 4 {
-        let waiting = tracks
-            .iter()
-            .filter(|(track, _)| {
-                let selected = recording_for_id
-                    .get(&track.id)
-                    .and_then(|recording| selected.get(recording))
-                    .and_then(Option::as_ref)
-                    .map(|row| (row.clone(), None, false));
-                needs_match(&selected)
-            })
-            .count();
-        if waiting >= 4 {
-            local_matches::prepare_asset_keys(conn)?;
-            keyed = true;
-        }
-    }
+    // Keep the persisted file-matching keys current once for the whole page.
+    let keyed = include_cross_recording_matches && local_matches::ensure_asset_keys(conn).is_ok();
     let hydrated = tracks
         .into_iter()
         .map(|(track, manual)| {
@@ -10789,9 +10765,6 @@ fn hydrate_track_chunk(
             finish_hydration(hooks, track, manual, selected)
         })
         .collect();
-    if keyed {
-        local_matches::drop_asset_keys(conn);
-    }
     hydrated
 }
 
@@ -12708,6 +12681,55 @@ mod tests {
         }
         while store.backfill_sort_availability_batch(500).unwrap() != 0 {}
         (directory, store)
+    }
+
+    /// Timings of the Albums and Artists views on the same 20k-track library, first
+    /// after the entities were invalidated (a rebuild) and then served clean.
+    #[test]
+    fn library_entity_pages_on_a_large_library_report_their_time() {
+        let rows = std::env::var("BURRATA_BENCH_ROWS")
+            .ok()
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(20_000);
+        let (_directory, store) = seed_realistic_library(rows);
+        for kind in ["album", "artist"] {
+            for round in ["rebuild", "clean"] {
+                if round == "rebuild" {
+                    store
+                        .connection
+                        .lock()
+                        .unwrap()
+                        .execute("UPDATE library_entity_state SET dirty=1 WHERE id=1", [])
+                        .unwrap();
+                }
+                let started = std::time::Instant::now();
+                let page = store
+                    .list_library_entities_filtered(
+                        kind,
+                        None,
+                        "",
+                        None,
+                        None,
+                        "name",
+                        false,
+                        100,
+                        0,
+                        crate::storage::library::ArtistGrouping::Individual,
+                    )
+                    .unwrap();
+                let elapsed = started.elapsed();
+                eprintln!(
+                    "ENTITIES {kind} {round} items={} total={} ms={}",
+                    page.items.len(),
+                    page.total,
+                    elapsed.as_millis()
+                );
+                assert_eq!(page.items.len(), 100.min(page.total));
+                if round == "clean" {
+                    assert!(elapsed.as_millis() < 1_500, "{kind} page took {elapsed:?}");
+                }
+            }
+        }
     }
 
     /// The Library's first page must not scale with the size of the library.
