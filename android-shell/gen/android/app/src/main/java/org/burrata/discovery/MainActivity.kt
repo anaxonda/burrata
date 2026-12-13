@@ -14,6 +14,39 @@ class MainActivity : TauriActivity() {
   companion object {
     /** True while an activity exists; the playback service ends the process only when none does. */
     @Volatile var alive = false
+    /** True once an activity of this process has started the native event loop. */
+    @Volatile var started = false
+  }
+
+  /**
+   * The process outlives the activity (playback goes on after a swipe from recents), but the native event loop
+   * of the first activity is parked, so a later activity cannot open a Tauri window. It shows the same UI from
+   * the still-running daemon in its own WebView; the browser session cookie from the first pairing is kept.
+   */
+  private fun showReattachedUi() {
+    val addr = try { File(filesDir, "daemon-addr").readText().trim() } catch (_: Exception) { "" }
+    if (addr.isEmpty()) return
+    val origin = "http://$addr"
+    val view = android.webkit.WebView(this)
+    view.setBackgroundColor(0xFF101412.toInt())
+    view.settings.javaScriptEnabled = true
+    view.settings.domStorageEnabled = true
+    view.settings.mediaPlaybackRequiresUserGesture = true
+    if (androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.DOCUMENT_START_SCRIPT)) {
+      androidx.webkit.WebViewCompat.addDocumentStartJavaScript(view, "window.__BURRATA_NATIVE_OUTPUT__ = true;", setOf(origin))
+    }
+    view.webViewClient = object : android.webkit.WebViewClient() {
+      override fun shouldOverrideUrlLoading(v: android.webkit.WebView, request: android.webkit.WebResourceRequest): Boolean {
+        val target = request.url
+        if (target.toString().startsWith(origin)) return false
+        try { startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, target)) } catch (_: Exception) {}
+        return true
+      }
+    }
+    this.webView = view
+    view.addJavascriptInterface(FolderBridge(), "BurrataAndroid")
+    setContentView(view)
+    view.loadUrl("$origin/")
   }
 
   override fun onDestroy() {
@@ -245,8 +278,11 @@ class MainActivity : TauriActivity() {
     // Connector credentials: the daemon encrypts them under this Keystore-wrapped key.
     KeystoreVault.dataKeyHex(this)?.let { Os.setenv("BURRATA_CREDENTIAL_KEY", it, true) }
     java.io.File(filesDir, "remote-origin").delete() // a remote session never survives a restart
+    val reattach = started
+    started = true
     extractPythonBundle()
     super.onCreate(savedInstanceState)
+    if (reattach) showReattachedUi()
     // Added after the framework's own callbacks so it runs first.
     onBackPressedDispatcher.addCallback(this, object : androidx.activity.OnBackPressedCallback(true) {
       override fun handleOnBackPressed() = handleBack()
