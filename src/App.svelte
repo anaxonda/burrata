@@ -10635,6 +10635,8 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
   backLayer(() => kioskOpen, () => { kioskOpen = false; });
   backLayer(() => phoneMoreOpen, () => { phoneMoreOpen = false; });
   backLayer(() => phoneToolsOpen, () => { phoneToolsOpen = false; });
+  // The download activity panel (phone): Back closes it instead of leaving the app.
+  backLayer(() => showDownloads, () => openPlayerPanel(null));
   // One layer for Now Playing: Back closes the panel and the player together (closePhonePlayer resets the panel).
   backLayer(() => showFullNowPlaying, closePhonePlayer);
   // A second layer above it for an open Queue / Lyrics / Track info panel: Back returns to the cover view first.
