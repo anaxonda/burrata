@@ -1139,6 +1139,13 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     add("lyrics", { id: "lyrics", icon: "🎤", label: "Fullscreen lyrics", disabled: !playingTrack, onSelect: () => { showFullscreenLyrics = true; } });
     add("info", { id: "info", icon: "ⓘ", label: "Track details", disabled: !playingTrack, onSelect: () => openPlayerPanel("info") });
     if (webDevice.active && !inAndroidApp() && playingTrack && !playingRadioStation) { const id = playingTrack.id; items.push({ id: "downloadHere", icon: "↓", label: "Download to this device", onSelect: () => { void webDevice.downloadTrack(id); } }); }
+    if (playingTrack && !liveRadioPlayback && !playingRadioStation && playingBookmarks.length) {
+      const here = playerPosition;
+      const previous = [...playingBookmarks].reverse().find(item => item.positionSeconds < here - 2);
+      const next = playingBookmarks.find(item => item.positionSeconds > here + 0.5);
+      items.push({ id: "previousBookmark", icon: "◂", label: "Previous bookmark", disabled: !previous, onSelect: () => { if (previous) void seekPlayer(previous.positionSeconds); } });
+      items.push({ id: "nextBookmark", icon: "▸", label: "Next bookmark", disabled: !next, onSelect: () => { if (next) void seekPlayer(next.positionSeconds); } });
+    }
     if (playingTrack && !liveRadioPlayback && !playingRadioStation) items.push({ id: "addBookmark", icon: "🔖", label: "Add bookmark", onSelect: () => { void addPlayingBookmark(playerPosition); } });
     return items;
   });
