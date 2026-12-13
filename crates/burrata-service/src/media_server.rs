@@ -1198,6 +1198,39 @@ impl Service {
             .then_some(cached)
     }
 
+    /// The catalog song that is the same recording as `track` under a new
+    /// server item ID, or None unless exactly one candidate agrees.
+    fn moved_song(&self, account: &str, track: &Track, old_id: &str) -> Option<Song> {
+        let artist = track.artist.to_lowercase();
+        let mut candidates = self
+            .with_cache(|conn| {
+                let mut found = Vec::new();
+                for title in [track.title.to_lowercase()]
+                    .into_iter()
+                    .chain(track.title.split_once(": ").map(|(t, _)| t.to_lowercase()))
+                {
+                    found.extend(subsonic_cache::songs_by_artist_title(
+                        conn, account, &artist, &title,
+                    )?);
+                }
+                Ok(found)
+            })
+            .ok()?;
+        candidates.retain(|song| {
+            song.id != old_id
+                && match (song.duration, track.duration_seconds) {
+                    (Some(a), Some(b)) => (a - b).abs() <= 1.0,
+                    _ => false,
+                }
+                && (track.album.is_none()
+                    || song.album.is_none()
+                    || song.album.as_ref().map(|a| a.to_lowercase())
+                        == track.album.as_ref().map(|a| a.to_lowercase()))
+        });
+        candidates.dedup_by(|a, b| a.id == b.id);
+        (candidates.len() == 1).then(|| candidates.remove(0))
+    }
+
     pub async fn resolve(
         &self,
         track: &Track,
@@ -1208,7 +1241,21 @@ impl Service {
         let config = self.account_config()?;
         let client = self.client(&config).await?;
         self.check_current_account(account)?;
-        let song = client.song(&id).await?;
+        let (id, song) = match client.song(&id).await {
+            Ok(song) => (id, song),
+            Err(error) => {
+                // A server re-index can give a saved track's file a new item ID.
+                // Follow it through the verified catalog only when exactly one
+                // song agrees on artist, title and duration.
+                let Some(moved) = self.moved_song(account, track, &id) else {
+                    return Err(error);
+                };
+                match client.song(&moved.id).await {
+                    Ok(song) if song.id == moved.id => (moved.id.clone(), song),
+                    _ => return Err(error),
+                }
+            }
+        };
         if song.id != id {
             return Err(format!(
                 "The server did not return the requested {} song",

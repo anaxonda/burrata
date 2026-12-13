@@ -716,6 +716,10 @@
       "reason": "",
       "status": "supported"
     },
+    "get_server_link_status": {
+      "reason": "Linking servers is only available in the desktop app",
+      "status": "unsupported"
+    },
     "get_settings": {
       "reason": "",
       "status": "supported"
@@ -863,6 +867,10 @@
     "lidarr_album_status": {
       "reason": "not probed here (network or host state); same shared handler as the daemon",
       "status": "supported"
+    },
+    "link_server": {
+      "reason": "Linking servers is only available in the desktop app",
+      "status": "unsupported"
     },
     "list_artist_local_assets_page": {
       "reason": "",
@@ -1819,6 +1827,10 @@
     "undo_relocate_assets": {
       "reason": "",
       "status": "supported"
+    },
+    "unlink_server": {
+      "reason": "Linking servers is only available in the desktop app",
+      "status": "unsupported"
     },
     "update_paired_device": {
       "reason": "",
