@@ -32,7 +32,12 @@ impl SourceSliceHost for Stub {
     }
 }
 
-async fn setup() -> (tempfile::TempDir, burrata_daemon::RunningDaemon, Arc<Stub>, Target) {
+async fn setup() -> (
+    tempfile::TempDir,
+    burrata_daemon::RunningDaemon,
+    Arc<Stub>,
+    Target,
+) {
     let dir = tempfile::tempdir().unwrap();
     let stub = Arc::new(Stub::default());
     let mut config = DaemonConfig::new(dir.path().to_path_buf());
@@ -79,7 +84,11 @@ async fn position_reads_the_twelve_seconds_before_it_from_the_source() {
     .await
     .unwrap();
     let failure = t
-        .call(&t.full_token, "detect_playing_track_segment", detect(1190.5))
+        .call(
+            &t.full_token,
+            "detect_playing_track_segment",
+            detect(1190.5),
+        )
         .await
         .unwrap_err();
     assert!(!failure.is_empty());
@@ -91,7 +100,10 @@ async fn position_reads_the_twelve_seconds_before_it_from_the_source() {
     let _ = t
         .call(&t.full_token, "detect_playing_track_segment", detect(4.0))
         .await;
-    assert_eq!(stub.0.lock().unwrap()[1], ("youtube:mix1".to_owned(), 0.0, 12.0));
+    assert_eq!(
+        stub.0.lock().unwrap()[1],
+        ("youtube:mix1".to_owned(), 0.0, 12.0)
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

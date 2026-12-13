@@ -1378,13 +1378,28 @@ pub(crate) async fn capture_slice(
     if plan.range.is_some_and(|(from, to)| start >= to - from) {
         return Err("The audio position is past the end of this recording".into());
     }
-    let mut args = ffmpeg_args(&plan, Target::Opus, start, &[], false, "unused", None, false);
+    let mut args = ffmpeg_args(
+        &plan,
+        Target::Opus,
+        start,
+        &[],
+        false,
+        "unused",
+        None,
+        false,
+    );
     // Keep the input-side seek and replace everything after the input mapping with a bounded WAV.
-    let input = args.iter().position(|a| a == "-i").ok_or("ffmpeg arguments")?;
+    let input = args
+        .iter()
+        .position(|a| a == "-i")
+        .ok_or("ffmpeg arguments")?;
     if let Some(at) = args[..input].iter().position(|a| a == "-t") {
         args.drain(at..at + 2);
     }
-    let map = args.iter().position(|a| a == "-map").ok_or("ffmpeg arguments")?;
+    let map = args
+        .iter()
+        .position(|a| a == "-map")
+        .ok_or("ffmpeg arguments")?;
     args.truncate(map + 2);
     args.extend(
         [
@@ -1412,7 +1427,10 @@ pub(crate) async fn capture_slice(
         .await
         .map_err(|_| "Reading the audio source took too long".to_string())?
         .map_err(|_| "Could not read the audio source".to_string())?;
-    let written = tokio::fs::metadata(output).await.map(|m| m.len()).unwrap_or(0);
+    let written = tokio::fs::metadata(output)
+        .await
+        .map(|m| m.len())
+        .unwrap_or(0);
     if !status.success() || written < 44 + 44_100 * 4 {
         return Err("Not enough audio at this position".into());
     }
