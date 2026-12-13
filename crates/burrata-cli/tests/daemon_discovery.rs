@@ -23,6 +23,7 @@ fn stdout(output: &Output) -> String {
 async fn cli_talks_to_the_daemon_through_its_discovery_file() {
     let dir = tempfile::tempdir().unwrap();
     let mut config = DaemonConfig::new(dir.path().to_path_buf());
+    config.use_memory_credentials();
     config.start_playback = false;
     let daemon = start(config).await.unwrap();
     daemon

@@ -320,6 +320,10 @@
       "reason": "download_loaded_local_playlist (it drives the desktop window) is not available in the headless daemon",
       "status": "unsupported"
     },
+    "download_on_server": {
+      "reason": "Linking to a download server is a desktop feature; the phone is already a client of its server",
+      "status": "unsupported"
+    },
     "download_playlist": {
       "reason": "",
       "status": "supported"
@@ -1408,7 +1412,19 @@
       "reason": "",
       "status": "supported"
     },
+    "request_device_sync_access": {
+      "reason": "",
+      "status": "supported"
+    },
+    "resolve_album_import": {
+      "reason": "",
+      "status": "supported"
+    },
     "revoke_paired_device": {
+      "reason": "",
+      "status": "supported"
+    },
+    "set_device_sync_access": {
       "reason": "",
       "status": "supported"
     },
@@ -1765,6 +1781,10 @@
       "status": "supported"
     },
     "write_analysis_cache_record": {
+      "reason": "",
+      "status": "supported"
+    },
+    "youtube_upload_dates": {
       "reason": "",
       "status": "supported"
     }

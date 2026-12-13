@@ -92,6 +92,51 @@ pub trait ShareControl: Send + Sync {
     fn invite(&self, request: InviteRequest) -> Result<Value, String>;
     /// Remove a paired device by id; its streams end at once.
     fn revoke_device(&self, id: &str, dry_run: bool) -> Result<Value, String>;
+    /// Allow (or stop allowing) one paired device to sync the library and
+    /// connections; also answers a pending request.
+    fn set_device_sync(&self, id: &str, allowed: bool, dry_run: bool) -> Result<Value, String>;
+    /// The calling paired device asks the owner for sync access.
+    fn request_device_sync(&self) -> Result<Value, String>;
+}
+
+/// `set_device_sync_access`: accept, decline or revoke one device's sync access.
+/// A device cannot answer for itself. Guests, downloads-only and read-only
+/// devices can never hold it.
+fn set_device_sync(
+    devices: &tokens::TokenStore,
+    id: &str,
+    allowed: bool,
+    dry_run: bool,
+) -> Result<Value, String> {
+    let target = devices
+        .list()?
+        .into_iter()
+        .find(|info| info.id == id)
+        .ok_or_else(|| "No such paired device".to_string())?;
+    let own = crate::party::CALLER
+        .try_with(|device| device.id == target.id)
+        .unwrap_or(false);
+    if own {
+        return Err("a device cannot change its own sync access".into());
+    }
+    if allowed && !tokens::can_hold_sync(target.tier, &target.name) {
+        return Err("this device cannot be given sync access".into());
+    }
+    let summary = json!({"id": target.id, "name": target.name, "syncAllowed": allowed});
+    if dry_run {
+        return Ok(json!({"dryRun": true, "wouldSet": summary}));
+    }
+    devices.set_sync(&target.id, allowed)?;
+    Ok(json!({"set": summary}))
+}
+
+/// `request_device_sync_access`: the calling device asks; the owner answers.
+fn request_device_sync(devices: &tokens::TokenStore) -> Result<Value, String> {
+    let id = crate::party::CALLER
+        .try_with(|device| device.id.clone())
+        .map_err(|_| "only a paired device can ask for sync access".to_string())?;
+    let info = devices.request_sync(&id)?;
+    Ok(json!({"requested": !info.sync_allowed, "syncAllowed": info.sync_allowed}))
 }
 
 /// Revoke (or, with `dry_run`, plan the revocation of) a paired device. A caller may not remove a
@@ -223,6 +268,32 @@ pub fn share_tool(
                 .revoke_device(id, dry_run)
                 .map_err(CommandError::failed)
         }
+        "set_device_sync_access" => {
+            let object = arguments.as_object();
+            let id = object
+                .and_then(|o| o.get("deviceId"))
+                .and_then(Value::as_str)
+                .filter(|id| !id.is_empty() && id.len() <= 64)
+                .ok_or_else(|| CommandError::invalid_argument("deviceId is required"))?;
+            let allowed = object
+                .and_then(|o| o.get("allowed"))
+                .and_then(Value::as_bool)
+                .ok_or_else(|| {
+                    CommandError::invalid_argument("allowed (true or false) is required")
+                })?;
+            let dry_run = object
+                .and_then(|o| o.get("dryRun"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            control
+                .ok_or_else(|| unsupported("Paired devices"))?
+                .set_device_sync(id, allowed, dry_run)
+                .map_err(CommandError::failed)
+        }
+        "request_device_sync_access" => control
+            .ok_or_else(|| unsupported("Paired devices"))?
+            .request_device_sync()
+            .map_err(CommandError::failed),
         "create_share_invite" => {
             let request = parse_invite_request(arguments)?;
             control
@@ -287,6 +358,8 @@ fn client_list(devices: &[tokens::TokenInfo]) -> Vec<Value> {
                 "expiresAt": d.expires_at.map(|at| at.timestamp()),
                 "lastUsedAt": d.last_used_at.map(|at| at.timestamp()),
                 "connected": connected,
+                "syncAllowed": d.sync_allowed,
+                "syncRequested": d.sync_requested,
             })
         })
         .collect()
@@ -498,6 +571,14 @@ impl ShareControl for Inner {
 
     fn revoke_device(&self, id: &str, dry_run: bool) -> Result<Value, String> {
         revoke_paired_device(&self.devices, id, dry_run)
+    }
+
+    fn set_device_sync(&self, id: &str, allowed: bool, dry_run: bool) -> Result<Value, String> {
+        set_device_sync(&self.devices, id, allowed, dry_run)
+    }
+
+    fn request_device_sync(&self) -> Result<Value, String> {
+        request_device_sync(&self.devices)
     }
 
     fn invite(&self, request: InviteRequest) -> Result<Value, String> {
@@ -758,6 +839,7 @@ pub async fn start_embedded(
     let sans = chain::lan_sans(listen, &config.tls_sans, chain::primary_lan_ip());
     let identity = Arc::new(tls::load_or_create(&data_dir, sans.clone())?);
     web.set_fingerprint(identity.fingerprint.clone());
+    web.set_identity(identity.clone());
     let mut urls: Vec<String> = sans
         .iter()
         .filter(|san| !matches!(san.as_str(), "localhost" | "127.0.0.1" | "::1"))
@@ -965,6 +1047,7 @@ impl ShareManager {
         let sans = chain::lan_sans(listen, &self.tls_sans, chain::primary_lan_ip());
         let identity = Arc::new(tls::load_or_create(&self.data_dir, sans.clone())?);
         self.web.set_fingerprint(identity.fingerprint.clone());
+        self.web.set_identity(identity.clone());
         let mut urls: Vec<String> = sans
             .iter()
             .filter(|san| !matches!(san.as_str(), "localhost" | "127.0.0.1" | "::1"))
@@ -1135,6 +1218,14 @@ impl ShareControl for ShareManager {
         revoke_paired_device(&self.devices, id, dry_run)
     }
 
+    fn set_device_sync(&self, id: &str, allowed: bool, dry_run: bool) -> Result<Value, String> {
+        set_device_sync(&self.devices, id, allowed, dry_run)
+    }
+
+    fn request_device_sync(&self) -> Result<Value, String> {
+        request_device_sync(&self.devices)
+    }
+
     fn invite(&self, request: InviteRequest) -> Result<Value, String> {
         match self.current.read().unwrap().as_ref() {
             Some(inner) => inner.invite(request),
@@ -1146,6 +1237,47 @@ impl ShareControl for ShareManager {
 #[cfg(test)]
 mod revoke_tests {
     use super::*;
+
+    #[test]
+    fn the_owner_answers_a_sync_request_and_a_device_cannot_answer_for_itself() {
+        let dir = tempfile::tempdir().unwrap();
+        let devices = tokens::TokenStore::open(dir.path()).unwrap();
+        let (info, token) = devices.create("Test phone", tokens::Tier::Control).unwrap();
+        let (dl, _) = devices
+            .create("Downloads", tokens::Tier::Downloads)
+            .unwrap();
+        let caller = devices.authenticate(&token).unwrap();
+
+        // The device asks (it is the caller in scope); nothing is granted yet.
+        let asked =
+            crate::party::CALLER.sync_scope(caller.clone(), || request_device_sync(&devices));
+        assert_eq!(asked.unwrap()["requested"], true);
+        assert!(!devices.authenticate(&token).unwrap().sync_allowed);
+        // No device in scope: the app itself cannot "ask".
+        assert!(request_device_sync(&devices).is_err());
+
+        // It cannot accept its own request; the owner (no device in scope) can.
+        let own = crate::party::CALLER
+            .sync_scope(caller, || set_device_sync(&devices, &info.id, true, false));
+        assert!(own.is_err());
+        let plan = set_device_sync(&devices, &info.id, true, true).unwrap();
+        assert_eq!(plan["dryRun"], true);
+        assert!(!devices.authenticate(&token).unwrap().sync_allowed);
+        set_device_sync(&devices, &info.id, true, false).unwrap();
+        assert!(devices.authenticate(&token).unwrap().sync_allowed);
+        // Revoking removes it; the device and its token stay.
+        set_device_sync(&devices, &info.id, false, false).unwrap();
+        let after = devices.authenticate(&token).unwrap();
+        assert!(!after.sync_allowed && after.tier == tokens::Tier::Control);
+        // A downloads-only device can never be given it.
+        assert!(set_device_sync(&devices, &dl.id, true, false).is_err());
+        // The client list shows the request.
+        devices.request_sync(&info.id).unwrap();
+        let listed = client_list(&devices.list().unwrap());
+        assert!(listed
+            .iter()
+            .any(|c| c["id"] == info.id.as_str() && c["syncRequested"] == true));
+    }
 
     #[test]
     fn a_paired_device_can_be_planned_and_revoked_and_its_token_stops_working() {

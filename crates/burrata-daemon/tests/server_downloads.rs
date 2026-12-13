@@ -681,6 +681,28 @@ async fn auto_pick_dry_run_and_idempotent_replay() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn linked_recording_does_not_need_a_cached_desktop_id() {
+    let h = Harness::start().await;
+    let args = json!({"kind":"track","tracks":[{"artist":"Fixture Artist","title":TITLES[0],"trackNumber":1,"album":"Fixture Album","durationSeconds":2}]});
+    let started = h.full("download_on_server", args).await.unwrap();
+    let id = op_id(&started);
+    let done = h
+        .wait_operation(&id, &["completed", "partial", "failed"])
+        .await;
+    assert_eq!(done["state"], "completed", "{done}");
+    let linked = h
+        .read_only("list_download_operations", json!({"linked":true}))
+        .await
+        .unwrap();
+    assert_eq!(
+        linked["items"][0]["tracks"][0]["recording"]["title"],
+        TITLES[0]
+    );
+    h.assert_no_paths(&linked);
+    h.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn album_of_three_tracks_downloads_with_progress_events() {
     let h = Harness::start().await;
     let tracks = h.album();
@@ -826,8 +848,10 @@ async fn album_files_use_the_real_track_number_and_no_scratch_is_left_behind() {
             "{title} should be numbered {prefix}: {names:?}"
         );
     }
-    // Let background analysis and tagging settle, then look for scratch.
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    // Let background analysis and tagging settle, then look for scratch. It is
+    // in-flight work until then (a loaded machine takes far longer than 5 s), so
+    // this polls and returns as soon as it is gone.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
     while !h.scratch_leftovers().is_empty() && tokio::time::Instant::now() < deadline {
         tokio::time::sleep(Duration::from_millis(500)).await;
     }

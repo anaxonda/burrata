@@ -287,6 +287,16 @@ impl NetworkShare {
         host.control().revoke_device(id, dry_run)
     }
 
+    /// `set_device_sync_access` / `request_device_sync_access` through the
+    /// embedded server's shared tool path.
+    pub async fn device_sync_tool(&self, name: &str, arguments: &Value) -> Result<Value, String> {
+        let slot = self.host.lock().await;
+        let host = slot
+            .as_ref()
+            .ok_or("Share on network is off. Turn it on first")?;
+        embedded::share_tool(Some(&host.control()), name, arguments).map_err(|error| error.message)
+    }
+
     pub async fn invite(
         &self,
         role: &str,
@@ -513,6 +523,10 @@ pub(crate) async fn tool(
                 .await
                 .map_err(ToolError::failed)
         }
+        "set_device_sync_access" | "request_device_sync_access" => share
+            .device_sync_tool(name, &arguments)
+            .await
+            .map_err(ToolError::failed),
         "revoke_paired_device" => {
             let id = object
                 .get("deviceId")

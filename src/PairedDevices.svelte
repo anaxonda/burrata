@@ -5,10 +5,13 @@
     clients,
     busy = false,
     onRevoke,
+    onSync,
   }: {
     clients: ShareClient[];
     busy?: boolean;
     onRevoke: (id: string) => void | Promise<void>;
+    /** Accept or decline a sync request, or stop an allowed device from syncing. */
+    onSync?: (id: string, allowed: boolean) => void | Promise<void>;
   } = $props();
 
   let confirmingId = $state<string | null>(null);
@@ -41,6 +44,19 @@
             <span class="paired-device-name">{client.name}</span>
             <span class="paired-device-meta">{client.tier} · {lastSeen(client)}</span>
           </div>
+          {#if client.syncRequested && !client.guest}
+            <div class="paired-device-confirm" role="alertdialog" aria-label={`Sync request from ${client.name}`}>
+              <span>Allow {client.name} (device {client.id}) to sync your library and connections?</span>
+              <button type="button" disabled={busy} onclick={() => void onSync?.(client.id, true)}>Accept</button>
+              <button type="button" disabled={busy} onclick={() => void onSync?.(client.id, false)}>Decline</button>
+            </div>
+          {/if}
+          {#if client.syncAllowed}
+            <div class="paired-device-info">
+              <span class="paired-device-meta">Allowed to sync</span>
+              <button type="button" disabled={busy} aria-label={`Stop syncing ${client.name}`} onclick={() => void onSync?.(client.id, false)}>Stop syncing</button>
+            </div>
+          {/if}
           {#if confirmingId === client.id}
             <div class="paired-device-confirm" role="alertdialog" aria-label={`Revoke ${client.name}`}>
               <span>Revoke {client.name}? It stops working at once and must be paired again. If this is the device you are using, you will be signed out.</span>

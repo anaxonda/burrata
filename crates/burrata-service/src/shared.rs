@@ -201,25 +201,69 @@ pub struct MoveOutcome {
     pub playlist_id: String,
     pub track_id: String,
     pub changed: bool,
+    /// Order digest of the playlist before the move.
+    pub digest_before: String,
+    /// Order digest the playlist has (or, for a dry run, would have) after it.
+    pub digest_after: String,
+}
+
+/// Stable digest (FNV-1a 64) of a playlist's ordered track ids, including
+/// duplicate occurrences. Clients echo it as `expectedDigest` so a positional
+/// write is refused unless the playlist is still exactly as they last read it,
+/// which makes a retry after a lost response unable to move a different entry.
+pub fn playlist_order_digest<'a>(ids: impl IntoIterator<Item = &'a str>) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut count = 0usize;
+    for id in ids {
+        for byte in id.bytes().chain(std::iter::once(0x1f)) {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(0x0100_0000_01b3);
+        }
+        count += 1;
+    }
+    format!("{count}:{hash:016x}")
 }
 
 /// Moves one playlist entry from position `from` to position `to` (0-based).
-/// `resolve` maps the requested playlist to the editable one (it may create a
-/// personal copy of a synced playlist); a dry run never calls it. When
-/// `expect_track` is given the move is refused unless that track currently
-/// sits at `from`, which makes a retried call safe.
+/// `existing` names the editable personal copy of a synced or protected
+/// playlist when one already exists (it never creates one); `resolve` maps the
+/// requested playlist to the editable one and may create that copy. A dry run
+/// never calls `resolve`. When `expect_track` is given the move is refused
+/// unless that track currently sits at `from`. When `expect_digest` is given
+/// (see `playlist_order_digest`) the move is refused unless the playlist that
+/// would actually be edited (the existing copy, else the playlist itself) is
+/// still in the order the client read, which also covers duplicate occurrences
+/// of one track that a track guard cannot tell apart. The moved entry keeps its
+/// identity, so its note and folder placement travel with it.
+#[allow(clippy::too_many_arguments)]
 pub fn move_playlist_entry(
     store: &Store,
     collection_id: &str,
     from: usize,
     to: usize,
     expect_track: Option<&str>,
+    expect_digest: Option<&str>,
     dry_run: bool,
+    existing: impl FnOnce(&Store, &str) -> Result<Option<String>, String>,
     resolve: impl FnOnce(&Store, &str) -> Result<String, String>,
 ) -> Result<MoveOutcome, String> {
     let _library_write = store.try_library_write()?;
+    let editable = existing(store, collection_id)?.unwrap_or_else(|| collection_id.to_owned());
+    if let Some(expected) = expect_digest {
+        let current = playlist_order_digest(
+            store
+                .list_tracks("collection", Some(&editable))?
+                .iter()
+                .map(|track| track.id.as_str()),
+        );
+        if current != expected {
+            return Err(format!(
+                "Playlist order changed since it was read (digest {current}, expected {expected}); re-read it before moving"
+            ));
+        }
+    }
     let id = if dry_run {
-        collection_id.to_owned()
+        editable
     } else {
         resolve(store, collection_id)?
     };
@@ -235,15 +279,19 @@ pub fn move_playlist_entry(
             ));
         }
     }
-    if !dry_run {
-        let track = tracks.remove(from);
-        tracks.insert(to, track);
+    let digest_before = playlist_order_digest(tracks.iter().map(|track| track.id.as_str()));
+    let track = tracks.remove(from);
+    tracks.insert(to, track);
+    let digest_after = playlist_order_digest(tracks.iter().map(|track| track.id.as_str()));
+    if !dry_run && from != to && !store.move_playlist_occurrence(&id, from, to)? {
         store.replace_playlist_entries(&id, &tracks)?;
     }
     Ok(MoveOutcome {
         playlist_id: id,
         track_id,
         changed: from != to,
+        digest_before,
+        digest_after,
     })
 }
 
@@ -490,22 +538,185 @@ mod tests {
         Ok(id.to_owned())
     }
 
+    fn no_copy(_: &Store, _: &str) -> Result<Option<String>, String> {
+        Ok(None)
+    }
+
+    fn cached(store: &Store, name: &str) -> Track {
+        store
+            .cache_track(&Track {
+                id: format!("catalog:{name}"),
+                provider: "catalog".into(),
+                provider_id: name.into(),
+                artist: "Artist".into(),
+                title: name.into(),
+                ..Track::default()
+            })
+            .unwrap()
+    }
+
+    #[test]
+    fn moving_a_duplicate_keeps_its_own_occurrence_and_note() {
+        let (store, dir) = test_store();
+        let playlist = store.create_collection("Dups").unwrap();
+        let (a, b) = (cached(&store, "a"), cached(&store, "b"));
+        store
+            .replace_playlist_entries(&playlist.id, &[a.clone(), b.clone(), b])
+            .unwrap();
+        let before = store.list_playlist_occurrences(&playlist.id).unwrap();
+        let last = before[2].occurrence_id.clone();
+        move_playlist_entry(&store, &playlist.id, 2, 0, None, None, false, no_copy, same).unwrap();
+        let after = store.list_playlist_occurrences(&playlist.id).unwrap();
+        assert_eq!(
+            after[0].occurrence_id, last,
+            "the moved entry keeps its identity"
+        );
+        assert_eq!(after[1].occurrence_id, before[0].occurrence_id);
+        assert_eq!(after[2].occurrence_id, before[1].occurrence_id);
+        assert_eq!(order(&store, &playlist.id), ["b", "a", "b"]);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn a_digest_is_checked_against_the_existing_personal_copy() {
+        let (store, dir) = test_store();
+        let original = playlist_of(&store, &["a", "b", "c"]);
+        let copy = playlist_of(&store, &["a", "b", "c"]);
+        let digest = playlist_order_digest(["catalog:a", "catalog:b", "catalog:c"]);
+        let existing = |_: &Store, _: &str| Ok(Some(copy.clone()));
+        let resolve = |_: &Store, _: &str| Ok(copy.clone());
+        let first = move_playlist_entry(
+            &store,
+            &original,
+            2,
+            0,
+            None,
+            Some(&digest),
+            false,
+            existing,
+            resolve,
+        )
+        .unwrap();
+        assert_eq!(first.playlist_id, copy);
+        assert_eq!(order(&store, &copy), ["c", "a", "b"]);
+        // The lost-response retry names the original but must be checked against the copy.
+        let existing = |_: &Store, _: &str| Ok(Some(copy.clone()));
+        let resolve = |_: &Store, _: &str| Ok(copy.clone());
+        let again = move_playlist_entry(
+            &store,
+            &original,
+            2,
+            0,
+            None,
+            Some(&digest),
+            false,
+            existing,
+            resolve,
+        );
+        assert!(again.unwrap_err().contains("order changed"));
+        assert_eq!(order(&store, &copy), ["c", "a", "b"]);
+        assert_eq!(order(&store, &original), ["a", "b", "c"]);
+        // A dry run previews the copy's order, not the original's.
+        let existing = |_: &Store, _: &str| Ok(Some(copy.clone()));
+        let plan =
+            move_playlist_entry(&store, &original, 0, 2, None, None, true, existing, same).unwrap();
+        assert_eq!(plan.playlist_id, copy);
+        assert_eq!(
+            plan.digest_before,
+            playlist_order_digest(["catalog:c", "catalog:a", "catalog:b"])
+        );
+        std::fs::remove_dir_all(dir).ok();
+    }
+
     #[test]
     fn moving_an_entry_reorders_and_a_dry_run_changes_nothing() {
         let (store, dir) = test_store();
         let id = playlist_of(&store, &["a", "b", "c", "d"]);
-        let plan = move_playlist_entry(&store, &id, 3, 1, None, true, same).unwrap();
+        let plan = move_playlist_entry(&store, &id, 3, 1, None, None, true, no_copy, same).unwrap();
         assert!(plan.changed);
         assert_eq!(order(&store, &id), ["a", "b", "c", "d"]);
-        let done = move_playlist_entry(&store, &id, 3, 1, Some("catalog:d"), false, same).unwrap();
+        let done = move_playlist_entry(
+            &store,
+            &id,
+            3,
+            1,
+            Some("catalog:d"),
+            None,
+            false,
+            no_copy,
+            same,
+        )
+        .unwrap();
         assert_eq!(done.playlist_id, id);
         assert_eq!(order(&store, &id), ["a", "d", "b", "c"]);
         // A retry with the track guard is refused instead of moving another entry.
-        assert!(move_playlist_entry(&store, &id, 3, 1, Some("catalog:d"), false, same).is_err());
+        assert!(move_playlist_entry(
+            &store,
+            &id,
+            3,
+            1,
+            Some("catalog:d"),
+            None,
+            false,
+            no_copy,
+            same
+        )
+        .is_err());
         assert_eq!(order(&store, &id), ["a", "d", "b", "c"]);
-        assert!(move_playlist_entry(&store, &id, 0, 9, None, false, same)
-            .unwrap_err()
-            .contains("out of range"));
+        assert!(
+            move_playlist_entry(&store, &id, 0, 9, None, None, false, no_copy, same)
+                .unwrap_err()
+                .contains("out of range")
+        );
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn digest_guard_refuses_a_replayed_positional_move_even_with_duplicates() {
+        let (store, dir) = test_store();
+        // Duplicate occurrences: a track guard cannot tell [A,B,B] moves apart.
+        let id = playlist_of(&store, &["a", "b", "c"]);
+        let plan = move_playlist_entry(&store, &id, 2, 0, None, None, true, no_copy, same).unwrap();
+        assert_eq!(order(&store, &id), ["a", "b", "c"]);
+        assert_ne!(plan.digest_before, plan.digest_after);
+        let done = move_playlist_entry(
+            &store,
+            &id,
+            2,
+            0,
+            None,
+            Some(&plan.digest_before),
+            false,
+            no_copy,
+            same,
+        )
+        .unwrap();
+        assert_eq!(done.digest_after, plan.digest_after);
+        assert_eq!(order(&store, &id), ["c", "a", "b"]);
+        // Lost response, same request again: refused, order unchanged.
+        let again = move_playlist_entry(
+            &store,
+            &id,
+            2,
+            0,
+            None,
+            Some(&plan.digest_before),
+            false,
+            no_copy,
+            same,
+        );
+        assert!(again.unwrap_err().contains("order changed"));
+        assert_eq!(order(&store, &id), ["c", "a", "b"]);
+        // Stale dry run is refused too; matching digest after readback passes.
+        let current = playlist_order_digest(
+            store
+                .list_tracks("collection", Some(&id))
+                .unwrap()
+                .iter()
+                .map(|t| t.id.as_str()),
+        );
+        assert_eq!(current, plan.digest_after);
+        assert!(playlist_order_digest(["x", "x", "y"]) != playlist_order_digest(["x", "y", "x"]));
         std::fs::remove_dir_all(dir).ok();
     }
 

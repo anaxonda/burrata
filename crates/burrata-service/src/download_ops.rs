@@ -54,6 +54,68 @@ const MAX_TRACKS: usize = 500;
 const MAX_OPERATIONS: usize = 50;
 const MAX_RUNNING: usize = 8;
 const NOTIFIED_MEMORY: usize = 4096;
+/// Extra matching passes for tracks skipped because slskd was off the Soulseek
+/// server, and the pause before each (3 x 5 min covers a 15 minute outage).
+const SESSION_RETRY_PASSES: u32 = 3;
+#[cfg(not(test))]
+const SESSION_RETRY_DELAY: Duration = Duration::from_secs(300);
+#[cfg(test)]
+const SESSION_RETRY_DELAY: Duration = Duration::from_millis(20);
+
+fn is_soulseek_down_reason(reason: &str) -> bool {
+    let r = reason.to_lowercase();
+    r.contains("not connected to the soulseek server")
+        || r.contains("http 409")
+        || r.contains("http 500")
+}
+
+/// A transfer with no progress for this long is replaced by the next-best
+/// source (a different uploader).
+#[cfg(not(test))]
+const STALL_AFTER: Duration = Duration::from_secs(600);
+#[cfg(test)]
+const STALL_AFTER: Duration = Duration::from_millis(50);
+const MAX_FAILOVERS: u32 = 2;
+/// After this long with finished tracks and others still waiting, an album
+/// asks whether to import what is ready.
+#[cfg(not(test))]
+const ALBUM_PROMPT_AFTER: Duration = Duration::from_secs(1800);
+#[cfg(test)]
+const ALBUM_PROMPT_AFTER: Duration = Duration::from_millis(50);
+
+/// Tracks each transfer's progress to find the ones that stand still.
+#[derive(Default)]
+struct StallWatch {
+    seen: std::collections::HashMap<String, (f64, std::time::Instant)>,
+}
+
+impl StallWatch {
+    /// Record `progress` for `job`; true when it has not moved for `after`.
+    fn stalled(
+        &mut self,
+        job: &str,
+        progress: f64,
+        now: std::time::Instant,
+        after: Duration,
+    ) -> bool {
+        let entry = self.seen.entry(job.to_owned()).or_insert((progress, now));
+        if (entry.0 - progress).abs() > f64::EPSILON {
+            *entry = (progress, now);
+            return false;
+        }
+        now.duration_since(entry.1) >= after
+    }
+    fn forget(&mut self, job: &str) {
+        self.seen.remove(job);
+    }
+}
+
+/// Whether a track skipped with `reason` should be matched again once slskd
+/// is back on the Soulseek server.
+fn rematch_after_session_loss(state: &str, reason: Option<&str>) -> bool {
+    state == track_state::SKIPPED && reason.is_some_and(is_soulseek_down_reason)
+}
+
 const WEB_SEARCH_BUDGET: Duration = Duration::from_secs(22);
 const MONITOR_INTERVAL: Duration = Duration::from_millis(500);
 
@@ -101,6 +163,10 @@ struct OpTrack {
     watch_id: Option<String>,
     reason: Option<String>,
     provider: Option<String>,
+    /// Uploaders whose transfer stalled for this track; a rematch skips them.
+    avoid: Vec<String>,
+    /// Times a stalled transfer was replaced by another source.
+    failovers: u32,
 }
 
 struct OpInner {
@@ -109,6 +175,9 @@ struct OpInner {
     matching: bool,
     cancelled: bool,
     cancel: Option<watch::Sender<bool>>,
+    /// Since when an album has finished tracks while others still wait (the
+    /// clock for asking whether to import what is ready).
+    ready_since: Option<std::time::Instant>,
 }
 
 /// Request parameters shared by every track of an operation.
@@ -241,6 +310,11 @@ impl DownloadService {
         match requested {
             None => Ok(self.destination),
             Some(value) if value == self.destination => Ok(self.destination),
+            // A desktop shared on the network is the "server" of the phone or
+            // browser using it: "on the server" means this host's own library.
+            Some(DESTINATION_SERVER) if self.destination == DESTINATION_DEVICE => {
+                Ok(self.destination)
+            }
             Some(DESTINATION_SERVER) | Some(DESTINATION_DEVICE) => {
                 Err(CommandError::invalid_argument(format!(
                     "This host downloads to the {}. A download to the {} is made by the client itself.",
@@ -307,6 +381,7 @@ impl DownloadService {
     fn event_for(jobs: &[&DownloadJob], kind: DownloadKind) -> PostDownloadEvent {
         let first = jobs[0];
         PostDownloadEvent {
+            manual_import: false,
             job_id: first.id.clone(),
             job_ids: jobs
                 .iter()
@@ -360,7 +435,13 @@ impl DownloadService {
         if self.album_operation(job).is_some() {
             return;
         }
-        self.run_hooks(Self::event_for(&[job], DownloadKind::Track));
+        // Linked singles and playlist entries are independent Lidarr imports.
+        let kind = if job.track.provider == "linked-recording" {
+            DownloadKind::Album
+        } else {
+            DownloadKind::Track
+        };
+        self.run_hooks(Self::event_for(&[job], kind));
     }
 
     /// An event sink that forwards to `inner` and runs the post-download
@@ -412,13 +493,17 @@ impl DownloadService {
                         watch_id: t.watch_id,
                         reason: t.reason,
                         provider: t.provider,
+                        avoid: Vec::new(),
+                        failovers: 0,
                     }
                 })
                 .collect();
             let op = Arc::new(Operation {
                 id: saved.id,
                 seq,
-                kind: if saved.kind == "album" {
+                kind: if saved.kind == "track" {
+                    "track"
+                } else if saved.kind == "album" {
                     "album"
                 } else {
                     "playlist"
@@ -433,6 +518,7 @@ impl DownloadService {
                     tracks,
                     cancelled: saved.cancelled,
                     cancel: None,
+                    ready_since: None,
                 }),
             });
             if let Ok(mut operations) = self.operations.lock() {
@@ -556,11 +642,14 @@ impl DownloadService {
                         watch_id: None,
                         reason: None,
                         provider: None,
+                        avoid: Vec::new(),
+                        failovers: 0,
                     })
                     .collect(),
                 matching: true,
                 cancelled: false,
                 cancel: None,
+                ready_since: None,
             }),
         });
         operations.push_back(op.clone());
@@ -643,7 +732,23 @@ impl DownloadService {
             op.params.source_provider.as_deref(),
             ctx.acquisition.bandcamp_playback_enabled(),
         );
-        let ops = CtxSourceOps::new(&ctx, settings.clone(), cancel.clone());
+        let avoid: std::collections::HashMap<String, Vec<String>> = op
+            .inner
+            .lock()
+            .map(|inner| {
+                indices
+                    .iter()
+                    .filter(|&&i| !inner.tracks[i].avoid.is_empty())
+                    .map(|&i| {
+                        (
+                            inner.tracks[i].track.id.clone(),
+                            inner.tracks[i].avoid.clone(),
+                        )
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let ops = CtxSourceOps::new(&ctx, settings.clone(), cancel.clone()).avoiding(avoid.clone());
 
         // One Soulseek folder can serve a whole album: ask once for an
         // assignment per track (an optimisation; ordinary per-track search
@@ -668,145 +773,196 @@ impl DownloadService {
                     .await
                 {
                     for assignment in assignments {
-                        album_assignments.insert(assignment.track_id, assignment.candidate);
+                        let skipped =
+                            avoid.get(&assignment.track_id).is_some_and(|users| {
+                                assignment.candidate.uploader.as_deref().is_some_and(|u| {
+                                    users.iter().any(|a| a.eq_ignore_ascii_case(u))
+                                })
+                            });
+                        if !skipped {
+                            album_assignments.insert(assignment.track_id, assignment.candidate);
+                        }
                     }
                 }
             }
         }
 
-        for &index in &indices {
-            if *cancel.borrow() {
-                break;
-            }
-            let (track, pick) = {
-                let Ok(mut inner) = op.inner.lock() else {
-                    return;
+        let mut todo = indices.clone();
+        let mut pass = 0;
+        'passes: loop {
+            for &index in &todo {
+                if *cancel.borrow() {
+                    break 'passes;
+                }
+                let (track, pick) = {
+                    let Ok(mut inner) = op.inner.lock() else {
+                        return;
+                    };
+                    let entry = &mut inner.tracks[index];
+                    if entry.state != track_state::PENDING {
+                        continue;
+                    }
+                    entry.state = track_state::MATCHING;
+                    (entry.track.clone(), entry.pick.clone())
                 };
-                let entry = &mut inner.tracks[index];
-                if entry.state != track_state::PENDING {
-                    continue;
-                }
-                entry.state = track_state::MATCHING;
-                (entry.track.clone(), entry.pick.clone())
-            };
-            self.emit(&ctx, &op, Some(index));
+                self.emit(&ctx, &op, Some(index));
 
-            let outcome = match pick {
-                Some(candidate) => Ok((candidate, true)),
-                None if !op.params.auto => Err(Outcome::Skipped(
-                    "A source choice is required for this track".into(),
-                )),
-                None => {
-                    // Artist aliases make the match policy as tolerant as the
-                    // app's; an unreachable lookup only means fewer aliases.
-                    let _ = prepare_identity(&ctx, &track, cancel.clone()).await;
-                    let resolution = download_pick::resolve_source(
-                        &ops,
-                        &track,
-                        &providers,
-                        linked_source(&track),
-                        album_assignments.get(&track.id).cloned(),
-                        settings.soulseek_wait_for_source,
-                    )
-                    .await;
-                    match resolution.candidate {
-                        Some(candidate) => Ok((candidate, false)),
-                        None if resolution.waiting_for_soulseek => Err(Outcome::Waiting),
-                        None => Err(Outcome::Skipped(skip_reason(&resolution.failures))),
-                    }
-                }
-            };
-            if *cancel.borrow() {
-                break;
-            }
-            let result = match outcome {
-                Ok((candidate, explicit)) => {
-                    let provider = candidate.provider.clone();
-                    match enqueue_job(
-                        &ctx,
-                        &settings,
-                        track.clone(),
-                        candidate,
-                        explicit,
-                        EnqueueOptions {
-                            destination: op.destination,
-                            operation_id: Some(&op.id),
-                            output_profile: &op.params.output_profile,
-                            playlist_context: op.params.playlist_context.clone(),
-                            ..EnqueueOptions::default()
-                        },
-                    )
-                    .await
-                    {
-                        Ok(job) => (
-                            track_state::QUEUED,
-                            Some(job.id),
-                            None,
-                            Some(provider),
-                            None,
-                        ),
-                        Err(error) => (track_state::FAILED, None, Some(error), None, None),
-                    }
-                }
-                Err(Outcome::Waiting) => {
-                    let watch = ctx
-                        .acquisition
-                        .subscribe_download_watch(
-                            DownloadWatchRequest {
-                                track: track.clone(),
-                                output_profile: op.params.output_profile.clone(),
-                                playlist_context: op.params.playlist_context.clone(),
-                                requires_lossless: false,
-                            },
-                            &settings,
-                            &op.id,
+                let outcome = match pick {
+                    Some(candidate) => Ok((candidate, true)),
+                    None if !op.params.auto => Err(Outcome::Skipped(
+                        "A source choice is required for this track".into(),
+                    )),
+                    None => {
+                        // Artist aliases make the match policy as tolerant as the
+                        // app's; an unreachable lookup only means fewer aliases.
+                        let _ = prepare_identity(&ctx, &track, cancel.clone()).await;
+                        let resolution = download_pick::resolve_source(
+                            &ops,
+                            &track,
+                            &providers,
+                            linked_source(&track),
+                            album_assignments.get(&track.id).cloned(),
+                            settings.soulseek_wait_for_source,
                         )
                         .await;
-                    match watch {
-                        Ok(watch) => (
-                            track_state::WATCHING,
-                            None,
-                            Some("Waiting for a Soulseek source".to_owned()),
-                            None,
-                            Some(watch.id),
-                        ),
-                        Err(error) => (track_state::FAILED, None, Some(error), None, None),
+                        match resolution.candidate {
+                            Some(candidate) => Ok((candidate, false)),
+                            None if resolution.waiting_for_soulseek => Err(Outcome::Waiting),
+                            None => Err(Outcome::Skipped(skip_reason(&resolution.failures))),
+                        }
                     }
+                };
+                if *cancel.borrow() {
+                    break 'passes;
                 }
-                Err(Outcome::Skipped(reason)) => {
-                    (track_state::SKIPPED, None, Some(reason), None, None)
-                }
-            };
-            // The cancellation snapshot and this assignment share the lock.
-            // Whichever loses the race is responsible for a late job/watch.
-            let late = if let Ok(mut inner) = op.inner.lock() {
-                if inner.cancelled {
-                    true
+                let result = match outcome {
+                    Ok((candidate, explicit)) => {
+                        let provider = candidate.provider.clone();
+                        match enqueue_job(
+                            &ctx,
+                            &settings,
+                            track.clone(),
+                            candidate,
+                            explicit,
+                            EnqueueOptions {
+                                destination: op.destination,
+                                operation_id: Some(&op.id),
+                                output_profile: &op.params.output_profile,
+                                playlist_context: op.params.playlist_context.clone(),
+                                ..EnqueueOptions::default()
+                            },
+                        )
+                        .await
+                        {
+                            Ok(job) => (
+                                track_state::QUEUED,
+                                Some(job.id),
+                                None,
+                                Some(provider),
+                                None,
+                            ),
+                            Err(error) => (track_state::FAILED, None, Some(error), None, None),
+                        }
+                    }
+                    Err(Outcome::Waiting) => {
+                        let watch = ctx
+                            .acquisition
+                            .subscribe_download_watch(
+                                DownloadWatchRequest {
+                                    track: track.clone(),
+                                    output_profile: op.params.output_profile.clone(),
+                                    playlist_context: op.params.playlist_context.clone(),
+                                    requires_lossless: false,
+                                },
+                                &settings,
+                                &op.id,
+                            )
+                            .await;
+                        match watch {
+                            Ok(watch) => (
+                                track_state::WATCHING,
+                                None,
+                                Some("Waiting for a Soulseek source".to_owned()),
+                                None,
+                                Some(watch.id),
+                            ),
+                            Err(error) => (track_state::FAILED, None, Some(error), None, None),
+                        }
+                    }
+                    Err(Outcome::Skipped(reason)) => {
+                        (track_state::SKIPPED, None, Some(reason), None, None)
+                    }
+                };
+                // The cancellation snapshot and this assignment share the lock.
+                // Whichever loses the race is responsible for a late job/watch.
+                let late = if let Ok(mut inner) = op.inner.lock() {
+                    if inner.cancelled {
+                        true
+                    } else {
+                        let entry = &mut inner.tracks[index];
+                        entry.state = result.0;
+                        entry.job_id = result.1.clone();
+                        entry.reason = result.2;
+                        entry.provider = result.3;
+                        entry.watch_id = result.4.clone();
+                        false
+                    }
                 } else {
-                    let entry = &mut inner.tracks[index];
-                    entry.state = result.0;
-                    entry.job_id = result.1.clone();
-                    entry.reason = result.2;
-                    entry.provider = result.3;
-                    entry.watch_id = result.4.clone();
-                    false
+                    true
+                };
+                if late {
+                    if let Some(id) = result.1 {
+                        let _ = ctx.acquisition.cancel(&id).await;
+                    }
+                    if let Some(id) = result.4 {
+                        let _ = ctx
+                            .acquisition
+                            .unsubscribe_download_watch(&id, &op.id)
+                            .await;
+                    }
+                    break 'passes;
                 }
-            } else {
-                true
-            };
-            if late {
-                if let Some(id) = result.1 {
-                    let _ = ctx.acquisition.cancel(&id).await;
-                }
-                if let Some(id) = result.4 {
-                    let _ = ctx
-                        .acquisition
-                        .unsubscribe_download_watch(&id, &op.id)
-                        .await;
-                }
+                self.emit(&ctx, &op, Some(index));
+            }
+            // slskd loses its Soulseek session now and then (a VPN blip). Tracks
+            // skipped for that reason are matched again, a bounded number of times.
+            if pass >= SESSION_RETRY_PASSES || *cancel.borrow() {
                 break;
             }
-            self.emit(&ctx, &op, Some(index));
+            let again: Vec<usize> = op
+                .inner
+                .lock()
+                .map(|inner| {
+                    todo.iter()
+                        .copied()
+                        .filter(|&i| {
+                            rematch_after_session_loss(
+                                inner.tracks[i].state,
+                                inner.tracks[i].reason.as_deref(),
+                            )
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            if again.is_empty() {
+                break;
+            }
+            pass += 1;
+            let mut waiting = cancel.clone();
+            tokio::select! {
+                _ = tokio::time::sleep(SESSION_RETRY_DELAY) => {}
+                _ = waiting.changed() => {}
+            }
+            if *cancel.borrow() {
+                break;
+            }
+            if let Ok(mut inner) = op.inner.lock() {
+                for &i in &again {
+                    inner.tracks[i].state = track_state::PENDING;
+                    inner.tracks[i].reason = None;
+                }
+            }
+            todo = again;
         }
 
         let cancelled = *cancel.borrow();
@@ -826,8 +982,14 @@ impl DownloadService {
 
     /// Watch the queued jobs until they all finish (or the operation is
     /// cancelled), running hooks for completed ones and announcing the end.
-    async fn monitor(&self, ctx: &ServiceCtx, op: &Arc<Operation>, cancel: watch::Receiver<bool>) {
+    async fn monitor(
+        self: &Arc<Self>,
+        ctx: &ServiceCtx,
+        op: &Arc<Operation>,
+        cancel: watch::Receiver<bool>,
+    ) {
         let mut last = String::new();
+        let mut watch = StallWatch::default();
         loop {
             let jobs: Vec<String> = op
                 .inner
@@ -848,6 +1010,25 @@ impl DownloadService {
                         active = true;
                     }
                 }
+            }
+            // A transfer that stands still is replaced by the next-best source.
+            if active && !*cancel.borrow() {
+                let replaced = self.fail_over_stalled(ctx, op, &mut watch).await;
+                if !replaced.is_empty() {
+                    self.emit(ctx, op, None);
+                    // A new worker matches them again and takes over the watch.
+                    self.spawn_worker(ctx.clone(), op.clone(), replaced);
+                    return;
+                }
+            }
+            if let Ok(mut inner) = op.inner.lock() {
+                inner.ready_since = if op.kind == "album" && active && !done.is_empty() {
+                    inner
+                        .ready_since
+                        .or_else(|| Some(std::time::Instant::now()))
+                } else {
+                    None
+                };
             }
             if !active && !*cancel.borrow() && op.kind == "album" && !done.is_empty() {
                 let refs: Vec<&DownloadJob> = done.iter().collect();
@@ -870,6 +1051,70 @@ impl DownloadService {
             tokio::time::sleep(MONITOR_INTERVAL).await;
         }
         self.emit(ctx, op, None);
+    }
+
+    /// Cancel transfers that made no progress for [`STALL_AFTER`] and reset
+    /// their tracks to be matched again, avoiding the stalled uploader. Returns
+    /// the track indices to rematch. Client-picked tracks are left alone.
+    async fn fail_over_stalled(
+        &self,
+        ctx: &ServiceCtx,
+        op: &Arc<Operation>,
+        watch: &mut StallWatch,
+    ) -> Vec<usize> {
+        if !op.params.auto {
+            return Vec::new();
+        }
+        let candidates: Vec<(usize, String)> = op
+            .inner
+            .lock()
+            .map(|inner| {
+                inner
+                    .tracks
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, t)| {
+                        t.pick.is_none()
+                            && t.state == track_state::QUEUED
+                            && t.failovers < MAX_FAILOVERS
+                    })
+                    .filter_map(|(i, t)| t.job_id.clone().map(|id| (i, id)))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let now = std::time::Instant::now();
+        let mut replaced = Vec::new();
+        for (index, id) in candidates {
+            let Ok(Some(job)) = ctx.store.get_job_if_exists(&id) else {
+                continue;
+            };
+            if job_terminal(&job.state) {
+                watch.forget(&id);
+                continue;
+            }
+            if !watch.stalled(&id, job.progress, now, STALL_AFTER) {
+                continue;
+            }
+            // The next-best source is another uploader.
+            let uploader = job.candidate.uploader.clone();
+            if ctx.acquisition.cancel(&id).await.is_err() {
+                continue;
+            }
+            watch.forget(&id);
+            if let Ok(mut inner) = op.inner.lock() {
+                let entry = &mut inner.tracks[index];
+                if let Some(user) = uploader {
+                    entry.avoid.push(user);
+                }
+                entry.failovers += 1;
+                entry.state = track_state::PENDING;
+                entry.job_id = None;
+                entry.reason = None;
+                entry.provider = None;
+                replaced.push(index);
+            }
+        }
+        replaced
     }
 
     fn fail_all(&self, ctx: &ServiceCtx, op: &Arc<Operation>, indices: &[usize], error: &str) {
@@ -908,6 +1153,76 @@ impl DownloadService {
             CommandError::new(ErrorCode::NotFound, "Download operation was not found")
         })?;
         Ok(status_full(ctx, &op))
+    }
+
+    pub fn linked_operations(&self, ctx: &ServiceCtx) -> Vec<Value> {
+        let ops: Vec<_> = self
+            .operations
+            .lock()
+            .map(|o| o.iter().rev().cloned().collect())
+            .unwrap_or_default();
+        let mut results = Vec::new();
+        for op in ops {
+            let linked = op.inner.lock().is_ok_and(|inner| {
+                inner
+                    .tracks
+                    .first()
+                    .is_some_and(|entry| entry.track.provider == "linked-recording")
+            });
+            if !linked {
+                continue;
+            }
+            let mut result = status_full(ctx, &op);
+            let Some(rows) = result["tracks"].as_array_mut() else {
+                continue;
+            };
+            let Ok(inner) = op.inner.lock() else { continue };
+            let mut manifests = std::collections::HashMap::new();
+            for (row, entry) in rows.iter_mut().zip(&inner.tracks) {
+                let t = &entry.track;
+                row["recording"] = json!({
+                    "title": t.title, "artist": t.artist, "version": t.version, "album": t.album,
+                    "isrc": t.isrc, "durationSeconds": t.duration_seconds,
+                    "recordingId": t.provenance["recordingId"]
+                });
+                // Do not forward raw provider failures or paths to the linked client:
+                // only a small vocabulary of reasons the client can explain.
+                let reason = row["reason"].as_str().unwrap_or_default().to_lowercase();
+                row["reasonCode"] = linked_reason_code(&reason).map_or(Value::Null, |c| json!(c));
+                row["reason"] = Value::Null;
+                if row["job"].is_object() {
+                    row["job"]["error"] = Value::Null;
+                }
+                let Some(id) = entry.job_id.as_deref() else {
+                    continue;
+                };
+                let Some(import) = ctx.store.download_import(id).ok().flatten() else {
+                    continue;
+                };
+                let Some(attempt) = import["attempt"].as_str() else {
+                    continue;
+                };
+                let manifest = manifests.entry(attempt.to_string()).or_insert_with(|| {
+                    ctx.store
+                        .download_handoff(attempt)
+                        .ok()
+                        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+                        .unwrap_or_default()
+                });
+                // Expose only the verdict. The full manifest includes private host paths.
+                row["importStatus"] = manifest["result"]["status"].clone();
+                row["jellyfin"] = manifest["result"]["jellyfin"].clone();
+                row["importDone"] = import["done"].clone();
+                // How many tracks Lidarr recognized when it declined an
+                // incomplete album; the user may choose to import them.
+                row["importPartial"] = manifest["partial"].clone();
+            }
+            results.push(result);
+            if results.len() == 50 {
+                break;
+            }
+        }
+        results
     }
 
     /// Summaries of every known operation, newest first.
@@ -976,6 +1291,103 @@ impl DownloadService {
         }
         self.emit(ctx, &op, None);
         Ok(status_full(ctx, &op))
+    }
+
+    /// Answer "7 of 10 ready": `importNow` cancels the transfers still waiting,
+    /// so the finished tracks are handed to Lidarr; `keepWaiting` asks again later.
+    pub async fn resolve_album_import(
+        &self,
+        ctx: &ServiceCtx,
+        id: &str,
+        action: &str,
+    ) -> Result<Value, CommandError> {
+        let op = self.find(id).ok_or_else(|| {
+            CommandError::new(ErrorCode::NotFound, "Download operation was not found")
+        })?;
+        if action == "importRecognized" {
+            return self.import_recognized(ctx, &op).await;
+        }
+        let jobs: Vec<String> = {
+            let mut inner = op
+                .inner
+                .lock()
+                .map_err(|_| CommandError::failed("Operation state unavailable"))?;
+            if inner.ready_since.is_none() {
+                return Err(CommandError::failed(
+                    "This album is not waiting on a decision",
+                ));
+            }
+            match action {
+                "keepWaiting" => {
+                    inner.ready_since = Some(std::time::Instant::now());
+                    Vec::new()
+                }
+                "importNow" => inner
+                    .tracks
+                    .iter()
+                    .filter(|t| t.state == track_state::QUEUED)
+                    .filter_map(|t| t.job_id.clone())
+                    .collect(),
+                _ => {
+                    return Err(CommandError::invalid_argument(
+                        "action must be importNow or keepWaiting",
+                    ))
+                }
+            }
+        };
+        for job_id in jobs {
+            if let Ok(Some(job)) = ctx.store.get_job_if_exists(&job_id) {
+                if !job_terminal(&job.state) {
+                    let _ = ctx.acquisition.cancel(&job_id).await;
+                }
+            }
+        }
+        self.emit(ctx, &op, None);
+        Ok(status_full(ctx, &op))
+    }
+
+    /// The user chose to import the tracks Lidarr recognized in an incomplete
+    /// album. Only offered once Lidarr declined the album for missing tracks.
+    async fn import_recognized(
+        &self,
+        ctx: &ServiceCtx,
+        op: &Arc<Operation>,
+    ) -> Result<Value, CommandError> {
+        let ids: Vec<String> = op
+            .inner
+            .lock()
+            .map_err(|_| CommandError::failed("Operation state unavailable"))?
+            .tracks
+            .iter()
+            .filter(|t| t.state == track_state::COMPLETED)
+            .filter_map(|t| t.job_id.clone())
+            .collect();
+        let jobs: Vec<DownloadJob> = ids
+            .iter()
+            .filter_map(|id| ctx.store.get_job_if_exists(id).ok().flatten())
+            .filter(|j| j.state == "completed")
+            .collect();
+        let offered = jobs.iter().any(|job| {
+            ctx.store
+                .download_import(&job.id)
+                .ok()
+                .flatten()
+                .and_then(|import| import["attempt"].as_str().map(str::to_owned))
+                .and_then(|attempt| ctx.store.download_handoff(&attempt).ok())
+                .and_then(|m| serde_json::from_str::<Value>(&m).ok())
+                .is_some_and(|m| m["partial"].as_u64().is_some())
+        });
+        if jobs.is_empty() || !offered {
+            return Err(CommandError::failed(
+                "Lidarr has not offered to import part of this album",
+            ));
+        }
+        let refs: Vec<&DownloadJob> = jobs.iter().collect();
+        let mut event = Self::event_for(&refs, DownloadKind::Album);
+        event.manual_import = true;
+        self.run_hooks(event);
+        self.emit(ctx, op, None);
+        Ok(status_full(ctx, op))
     }
 
     /// What a retry would redo, as `(track index, action)`.
@@ -1387,6 +1799,24 @@ fn status_summary(ctx: &ServiceCtx, op: &Arc<Operation>) -> Value {
         "createdAt": op.created_at,
         "state": op_state_in(&inner, &ctx.store),
         "counts": counts(&inner, &ctx.store),
+        "albumImport": album_import(&inner, &ctx.store),
+    })
+}
+
+/// For an album with finished tracks and others still waiting: how many are
+/// ready, and whether it has waited long enough to ask the user whether to
+/// import what is ready ("7 of 10 ready: Import now / Keep waiting").
+fn album_import(inner: &OpInner, store: &burrata_store::storage::Store) -> Value {
+    let Some(since) = inner.ready_since else {
+        return Value::Null;
+    };
+    let c = counts(inner, store);
+    let n = |key: &str| c[key].as_u64().unwrap_or(0);
+    json!({
+        "ready": n("completed"),
+        "waiting": n("queued") + n("downloading") + n("pending"),
+        "total": inner.tracks.len(),
+        "decisionNeeded": since.elapsed() >= ALBUM_PROMPT_AFTER,
     })
 }
 
@@ -1463,6 +1893,8 @@ pub struct CtxSourceOps {
     ctx: ServiceCtx,
     settings: Settings,
     cancel: watch::Receiver<bool>,
+    /// Soulseek uploaders to skip, by track id (stalled transfers).
+    avoid: std::collections::HashMap<String, Vec<String>>,
 }
 
 impl CtxSourceOps {
@@ -1471,8 +1903,24 @@ impl CtxSourceOps {
             ctx: ctx.clone(),
             settings,
             cancel,
+            avoid: Default::default(),
         }
     }
+
+    pub fn avoiding(mut self, avoid: std::collections::HashMap<String, Vec<String>>) -> Self {
+        self.avoid = avoid;
+        self
+    }
+}
+
+/// Drop candidates uploaded by a user in `avoid`.
+fn without_uploaders(mut candidates: Vec<Candidate>, avoid: &[String]) -> Vec<Candidate> {
+    candidates.retain(|c| {
+        c.uploader
+            .as_deref()
+            .is_none_or(|user| !avoid.iter().any(|a| a.eq_ignore_ascii_case(user)))
+    });
+    candidates
 }
 
 impl SourceOps for CtxSourceOps {
@@ -1483,10 +1931,15 @@ impl SourceOps for CtxSourceOps {
     ) -> BoxFuture<'a, Result<Vec<Candidate>, String>> {
         Box::pin(async move {
             if provider == "slskd" {
-                self.ctx
+                let found = self
+                    .ctx
                     .acquisition
                     .find_candidates(track, &[provider.to_owned()], &self.settings)
-                    .await
+                    .await?;
+                Ok(match self.avoid.get(&track.id) {
+                    Some(avoid) => without_uploaders(found, avoid),
+                    None => found,
+                })
             } else {
                 self.ctx
                     .acquisition
@@ -1832,6 +2285,7 @@ mod shutdown_tests {
         let hook = Arc::new(Blocked(Arc::default(), Arc::default()));
         service.add_hook(hook.clone());
         service.run_hooks(PostDownloadEvent {
+            manual_import: false,
             job_id: "one".into(),
             job_ids: vec![],
             paths: vec![],
@@ -1866,5 +2320,130 @@ mod shutdown_tests {
         assert!(finished.load(std::sync::atomic::Ordering::SeqCst));
         // Once closed, no worker is admitted.
         assert!(service.workers.lock().unwrap().0);
+    }
+}
+
+#[cfg(test)]
+mod destination_tests {
+    use super::*;
+
+    #[test]
+    fn desktop_host_treats_on_the_server_as_its_own_library() {
+        let desktop = DownloadService::new(DESTINATION_DEVICE);
+        assert_eq!(desktop.check_destination(Some("server")).unwrap(), "device");
+        assert_eq!(desktop.check_destination(Some("device")).unwrap(), "device");
+        assert!(desktop.check_destination(Some("cloud")).is_err());
+        let daemon = DownloadService::new(DESTINATION_SERVER);
+        assert!(daemon.check_destination(Some("device")).is_err());
+    }
+}
+
+/// The small vocabulary of failure reasons a linked client may be told.
+fn linked_reason_code(reason_lowercase: &str) -> Option<&'static str> {
+    let r = reason_lowercase;
+    if is_soulseek_down_reason(r) {
+        Some("soulseekDown")
+    } else if r.contains("no suitable source") {
+        Some("noSource")
+    } else if r.contains("timed out") || r.contains("timedout") {
+        Some("timeout")
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+mod linked_reason_tests {
+    use super::linked_reason_code;
+
+    #[test]
+    fn provider_failures_map_to_a_small_vocabulary() {
+        assert_eq!(
+            linked_reason_code("slskd: slskd is not connected to the soulseek server right now"),
+            Some("soulseekDown")
+        );
+        assert_eq!(
+            linked_reason_code("slskd returned http 409 conflict for post /api/v0/searches"),
+            Some("soulseekDown")
+        );
+        assert_eq!(
+            linked_reason_code("slskd: no suitable source found"),
+            Some("noSource")
+        );
+        assert_eq!(linked_reason_code("the wait timed out"), Some("timeout"));
+        assert_eq!(linked_reason_code("/home/x/secret path failed"), None);
+    }
+}
+
+#[cfg(test)]
+mod session_retry_tests {
+    use super::*;
+
+    #[test]
+    fn only_tracks_skipped_for_a_lost_soulseek_session_are_matched_again() {
+        let down =
+            "slskd: slskd is not connected to the Soulseek server right now; try again shortly";
+        let conflict = "slskd: slskd returned HTTP 409 Conflict for POST /api/v0/searches";
+        assert!(rematch_after_session_loss(track_state::SKIPPED, Some(down)));
+        assert!(rematch_after_session_loss(
+            track_state::SKIPPED,
+            Some(conflict)
+        ));
+        assert!(!rematch_after_session_loss(
+            track_state::SKIPPED,
+            Some("slskd: no suitable source found")
+        ));
+        assert!(!rematch_after_session_loss(track_state::QUEUED, Some(down)));
+        assert!(!rematch_after_session_loss(track_state::SKIPPED, None));
+    }
+}
+
+#[cfg(test)]
+mod failover_tests {
+    use super::*;
+    use std::time::Instant;
+
+    #[test]
+    fn a_transfer_without_progress_stalls_and_any_progress_resets_the_clock() {
+        let mut watch = StallWatch::default();
+        let start = Instant::now();
+        let after = Duration::from_secs(600);
+        assert!(
+            !watch.stalled("job", 0.0, start, after),
+            "first sight is not a stall"
+        );
+        assert!(!watch.stalled("job", 0.0, start + Duration::from_secs(599), after));
+        assert!(watch.stalled("job", 0.0, start + Duration::from_secs(600), after));
+        // Progress starts the clock again.
+        assert!(!watch.stalled("job", 0.4, start + Duration::from_secs(900), after));
+        assert!(!watch.stalled("job", 0.4, start + Duration::from_secs(1499), after));
+        assert!(watch.stalled("job", 0.4, start + Duration::from_secs(1500), after));
+        watch.forget("job");
+        assert!(!watch.stalled("job", 0.4, start + Duration::from_secs(1600), after));
+    }
+
+    #[test]
+    fn the_next_best_source_is_another_uploader() {
+        let candidate = |user: &str| Candidate {
+            uploader: Some(user.to_owned()),
+            ..Candidate::default()
+        };
+        let all = vec![
+            candidate("okmackay"),
+            candidate("Other"),
+            Candidate::default(),
+        ];
+        let kept = without_uploaders(all, &["OKMackay".to_owned()]);
+        let names: Vec<_> = kept.iter().map(|c| c.uploader.clone()).collect();
+        assert_eq!(names, vec![Some("Other".to_owned()), None]);
+        assert_eq!(without_uploaders(vec![candidate("a")], &[]).len(), 1);
+    }
+
+    #[test]
+    fn a_slskd_500_is_retried_like_a_lost_session() {
+        assert!(is_soulseek_down_reason(
+            "slskd: slskd returned HTTP 500 Internal Server Error for POST /api/v0/searches"
+        ));
+        assert!(!is_soulseek_down_reason("slskd: no suitable source found"));
     }
 }

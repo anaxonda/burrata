@@ -19,6 +19,7 @@ use std::{path::Path, sync::Arc, time::Duration};
 /// own listener is never used), standing in for the desktop's ServiceCtx.
 async fn host_services(dir: &Path) -> RunningDaemon {
     let mut config = DaemonConfig::new(dir.to_path_buf());
+    config.use_memory_credentials();
     burrata_engine::native_output::use_null_output_for_tests();
     config.start_playback = true;
     start(config).await.unwrap()
@@ -737,6 +738,7 @@ async fn speakerless_start_leaves_no_party_or_settings() {
     let dir = tempfile::tempdir().unwrap();
     let shared = tempfile::tempdir().unwrap();
     let mut config = DaemonConfig::new(dir.path().to_owned());
+    config.use_memory_credentials();
     config.start_playback = true;
     config.speakers = false;
     let source = start(config).await.unwrap();

@@ -169,6 +169,12 @@ pub trait PlaylistExportHost: Send + Sync {
 /// playlists are edited through a personal copy (the app's playlist sync owns
 /// that rule).
 pub trait PlaylistEditHost: Send + Sync {
+    /// The personal copy edits already go through, without creating one.
+    fn existing_editable_collection(
+        &self,
+        store: &burrata_store::storage::Store,
+        playlist_id: &str,
+    ) -> Result<Option<String>, String>;
     fn ensure_editable_collection(
         &self,
         store: &burrata_store::storage::Store,
@@ -179,6 +185,13 @@ pub trait PlaylistEditHost: Send + Sync {
 /// Loaded-release / loaded-playlist download requests: the app registers the
 /// operation, hands the request to the webview and reports its receipt.
 pub trait ReleaseDownloadHost: Send + Sync {
+    fn linked_download(
+        &self,
+        _tool: &'static str,
+        _args: Value,
+    ) -> BoxFuture<'_, Result<Value, crate::CommandError>> {
+        Box::pin(async { Err(crate::CommandError::failed("No download server linked")) })
+    }
     fn start_release_download(&self, arguments: &Value) -> Result<Value, crate::CommandError>;
     fn start_local_playlist_download(
         &self,

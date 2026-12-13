@@ -15,7 +15,7 @@
   import { call as apiCall, desktop } from "./lib/api";
   import { isPhone } from "./lib/phone.svelte";
   import PhoneListRow from "./PhoneListRow.svelte";
-  import { UPLOADED_FILTERS, uploadedRequestValue, type UploadedFilter } from "./lib/youtube-upload";
+  import { UPLOADED_FILTERS, trackUploadDate, uploadedRequestValue, type UploadedFilter } from "./lib/youtube-upload";
   import { groupPhoneResults, orderResults, searchDates } from "./lib/search-results";
   import { filterTracks, parseDurationBound, type SortDirection, type TrackSortField } from "./lib/track-sort";
   import { trackSortAvailabilityForSources, trackSortOptionLabelForSources } from "./lib/track-sort-availability";
@@ -240,10 +240,12 @@
   const trackControlsApplicable = $derived(!["artists", "albums", "playlists", "profiles", "channels"].includes(kind));
   const effectiveSort = $derived(trackControlsApplicable ? collectedSort : "sourceOrder");
   const effectiveDirection = $derived(trackControlsApplicable ? collectedDirection : "asc");
+  const uploadApplicable = $derived((kind === "videos" || kind === "tracks") && searchMode === "online" && activeSourceIds().includes("youtube"));
+  const uploadActive = $derived(uploadApplicable && uploadedFilter !== "any");
   const activeFilterCount = $derived(
     Number(searchMode !== "online") + Number(searchMode === "online" && sourceChoice !== "all") + Number(mergeCatalogs) + Number(kind !== "all")
     + Number(effectiveSort !== "sourceOrder") + Number(Boolean(minimumDuration.trim() || maximumDuration.trim())) + Number(downloadAvailability !== "all")
-    + Number(uploadedFilter !== "any"));
+    + Number(uploadActive));
 
   $effect(() => {
     const initial = initialSources;
@@ -469,7 +471,7 @@
 
   // Capture only on explicit route navigation, never on playback/scroll ticks.
   function searchNavigationSnapshot() {
-    return { controls:{text,submitted,kind,searchMode,sourceChoice,mergeCatalogs,customSourceIds:[...customSourceIds],collectedSort,collectedDirection,minimumDuration,maximumDuration,downloadAvailability,continueSearch,autoQueueSearchResults},
+    return { controls:{text,submitted,kind,uploadedFilter,searchMode,sourceChoice,mergeCatalogs,customSourceIds:[...customSourceIds],collectedSort,collectedDirection,minimumDuration,maximumDuration,downloadAvailability,continueSearch,autoQueueSearchResults},
       rowsBySource:{...rowsBySource},overflowRows:{...overflowRows},cursors:{...cursors},
       seenSearchRows:[...seenSearchRows],
       consumed:Object.fromEntries(Object.entries(consumedPageCursors).map(([id,values])=>[id,[...values]])),
@@ -527,6 +529,7 @@
       const scopes=await searchNavigationScopes(call,ids);
       if(!current())return;
       ({text,submitted,kind,searchMode,sourceChoice,collectedSort,collectedDirection,minimumDuration,maximumDuration,continueSearch}=saved.controls);
+      uploadedFilter = saved.controls.uploadedFilter ?? "any";
       mergeCatalogs = saved.controls.mergeCatalogs ?? saved.controls.sourceChoice === "merged";
       if (sourceChoice === "merged") sourceChoice = "custom";
       autoQueueSearchResults = saved.controls.autoQueueSearchResults ?? false;
@@ -824,6 +827,53 @@
     }
     rowsBySource = { ...rowsBySource, [sourceId]: [...unique.values()].filter(row => !guest || (row.kind === "track" && row.track)) };
   }
+  // One small probe makes date sorting available even on an undated page.
+  // When sorting, refine approximate ties and missing dates in bounded batches.
+  function fieldsForUpload(value: unknown) {
+    return value && typeof value === "object" ? value : {};
+  }
+  let dateOwner = -1;
+  let attemptedDates = new Set<string>();
+  let dateBusy = $state(false);
+  $effect(() => {
+    const rows = rowsBySource.youtube ?? [];
+    const sorting = effectiveSort === "releaseDate";
+    if (dateBusy || searchMode !== "online" || !rows.length || navigationDestroyed) return;
+    const request = generation;
+    if (dateOwner !== request) {
+      dateOwner = request;
+      attemptedDates = new Set();
+    }
+    const remaining = (sorting ? 40 : 8) - attemptedDates.size;
+    if (remaining <= 0) return;
+    const ids = new Set<string>();
+    for (const { track } of rows) {
+      if (!track || track.provider !== "youtube" || !/^[A-Za-z0-9_-]{11}$/.test(track.providerId)) continue;
+      const upload = trackUploadDate(track);
+      if (upload && (!upload.approximate || !sorting)) continue;
+      if (!attemptedDates.has(track.providerId)) ids.add(track.providerId);
+      if (ids.size === remaining) break;
+    }
+    if (!ids.size) return;
+    for (const id of ids) attemptedDates.add(id);
+    dateBusy = true;
+    void tick().then(async () => {
+      if (navigationDestroyed || request !== generation) return;
+      const dates = await call<Record<string, string>>("youtube_upload_dates", { videoIds: [...ids] });
+      if (navigationDestroyed || request !== generation || !dates) return;
+      const current = rowsBySource.youtube ?? [];
+      const updated = current.map(row => {
+        const track = row.track;
+        if (!track || !ids.has(track.providerId)) return row;
+        const iso = dates[track.providerId];
+        if (!iso || !/^\d{4}-\d{2}-\d{2}$/.test(iso)) return row;
+        return { ...row, track: { ...track, provenance: { ...fieldsForUpload(track.provenance), uploadDateIso: iso, uploadDateApproximate: false } } };
+      });
+      rowsBySource = { ...rowsBySource, youtube: updated };
+    }).catch(() => { /* Keep any supplied age if the best-effort lookup fails. */ })
+      .finally(() => { dateBusy = false; });
+  });
+
   function queueNewSearchRows(incoming: SearchRow[], request: number) {
     if (!onQueueTracks || request !== generation || navigationDestroyed) return;
     const fresh: Track[] = [];
@@ -851,7 +901,7 @@
     const activeSources = activeSourceIds();
     const exactVideoUrl = !cursor && kind === "videos" && sourceId === "youtube"
       && activeSources.length === 1 && activeSources[0] === "youtube";
-    const uploaded = kind === "videos" && sourceId === "youtube" ? uploadedRequestValue(uploadedFilter) : undefined;
+    const uploaded = uploadApplicable && sourceId === "youtube" ? uploadedRequestValue(uploadedFilter) : undefined;
     const policy = { ...(exactVideoUrl ? { exactVideoUrl } : {}), ...(uploaded ? { uploaded } : {}) };
     if (searchSource) return searchSource({ query, sourceIds: [sourceId], kinds: requestedKinds(), cursor, limit, ...policy });
     const args = { query, sourceIds: [sourceId], kinds: requestedKinds(), cursor: cursor ?? null, limit, ...policy };
@@ -2263,11 +2313,11 @@
 
 
     </div>
-      <details class="loaded-track-filters"><summary class="dropdown-trigger" aria-label={`Search filters and playback options${minimumDuration.trim() || maximumDuration.trim() || downloadAvailability !== "all" ? ", active duration filters" : ""}`}>Filters &amp; playback{#if minimumDuration.trim() || maximumDuration.trim() || downloadAvailability !== "all"} <span class="active-filter-indicator">· Active</span>{/if}</summary><div class="loaded-filter-fields dropdown-menu">
+      <details class="loaded-track-filters"><summary class="dropdown-trigger" aria-label={`Search filters and playback options${minimumDuration.trim() || maximumDuration.trim() || downloadAvailability !== "all" ? ", active duration filters" : uploadActive ? ", active upload filter" : ""}`}>Filters &amp; playback{#if minimumDuration.trim() || maximumDuration.trim() || downloadAvailability !== "all" || uploadActive} <span class="active-filter-indicator">· Active</span>{/if}</summary><div class="loaded-filter-fields dropdown-menu">
     {#if onQueueTracks}<label class="continue-setting"><input type="checkbox" aria-label="Automatically queue newly loaded search results" checked={autoQueueSearchResults} onchange={(event) => setAutoQueueSearchResults(event.currentTarget.checked)} /> Automatically queue newly loaded results</label>{/if}
     <ListFilter bind:value={resultFilter} compact={phone} label="Filter results" placeholder="Filter results…" />
     {#if !guest}<TrackDownloadFilter bind:value={downloadAvailability} />{/if}
-    {#if kind === "videos" && searchMode === "online" && activeSourceIds().includes("youtube")}<label>Uploaded <select aria-label="Uploaded since" value={uploadedFilter} onchange={(event) => { uploadedFilter = event.currentTarget.value as UploadedFilter; if (submitted) void runSearch(); }}>{#each UPLOADED_FILTERS as option}<option value={option.id}>{option.label}</option>{/each}</select></label>{/if}
+    {#if uploadApplicable}<label>Uploaded <select aria-label="Uploaded since" value={uploadedFilter} onchange={(event) => { uploadedFilter = event.currentTarget.value as UploadedFilter; if (submitted) void runSearch(); }}>{#each UPLOADED_FILTERS as option}<option value={option.id}>{option.label}</option>{/each}</select></label>{/if}
     <label>Min duration <input aria-label="Minimum loaded track duration" type="text" inputmode="decimal" placeholder="seconds or mm:ss" value={minimumDuration} oninput={(event) => minimumDuration = event.currentTarget.value} /></label>
     <label>Max duration <input aria-label="Maximum loaded track duration" type="text" inputmode="decimal" placeholder="seconds or mm:ss" value={maximumDuration} oninput={(event) => maximumDuration = event.currentTarget.value} /></label>
       </div></details>

@@ -6,6 +6,10 @@ export interface ShareClient {
   guest: boolean;
   lastUsedAt: number | null;
   connected: boolean;
+  /** The owner allowed this one device to sync the library and connections. */
+  syncAllowed?: boolean;
+  /** The device asked for sync access and waits for Accept or Decline. */
+  syncRequested?: boolean;
 }
 
 export interface ShareStatus {

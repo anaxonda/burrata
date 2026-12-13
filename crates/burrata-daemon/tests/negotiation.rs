@@ -22,6 +22,7 @@ struct Net {
 async fn net() -> Net {
     let dir = tempfile::tempdir().unwrap();
     let mut config = DaemonConfig::new(dir.path().to_path_buf());
+    config.use_memory_credentials();
     config.start_playback = false;
     config.listen = "0.0.0.0:0".parse().unwrap();
     config.allow_network = true;

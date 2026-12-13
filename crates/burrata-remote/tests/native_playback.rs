@@ -86,6 +86,7 @@ async fn play(codec: &str, file: &str, library_codec: &str, paused: bool) -> Opt
         return None;
     }
     let mut config = DaemonConfig::new(dir.path().join("data"));
+    config.use_memory_credentials();
     config.start_playback = false;
     config.listen = "0.0.0.0:0".parse().unwrap();
     config.allow_network = true;

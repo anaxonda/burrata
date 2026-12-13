@@ -55,6 +55,7 @@ const visibleTrack = (a: Args): Args => ({ visibleTrack: a.visibleTrack ? pickKe
 
 /** UI commands that are also registry tools taking and returning the UI's shapes. */
 export const PARITY_EXACT_TOOLS = [
+  "youtube_upload_dates",
   "match_artist_playback_sources",
   "list_artist_local_assets_page",
   "discover_pairing_host",
@@ -210,7 +211,7 @@ export const PARITY_COMMAND_TOOLS: Readonly<Record<string, ToolMapping>> = Objec
   lookup_media_context: adapted("lookup_media_context", (a) => ({ request: a.request, confirmed: true })),
 
   // --- search and save: the tool searches the sources the app lists and answers `{items,...}`; the app reads the tracks ---
-  search_tracks: adapted("search_tracks", (a) => ({ query: a.query, providers: ((a.providerIds ?? []) as string[]).filter((id) => SEARCHABLE_TRACK_SOURCES.includes(id)) }), field("items")),
+  search_tracks: adapted("search_tracks", (a) => ({ query: a.query, uploaded: a.uploaded, providers: ((a.providerIds ?? []) as string[]).filter((id) => SEARCHABLE_TRACK_SOURCES.includes(id)) }), field("items")),
   // The server saves the tracks its search cached; the app sends the rows it shows.
   save_library_tracks: exact("save_library_tracks"),
 
@@ -394,9 +395,10 @@ export const DESKTOP_ONLY_BY_REASON: Readonly<Record<string, readonly string[]>>
     "automation_search_controls_complete", "automation_search_ui_complete", "automation_ui_navigation_complete",
     "get_automation_status", "set_automation_frontend_ready", "set_automation_permissions",
   ],
+  "local desktop Jellyfin catalog for linked downloads": ["browse_jellyfin", "refresh_jellyfin"],
   "desktop remote mode plumbing (a browser is already a remote client)": [
     "remote_audio_control", "remote_audio_load", "remote_audio_preload", "remote_events_close", "remote_events_open",
-    "remote_forget", "remote_http", "remote_pair", "remote_parse_pairing", "remote_probe_fingerprint",
+    "remote_download", "remote_forget", "remote_http", "remote_pair", "remote_parse_pairing", "remote_probe_fingerprint",
     "remote_proxy_base", "remote_set_enabled", "remote_status",
   ],
   "destructive or local-only (the server refuses them from the network)": [

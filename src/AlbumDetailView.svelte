@@ -22,7 +22,7 @@
   import { onDestroy } from "svelte";
   import { call } from "./lib/api";
   import { transport } from "./lib/transport";
-  import { albumLidarrStanding, destinationAvailability, downloadAlbumOnServer, lidarrBadgeLabel, type LidarrStanding } from "./lib/server-downloads";
+  import { albumLidarrStanding, destinationAvailability, downloadAlbumOnServer, serverLabel, lidarrBadgeLabel, type LidarrStanding } from "./lib/server-downloads";
   import { serverDownloads } from "./lib/server-downloads.svelte";
   import { webDevice } from "./lib/web-device.svelte";
   import { currentAlbumIndex } from "./lib/album-playback-edition";
@@ -345,7 +345,7 @@
         {#if downloadAllowed}<details class="album-menu album-actions-menu download-menu" bind:this={downloadActions} ontoggle={() => { if (downloadActions?.open) openMenu("download"); }}>
           <summary class="dropdown-trigger" aria-label={`Download album options for ${metadata.title}`}>{downloadAlbumLabel}<MenuIcon name="arrow-down" /></summary>
           <div class="menu-content dropdown-menu" role="group" aria-label={`Download options for ${metadata.title}`}>
-            <button class="download-album-action dropdown-option" type="button" disabled={actionTrackCount < 1 || loading} onclick={() => void downloadAlbum()}>{serverAlbum ? "Download on the server" : downloadAlbumLabel}</button>
+            <button class="download-album-action dropdown-option" type="button" disabled={actionTrackCount < 1 || loading} onclick={() => void downloadAlbum()}>{serverAlbum ? `Download ${serverLabel().replace(/^On/, "on")}` : downloadAlbumLabel}</button>
           </div>
         </details>{/if}
         {#if onAddAlbumToPlaylist}<button class="add-album-playlist" disabled={actionTrackCount < 1 || loading} onclick={() => void runAlbumCallback("Could not add album to playlist", items => onAddAlbumToPlaylist?.(items, metadata.title))}>Add to playlist</button>{/if}
@@ -422,7 +422,7 @@
   {:else if phone && sheet === "download"}
     <PhoneSheet label={`Download options for ${metadata.title}`} title={downloadAlbumLabel} onClose={() => sheet = null} onBack={() => sheet = "actions"}>
       <div class="sheet-group">
-        <button type="button" class="sheet-row download-album-action" disabled={actionTrackCount < 1 || loading} onclick={() => void sheetRun(downloadAlbum)}><MenuIcon name="download" /><span>{serverAlbum ? "Download on the server" : "Download to this device"}</span></button>
+        <button type="button" class="sheet-row download-album-action" disabled={actionTrackCount < 1 || loading} onclick={() => void sheetRun(downloadAlbum)}><MenuIcon name="download" /><span>{serverAlbum ? `Download ${serverLabel().replace(/^On/, "on")}` : "Download to this device"}</span></button>
         <p class="sheet-note">{serverAlbum ? "The server downloads the album into its library." : "You can pick the source for each track in the download chooser."}</p>
       </div>
     </PhoneSheet>

@@ -20,6 +20,7 @@ fn text(bytes: &[u8]) -> String {
 async fn cli_pins_the_daemon_certificate() {
     let dir = tempfile::tempdir().unwrap();
     let mut config = DaemonConfig::new(dir.path().to_path_buf());
+    config.use_memory_credentials();
     config.start_playback = false;
     config.listen = "0.0.0.0:0".parse().unwrap();
     config.allow_network = true;

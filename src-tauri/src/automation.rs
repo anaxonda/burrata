@@ -1566,6 +1566,13 @@ impl burrata_service::ArtistLinkHost for AutomationService {
 
 pub(crate) struct PlaylistEdit;
 impl burrata_service::PlaylistEditHost for PlaylistEdit {
+    fn existing_editable_collection(
+        &self,
+        store: &Store,
+        playlist_id: &str,
+    ) -> Result<Option<String>, String> {
+        crate::playlist_sync::existing_editable_collection(store, playlist_id)
+    }
     fn ensure_editable_collection(
         &self,
         store: &Store,
@@ -1591,6 +1598,13 @@ impl burrata_service::PlaylistExportHost for MixxxExport {
 }
 
 impl burrata_service::ReleaseDownloadHost for AutomationService {
+    fn linked_download(&self, tool: &'static str, args: Value) -> HostFuture<'_> {
+        Box::pin(async move {
+            crate::remote_mode::linked_call(&self.data_dir, tool, args)
+                .await
+                .map_err(burrata_service::CommandError::failed)
+        })
+    }
     fn start_release_download(&self, a: &Value) -> Result<Value, burrata_service::CommandError> {
         AutomationService::start_release_download(self, a).map_err(Into::into)
     }
@@ -6484,7 +6498,9 @@ impl AutomationService {
             "get_network_share"
             | "set_network_share"
             | "create_share_invite"
-            | "revoke_paired_device" => crate::network_share::tool(name, a).await?,
+            | "revoke_paired_device"
+            | "set_device_sync_access"
+            | "request_device_sync_access" => crate::network_share::tool(name, a).await?,
             // Party mode (item 73c): state lives in the embedded server.
             n if burrata_daemon::party::TOOLS.contains(&n) => {
                 crate::network_share::party_tool(n, a).await?
@@ -7344,6 +7360,10 @@ mod tests {
                 .clone()
         };
         let discover = schema("discover_music");
+        for tool in ["search_source", "search_tracks"] {
+            assert_eq!(schema(tool)["uploaded"], discover["uploaded"]);
+        }
+        assert_eq!(schema("youtube_upload_dates")["videoIds"]["maxItems"], 40);
         assert_eq!(
             discover["sourceIds"]["items"]["enum"],
             json!(DISCOVERY_SOURCE_IDS)

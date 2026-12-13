@@ -3425,58 +3425,11 @@ pub async fn search_audio_tracks_page_raw_filtered(
         .map_err(|error| format!("{provider}: invalid metadata: {error}"))?;
     let mut tracks = Vec::new();
     let mut entry_count = 0;
-    // Flat YouTube search rows carry no upload date; hydrate the relative
-    // age ("3 years ago") from InnerTube, matched by video id. Best effort.
-    let ages = if provider == "youtube" {
-        let sp = upload_filter.and_then(crate::youtube_upload_date::upload_filter_param);
-        crate::youtube_web_search::published_ages(query, sp, offset + limit).await
-    } else {
-        Default::default()
-    };
-    // Rows the search walk could not age get an exact date from a batched,
-    // cached per-video lookup.
-    let exact_dates = if provider == "youtube" {
-        let unaged = info["entries"]
-            .as_array()
-            .map(|entries| {
-                entries
-                    .iter()
-                    .take(limit)
-                    .filter_map(|entry| entry["id"].as_str())
-                    .filter(|id| !ages.contains_key(*id))
-                    .map(str::to_owned)
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
-        crate::youtube_web_search::publish_dates(&unaged).await
-    } else {
-        Default::default()
-    };
+    // Return extractor metadata immediately. The UI requests exact dates by
+    // video ID after displaying the page.
     if let Some(entries) = info["entries"].as_array() {
         entry_count = entries.len().min(limit);
         for entry in entries.iter().take(limit) {
-            let hydrated;
-            let entry = match entry["id"].as_str().and_then(|id| ages.get(id)) {
-                Some(age) if entry["publishedTimeText"].is_null() => {
-                    let mut copy = entry.clone();
-                    copy["publishedTimeText"] = Value::from(age.as_str());
-                    hydrated = copy;
-                    &hydrated
-                }
-                _ => match entry["id"]
-                    .as_str()
-                    .and_then(|id| exact_dates.get(id))
-                    .filter(|_| entry["upload_date"].is_null())
-                {
-                    Some(date) => {
-                        let mut copy = entry.clone();
-                        copy["upload_date"] = Value::from(date.replace('-', ""));
-                        hydrated = copy;
-                        &hydrated
-                    }
-                    None => entry,
-                },
-            };
             let mut candidate = candidate_from_json(entry, provider);
             if provider == "youtube" {
                 let Some(video_url) = youtube_search_video_url(entry, &candidate) else {

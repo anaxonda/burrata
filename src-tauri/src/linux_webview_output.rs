@@ -22,6 +22,7 @@ struct CaptureTools {
     parec: PathBuf,
     env: Vec<(OsString, OsString)>,
     recheck_interval: Duration,
+    command_timeout: Duration,
     read_timeout: Duration,
     startup_timeout: Duration,
     capture_seconds: usize,
@@ -35,6 +36,7 @@ impl CaptureTools {
             parec: PathBuf::from("parec"),
             env: Vec::new(),
             recheck_interval: Duration::from_millis(500),
+            command_timeout: Duration::from_secs(2),
             read_timeout: Duration::from_millis(750),
             startup_timeout: Duration::from_secs(2),
             capture_seconds: 8,
@@ -202,7 +204,7 @@ async fn pulse_json(
     if *cancellation.borrow() {
         return Err("Audio identification was cancelled".into());
     }
-    let command_deadline = (Instant::now() + Duration::from_secs(2)).min(deadline);
+    let command_deadline = (Instant::now() + tools.command_timeout).min(deadline);
     let mut child = tools
         .command(tools.pactl.as_os_str())
         .args(args)
@@ -588,7 +590,7 @@ mod tests {
             .spawn()
             .unwrap();
         let pid = child.id().unwrap();
-        tokio::time::timeout(Duration::from_secs(2), async {
+        tokio::time::timeout(Duration::from_secs(30), async {
             while !owned_webkit_pids(std::process::id())
                 .is_ok_and(|pids| pids.iter().any(|(owned, _)| *owned == pid))
             {
@@ -647,8 +649,11 @@ mod tests {
             recheck_interval: Duration::from_millis(10),
             // Leave room for Python startup and scheduling under the full native suite;
             // timeout tests set this deliberately shorter.
-            read_timeout: Duration::from_secs(2),
-            startup_timeout: Duration::from_secs(2),
+            // Starting a python3 fake takes seconds on a loaded machine: these only
+            // bound a hang, and each wait returns as soon as its data arrives.
+            command_timeout: Duration::from_secs(30),
+            read_timeout: Duration::from_secs(10),
+            startup_timeout: Duration::from_secs(10),
         }
     }
 
@@ -663,7 +668,9 @@ mod tests {
     }
 
     async fn wait_for_pid(path: &std::path::Path) -> u32 {
-        tokio::time::timeout(Duration::from_secs(2), async {
+        // Starting a python3 fake takes seconds on a loaded machine; this
+        // returns as soon as the pid file exists.
+        tokio::time::timeout(Duration::from_secs(30), async {
             loop {
                 if let Ok(text) = std::fs::read_to_string(path) {
                     if let Ok(pid) = text.parse() {
@@ -678,7 +685,7 @@ mod tests {
     }
 
     async fn wait_until_reaped(pid: u32) {
-        tokio::time::timeout(Duration::from_secs(2), async {
+        tokio::time::timeout(Duration::from_secs(30), async {
             while std::path::Path::new(&format!("/proc/{pid}")).exists() {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
@@ -1075,11 +1082,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (mut webkit, webkit_pid) = owned_webkit_child().await;
         let mut tools = fake_tools(dir.path(), webkit_pid, "hold");
-        tools.read_timeout = Duration::from_secs(2);
+        // The deadline also covers starting the fake tools (python3), so it must
+        // outlast that on a loaded machine or parec is never started and its pid
+        // file never appears; read_timeout stays longer so the deadline fires.
+        tools.read_timeout = Duration::from_secs(12);
         let task = tokio::spawn(async move {
             capture_wav_with_tools(
                 std::process::id(),
-                Duration::from_secs(1),
+                Duration::from_secs(6),
                 || ViewAudio {
                     main: true,
                     others: 0,

@@ -22,6 +22,7 @@ async fn call(base: &str, token: &str, arguments: Value) -> Value {
 async fn update_settings_patches_validates_and_announces() {
     let dir = tempfile::tempdir().unwrap();
     let mut config = DaemonConfig::new(dir.path().to_path_buf());
+    config.use_memory_credentials();
     config.start_playback = false;
     let daemon = start(config).await.unwrap();
     let base = format!("http://{}", daemon.addr);
@@ -130,6 +131,7 @@ async fn update_settings_patches_validates_and_announces() {
 async fn update_settings_covers_the_preferences_the_settings_page_saves_elsewhere() {
     let dir = tempfile::tempdir().unwrap();
     let mut config = DaemonConfig::new(dir.path().to_path_buf());
+    config.use_memory_credentials();
     config.start_playback = false;
     let daemon = start(config).await.unwrap();
     let base = format!("http://{}", daemon.addr);

@@ -242,6 +242,7 @@ fn album_event(dir: &std::path::Path) -> PostDownloadEvent {
         }
     }
     PostDownloadEvent {
+        manual_import: false,
         job_ids: vec!["job-1".into(), "job-x".into()],
         job_id: "job-1".into(),
         paths: vec![
@@ -306,6 +307,76 @@ async fn album_is_scanned_privately_and_jellyfin_gets_one_refresh() {
     assert_eq!(jseen[0].path, "/Library/Refresh");
     assert_eq!(jseen[0].key.as_deref(), Some(JELLY_KEY));
     assert_no_secrets(&env, &serde_json::to_string(&outcome).unwrap());
+}
+
+#[tokio::test]
+async fn an_incomplete_album_is_offered_and_imported_only_on_request() {
+    let env = env();
+    let base = lidarr(vec![("completed", None)]);
+    let responder: Responder = Arc::new(move |seen, index| {
+        if seen.method == "GET" && seen.path == "/api/v1/manualimport" {
+            let item = |name: &str, track: u64| {
+                json!({
+                    "path": format!("{}/{name}", seen.query.split('&').next().unwrap_or("")),
+                    "artist": {"id": 3}, "album": {"id": 1}, "albumReleaseId": 9,
+                    "tracks": [{"id": track}], "quality": {"quality": {"id": 2}},
+                    "rejections": [{"reason": "Has missing tracks", "type": "permanent"}],
+                })
+            };
+            return (200, json!([item("01.flac", 11), item("02.flac", 12)]));
+        }
+        base(seen, index)
+    });
+    let (lurl, lseen) = serve(responder).await;
+    env.configure(Some(&lurl), None, "", "copy").await;
+    let event = album_event(&env.dir);
+    register(&env, "job-1", "one", &event.paths[0]);
+    register(&env, "job-x", "two", &event.paths[1]);
+
+    let first = env.connector().on_download_finished(event.clone()).await;
+    assert_eq!(first.status, ImportStatus::Failed, "{first:?}");
+    assert!(first
+        .message
+        .as_deref()
+        .unwrap_or_default()
+        .contains("can be imported on request"));
+    {
+        let seen = lseen.lock().unwrap();
+        let commands: Vec<_> = seen
+            .iter()
+            .filter(|s| s.method == "POST" && s.path == "/api/v1/command")
+            .collect();
+        assert_eq!(commands.len(), 1, "nothing is imported without the choice");
+        assert_eq!(commands[0].body["name"], "DownloadedAlbumsScan");
+    }
+    let row = env.store.download_import("job-1").unwrap().unwrap();
+    let manifest: Value = serde_json::from_str(
+        &env.store
+            .download_handoff(row["attempt"].as_str().unwrap())
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(manifest["partial"], 2);
+
+    let mut chosen = event;
+    chosen.manual_import = true;
+    let second = env.connector().on_download_finished(chosen).await;
+    assert_eq!(
+        second.status,
+        ImportStatus::Failed,
+        "the mock imports nothing: {second:?}"
+    );
+    let seen = lseen.lock().unwrap();
+    let import = seen
+        .iter()
+        .find(|s| s.method == "POST" && s.body["name"] == "ManualImport")
+        .expect("the chosen import is submitted");
+    assert_eq!(import.body["importMode"], "Copy");
+    let files = import.body["files"].as_array().unwrap();
+    assert_eq!(files.len(), 2);
+    assert_eq!(files[0]["artistId"], 3);
+    assert_eq!(files[0]["albumReleaseId"], 9);
+    assert_eq!(files[1]["trackIds"], json!([12]));
 }
 
 #[tokio::test]
@@ -444,6 +515,7 @@ async fn loose_tracks_go_to_the_extras_folder_not_lidarr() {
     std::fs::create_dir_all(source.parent().unwrap()).unwrap();
     std::fs::write(&source, b"audio").unwrap();
     let event = PostDownloadEvent {
+        manual_import: false,
         job_ids: vec![],
         job_id: "job-2".into(),
         paths: vec![source.clone()],
@@ -468,6 +540,7 @@ async fn tracks_without_an_extras_folder_are_left_alone() {
     let (lurl, lseen) = serve(lidarr(vec![("completed", None)])).await;
     env.configure(Some(&lurl), None, "", "move").await;
     let event = PostDownloadEvent {
+        manual_import: false,
         job_ids: vec![],
         job_id: "j".into(),
         paths: vec![env.dir.join("stage/x.flac")],
@@ -684,7 +757,8 @@ async fn the_scan_gets_the_lidarr_path_and_a_foreign_album_is_staged_then_cleane
     let post = seen.iter().find(|s| s.method == "POST").unwrap();
     let path = post.body["path"].as_str().unwrap();
     assert!(
-        path.starts_with("/media/downloads/burrata/burrata-handoff-") && path.ends_with("/Alb")
+        path.starts_with("/media/downloads/burrata/burrata-handoff-")
+            && path.ends_with("/Art - Alb")
     );
     // Copy mode: originals stay; our hand-over copy is gone.
     assert!(library.join("01.flac").exists());
@@ -911,6 +985,7 @@ async fn loose_tracks_with_the_same_name_never_overwrite_each_other() {
     std::fs::create_dir_all(source.parent().unwrap()).unwrap();
     std::fs::write(&source, b"second album").unwrap();
     let event = PostDownloadEvent {
+        manual_import: false,
         job_ids: vec![],
         job_id: "job-3".into(),
         paths: vec![source.clone()],
@@ -931,6 +1006,7 @@ async fn loose_tracks_with_the_same_name_never_overwrite_each_other() {
     // The same bytes again are recognised, not duplicated.
     std::fs::write(&source, b"second album").unwrap();
     let again = PostDownloadEvent {
+        manual_import: false,
         job_ids: vec![],
         job_id: "job-4".into(),
         paths: vec![source.clone()],
@@ -954,6 +1030,7 @@ async fn moving_a_loose_track_moves_its_library_asset_too() {
     std::fs::write(&source, b"audio").unwrap();
     register(&env, "job-5", "song", &source);
     let event = PostDownloadEvent {
+        manual_import: false,
         job_ids: vec![],
         job_id: "job-5".into(),
         paths: vec![source.clone()],
@@ -1172,6 +1249,7 @@ async fn extras_already_in_place_and_numbered_collision_are_safe() {
         std::fs::write(&path, bytes).unwrap();
         register(&env, name, name, &path);
         let event = PostDownloadEvent {
+            manual_import: false,
             job_id: name.into(),
             job_ids: vec![],
             paths: vec![path.clone()],
@@ -1186,6 +1264,7 @@ async fn extras_already_in_place_and_numbered_collision_are_safe() {
     register(&env, "third", "third", &source);
     env.connector()
         .on_download_finished(PostDownloadEvent {
+            manual_import: false,
             job_id: "third".into(),
             job_ids: vec![],
             paths: vec![source],
@@ -1264,6 +1343,7 @@ async fn restart_after_database_commit_never_unlinks_a_reused_source_name() {
     std::fs::write(&source, b"audio").unwrap();
     register(&env, "job", "asset", &source);
     let event = PostDownloadEvent {
+        manual_import: false,
         job_id: "job".into(),
         job_ids: vec![],
         paths: vec![source.clone()],
@@ -1331,6 +1411,7 @@ async fn publication_precedes_first_hook_and_rejects_changed_policy_or_same_byte
             std::fs::write(&source, b"audio").unwrap();
         }
         let event = PostDownloadEvent {
+            manual_import: false,
             job_ids: vec![],
             job_id: "job".into(),
             paths: vec![source.clone()],

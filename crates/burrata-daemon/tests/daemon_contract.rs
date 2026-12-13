@@ -23,6 +23,7 @@ pub fn seeded_track() -> Track {
 async fn daemon_satisfies_the_surface_contract() {
     let dir = tempfile::tempdir().unwrap();
     let mut config = DaemonConfig::new(dir.path().to_path_buf());
+    config.use_memory_credentials();
     config.start_playback = false;
     let daemon = start(config).await.unwrap();
     daemon
@@ -46,6 +47,7 @@ async fn daemon_satisfies_the_surface_contract() {
 async fn discovery_files_match_the_apps_format() {
     let dir = tempfile::tempdir().unwrap();
     let mut config = DaemonConfig::new(dir.path().to_path_buf());
+    config.use_memory_credentials();
     config.start_playback = false;
     let daemon = start(config).await.unwrap();
     for (name, token) in [
@@ -77,6 +79,7 @@ async fn discovery_files_match_the_apps_format() {
 async fn non_loopback_listen_needs_allow_network() {
     let dir = tempfile::tempdir().unwrap();
     let mut config = DaemonConfig::new(dir.path().to_path_buf());
+    config.use_memory_credentials();
     config.start_playback = false;
     config.listen = "0.0.0.0:0".parse().unwrap();
     let error = start(config.clone()).await.err().expect("refused");
@@ -90,6 +93,7 @@ async fn non_loopback_listen_needs_allow_network() {
 async fn second_daemon_on_the_same_data_dir_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     let mut config = DaemonConfig::new(dir.path().to_path_buf());
+    config.use_memory_credentials();
     config.start_playback = false;
     let first = start(config.clone()).await.unwrap();
     let error = start(config).await.err().expect("locked");

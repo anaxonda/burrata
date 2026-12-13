@@ -3862,6 +3862,14 @@ mod sort_availability_backfill_control_tests {
 }
 
 #[tauri::command]
+async fn youtube_upload_dates(
+    video_ids: Vec<String>,
+) -> Result<std::collections::HashMap<String, String>> {
+    burrata_providers::youtube_web_search::validate_video_ids(&video_ids)?;
+    Ok(burrata_providers::youtube_web_search::publish_dates(&video_ids).await)
+}
+
+#[tauri::command]
 async fn search_source(
     state: State<'_, AppState>,
     query: String,
@@ -7610,11 +7618,12 @@ async fn search_tracks(
     state: State<'_, AppState>,
     query: String,
     provider_ids: Vec<String>,
+    uploaded: Option<String>,
 ) -> Result<Vec<Track>> {
     let page = service_tool(
         &state,
         "search_tracks",
-        serde_json::json!({"query": query, "providers": provider_ids}),
+        serde_json::json!({"query": query, "providers": provider_ids, "uploaded": uploaded}),
     )
     .await?;
     if let Some(warnings) = page["warnings"].as_array().filter(|rows| !rows.is_empty()) {
@@ -9863,7 +9872,9 @@ fn move_playlist_entry(
         from,
         to,
         None,
+        None,
         false,
+        playlist_sync::existing_editable_collection,
         playlist_sync::ensure_editable_collection,
     )
     .map(|outcome| outcome.playlist_id)
@@ -10643,7 +10654,7 @@ pub fn run() {
             inspect_backup, consume_import_drop, create_backup, estimate_backup, get_backup_job, get_active_backup_job, cancel_backup_job, restore_backup, get_restore_work_policy, review_restored_automatic_work, choose_backup_restore_root, get_backup_schedule, set_backup_schedule, choose_backup_schedule_destination, get_backup_frontend_preferences, ack_backup_frontend_preferences, get_backup_playback_restore, ack_backup_playback_restore,
             get_release_setup, complete_release_setup, check_library_files, pick_directory, preview_relocate_assets, relocate_assets, undo_relocate_assets, get_relocate_assets_undo, repair_soulseek_metadata,  set_radio_recognition, choose_music_directory,
             migrate_native_playback, get_playback_snapshot, playback_command,
-            remote_mode::remote_parse_pairing, remote_mode::remote_probe_fingerprint, remote_mode::discover_pairing_host, remote_mode::remote_pair, remote_mode::remote_status, remote_mode::remote_set_enabled, remote_mode::remote_forget, remote_mode::remote_http, remote_mode::remote_events_open, remote_mode::remote_events_close, remote_mode::remote_audio_load, remote_mode::remote_audio_preload, remote_mode::remote_audio_control, remote_mode::remote_proxy_base, network_share::get_network_share, network_share::set_network_share, network_share::create_share_invite, network_share::party_start, network_share::party_end, network_share::get_party, network_share::set_party_settings, network_share::party_block_guest, network_share::party_remove_queue_item,
+            remote_mode::remote_parse_pairing, remote_mode::remote_probe_fingerprint, remote_mode::remote_download, remote_mode::discover_pairing_host, remote_mode::remote_pair, remote_mode::remote_status, remote_mode::remote_set_enabled, remote_mode::remote_forget, remote_mode::remote_http, remote_mode::remote_events_open, remote_mode::remote_events_close, remote_mode::remote_audio_load, remote_mode::remote_audio_preload, remote_mode::remote_audio_control, remote_mode::remote_proxy_base, network_share::get_network_share, network_share::set_network_share, network_share::create_share_invite, network_share::party_start, network_share::party_end, network_share::get_party, network_share::set_party_settings, network_share::party_block_guest, network_share::party_remove_queue_item,
              register_browser_host, unregister_browser_host,
             get_subsonic_status, connect_subsonic, disconnect_subsonic, set_subsonic_preferences,
             browse_subsonic, get_subsonic_track_artwork, refresh_subsonic, seed_subsonic,
@@ -10653,7 +10664,7 @@ pub fn run() {
             search_radio_stations, add_radio_station, add_custom_radio_station, edit_radio_station_url, get_radio_playlist_option, set_radio_playlist_option, list_radio_playlist_targets, remove_radio_station,
              get_sidebar_layout,
             save_sidebar_layout,
-            list_search_sources, register_chapter_track, search_source, catalog_artist_crosswalk, catalog_artist_corroborate, get_artist_overrides, set_artist_override, catalog_artist_suggestions, catalog_search_identity_links, catalog_search_release_links, catalog_search_verified_playback_links, poll_search_source, inspect_youtube_source, enrich_search_result, get_autotag_jobs, get_autotag_settings, save_autotag_settings, retry_autotag, repair_download_source_tags, review_autotag_candidate, apply_autotag_review, apply_recognition_review,
+            list_search_sources, youtube_upload_dates, register_chapter_track, search_source, catalog_artist_crosswalk, catalog_artist_corroborate, get_artist_overrides, set_artist_override, catalog_artist_suggestions, catalog_search_identity_links, catalog_search_release_links, catalog_search_verified_playback_links, poll_search_source, inspect_youtube_source, enrich_search_result, get_autotag_jobs, get_autotag_settings, save_autotag_settings, retry_autotag, repair_download_source_tags, review_autotag_candidate, apply_autotag_review, apply_recognition_review,
             get_browser_status, get_automation_status, set_automation_permissions, automation_playback_state, automation_playback_complete,  automation_queued_playback_update,  automation_identify_complete, set_automation_frontend_ready, automation_layout_complete, automation_search_ui_complete, automation_search_controls_complete, automation_player_panel_complete, automation_ui_navigation_complete,
             request_browser_import,
             import_collection_url,

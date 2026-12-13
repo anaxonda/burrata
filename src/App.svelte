@@ -226,6 +226,8 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import { webDevice } from "./lib/web-device.svelte";
   import { miniProgress, playbarTier, playbarInline, phoneNowPlayingInline } from "./lib/playbar-layout";
   import LoudnessSettings from "./LoudnessSettings.svelte";
+  import LinkedDownloads from "./LinkedDownloads.svelte";
+  import { downloadLink, linkCall, preferredDestination, rememberDestination, type Destination } from "./lib/download-link.svelte";
   import RemoteServerSettings from "./RemoteServerSettings.svelte";
   import NetworkShareSettings from "./NetworkShareSettings.svelte";
   import DeviceSyncSettings from "./DeviceSyncSettings.svelte";
@@ -270,7 +272,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import DownloadDestination from "./DownloadDestination.svelte";
   import ServerDownloads from "./ServerDownloads.svelte";
   import ServerDownloadSettings from "./ServerDownloadSettings.svelte";
-  import { defaultDestination, destinationAvailability, downloadAlbumOnServer, downloadPlaylistOnServer, enqueueOnServer, serverClient, type DownloadDestination as DownloadDestinationKind } from "./lib/server-downloads";
+  import { defaultDestination, destinationAvailability, downloadAlbumOnServer, loadServerName, downloadPlaylistOnServer, enqueueOnServer, serverClient, type DownloadDestination as DownloadDestinationKind } from "./lib/server-downloads";
   import { isActivePhase } from "./lib/server-download-phase";
   import { serverDownloads } from "./lib/server-downloads.svelte";
   import SettingsAdvanced from "./SettingsAdvanced.svelte";
@@ -977,7 +979,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   }
   let systemLight = $state(false);
   // Follow the downloads running on the server (web UI and remote mode) so their import status is not missed while no panel is open.
-  onMount(() => (serverClient() ? serverDownloads.start() : undefined));
+  onMount(() => capabilities().tauri && !serverClient() ? downloadLink.start() : undefined);
+  onMount(() => (serverClient() ? (void loadServerName(), serverDownloads.start()) : undefined));
   async function saveAutoPickDownloadSource(value: boolean) {
     settings.autoPickDownloadSource = value;
     const http = serverClient();
@@ -7615,6 +7618,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       const chapter=candidate?.chapters?.find(ch=>ch.id===track.playbackRange!.chapterId);
       if(provenance.parentTrack && candidate && chapter)return downloadChapter(provenance.parentTrack,candidate,chapter);
     }
+    if (downloadLink.profile.paired && await chooseLinked([track], "track", track.title)) return;
     const destination = defaultDestination();
     if (!destination) { setNotice("Guests cannot download. Pair this device to download on the server."); return; }
     downloadDestination = destination;
@@ -7886,9 +7890,40 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     if (requestId) void call("cancel_remote_read", { requestId }).catch(() => {});
   }
 
+  let linkPrompt = $state<{ name: string; resolve: (choice: Destination | null) => void } | null>(null);
+  let linkChoice = $state<Destination>("device");
+  function finishLinkChoice(choice: Destination | null) {
+    linkPrompt?.resolve(choice);
+    linkPrompt = null;
+  }
+  async function chooseLinked(items: Track[], kind: "track" | "album" | "playlist", name: string): Promise<AlbumBatchReceipt | null> {
+    finishLinkChoice(null);
+    linkChoice = preferredDestination();
+    const choice = await new Promise<Destination | null>(resolve => linkPrompt = { name, resolve });
+    if (choice) rememberDestination(choice);
+    if (choice === "device") return null;
+    const receipt: AlbumBatchReceipt = { status: "cancelled", requestedCount: items.length, completedCount: 0, queuedJobs: [], skipped: [], failed: [] };
+    if (!choice) return receipt;
+    try {
+      await linkCall("start", { tracks: items, kind, name: name.slice(0, 200), operationId: crypto.randomUUID() });
+      receipt.status = "accepted";
+      setNotice(`Downloading ${name} on ${downloadLink.profile.name}.`);
+      void downloadLink.refresh();
+    } catch (reason) {
+      receipt.status = "failed";
+      error = typeof reason === "string" ? reason : "Could not start the download. Check your download server in Settings.";
+      receipt.failed.push({ index: -1, trackId: "", reason: error });
+    }
+    return receipt;
+  }
+
   const albumDownloadOwnership = createAlbumDownloadOwnership(call);
-  function queueAlbumWithOwnership(items: Track[], queue = (tracks: Track[]) => queueSelected(tracks)) {
+  async function queueAlbumWithOwnership(items: Track[], queue = (tracks: Track[]) => queueSelected(tracks)) {
     if (destinationAvailability().server) return downloadAlbumToServer(items);
+    if (downloadLink.profile.paired && items.length) {
+      const receipt = await chooseLinked(items, "album", items[0].album || "Album");
+      if (receipt) return receipt;
+    }
     return albumDownloadOwnership.run(items, queue, (status): AlbumBatchReceipt => ({
       status,
       requestedCount: items.length, completedCount: 0, queuedJobs: [], skipped: [], failed: [],
@@ -7924,7 +7959,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       await onReceipt?.(receipt);
     }
     receipt.status = "completed";
-    setNotice(`Added ${receipt.queuedJobs.length} of ${batch.length} to the server's download queue.`);
+    if (receipt.failed.length) error = `Could not download ${receipt.failed.length} of ${batch.length}: ${receipt.failed[0].reason.replace(/^Error:\s*/, "")}`;
+    else setNotice(`Added ${receipt.queuedJobs.length} of ${batch.length} to the server's download queue.`);
     void serverDownloads.refresh();
     await onReceipt?.(receipt);
     return receipt;
@@ -8158,6 +8194,10 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     const isDisplayedImport = Boolean(useDisplayed && activeBrowserImport?.collectionId === id);
     const items = isDisplayedImport ? [...tracks] : await call<Track[]>("list_tracks", { view: "collections", collectionId: id });
     if(expectedRevision && localPlaylistSnapshot(items).revision!==expectedRevision)throw new Error("Playlist changed; reopen the exact local playlist before downloading");
+    if (!onReceipt && downloadLink.profile.paired && items.length) {
+      const receipt = await chooseLinked(items, "playlist", collections.find(c => c.id === id)?.name || "Playlist");
+      if (receipt) return receipt;
+    }
     return await queueSelected(items,onReceipt,undefined,isDisplayedImport ? undefined : savedPlaylistContext(id));
   }
   async function playCurrentPlaylist(mode: "play" | "queue") {
@@ -8353,9 +8393,9 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     ? { ...tab, label: activeWorkspaceLabel } : tab));
 
   const playlistDestinationName = $derived(playlistDestinationQuery.trim());
-  const playlistDestinationSearch = $derived(playlistDestinationName.toLocaleLowerCase());
-  const playlistDestinations = $derived(namedCollections.filter(item => item.name.toLocaleLowerCase().includes(playlistDestinationSearch)));
-  const exactPlaylistDestination = $derived(playlistDestinations.find(item => item.name.toLocaleLowerCase() === playlistDestinationSearch));
+  const playlistDestinationSearch = $derived(searchFold(playlistDestinationName));
+  const playlistDestinations = $derived(namedCollections.filter(item => searchFold(item.name).includes(playlistDestinationSearch)));
+  const exactPlaylistDestination = $derived(playlistDestinations.find(item => item.name.toLocaleLowerCase() === playlistDestinationName.toLocaleLowerCase()));
   const canCreatePlaylistDestination = $derived(Boolean(playlistDestinationName && !exactPlaylistDestination));
   const newPlaylistDestinationName = $derived(
     canCreatePlaylistDestination && (!playlistDestinations.length || playlistDestinationId === CREATE_PLAYLIST_DESTINATION) ? playlistDestinationName : ""
@@ -11066,7 +11106,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         {:else if settingsCategory === "playback"}
         {@const mediaResource = currentStreamMediaResource()}
         {@const mediaJob = streamMediaAnalysisJob?.resourceKey === mediaResource?.key ? streamMediaAnalysisJob : null}
-        {#if capabilities().remoteServer}<RemoteServerSettings />{/if}
+        {#if capabilities().remoteServer}<RemoteServerSettings />{#if capabilities().tauri}<RemoteServerSettings downloads />{/if}{/if}
         <section class="settings-group" aria-labelledby="streaming-settings-title">
           <h2 id="streaming-settings-title">Play from</h2>
           <p class="settings-group-hint">Local files always play first; other sources are tried in order.</p>
@@ -11382,6 +11422,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         <button onclick={() => void refreshJobs()}>Refresh queue</button>
         {#if soulseekConfigured}<button onclick={() => showSavedSoulseekSearches = true}>Saved Soulseek searches…</button>{/if}
       </div>
+      <LinkedDownloads play={(track) => void playArtistTrack(track)} />
       <ServerDownloads heading="On the server" limit={100} />
       <DownloadWatches onCount={(count)=>activeDownloadWatchCount=count} onReview={(track)=>openDownloadChooser(track,undefined,undefined,undefined,"slskd")} />
       <section class="queue">
@@ -12063,6 +12104,20 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           </button>
         </footer>
       </form>
+    </dialog>
+  </div>{/if}
+  {#if linkPrompt}<div class="download-backdrop">
+    <dialog use:activateDownloadDialog={() => finishLinkChoice(null)} class="download-dialog" aria-label="Download destination">
+      <h3>Download {linkPrompt.name}</h3>
+      <fieldset>
+        <legend>Download to</legend>
+        <label><input type="radio" bind:group={linkChoice} value="device" /> This computer</label>
+        <label><input type="radio" bind:group={linkChoice} value="server" /> On {downloadLink.profile.name}</label>
+      </fieldset>
+      {#if linkChoice === "server"}<p>The server will find a Soulseek source. Follow the import in Downloads.</p>{/if}
+      <footer><button onclick={() => finishLinkChoice(null)}>Cancel</button>
+        <button class="primary" onclick={() => finishLinkChoice(linkChoice)}>{linkChoice === "device" ? "Continue" : "Download"}</button>
+      </footer>
     </dialog>
   </div>{/if}
   {#if downloadTrack}<div class="download-backdrop">

@@ -788,7 +788,15 @@ impl AutoTagger {
                 let candidates = lookup.candidates;
                 job.recognition = lookup.recognition;
                 job.candidates = candidates.clone();
+                // A download waiting for its Lidarr import is sealed byte for
+                // byte; rewriting its tags now would make the import refuse it
+                // ("Publication changed"). Leave the candidates for review.
+                let import_pending = self
+                    .store
+                    .asset_has_pending_download_import(&working_asset.id)
+                    .unwrap_or(false);
                 if candidates.len() == 1
+                    && !import_pending
                     && can_auto_apply(&working_asset.track, &candidates[0], excerpt_only)
                 {
                     job.chosen = Some(candidates[0].clone());

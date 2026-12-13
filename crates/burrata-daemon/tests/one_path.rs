@@ -21,6 +21,8 @@ impl Side {
         let dir = tempfile::tempdir().unwrap();
         let mut config = DaemonConfig::new(dir.path().join("data"));
         config.start_playback = false;
+        // Each side keeps its credentials in its own memory, never in the OS keyring.
+        config.use_memory_credentials();
         let daemon = start(config).await.unwrap();
         let store = &daemon.service.ctx.store;
         store
