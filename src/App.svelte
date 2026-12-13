@@ -1,5 +1,6 @@
 <script lang="ts">
   import { directStationLogo, radioCover, resolveStationLogo } from "./lib/radio-station-art";
+  import { librarySignature, readLibraryFirstPage, writeLibraryFirstPage } from "./lib/library-first-page-cache";
   import PhoneListRow from "./PhoneListRow.svelte";
   import StationLogo from "./StationLogo.svelte";
   import { radioSecondary } from "./lib/phone-list";
@@ -3545,6 +3546,12 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     const requestContext = activeContext;
     localPageLoading = true;
     if (!append) { localSortAvailability = null; localSortAvailabilityPending = false; }
+    const firstPageSignature = !append && options.view === "library" ? librarySignature(options, requestContext) : "";
+    // Show the last Library page at once while the real one loads; the live result replaces it.
+    if (firstPageSignature && tracks.length === 0) {
+      const cached = readLibraryFirstPage<Track>(typeof localStorage === "undefined" ? undefined : localStorage, firstPageSignature);
+      if (cached) { tracks = cached.tracks; localPageTotal = cached.total; }
+    }
     try {
       const result = await requestLocalTrackPage<Track>(
         args => call<LocalTrackPage<Track>>("list_tracks_page", args),
@@ -3573,6 +3580,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       localSortPending = false;
       tracks = applied.tracks;
       localPageTotal = applied.total;
+      if (firstPageSignature) writeLibraryFirstPage(typeof localStorage === "undefined" ? undefined : localStorage, firstPageSignature, applied.tracks, applied.total);
       if (!append && acceptsStartupLibraryPage(options.view, requestContext) && !startupLibraryPageSettled) {
         startupLibraryPageMs = performance.now();
         startupMark("library.firstPage");

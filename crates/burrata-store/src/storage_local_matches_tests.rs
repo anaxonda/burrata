@@ -485,3 +485,84 @@ fn local_match_indexes_allow_raw_sqlite_backup_integrity_and_writes() {
     conn.execute("UPDATE recordings SET manual_metadata=manual_metadata", [])
         .unwrap();
 }
+
+fn key_rows(store: &Store) -> i64 {
+    store
+        .connection
+        .lock()
+        .unwrap()
+        .query_row("SELECT COUNT(*) FROM local_asset_match_keys", [], |row| {
+            row.get(0)
+        })
+        .unwrap()
+}
+
+#[test]
+fn persisted_match_keys_follow_asset_and_manual_metadata_changes() {
+    let (dir, store) = db();
+    let requested = request();
+    store.save_track(&requested).unwrap();
+    add_matching_asset(&dir, &store, "baba-keys-file");
+    let hydrated = |store: &Store| {
+        store
+            .get_track(&requested.id)
+            .unwrap()
+            .unwrap()
+            .asset_id
+            .is_some()
+    };
+    assert!(hydrated(&store));
+    assert_eq!(key_rows(&store), 1);
+
+    // A manual edit of the file's title is picked up by the next lookup...
+    {
+        let conn = store.connection.lock().unwrap();
+        conn.execute(
+            "UPDATE recordings SET manual_metadata=json_object('title','Something Else') WHERE id='local:asset-baba-keys-file'",
+            [],
+        )
+        .unwrap();
+        assert_eq!(
+            conn.query_row("SELECT COUNT(*) FROM local_asset_match_keys", [], |r| r
+                .get::<_, i64>(0))
+                .unwrap(),
+            0,
+            "the trigger drops the stale key"
+        );
+    }
+    assert!(!hydrated(&store));
+    // ...and undoing it restores the match.
+    store
+        .connection
+        .lock()
+        .unwrap()
+        .execute(
+            "UPDATE recordings SET manual_metadata='{}' WHERE id='local:asset-baba-keys-file'",
+            [],
+        )
+        .unwrap();
+    assert!(hydrated(&store));
+    assert_eq!(key_rows(&store), 1);
+
+    // A profile from before the table existed is backfilled on open, and the
+    // triggers are recreated; deleting the asset removes its key.
+    let path = dir.path().join("local-matches.sqlite");
+    {
+        let conn = store.connection.lock().unwrap();
+        conn.execute_batch(
+            "DROP TRIGGER local_asset_match_keys_asset_update; DROP TRIGGER local_asset_match_keys_asset_delete; DROP TRIGGER local_asset_match_keys_manual_update; DROP TABLE local_asset_match_keys;",
+        )
+        .unwrap();
+    }
+    drop(store);
+    let store = Store::open_for_test(&path).unwrap();
+    assert_eq!(key_rows(&store), 1, "backfilled when the store opens");
+    assert!(hydrated(&store));
+    store
+        .connection
+        .lock()
+        .unwrap()
+        .execute("DELETE FROM local_assets WHERE id='baba-keys-file'", [])
+        .unwrap();
+    assert_eq!(key_rows(&store), 0);
+}
