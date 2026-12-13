@@ -14274,6 +14274,22 @@ describe("narrow phone navigation", () => {
     // The artist line of an unidentified station is the station too: it goes to the same page.
     expect(mocks.call.mock.calls.map(([command]) => String(command)).filter(command => /^(search_source|discover_music|discover_artist|get_artist)/.test(command))).toEqual([]);
   });
+  it("a Now Playing panel can be closed with its own button, by the open tab, and by Back", async () => {
+    nativePlaybackSnapshot = makeNativeSnapshot({ status: "paused", track: savedTrack, trackId: savedTrack.id, queue: [savedTrack], currentIndex: 0 });
+    await mountPhone();
+    document.querySelector<HTMLButtonElement>("footer.player .now-playing-open")!.click();
+    await settle();
+    expect(document.querySelector(".np-close")).toBeNull();
+    const tab = (id: string) => document.getElementById(`np-${id}`) as HTMLButtonElement;
+    tab("queue").click(); await settle();
+    expect(tab("queue").getAttribute("aria-selected")).toBe("true");
+    document.querySelector<HTMLButtonElement>(".np-close")!.click(); await settle();
+    expect(document.querySelector('.phone-player-tabs [aria-selected="true"]')).toBeNull();
+    expect(document.querySelector(".np-close")).toBeNull();
+    tab("info").click(); await settle();
+    tab("info").click(); await settle();
+    expect(document.querySelector('.phone-player-tabs [aria-selected="true"]')).toBeNull();
+  });
   it("retries only failed downloads and badges running downloads", async () => {
     downloadJobs = (["failed", "downloading"] as const).map(state => ({
       id: state, track: savedTrack, candidate: youtubeCandidate(savedTrack), state, progress: 0,
