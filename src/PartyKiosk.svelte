@@ -106,7 +106,7 @@
     <h3 class="kiosk-name" data-testid="kiosk-name">{name}</h3>
     {#if hasLyrics}<button type="button" class="kiosk-btn" data-testid="kiosk-lyrics-toggle" aria-pressed={lyricsOn} onclick={() => setLyrics(!lyricsOn)}>Lyrics {lyricsOn ? "on" : "off"}</button>{/if}
     {#if canFullscreen}<button type="button" class="kiosk-btn" data-testid="kiosk-fullscreen" onclick={toggleFullscreen}>{fullscreen ? "Exit full screen" : "Full screen"}</button>{/if}
-    <button class="kiosk-btn" type="button" aria-label="Close" onclick={onclose}>✕</button>
+    <button class="kiosk-btn kiosk-close" type="button" aria-label="Close" onclick={onclose}>✕</button>
   </header>
   {#if party?.active}
     {#if empty}

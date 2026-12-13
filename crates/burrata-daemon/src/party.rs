@@ -282,7 +282,9 @@ impl PartySettings {
                     let name = value
                         .as_str()
                         .map(str::trim)
-                        .filter(|name| name.chars().count() <= 40 && !name.contains(char::is_control))
+                        .filter(|name| {
+                            name.chars().count() <= 40 && !name.contains(char::is_control)
+                        })
                         .ok_or_else(|| {
                             CommandError::invalid_argument(
                                 "hostName must be text of at most 40 characters",
@@ -581,7 +583,9 @@ const LOG_LIMIT: usize = 500;
 impl Active {
     /// Remember a queue entry once; later sightings of it change nothing.
     fn remember(&mut self, entry_id: &str, track: &Value, added_by: Option<String>) {
-        let Some(track_id) = track["id"].as_str() else { return };
+        let Some(track_id) = track["id"].as_str() else {
+            return;
+        };
         if self.log.len() >= LOG_LIMIT || !self.logged.insert(entry_id.to_owned()) {
             return;
         }
@@ -1085,7 +1089,11 @@ impl Party {
         let mut tracks = Vec::new();
         let mut who = Vec::new();
         for logged in &active.log {
-            if let Some(track) = ctx.store.get_track(&logged.track_id).map_err(CommandError::failed)? {
+            if let Some(track) = ctx
+                .store
+                .get_track(&logged.track_id)
+                .map_err(CommandError::failed)?
+            {
                 tracks.push(track);
                 who.push(logged.added_by.clone());
             }
@@ -1093,7 +1101,10 @@ impl Party {
         if tracks.is_empty() {
             return Ok(json!({"saved": false, "name": name, "tracks": active.history()}));
         }
-        let playlist = ctx.store.create_collection(&name).map_err(CommandError::failed)?;
+        let playlist = ctx
+            .store
+            .create_collection(&name)
+            .map_err(CommandError::failed)?;
         ctx.store
             .append_playlist_entries(&playlist.id, &tracks)
             .map_err(CommandError::failed)?;
@@ -1112,7 +1123,9 @@ impl Party {
                 .map_err(CommandError::failed)?;
         }
         ctx.notify_library();
-        Ok(json!({"saved": true, "playlistId": playlist.id, "name": name, "tracks": active.history()}))
+        Ok(
+            json!({"saved": true, "playlistId": playlist.id, "name": name, "tracks": active.history()}),
+        )
     }
 
     fn end(&self, ctx: Option<&ServiceCtx>, save: bool) -> Result<Value, CommandError> {
@@ -1122,7 +1135,10 @@ impl Party {
             return Ok(json!({"active": false, "ended": false, "revoked": 0}));
         };
         let playlist = if let (true, false, Some(ctx)) = (save, active.log.is_empty(), ctx) {
-            Some(Self::save_playlist(ctx, &active).unwrap_or_else(|e| json!({"saved": false, "error": e.to_string()})))
+            Some(
+                Self::save_playlist(ctx, &active)
+                    .unwrap_or_else(|e| json!({"saved": false, "error": e.to_string()})),
+            )
         } else {
             None
         };
