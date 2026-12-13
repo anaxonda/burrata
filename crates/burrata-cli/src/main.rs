@@ -3335,6 +3335,7 @@ const PURE_READ_TOOLS: &[&str] = &[
     "explain_playback_failure",
     "filter_owned_for_download",
     "find_download_candidates",
+    "find_server_candidates",
     "get_acquisition_preferences",
     "get_app_status",
     "get_artist_artwork",

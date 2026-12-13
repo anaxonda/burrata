@@ -276,6 +276,7 @@ pub const GUEST_DENIED_READ: &[&str] = &[
     "estimate_backup",
     "explain_playback_failure",
     "find_download_candidates",
+    "find_server_candidates",
     "get_acquisition_preferences",
     "get_artist_overrides",
     "get_automation_audit",
