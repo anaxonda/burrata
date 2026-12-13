@@ -162,7 +162,7 @@ struct Progress {
 const BATCH_CALL_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// A first sync that outlasts this wait carries on in the background loop.
-const FIRST_SYNC_WAIT: Duration = Duration::from_secs(20);
+const FIRST_SYNC_WAIT_MS: u64 = 20_000;
 
 pub struct DeviceSyncService {
     store: Arc<Store>,
@@ -175,6 +175,8 @@ pub struct DeviceSyncService {
     key_lock: Mutex<()>,
     inner: Mutex<Inner>,
     progress: Mutex<BTreeMap<String, Progress>>,
+    /// How long confirming a link waits for its first sync (milliseconds).
+    first_sync_wait_ms: std::sync::atomic::AtomicU64,
     /// Wakes the background loop (a sync that outlasted the wait for it).
     wake: tokio::sync::Notify,
     /// One exchange at a time per process keeps merge and materialise atomic.
@@ -423,6 +425,7 @@ impl DeviceSyncService {
             inner: Mutex::new(Inner::default()),
             progress: Mutex::new(BTreeMap::new()),
             wake: tokio::sync::Notify::new(),
+            first_sync_wait_ms: std::sync::atomic::AtomicU64::new(FIRST_SYNC_WAIT_MS),
             gate: tokio::sync::Mutex::new(()),
         })
     }
@@ -1884,6 +1887,14 @@ impl DeviceSyncService {
     }
 
     /// Exchange with one peer (or every active initiator link) now.
+    /// How long confirming a link waits for its first sync before handing it to the background loop.
+    pub fn set_first_sync_wait(&self, wait: Duration) {
+        self.first_sync_wait_ms.store(
+            wait.as_millis() as u64,
+            std::sync::atomic::Ordering::Relaxed,
+        );
+    }
+
     fn note_progress(&self, peer_id: &str, received: usize, sent: usize, active: Option<bool>) {
         if let Ok(mut all) = self.progress.lock() {
             let p = all.entry(peer_id.to_owned()).or_default();
@@ -1922,7 +1933,15 @@ impl DeviceSyncService {
     /// The first sync of a new link: wait for it for a while, then leave it to the background loop
     /// (progress is saved after every batch, so it carries on where it stopped). Returns whether it finished.
     async fn first_sync(&self, peer_id: &str) -> Result<bool, CommandError> {
-        match tokio::time::timeout(FIRST_SYNC_WAIT, self.sync_now(Some(peer_id))).await {
+        match tokio::time::timeout(
+            Duration::from_millis(
+                self.first_sync_wait_ms
+                    .load(std::sync::atomic::Ordering::Relaxed),
+            ),
+            self.sync_now(Some(peer_id)),
+        )
+        .await
+        {
             Ok(result) => result.map(|_| true),
             Err(_) => {
                 if let Ok(mut all) = self.progress.lock() {

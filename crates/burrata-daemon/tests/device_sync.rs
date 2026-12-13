@@ -1883,3 +1883,65 @@ async fn a_two_worker_daemon_accepts_new_connections_during_a_large_sync() {
         "a new connection took {slowest:?} while a sync ran"
     );
 }
+
+/// Confirming a link waits only so long for its first sync; the rest carries on in the background loop
+/// from the progress saved after every batch, and the phone ends up with everything.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_first_sync_that_outlasts_the_wait_continues_in_the_background() {
+    let (desktop, phone) = (node("Desktop", false).await, node("Phone", false).await);
+    phone.pair_to(&desktop, Tier::Manage);
+    let mut playlists = Vec::new();
+    for p in 0..30 {
+        let pid = desktop
+            .store()
+            .create_collection(&format!("List {p}"))
+            .unwrap()
+            .id;
+        let tracks: Vec<Track> = (0..120)
+            .map(|i| desktop.track(&format!("{p}-{i}")))
+            .collect();
+        desktop
+            .store()
+            .replace_playlist_entries(&pid, &tracks)
+            .unwrap();
+        playlists.push(pid);
+    }
+    phone
+        .sync()
+        .set_first_sync_wait(std::time::Duration::from_millis(1));
+    phone
+        .sync()
+        .start(&desktop.name, cats(all()), false)
+        .await
+        .unwrap();
+    desktop.sync().accept(None, true, None).unwrap();
+    let code = desktop.sync().status().unwrap()["incoming"][0]["code"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let confirmed = phone.sync().confirm(&desktop.name, &code).await.unwrap();
+    assert_eq!(confirmed["state"], "active");
+    assert_eq!(
+        confirmed["syncing"], true,
+        "the wait ran out, so the link says its first sync is still going: {confirmed}"
+    );
+    // Nothing else triggers a sync: the background loop was woken by the hand-off.
+    let started = std::time::Instant::now();
+    loop {
+        if playlists
+            .iter()
+            .all(|pid| phone.playlist_ids(pid).len() == 120)
+        {
+            break;
+        }
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(240),
+            "the background loop never finished the first sync"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    }
+    eprintln!(
+        "the first sync finished in the background after {:?}",
+        started.elapsed()
+    );
+}
