@@ -58,3 +58,15 @@ driven it on the phone yet.
 4. Search row layout overflow; artist-page scroll and first-tap checks; ⋯ menu coverage on every row surface.
 5. SAF: rescan, lapsed-grant prompt.
 6. Drive the untested rows on the phone and update this table with evidence.
+
+## Scoping: provider sign-in on Android (2026-12-13)
+
+Findings from reading `src-tauri/src/managed_provider_session.rs` (about 6,000 lines) and `crates/burrata-service/src/handlers/provider_host.rs`:
+
+- The Android shell passes `provider_session: None`, so the six managed-provider tools (`start_managed_provider_login`, `confirm_managed_provider_account`, ...) fail on the phone.
+- The desktop design is three parts that do not exist on Android:
+  1. A dedicated login webview window (Tauri webview) from which cookies are read.
+  2. An OS-keyring credential store (`keyring` crate).
+  3. Node worker scripts (`scripts/provider-session-worker.mjs`, `youtube-session-worker.mjs`) run by a bundled `node` binary for every Spotify and YouTube account operation (status, playlists, liked songs, library sync).
+- An Android port therefore needs: (a) a WebView sign-in activity that returns cookies to Rust (JNI bridge like `SafLibrary`), (b) Android Keystore-backed storage in place of the keyring, and (c) a way to run the worker logic. Node is not available on the phone. Options: port the workers to Rust (the cleanest, one code path), or run them in the app's WebView or a bundled JS engine (the spike found how JS runs on-device).
+- This is larger than one batch. Next step is a spec choosing (c), then (a)+(b) as the first deliverable (sign in, confirm account, status).
