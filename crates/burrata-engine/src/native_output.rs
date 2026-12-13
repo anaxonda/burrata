@@ -4443,6 +4443,9 @@ fn decode_ffmpeg_with_diagnostics(
     } else {
         None
     };
+    #[cfg(unix)]
+    #[allow(unused_assignments)]
+    let mut saf_input_guard: Option<std::fs::File> = None;
     let mut command = Command::new(&source.ffmpeg);
     burrata_providers::tools::configure_no_console(&mut command);
     command.args([
@@ -4497,6 +4500,19 @@ fn decode_ffmpeg_with_diagnostics(
         if !header_block.is_empty() {
             command.arg("-headers").arg(header_block);
         }
+        // A `saf://` library file is read through a descriptor the child inherits; the guard keeps it open
+        // until ffmpeg has exited (it lives to the end of this function).
+        #[cfg(unix)]
+        if burrata_core::local_source::is_saf(std::path::Path::new(&source.input)) {
+            let (file, fd_path) =
+                burrata_core::local_source::open_for_child(std::path::Path::new(&source.input))
+                    .map_err(|e| format!("could not open the library file: {e}"))?;
+            saf_input_guard = Some(file);
+            command.arg("-i").arg(fd_path);
+        } else {
+            command.arg("-i").arg(&source.input);
+        }
+        #[cfg(not(unix))]
         command.arg("-i").arg(&source.input);
     }
     if let Some(end) = end {

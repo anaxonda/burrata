@@ -21,7 +21,7 @@ pub fn set_opener(opener: Arc<dyn LocalSourceOpener>) {
     let _ = OPENER.set(opener);
 }
 
-fn is_saf(path: &Path) -> bool {
+pub fn is_saf(path: &Path) -> bool {
     path.to_str().is_some_and(|p| p.starts_with(SAF_SCHEME))
 }
 
@@ -37,6 +37,88 @@ pub fn open(path: &Path) -> io::Result<File> {
         };
     }
     File::open(path)
+}
+
+/// Open a `saf://` file so a child process (ffmpeg) can read it too: the descriptor is made inheritable and the
+/// returned path (`/proc/self/fd/N`) names it in the child. Keep the `File` alive until the child has exited.
+#[cfg(unix)]
+pub fn open_for_child(path: &Path) -> io::Result<(File, std::path::PathBuf)> {
+    use std::os::fd::AsRawFd;
+    let file = open(path)?;
+    let fd = file.as_raw_fd();
+    // SAFETY: plain fcntl on a descriptor this function owns.
+    unsafe { libc::fcntl(fd, libc::F_SETFD, 0) };
+    Ok((
+        file,
+        std::path::PathBuf::from(format!("/proc/self/fd/{fd}")),
+    ))
+}
+
+/// A temporary copy of a `saf://` file for jobs that insist on a verified filesystem path (loudness and
+/// analysis check the path, its seal and its hash). The copy keeps the original extension and is removed on drop.
+pub struct Staged {
+    path: std::path::PathBuf,
+}
+
+static STAGED: std::sync::Mutex<Vec<(std::path::PathBuf, std::path::PathBuf)>> =
+    std::sync::Mutex::new(Vec::new());
+
+/// The `saf://` path a staged copy was made from.
+pub fn staged_origin(path: &Path) -> Option<std::path::PathBuf> {
+    let staged = STAGED.lock().unwrap_or_else(|e| e.into_inner());
+    staged
+        .iter()
+        .find(|(copy, _)| copy == path)
+        .map(|(_, origin)| origin.clone())
+}
+
+impl Staged {
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for Staged {
+    fn drop(&mut self) {
+        STAGED
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|(copy, _)| copy != &self.path);
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+/// Copy a `saf://` file into the temporary directory. Plain paths need no staging (`None`).
+pub fn stage(path: &Path) -> io::Result<Option<Staged>> {
+    if !is_saf(path) {
+        return Ok(None);
+    }
+    let mut source = open(path)?;
+    let extension = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .filter(|e| e.len() <= 8 && e.chars().all(|c| c.is_ascii_alphanumeric()));
+    let mut name = format!(
+        "burrata-saf-{}-{}",
+        std::process::id(),
+        uuid::Uuid::new_v4()
+    );
+    if let Some(extension) = extension {
+        name.push('.');
+        name.push_str(extension);
+    }
+    let target = std::env::temp_dir().join(name);
+    let mut out = File::create(&target)?;
+    if let Err(error) = io::copy(&mut source, &mut out) {
+        drop(out);
+        let _ = std::fs::remove_file(&target);
+        return Err(error);
+    }
+    STAGED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push((target.clone(), path.to_path_buf()));
+    Ok(Some(Staged { path: target }))
 }
 
 /// Whether a library file can be read right now (a granted folder's file is opened and closed again).
@@ -61,9 +143,42 @@ mod tests {
         assert!(!is_file(&dir.path().join("missing")));
         // No opener installed in this test binary.
         assert!(!is_file(Path::new("saf://f1/Artist/a.flac")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_child_process_reads_a_saf_file_through_the_inherited_descriptor() {
+        struct One(std::path::PathBuf);
+        impl LocalSourceOpener for One {
+            fn open(&self, _path: &str) -> io::Result<File> {
+                File::open(&self.0)
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("doc.bin");
+        std::fs::write(&file, b"hello saf").unwrap();
+        // Without a host a saf path cannot be opened (this test owns the process-wide opener).
         assert_eq!(
             open(Path::new("saf://f1/a.flac")).unwrap_err().kind(),
             io::ErrorKind::NotFound
         );
+        set_opener(Arc::new(One(file)));
+        let (keep, fd_path) = open_for_child(Path::new("saf://f1/doc.bin")).unwrap();
+        let output = std::process::Command::new("cat")
+            .arg(&fd_path)
+            .output()
+            .unwrap();
+        drop(keep);
+        assert_eq!(output.stdout, b"hello saf");
+        // A staged copy keeps the extension and disappears with its guard.
+        let staged = stage(Path::new("saf://f1/doc.bin")).unwrap().unwrap();
+        let copy = staged.path().to_path_buf();
+        assert_eq!(std::fs::read(&copy).unwrap(), b"hello saf");
+        assert_eq!(
+            staged_origin(&copy).as_deref(),
+            Some(Path::new("saf://f1/doc.bin"))
+        );
+        drop(staged);
+        assert!(!copy.exists());
     }
 }
