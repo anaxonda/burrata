@@ -289,8 +289,22 @@ class Rig:
                     os.killpg(p.pid, signal.SIGKILL)
                 except ProcessLookupError:
                     pass
+        self.kill_leftovers()
         if not self.keep:
             shutil.rmtree(self.temp, ignore_errors=True)
+
+    def kill_leftovers(self):
+        """Helpers the app spawned (e.g. the YouTube token server) can outlive it and hold build files open: stop the
+        processes that carry this run's private profile in their environment."""
+        marker = f"HOME={self.home}".encode()
+        for entry in pathlib.Path("/proc").iterdir():
+            if not entry.name.isdigit() or int(entry.name) == os.getpid():
+                continue
+            try:
+                if marker in (entry / "environ").read_bytes().split(b"\0"):
+                    os.kill(int(entry.name), signal.SIGTERM)
+            except (OSError, PermissionError):
+                pass
 
 
 SCENARIOS = {}

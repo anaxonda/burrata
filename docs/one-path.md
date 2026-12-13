@@ -9,8 +9,8 @@ Goal: each feature exists once in the shared crates (burrata-service handlers an
 |---|---|
 | UI commands | 407 |
 | Reach a shared tool over HTTP | 287 (pass-through 242, adapted 45) |
-| Desktop command calls the shared service code | 77 of 287 |
-| Desktop command still has its own copy of the logic | 210 of 287 |
+| Desktop command calls the shared service code | 81 of 287 |
+| Desktop command still has its own copy of the logic | 206 of 287 |
 | Browser-local or empty result | 13 |
 | Desktop-only by nature | 78 |
 | Open (no shared tool yet) | 29 |

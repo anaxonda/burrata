@@ -1199,8 +1199,14 @@ fn get_active_backup_job(
 }
 
 #[tauri::command]
-fn cancel_backup_job(state: State<'_, AppState>, job_id: String) -> Result<()> {
-    state.backup_manager.cancel(&job_id)
+async fn cancel_backup_job(state: State<'_, AppState>, job_id: String) -> Result<()> {
+    service_tool(
+        &state,
+        "cancel_backup_job",
+        serde_json::json!({"jobId": job_id}),
+    )
+    .await?;
+    Ok(())
 }
 
 /// The desktop app as the host of a staged restore: events through the bus,
@@ -1368,11 +1374,7 @@ async fn choose_backup_restore_root(
 
 #[tauri::command]
 async fn get_backup_schedule(state: State<'_, AppState>) -> Result<backup_manager::BackupSchedule> {
-    // Store reads run on the blocking pool so lock waits never freeze the main thread.
-    let backup_manager = state.backup_manager.clone();
-    tokio::task::spawn_blocking(move || backup_manager.get_schedule())
-        .await
-        .map_err(|error| error.to_string())?
+    service_typed(&state, "get_backup_schedule", serde_json::json!({})).await
 }
 
 #[tauri::command]
@@ -1547,10 +1549,7 @@ fn save_sidebar_layout(
 
 #[tauri::command]
 async fn get_connections(state: State<'_, AppState>) -> Result<connections::ConnectionStatus> {
-    let manager = state.connections.clone();
-    tokio::task::spawn_blocking(move || manager.status())
-        .await
-        .map_err(|e| e.to_string())?
+    service_typed(&state, "get_connections", serde_json::json!({})).await
 }
 #[tauri::command]
 async fn save_connections(
@@ -4898,7 +4897,12 @@ async fn enrich_import_track(
     state: State<'_, AppState>,
     track_id: String,
 ) -> Result<serde_json::Value> {
-    collection_imports::enrich(&state.store, &track_id).await
+    service_tool(
+        &state,
+        "enrich_import_track",
+        serde_json::json!({"trackId": track_id}),
+    )
+    .await
 }
 #[tauri::command]
 async fn list_enrichment_suggestions(
@@ -7528,9 +7532,16 @@ async fn list_deleted_collections(state: State<'_, AppState>) -> Result<Vec<Coll
         .map_err(|error| error.to_string())?
 }
 #[tauri::command]
-fn delete_collection(state: State<'_, AppState>, collection_id: String) -> Result<Collection> {
-    let _library_write = state.store.try_library_write()?;
-    state.store.delete_collection(&collection_id)
+async fn delete_collection(
+    state: State<'_, AppState>,
+    collection_id: String,
+) -> Result<Collection> {
+    service_typed(
+        &state,
+        "delete_collection",
+        serde_json::json!({"collectionId": collection_id}),
+    )
+    .await
 }
 #[tauri::command]
 fn restore_collection(state: State<'_, AppState>, collection_id: String) -> Result<Collection> {
@@ -7539,13 +7550,12 @@ fn restore_collection(state: State<'_, AppState>, collection_id: String) -> Resu
 }
 #[tauri::command]
 async fn create_collection(state: State<'_, AppState>, name: String) -> Result<Collection> {
-    let store = state.store.clone();
-    tokio::task::spawn_blocking(move || {
-        let _library_write = store.try_library_write()?;
-        store.create_collection(&name)
-    })
+    service_typed(
+        &state,
+        "create_collection",
+        serde_json::json!({"name": name}),
+    )
     .await
-    .map_err(|error| error.to_string())?
 }
 #[tauri::command]
 fn rename_collection(
@@ -7816,6 +7826,16 @@ async fn service_tool(
     burrata_service::handlers::call(&state.automation.service_ctx(), tool, args)
         .await
         .map_err(|error| error.message)
+}
+
+/// A shared tool whose result is the app command's own typed result.
+async fn service_typed<T: serde::de::DeserializeOwned>(
+    state: &AppState,
+    tool: &str,
+    args: serde_json::Value,
+) -> Result<T> {
+    let value = service_tool(state, tool, args).await?;
+    serde_json::from_value(value).map_err(|error| format!("{tool}: {error}"))
 }
 
 /// A desktop command that is the shared tool: null arguments are dropped as on the HTTP path and the
@@ -8437,7 +8457,13 @@ async fn remove_download_job(state: State<'_, AppState>, job_id: String) -> Resu
 }
 #[tauri::command]
 async fn cancel_download(state: State<'_, AppState>, job_id: String) -> Result<()> {
-    state.acquisition.cancel(&job_id).await
+    service_tool(
+        &state,
+        "cancel_download",
+        serde_json::json!({"jobId": job_id}),
+    )
+    .await?;
+    Ok(())
 }
 #[tauri::command]
 async fn retry_download(state: State<'_, AppState>, job_id: String) -> Result<DownloadJob> {
@@ -8463,7 +8489,13 @@ async fn control_download_watch(
     id: String,
     action: String,
 ) -> Result<()> {
-    state.acquisition.control_download_watch(&id, &action).await
+    service_tool(
+        &state,
+        "control_download_watch",
+        serde_json::json!({"id": id, "action": action}),
+    )
+    .await?;
+    Ok(())
 }
 #[tauri::command]
 async fn list_jobs(state: State<'_, AppState>) -> Result<Vec<DownloadJob>> {
@@ -8493,8 +8525,10 @@ fn set_playback_diagnostics_enabled(
     burrata_service::shared::set_playback_diagnostics_enabled(&state.store, enabled)
 }
 #[tauri::command]
-fn clear_playback_diagnostics() -> playback_diagnostics::DiagnosticsStatus {
-    playback_diagnostics::clear()
+async fn clear_playback_diagnostics(
+    state: State<'_, AppState>,
+) -> Result<playback_diagnostics::DiagnosticsStatus> {
+    service_typed(&state, "clear_playback_diagnostics", serde_json::json!({})).await
 }
 
 /// A detected song is a lyrics identity hint only. Revalidate its owner and
@@ -9415,11 +9449,16 @@ fn get_remote_playlist_import_job(
     state.remote_playlists.import_job_status(&job_id)
 }
 #[tauri::command]
-fn cancel_remote_playlist_import(
+async fn cancel_remote_playlist_import(
     state: State<'_, AppState>,
     job_id: String,
 ) -> Result<remote_playlists::RemotePlaylistJobStatus> {
-    state.remote_playlists.cancel_import(&job_id)
+    service_typed(
+        &state,
+        "cancel_remote_playlist_import",
+        serde_json::json!({"jobId": job_id}),
+    )
+    .await
 }
 #[tauri::command]
 async fn refresh_remote_playlist_binding(
@@ -9607,11 +9646,7 @@ async fn list_track_files_for_recordings(
 }
 #[tauri::command]
 async fn count_assets(state: State<'_, AppState>) -> Result<usize> {
-    // Store reads run on the blocking pool so lock waits never freeze the main thread.
-    let store = state.store.clone();
-    tokio::task::spawn_blocking(move || store.count_assets())
-        .await
-        .map_err(|error| error.to_string())?
+    service_typed(&state, "count_assets", serde_json::json!({})).await
 }
 #[tauri::command]
 async fn get_analysis_status_for_assets(
