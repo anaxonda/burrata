@@ -1120,6 +1120,18 @@ impl Store {
             > 0)
     }
 
+    /// Take a stopped link up again (its other end accepted an exchange); clears the reason.
+    pub fn sync_peer_resume(&self, peer_id: &str) -> Result<bool> {
+        Ok(self
+            .lock_connection()?
+            .execute(
+                "UPDATE sync_peers SET state='active',last_error=NULL WHERE peer_id=?1 AND state='stopped'",
+                [peer_id],
+            )
+            .map_err(err)?
+            > 0)
+    }
+
     pub fn sync_peer_progress(
         &self,
         peer_id: &str,

@@ -25,6 +25,21 @@ const BATCH: usize = 500;
 const CODE_TTL: Duration = Duration::from_secs(600);
 const MAX_ATTEMPTS: u32 = 5;
 const TICK: Duration = Duration::from_secs(30);
+/// A link this device waits on (the other device holds the connection) that has not been
+/// heard from for this long, with changes pending, is reported as waiting.
+const WAITING_FOR_PEER: Duration = Duration::from_secs(15 * 60);
+
+fn last_heard_over(last: &Option<String>, limit: Duration) -> bool {
+    match last
+        .as_deref()
+        .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
+    {
+        Some(at) => {
+            chrono::Utc::now().signed_duration_since(at).num_seconds() > limit.as_secs() as i64
+        }
+        None => true,
+    }
+}
 /// How long a link counts as syncing after its last batch.
 const PROGRESS_IDLE: Duration = Duration::from_secs(10);
 
@@ -978,7 +993,7 @@ impl DeviceSyncService {
         targets.dedup();
         for id in targets {
             let _ = self.store.sync_set_meta(&format!("removed:{id}"), "1");
-            let _ = self.store.sync_peer_stop(&id);
+            self.stop_link(&id, "this device was removed from the sync group");
             for meta in [
                 format!("member:{id}"),
                 format!("approved:{id}"),
@@ -1061,7 +1076,14 @@ impl DeviceSyncService {
             "unlink" => {
                 let id = args["deviceId"].as_str().unwrap_or_default();
                 self.require_link_owner(&caller, id)?;
-                self.store.sync_peer_stop(id).map_err(fail)?;
+                let who = self
+                    .store
+                    .sync_peer(id)
+                    .ok()
+                    .flatten()
+                    .map(|p| p.name)
+                    .unwrap_or_else(|| "The other device".into());
+                self.stop_link(id, &format!("{who} stopped syncing with this device"));
                 Ok(json!({"ok": true}))
             }
             _ => Err(CommandError::invalid_argument(
@@ -1579,7 +1601,7 @@ impl DeviceSyncService {
         let id = a["from"].as_str().unwrap_or_default().to_owned();
         self.require_link_owner(caller, &id)?;
         if self.store.sync_device_removed(&id).map_err(fail)? {
-            self.store.sync_peer_stop(&id).map_err(fail)?;
+            self.stop_link(&id, "this device was removed from the sync group");
             return Err(fail(
                 "device sync link is not active: this device was removed from the group",
             ));
@@ -2034,27 +2056,79 @@ impl DeviceSyncService {
         }
     }
 
+    /// Stop a link and keep the reason, so the status can say why it is stopped.
+    fn stop_link(&self, peer_id: &str, reason: &str) {
+        let _ = self.store.sync_peer_stop(peer_id);
+        let _ = self
+            .store
+            .sync_peer_progress(peer_id, None, 0, Some(reason));
+    }
+
+    /// Exchange with the links this device holds. A link that was stopped is taken up again when
+    /// it is named (a person asks to resume it) and the other device still has the link: the
+    /// background loop never revives one on its own. A link the other device no longer has stays
+    /// stopped and says so.
     pub async fn sync_now(&self, peer: Option<&str>) -> Result<Value, CommandError> {
         let peers = self.store.sync_peers().map_err(fail)?;
         let mut reports = Vec::new();
-        for p in peers
-            .into_iter()
-            .filter(|p| p.state == "active" && p.role == "initiator")
-        {
-            if peer.is_some_and(|w| w != p.peer_id && !w.eq_ignore_ascii_case(&p.name)) {
+        for p in peers {
+            let named = peer.is_some_and(|w| w == p.peer_id || w.eq_ignore_ascii_case(&p.name));
+            if peer.is_some() && !named {
                 continue;
             }
+            if p.role != "initiator" {
+                if named {
+                    reports.push(json!({"peerId": p.peer_id, "ok": false,
+                        "error": format!("{} connects to this device; it syncs when it next does", p.name)}));
+                }
+                continue;
+            }
+            let stopped = p.state != "active";
+            if stopped {
+                let removed = self.store.sync_device_removed(&p.peer_id).unwrap_or(false);
+                if !named || removed {
+                    if named {
+                        reports.push(json!({"peerId": p.peer_id, "ok": false,
+                            "error": "this device was removed from the sync group; link it again"}));
+                    }
+                    continue;
+                }
+            }
+            // For a stopped link the other end must still hold it: its "exchange" answers
+            // "link is not active" when it does not.
             let result = self.exchange_with(&p).await;
             let error = result.as_ref().err().map(|e| e.message.clone());
             if let Some(message) = &error {
-                if message.contains("link is not active") {
-                    self.store.sync_peer_stop(&p.peer_id).map_err(fail)?;
+                if message.contains("link is not active") && !stopped {
+                    self.stop_link(&p.peer_id, message);
+                } else if stopped {
+                    let reason = if message.contains("link is not active") {
+                        format!("{} no longer has this link; link the devices again", p.name)
+                    } else {
+                        message.clone()
+                    };
+                    let _ = self
+                        .store
+                        .sync_peer_progress(&p.peer_id, None, 0, Some(&reason));
+                } else {
+                    self.store
+                        .sync_peer_progress(&p.peer_id, None, 0, Some(message))
+                        .map_err(fail)?;
                 }
-                self.store
-                    .sync_peer_progress(&p.peer_id, None, 0, Some(message))
-                    .map_err(fail)?;
+            } else if stopped {
+                self.store.sync_peer_resume(&p.peer_id).map_err(fail)?;
             }
-            reports.push(json!({"peerId": p.peer_id, "ok": error.is_none(), "error": error}));
+            reports.push(
+                json!({"peerId": p.peer_id, "ok": error.is_none(), "error": error,
+                "resumed": stopped && error.is_none()}),
+            );
+        }
+        if reports.is_empty() {
+            if let Some(name) = peer {
+                reports.push(
+                    json!({"peerId": name, "ok": false, "error": "no sync link with that device"}),
+                );
+            }
         }
         self.after_exchange().await;
         Ok(json!({"peers": reports}))
@@ -2363,7 +2437,7 @@ impl DeviceSyncService {
             .ok_or_else(|| {
                 CommandError::new(ErrorCode::NotFound, "no sync link with that device")
             })?;
-        self.store.sync_peer_stop(&link.peer_id).map_err(fail)?;
+        self.stop_link(&link.peer_id, "Sync with this device was stopped here");
         if let Ok(Some(dir)) = self.store.sync_meta(&format!("peer_ref:{}", link.peer_id)) {
             if let Ok(client) = self.dial(&dir) {
                 let _ = client
@@ -2414,10 +2488,25 @@ impl DeviceSyncService {
                 ("active", Some(_)) => "offline",
                 (s, _) => s,
             };
+            let pending = self.store.sync_pending_for(&p.peer_id).map_err(fail)?;
+            let removed = self.store.sync_device_removed(&p.peer_id).unwrap_or(false);
+            let can_resume = p.state == "stopped" && p.role == "initiator" && !removed;
+            // Why this link is not syncing, in words: the reason it stopped, the last failure, or
+            // (on the device that waits to be called) that the other one has not come by.
+            let blocked_reason = match (p.state.as_str(), &p.last_error) {
+                ("stopped", Some(reason)) => Some(format!("Stopped: {reason}")),
+                ("stopped", None) => Some("Stopped, no reason was recorded".to_owned()),
+                ("active", Some(error)) => Some(format!("Could not sync: {error}")),
+                ("active", None) if p.role == "responder" && pending > 0 && last_heard_over(&p.last_sync_at, WAITING_FOR_PEER) => {
+                    Some(format!("Waiting for {} to connect; it syncs when that device next reaches this one", p.name))
+                }
+                _ => None,
+            };
             peers.push(json!({
                 "peerId": p.peer_id, "name": p.name, "state": state, "categories": p.categories,
                 "role": p.role, "hub": hub, "lastSyncAt": p.last_sync_at,
-                "pendingLocal": self.store.sync_pending_for(&p.peer_id).map_err(fail)?,
+                "blockedReason": blocked_reason, "canResume": can_resume,
+                "pendingLocal": pending,
                 "conflictsResolved": p.conflicts_resolved, "lastError": p.last_error,
                 "clockWarning": clock_warning,
                 "syncing": self.progress_of(&p.peer_id),

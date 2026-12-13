@@ -412,7 +412,7 @@
               <span class="devices-name">{row.name}</span>
             {/if}
             <span class="devices-status" data-testid="device-status">{row.status}</span>
-            {#if row.peer?.lastError && row.peer.state !== "stopped"}<span class="settings-error">{row.peer.lastError}</span>{/if}
+            {#if row.peer?.blockedReason}<span class="settings-error" data-testid="device-blocked">{row.peer.blockedReason}</span>{:else if row.peer?.lastError && row.peer.state !== "stopped"}<span class="settings-error">{row.peer.lastError}</span>{/if}
           </div>
           <div class="devices-menu">
             <button type="button" aria-label={`More for ${row.name}`} aria-haspopup="true" aria-expanded={menu === row.key} onclick={() => (menu = menu === row.key ? null : row.key)}>⋯</button>
@@ -434,6 +434,9 @@
                   </label>
                   <button type="button" onclick={() => { renaming = { key: row.key, value: row.name }; menu = null; }}>Rename</button>
                 {/if}
+                {/if}
+                {#if row.peer?.canResume}
+                  <button type="button" disabled={busy} onclick={() => void run("start_device_sync", { action: "syncNow", peer: row.peer!.peerId }, "Could not resume syncing.")}>Resume syncing</button>
                 {/if}
                 {#if removing === row.key}
                   <span class="devices-confirm">Remove {row.name}? It stops working at once and must be added again.</span>
