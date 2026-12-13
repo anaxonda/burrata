@@ -732,3 +732,20 @@ it("shows the selected music video runtime", async () => {
   await settle();
   expect(target.querySelector(".track-version")?.textContent).toBe("music video version · 4:34");
 });
+
+describe("PlayingInfo video description", () => {
+  const video: Track = { id: "yt-1", provider: "youtube", providerId: "FixtureA_01", title: "Video song", artist: "Artist", sourceUrl: "", favorite: false, provenance: { youtubeDescription: "Credits\nhttps://example.test/credits" } };
+
+  it("shows the video description in Track info only when one exists", async () => {
+    const target = render(video);
+    await settle();
+    const section = target.querySelector<HTMLElement>(".video-description-info");
+    expect(section?.querySelector("summary")?.textContent).toBe("Video description");
+    expect(section?.querySelector("p")?.textContent).toBe("Credits\nhttps://example.test/credits");
+    expect(section?.querySelector("a")?.href).toBe("https://example.test/credits");
+    destroy?.(); document.body.innerHTML = "";
+    const without = render({ ...video, provenance: {} });
+    await settle();
+    expect(without.querySelector(".video-description-info")).toBeNull();
+  });
+});

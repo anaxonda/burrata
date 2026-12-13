@@ -1107,3 +1107,29 @@ describe("phone touch gestures", () => {
     } finally { vi.useRealTimers(); }
   });
 });
+
+describe("TrackList video description", () => {
+  const withText: Track = { id: "yt-1", provider: "youtube", providerId: "FixtureA_01", sourceUrl: "", artist: "Artist", title: "Played from YouTube", favorite: false, provenance: { youtubeDescription: "Credits and links" } };
+  const plain: Track = { ...tracks[0], id: "plain-1", title: "Plain row" };
+
+  it("keeps every row's buttons identical and offers the description from the track menu", async () => {
+    const target = render({ tracks: [withText, plain], onPlay: vi.fn(), onDownload: vi.fn() });
+    await tick();
+    expect(target.querySelector('button[aria-label^="Video description"]')).toBeNull();
+    expect(target.querySelector(".video-description-toggle")).toBeNull();
+    const rows = [...target.querySelectorAll(".row-actions")];
+    expect(rows).toHaveLength(2);
+    const shape = (row: Element) => [...row.querySelectorAll("button")].map(b => b.className);
+    expect(shape(rows[0])).toEqual(shape(rows[1]));
+
+    rows[0].querySelector<HTMLButtonElement>(".row-more")!.click();
+    await tick();
+    const entry = [...document.querySelectorAll<HTMLButtonElement>(".track-menu button")].find(b => b.textContent?.includes("Video description"));
+    expect(entry).toBeTruthy();
+    document.body.querySelectorAll<HTMLElement>(".track-menu").forEach(menu => menu.remove());
+
+    rows[1].querySelector<HTMLButtonElement>(".row-more")!.click();
+    await tick();
+    expect([...document.querySelectorAll<HTMLButtonElement>(".track-menu button")].some(b => b.textContent?.includes("Video description"))).toBe(false);
+  });
+});

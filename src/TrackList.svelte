@@ -17,8 +17,6 @@
   import { openNoteEditor } from "./lib/note-editor";
   import type { ArtistRef } from "./lib/artist-types";
   import type { Track } from "./lib/types";
-  import YoutubeVideoDescription from "./YoutubeVideoDescription.svelte";
-  import { existingYoutubeDescription, validYoutubeDescriptionId } from "./lib/youtube-description";
   import TrackMenu from "./TrackMenu.svelte";
   import BufferingSpinner from "./BufferingSpinner.svelte";
   import ArtworkImage from "./ArtworkImage.svelte";
@@ -471,8 +469,6 @@
     {@const performerCredits = classicalRow ? classical?.credits.filter(credit => credit.role !== "Composer") ?? [] : []}
     {@const upcomingYoutube = showUpcomingAvailability && isUpcomingYouTubeUpload(track)}
     {@const featuredArtist = youtubeFeaturedArtist(track)}
-    {@const description = track.provider === "youtube" && validYoutubeDescriptionId(track.providerId)
-      ? videoDescription ?? existingYoutubeDescription(track.provenance) : null}
     {@const artistName = (displayLinkedCredit?.(track.artist) ?? track.artist) || featuredArtist}
     {@const albumName = displayAlbum(track.album)}
     {@const providerCount = showProviderCounts ? trackProviderCount(track) : null}
@@ -545,7 +541,6 @@
         {#if onPlay && !upcomingYoutube}<button class="icon-action play" class:buffering={buffering && presentation !== "playlist"} aria-busy={buffering && presentation !== "playlist"} aria-label={buffering && presentation !== "playlist" ? `Buffering ${track.title}` : `Play ${track.title}`} title={buffering && presentation !== "playlist" ? "Buffering audio" : "Play"} onclick={() => onPlay?.(track, tracks, index)}>▶</button>{/if}
         {#if onFavorite}<button class="icon-action favorite" class:active={favorite} aria-label={`${favorite ? "Remove" : "Add"} ${track.title} ${favorite ? "from" : "to"} favorites`} aria-pressed={favorite} title={favorite ? "Remove from favorites" : "Add to favorites"} onclick={() => onFavorite?.(track)}><HeartIcon filled={favorite} /></button>{/if}
         {#if onDownload}<button class="icon-action" aria-label={`Download ${track.title}`} title="Download" onclick={() => onDownload?.(track)}>↓</button>{/if}
-        {#if description}{#key track.providerId}<YoutubeVideoDescription title={track.title} text={description} />{/key}{/if}
         {#if onContext || onNext || onQueue || onPlaylist || onArtist || onInfo || onFavorite || onDownload || onSelect || onAddSelectedToPlaylist || trackSource(track)}
           <button class="more-trigger row-more" aria-label={`Actions for ${track.title}`} aria-haspopup="dialog" title="Track actions" onclick={(event) => openActions(track, index, event)}>⋯</button>
         {/if}
@@ -568,7 +563,7 @@
     onArtist={onArtist ? () => onArtist(selected.track) : undefined} onOpenSource={() => void openTrackSource(selected.track)}
     onSelect={onSelect || onAddSelectedToPlaylist ? () => selectMenuTrack(selected.track, selected.index, selected.event) : undefined}
     onAddNote={showNotes ? () => openNoteEditor({ track: selected.track, playlistId: notesPlaylistId, position: notePosition(selected.track) }) : undefined}
-    onGoToAlbum={onAlbum ? () => onAlbum(selected.track) : undefined} onGoToAlbumUnavailable={!onAlbum} />
+    onGoToAlbum={onAlbum ? () => onAlbum(selected.track) : undefined} onGoToAlbumUnavailable={!onAlbum} videoDescription={videoDescription ?? undefined} />
 {/if}
 
 <style>
