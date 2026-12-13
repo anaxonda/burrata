@@ -929,10 +929,10 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 /* Settings -> Now Playing -> "Seek bar in landscape: Full width": the seek bar (or waveform) is the lowest row across the whole
    screen, clear of the gesture area; the controls, tabs and panes sit above it. */
 @media (orientation: landscape) and (max-height: 500px) {
-  .app-shell.phone.phone-np.seek-full { --np-seek-room: calc(86px + env(safe-area-inset-bottom, 0px)); }
+  .app-shell.phone.phone-np.seek-full { --np-seek-room: calc(56px + env(safe-area-inset-bottom, 0px)); }
   .app-shell.phone.phone-np.seek-full > footer.player .player-scrubber {
-    position: fixed; z-index: 62; grid-column: auto; grid-row: auto; box-sizing: border-box; top: auto; height: 56px; margin: 0;
-    bottom: calc(22px + env(safe-area-inset-bottom, 0px)); right: auto;
+    position: fixed; z-index: 62; grid-column: auto; grid-row: auto; box-sizing: border-box; top: auto; height: 48px; margin: 0;
+    bottom: calc(8px + env(safe-area-inset-bottom, 0px)); right: auto;
     width: calc(100vw - 28px - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px));
     left: calc(14px + env(safe-area-inset-left, 0px));
   }
@@ -940,7 +940,7 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
   .app-shell.phone.phone-np.seek-full::after { content: ""; position: fixed; z-index: 40; left: 0; right: 0; bottom: 0; height: var(--np-seek-room); background: var(--bg, #101311); pointer-events: none; }
   .app-shell.phone.phone-np.seek-full > footer.player .player-scrubber .time { flex: 0 0 44px; width: 44px; font-size: 13px; }
   .app-shell.phone.phone-np.seek-full > footer.player .player-scrubber .seek-control,
-  .app-shell.phone.phone-np.seek-full > footer.player .player-scrubber .seek { min-height: 52px; }
+  .app-shell.phone.phone-np.seek-full > footer.player .player-scrubber .seek { min-height: 48px; }
   .app-shell.phone.phone-np.seek-full .now-playing-view { height: calc(100dvh - var(--np-seek-room)); }
   .app-shell.phone.phone-np.seek-full:not(.np-expanded) > footer.player { padding-bottom: calc(var(--np-seek-room) + 48px); }
   .app-shell.phone.phone-np.seek-full:not(.np-expanded) .phone-player-tabs { bottom: var(--np-seek-room); }
