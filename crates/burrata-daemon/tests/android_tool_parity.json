@@ -868,6 +868,10 @@
       "reason": "",
       "status": "supported"
     },
+    "list_saf_library_folders": {
+      "reason": "",
+      "status": "supported"
+    },
     "list_search_sources": {
       "reason": "not probed here (network or host state); same shared handler as the daemon",
       "status": "supported"
@@ -1176,6 +1180,10 @@
       "reason": "",
       "status": "supported"
     },
+    "remove_saf_library_folder": {
+      "reason": "",
+      "status": "supported"
+    },
     "rename_collection": {
       "reason": "",
       "status": "supported"
@@ -1357,6 +1365,10 @@
       "status": "supported"
     },
     "scan_local_playlists": {
+      "reason": "",
+      "status": "supported"
+    },
+    "scan_saf_library_folder": {
       "reason": "",
       "status": "supported"
     },

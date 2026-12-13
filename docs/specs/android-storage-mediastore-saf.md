@@ -81,3 +81,12 @@ The existing picker returns a path derived from the tree document id, which only
 5. Rescan: compare size and modified time; a missing document shows the existing "missing files" notice
    (Locate / Remove chosen by the user); nothing is ever removed automatically.
 6. Lost grant (permission lapse): the root shows "Choose the folder again"; records stay.
+
+### Status: phases 1 and 2 built (debug)
+
+- Phase 1: `BurrataAndroid.pickLibraryFolder()` (read-only persisted tree grant, readable name) and `SafLibrary.kt`
+  (`saf-library.json` keeps id, tree URI, label; a lost grant hides the folder).
+- Phase 2: `SafLibrary.scan` walks the tree with DocumentsContract and returns audio documents; the shared
+  `saf_library` module (host trait, `parse_listing`) gives three tools: `list_saf_library_folders`,
+  `scan_saf_library_folder` (read only, nothing imported) and `remove_saf_library_folder`.
+- Next (phase 3): import scanned documents as listings with `saf` locators, tags and duration from a file descriptor.

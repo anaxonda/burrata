@@ -8,6 +8,11 @@ pub struct MediaStoreExporter;
 
 #[cfg(target_os = "android")]
 fn call(method: &str, sig: &str, args: &[&str]) -> Result<String, String> {
+    call_class("org.burrata.discovery.StorageExport", method, sig, args)
+}
+
+#[cfg(target_os = "android")]
+fn call_class(class_name: &str, method: &str, sig: &str, args: &[&str]) -> Result<String, String> {
     use jni::objects::{JObject, JString, JValue};
     let ctx = ndk_context::android_context();
     let vm = unsafe { jni::JavaVM::from_raw(ctx.vm().cast()) }.map_err(|e| e.to_string())?;
@@ -17,7 +22,7 @@ fn call(method: &str, sig: &str, args: &[&str]) -> Result<String, String> {
         .call_method(&context, "getClassLoader", "()Ljava/lang/ClassLoader;", &[])
         .and_then(|v| v.l())
         .map_err(|e| e.to_string())?;
-    let name = env.new_string("org.burrata.discovery.StorageExport").map_err(|e| e.to_string())?;
+    let name = env.new_string(class_name).map_err(|e| e.to_string())?;
     let class = env
         .call_method(&loader, "loadClass", "(Ljava/lang/String;)Ljava/lang/Class;", &[JValue::Object(&name)])
         .and_then(|v| v.l())
@@ -89,5 +94,43 @@ impl StorageExporter for MediaStoreExporter {
             Some("not found") | None => Ok(()),
             Some(reason) => Err(reason.to_string()),
         }
+    }
+}
+
+/// Granted library folders (Storage Access Framework), listed through the Kotlin `SafLibrary` object.
+pub struct SafLibraryBridge;
+
+#[cfg(target_os = "android")]
+fn saf(method: &str, sig: &str, args: &[&str]) -> Result<String, String> {
+    call_class("org.burrata.discovery.SafLibrary", method, sig, args)
+}
+
+#[cfg(not(target_os = "android"))]
+fn saf(_: &str, _: &str, _: &[&str]) -> Result<String, String> {
+    Err("not available on this platform".into())
+}
+
+impl burrata_service::saf_library::SafLibraryHost for SafLibraryBridge {
+    fn folders(&self) -> Result<Vec<burrata_service::saf_library::SafFolder>, String> {
+        let text = saf("folders", "(Landroid/content/Context;)Ljava/lang/String;", &[])?;
+        Ok(text
+            .lines()
+            .filter_map(|line| {
+                let (id, label) = line.split_once('\t')?;
+                Some(burrata_service::saf_library::SafFolder { id: id.into(), label: label.into() })
+            })
+            .collect())
+    }
+
+    fn scan(&self, folder_id: &str) -> Result<Vec<burrata_service::saf_library::SafAudio>, String> {
+        let text = saf("scan", "(Landroid/content/Context;Ljava/lang/String;)Ljava/lang/String;", &[folder_id])?;
+        if let Some(reason) = text.strip_prefix("ERR: ") {
+            return Err(reason.to_string());
+        }
+        Ok(burrata_service::saf_library::parse_listing(&text))
+    }
+
+    fn remove(&self, folder_id: &str) -> Result<(), String> {
+        saf("remove", "(Landroid/content/Context;Ljava/lang/String;)Ljava/lang/String;", &[folder_id]).map(|_| ())
     }
 }

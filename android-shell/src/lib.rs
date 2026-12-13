@@ -148,6 +148,8 @@ async fn start_daemon(
     config.default_music_directory = Some(diag::files_dir().join("Music"));
     // Finished downloads are moved into the public Download/Burrata folder (MediaStore).
     config.storage_exporter = Some(Arc::new(storage::MediaStoreExporter));
+    // Music folders granted through the folder picker (listed through the Storage Access Framework).
+    burrata_service::saf_library::set_host(Arc::new(storage::SafLibraryBridge));
     // The only web owner is this app (loopback listener, in-process pairing): it manages its own
     // device. Devices paired over the network never manage it (the share listener has its own policy).
     config.remote_manage = true;

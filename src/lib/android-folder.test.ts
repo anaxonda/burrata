@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { androidFolderPickerAvailable, pickAndroidFolder, requestBatteryExemptionIfNeeded, androidDownloadFolder } from "./android-folder";
+import { androidFolderPickerAvailable, pickAndroidFolder, requestBatteryExemptionIfNeeded, androidDownloadFolder, pickAndroidLibraryFolder } from "./android-folder";
 
 describe("android folder picker bridge", () => {
   it("is unavailable without the native bridge", async () => {
@@ -21,6 +21,15 @@ describe("android folder picker bridge", () => {
     expect(androidDownloadFolder({ BurrataAndroid: { exportFolder: () => "Download/Burrata" } })).toBe("Download/Burrata");
     expect(androidDownloadFolder({ BurrataAndroid: { exportFolder: () => "" } })).toBe("");
     expect(androidDownloadFolder({})).toBe("");
+  });
+});
+
+describe("library folder grant", () => {
+  it("asks for a library folder and resolves with its readable name", async () => {
+    const host: Parameters<typeof pickAndroidLibraryFolder>[0] = {};
+    host.BurrataAndroid = { pickLibraryFolder: vi.fn(() => queueMicrotask(() => host.__burrataFolderPicked?.("Music/Albums"))) };
+    await expect(pickAndroidLibraryFolder(host)).resolves.toBe("Music/Albums");
+    await expect(pickAndroidLibraryFolder({})).rejects.toThrow();
   });
 });
 
