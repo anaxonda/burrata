@@ -60,14 +60,32 @@
     return () => clearInterval(timer);
   });
 
+  /** Switch sharing. Browsers may not switch a server's sharing; the Android app is its own owner, so it calls the tool directly. */
+  async function setShare(args: Record<string, unknown>): Promise<ShareStatus> {
+    const direct = inAndroidApp() ? (transport() as { callTool?: <T>(tool: string, args: Record<string, unknown>) => Promise<T> }).callTool : undefined;
+    return direct ? await direct.call(transport(), "set_network_share", args) as ShareStatus : await call<ShareStatus>("set_network_share", args);
+  }
+
+  /** Guest links over plain HTTP on the local network (Advanced). */
+  async function setPlainHttp(on: boolean): Promise<void> {
+    busy = true;
+    error = "";
+    try {
+      status = await setShare({ enabled: true, plainHttp: on });
+    } catch (failure) {
+      error = message(failure, "Could not change guest links.");
+      await refresh();
+    } finally {
+      busy = false;
+    }
+  }
+
   async function apply(enabled: boolean, acknowledged = false, port?: number): Promise<void> {
     busy = true;
     error = "";
     try {
       const args = { enabled, acknowledged, ...(port === undefined ? {} : { port }) };
-      // Browsers may not switch a server's sharing; the Android app is its own owner, so it calls the tool directly.
-      const direct = inAndroidApp() ? (transport() as { callTool?: <T>(tool: string, args: Record<string, unknown>) => Promise<T> }).callTool : undefined;
-      status = direct ? await direct.call(transport(), "set_network_share", args) as ShareStatus : await call<ShareStatus>("set_network_share", args);
+      status = await setShare(args);
       confirming = false;
       if (enabled) requestBatteryExemptionIfNeeded();
       syncChoice(status);
@@ -159,6 +177,12 @@
         <button type="button" disabled={busy || !(custom >= 1024 && custom <= 65535)} onclick={() => choosePort(String(custom))}>Use</button>
       {/if}
     </div>
+    {#if status.running}
+      <label class="setting-row network-share-plain" for="network-share-plain-http">
+        <span>Use plain HTTP for guest links <small>(guests' phones need no certificate approval; local network only)</small></span>
+        <input type="checkbox" class="setting-switch" id="network-share-plain-http" data-testid="plain-http-toggle" disabled={busy} checked={status.plainHttpEnabled !== false} onchange={(event) => void setPlainHttp(event.currentTarget.checked)} />
+      </label>
+    {/if}
     {#if plainLine}<p class="settings-error" role="alert" data-testid="plain-http-problem">{plainLine}</p>{/if}
     {#if status.running}
       <dl class="network-share-details">
