@@ -5,7 +5,7 @@
   import { remaining, type ShareInvite, type ShareStatus } from "./lib/network-share";
 
   /** `owner`: pair a device (one QR and one number). `party`: the party's guest link. */
-  let { role = "owner", onclose }: { role?: "owner" | "party"; onclose: () => void } = $props();
+  let { role = "owner", onclose, children }: { role?: "owner" | "party"; onclose: () => void; children?: import("svelte").Snippet } = $props();
 
   let invite = $state<ShareInvite | null>(null);
   let error = $state("");
@@ -110,7 +110,7 @@
 
 <div class="share-qr" role="dialog" aria-modal="true" aria-labelledby="share-qr-title">
   <button class="share-qr-close" type="button" aria-label="Close" onclick={close}>✕</button>
-  <h2 id="share-qr-title">{role === "party" ? "Join the party" : "Pair"}</h2>
+  <h2 id="share-qr-title">{role === "party" ? "Join the party" : "Add a device"}</h2>
   {#if error}
     <p class="share-qr-error" role="alert">{error}</p>
     <button type="button" onclick={() => void create(true)}>Try again</button>
@@ -136,6 +136,7 @@
   {:else}
     <p>Creating…</p>
   {/if}
+  {@render children?.()}
 </div>
 
 <style>

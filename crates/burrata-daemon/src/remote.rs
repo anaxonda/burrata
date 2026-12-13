@@ -598,6 +598,7 @@ mod tests {
         // Nothing else of the manage scope opens up.
         for name in [
             "set_device_sync_access",
+            "update_paired_device",
             "revoke_paired_device",
             "create_backup",
         ] {

@@ -102,7 +102,7 @@
 {:else}
   <main class="pair-browser">
     <h1>Pair this browser</h1>
-    <p>Scan the QR code, or type the number shown in Burrata under Share on network, Pair. It pairs as soon as the last digit is in.</p>
+    <p>Scan the QR code, or type the number shown in Burrata under Settings, Devices and Sharing, Add a device. It pairs as soon as the last digit is in.</p>
     <label>
       Pairing code
       <input

@@ -19,7 +19,7 @@ scanner (`BurrataAndroid.scanQr`, Google's code scanner, no camera permission).
 ## Who offers a number
 
 A host that is sharing (desktop "Share on network", the Android app's share, a networked `burrata-daemon`) listens on
-UDP port `47870`. It answers a search only while an owner code is outstanding (created by Settings, Share on network,
+UDP port `47870`. It answers a search only while an owner code is outstanding (created by Settings, Devices and Sharing, Add a device,
 Pair, or `burrata-daemon pair`). Guest and party codes are never offered. Nothing on offer: no reply, no work.
 
 ## Wire format (version 2): SPAKE2 keyed by the number
@@ -67,8 +67,8 @@ pinning the link path uses; the number goes only over that pinned connection.
 | Screen | Typed number | QR | Fallback (Advanced) |
 |---|---|---|---|
 | Settings, Connect to a Burrata server (desktop) | `discover_pairing_host` then `remote_pair` | pasted link (no camera) | link or address, fingerprint confirmation |
-| Settings, Connect to another Burrata (Android) | `discover_pairing_host` then `connectRemote` with a pinned link | `BurrataAndroid.scanQr` then `connectRemote` | pasted link |
-| Settings, Device sync, Pair another device | `start_device_sync` `pairPeer` with only `code` (the shared service discovers the host) | none | address and code |
+| Settings, Devices and Sharing, Advanced (Android pairing link) | `discover_pairing_host` then `connectRemote` with a pinned link | `BurrataAndroid.scanQr` then `connectRemote` | pasted link |
+| Settings, Devices and Sharing, Add a device, Enter a code | `start_device_sync` `pairPeer` with only `code` (the shared service discovers the host) | none | address and code |
 | Browser (web) | the pairing page, already numbers only and auto-pairing | the QR opens the page | none |
 
 All typed fields are the one component `PairCodeField.svelte`: digits only, at most eight, the eighth digit pairs, the

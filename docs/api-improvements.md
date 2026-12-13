@@ -171,3 +171,4 @@ Format: `- [area] problem → proposed fix (found by, date)`
 - [pairing] Typed-number pairing needs a LAN search: `burrata_remote::discover` (SPAKE2 host responder + client), reached
   through the shared tool `discover_pairing_host` (desktop Tauri command of the same name, Android over the embedded
   daemon, and the `pairPeer` action internally). Not offered to guests (manage scope). The CLI has no verb for it yet.
+- [devices] There is no tool that starts playback on a chosen paired device, so the device menu has no "Play on this device"; and a paired device's name is stored only in the host's pairing record, not synced to its other peers. A `play_on_device` tool and a synced device name would complete the Devices and Sharing menu (claude opus 5.5, 2026-12-13)

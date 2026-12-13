@@ -3,7 +3,7 @@
   import { indicatorLabel, indicatorState, type ShareStatus } from "./lib/network-share";
   import { partyTool, type PartyHostState } from "./lib/party";
 
-  /** Display-only status icon: shows that sharing or a party is on and opens Settings → Share on network. No controls here. */
+  /** Display-only status icon: shows that sharing or a party is on and opens Settings → Devices and Sharing. No controls here. */
   let { intervalMs = 15000, onMode, onOpen }: { intervalMs?: number; onMode?: (mode: ReturnType<typeof indicatorState>) => void; onOpen?: () => void } = $props();
 
   let status = $state<ShareStatus | null>(null);

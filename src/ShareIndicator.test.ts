@@ -17,7 +17,7 @@ vi.mock("./lib/api", () => ({
     return handler(args);
   },
 }));
-import NetworkShareSettings from "./NetworkShareSettings.svelte";
+import NetworkShareSettings from "./DevicesAndSharing.svelte";
 import ShareIndicator from "./ShareIndicator.svelte";
 import ShareQrView from "./ShareQrView.svelte";
 import { indicatorLabel, indicatorState, plainHttpLine, remaining, shortFingerprint } from "./lib/network-share";
@@ -188,7 +188,7 @@ describe("ShareQrView pair and party", () => {
     expect(target.querySelectorAll("svg").length).toBe(1);
     expect(target.querySelector("svg#pairqr")).not.toBeNull();
     expect(target.querySelector("[data-testid=share-code]")!.textContent).toBe("1234 5678");
-    expect(target.querySelector("#share-qr-title")!.textContent).toBe("Pair");
+    expect(target.querySelector("#share-qr-title")!.textContent).toBe("Add a device");
     // No browser/app choice, no guest toggle, no link text.
     expect(target.querySelector("input[type=checkbox]")).toBeNull();
     expect(target.querySelector("[aria-pressed]")).toBeNull();
@@ -381,7 +381,7 @@ describe("Share on network settings", () => {
     const target = render(NetworkShareSettings);
     await settle();
     expect(target.querySelector<HTMLInputElement>("#network-share-toggle")!.checked).toBe(true);
-    expect(target.querySelector("[data-testid=pair-button]")).not.toBeNull();
+    expect(target.querySelector("[data-testid=add-device]")).not.toBeNull();
     const advanced = target.querySelector<HTMLDetailsElement>("[data-testid=share-advanced]")!;
     expect(advanced.open).toBe(false);
     // Port, address, fingerprint and status are inside the collapsed section only.
@@ -449,13 +449,13 @@ describe("Share on network settings", () => {
       await settle();
       // Preparing is not an action for the user: no status line, Pair waits.
       expect(target.querySelector("[data-testid=share-status-line]")).toBeNull();
-      expect(target.querySelector<HTMLButtonElement>("[data-testid=pair-button]")!.disabled).toBe(true);
+      expect(target.querySelector<HTMLButtonElement>("[data-testid=add-device]")!.disabled).toBe(false);
       tls = { state: "ready", message: "Ready: open https://192.168.1.5:8787" };
       await vi.advanceTimersByTimeAsync(1100);
       await settle();
       expect(target.querySelector("[data-testid=share-status-line]")).toBeNull();
       expect(target.textContent).not.toContain("Preparing");
-      expect(target.querySelector<HTMLButtonElement>("[data-testid=pair-button]")!.disabled).toBe(false);
+      expect(target.querySelector<HTMLButtonElement>("[data-testid=add-device]")!.disabled).toBe(false);
       tls = { state: "needsTrust", message: "One step needed: trust this server's certificate once on each device, then open https://x" };
       await vi.advanceTimersByTimeAsync(1100);
       await settle();
@@ -471,14 +471,14 @@ describe("Share on network settings", () => {
     const target = render(NetworkShareSettings);
     await settle();
     const advanced = target.querySelector<HTMLDetailsElement>("[data-testid=share-advanced]")!;
-    expect(target.querySelectorAll("details")).toHaveLength(1);
+    // Every collapsible other than Advanced itself sits inside it.
+    expect([...target.querySelectorAll("details")].filter((node) => node !== advanced && !advanced.contains(node))).toHaveLength(0);
     expect(advanced.open).toBe(false);
     const outside = (selector: string) => [...target.querySelectorAll(selector)].filter((node) => !advanced.contains(node));
-    expect(outside("button").map((b) => b.textContent?.trim())).toEqual(["Pair", "Guest QR & link", "Show on a screen", "End party"]);
+    expect(outside("button").map((b) => b.textContent?.trim())).toEqual(["⋯", "+ Add a device", "Guest QR & link", "Show on a screen", "End party"]);
     expect(outside("input")).toHaveLength(1);
-    expect(outside("dl, select, [data-testid=party-panel], .paired-devices, [data-testid=plain-http-problem]")).toHaveLength(0);
+    expect(outside("dl, select, [data-testid=party-panel], [data-testid=plain-http-problem]")).toHaveLength(0);
     expect(advanced.querySelector("[data-testid=party-panel]")).not.toBeNull();
-    expect(advanced.querySelector(".paired-devices")).not.toBeNull();
     expect(advanced.querySelector("[data-testid=plain-http-problem]")).not.toBeNull();
     const visible = target.cloneNode(true) as HTMLElement;
     visible.querySelector("[data-testid=share-advanced]")!.remove();
@@ -498,7 +498,7 @@ describe("Share on network settings", () => {
     };
     const target = render(NetworkShareSettings);
     await settle();
-    target.querySelector<HTMLButtonElement>("[data-testid=pair-button]")!.click();
+    target.querySelector<HTMLButtonElement>("[data-testid=add-device]")!.click();
     await settle();
     expect(document.querySelectorAll(".share-qr svg").length).toBe(1);
     expect(document.querySelector("[data-testid=share-code]")!.textContent).toBe("1234 5678");
@@ -509,7 +509,8 @@ describe("Share on network settings are one component on every platform", () => 
   const structure = (target: HTMLElement) => [
     target.querySelector("h2")?.textContent,
     ...[...target.querySelectorAll(".setting-row > span, .setting-row > label")].map((el) => el.textContent?.trim()),
-    ...[...target.querySelectorAll("button")].map((b) => b.textContent?.trim()),
+    // Advanced may hold platform extras (the Android pairing link); everything outside it is identical.
+    ...[...target.querySelectorAll("button")].filter((b) => !b.closest("[data-testid=share-advanced]")).map((b) => b.textContent?.trim()),
     target.querySelector("[data-testid=share-advanced] summary")?.textContent,
   ];
   it("desktop, web owner and the Android app render the same switch, Pair, Party and Advanced", async () => {

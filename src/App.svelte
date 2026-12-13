@@ -228,11 +228,8 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import LoudnessSettings from "./LoudnessSettings.svelte";
   import LinkedDownloads from "./LinkedDownloads.svelte";
   import { downloadLink, linkCall, preferredDestination, rememberDestination, type Destination } from "./lib/download-link.svelte";
-  import RemoteServerSettings from "./RemoteServerSettings.svelte";
-  import NetworkShareSettings from "./NetworkShareSettings.svelte";
-  import DeviceSyncSettings from "./DeviceSyncSettings.svelte";
-  import AndroidRemoteConnect from "./AndroidRemoteConnect.svelte";
-  import { inAndroidApp, remoteConnectAvailable } from "./lib/android-app";
+  import DevicesAndSharing from "./DevicesAndSharing.svelte";
+  import { inAndroidApp } from "./lib/android-app";
   import SettingsIcon from "./SettingsIcon.svelte";
   import { FAILED_NOTICE_MS, loadSeenFailures, saveSeenFailures, unseenFailures } from "./lib/failed-download-notice";
   import { requestBatteryExemptionIfNeeded } from "./lib/android-folder";
@@ -10568,13 +10565,13 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   async function phoneSettings(category: SettingsCategory = "general", target?: string) {
     await phoneOpen("settings", async () => { await navigate("settings"); await openSettingsCategory(category, target); });
   }
-  /** The one place sharing and parties are controlled: Settings → Share on network. */
+  /** The one place sharing and parties are controlled: Settings → Devices and Sharing. */
   function openShareSettings() {
     if (showFullNowPlaying) closePhonePlayer();
     if (capabilities().tauri || inAndroidApp()) {
       if (phone) void phoneSettings("general", "network-share-toggle");
       else void navigate("settings").then(() => openSettingsCategory("general", "network-share-toggle"));
-    } else setNotice("Enable Share on network in Burrata on the host to share or start a party.");
+    } else setNotice("Turn on Visible on your network in Burrata on the host to share or start a party.");
   }
   const phoneSharing = (_startParty = false) => openShareSettings();
   async function openPin(id: string) {
@@ -11096,12 +11093,9 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           <SettingRow label="Show play and view counts" hint="On artist pages and search results." info="Shows Spotify play counts and YouTube views where they are available."><input type="checkbox" class="setting-switch" id="provider-counts-setting" aria-label="Show play and view counts" checked={showProviderCounts} onchange={(event) => { settings.showProviderCounts = event.currentTarget.checked; void saveSettingsFields(["showProviderCounts"], "Track count preference saved."); }} /></SettingRow>
           <SettingRow label="Search suggestions" hint="Suggest artists as you type in online search."><input type="checkbox" class="setting-switch" id="search-suggestions-setting" aria-label="Search suggestions" checked={settings.searchSuggestionsEnabled !== false} onchange={(event) => { settings.searchSuggestionsEnabled = event.currentTarget.checked; void saveSettingsFields(["searchSuggestionsEnabled"], "Search suggestion preference saved."); }} /></SettingRow>
         </section>
-        {#if capabilities().tauri || inAndroidApp()}<NetworkShareSettings /><DeviceSyncSettings />{/if}
-        {#if inAndroidApp() && remoteConnectAvailable()}<AndroidRemoteConnect />{/if}
         {:else if settingsCategory === "playback"}
         {@const mediaResource = currentStreamMediaResource()}
         {@const mediaJob = streamMediaAnalysisJob?.resourceKey === mediaResource?.key ? streamMediaAnalysisJob : null}
-        {#if capabilities().remoteServer}<RemoteServerSettings />{#if capabilities().tauri}<RemoteServerSettings downloads />{/if}{/if}
         <section class="settings-group" aria-labelledby="streaming-settings-title">
           <h2 id="streaming-settings-title">Play from</h2>
           <p class="settings-group-hint">Local files always play first; other sources are tried in order.</p>
@@ -11361,6 +11355,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         <ToolSetup {settings} {dependencies} onChange={(value)=>(settings=value)} onCheck={()=>void refreshToolDependencies()} onSave={()=>void saveSettingsFields(["ytDlpPath","ffmpegPath","ffprobePath","jsRuntimePath"],"Tool paths saved.")} checking={busy>0} />
         {/if}
         {#if connectionsVisited}<div class="settings-connections" hidden={settingsCategory !== "connections"}>
+          {#if capabilities().tauri || inAndroidApp() || (capabilities().web && !capabilities().guest)}<DevicesAndSharing />{/if}
           <BrowserConnections {call} onWriteSyncChange={(provider,enabled)=>remotePlaylistWriteSyncEnabled={...remotePlaylistWriteSyncEnabled,[provider]:enabled}} onChanged={() => { void refreshSearchSources(); }} onBrowse={(source)=>void searchProviderPlaylists(source)}
             sidebarPlaylists={sidebarLayout.showAccountPlaylists} onSidebarPlaylistsChange={(value) => void persistSidebar({...sidebarLayout,showAccountPlaylists:value})}>
             {#snippet services()}<ConnectionsSetup onChanged={(status) => { updateSoulseekConfiguration(status); lyricsTranslationLanguage=status.settings.lyricsTranslation?.targetLanguage ?? "en";lyricsTranslationEnabled=status.settings.lyricsTranslation?.enabled===true; lyricsTranslationCredentialPresent=status.settings.lyricsTranslation?.provider === "googleFree" || status.settings.lyricsTranslation?.provider === "auto" || status.lyricsTranslationCredential?.present===true;contextLookupConfigured=status.contextLookupAvailable===true;contextLookupRevision++; sourceCapabilities={soulseek:soulseekConfigured,discogs:status.settings.discogsEnabled}; void refreshSearchSources(); void loadAutotagState().catch(()=>{}); }} />{/snippet}
