@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { connectRemote, inAndroidApp, parseRemoteLink, remoteConnectAvailable } from "./android-app";
+import { connectRemote, inAndroidApp, parseRemoteLink, remoteConnectAvailable, scanPairingQr } from "./android-app";
 
 describe("android app helpers", () => {
   it("detects the app by the shell flag", () => {
@@ -25,5 +25,15 @@ describe("android app helpers", () => {
     expect(connectRemote("https://h:8787/#pair=ABCD", { connectRemote: connect })).toBe("");
     expect(connect).toHaveBeenCalledOnce();
     expect(connectRemote("https://h:8787/#pair=ABCD", {})).toMatch(/not available/);
+  });
+});
+
+describe("android pairing by QR", () => {
+  const g = globalThis as unknown as Record<string, unknown>;
+  it("hands back the scanned text, null when cancelled, and the scanner's error", async () => {
+    await expect(scanPairingQr({ scanQr: () => (g.__burrataQrScanned as (r: unknown) => void)({ text: "burrata://pair?x" }) })).resolves.toBe("burrata://pair?x");
+    await expect(scanPairingQr({ scanQr: () => (g.__burrataQrScanned as (r: unknown) => void)({ text: "" }) })).resolves.toBeNull();
+    await expect(scanPairingQr({ scanQr: () => (g.__burrataQrScanned as (r: unknown) => void)({ error: "no camera" }) })).rejects.toThrow("no camera");
+    await expect(scanPairingQr({})).rejects.toThrow(/not available/);
   });
 });

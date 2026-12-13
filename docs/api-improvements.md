@@ -146,3 +146,6 @@ Format: `- [area] problem → proposed fix (found by, date)`
 - 2026-12-13 (android): there is no tool to run the granted-folder availability check on demand (it runs at start and after import) → expose `refresh_saf_availability` (read-safe) that returns the missing count.
 - 2026-12-13 (sync): a record replaced by a merge or the radio-song conversion now carries `replacedBy` in its tombstone and is hidden from `get_device_sync_status.trash`; the trash has no `reason` field for clients → add `reason` (deleted, replaced) to each trash item.
 - 2026-12-13 (sync): `delete_track_bookmark` takes `id`, while `create_track_bookmark` returns `id` and the pairing tools use `deviceId`/`peer` → unify argument names across the bookmark and sync tools.
+- [pairing] Typed-number pairing needs a LAN search: `burrata_remote::discover` (SPAKE2 host responder + client), reached
+  through the shared tool `discover_pairing_host` (desktop Tauri command of the same name, Android over the embedded
+  daemon, and the `pairPeer` action internally). Not offered to guests (manage scope). The CLI has no verb for it yet.

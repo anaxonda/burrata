@@ -8,12 +8,15 @@
 //!   fingerprint, plus a probe that shows the fingerprint of a server for the
 //!   user to confirm.
 //! - [`client`]: [`client::RemoteClient`] (calls, pairing, SSE events).
+//! - [`discover`]: finding the host that is showing a typed numeric code on the
+//!   local network.
 //! - [`proxy`]: a loopback HTTP proxy so an audio decoder that knows nothing
 //!   about pinning can play the daemon's `/v1/stream/...` URLs.
 //!
 //! The crate has no storage: the caller keeps the token (OS keyring) and the
 //! profile (address, fingerprint).
 pub mod client;
+pub mod discover;
 pub mod pairing;
 pub mod pin;
 pub mod proxy;
