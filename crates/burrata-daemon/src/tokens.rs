@@ -25,6 +25,9 @@ use uuid::Uuid;
 
 /// Browser guest sessions are named `guest-<suffix>` (see `web.rs`).
 pub const GUEST_PREFIX: &str = "guest-";
+/// The session the Android shell mints for its own WebView at startup. Ordinary creation and renaming refuse this
+/// prefix, so only [`TokenStore::create_embedded`] can produce a device the policy treats as "the person holding this device".
+pub const EMBEDDED_PREFIX: &str = "embedded-app:";
 /// Party-mode guests (item 73c) are guests whose name carries this prefix
 /// (`guest-party-<suffix>`); plain guest suffixes are hex, so no ordinary
 /// guest session can look like one.
@@ -144,6 +147,11 @@ impl Device {
     /// A guest that joined through a party link (may use the party tools).
     pub fn is_party_guest(&self) -> bool {
         self.name.starts_with(PARTY_GUEST_PREFIX)
+    }
+
+    /// The embedded app's own session (see [`EMBEDDED_PREFIX`]).
+    pub fn is_embedded(&self) -> bool {
+        self.name.starts_with(EMBEDDED_PREFIX)
     }
 }
 
@@ -333,6 +341,28 @@ impl TokenStore {
     /// [`TokenStore::create`] with an optional expiry (browser guest sessions).
     /// Expired tokens stop authenticating and are purged on the next mint.
     pub fn create_expiring(
+        &self,
+        name: &str,
+        tier: Tier,
+        expires_at: Option<DateTime<Utc>>,
+    ) -> Result<(TokenInfo, String), String> {
+        if name.trim().starts_with(EMBEDDED_PREFIX) {
+            return Err("That name is reserved".into());
+        }
+        self.create_named(name, tier, expires_at)
+    }
+
+    /// The embedded shell's own session: the only way to get a device named with [`EMBEDDED_PREFIX`].
+    pub fn create_embedded(
+        &self,
+        suffix: &str,
+        tier: Tier,
+        expires_at: Option<DateTime<Utc>>,
+    ) -> Result<(TokenInfo, String), String> {
+        self.create_named(&format!("{EMBEDDED_PREFIX}{suffix}"), tier, expires_at)
+    }
+
+    fn create_named(
         &self,
         name: &str,
         tier: Tier,
@@ -563,7 +593,7 @@ impl TokenStore {
                     "The name must be 1-{MAX_NAME} characters without control characters"
                 ));
             }
-            if guest_name(name) {
+            if guest_name(name) || name.starts_with(EMBEDDED_PREFIX) {
                 return Err("That name is reserved".into());
             }
         }
@@ -619,6 +649,24 @@ impl TokenStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_shell_can_create_the_embedded_device_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TokenStore::open(dir.path()).unwrap();
+        let reserved = format!("{EMBEDDED_PREFIX}x1");
+        assert!(store.create(&reserved, Tier::Manage).is_err());
+        assert!(store
+            .create_expiring(&format!(" {reserved}"), Tier::Manage, None)
+            .is_err());
+        let (phone, _) = store.create("Phone", Tier::Manage).unwrap();
+        assert!(store.update(&phone.id, Some(&reserved), None).is_err());
+        let (info, secret) = store.create_embedded("x1", Tier::Manage, None).unwrap();
+        assert!(info.name.starts_with(EMBEDDED_PREFIX));
+        let _ = secret;
+        assert!(store.lookup(&info.id).unwrap().is_embedded());
+        assert!(!store.lookup(&phone.id).unwrap().is_embedded());
+    }
 
     #[test]
     fn owner_renames_and_switches_control_only_for_read_and_control_devices() {

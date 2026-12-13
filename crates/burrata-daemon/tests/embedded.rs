@@ -700,3 +700,44 @@ async fn unchecking_code_free_guest_access_closes_it() {
     host.stop().await;
     source.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_embedded_app_invite_never_redeems_on_the_network_listener() {
+    let source_dir = tempfile::tempdir().unwrap();
+    let share_dir = tempfile::tempdir().unwrap();
+    let source = host_services(source_dir.path()).await;
+    let host = share(&source, share_dir.path()).await.unwrap();
+    let http = client(share_dir.path());
+    // Only the shell process can issue this role; the invitation tool refuses it by name.
+    let (code, _) =
+        host.web()
+            .invites
+            .issue(Role::Embedded, std::time::Duration::from_secs(60), false);
+    let refused = http
+        .post(format!("{}/v1/web/pair", base(&host)))
+        .header("x-burrata-request", "1")
+        .header("origin", base(&host))
+        .json(&json!({"code": code}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        refused.status(),
+        403,
+        "the TLS door must not mint the on-device session"
+    );
+    assert!(refused.headers().get("set-cookie").is_none());
+    let tool = call(
+        &http,
+        &host,
+        &owner_token(&host, &http).await,
+        "create_share_invite",
+        json!({"role": "embedded"}),
+    )
+    .await;
+    assert!(
+        tool.to_string().contains("role must be owner or guest"),
+        "{tool}"
+    );
+    host.stop().await;
+}

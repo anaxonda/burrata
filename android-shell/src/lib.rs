@@ -194,7 +194,7 @@ async fn start_embedded(app: tauri::AppHandle) -> Result<(), String> {
     let web = running.web.clone();
     // One-time owner code; the page redeems it synchronously before the UI boots.
     let (code, _) = web.invites.issue(
-        burrata_daemon::web::Role::Owner,
+        burrata_daemon::web::Role::Embedded,
         Duration::from_secs(300),
         false,
     );
@@ -257,7 +257,7 @@ async fn start_embedded(app: tauri::AppHandle) -> Result<(), String> {
                 if !allowed.iter().any(|o| payload.url().origin().ascii_serialization() == *o) {
                     return;
                 }
-                let (fresh, _) = web.invites.issue(burrata_daemon::web::Role::Owner, Duration::from_secs(60), false);
+                let (fresh, _) = web.invites.issue(burrata_daemon::web::Role::Embedded, Duration::from_secs(60), false);
                 let page_origin = payload.url().origin().ascii_serialization();
                 let _ = window.eval(format!(
                     r#"(function () {{
