@@ -16,7 +16,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 DOC = ROOT / "docs/one-path.md"
 BEGIN, END = "<!-- one-path-summary:begin -->", "<!-- one-path-summary:end -->"
-SHARED_CALLS = ("service_tool(", "service_typed(", "service_field(", "service_all_items(", "shared_tool(", "shared_stations(", "shared_tool::<", "burrata_service::", "run_service_tool(", ".party(", "service_ctx()", "service_ctx_local()")
+SHARED_CALLS = ("service_tool(", "service_typed(", "service_field(", "service_all_items(", "shared_tool(", "shared_stations(", "shared_tool::<", "burrata_service::", "run_service_tool(", ".party(", "service_ctx()", "service_ctx_local()", "organize_tool(")
 
 
 def rows(text):
@@ -50,6 +50,17 @@ def own_copy_reasons(text):
     return found
 
 
+def adapter_reasons(text):
+    """Adapted HTTP mappings with a recorded reason (the adapter-reasons block)."""
+    found = {}
+    block = re.search(r"<!-- adapter-reasons:begin -->(.*?)<!-- adapter-reasons:end -->", text, re.S)
+    for line in (block.group(1) if block else "").splitlines():
+        cells = [c.strip() for c in line.strip().strip("|").split("|")]
+        if line.startswith("| `") and len(cells) >= 3:
+            found[cells[0].strip("`")] = cells[1]
+    return found
+
+
 def summary(text):
     data = rows(text)
     bodies = command_bodies()
@@ -58,6 +69,9 @@ def summary(text):
     calls = [r for r in shared if any(c in bodies.get(r[0], "") for c in SHARED_CALLS)]
     own = [r[0] for r in shared if r not in calls]
     reasons = own_copy_reasons(text)
+    adapted = [r[0] for r in shared if not r[2].startswith("pass-through")]
+    adapted_reasons = adapter_reasons(text)
+    adapted_explained = [n for n in adapted if n in adapted_reasons]
     explained = [n for n in own if n in reasons]
     lines = [
         BEGIN,
@@ -65,6 +79,7 @@ def summary(text):
         "|---|---|",
         f"| UI commands | {len(data)} |",
         f"| Reach a shared tool over HTTP | {len(shared)} (pass-through {count(lambda r: r[1] == 'shared tool' and r[2].startswith('pass-through'))}, adapted {count(lambda r: r[1] == 'shared tool' and not r[2].startswith('pass-through'))}) |",
+        f"| Adapted mappings with a recorded reason | {len(adapted_explained)} of {len(adapted)} |",
         f"| Desktop command calls the shared service code | {len(calls)} of {len(shared)} |",
         f"| Desktop command still has its own copy of the logic | {len(shared) - len(calls)} of {len(shared)} |",
         f"| Own copy, reason recorded below | {len(explained)} |",

@@ -181,8 +181,8 @@ export const COMMAND_TOOLS: Readonly<Record<string, ToolMapping>> = Object.freez
   retry_download: { tool: "retry_download", shape: "exact" },
   remove_download_job: { tool: "remove_download_job", shape: "exact" },
   // The tools wrap the stations in `{stations}`; the UI reads the array.
-  get_radio_stations: { tool: "list_radio_stations", shape: "adapted", result: field("stations") },
-  search_radio_stations: { tool: "search_radio_stations", shape: "adapted", result: field("stations") },
+  get_radio_stations: { tool: "list_radio_stations", shape: "result", result: field("stations") },
+  search_radio_stations: { tool: "search_radio_stations", shape: "result", result: field("stations") },
   // Web player parity (item 74): kept in its own module.
   ...PARITY_COMMAND_TOOLS,
 });

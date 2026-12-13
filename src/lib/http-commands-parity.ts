@@ -228,9 +228,9 @@ export const PARITY_COMMAND_TOOLS: Readonly<Record<string, ToolMapping>> = Objec
   save_library_tracks: exact("save_library_tracks"),
 
   // A radio song resolves to its catalog recording; the server uses a stored id or the visible names.
-  complete_release_setup: adapted("complete_release_setup", (a) => ({ radioRecognition: a.radioRecognition })),
+  complete_release_setup: exact("complete_release_setup"),
   identify_radio_station: adapted("identify_radio_station", (a) => ({ stationId: a.stationId })),
-  get_current_youtube_transcript: adapted("load_youtube_transcript", (a) => ({ videoId: a.videoId })),
+  get_current_youtube_transcript: exact("load_youtube_transcript"),
   list_local_album_matches: exact("list_local_album_matches"),
   set_local_album_match: exact("set_local_album_match"),
   enrich_chapters: exact("enrich_chapters"),
@@ -322,8 +322,8 @@ export const PARITY_COMMAND_TOOLS: Readonly<Record<string, ToolMapping>> = Objec
   start_local_waveform_analysis: adapted("start_waveform_analysis", (a) => pickKeys(a, ["assetId", "expectedHash", "binCount"]), field("jobId")),
   // The tool answers `{cached:false}` where the app answers null.
   get_local_waveform_analysis: adapted("get_waveform_analysis", (a) => pickKeys(a, ["assetId", "expectedHash", "binCount"]), (r) => ((r as { cached?: boolean } | null)?.cached === false ? null : r)),
-  get_local_waveform_analysis_status: adapted("get_waveform_analysis", (a) => pickKeys(a, ["jobId"])),
-  cancel_local_waveform_analysis: adapted("cancel_waveform_analysis", (a) => pickKeys(a, ["jobId"])),
+  get_local_waveform_analysis_status: exact("get_waveform_analysis"),
+  cancel_local_waveform_analysis: exact("cancel_waveform_analysis"),
   get_playing_track_detections: adapted("get_track_detections", (a) => ({ trackId: a.trackId })),
   set_playing_track_detection_enabled: adapted("set_track_detection_enabled", (a) => ({ trackId: a.trackId, enabled: a.enabled })),
   start_selected_stream_analysis: adapted("start_selected_analysis", (a) => ({ kind: "stream", ids: a.trackIds, fields: [...((a.fields as Iterable<string>) ?? [])] })),

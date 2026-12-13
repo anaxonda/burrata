@@ -7,15 +7,16 @@ Goal: each feature exists once in the shared crates (burrata-service handlers an
 <!-- one-path-summary:begin -->
 | | Count |
 |---|---|
-| UI commands | 407 |
-| Reach a shared tool over HTTP | 315 (pass-through 268, adapted 47) |
-| Desktop command calls the shared service code | 304 of 315 |
-| Desktop command still has its own copy of the logic | 11 of 315 |
+| UI commands | 408 |
+| Reach a shared tool over HTTP | 317 (pass-through 274, adapted 43) |
+| Adapted mappings with a recorded reason | 43 of 43 |
+| Desktop command calls the shared service code | 309 of 317 |
+| Desktop command still has its own copy of the logic | 8 of 317 |
 | Own copy, reason recorded below | 8 |
-| Own copy, no reason recorded | 3 |
+| Own copy, no reason recorded | 0 |
 | Browser-local or empty result | 13 |
 | Desktop-only by nature | 78 |
-| Open (no shared tool yet) | 1 |
+| Open (no shared tool yet) | 0 |
 <!-- one-path-summary:end -->
 
 The table above is generated: run `scripts/dev/one-path-summary.py` after editing rows (`--check` fails when it is stale); never edit the table by hand, and edit only your own rows. Two separate gaps remain and are tracked apart: (1) the open commands, and (2) commands that have a shared tool for HTTP but whose desktop command in src-tauri still holds its own copy of the logic. The script counts a desktop command as calling the shared code when its body contains `service_tool(` or `burrata_service::`; a command that reaches the service through another helper counts as its own copy until it is changed to call it directly. Adapted rows are the lossy reshaping to remove next (nine still reduce a track to its id; the vitest "does not add an adapter that reduces a track to its id" pins that list so it can only shrink).
@@ -68,7 +69,7 @@ The table above is generated: run `scripts/dev/one-path-summary.py` after editin
 | `cancel_directory_browser_scan` | shared tool | cancel_directory_scan (exact) | pass-through |
 | `cancel_directory_browser_sort_availability` | shared tool | cancel_directory_sort_availability (exact) | pass-through |
 | `cancel_download` | shared tool | cancel_download (exact) | pass-through |
-| `cancel_local_waveform_analysis` | shared tool | cancel_waveform_analysis (adapted) | adapter reshapes arguments or result |
+| `cancel_local_waveform_analysis` | shared tool | cancel_waveform_analysis (exact) | pass-through |
 | `cancel_loudness_analysis` | shared tool | cancel_loudness_analysis (exact) | pass-through |
 | `cancel_organize_downloads` | shared tool | cancel_organize_downloads (exact) | pass-through |
 | `cancel_playback_resolution` | empty result | no server equivalent | n/a |
@@ -95,7 +96,7 @@ The table above is generated: run `scripts/dev/one-path-summary.py` after editin
 | `choose_play_anyway_source` | shared tool | choose_play_anyway_source (exact) | pass-through |
 | `clear_playback_diagnostics` | shared tool | clear_playback_diagnostics (exact) | pass-through |
 | `clear_playback_history` | desktop-only by nature | destructive or local-only (the server refuses them from the network) | n/a |
-| `complete_release_setup` | shared tool | complete_release_setup (adapted) | adapter reshapes arguments or result |
+| `complete_release_setup` | shared tool | complete_release_setup (exact) | pass-through |
 | `confirm_managed_provider_account` | desktop-only by nature | opens a provider sign-in window on the machine running Burrata | n/a |
 | `connect_remote_playlist_provider` | shared tool | connect_remote_playlist_provider (exact) | pass-through |
 | `consume_import_drop` | desktop-only by nature | operating system integration | n/a |
@@ -108,7 +109,7 @@ The table above is generated: run `scripts/dev/one-path-summary.py` after editin
 | `create_youtube_handoff_pairing_code` | desktop-only by nature | operating system integration | n/a |
 | `delete_collection` | shared tool | delete_collection (exact) | pass-through |
 | `delete_track_bookmark` | shared tool | delete_track_bookmark (result unwrapped) | pass-through arguments, result unwrapped |
-| `detect_playing_track_segment` | open | desktop playback, capture and live recognition | no shared tool yet |
+| `detect_playing_track_segment` | shared tool | detect_playing_track_segment (adapted) | adapter reshapes arguments or result |
 | `disconnect_remote_playlist_provider` | shared tool | disconnect_remote_playlist_provider (exact) | pass-through |
 | `dismiss_enrichment_suggestion` | shared tool | dismiss_enrichment_suggestion (exact) | pass-through |
 | `edit_radio_station_url` | shared tool | edit_radio_station_url (result unwrapped) | pass-through arguments, result unwrapped |
@@ -155,7 +156,7 @@ The table above is generated: run `scripts/dev/one-path-summary.py` after editin
 | `get_chart_memberships` | shared tool | get_chart_memberships (result unwrapped) | pass-through arguments, result unwrapped |
 | `get_connections` | shared tool | get_connections (exact) | pass-through |
 | `get_current_track_lyrics` | shared tool | get_lyrics (adapted) | adapter reshapes arguments or result |
-| `get_current_youtube_transcript` | shared tool | load_youtube_transcript (adapted) | adapter reshapes arguments or result |
+| `get_current_youtube_transcript` | shared tool | load_youtube_transcript (exact) | pass-through |
 | `get_diagnostics` | empty result | no server equivalent | n/a |
 | `get_directory_browser_scan` | shared tool | get_directory_scan (exact) | pass-through |
 | `get_directory_browser_sort_availability` | shared tool | get_directory_sort_availability (exact) | pass-through |
@@ -166,7 +167,7 @@ The table above is generated: run `scripts/dev/one-path-summary.py` after editin
 | `get_library_track_membership` | shared tool | get_library_track_membership (exact) | pass-through |
 | `get_live_playback_estimates` | shared tool | get_live_playback_estimates (exact) | pass-through |
 | `get_local_waveform_analysis` | shared tool | get_waveform_analysis (adapted) | adapter reshapes arguments or result |
-| `get_local_waveform_analysis_status` | shared tool | get_waveform_analysis (adapted) | adapter reshapes arguments or result |
+| `get_local_waveform_analysis_status` | shared tool | get_waveform_analysis (exact) | pass-through |
 | `get_loudness_analysis_status` | shared tool | get_loudness_analysis_status (exact) | pass-through |
 | `get_loudness_settings` | shared tool | get_loudness_settings (exact) | pass-through |
 | `get_managed_provider_session_status` | shared tool | get_managed_provider_session_status (exact) | pass-through |
@@ -188,7 +189,7 @@ The table above is generated: run `scripts/dev/one-path-summary.py` after editin
 | `get_radio_history_setting` | shared tool | get_radio_history_setting (exact) | pass-through |
 | `get_radio_playlist_option` | shared tool | get_radio_playlist_option (exact) | pass-through |
 | `get_radio_song_track` | shared tool | get_radio_song_track (exact) | pass-through |
-| `get_radio_stations` | shared tool | list_radio_stations (adapted) | adapter reshapes arguments or result |
+| `get_radio_stations` | shared tool | list_radio_stations (result unwrapped) | pass-through (the tool wraps the stations; the UI reads the array) |
 | `get_release_editions` | shared tool | get_release_editions (adapted) | adapter reshapes arguments or result |
 | `get_release_setup` | shared tool | get_release_setup (exact) | pass-through |
 | `get_release_tracks` | shared tool | get_release_tracks (adapted) | adapter reshapes arguments or result |
@@ -203,6 +204,7 @@ The table above is generated: run `scripts/dev/one-path-summary.py` after editin
 | `get_sidebar_layout` | shared tool | get_sidebar_layout (exact) | pass-through |
 | `get_slskd_search` | shared tool | get_slskd_search (exact) | pass-through |
 | `get_slskd_shares` | shared tool | get_slskd_shares (exact) | pass-through |
+| `get_song_radio` | shared tool | get_song_radio (adapted) | adapter reshapes arguments or result |
 | `get_station_details` | shared tool | get_station_details (exact) | pass-through |
 | `get_track_details` | shared tool | get_track_details (exact) | pass-through |
 | `get_track_library_summary` | shared tool | get_track_library_summary (exact) | pass-through |
@@ -369,7 +371,7 @@ The table above is generated: run `scripts/dev/one-path-summary.py` after editin
 | `search_artists` | shared tool | search_artists (adapted) | adapter reshapes arguments or result |
 | `search_current_track_lyric_candidates` | shared tool | search_lyric_candidates (adapted) | adapter reshapes arguments or result |
 | `search_playback_history` | shared tool | search_playback_history (adapted) | adapter reshapes arguments or result |
-| `search_radio_stations` | shared tool | search_radio_stations (adapted) | adapter reshapes arguments or result |
+| `search_radio_stations` | shared tool | search_radio_stations (result unwrapped) | pass-through (the tool wraps the stations; the UI reads the array) |
 | `search_remote_playlist_writeback_candidates` | shared tool | search_remote_playlist_writeback_candidates (exact) | pass-through |
 | `search_remote_playlists` | shared tool | search_remote_playlists (exact) | pass-through |
 | `search_source` | shared tool | search_source (exact) | pass-through |
@@ -487,11 +489,64 @@ Every command whose desktop body does not call the shared service code has a rea
 | `create_share_invite` | STATE | Manages this desktop app's own network-share server (settings window state); the web client is served by that server |
 | `get_managed_provider_session_status` | STATE | Also records the observed provider session into the app's playback state |
 | `get_network_share` | STATE | Reads this desktop app's own network-share server state; the web client is served by that server |
+| `detect_playing_track_segment` | STATE | Calls the shared tool when native playback is on; with the webview player it listens through the webview's own capture, which only the desktop has |
 | `get_release_setup` | STATE | Needs the desktop app handle to find the bundled tools |
 | `youtube_support_check` | STATE | Desktop-owned yt-dlp manager; emits its state event to the window |
 | `youtube_support_set_auto_update` | STATE | Desktop-owned yt-dlp manager; the tool strips the status path the desktop shows |
 | `youtube_support_update` | STATE | Desktop-owned yt-dlp manager; streams update progress events to the window |
 <!-- own-copy-reasons:end -->
+
+### Adapted HTTP mappings and why
+
+A mapping is pass-through when the UI's request and the tool's result are used as they are. The mappings below still reshape one side; each has a recorded reason (`http-commands-adapters.test.ts` fails for an adapted mapping without a row, and for a row whose mapping is no longer adapted). NAMES and KIND are design decisions; TRIM, UNWRAP, LIMIT, PATHS, CLIENT, PROVIDERS and CONSENT are small reshapes at the HTTP seam that stay there until the tool or the UI changes shape.
+
+<!-- adapter-reasons:begin -->
+| Command | Code | Reason |
+|---|---|---|
+| `apply_selected_asset_analysis` | KIND | One shared tool serves two UI commands; the adapter supplies the kind (asset or stream) and renames the id field |
+| `apply_selected_stream_analysis` | KIND | One shared tool serves two UI commands; the adapter supplies the kind (asset or stream) and renames the id field |
+| `browse_directory_browser` | PATHS | A server never returns host paths: folder roots and files are identified by id and root-relative path, and the UI's `path` is filled from that |
+| `cancel_selected_asset_analysis` | KIND | One shared tool serves two UI commands; the adapter supplies the kind (asset or stream) and renames the id field |
+| `cancel_selected_stream_analysis` | KIND | One shared tool serves two UI commands; the adapter supplies the kind (asset or stream) and renames the id field |
+| `catalog_artist_corroborate` | TRIM | The tool schema is strict; the app's release or seed object carries extra fields (artwork URLs, identity links) that are dropped (the tool also wraps the tracks, which the UI reads as an array) |
+| `detect_playing_track_segment` | KIND | The playing-track commands carry a stale-result guard (generation, seek serial, capture id) that only the desktop playback uses; the tool takes the track id (and the enabled flag) |
+| `enrich_search_result` | NAMES | The app's row carries host file fields and artwork; only the id and the visible names (title, artist, album, version, duration) go to the server, so no local path leaves the device (the adapter and `dual-path.test.ts` pin this) |
+| `get_analysis_status` | LIMIT | The app asks for the whole list; the tool pages (the adapter asks for the largest page) and wraps it in `{items}` |
+| `get_autotag_jobs` | LIMIT | The app asks for the whole list; the tool pages (the adapter asks for the largest page) and wraps it in `{items}` |
+| `get_cached_track_album` | NAMES | The app's row carries host file fields and artwork; only the id and the visible names (title, artist, album, version, duration) go to the server, so no local path leaves the device (the adapter and `dual-path.test.ts` pin this) |
+| `get_current_track_lyrics` | TRIM | The tool schema is strict and the app's request carries extra fields (the shown track's file path and detection claim); only the lyrics fields are sent |
+| `get_lastfm_top_track_artwork` | NAMES | The app's row carries host file fields and artwork; only the id and the visible names (title, artist, album, version, duration) go to the server, so no local path leaves the device (the adapter and `dual-path.test.ts` pin this) |
+| `get_local_waveform_analysis` | TRIM | The tool takes fewer fields than the app sends (page size, expected hash and bin count, gap seconds); the app's own extras are dropped |
+| `get_playing_track_detections` | KIND | The playing-track commands carry a stale-result guard (generation, seek serial, capture id) that only the desktop playback uses; the tool takes the track id (and the enabled flag) |
+| `get_release_editions` | TRIM | The tool schema is strict; the app's release or seed object carries extra fields (artwork URLs, identity links) that are dropped (the tool also wraps the tracks, which the UI reads as an array) |
+| `get_release_tracks` | TRIM | The tool schema is strict; the app's release or seed object carries extra fields (artwork URLs, identity links) that are dropped (the tool also wraps the tracks, which the UI reads as an array) |
+| `get_saved_track_detections` | NAMES | The app's row carries host file fields and artwork; only the id and the visible names (title, artist, album, version, duration) go to the server, so no local path leaves the device (the adapter and `dual-path.test.ts` pin this) |
+| `get_selected_asset_analysis` | KIND | One shared tool serves two UI commands; the adapter supplies the kind (asset or stream) and renames the id field |
+| `get_selected_stream_analysis` | KIND | One shared tool serves two UI commands; the adapter supplies the kind (asset or stream) and renames the id field |
+| `get_song_radio` | NAMES | The app's row carries host file fields and artwork; only the id and the visible names (title, artist, album, version, duration) go to the server, so no local path leaves the device (the adapter and `dual-path.test.ts` pin this) |
+| `identify_radio_station` | KIND | The playing-track commands carry a stale-result guard (generation, seek serial, capture id) that only the desktop playback uses; the tool takes the track id (and the enabled flag) |
+| `list_directory_browser_roots` | PATHS | A server never returns host paths: folder roots and files are identified by id and root-relative path, and the UI's `path` is filled from that |
+| `lookup_media_context` | CONSENT | The web client's click is the confirmation the tool requires (`confirmed: true`) |
+| `prepare_search_result_sources` | UNWRAP | The app sends a list of rows and reads back a count or an id; the tool takes ids and answers with a wrapper |
+| `remember_track_album_choice` | NAMES | The app's row carries host file fields and artwork; only the id and the visible names (title, artist, album, version, duration) go to the server, so no local path leaves the device (the adapter and `dual-path.test.ts` pin this) |
+| `resolve_portable_playback_candidate` | NAMES | The app's row carries host file fields and artwork; only the id and the visible names (title, artist, album, version, duration) go to the server, so no local path leaves the device (the adapter and `dual-path.test.ts` pin this) |
+| `resolve_radio_song` | NAMES | The app's row carries host file fields and artwork; only the id and the visible names (title, artist, album, version, duration) go to the server, so no local path leaves the device (the adapter and `dual-path.test.ts` pin this) |
+| `resolve_recording_metadata` | NAMES | The app's row carries host file fields and artwork; only the id and the visible names (title, artist, album, version, duration) go to the server, so no local path leaves the device (the adapter and `dual-path.test.ts` pin this) |
+| `resolve_track_album` | NAMES | The app's row carries host file fields and artwork; only the id and the visible names (title, artist, album, version, duration) go to the server, so no local path leaves the device (the adapter and `dual-path.test.ts` pin this) |
+| `search_artists` | TRIM | The tool takes fewer fields than the app sends (page size, expected hash and bin count, gap seconds); the app's own extras are dropped |
+| `search_current_track_lyric_candidates` | TRIM | The tool schema is strict and the app's request carries extra fields (the shown track's file path and detection claim); only the lyrics fields are sent |
+| `search_playback_history` | CLIENT | The app nests its filters under `options` and filters downloaded rows itself on the web; the adapter flattens them and caps the page |
+| `search_tracks` | PROVIDERS | The app names chart providers too; the adapter keeps the sources the server searches and unwraps `{items}` |
+| `select_current_track_lyric_candidate` | TRIM | The tool schema is strict and the app's request carries extra fields (the shown track's file path and detection claim); only the lyrics fields are sent |
+| `set_disposition` | NAMES | The app's row carries host file fields and artwork; only the id and the visible names (title, artist, album, version, duration) go to the server, so no local path leaves the device (the adapter and `dual-path.test.ts` pin this) |
+| `set_playing_track_detection_enabled` | KIND | The playing-track commands carry a stale-result guard (generation, seek serial, capture id) that only the desktop playback uses; the tool takes the track id (and the enabled flag) |
+| `start_local_waveform_analysis` | TRIM | The tool takes fewer fields than the app sends (page size, expected hash and bin count, gap seconds); the app's own extras are dropped |
+| `start_loudness_analysis` | TRIM | The tool takes fewer fields than the app sends (page size, expected hash and bin count, gap seconds); the app's own extras are dropped |
+| `start_selected_asset_analysis` | KIND | One shared tool serves two UI commands; the adapter supplies the kind (asset or stream) and renames the id field |
+| `start_selected_stream_analysis` | KIND | One shared tool serves two UI commands; the adapter supplies the kind (asset or stream) and renames the id field |
+| `translate_current_track_lyrics` | TRIM | The tool schema is strict and the app's request carries extra fields (the shown track's file path and detection claim); only the lyrics fields are sent |
+| `verify_spotify_album_membership` | NAMES | The app's row carries host file fields and artwork; only the id and the visible names (title, artist, album, version, duration) go to the server, so no local path leaves the device (the adapter and `dual-path.test.ts` pin this) |
+<!-- adapter-reasons:end -->
 
 ## DIFF rows resolved (enqueue_download, list_tracks_page, poll_radio_station)
 
