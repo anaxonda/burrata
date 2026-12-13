@@ -447,6 +447,10 @@ Decision:
 
 `crates/burrata-service/src/radio_song.rs` resolves an unverified radio song to one confident catalog recording (MusicBrainz first, Deezer as the no-account fallback), links it back to the radio observation, and `migrate_saved` merges existing saved radio songs into their recordings (favorites and playlists kept). The identity policy is unchanged. Songs that match nothing stay as they are; playing one shows the existing failure notice with "Choose a source". Used on like, save, queue and play in every device; the UI also runs `migrate_radio_songs` once, 30 s after start.
 
+## Media servers
+
+`browse_jellyfin`, `refresh_jellyfin`, `browse_subsonic` and `refresh_subsonic` are shared tools; the desktop commands call them (`service_tool`). The server sessions stay in the app behind `ServerLibraryHost` (like the playback guard, a host seam: the session, keyring and streaming leases are app state). Unsaved `jellyfin:`/`subsonic:` ids resolve on demand in `AutomationService::playback_tracks` through `Service::catalog_track`; tests: `server_library::tests` (fake host, arguments and errors), `an_unsaved_jellyfin_id_resolves_from_the_server_then_the_cache` (mock Jellyfin server: server first, then cache, foreign account/protocol refused).
+
 ## Dual-path harness (one source for both sides)
 
 `crates/burrata-service/data/ui-requests.json` holds the four track kinds (library, catalog-only, radio song, local file) and the UI arguments for each migrated command. `src/lib/dual-path.ts` and `dual-path.test.ts` read it: the web mapping must send each request unchanged to the right tool with no descriptor lost (`compareFlow`, `descriptorLoss`). `crates/burrata-daemon/tests/one_path.rs` reads the same file and sends each request through HTTP (nulls dropped) and through the in-process call the desktop makes (typed arguments serialised again) on two identical stores, and requires the same answer. Add a command by adding one entry to the JSON. Mapping shape `result` means arguments pass through and only the result is unwrapped.

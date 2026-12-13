@@ -308,3 +308,61 @@ async fn jellyfin_refresh_publishes_scoped_library_and_plays_through_native_rela
     relay.abort();
     upstream.abort();
 }
+
+/// Playing an id that was never browsed or saved: the connected server supplies the track,
+/// from its cached snapshot once there is one and from the server itself before that.
+#[tokio::test]
+async fn an_unsaved_jellyfin_id_resolves_from_the_server_then_the_cache() {
+    let root = tempfile::tempdir().unwrap();
+    let store =
+        Arc::new(crate::storage_open::open_store(&root.path().join("library.sqlite")).unwrap());
+    let (endpoint, upstream) = serve(jellyfin_upstream(Arc::new(AtomicBool::new(false)))).await;
+    let protocol = Protocol::Jellyfin;
+    let service = Service::new_for(store.clone(), root.path(), protocol);
+    let client = crate::jellyfin_client::Client::connect_with_device_id(
+        &endpoint,
+        "fixture-user",
+        "fixture-password".into(),
+        &service.profile,
+        env!("CARGO_PKG_VERSION"),
+    )
+    .await
+    .unwrap();
+    let config = Configuration {
+        endpoint,
+        username: "fixture-user".into(),
+        authenticated_account: Some(client.account_identity().to_owned()),
+        visible: true,
+        allow_fallback: false,
+    };
+    let account = config.account();
+    store
+        .set_json_preference(protocol.preference(), &json!(config))
+        .unwrap();
+    *service.configured_client.lock().await =
+        Some((account.clone(), ServerClient::Jellyfin(client)));
+    let id = format!("jellyfin:{account}.{}", URL_SAFE_NO_PAD.encode(SONG_ID));
+
+    // Nothing cached yet: read from the server.
+    let from_server = service.catalog_track(&id).await.unwrap().expect("resolved");
+    assert_eq!(from_server.id, id);
+    assert_eq!(from_server.artist, "Fixture artist");
+    // After a refresh the cached snapshot answers with the same track.
+    service.refresh().await.unwrap();
+    let from_cache = service.catalog_track(&id).await.unwrap().expect("cached");
+    assert_eq!(from_cache.id, from_server.id);
+    assert_eq!(from_cache.title, from_server.title);
+    // Another account's or protocol's id is not this connection's.
+    let other = format!(
+        "jellyfin:{}.{}",
+        "0".repeat(64),
+        URL_SAFE_NO_PAD.encode(SONG_ID)
+    );
+    assert!(service.catalog_track(&other).await.unwrap().is_none());
+    assert!(service
+        .catalog_track(&id.replacen("jellyfin:", "subsonic:", 1))
+        .await
+        .unwrap()
+        .is_none());
+    upstream.abort();
+}
