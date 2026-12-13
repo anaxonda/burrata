@@ -76,6 +76,9 @@ pub struct StagingPreview {
     pub unfinished_job_bytes: u64,
     pub in_flight_count: usize,
     pub items: Vec<StagingItem>,
+    /// Old files in `.burrata-staging/.chapter-source-cache` (re-downloaded when needed).
+    pub chapter_cache_count: usize,
+    pub chapter_cache_bytes: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -97,6 +100,7 @@ pub struct RemoveOrphanedRetagTempsResult {
     pub skipped_count: usize,
     pub staging_removed_count: usize,
     pub staging_freed_bytes: u64,
+    pub chapter_cache_removed_count: usize,
 }
 
 pub fn is_retag_temp_name(name: &str) -> bool {
@@ -441,7 +445,32 @@ fn staging_dirs(store: &Store, settings: &Settings, now: SystemTime) -> Vec<Stag
 }
 
 fn staging_removable(dir: &StagingDir, include_unfinished: bool) -> bool {
-    !dir.in_flight && (dir.state.as_deref() == Some("completed") || include_unfinished)
+    // An empty folder (left by a failed or cancelled job) holds nothing to lose.
+    !dir.in_flight
+        && (dir.size == 0 || dir.state.as_deref() == Some("completed") || include_unfinished)
+}
+
+/// Regular files older than `MIN_AGE` in the chapter source cache.
+fn chapter_cache_files(settings: &Settings, now: SystemTime) -> Vec<(PathBuf, u64)> {
+    if settings.music_directory.trim().is_empty() {
+        return Vec::new();
+    }
+    let dir = Path::new(&settings.music_directory)
+        .join(".burrata-staging")
+        .join(".chapter-source-cache");
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter_map(|entry| {
+            let meta = std::fs::symlink_metadata(entry.path()).ok()?;
+            let age = now
+                .duration_since(meta.modified().ok()?)
+                .unwrap_or_default();
+            (meta.is_file() && age >= MIN_AGE).then(|| (entry.path(), meta.len()))
+        })
+        .collect()
 }
 
 fn staging_preview(
@@ -451,6 +480,12 @@ fn staging_preview(
     now: SystemTime,
 ) -> StagingPreview {
     let mut out = StagingPreview::default();
+    for (_, size) in chapter_cache_files(settings, now) {
+        out.chapter_cache_count += 1;
+        out.chapter_cache_bytes += size;
+        out.removable_count += 1;
+        out.removable_bytes += size;
+    }
     for dir in staging_dirs(store, settings, now) {
         let can = staging_removable(&dir, include_unfinished);
         out.total_count += 1;
@@ -489,6 +524,12 @@ fn staging_remove(
     now: SystemTime,
     result: &mut RemoveOrphanedRetagTempsResult,
 ) {
+    for (path, size) in chapter_cache_files(settings, now) {
+        if std::fs::remove_file(path).is_ok() {
+            result.chapter_cache_removed_count += 1;
+            result.staging_freed_bytes += size;
+        }
+    }
     for dir in staging_dirs(store, settings, now) {
         if !staging_removable(&dir, include_unfinished) {
             result.skipped_count += 1;
@@ -590,6 +631,9 @@ mod tests {
         fs::create_dir_all(&stale).unwrap();
         fs::write(stale.join("source.flac"), b"staged").unwrap();
 
+        let cache = music.join(".burrata-staging/.chapter-source-cache");
+        fs::create_dir_all(&cache).unwrap();
+        fs::write(cache.join("abc.opus"), b"cached source").unwrap();
         let later = SystemTime::now() + Duration::from_secs(3 * 86_400);
         // A fresh copy is left alone.
         let fresh = preview_at(&store, false, SystemTime::now()).unwrap();
@@ -604,9 +648,10 @@ mod tests {
         assert_eq!(preview.in_flight_count, 1, "journaled copy");
         assert_eq!(preview.removable_count, 2);
         assert_eq!(preview.staging.total_count, 1);
+        assert_eq!(preview.staging.chapter_cache_count, 1);
         assert_eq!(
-            preview.staging.removable_count, 0,
-            "unknown job needs opt-in"
+            preview.staging.removable_count, 1,
+            "only the cache; the unknown job needs opt-in"
         );
 
         let result = remove_at(&store, false, later).unwrap();
@@ -614,6 +659,8 @@ mod tests {
         assert!(!dup.exists() && !deleted_copy.exists());
         assert!(unknown.exists() && journaled.exists() && present.exists());
         assert!(stale.join("source.flac").exists());
+        assert!(!cache.join("abc.opus").exists());
+        assert_eq!(result.staging_removed_count, 0);
 
         let result = remove_at(&store, true, later).unwrap();
         assert_eq!(result.removed_count, 1);
