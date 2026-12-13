@@ -1389,6 +1389,68 @@ async fn browser_owner_sessions_expire_with_their_cookie_but_native_devices_do_n
     w.daemon.shutdown().await;
 }
 
+/// The browser companion on the same phone pairs with a code and then calls tools with the
+/// device token as a bearer, from an extension origin that is not a loopback page.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_paired_device_token_calls_tools_on_the_loopback_listener_from_an_extension_origin() {
+    let w = web(true, true).await;
+    let invitation = w.invitation(json!({"role":"owner"})).await;
+    let native: Value = w
+        .req(Method::POST, "/v1/pair/device")
+        .json(&json!({"code": invitation["code"], "name": "Browser companion"}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let token = native["token"].as_str().unwrap().to_owned();
+    assert_eq!(native["tier"], "manage");
+    let call = |bearer: &str, tool: &str| {
+        w.req(Method::POST, "/v1/call")
+            .header(header::AUTHORIZATION, format!("Bearer {bearer}"))
+            .header(
+                header::ORIGIN,
+                "moz-extension://5f2c0c1e-0000-4000-8000-000000000000",
+            )
+            .json(&json!({"name": tool, "arguments": {}}))
+            .send()
+    };
+    let ok: Value = call(&token, "get_capabilities")
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(ok["isError"], false, "{ok}");
+    // The collection-import tools the companion uses exist for this tier (the host decides availability).
+    let listed: Value = w
+        .req(Method::GET, "/v1/commands")
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let names: Vec<&str> = listed["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|tool| tool["name"].as_str())
+        .collect();
+    for tool in [
+        "preview_browser_snapshot",
+        "apply_collection_import",
+        "list_playlists",
+    ] {
+        assert!(names.contains(&tool), "{tool} missing from {names:?}");
+    }
+    let wrong = call("not-a-token", "get_capabilities").await.unwrap();
+    assert_eq!(wrong.status(), StatusCode::UNAUTHORIZED);
+    w.daemon.shutdown().await;
+}
+
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn logout_reports_a_revocation_that_could_not_be_saved_and_the_server_retries() {
