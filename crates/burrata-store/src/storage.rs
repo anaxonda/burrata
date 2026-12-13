@@ -10769,8 +10769,11 @@ fn hydrate_track_chunk(
             .collect::<std::result::Result<HashMap<_, _>, _>>()
             .map_err(err)?;
     }
-    // Keep the persisted file-matching keys current once for the whole page.
-    let keyed = include_cross_recording_matches && local_matches::ensure_asset_keys(conn).is_ok();
+    // The persisted file-matching keys are brought up to date the first time a track
+    // in this chunk needs a file lookup (also when only a missing file is replaced:
+    // `include_cross_recording_matches` is off for the entity rebuild), so the lookup
+    // never falls back to scanning every asset payload per track.
+    let mut keyed: Option<bool> = None;
     let hydrated = tracks
         .into_iter()
         .map(|(track, manual)| {
@@ -10787,6 +10790,8 @@ fn hydrate_track_chunk(
                     .as_ref()
                     .is_none_or(|(row, _, _)| !Path::new(&row.1).is_file())
             {
+                let keyed =
+                    *keyed.get_or_insert_with(|| local_matches::ensure_asset_keys(conn).is_ok());
                 local_matches::selected_with_keys(hooks, conn, &track, &matching_settings, keyed)?
                     .or(selected)
             } else {
@@ -12760,6 +12765,37 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Rebuilding the artist and album lists after a library change must grow with the
+    /// library, not with its square (each track used to rescan every asset payload when
+    /// its file was missing). Compares the rebuild of a small and a four times larger
+    /// library, with a bound far below the quadratic ratio of 16.
+    #[test]
+    fn library_entity_rebuild_grows_linearly_with_the_library() {
+        let rebuild = |rows: usize| {
+            let (_directory, store) = seed_realistic_library(rows);
+            store
+                .connection
+                .lock()
+                .unwrap()
+                .execute("UPDATE library_entity_state SET dirty=1 WHERE id=1", [])
+                .unwrap();
+            let started = std::time::Instant::now();
+            let page = store
+                .list_library_entities("album", None, "", 10, 0)
+                .unwrap();
+            assert_eq!(page.total, rows);
+            started.elapsed()
+        };
+        let small = rebuild(1_000);
+        let large = rebuild(4_000);
+        eprintln!("ENTITY_REBUILD 1k={small:?} 4k={large:?}");
+        assert!(large.as_secs() < 20, "4k rebuild took {large:?}");
+        assert!(
+            large.as_micros() < 10 * small.as_micros().max(20_000),
+            "rebuild is not linear: 1k {small:?}, 4k {large:?}"
+        );
     }
 
     /// The Library's first page must not scale with the size of the library.
