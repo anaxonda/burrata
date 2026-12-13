@@ -124,6 +124,27 @@ The local user tools (manage scope, owner only) are `start_device_sync` (`dryRun
 Status: peers (hub flag, state, categories, last sync, pending changes, conflicts), "synced via",
 group id, known devices, Trash, incoming request with code, connection outcomes. No tokens or keys.
 
+## 6a. Per-device sync access
+
+Sync tools are manage scope, and manage tokens exist only with the global `remoteManage` opt-in.
+Instead of turning that on for every paired device, the owner can allow **one device** to sync:
+
+- A paired control-tier (or higher) device calls `request_device_sync_access`. The owner sees, in
+  Settings, Paired devices: "Allow <name> (device <id>) to sync your library and connections?" with
+  **Accept** and **Decline**.
+- Accept (`set_device_sync_access {deviceId, allowed: true}`, manage scope, the owner at the app or a
+  manage token) sets `syncAllowed` on that device's token record. The device keeps its tier. It
+  gains exactly `start_device_sync`, `get_device_sync_status` and `stop_device_sync` (policy
+  `SYNC_TOOLS`), and counts as owner for the `device_sync_peer` link checks. Nothing else of the
+  manage scope opens up. The categories it may sync are still chosen per link (section 3).
+- Decline, or **Stop syncing** later (`allowed: false`), clears the flag and any pending request.
+  Revoking the device removes it with the token. Other paired devices keep their own state.
+- Never available to: guests (browser or party), downloads-only devices, read-only devices. A device
+  cannot answer for itself. No global `remoteManage` is needed.
+- Tests: decline keeps the control tier; accept enables sync; revoke removes it; guests and
+  downloads-only devices cannot hold it; the policy opens only the sync tools; the request is shown
+  in the client list.
+
 ## 7. Connections and secrets
 
 - Each device has an **X25519 sync key pair**; the private half is in the platform secret store

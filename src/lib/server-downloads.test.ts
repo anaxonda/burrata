@@ -10,7 +10,9 @@ import {
   lidarrBadgeLabel,
   lidarrStanding,
   offersDestinationChoice,
+  loadServerName,
   releaseGroupId,
+  serverLabel,
   storeDestination,
 } from "./server-downloads";
 import { jobItem, operationItem } from "./server-downloads.svelte";
@@ -170,5 +172,16 @@ describe("server download items", () => {
       tracks: [{ jobId: "j1", job: { state: "downloading", progress: 100 } }, { jobId: "j2", job: { state: "downloading", progress: 0 } }],
     } as never;
     expect(operationItem(operation, new Map())).toMatchObject({ phase: "downloading", progress: 50 });
+  });
+});
+
+describe("server label", () => {
+  it("names a shared desktop and falls back to the server", async () => {
+    connect(() => ({ serverName: "Studio PC" }));
+    await loadServerName();
+    expect(serverLabel()).toBe("On Studio PC");
+    connect(() => { throw new Error("down"); });
+    await loadServerName();
+    expect(serverLabel()).toBe("On the server");
   });
 });

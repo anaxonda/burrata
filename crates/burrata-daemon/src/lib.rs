@@ -791,6 +791,7 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         network_addr = Some(bound);
         tls_fingerprint = Some(identity.fingerprint.clone());
         web.set_fingerprint(identity.fingerprint.clone());
+        web.set_identity(identity.clone());
         let remote_app = remote_http::router(bus.clone(), remote_state.clone())
             .merge(web::router(web.clone(), remote_state.clone(), None, true))
             .layer(axum::middleware::from_fn(version::negotiate));

@@ -103,6 +103,13 @@ pub enum Verdict {
     NeedsConfirmation,
 }
 
+/// The manage-scope tools a device with per-device sync access may call.
+pub const SYNC_TOOLS: &[&str] = &[
+    "start_device_sync",
+    "get_device_sync_status",
+    "stop_device_sync",
+];
+
 #[derive(Debug, Clone, Copy)]
 pub struct RemotePolicy {
     /// Config `remoteManage` (default false).
@@ -121,10 +128,17 @@ impl RemotePolicy {
                 ),
             ));
         }
-        let tier_allows = match spec.scope {
-            Scope::Read => true,
-            Scope::Control => tier >= Tier::Control,
-            Scope::Manage => tier >= Tier::Manage,
+        let tier_allows = if tier == Tier::Downloads {
+            matches!(
+                spec.name.as_str(),
+                "download_on_server" | "list_download_operations" | "resolve_album_import"
+            )
+        } else {
+            match spec.scope {
+                Scope::Read => true,
+                Scope::Control => tier >= Tier::Control,
+                Scope::Manage => tier >= Tier::Manage,
+            }
         };
         if !tier_allows {
             return Err(CommandError::new(
@@ -191,6 +205,14 @@ impl RemotePolicy {
                 ErrorCode::TokenScopeDenied,
                 format!("guests cannot call {}", spec.name),
             ));
+        }
+        // One device the owner allowed to sync may use the sync tools without
+        // the global remoteManage switch; nothing else of the manage scope.
+        if device.sync_allowed
+            && crate::tokens::can_hold_sync(device.tier, &device.name)
+            && SYNC_TOOLS.contains(&spec.name.as_str())
+        {
+            return Ok(Verdict::Allow);
         }
         self.check(device.tier, spec)
     }
@@ -552,11 +574,54 @@ mod tests {
             id: "d1".into(),
             name: "phone".into(),
             tier,
+            sync_allowed: false,
         }
     }
 
     fn spec(name: &str) -> &'static CommandSpec {
         registry().lookup(name).unwrap_or_else(|| panic!("{name}"))
+    }
+
+    #[test]
+    fn one_device_with_sync_access_gets_only_the_sync_tools_without_remote_manage() {
+        let policy = RemotePolicy {
+            remote_manage: false,
+        };
+        let mut phone = device(Tier::Control);
+        for tool in SYNC_TOOLS {
+            assert!(policy.check_device(&phone, spec(tool)).is_err(), "{tool}");
+        }
+        phone.sync_allowed = true;
+        for tool in SYNC_TOOLS {
+            assert_eq!(policy.check_device(&phone, spec(tool)), Ok(Verdict::Allow));
+        }
+        // Nothing else of the manage scope opens up.
+        for name in [
+            "set_device_sync_access",
+            "revoke_paired_device",
+            "create_backup",
+        ] {
+            assert!(policy.check_device(&phone, spec(name)).is_err(), "{name}");
+        }
+        // Not for a guest or a downloads-only device, whatever the flag says.
+        let mut downloads = device(Tier::Downloads);
+        downloads.sync_allowed = true;
+        assert!(policy
+            .check_device(&downloads, spec("start_device_sync"))
+            .is_err());
+        let mut guest = device(Tier::Read);
+        guest.name = format!("{}x", crate::tokens::GUEST_PREFIX);
+        guest.sync_allowed = true;
+        assert!(policy
+            .check_device(&guest, spec("start_device_sync"))
+            .is_err());
+        // The request tool is open to a control device but not to downloads-only.
+        assert!(policy
+            .check_device(&device(Tier::Control), spec("request_device_sync_access"))
+            .is_ok());
+        assert!(policy
+            .check_device(&device(Tier::Downloads), spec("request_device_sync_access"))
+            .is_err());
     }
 
     #[test]
@@ -613,6 +678,18 @@ mod tests {
         let policy = RemotePolicy {
             remote_manage: true,
         };
+        assert!(policy
+            .check(Tier::Downloads, spec("download_on_server"))
+            .is_ok());
+        assert!(policy
+            .check(Tier::Downloads, spec("list_download_operations"))
+            .is_ok());
+        assert!(policy
+            .check(Tier::Downloads, spec("pause_playback"))
+            .is_err());
+        assert!(policy
+            .check(Tier::Downloads, spec("library_stats"))
+            .is_err());
         let read = spec("library_stats");
         let control = spec("pause_playback");
         let manage = spec("create_track_bookmark");
@@ -987,6 +1064,7 @@ mod tests {
             id: "g1".into(),
             name: format!("{}x", crate::tokens::PARTY_GUEST_PREFIX),
             tier: Tier::Read,
+            sync_allowed: false,
         };
         assert!(party.is_party_guest());
         let policy = RemotePolicy {

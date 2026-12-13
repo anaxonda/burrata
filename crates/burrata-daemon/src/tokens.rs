@@ -38,6 +38,7 @@ const MAX_NAME: usize = 64;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, Hash)]
 #[serde(rename_all = "lowercase")]
 pub enum Tier {
+    Downloads,
     Read,
     Control,
     Manage,
@@ -50,6 +51,7 @@ pub enum Tier {
 impl Tier {
     pub const fn as_str(self) -> &'static str {
         match self {
+            Tier::Downloads => "downloads",
             Tier::Read => "read",
             Tier::Control => "control",
             Tier::Manage => "manage",
@@ -81,6 +83,12 @@ struct Record {
     /// Browser guest sessions expire; ordinary device tokens never do.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     expires_at: Option<DateTime<Utc>>,
+    /// The owner allowed this one device to sync the library and connections.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    sync_allowed: bool,
+    /// The device asked for sync access and the owner has not answered yet.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    sync_requested: bool,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -100,6 +108,16 @@ pub struct TokenInfo {
     pub last_used_at: Option<DateTime<Utc>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub sync_allowed: bool,
+    #[serde(default)]
+    pub sync_requested: bool,
+}
+
+/// Whether a device of this tier and name may ever be given sync access:
+/// never a guest, never a downloads-only or read-only device.
+pub fn can_hold_sync(tier: Tier, name: &str) -> bool {
+    !guest_name(name) && matches!(tier, Tier::Control | Tier::Manage | Tier::Admin)
 }
 
 /// An authenticated device.
@@ -108,6 +126,8 @@ pub struct Device {
     pub id: String,
     pub name: String,
     pub tier: Tier,
+    /// The owner allowed this device to sync (see [`TokenStore::set_sync`]).
+    pub sync_allowed: bool,
 }
 
 pub(crate) fn guest_name(name: &str) -> bool {
@@ -136,6 +156,8 @@ impl From<&Record> for TokenInfo {
             created_at: record.created_at,
             last_used_at: record.last_used_at,
             expires_at: record.expires_at,
+            sync_allowed: record.sync_allowed,
+            sync_requested: record.sync_requested,
         }
     }
 }
@@ -322,6 +344,8 @@ impl TokenStore {
             created_at: now,
             last_used_at: None,
             expires_at,
+            sync_allowed: false,
+            sync_requested: false,
         };
         let info = TokenInfo::from(&record);
         state.file.version = 1;
@@ -407,6 +431,7 @@ impl TokenStore {
             id: record.id.clone(),
             name: record.name.clone(),
             tier: record.tier,
+            sync_allowed: record.sync_allowed,
         };
         state.dirty = true;
         if state.persisted_at.elapsed() >= PERSIST_INTERVAL {
@@ -428,7 +453,49 @@ impl TokenStore {
             id: record.id.clone(),
             name: record.name.clone(),
             tier: record.tier,
+            sync_allowed: record.sync_allowed,
         })
+    }
+
+    /// A device asks the owner for sync access. Refused for guests and for
+    /// downloads-only or read-only devices; a no-op when already allowed.
+    pub fn request_sync(&self, id: &str) -> Result<TokenInfo, String> {
+        let mut state = self.lock()?;
+        let record = state
+            .file
+            .tokens
+            .iter_mut()
+            .find(|record| record.id == id)
+            .ok_or("No such paired device")?;
+        if !can_hold_sync(record.tier, &record.name) {
+            return Err("this device cannot be given sync access".into());
+        }
+        if !record.sync_allowed {
+            record.sync_requested = true;
+        }
+        let info = TokenInfo::from(&*record);
+        self.persist(&mut state)?;
+        Ok(info)
+    }
+
+    /// The owner answers: `allowed` grants sync to this one device (clearing
+    /// the request); false declines or revokes it. The device keeps its tier.
+    pub fn set_sync(&self, id: &str, allowed: bool) -> Result<TokenInfo, String> {
+        let mut state = self.lock()?;
+        let record = state
+            .file
+            .tokens
+            .iter_mut()
+            .find(|record| record.id == id)
+            .ok_or("No such paired device")?;
+        if allowed && !can_hold_sync(record.tier, &record.name) {
+            return Err("this device cannot be given sync access".into());
+        }
+        record.sync_allowed = allowed;
+        record.sync_requested = false;
+        let info = TokenInfo::from(&*record);
+        self.persist(&mut state)?;
+        Ok(info)
     }
 
     /// Write pending last-used times.
@@ -446,6 +513,55 @@ mod tests {
     use super::*;
 
     #[test]
+    fn sync_access_is_per_device_and_never_for_guests_or_downloads_only_devices() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TokenStore::open(dir.path()).unwrap();
+        let (phone, phone_token) = store.create("Phone", Tier::Control).unwrap();
+        let (other, other_token) = store.create("Tablet", Tier::Control).unwrap();
+        let (dl, _) = store.create("Desktop downloads", Tier::Downloads).unwrap();
+        let (read, _) = store.create("Viewer", Tier::Read).unwrap();
+        let (guest, _) = store
+            .create(&format!("{GUEST_PREFIX}abc"), Tier::Read)
+            .unwrap();
+
+        // A request alone grants nothing; declining keeps the control tier.
+        assert!(store.request_sync(&phone.id).unwrap().sync_requested);
+        assert!(!store.authenticate(&phone_token).unwrap().sync_allowed);
+        let declined = store.set_sync(&phone.id, false).unwrap();
+        assert!(!declined.sync_requested && !declined.sync_allowed);
+        assert_eq!(
+            store.authenticate(&phone_token).unwrap().tier,
+            Tier::Control
+        );
+
+        // Accepting enables sync for that device only, and the tier is unchanged.
+        store.request_sync(&phone.id).unwrap();
+        let accepted = store.set_sync(&phone.id, true).unwrap();
+        assert!(accepted.sync_allowed && !accepted.sync_requested);
+        let device = store.authenticate(&phone_token).unwrap();
+        assert!(device.sync_allowed && device.tier == Tier::Control);
+        assert!(!store.authenticate(&other_token).unwrap().sync_allowed);
+        assert!(!other.sync_allowed);
+
+        // It survives a restart, and revoking removes it.
+        let reopened = TokenStore::open(dir.path()).unwrap();
+        assert!(reopened.authenticate(&phone_token).unwrap().sync_allowed);
+        reopened.set_sync(&phone.id, false).unwrap();
+        assert!(!reopened.authenticate(&phone_token).unwrap().sync_allowed);
+
+        // Downloads-only, read-only and guest devices can never hold it.
+        for target in [&dl.id, &read.id, &guest.id] {
+            assert!(store.request_sync(target).is_err());
+            assert!(store.set_sync(target, true).is_err());
+        }
+        assert!(!can_hold_sync(Tier::Downloads, "x"));
+        assert!(!can_hold_sync(
+            Tier::Control,
+            &format!("{PARTY_GUEST_PREFIX}1")
+        ));
+    }
+
+    #[test]
     fn mint_authenticate_list_revoke() {
         let dir = tempfile::tempdir().unwrap();
         let store = TokenStore::open(dir.path()).unwrap();
@@ -456,7 +572,8 @@ mod tests {
             Some(Device {
                 id: info.id.clone(),
                 name: "Kitchen phone".into(),
-                tier: Tier::Control
+                tier: Tier::Control,
+                sync_allowed: false,
             })
         );
         // The file holds a hash, never the secret.

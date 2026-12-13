@@ -692,7 +692,7 @@ def ci_consistency(workflows, dbus_crates, workspace_crates, default_members=("b
 
 
 def dbus_dependents(root):
-    out = run_text(["cargo", "tree", "-i", "libdbus-sys", "--workspace", "--prefix", "none", "--offline"], cwd=root, check=False)
+    out = run_text(["scripts/dev/heavy", "cargo", "tree", "-i", "libdbus-sys", "--workspace", "--prefix", "none", "--offline"], cwd=root, check=False)
     return sorted({m.group(1) for m in re.finditer(r"^(\S+) v\S+ \(/", out, re.M)})
 
 
@@ -960,7 +960,7 @@ def main(argv=None):
         print("nothing changed")
         return 0
 
-    metadata = json.loads(run_text(["cargo", "metadata", "--no-deps", "--format-version", "1", "--offline"], cwd=root))
+    metadata = json.loads(run_text(["scripts/dev/heavy", "cargo", "metadata", "--no-deps", "--format-version", "1", "--offline"], cwd=root))
     crate_dirs = packages_from_metadata(metadata, root)
     heavy = find_heavy(root)
     report = Report()

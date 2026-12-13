@@ -1,7 +1,8 @@
 //! Certificate pinning. The daemon's certificate is self-signed, so there is no
 //! chain to validate; the client accepts exactly the certificate whose SHA-256
 //! matches the fingerprint it was paired with (handshake signatures are still
-//! verified, so the peer must hold the pinned key).
+//! verified, so the peer must hold the pinned key). A pin may also be the hash
+//! of the certificate's public key, which survives renewal under the same key.
 use serde::{Serialize, Serializer};
 use sha2::{Digest, Sha256};
 use std::{
@@ -60,6 +61,22 @@ impl Fingerprint {
     pub fn of_certificate(der: &[u8]) -> Self {
         Self(Sha256::digest(der).into())
     }
+
+    /// SHA-256 of the certificate's SubjectPublicKeyInfo: the pin that survives
+    /// a renewal under the same key (a new leaf, the same key).
+    pub fn of_public_key(der: &[u8]) -> Option<Self> {
+        use x509_parser::prelude::*;
+        let (_, cert) = X509Certificate::from_der(der).ok()?;
+        Some(Self(
+            Sha256::digest(cert.tbs_certificate.subject_pki.raw).into(),
+        ))
+    }
+
+    /// Whether `der` is the pinned certificate or carries the pinned key.
+    pub fn matches_certificate(&self, der: &[u8]) -> bool {
+        Self::of_certificate(der) == *self
+            || Self::of_public_key(der).is_some_and(|key| key == *self)
+    }
 }
 
 #[derive(Debug)]
@@ -82,9 +99,11 @@ impl rustls::client::danger::ServerCertVerifier for PinVerifier {
         let seen = Fingerprint::of_certificate(end_entity.as_ref());
         *self.seen.lock().unwrap_or_else(|e| e.into_inner()) = Some(seen);
         match self.pin {
-            Some(pin) if pin != seen => Err(rustls::Error::InvalidCertificate(
-                rustls::CertificateError::ApplicationVerificationFailure,
-            )),
+            Some(pin) if !pin.matches_certificate(end_entity.as_ref()) => {
+                Err(rustls::Error::InvalidCertificate(
+                    rustls::CertificateError::ApplicationVerificationFailure,
+                ))
+            }
             _ => Ok(rustls::client::danger::ServerCertVerified::assertion()),
         }
     }
@@ -189,5 +208,38 @@ mod tests {
         assert_eq!(Fingerprint::parse(&bare).unwrap(), pin);
         assert!(Fingerprint::parse("abc").is_err());
         assert!(Fingerprint::parse(&"zz".repeat(32)).is_err());
+    }
+
+    fn leaf(names: &[&str], key: &rcgen::KeyPair) -> Vec<u8> {
+        let mut params =
+            rcgen::CertificateParams::new(names.iter().map(|n| n.to_string()).collect::<Vec<_>>())
+                .unwrap();
+        params.not_before = time::OffsetDateTime::now_utc() - time::Duration::days(1);
+        params.self_signed(key).unwrap().der().to_vec()
+    }
+
+    #[test]
+    fn a_key_pin_survives_renewal_under_the_same_key_but_not_a_new_key() {
+        let key = rcgen::KeyPair::generate().unwrap();
+        let first = leaf(&["box.example.ts.net"], &key);
+        let renewed = leaf(&["box.example.ts.net", "extra.example"], &key);
+        assert_ne!(first, renewed, "a renewal is a different certificate");
+        let pin = Fingerprint::of_public_key(&first).unwrap();
+        assert!(pin.matches_certificate(&first));
+        assert!(
+            pin.matches_certificate(&renewed),
+            "same key, new leaf: still trusted"
+        );
+        let other = leaf(
+            &["box.example.ts.net"],
+            &rcgen::KeyPair::generate().unwrap(),
+        );
+        assert!(
+            !pin.matches_certificate(&other),
+            "a different key is refused"
+        );
+        // A whole-certificate pin still means exactly that certificate.
+        let exact = Fingerprint::of_certificate(&first);
+        assert!(exact.matches_certificate(&first) && !exact.matches_certificate(&renewed));
     }
 }

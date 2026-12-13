@@ -376,7 +376,9 @@ async fn provision_one(
             let mut wanted = env.sans.clone();
             wanted.sort();
             wanted.dedup();
+            let mut previous_key = None;
             if let Some((chain, key)) = load_stored(&dir) {
+                previous_key = Some(key.clone());
                 if let Ok(info) = cert_info(&chain) {
                     let mut have = info.names.clone();
                     have.sort();
@@ -389,7 +391,8 @@ async fn provision_one(
                     }
                 }
             }
-            let issued = ca::issue_server_cert(&root, &wanted)?;
+            // A renewal keeps the key the paired apps pinned.
+            let issued = ca::issue_server_cert_keeping(&root, &wanted, previous_key.as_deref())?;
             store(&dir, &issued.chain_pem, &issued.key_pem)?;
             finish(
                 Kind::BuiltInCa,

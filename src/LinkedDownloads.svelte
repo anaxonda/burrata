@@ -1,0 +1,56 @@
+<script lang="ts">
+  import { downloadLink as link, linkedPhase, linkCall } from "./lib/download-link.svelte";
+  import { PHASE_LABELS } from "./lib/server-download-phase";
+  import type { Track } from "./lib/types";
+  let { play }: { play?: (track: Track) => void } = $props();
+  async function resolve(operationId: string, action: "importNow" | "keepWaiting" | "importRecognized") {
+    try {
+      await linkCall("resolve", { operationId, action });
+    } catch (failure) {
+      link.error = failure instanceof Error ? failure.message : String(failure);
+    }
+    await link.refresh();
+  }
+</script>
+
+{#if link.profile.paired}
+  <section aria-label="Linked server downloads">
+    <h3>On {link.profile.name} <button onclick={() => void link.refresh()}>Refresh</button></h3>
+    {#if link.error}<p role="alert">{link.error}</p>{/if}
+    {#if link.scanNote}<p>{link.scanNote}</p>{/if}
+    {#each link.operations as op (op.operationId)}
+      {@const matches = op.tracks.map(t => link.located.get(JSON.stringify(t.recording))).filter((t): t is Track => !!t)}
+      {@const partial = op.tracks.find(t => typeof t.importPartial === "number" && !t.importDone)?.importPartial}
+      {@const phase = linkedPhase(op, matches.length)}
+      <article>
+        <strong>{op.name}</strong> · <span role="status">{PHASE_LABELS[phase]}</span>
+        {#if phase === "downloading"}
+          <progress max={op.counts.requested * 100} value={op.tracks.reduce((n,t) => n + (t.job?.progress ?? 0), 0)}></progress>
+        {/if}
+        {#if op.counts.requested > 1}<small>{op.counts.completed}/{op.counts.requested} downloaded · {matches.length} in Jellyfin</small>{/if}
+        {#if op.albumImport?.decisionNeeded}
+          <p>{op.albumImport.ready} of {op.albumImport.total} ready, {op.albumImport.waiting} still waiting on slow sources.
+            <button onclick={() => void resolve(op.operationId, "importNow")}>Import now</button>
+            <button onclick={() => void resolve(op.operationId, "keepWaiting")}>Keep waiting</button></p>
+        {/if}
+        {#if typeof partial === "number"}
+          <p>Lidarr needs the whole album. {partial} of {op.counts.requested} ready.
+            <button onclick={() => void resolve(op.operationId, "importRecognized")}>Import these {partial}</button>
+            <button onclick={() => void link.refresh()}>Keep waiting</button></p>
+        {:else if op.tracks.some(t => t.importStatus === "failed")}<p>Lidarr import failed. Check the server’s import queue and folders.</p>
+        {:else if phase === "failed" || phase === "partial"}<p>{op.tracks.some(t => t.reasonCode === "soulseekDown") ? "The server lost its Soulseek connection. Retry in a minute." : op.tracks.some(t => t.reasonCode === "noSource") ? "Soulseek has no suitable source for this track right now. Try again later." : op.tracks.some(t => t.reasonCode === "timeout") ? "A Soulseek peer did not answer in time. Try again." : "Some tracks could not download. Check Soulseek connectivity and source availability."}</p>
+        {:else if phase === "importing"}
+          <p>{op.tracks.some(t => !t.importDone) ? "Waiting for Lidarr import" : op.tracks.some(t => t.jellyfin === "failed" || t.jellyfin === "disabled") ? "Jellyfin scan unavailable. Check the server connector." : "Waiting for Jellyfin scan"}</p>
+        {/if}
+        {#if op.counts.requested > 1 && op.counts.requested > op.counts.completed && op.counts.completed > 0 && op.tracks.every(t => !t.job || t.importDone)}<p>{op.counts.completed} of {op.counts.requested} imported</p>{/if}
+        {#if play}{#each matches as track}<button onclick={() => play?.(track)}>▶ {track.title}</button>{/each}{/if}
+      </article>
+    {:else}{#if !link.error}<p>No server downloads yet.</p>{/if}{/each}
+  </section>
+{/if}
+<style>
+  section { padding: 10px 12px; border-bottom: 1px solid var(--line); }
+  article { margin: 8px 0; font-size: 13px; }
+  small, progress { display: block; margin-top: 4px; }
+  p { color: var(--muted); margin: 4px 0; }
+</style>
