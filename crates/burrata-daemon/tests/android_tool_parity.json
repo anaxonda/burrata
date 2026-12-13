@@ -77,8 +77,8 @@
       "status": "supported"
     },
     "browse_jellyfin": {
-      "reason": "",
-      "status": "supported"
+      "reason": "Media-server libraries are unavailable on this host",
+      "status": "unsupported"
     },
     "browse_remote_artist_tracks": {
       "reason": "",
@@ -93,8 +93,8 @@
       "status": "supported"
     },
     "browse_subsonic": {
-      "reason": "",
-      "status": "supported"
+      "reason": "Media-server libraries are unavailable on this host",
+      "status": "unsupported"
     },
     "browse_youtube_channel_videos": {
       "reason": "",
@@ -1561,8 +1561,8 @@
       "status": "supported"
     },
     "set_jellyfin_preferences": {
-      "reason": "",
-      "status": "supported"
+      "reason": "Media-server libraries are unavailable on this host",
+      "status": "unsupported"
     },
     "set_live_bpm_enabled": {
       "reason": "",
@@ -1637,8 +1637,8 @@
       "status": "unsupported"
     },
     "set_subsonic_preferences": {
-      "reason": "",
-      "status": "supported"
+      "reason": "Media-server libraries are unavailable on this host",
+      "status": "unsupported"
     },
     "set_track_detection_enabled": {
       "reason": "",

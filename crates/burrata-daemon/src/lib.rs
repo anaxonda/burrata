@@ -92,6 +92,8 @@ pub struct DaemonConfig {
     /// Let the owner switch the LAN listener on and off at runtime (`set_network_share`),
     /// as the Android app does. Off by default; `listen`/`allow_network` stay the static route.
     pub share_toggle: bool,
+    /// Connected Subsonic/Jellyfin sessions, when the host owns them (the desktop app does).
+    pub server_library: Option<Arc<dyn burrata_service::ServerLibraryHost>>,
     /// Offer this machine's speakers to clients as an output target
     /// (`--no-speakers`, config `speakers: false` turn it off). Needs
     /// `start_playback` and an audio output device. Turning it off also
@@ -142,6 +144,7 @@ impl DaemonConfig {
             youtube_support_host: None,
             storage_exporter: None,
             share_toggle: false,
+            server_library: None,
             speakers: true,
             web_ui: None,
             chain: chain::ChainConfig::default(),
@@ -681,7 +684,7 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         playback,
         playback_frontend,
         local_guard: None,
-        server_library: None,
+        server_library: config.server_library.clone(),
         library_backfill: None,
         device_sync: Some(device_sync.clone()),
     };

@@ -132,8 +132,14 @@ pub fn migrated_names() -> impl Iterator<Item = &'static str> {
 
 /// Run a migrated tool. Callers check [`handles`] first.
 pub async fn call(ctx: &ServiceCtx, name: &str, arguments: Value) -> Result<Value, CommandError> {
+    let secrets = crate::catalog::registry()
+        .lookup(name)
+        .map(|spec| crate::secrets::secret_values(&spec.input_schema, &arguments))
+        .unwrap_or_default();
     match GROUPS.iter().find(|(names, _)| names.contains(&name)) {
-        Some((_, call)) => call(ctx, name, arguments).await,
+        Some((_, call)) => call(ctx, name, arguments)
+            .await
+            .map_err(|error| crate::secrets::scrub_error(error, &secrets)),
         None => Err(CommandError::new(
             crate::ErrorCode::UnknownTool,
             format!("Unknown tool: {name}"),

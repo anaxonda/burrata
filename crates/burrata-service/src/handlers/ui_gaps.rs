@@ -415,22 +415,7 @@ async fn run(ctx: &ServiceCtx, name: &str, a: Value) -> Result<Value, CommandErr
             .await
             .map_err(failed)?;
             if let (Some((before, field)), Some((after, _))) = (before, tracked(ctx)) {
-                if before[field] != after[field] || before["sessionId"] != after["sessionId"] {
-                    return Err(failed("Playback changed during station metadata lookup"));
-                }
-                let active = after["trackId"]
-                    .as_str()
-                    .or_else(|| after["track"]["id"].as_str());
-                if active == Some(format!("radio:{station_id}").as_str()) {
-                    if let Some(generation) = after[field].as_u64() {
-                        metadata.now_playing =
-                            burrata_providers::radio::reconcile_played_radio_metadata(
-                                &station_id,
-                                generation,
-                                metadata.now_playing,
-                            );
-                    }
-                }
+                reconcile_poll(&station_id, &before, &after, field, &mut metadata)?;
             }
             Ok(json!(metadata))
         }
@@ -729,4 +714,74 @@ fn autotag(ctx: &ServiceCtx) -> Result<Arc<dyn crate::AutoTagHost>, CommandError
     ctx.autotag
         .clone()
         .ok_or_else(|| CommandError::failed("Autotag manager is not configured"))
+}
+
+/// A station poll must not overlap a playback change; when the station is what plays, the
+/// played-radio metadata is reconciled against the generation it was read for.
+fn reconcile_poll(
+    station_id: &str,
+    before: &Value,
+    after: &Value,
+    field: &str,
+    metadata: &mut burrata_providers::radio::RadioMetadata,
+) -> Result<(), CommandError> {
+    if before[field] != after[field] || before["sessionId"] != after["sessionId"] {
+        return Err(failed("Playback changed during station metadata lookup"));
+    }
+    let active = after["trackId"]
+        .as_str()
+        .or_else(|| after["track"]["id"].as_str());
+    if active == Some(format!("radio:{station_id}").as_str()) {
+        if let Some(generation) = after[field].as_u64() {
+            metadata.now_playing = burrata_providers::radio::reconcile_played_radio_metadata(
+                station_id,
+                generation,
+                metadata.now_playing.take(),
+            );
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod poll_race_tests {
+    use super::*;
+
+    fn meta() -> burrata_providers::radio::RadioMetadata {
+        burrata_providers::radio::RadioMetadata {
+            station_read_failed: false,
+            station_id: "r1".into(),
+            now_playing: None,
+            seconds_remaining: None,
+            history: Vec::new(),
+            history_available: false,
+            note: String::new(),
+        }
+    }
+
+    #[test]
+    fn a_poll_that_overlapped_a_source_change_is_refused() {
+        let before = json!({"sourceGeneration": 4, "sessionId": "s", "trackId": "radio:r1"});
+        let after = json!({"sourceGeneration": 5, "sessionId": "s", "trackId": "radio:r1"});
+        let error = reconcile_poll("r1", &before, &after, "sourceGeneration", &mut meta())
+            .expect_err("generation changed");
+        assert!(error.message.contains("Playback changed"));
+        let other_session = json!({"sourceGeneration": 4, "sessionId": "t", "trackId": "radio:r1"});
+        assert!(reconcile_poll(
+            "r1",
+            &before,
+            &other_session,
+            "sourceGeneration",
+            &mut meta()
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn an_unchanged_playback_passes_for_the_native_and_webview_fields() {
+        let native = json!({"generation": 2, "sessionId": "s", "trackId": "radio:r1"});
+        assert!(reconcile_poll("r1", &native, &native, "generation", &mut meta()).is_ok());
+        let webview = json!({"sourceGeneration": 9, "sessionId": "s", "track": {"id": "other"}});
+        assert!(reconcile_poll("r1", &webview, &webview, "sourceGeneration", &mut meta()).is_ok());
+    }
 }
