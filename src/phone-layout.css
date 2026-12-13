@@ -555,6 +555,15 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
   border: 0; border-bottom: 1px solid var(--line); border-radius: 0; box-shadow: none;
 }
 .app-shell.phone .phone-page-list small { color: var(--muted); }
+/* Playlists page: one list, rows carry their own actions menu. */
+.app-shell.phone .phone-playlists-header { display: flex; align-items: center; justify-content: flex-end; gap: 8px; position: sticky; top: 0; background: var(--bg); z-index: 1; }
+.app-shell.phone .phone-playlists-header h2 { margin: 0; font-size: 18px; }
+.app-shell.phone .phone-playlists-header .new-playlist-row { min-width: 44px; min-height: 44px; font-size: 22px; color: var(--accent); }
+.app-shell.phone .phone-playlist-row { display: flex; align-items: stretch; min-width: 0; border-bottom: 1px solid var(--line); }
+.app-shell.phone .phone-playlist-open { flex: 1 1 0; min-width: 0; min-height: 48px; display: flex; align-items: center; justify-content: space-between; gap: 8px; text-align: start; border: 0; background: transparent; }
+.app-shell.phone .phone-playlist-open > span { min-width: 0; overflow-wrap: anywhere; }
+.app-shell.phone .phone-playlist-more { flex: none; min-width: 44px; min-height: 44px; border: 0; background: transparent; font-size: 18px; }
+.app-shell.phone .phone-source-group > summary { display: flex; align-items: center; justify-content: space-between; min-height: 44px; cursor: pointer; color: var(--muted); text-transform: capitalize; }
 .app-shell.phone .phone-page-list > button:first-child { color: var(--accent); }
 .app-shell.phone .phone-actions {
   position: fixed; inset: auto 0 0; margin: 0 auto; width: 100%; box-sizing: border-box;

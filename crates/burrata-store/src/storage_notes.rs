@@ -12,6 +12,11 @@
 //! - `playlist`: the collection id
 //! - `playlist_entry`: `<collection id>/<occurrence id>`; the occurrence id
 //!   survives reorders and disappears with the entry.
+//! - `work`: the classical work key (`<composer key>|<catalogue or work id>`)
+//!   the Composers page groups recordings under.
+//! - `work_recording`: `<work key>` + `\u{1f}` + the recording grouping key
+//!   (album plus performers) of one recording of that work. Movements are
+//!   ordinary `track` notes.
 //!
 //! The table is additive schema created on open; it does not change
 //! `user_version`.
@@ -20,7 +25,27 @@ use super::*;
 pub const MAX_NOTE_BODY_CHARS: usize = 8000;
 const MAX_NOTE_KEY_CHARS: usize = 600;
 
-pub const NOTE_KINDS: [&str; 5] = ["artist", "album", "track", "playlist", "playlist_entry"];
+pub const NOTE_KINDS: [&str; 7] = [
+    "artist",
+    "album",
+    "track",
+    "playlist",
+    "playlist_entry",
+    "work",
+    "work_recording",
+];
+
+const NOTES_TABLE_SQL: &str = "notes(
+            id TEXT PRIMARY KEY,
+            target_kind TEXT NOT NULL CHECK(target_kind IN ('artist','album','track','playlist','playlist_entry','work','work_recording')),
+            target_key TEXT NOT NULL,
+            target_label TEXT NOT NULL DEFAULT '',
+            body TEXT NOT NULL,
+            position_seconds REAL,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            UNIQUE(target_kind,target_key)
+         )";
 
 #[derive(Debug, Clone, serde::Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -170,26 +195,38 @@ fn split_entry_key(key: &str) -> Option<(&str, &str)> {
 }
 
 pub(super) fn initialize(conn: &Connection) -> Result<()> {
-    conn.execute_batch(
-        "CREATE TABLE IF NOT EXISTS notes(
-            id TEXT PRIMARY KEY,
-            target_kind TEXT NOT NULL CHECK(target_kind IN ('artist','album','track','playlist','playlist_entry')),
-            target_key TEXT NOT NULL,
-            target_label TEXT NOT NULL DEFAULT '',
-            body TEXT NOT NULL,
-            position_seconds REAL,
-            created_at TEXT NOT NULL,
-            updated_at TEXT NOT NULL,
-            UNIQUE(target_kind,target_key)
-         );
+    // Profiles created before the work kinds carry a narrower CHECK. Copy the
+    // rows into the wider table in one transaction; no note is dropped.
+    let existing: Option<String> = conn
+        .query_row(
+            "SELECT sql FROM sqlite_master WHERE type='table' AND name='notes'",
+            [],
+            |row| row.get(0),
+        )
+        .ok();
+    if existing.is_some_and(|sql| !sql.contains("'work_recording'")) {
+        conn.execute_batch(&format!(
+            "BEGIN;
+             ALTER TABLE notes RENAME TO notes_before_work_kinds;
+             CREATE TABLE {NOTES_TABLE_SQL};
+             INSERT INTO notes(id,target_kind,target_key,target_label,body,position_seconds,created_at,updated_at)
+               SELECT id,target_kind,target_key,target_label,body,position_seconds,created_at,updated_at
+               FROM notes_before_work_kinds;
+             DROP TABLE notes_before_work_kinds;
+             COMMIT;"
+        ))
+        .map_err(err)?;
+    }
+    conn.execute_batch(&format!(
+        "CREATE TABLE IF NOT EXISTS {NOTES_TABLE_SQL};
          CREATE INDEX IF NOT EXISTS notes_updated ON notes(updated_at);
          CREATE TABLE IF NOT EXISTS note_key_aliases(
             target_kind TEXT NOT NULL,
             alias_key TEXT NOT NULL,
             canonical_key TEXT NOT NULL,
             PRIMARY KEY(target_kind,alias_key,canonical_key)
-         );",
-    )
+         );"
+    ))
     .map_err(err)
 }
 
@@ -601,6 +638,80 @@ mod tests {
         assert!(store.delete_note("artist", "mb:1").unwrap());
         assert!(!store.delete_note("artist", "mb:1").unwrap());
         assert!(store.get_note("artist", "mb:1").unwrap().is_none());
+    }
+
+    #[test]
+    fn work_and_work_recording_notes_round_trip_and_list_by_kind() {
+        let (_dir, store) = store();
+        let work = "bach|c:bwv 1007";
+        let recording = format!("{work}\u{1f}[\"\",[\"anna\"]]");
+        store
+            .set_note("work", work, "Cello Suite 1", "about the work", None)
+            .unwrap();
+        store
+            .set_note(
+                "work_recording",
+                &recording,
+                "Anna",
+                "about this recording",
+                None,
+            )
+            .unwrap();
+        assert!(store.set_note("work", work, "", "x", Some(1.0)).is_err());
+        assert_eq!(
+            store.get_note("work", work).unwrap().unwrap().body,
+            "about the work"
+        );
+        let listed = store
+            .list_notes(Some("work_recording"), None, 50, 0)
+            .unwrap();
+        assert_eq!(listed.total, 1);
+        assert_eq!(listed.items[0].target_key, recording);
+        assert!(store.delete_note("work", work).unwrap());
+    }
+
+    #[test]
+    fn narrow_notes_table_is_widened_without_losing_notes() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE notes(
+                id TEXT PRIMARY KEY,
+                target_kind TEXT NOT NULL CHECK(target_kind IN ('artist','album','track','playlist','playlist_entry')),
+                target_key TEXT NOT NULL,
+                target_label TEXT NOT NULL DEFAULT '',
+                body TEXT NOT NULL,
+                position_seconds REAL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                UNIQUE(target_kind,target_key)
+             );
+             CREATE INDEX notes_updated ON notes(updated_at);
+             INSERT INTO notes VALUES('n1','track','t','L','keep me',3.5,'c','u');",
+        )
+        .unwrap();
+        initialize(&conn).unwrap();
+        initialize(&conn).unwrap();
+        let (body, position): (String, Option<f64>) = conn
+            .query_row(
+                "SELECT body,position_seconds FROM notes WHERE id='n1'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!((body.as_str(), position), ("keep me", Some(3.5)));
+        conn.execute(
+            "INSERT INTO notes VALUES('n2','work','k','','w',NULL,'c','u')",
+            [],
+        )
+        .unwrap();
+        let tables: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM sqlite_master WHERE name='notes_before_work_kinds'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(tables, 0);
     }
 
     #[test]

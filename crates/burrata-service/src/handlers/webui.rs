@@ -5,7 +5,7 @@
 use crate::{
     artist_support::artist_credentials,
     notes::resolve_queue_sources,
-    tracks::{safe_track, strip_file_fields, strip_native_playback_fields},
+    tracks::{strip_file_fields, strip_file_fields_for, strip_native_playback_fields, track_for},
     BoxFuture, CommandError, ErrorCode, ServiceCtx,
 };
 use burrata_core::models::Track;
@@ -219,9 +219,9 @@ fn to_json<T: serde::Serialize>(value: T) -> Result<Value, CommandError> {
 }
 
 /// Serialise and drop host-local fields (paths, local URLs).
-fn safe_json<T: serde::Serialize>(value: T) -> Result<Value, CommandError> {
+fn safe_json<T: serde::Serialize>(ctx: &ServiceCtx, value: T) -> Result<Value, CommandError> {
     let mut value = to_json(value)?;
-    strip_file_fields(&mut value);
+    strip_file_fields_for(ctx.caller, &mut value);
     Ok(value)
 }
 
@@ -229,21 +229,27 @@ fn safe_json<T: serde::Serialize>(value: T) -> Result<Value, CommandError> {
 /// `source.filename` name files on the remote peer, not on this machine); only the host paths on
 /// each row's embedded `track` are removed.
 pub(crate) fn discovery_page_json(
+    caller: crate::tracks::CallerScope,
     page: burrata_providers::discovery::DiscoveryPage,
 ) -> Result<Value, CommandError> {
     let mut value = to_json(page)?;
     if let Some(rows) = value.get_mut("results").and_then(Value::as_array_mut) {
         for row in rows {
             if let Some(track) = row.get_mut("track") {
-                strip_file_fields(track);
+                strip_file_fields_for(caller, track);
             }
         }
     }
     Ok(value)
 }
 
-fn tracks_json(tracks: Vec<Track>) -> Value {
-    Value::Array(tracks.into_iter().map(safe_track).collect())
+fn tracks_json(ctx: &ServiceCtx, tracks: Vec<Track>) -> Value {
+    Value::Array(
+        tracks
+            .into_iter()
+            .map(|t| track_for(ctx.caller, t))
+            .collect(),
+    )
 }
 
 fn view_name(view: &str) -> &str {
@@ -413,11 +419,14 @@ pub(super) fn call<'a>(
                     .store
                     .list_tracks(view_name(&args.view), args.collection_id.as_deref())
                     .map_err(failed)?;
-                Ok(tracks_json(tracks))
+                Ok(tracks_json(ctx, tracks))
             }
             "get_tracks" => {
                 let ids = crate::args::string_array(&a, "ids", 1000)?;
-                Ok(tracks_json(ctx.store.get_tracks(&ids).map_err(failed)?))
+                Ok(tracks_json(
+                    ctx,
+                    ctx.store.get_tracks(&ids).map_err(failed)?,
+                ))
             }
             "ui_list_tracks_page" => {
                 let args: PageArgs = parse(&a)?;
@@ -451,9 +460,9 @@ pub(super) fn call<'a>(
                     _ => None,
                 };
                 let mut sort_availability = to_json(sort_availability)?;
-                strip_file_fields(&mut sort_availability);
+                strip_file_fields_for(ctx.caller, &mut sort_availability);
                 Ok(json!({
-                    "tracks": tracks_json(tracks), "total": total, "offset": args.offset,
+                    "tracks": tracks_json(ctx, tracks), "total": total, "offset": args.offset,
                     "limit": limit, "sortAvailability": sort_availability,
                     "sortAvailabilityPending": pending, "sortPending": sort_pending
                 }))
@@ -466,7 +475,10 @@ pub(super) fn call<'a>(
                     .and_then(Value::as_bool)
                     == Some(true)
                 {
-                    return Ok(safe_track(ctx.store.cache_track(&track).map_err(failed)?));
+                    return Ok(track_for(
+                        ctx.caller,
+                        ctx.store.cache_track(&track).map_err(failed)?,
+                    ));
                 }
                 if let Some(mut cached) = ctx.store.get_track(&track.id).map_err(failed)? {
                     if cached
@@ -479,7 +491,7 @@ pub(super) fn call<'a>(
                         })
                     {
                         cached.rank = track.rank;
-                        return Ok(safe_track(cached));
+                        return Ok(track_for(ctx.caller, cached));
                     }
                 }
                 let mut details = burrata_providers::providers::provider(&track.provider)
@@ -491,16 +503,19 @@ pub(super) fn call<'a>(
                     details.provenance = json!({});
                 }
                 details.provenance["detailsFetchedAt"] = json!(chrono::Utc::now().to_rfc3339());
-                Ok(safe_track(ctx.store.cache_track(&details).map_err(failed)?))
+                Ok(track_for(
+                    ctx.caller,
+                    ctx.store.cache_track(&details).map_err(failed)?,
+                ))
             }
-            "list_assets" => safe_json(ctx.store.list_assets().map_err(failed)?),
+            "list_assets" => safe_json(ctx, ctx.store.list_assets().map_err(failed)?),
             "list_assets_by_ids" => {
                 let ids = crate::args::string_array(&a, "assetIds", 1000)?;
-                safe_json(ctx.store.list_assets_by_ids(&ids).map_err(failed)?)
+                safe_json(ctx, ctx.store.list_assets_by_ids(&ids).map_err(failed)?)
             }
             "get_asset_by_id" => {
                 let id = crate::args::str_arg(&a, "assetId", 300)?;
-                safe_json(ctx.store.get_asset_by_id(&id).map_err(failed)?)
+                safe_json(ctx, ctx.store.get_asset_by_id(&id).map_err(failed)?)
             }
             "count_assets" => to_json(ctx.store.count_assets().map_err(failed)?),
             "list_genres" => {
@@ -523,7 +538,7 @@ pub(super) fn call<'a>(
                     ctx.store.library_saved_entity_status(&id)
                 }
                 .map_err(failed)?;
-                safe_json(entity)
+                safe_json(ctx, entity)
             }
             "list_library_entity_tracks" => {
                 let args: EntityTracksArgs = parse(&a)?;
@@ -555,11 +570,12 @@ pub(super) fn call<'a>(
                     )
                 }
                 .map_err(failed)?;
-                safe_json(page)
+                safe_json(ctx, page)
             }
             "list_library_albums_for_track" => {
                 let id = crate::args::str_arg(&a, "listingId", 300)?;
                 safe_json(
+                    ctx,
                     ctx.store
                         .list_library_albums_for_track(&id)
                         .map_err(failed)?,
@@ -589,12 +605,13 @@ pub(super) fn call<'a>(
                         *item = track_info_file(item.take());
                     }
                 }
-                strip_file_fields(&mut files);
+                strip_file_fields_for(ctx.caller, &mut files);
                 Ok(files)
             }
             "list_track_files_for_recordings" => {
                 let ids = crate::args::string_array(&a, "recordingIds", 1000)?;
                 safe_json(
+                    ctx,
                     ctx.store
                         .list_track_files_for_recordings(&ids)
                         .map_err(failed)?,
@@ -691,6 +708,7 @@ pub(super) fn call<'a>(
             "ui_list_library_entities" => {
                 let args: EntitiesArgs = parse(&a)?;
                 safe_json(
+                    ctx,
                     ctx.store
                         .list_library_entities_by_source(
                             &args.kind,
@@ -723,8 +741,11 @@ pub(super) fn call<'a>(
                 to_json(burrata_providers::sidebar_layout::load(&ctx.store).map_err(failed)?)
             }
             "get_settings" => {
-                let mut settings = safe_json(ctx.store.settings().map_err(failed)?)?;
-                if let Some(object) = settings.as_object_mut() {
+                let mut settings = safe_json(ctx, ctx.store.settings().map_err(failed)?)?;
+                if let Some(object) = settings
+                    .as_object_mut()
+                    .filter(|_| !ctx.caller.shows_host_paths())
+                {
                     for key in ["playlistDirectories", "djXmlTargetMusicRoot"] {
                         object.remove(key);
                     }
@@ -744,7 +765,7 @@ pub(super) fn call<'a>(
             "get_loudness_settings" => {
                 to_json(native_or_any(ctx)?.loudness_settings().map_err(failed)?)
             }
-            "get_connections" => safe_json(ctx.connections.status().map_err(failed)?),
+            "get_connections" => safe_json(ctx, ctx.connections.status().map_err(failed)?),
             "get_playback_snapshot" => {
                 let mut snapshot = native(ctx)?.snapshot();
                 strip_native_playback_fields(&mut snapshot);
@@ -777,7 +798,7 @@ pub(super) fn call<'a>(
                 .map_err(failed)?;
                 let items = std::mem::take(&mut page.items);
                 let mut value = to_json(&page)?;
-                value["items"] = tracks_json(items);
+                value["items"] = tracks_json(ctx, items);
                 Ok(value)
             }
             "get_artist_artwork" => {
@@ -865,12 +886,13 @@ pub(super) fn call<'a>(
                     None => run().await,
                 }
                 .map_err(failed)?;
-                discovery_page_json(page)
+                discovery_page_json(ctx.caller, page)
             }
             "poll_search_source" => {
                 let search_id = crate::args::str_arg(&a, "searchId", 300)?;
                 let source_id = crate::args::str_arg(&a, "sourceId", 80)?;
                 discovery_page_json(
+                    ctx.caller,
                     burrata_providers::discovery::poll_search_source(
                         &discovery(ctx),
                         &search_id,
@@ -1085,6 +1107,9 @@ mod discovery_shape_tests {
     #[test]
     fn discovery_pages_keep_remote_file_names_like_the_typed_result() {
         let typed = serde_json::to_value(page()).unwrap();
-        assert_eq!(discovery_page_json(page()).unwrap(), typed);
+        assert_eq!(
+            discovery_page_json(crate::tracks::CallerScope::Remote, page()).unwrap(),
+            typed
+        );
     }
 }
