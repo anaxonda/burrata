@@ -14,10 +14,10 @@ test('both browser manifests grant optional access and parser injection on suppo
     const manifest=JSON.parse(readFileSync(new URL(`../${filename}`,import.meta.url)));
     assert.equal(manifest.version,version);
     assert.ok(manifest.permissions.includes('contextMenus'));
-    assert.deepEqual(manifest.optional_host_permissions,[...expected.slice(0,5),'https://francescograzioso.github.io/Meld/*','https://api.github.com/gists/*',...expected.slice(5)]);
+    assert.deepEqual(manifest.optional_host_permissions,['http://127.0.0.1/*',...expected.slice(0,5),'https://francescograzioso.github.io/Meld/*','https://api.github.com/gists/*',...expected.slice(5)]);
     assert.deepEqual(manifest.web_accessible_resources[0].matches,expected);
   }
-  assert.deepEqual(JSON.parse(readFileSync(new URL('../manifest.json',import.meta.url))).background.scripts,['spotify-auth.js','background.js']);
+  assert.deepEqual(JSON.parse(readFileSync(new URL('../manifest.json',import.meta.url))).background.scripts,['spotify-auth.js','daemon-transport.js','background.js']);
   assert.equal(JSON.parse(readFileSync(new URL('../manifest.chromium.json',import.meta.url))).background.service_worker,'background.js');
 });
 

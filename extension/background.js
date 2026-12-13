@@ -1,10 +1,13 @@
 if(!globalThis.BurrataSpotifyAuth&&typeof importScripts==='function')importScripts('spotify-auth.js');
 if(!globalThis.BurrataSpotifyProvider&&typeof importScripts==='function')importScripts('provider-operations.js');
+if(!globalThis.BurrataDaemonTransport&&typeof importScripts==='function')importScripts('daemon-transport.js');
 const api=globalThis.browser||chrome;
 const sites=['https://www.beatport.com/*','https://www.traxsource.com/*','https://open.spotify.com/*','https://www.youtube.com/*','https://music.youtube.com/*','https://www.shazam.com/*','https://shazam.com/*','https://www.last.fm/*','https://last.fm/*','https://bandcamp.com/*','https://*.bandcamp.com/*','https://soundcloud.com/*','https://www.soundcloud.com/*'];
 let port=null,waiters=[],nativeBusy=Promise.resolve(),pollBusy=false,promptPollTimer=null;
 let lastError='',requestTabs=new Map(),enabled=false;
 let targetCollectionId='',lastContextAction='';
+// Direct app link (Firefox for Android, or any browser without the native host): {base,token}.
+let daemonLink=null;
 const providerOperations=new Map();
 let cachedSpotifyHashes={};
 let managedSessionId=null;
@@ -16,8 +19,9 @@ const SPOTIFY_HASHES={profileAttributes:'53bcb064f6cd18c23f752bc324a791194d20df6
 // Chromium may suspend its MV3 worker while the user completes verification.
 // Session storage survives worker restarts without retaining stale tab IDs after
 // the browser itself restarts.
-const ready=Promise.all([api.storage.local.get(['enabled','spotifyHashes','providerMutationOperations','targetCollectionId','lastContextAction']),api.storage.session.get(['requestTabs','providerOperations'])]).then(async ([settings,session])=>{
+const ready=Promise.all([api.storage.local.get(['daemonLink','enabled','spotifyHashes','providerMutationOperations','targetCollectionId','lastContextAction']),api.storage.session.get(['requestTabs','providerOperations'])]).then(async ([settings,session])=>{
   enabled=!!settings.enabled;
+  daemonLink=settings.daemonLink?.base&&settings.daemonLink?.token?settings.daemonLink:null;
   targetCollectionId=typeof settings.targetCollectionId==='string'?settings.targetCollectionId:'';
   lastContextAction=typeof settings.lastContextAction==='string'?settings.lastContextAction:'';
   cachedSpotifyHashes=settings.spotifyHashes||{};
@@ -487,6 +491,10 @@ async function rememberRequest(tabId,requestId){requestTabs.set(tabId,requestId)
 async function forgetRequest(tabId){requestTabs.delete(tabId);await api.storage.session.set({requestTabs:[...requestTabs]});}
 function badge(text){api.action.setBadgeText({text});api.action.setBadgeBackgroundColor({color:'#bd5734'});}
 function disconnect(error){port=null;lastError=error;badge(error?'!':'');for(const w of waiters.splice(0)){clearTimeout(w.timeout);w.reject(new Error(error));}}
+async function nativeViaDaemon(message){
+  const response=await globalThis.BurrataDaemonTransport.handle(message,daemonLink);
+  lastError='';return response;
+}
 function connect(){
   if(port)return;
   const connected=api.runtime.connectNative('org.burrata.browser');port=connected;
@@ -497,6 +505,8 @@ function connect(){
   });
 }
 function native(message){
+  if(daemonLink)return nativeViaDaemon(message);
+  if(typeof api.runtime.connectNative!=='function')return Promise.reject(new Error('This browser has no native messaging. Open Connections in the Burrata popup and link the Burrata app on this device.'));
   const payload=message.type==='poll'?{...message,providerProtocolVersion:2,providerCapabilities:['structuredArtistCreditsV1','spotifyTrackCreditsV1'],...(managedSessionId?{managedSessionId}:{})}:message.type==='heartbeat'?{...message,providerProtocolVersion:enabled?2:0,providerCapabilities:['structuredArtistCreditsV1','spotifyTrackCreditsV1'],...(managedSessionId?{managedSessionId}:{})}:message;
   const run=()=>new Promise((resolve,reject)=>{
       try{if(new TextEncoder().encode(JSON.stringify(payload)).length>1024*1024)throw new Error('Capture exceeds the 1 MiB bridge limit. Import a smaller chart, playlist, or album.');connect();const connected=port,limit=payload.type==='importAlbumCollection'?120000:payload.type==='providerResult'?90000:payload.type==='youtubeSessionHandoff'?45000:30000;const w={resolve,reject,timeout:setTimeout(()=>{connected?.disconnect();if(port===connected)disconnect(`Burrata did not reply within ${Math.round(limit/1000)} seconds.`);},limit)};waiters.push(w);connected.postMessage(payload);}catch(e){reject(e);}
@@ -559,6 +569,7 @@ function schedulePromptPoll(){
 }
 async function poll(){
   await Promise.all([ready,managedSessionReady]);
+  if(daemonLink||typeof api.runtime.connectNative!=='function')return;
   if(pollBusy)return;pollBusy=true;
   let providerOperationWorked=false;
   try{
@@ -595,9 +606,19 @@ api.runtime.onMessage.addListener((message,sender,respond)=>{
     }
     if(message.type==='status'){
       try{await native({type:'heartbeat'});lastError='';}catch(error){lastError=error.message;}
-      return {enabled,error:lastError,connected:!!port,lastContextAction,targetCollectionId};
+      return {enabled,error:lastError,connected:daemonLink?!lastError:!!port,linked:!!daemonLink,linkBase:daemonLink?.base||'',nativeAvailable:typeof api.runtime.connectNative==='function',lastContextAction,targetCollectionId};
+    }
+    if(message.type==='linkApp'||message.type==='unlinkApp'){
+      if(sender?.tab||sender?.url!==api.runtime.getURL('popup.html'))throw errorResult('UNSUPPORTED','Link the app from the Burrata companion popup.');
+      if(message.type==='unlinkApp'){daemonLink=null;await api.storage.local.remove('daemonLink');lastError='';return {linked:false};}
+      const D=globalThis.BurrataDaemonTransport,link=await D.pair(message.base,message.code);
+      await D.callTool(link,D.TOOLS.capabilities,{},undefined,15000);
+      daemonLink={base:link.base,token:link.token};await api.storage.local.set({daemonLink});
+      if(enabled){enabled=false;await api.storage.local.set({enabled});}
+      lastError='';return {linked:true,linkBase:link.base,tier:link.tier};
     }
     if(message.type==='enable'){
+      if(daemonLink)throw errorResult('UNSUPPORTED','Browser-assisted access needs the Burrata desktop app browser host.');
       enabled=message.enabled;await api.storage.local.set({enabled});
       if(enabled)await poll();else{
         if(promptPollTimer!==null){clearTimeout(promptPollTimer);promptPollTimer=null;}

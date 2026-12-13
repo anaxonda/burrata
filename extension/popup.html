@@ -74,6 +74,17 @@
         <h2 id="settings-heading" tabindex="-1">Connections</h2>
         <button id="show-import" class="quiet-button" type="button" aria-controls="import-view">Back to import</button>
       </div>
+      <section aria-labelledby="app-link-heading">
+        <h3 id="app-link-heading">Burrata app on this device</h3>
+        <p id="app-link-copy">Link this browser to the Burrata app running on this phone or computer. Needed on Firefox for Android; the desktop browser host is used otherwise.</p>
+        <label for="app-link-address">App address</label>
+        <input id="app-link-address" type="text" value="127.0.0.1:7438" autocomplete="off" autocapitalize="off" spellcheck="false">
+        <label for="app-link-code">Pairing code</label>
+        <input id="app-link-code" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="From Burrata: Settings, Share on network, Pair a device">
+        <button id="app-link-connect" type="button">Link this browser</button>
+        <button id="app-link-disconnect" class="quiet-button" type="button" hidden>Unlink</button>
+        <p id="app-link-status" class="fine-print" role="status" aria-live="polite"></p>
+      </section>
       <section aria-labelledby="playlist-target-heading">
         <h3 id="playlist-target-heading">Track context menu</h3>
         <p>Choose the Burrata playlist for tracks you add from a supported public music page. Right-click a rendered track link to add that track.</p>

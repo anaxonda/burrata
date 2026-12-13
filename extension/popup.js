@@ -25,12 +25,13 @@ contextPlaylistSelect.onchange=async()=>{
 refreshTargetPlaylists.onclick=()=>void loadTargetPlaylists();
 send({type:'status'}).then(r=>{
   enabled=r.enabled;
+  if(typeof showAppLink==='function')showAppLink(!!r.linked,r.linkBase);
   savedTargetCollectionId=r.targetCollectionId||'';
   enable.textContent=enabled?'Disable browser-assisted access':'Enable browser-assisted access';
   const missingHost=/^specified native messaging host not found\.?$/i.test(r.error?.trim()||'');
   const message=r.error&&!missingHost?r.error:r.connected
     ? `Companion ready · Browser-assisted access ${enabled?'on':'off'}.`
-    : 'Companion unavailable. Open Burrata and install the browser host.';
+    : r.nativeAvailable===false&&!r.linked?'This browser needs a link to the Burrata app: open Connections, enter the pairing code from Burrata.':'Companion unavailable. Open Burrata and install the browser host.';
   status.textContent=[message,r.lastContextAction].filter(Boolean).join('\n');
 }).catch(show);
 importButton.onclick=async()=>{importButton.disabled=true;status.textContent='Collecting visible track metadata…';try{const r=await send({type:'importCurrent'});status.textContent=`Imported ${r.result.capturedCount} entries (${r.result.importedCount} unique recordings)${r.result.expectedTotal!=null?` of ${r.result.expectedTotal} expected`:""} · ${r.result.complete?"complete":"partial"}.\n${r.result.changes?`${r.result.changes.added} added · ${r.result.changes.removed} removed · ${r.result.changes.moved} moved\n`:""}${r.result.failedSources?.length?`${r.result.failedSources.length} album pages failed; retry from Burrata.\n`:""}${(r.result.warnings||[]).join('\n')}`;}catch(e){show(e);}finally{importButton.disabled=false;}};
@@ -92,3 +93,21 @@ diagnosticButton.onclick=async()=>{
     status.textContent=`Saved ${filename}. Attach the locally saved file when reporting this parser failure. It contains sanitized public row data; cookies, JSON scripts and forms are excluded.`;
   }catch(error){show(error);}finally{diagnosticButton.disabled=false;importButton.disabled=false;}
 };
+
+const appLinkAddress=document.querySelector('#app-link-address'),appLinkCode=document.querySelector('#app-link-code'),appLinkConnect=document.querySelector('#app-link-connect'),appLinkDisconnect=document.querySelector('#app-link-disconnect'),appLinkStatus=document.querySelector('#app-link-status');
+function showAppLink(linked,base){
+  appLinkDisconnect.hidden=!linked;appLinkConnect.textContent=linked?'Link again':'Link this browser';
+  appLinkStatus.textContent=linked?`Linked to the Burrata app at ${base}.`:'Not linked.';
+  if(linked&&base)appLinkAddress.value=base.replace(/^http:\/\//,'');
+}
+appLinkConnect.onclick=async()=>{
+  appLinkConnect.disabled=true;appLinkStatus.textContent='Linking…';
+  try{
+    // Match patterns ignore the port, so this covers the app's loopback address only.
+    if(!await api.permissions.contains({origins:['http://127.0.0.1/*']})&&!await api.permissions.request({origins:['http://127.0.0.1/*']}))throw new Error('Access to 127.0.0.1 was declined, so the app cannot be reached.');
+    const r=await send({type:'linkApp',base:appLinkAddress.value,code:appLinkCode.value});
+    appLinkCode.value='';showAppLink(true,r.linkBase);status.textContent='Burrata app linked. Open a supported page and choose Import current page.';
+  }catch(error){appLinkStatus.textContent=error.message||String(error);}
+  finally{appLinkConnect.disabled=false;}
+};
+appLinkDisconnect.onclick=async()=>{try{await send({type:'unlinkApp'});showAppLink(false,'');}catch(error){appLinkStatus.textContent=error.message||String(error);}};
