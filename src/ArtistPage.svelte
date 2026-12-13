@@ -11,6 +11,8 @@
   import { biographyResolutionId, mergeBiographyEntities, resolveBiographyEntities } from "./lib/artist-biography-entities";
   import { groupRelationships, providerStatusChips, relationshipProviderName } from "./lib/artist-relationships";
   import { call } from "./lib/api";
+  import LibrarySourcePicker from "./LibrarySourcePicker.svelte";
+  import { libraryOriginLabel, normalizeLibraryTrackProviderFilter } from "./lib/library";
   import NoteCard from "./NoteCard.svelte";
   import AlbumNoteBadge from "./AlbumNoteBadge.svelte";
   import { NOTES_CHANGED_EVENT, notedTrackIds } from "./lib/notes";
@@ -72,6 +74,7 @@
     showSearchResultsButton = true,
     onScroll,
     localTracks,
+    libraryServers = { jellyfin: false, subsonic: false },
     onLoadLocalAssetsPage,
     searchArtists,
     getArtistProfile, prepareArtistProfileTopTracks,
@@ -358,6 +361,7 @@
   let localArtistMinDuration = $state("");
   let localArtistMaxDuration = $state("");
   let localArtistAvailability = $state<"all" | "on-device" | "not-on-device">("all");
+  let localArtistSource = $state("all");
   let localArtistLoading = $state(false);
   let localArtistError = $state("");
   let localArtistRequestGeneration = 0;
@@ -876,6 +880,7 @@
     const request: ArtistLocalAssetsPageRequest = {
       names: localArtistNames(), limit: 200, offset, query: localArtistQuery,
       sortField: localArtistSort, direction: localArtistDirection, availability: localArtistAvailability,
+      provider: normalizeLibraryTrackProviderFilter(localArtistSource),
       ...(minimum === null ? {} : { minDurationSeconds: minimum }),
       ...(maximum === null ? {} : { maxDurationSeconds: maximum }),
     };
@@ -2216,7 +2221,7 @@
       </div>
     {/if}
     <nav class="tabs section-switcher sticky-toolbar" aria-label="Artist sections">
-      {#each [["overview", "Overview"], ["releases", "Discography"], ["tracks", "Tracks"], ["collaborations", "Collaborations"], ["local", "Local"], ["history", "History"]] as item}
+      {#each [["overview", "Overview"], ["releases", "Discography"], ["tracks", "Tracks"], ["collaborations", "Collaborations"], ["local", "In library"], ["history", "History"]] as item}
         {#if !bandcampLabel || item[0] === "releases"}
           <button class:active={section === item[0]} aria-pressed={section === item[0]} onclick={() => void loadSection(item[0] as typeof section)}>{item[1]}</button>
         {/if}
@@ -2527,10 +2532,10 @@
     {:else if section === "history"}
       <ArtistHistory artistKey={selectedArtist ? `${selectedArtist.artist.provider}:${selectedArtist.artist.id}` : ""} refs={[...(selectedArtist ? [selectedArtist.artist] : []), ...supplementalArtists, ...linkedArtistRefs]} names={localArtistNames()} {showProviderCounts} onPlay={onPlayTrack} onDownload={onDownloadTrack} onFavorite={onFavoriteTrack} {onQueueTracks} onAddToPlaylist={onAddTrackToPlaylist} {onAddSelectedToPlaylist} onArtist={navigateTrackArtist} onAlbum={onTrackAlbum} onContext={onTrackContext} {playingTrack} {bufferingTrack} {playingTrackId} {bufferingTrackId} {paused} />
     {:else}
-      <p class="muted">Local recordings use exact artist-credit text after case and whitespace normalization. Same-name identities are not merged.</p>
       {#if onLoadLocalAssetsPage}
-        <div class="catalog-controls" aria-label="Local artist recordings controls">
-          <input aria-label="Filter local artist recordings" placeholder="Filter local tracks" bind:value={localArtistQuery} oninput={resetLocalArtistQuery} />
+        <div class="catalog-controls" aria-label="Artist tracks in your library controls">
+          <LibrarySourcePicker value={localArtistSource} servers={libraryServers} onchange={value => { localArtistSource = value; resetLocalArtistQuery(); }} />
+          <input aria-label="Filter local artist recordings" placeholder="Filter tracks" bind:value={localArtistQuery} oninput={resetLocalArtistQuery} />
           <select aria-label="Local artist track availability" bind:value={localArtistAvailability} onchange={resetLocalArtistQuery}><option value="all">All tracks</option><option value="on-device">On this device</option><option value="not-on-device">Not on this device</option></select>
           <label>Sort local tracks<select aria-label="Sort local artist tracks" bind:value={localArtistSort} onchange={resetLocalArtistQuery}>
             <option value="sourceOrder">Library order</option>
@@ -2548,15 +2553,13 @@
           <label>Direction<select aria-label="Local artist sort direction" bind:value={localArtistDirection} onchange={resetLocalArtistQuery}><option value="asc">Ascending</option><option value="desc">Descending</option></select></label>
           <TrackDurationFilter bind:minDuration={localArtistMinDuration} bind:maxDuration={localArtistMaxDuration} minLabel="Minimum local artist duration" maxLabel="Maximum local artist duration" onchange={resetLocalArtistQuery} />
         </div>
-        <p class="muted">{visibleLocalArtistTracks.length} of {localArtistTotal} exact artist-credit matches</p>
-        {#if localArtistError}<p class="notice error" role="alert">Local recordings are unavailable.</p>{/if}
-        {#if localArtistLoading}<p class="muted" role="status">Loading local artist recordings…</p>{/if}
-      {:else}
-        <p class="muted">Local matches use exact artist-credit text after case and whitespace normalization. Same-name identities are not merged.</p>
+        <p class="muted">{localArtistTotal} {localArtistTotal === 1 ? "track" : "tracks"}</p>
+        {#if localArtistError}<p class="notice error" role="alert">This artist's library tracks are unavailable.</p>{/if}
+        {#if localArtistLoading}<p class="muted" role="status">Loading this artist's tracks…</p>{/if}
       {/if}
-      <TrackList {showProviderCounts} showLibraryStatus presentation="playlist" tracks={visibleLocalArtistTracks} isCurrentRow={playingTrack ? (_, index) => visibleLocalArtistOccurrences[index]?.sourceIndex === currentLocalArtistIndex : undefined} selectionContext={`artist-local:${selectedArtist?.artist.provider}:${selectedArtist?.artist.id}:${onLoadLocalAssetsPage ? "paged" : "fallback"}`} selectionKeys={visibleLocalArtistOccurrences.map(row => String(row.sourceIndex))} selectionTracks={onLoadLocalAssetsPage ? localArtistTracks : localTracks} selectionTrackKeys={(onLoadLocalAssetsPage ? localArtistTracks : localTracks).map((_, index) => String(index))} listLabel="Local artist recordings" meta={track => track.localAvailability ?? "Library track"} onPlay={onPlayTrack} onDownload={onDownloadTrack} onFavorite={onFavoriteTrack} onNext={track => onQueueTracks?.([track], "next")} onQueue={track => onQueueTracks?.([track], "append")} onPlaylist={onAddTrackToPlaylist} {onAddSelectedToPlaylist} onQueueSelected={onQueueTracks ? items => onQueueTracks(items, "append") : undefined} onArtist={navigateTrackArtist} onAlbum={onTrackAlbum} onContext={onTrackContext} {playingTrack} {bufferingTrack} {playingTrackId} {bufferingTrackId} {paused} />
-      {#if onLoadLocalAssetsPage && localArtistTracks.length < localArtistTotal}<button class="secondary" use:autoPage={{key:`${selectedArtist?.artist.id}:${localArtistTracks.length}`,enabled:!localArtistLoading,onMore:()=>loadLocalArtistPage(true)}} disabled={localArtistLoading} onclick={() => void loadLocalArtistPage(true)}>Load more local recordings</button>{/if}
-      {#if !visibleLocalArtistTracks.length && !localArtistLoading}<p class="muted">No exact artist-credit matches in the local library.</p>{/if}
+      <TrackList {showProviderCounts} showLibraryStatus presentation="playlist" tracks={visibleLocalArtistTracks} isCurrentRow={playingTrack ? (_, index) => visibleLocalArtistOccurrences[index]?.sourceIndex === currentLocalArtistIndex : undefined} selectionContext={`artist-local:${selectedArtist?.artist.provider}:${selectedArtist?.artist.id}:${onLoadLocalAssetsPage ? "paged" : "fallback"}`} selectionKeys={visibleLocalArtistOccurrences.map(row => String(row.sourceIndex))} selectionTracks={onLoadLocalAssetsPage ? localArtistTracks : localTracks} selectionTrackKeys={(onLoadLocalAssetsPage ? localArtistTracks : localTracks).map((_, index) => String(index))} listLabel="Local artist recordings" meta={track => libraryOriginLabel(track.provider)} onPlay={onPlayTrack} onDownload={onDownloadTrack} onFavorite={onFavoriteTrack} onNext={track => onQueueTracks?.([track], "next")} onQueue={track => onQueueTracks?.([track], "append")} onPlaylist={onAddTrackToPlaylist} {onAddSelectedToPlaylist} onQueueSelected={onQueueTracks ? items => onQueueTracks(items, "append") : undefined} onArtist={navigateTrackArtist} onAlbum={onTrackAlbum} onContext={onTrackContext} {playingTrack} {bufferingTrack} {playingTrackId} {bufferingTrackId} {paused} />
+      {#if onLoadLocalAssetsPage && localArtistTracks.length < localArtistTotal}<button class="secondary" use:autoPage={{key:`${selectedArtist?.artist.id}:${localArtistTracks.length}`,enabled:!localArtistLoading,onMore:()=>loadLocalArtistPage(true)}} disabled={localArtistLoading} onclick={() => void loadLocalArtistPage(true)}>Load more tracks</button>{/if}
+      {#if !visibleLocalArtistTracks.length && !localArtistLoading}<p class="muted">None of this artist's tracks are in your library yet.</p>{/if}
     {/if}
   {/if}
 

@@ -14,6 +14,8 @@
     { value: "artist", label: "Artists" },
     { value: "playlist", label: "Playlists" },
     { value: "playlist_entry", label: "Playlist entries" },
+    { value: "work", label: "Works" },
+    { value: "work_recording", label: "Work recordings" },
   ];
   const pageSize = 50;
   let items = $state<Note[]>([]);
@@ -100,7 +102,7 @@
   header{display:flex;align-items:baseline;gap:.6rem;min-width:0;margin-bottom:.2rem;font-size:13px}
   header strong{min-width:0;flex:1 1 auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .kind{flex:none;padding:0 6px;border:1px solid var(--line);border-radius:999px;font-size:11px;color:var(--muted)}
-  .kind-track{color:#e0a030}.kind-playlist_entry{color:#4a90e2}.kind-album{color:#3fb8a8}.kind-artist{color:#c77dd6}
+  .kind-track{color:#e0a030}.kind-playlist_entry{color:#4a90e2}.kind-album{color:#3fb8a8}.kind-artist{color:#c77dd6}.kind-work,.kind-work_recording{color:#d6a05a}
   .actions{display:flex;gap:.25rem;flex:none}
   .actions button{padding:0 6px;border:0;background:transparent;color:var(--accent);font-size:12px;cursor:pointer}
   .actions .danger{color:var(--danger,#e79a93)}

@@ -306,6 +306,8 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import TrackMenu from "./TrackMenu.svelte";
   import ActionMenu from "./ActionMenu.svelte";
   import PlaylistMenu from "./PlaylistMenu.svelte";
+  import AccountPlaylistSidebar from "./AccountPlaylistSidebar.svelte";
+  import ListFilter from "./ListFilter.svelte";
   import PlaylistMirrorSettings from "./PlaylistMirrorSettings.svelte";
   let radioActions=$state<{station:RadioStation;anchor:{x:number;y:number}}|null>(null);
   let showReleaseSetup=$state(false);
@@ -3306,6 +3308,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         names: request.names.slice(0, 200), limit: Math.min(200, Math.max(1, request.limit)), offset: Math.max(0, request.offset),
         query: request.query, sortField: request.sortField, direction: request.direction,
         minDurationSeconds: request.minDurationSeconds, maxDurationSeconds: request.maxDurationSeconds, availability: request.availability,
+        scope: "library", provider: request.provider,
       });
       return { ...page, items: page.items.map(asset => asset.track) };
     } catch (failure) {
@@ -10228,7 +10231,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     onScroll: (position: number) => artistScroll = position,
     onSectionChange: (section: string) => { if (artistSection !== section) { rememberRoute(); if (!restoringRoute) restoreArtistScroll(0); } artistSection = section as typeof artistSection; },
     onArtistSelected: (artist: ArtistRef | null, name?: string, recordRoute = true) => { if (activeArtistRef?.id === artist?.id && activeArtistRef?.provider === artist?.provider) { if (name && !activeArtistName) activeArtistName = name; return; } if (recordRoute) rememberRoute(); if (!restoringRoute) restoreArtistScroll(0); activeArtistRef = artist; linkedArtistRefs = []; activeArtistName = name ?? ""; },
-    localTracks: [], onLoadLocalAssetsPage: getArtistLocalAssetsPage,
+    localTracks: [], libraryServers, onLoadLocalAssetsPage: getArtistLocalAssetsPage,
     searchArtists, getArtistProfile: getArtistPageProfile, prepareArtistProfileTopTracks, getArtistReleases, getReleaseEditions, getReleaseTracks, getArtistTracks, getArtistTopTracks,
     onCancelBandcampReads: () => bandcampArtistReads.cancelAll(),
     albumPlaybackSourceOrder: [
@@ -10384,6 +10387,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   import { WEB_CLIENT } from "./lib/server-version";
   import { defaults, readSection, readTabs, savePreference, sectionIds, sectionKey, sections, tabKey, type PhoneTab, type Section } from "./lib/phone-navigation";
   type PhoneTabId = "library" | "search" | "settings";
+  let phonePlaylistFilter = $state("");
   let phoneSheetMode = $state<"more" | "playlists">("playlists");
   let lastPhoneTab = $state<PhoneTabId>("library");
   let phoneTabs = $state<PhoneTab[]>(defaults);
@@ -10962,12 +10966,34 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     {/if}
     {#if autotagReviewId && currentTagJob && currentTagAsset}<section class="autotag-page"><button onclick={()=>{autotagReviewId=null;autotagReviewAsset=null;}}>← Back</button><AutotagReview job={currentTagJob} asset={currentTagAsset} onReview={(assetId,providerId)=>call<AutotagJob>("review_autotag_candidate",{assetId,providerId})} onApply={async(assetId,fieldKeys)=>{await call("apply_autotag_review",{assetId,fieldKeys});autotagReviewAsset=await call<LocalAsset|null>("get_asset_by_id",{assetId});await loadAutotagState();}} onApplyRecognition={async(assetId,fieldKeys)=>{await call("apply_recognition_review",{assetId,fieldKeys});autotagReviewAsset=await call<LocalAsset|null>("get_asset_by_id",{assetId});await loadAutotagState();}} onRepairSource={desktop()?recoverDownloadSourceTags:undefined} onRetry={async(assetId)=>{await call("retry_autotag",{assetId});await loadAutotagState();}} /></section>
     {:else if phone && phoneRoot === "playlists"}
-      <section class="phone-page-list" aria-label="Playlists">
-        <button class="new-playlist-row" onclick={() => void createNewPlaylist()}>＋ New playlist</button>
-        <button onclick={() => { phoneSheetMode = "playlists"; phoneMoreOpen = true; }}>Manage playlists and sources ▸</button>
-        <button onclick={() => void openPlaylist("favorites")}>♥ {sidebarLayout.names?.favorites ?? "Liked Songs"}</button>
-        {#each namedCollections.filter(item => item.id !== DOWNLOADS_PLAYLIST_ID && item.id !== playlistPreferences.favoritesPlaylistId) as item (item.id)}
-          <button onclick={() => void openPlaylist(item.id)}><span>{item.name}</span><small>{item.trackCount}</small></button>
+      {@const needle = phonePlaylistFilter.trim().toLowerCase()}
+      {@const shows = (name: string) => !needle || name.toLowerCase().includes(needle)}
+      {@const ownCollections = namedCollections.filter(item => item.id !== DOWNLOADS_PLAYLIST_ID && item.id !== playlistPreferences.favoritesPlaylistId && shows(item.name))}
+      {@const importedIds = new Set(browserImports.map(item => item.collectionId))}
+      {@const importedGroups = [...new Set(browserImports.map(item => item.provider))].map(provider => ({ provider, items: browserImports.filter(item => item.provider === provider) }))}
+      {@const accountSources = (["spotify", "youtube"] as const).filter(source => sidebarLayout.showAccountPlaylists?.[source])}
+      {#snippet playlistRow(id: string, title: string, count: number | null, glyph = "")}
+        <div class="phone-playlist-row">
+          <button type="button" class="phone-playlist-open" onclick={() => void openPlaylist(id)}><span>{glyph}{title}</span>{#if count !== null}<small>{count}</small>{/if}</button>
+          <button type="button" class="phone-playlist-more" aria-label={`More actions for ${title}`} aria-haspopup="dialog" onclick={event => { const collection = namedCollections.find(item => item.id === id) ?? { id, name: title, trackCount: 0 }; const box = event.currentTarget.getBoundingClientRect(); playlistActions = { collection, anchor: { x: box.right, y: box.bottom } }; }}>⋯</button>
+        </div>
+      {/snippet}
+      <section class="phone-page-list phone-playlists-page" aria-label="Playlists">
+        <header class="phone-playlists-header"><ListFilter compact bind:value={phonePlaylistFilter} label="Filter playlists" placeholder="Filter playlists…" /><button type="button" class="new-playlist-row" aria-label="New playlist" title="New playlist" onclick={() => void createNewPlaylist()}>＋</button></header>
+        {#if shows(sidebarLayout.names?.favorites ?? "Liked Songs")}{@render playlistRow("favorites", sidebarLayout.names?.favorites ?? "Liked Songs", null, "♥ ")}{/if}
+        {#if shows(sidebarLayout.names?.history ?? "History")}{@render playlistRow("history", sidebarLayout.names?.history ?? "History", null)}{/if}
+        {#each ownCollections.filter(item => !importedIds.has(item.id)) as item (item.id)}{@render playlistRow(item.id, item.name, item.trackCount)}{/each}
+        {#each importedGroups as group (group.provider)}
+          <details class="phone-source-group" open>
+            <summary>{group.provider}<small>{group.items.length}</small></summary>
+            {#each group.items.filter(item => shows(item.title)) as imported (imported.id)}{@render playlistRow(imported.collectionId, imported.title, namedCollections.find(item => item.id === imported.collectionId)?.trackCount ?? 0)}{/each}
+          </details>
+        {/each}
+        {#each accountSources as source (source)}
+          <details class="phone-source-group" open>
+            <summary>{source === "spotify" ? "Spotify account" : "YouTube account"}</summary>
+            <AccountPlaylistSidebar provider={source} enabled={true} {call} importedUrls={browserImports.map(item => item.sourceUrl)} onOpen={url => void openRemotePlaylist(source, url)} />
+          </details>
         {/each}
       </section>
     {:else if phone && phoneRoot === "radio"}
