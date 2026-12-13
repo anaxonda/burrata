@@ -424,6 +424,14 @@
       "reason": "",
       "status": "supported"
     },
+    "get_cached_stream_analysis": {
+      "reason": "",
+      "status": "supported"
+    },
+    "get_cached_stream_media_analysis": {
+      "reason": "",
+      "status": "supported"
+    },
     "get_cached_track_album": {
       "reason": "",
       "status": "supported"
@@ -1613,6 +1621,10 @@
       "status": "supported"
     },
     "start_slskd_search": {
+      "reason": "",
+      "status": "supported"
+    },
+    "start_stream_media_analysis": {
       "reason": "",
       "status": "supported"
     },
