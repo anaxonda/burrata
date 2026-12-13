@@ -684,7 +684,8 @@ async fn the_scan_gets_the_lidarr_path_and_a_foreign_album_is_staged_then_cleane
     let post = seen.iter().find(|s| s.method == "POST").unwrap();
     let path = post.body["path"].as_str().unwrap();
     assert!(
-        path.starts_with("/media/downloads/burrata/burrata-handoff-") && path.ends_with("/Alb")
+        path.starts_with("/media/downloads/burrata/burrata-handoff-")
+            && path.ends_with("/Art - Alb")
     );
     // Copy mode: originals stay; our hand-over copy is gone.
     assert!(library.join("01.flac").exists());

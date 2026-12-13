@@ -718,10 +718,7 @@ impl Manifest {
         if let Some(prior) = self.scan.take() {
             self.interrupted_staging.push(prior);
         }
-        let scan = private.join(
-            dir.file_name()
-                .unwrap_or_else(|| std::ffi::OsStr::new("album")),
-        );
+        let scan = private.join(scan_folder_name(&dir, self.event.album.artist.as_deref()));
         for f in &mut self.files {
             f.staged = Some(
                 scan.join(
@@ -893,6 +890,31 @@ impl Manifest {
             }
         }
         clean && !root.try_exists().unwrap_or(true)
+    }
+}
+
+/// The folder name Lidarr scans. Lidarr identifies the artist from the folder
+/// name first ("Unknown Artist" otherwise), so it is "Artist - Album": the
+/// artist from the download's metadata, else the parent (artist) folder.
+fn scan_folder_name(dir: &Path, artist: Option<&str>) -> String {
+    let album = dir
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "album".into());
+    let artist = artist
+        .map(str::to_owned)
+        .or_else(|| {
+            dir.parent()
+                .and_then(Path::file_name)
+                .map(|n| n.to_string_lossy().into_owned())
+        })
+        .unwrap_or_default();
+    let artist = artist.replace(['/', '\\', '\0'], "-");
+    let artist = artist.trim();
+    if artist.is_empty() || album.to_lowercase().starts_with(&artist.to_lowercase()) {
+        album
+    } else {
+        format!("{artist} - {album}")
     }
 }
 
@@ -1114,6 +1136,27 @@ fn common_dir(paths: &[PathBuf]) -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_scan_folder_names_the_artist_for_lidarr() {
+        use std::path::Path;
+        let dir = Path::new("/music/Rita Payés/In New York (2019)");
+        assert_eq!(
+            super::scan_folder_name(dir, Some("Rita Payés")),
+            "Rita Payés - In New York (2019)"
+        );
+        // Without metadata the artist folder above the album is used.
+        assert_eq!(
+            super::scan_folder_name(dir, None),
+            "Rita Payés - In New York (2019)"
+        );
+        // A name that already starts with the artist is kept.
+        assert_eq!(
+            super::scan_folder_name(Path::new("/m/Rita Payés - In New York"), Some("Rita Payés")),
+            "Rita Payés - In New York"
+        );
+        assert_eq!(super::scan_folder_name(Path::new("album"), None), "album");
+    }
+
     use super::*;
 
     #[cfg(unix)]
