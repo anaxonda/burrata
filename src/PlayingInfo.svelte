@@ -1,5 +1,7 @@
 <script lang="ts">
   import HeartIcon from "./HeartIcon.svelte";
+  import VideoDescriptionText from "./VideoDescriptionText.svelte";
+  import { existingYoutubeDescription, validYoutubeDescriptionId } from "./lib/youtube-description";
   import { getContext } from "svelte";
   import { SOURCE_OPENER, type SourceOpener } from "./lib/source-opening";
   import { liveBpmLabel } from "./lib/live-bpm";
@@ -554,6 +556,10 @@ import { trackSource } from "./lib/source-link";
         <div><dt>Audio source</dt><dd>Monochrome · {candidate.formats[0].extension.toUpperCase()}{candidate.formats[0].lossless ? " (lossless)" : ""}</dd></div>
       {/if}
     </dl>
+
+    {#if track.provider === "youtube" && validYoutubeDescriptionId(track.providerId) && existingYoutubeDescription(track.provenance)}
+      <details class="video-description-info"><summary>Video description</summary><VideoDescriptionText text={existingYoutubeDescription(track.provenance) ?? ""} /></details>
+    {/if}
 
     {#if sourceCopyStatus}<p class="source-copy-status" role="status">{sourceCopyStatus}</p>{/if}
     {#if sourceOpenError}<p role="status">{sourceOpenError}</p>{/if}

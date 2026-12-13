@@ -13,6 +13,43 @@ const track: Track = { id: "t1", provider: "library", providerId: "t1", sourceUr
 let destroy: (() => void) | undefined;
 afterEach(() => { webDevice.detach(); destroy?.(); destroy = undefined; document.body.innerHTML = ""; vi.restoreAllMocks(); });
 
+describe("TrackMenu video description", () => {
+  const video: Track = { ...track, id: "yt1", provider: "youtube", providerId: "FixtureA_01", title: "Video song", localPath: undefined, provenance: { youtubeDescription: "Credits\nhttps://example.test/credits <img src=x>" } };
+  const labels = () => [...document.querySelectorAll<HTMLButtonElement>(".track-menu button")].map(button => button.textContent?.trim());
+  function open(props: Record<string, unknown>) {
+    globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver;
+    Object.defineProperty(HTMLDialogElement.prototype, "showModal", { configurable: true, value: function (this: HTMLDialogElement) { this.setAttribute("open", ""); } });
+    const instance = mount(TrackMenu, { target: document.body, props: { onClose: vi.fn(), ...props } as never });
+    destroy = () => unmount(instance);
+  }
+
+  it("offers Video description only when the video has one, and shows it literally with safe links", async () => {
+    open({ track: video });
+    await tick();
+    const item = [...document.querySelectorAll<HTMLButtonElement>(".track-menu button")].find(b => b.textContent?.includes("Video description"))!;
+    expect(item).toBeTruthy();
+    item.click(); await tick();
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"][aria-label="Video description for Video song"]')!;
+    expect(dialog.querySelector("p")?.textContent).toBe("Credits\nhttps://example.test/credits <img src=x>");
+    expect(dialog.querySelector("img")).toBeNull();
+    expect(dialog.querySelector("a")?.href).toBe("https://example.test/credits");
+  });
+
+  it("does not offer it without a description, for other providers, or in queue-only menus", async () => {
+    open({ track: { ...video, provenance: {} } });
+    await tick();
+    expect(labels()).not.toContain("Video description");
+    destroy?.(); document.body.innerHTML = "";
+    open({ track: { ...video, provider: "library" } });
+    await tick();
+    expect(labels()).not.toContain("Video description");
+    destroy?.(); document.body.innerHTML = "";
+    open({ track: video, queueOnly: true });
+    await tick();
+    expect(labels()).not.toContain("Video description");
+  });
+});
+
 describe("TrackMenu", () => {
   it("offers Download to this device only in the browser/remote client, and downloads that track", async () => {
     globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver;

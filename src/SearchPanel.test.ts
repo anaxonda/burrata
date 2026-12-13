@@ -1451,16 +1451,15 @@ describe("SearchPanel", () => {
     expect(target.querySelector(".compact-track .source-count")?.textContent ?? null).toBe(showProviderCounts ? "42 views" : null);
   });
 
-  it("shows an accessible, dismissible description popover only for results with text", async () => {
+  it("keeps result rows uniform: no per-row description button, even for videos that have text", async () => {
     const videoId = "FixtureA_01";
     const track = { id: "youtube:" + videoId, provider: "youtube", providerId: videoId,
       title: "Synthetic video", artist: "Fixture", favorite: false, provenance: {} };
-    const literal = "<img src=x onerror=decoy()>\nSecond line https://example.test/credits";
     const target = render({
       initialSources: ["youtube"],
       availableSources: [{ id: "youtube", name: "YouTube", enabled: true, kinds: ["video"] }],
       searchSource: async () => ({ sourceId: "youtube", complete: true, results: [
-        { id: "exact", kind: "video", sourceId: "youtube", title: track.title, track, data: { description: literal } },
+        { id: "exact", kind: "video", sourceId: "youtube", title: track.title, track, data: { description: "Second line https://example.test/credits" } },
         { id: "no-description", kind: "video", sourceId: "youtube", title: "Without description",
           track: { ...track, id: "other", providerId: "FixtureB_02", title: "Without description" },
           data: { description: "  " } },
@@ -1473,38 +1472,11 @@ describe("SearchPanel", () => {
       .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
     await settle();
 
-    const label = `Video description for ${track.title}`;
-    const action = target.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!;
-    const dialog = () => target.querySelector<HTMLElement>(`[role="dialog"][aria-label="${label}"]`);
-    expect(target.querySelectorAll('button[aria-label^="Video description for"]')).toHaveLength(1);
-    expect(target.querySelector('summary[aria-label^="Video description for"]')).toBeNull();
-    expect(action.closest(".row-actions")).not.toBeNull();
-    expect(action.type).toBe("button");
-    expect(action.title).toBe("Video description");
-    expect(action.getAttribute("aria-expanded")).toBe("false");
-    expect(dialog()).toBeNull();
-
-    action.focus();
-    action.click(); // Native button activation shared by click, Enter and Space.
-    await settle();
-    expect(action.getAttribute("aria-expanded")).toBe("true");
-    expect(action.getAttribute("aria-controls")).toBe(dialog()?.id);
-    expect(document.activeElement).toBe(dialog());
-    expect(dialog()?.querySelector("p")?.textContent).toBe(literal);
-    expect(dialog()?.querySelector("img")).toBeNull();
-    expect(dialog()?.querySelector("a")?.href).toBe("https://example.test/credits");
-
-    dialog()!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
-    await settle();
-    expect(dialog()).toBeNull();
-    expect(action.getAttribute("aria-expanded")).toBe("false");
-    expect(document.activeElement).toBe(action);
-
-    action.click();
-    await settle();
-    query.dispatchEvent(new Event("pointerdown", { bubbles: true }));
-    await settle();
-    expect(dialog()).toBeNull();
+    expect(target.querySelectorAll(".row-actions").length).toBeGreaterThan(1);
+    expect(target.querySelector('button[aria-label^="Video description for"]')).toBeNull();
+    expect(target.querySelector(".video-description-toggle")).toBeNull();
+    const shapes = [...target.querySelectorAll(".row-actions")].map(row => [...row.querySelectorAll("button")].map(b => b.getAttribute("aria-label")?.replace(/ .*/, "")).join(","));
+    expect(new Set(shapes).size).toBe(1);
     expect(apiCall.mock.calls.some(([command]) => command === "load_youtube_video_description")).toBe(false);
   });
 

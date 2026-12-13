@@ -179,7 +179,7 @@
   .waveform-elapsed-rail{position:absolute;left:0;bottom:1.75%;width:100%;height:2.5%;transform-origin:left center;border-radius:999px;background:var(--accent,#71bda2);pointer-events:none}
   .waveform rect{fill:var(--accent,#71bda2);stroke:var(--text,#eef5f0);stroke-opacity:.2;stroke-width:.28;opacity:1}
   .waveform-seek.empty .waveform rect{display:none}
-  .waveform-range{position:relative;grid-area:1 / 1;box-sizing:border-box;min-width:0;min-height:0;width:100%;height:2rem;margin:0;padding:0;border:0;appearance:none;-webkit-appearance:none;background:transparent;cursor:pointer}
+  .waveform-range{touch-action:none;position:relative;grid-area:1 / 1;box-sizing:border-box;min-width:0;min-height:0;width:100%;height:2rem;margin:0;padding:0;border:0;appearance:none;-webkit-appearance:none;background:transparent;cursor:pointer}
   .waveform-range:disabled{cursor:default;opacity:.55}
   .waveform-range:focus-visible{outline:2px solid var(--accent,#71bda2);outline-offset:-2px;border-radius:5px}
   .waveform-range::-webkit-slider-runnable-track{height:2rem;background:transparent}

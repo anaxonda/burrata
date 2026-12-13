@@ -3,8 +3,8 @@
   import { errorText, partyTool, type PartyHostState } from "./lib/party";
     import ShareQrView from "./ShareQrView.svelte";
 
-  /** The Party subsection of Settings → Share on network: start, guest QR and link, show on a screen, end. Guest limits live under Advanced. Same on every platform. */
-  let { running, intervalMs = 4000, busy = false, party = $bindable(null) }: { running: boolean; intervalMs?: number; busy?: boolean; party?: PartyHostState | null } = $props();
+  /** The Party subsection of Settings → Devices and Sharing: start, guest QR and link, show on a screen, end. Guest limits live under Advanced. Same on every platform. */
+  let { running, intervalMs = 4000, busy = false, party = $bindable(null), ensureSharing }: { running: boolean; intervalMs?: number; busy?: boolean; party?: PartyHostState | null; ensureSharing?: () => Promise<boolean> } = $props();
 
   let error = $state("");
   let qr = $state(false);
@@ -22,7 +22,11 @@
 
   async function start(): Promise<void> {
     error = "";
-    try { await partyTool("party_start"); await refresh(); qr = true; }
+    try {
+      // Starting a party turns sharing on first.
+      if (!running && ensureSharing && !(await ensureSharing())) return;
+      await partyTool("party_start"); await refresh(); qr = true;
+    }
     catch (failure) { error = errorText(failure, "Could not start the party."); }
   }
   async function end(): Promise<void> {
@@ -32,20 +36,21 @@
   }
 </script>
 
-{#if running && canHost}
+{#if (running || ensureSharing) && canHost}
   <div class="party-section" data-testid="party-section">
     <div class="setting-row">
       <span>Party</span>
       {#if party?.active}
         <span class="party-actions">
           <button type="button" data-testid="party-qr" onclick={() => (qr = true)}>Guest QR &amp; link</button>
-          <button type="button" data-testid="party-kiosk" onclick={() => window.dispatchEvent(new CustomEvent("burrata:open-kiosk"))}>Show on a screen</button>
+          <button type="button" data-testid="party-kiosk" onclick={() => window.dispatchEvent(new CustomEvent("burrata:open-kiosk"))}>Show party screen (QR + now playing for a TV)</button>
           <button type="button" class="party-end" data-testid="party-end" disabled={busy} onclick={() => void end()}>End party</button>
         </span>
       {:else}
         <button type="button" data-testid="party-start" disabled={busy} onclick={() => void start()}>Start party</button>
       {/if}
     </div>
+    <p class="settings-group-hint">Start a party to let guests add songs from their phones. The party screen is a full-screen page with the join QR and what is playing, for a TV or tablet.</p>
     {#if error}<p class="settings-error" role="alert">{error}</p>{/if}
   </div>
 {/if}

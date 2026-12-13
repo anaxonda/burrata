@@ -1760,6 +1760,10 @@
       "reason": "",
       "status": "supported"
     },
+    "update_paired_device": {
+      "reason": "",
+      "status": "supported"
+    },
     "update_settings": {
       "reason": "",
       "status": "supported"

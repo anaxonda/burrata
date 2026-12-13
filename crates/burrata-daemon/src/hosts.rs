@@ -102,7 +102,17 @@ impl PlaybackSourcesHost for HeadlessSourcesHost {
     fn background_source_preparation_paused(&self, _: &Store) -> bool {
         false
     }
-    fn record_failure(&self, _: &str, _: &str, _: &str, _: FailureCategory, _: &str) {}
+    fn record_failure(
+        &self,
+        track_id: &str,
+        title: &str,
+        operation_id: &str,
+        category: FailureCategory,
+        reason: &str,
+    ) {
+        // The same bounded persistent log the desktop keeps, behind `list_recent_failures`.
+        burrata_engine::failure_log::record(track_id, title, operation_id, category, reason);
+    }
     fn media_server(
         &self,
         _: &AcquisitionManager,

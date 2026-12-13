@@ -369,7 +369,19 @@ async fn run(ctx: &ServiceCtx, name: &str, a: Value) -> Result<Value, CommandErr
         }
         "discover_pairing_host" => {
             let code = str_arg(&a, "code", 64)?;
-            ui_gaps::discover_pairing_host(&code).await.map_err(failed)
+            let hosts: Vec<String> = a
+                .get("hosts")
+                .and_then(Value::as_array)
+                .map(|list| {
+                    list.iter()
+                        .filter_map(|h| h.as_str().map(str::to_owned))
+                        .take(8)
+                        .collect()
+                })
+                .unwrap_or_default();
+            ui_gaps::discover_pairing_host(&code, &hosts)
+                .await
+                .map_err(failed)
         }
         "get_radio_history_setting" => {
             let store = ctx.store.clone();

@@ -12,10 +12,10 @@
 </script>
 
 {#if expanded}
-  <span class="list-filter">
+  <div class="list-filter">
     <input bind:this={input} type="search" bind:value {placeholder} aria-label={label} onkeydown={event => { if (event.key === "Escape") clear(); }} />
     {#if compact}<button type="button" class="list-filter-close" aria-label={`Clear ${label.toLowerCase()}`} onclick={clear}>×</button>{/if}
-  </span>
+  </div>
 {:else}
   <button type="button" class="list-filter-toggle" aria-label={label} aria-expanded="false" title={label} onclick={show}>⌕</button>
 {/if}

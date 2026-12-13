@@ -461,8 +461,11 @@ pub async fn remote_probe_fingerprint(address: String) -> Result<String, String>
 /// its address and the certificate fingerprint to pin (see
 /// `burrata_remote::discover`). The caller then pairs with `remote_pair`.
 #[tauri::command]
-pub async fn discover_pairing_host(code: String) -> Result<Value, String> {
-    burrata_service::ui_gaps::discover_pairing_host(&code).await
+pub async fn discover_pairing_host(
+    code: String,
+    hosts: Option<Vec<String>>,
+) -> Result<Value, String> {
+    burrata_service::ui_gaps::discover_pairing_host(&code, &hosts.unwrap_or_default()).await
 }
 
 #[tauri::command]

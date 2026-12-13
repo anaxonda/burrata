@@ -230,11 +230,8 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import { DOWNLOAD_SOURCES, downloadLink, linkCall, preferredDestination, preferredSource as preferredLinkedSource, rememberDestination, rememberSource, type Destination, type DownloadSourceChoice } from "./lib/download-link.svelte";
   import DownloadWhereSource from "./DownloadWhereSource.svelte";
   import LinkedMatchPicker from "./LinkedMatchPicker.svelte";
-  import RemoteServerSettings from "./RemoteServerSettings.svelte";
-  import NetworkShareSettings from "./NetworkShareSettings.svelte";
-  import DeviceSyncSettings from "./DeviceSyncSettings.svelte";
-  import AndroidRemoteConnect from "./AndroidRemoteConnect.svelte";
-  import { inAndroidApp, remoteConnectAvailable } from "./lib/android-app";
+  import DevicesAndSharing from "./DevicesAndSharing.svelte";
+  import { inAndroidApp } from "./lib/android-app";
   import SettingsIcon from "./SettingsIcon.svelte";
   import { FAILED_NOTICE_MS, loadSeenFailures, saveSeenFailures, unseenFailures } from "./lib/failed-download-notice";
   import { requestBatteryExemptionIfNeeded } from "./lib/android-folder";
@@ -314,6 +311,8 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import PlaylistMenu from "./PlaylistMenu.svelte";
   import AccountPlaylistSidebar from "./AccountPlaylistSidebar.svelte";
   import ListFilter from "./ListFilter.svelte";
+  import { matchesListFilter } from "./lib/list-filter";
+  let phoneRadioFilter = $state("");
   import PlaylistMirrorSettings from "./PlaylistMirrorSettings.svelte";
   let radioActions=$state<{station:RadioStation;anchor:{x:number;y:number}}|null>(null);
   let showReleaseSetup=$state(false);
@@ -1019,6 +1018,11 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     };
   });
   let settingsCategory = $state<SettingsCategory>("general");
+  /** Phone Settings: the Tab bar editor is its own page, opened from a row. */
+  let phoneTabPage = $state(false);
+  /** Another device's sections and names arrive through sync: read them again whenever the playlists page opens. */
+  $effect(() => { if (phone && phoneRoot === "playlists") void call<typeof sidebarLayout>("get_sidebar_layout").then(layout => { if (layout?.sections && layout?.assignments) sidebarLayout = layout; }).catch(() => {}); });
+  $effect(() => { if (view !== "settings" || settingsCategory !== "general") phoneTabPage = false; });
   let connectionsVisited = $state(false);
   let subsonicStatus = $state<SubsonicStatus | null>(null);
   let jellyfinStatus = $state<SubsonicStatus | null>(null);
@@ -10430,8 +10434,17 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   });
   // ---- Phone layout (single breakpoint, see phone-layout.css) -----------------
   $effect(() => { const failure = webDevice.error; if (failure) { error = failure; untrack(() => { webDevice.error = ""; }); } });
+  /** The station's own page (Library → Radio). Used wherever the station name is what is shown. */
+  function openPlayingRadioStation() {
+    const station = playingRadioStation;
+    if (!station) return;
+    if (phone) closePhonePlayer(); else showFullNowPlaying = false;
+    openRadioStation(station);
+  }
   function openPlayingArtist() {
     if (!playingTrack) return;
+    // A live station without an identified song: the "artist" shown is the station, not a musician.
+    if (liveRadioPlayback && playingRadioStation && !currentRadioSong?.artist) { openPlayingRadioStation(); return; }
     const track = showSetTitleChoice && playbackDisplay.title === "full" ? playingTrack : expandedPlayingTrack ?? playingTrack;
     const displayArtist = showSetTitleChoice ? playerDisplayText.artist : track.artist;
     const unbound = displayArtist !== track.artist || activeRecordingMatch?.assessment.relationship === "alternative";
@@ -10577,13 +10590,13 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   async function phoneSettings(category: SettingsCategory = "general", target?: string) {
     await phoneOpen("settings", async () => { await navigate("settings"); await openSettingsCategory(category, target); });
   }
-  /** The one place sharing and parties are controlled: Settings → Share on network. */
+  /** The one place sharing and parties are controlled: Settings → Devices and Sharing. */
   function openShareSettings() {
     if (showFullNowPlaying) closePhonePlayer();
     if (capabilities().tauri || inAndroidApp()) {
-      if (phone) void phoneSettings("general", "network-share-toggle");
-      else void navigate("settings").then(() => openSettingsCategory("general", "network-share-toggle"));
-    } else setNotice("Enable Share on network in Burrata on the host to share or start a party.");
+      if (phone) void phoneSettings("connections", "devices-sharing-title");
+      else void navigate("settings").then(() => openSettingsCategory("connections", "devices-sharing-title"));
+    } else setNotice("Turn on Visible on your network in Burrata on the host to share or start a party.");
   }
   const phoneSharing = (_startParty = false) => openShareSettings();
   async function openPin(id: string) {
@@ -10905,9 +10918,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       {:else if playlistHeroVisible && !phone}<h1 class="playlist-heading-label">{pageHeading}</h1>
       {:else}<div><div class="eyebrow">DISCOVER · AUDITION · COLLECT</div><h1>{phone && phonePage && !showQueue ? phonePage.label : pageHeading}</h1></div>
       <div class="header-actions">
-        {#if capabilities().tauri || (capabilities().web && !capabilities().guest)}<ShareIndicator onMode={mode => sharing = mode} onOpen={openShareSettings} />
-        {/if}
-        {#if phoneHomeShown}<button aria-label="Library settings" onclick={() => void phoneSettings()}><SettingsIcon size={22} /></button>{/if}
+                {#if phoneHomeShown}<button aria-label="Library settings" onclick={() => void phoneSettings()}><SettingsIcon size={22} /></button>{/if}
         {#if kioskOpen && (capabilities().tauri || (capabilities().web && !capabilities().guest))}<PartyKiosk onclose={closeKiosk} />{/if}
         {#if busy}<span class="busy">Working…</span>{/if}{#if !phone && view !== "directory-browser" && view !== "artist" && view !== "settings" && !searchRelease && !phoneHomeShown}<button
           class="header-new-playlist" aria-label="New playlist" title="New playlist"
@@ -10936,6 +10947,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       </div>
       {/if}
       {#if phone && trackTools && !showQueue && !phoneHomeShown}
+        <button type="button" class="phone-search-open" aria-label="Filter tracks" title="Filter tracks" onclick={() => { phoneToolsOpen = true; setTimeout(() => trackTools?.querySelector<HTMLInputElement>("input[type=search]")?.focus(), 60); }}><MenuIcon name="search" /></button>
         <button type="button" class="phone-tools-open" aria-label="Sort and filter" aria-expanded={phoneToolsOpen} onclick={() => phoneToolsOpen = !phoneToolsOpen}><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M4 7h16M7 12h10M10 17h4" /></svg></button>
       {/if}
       {#if phone && phonePage && !showQueue && !phoneHomeShown && view !== "directory-browser" && view !== "artist"}
@@ -11078,8 +11090,9 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       </section>
     {:else if phone && phoneRoot === "radio"}
       <section class="phone-page-list" aria-label="Radio stations">
+        <ListFilter bind:value={phoneRadioFilter} label="Filter stations" placeholder="Filter stations…" />
         <button onclick={() => showAddRadio = true}>＋ Add station</button>
-        {#each radioStations as station (station.id)}
+        {#each radioStations.filter(station => matchesListFilter(phoneRadioFilter, station.name, radioSecondary(station), station.country)) as station (station.id)}
           <PhoneListRow title={station.name} subtitle={radioSecondary(station)} active={playingRadioStationId === station.id} onclick={() => selectRadioStation(station)}>
             {#snippet art()}<StationLogo stationId={station.id} favicon={station.faviconUrl} />{/snippet}
           </PhoneListRow>
@@ -11091,12 +11104,12 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         <LazyView loader={loadArtistPage} label="artist" renderErrorLabel="Couldn't display this artist" componentProps={artistPageProps} volatileProps={artistPlaybackProps} onInstance={captureNativeArtistInstance} />{/if}
       </section>
     {:else if view === "settings"}
-      <section class="settings" aria-label="Settings">
+      <section class="settings" class:tab-page={phone && phoneTabPage} aria-label="Settings">
         <SettingsNavigation active={settingsCategory} desktop={desktop()} {soulseekConfigured} troubleshootingBadge={ytSupportBadge} onchange={(category, target) => void openSettingsCategory(category, target)} />
         {#if phone && settingsCategory === "advanced"}<h2>About Burrata · {WEB_CLIENT.appVersion}</h2>{/if}
         {#if settingsCategory === "general"}
         {#if phone}
-          <PhoneTabSettings tabs={phoneTabs} onChange={setPhoneTabs} />
+          <PhoneTabSettings tabs={phoneTabs} onChange={setPhoneTabs} open={phoneTabPage} onOpen={()=>phoneTabPage=true} onClose={()=>phoneTabPage=false} />
         {/if}
         <section class="settings-group" aria-labelledby="appearance-settings-title">
           <h2 id="appearance-settings-title">Appearance</h2>
@@ -11105,12 +11118,9 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           <SettingRow label="Show play and view counts" hint="On artist pages and search results." info="Shows Spotify play counts and YouTube views where they are available."><input type="checkbox" class="setting-switch" id="provider-counts-setting" aria-label="Show play and view counts" checked={showProviderCounts} onchange={(event) => { settings.showProviderCounts = event.currentTarget.checked; void saveSettingsFields(["showProviderCounts"], "Track count preference saved."); }} /></SettingRow>
           <SettingRow label="Search suggestions" hint="Suggest artists as you type in online search."><input type="checkbox" class="setting-switch" id="search-suggestions-setting" aria-label="Search suggestions" checked={settings.searchSuggestionsEnabled !== false} onchange={(event) => { settings.searchSuggestionsEnabled = event.currentTarget.checked; void saveSettingsFields(["searchSuggestionsEnabled"], "Search suggestion preference saved."); }} /></SettingRow>
         </section>
-        {#if capabilities().tauri || inAndroidApp()}<NetworkShareSettings /><DeviceSyncSettings />{/if}
-        {#if inAndroidApp() && remoteConnectAvailable()}<AndroidRemoteConnect />{/if}
         {:else if settingsCategory === "playback"}
         {@const mediaResource = currentStreamMediaResource()}
         {@const mediaJob = streamMediaAnalysisJob?.resourceKey === mediaResource?.key ? streamMediaAnalysisJob : null}
-        {#if capabilities().remoteServer}<RemoteServerSettings />{#if capabilities().tauri}<RemoteServerSettings downloads />{/if}{/if}
         <section class="settings-group" aria-labelledby="streaming-settings-title">
           <h2 id="streaming-settings-title">Play from</h2>
           <p class="settings-group-hint">Local files always play first; other sources are tried in order.</p>
@@ -11370,6 +11380,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         <ToolSetup {settings} {dependencies} onChange={(value)=>(settings=value)} onCheck={()=>void refreshToolDependencies()} onSave={()=>void saveSettingsFields(["ytDlpPath","ffmpegPath","ffprobePath","jsRuntimePath"],"Tool paths saved.")} checking={busy>0} />
         {/if}
         {#if connectionsVisited}<div class="settings-connections" hidden={settingsCategory !== "connections"}>
+          {#if capabilities().tauri || inAndroidApp() || (capabilities().web && !capabilities().guest)}<DevicesAndSharing />{/if}
           <BrowserConnections {call} onWriteSyncChange={(provider,enabled)=>remotePlaylistWriteSyncEnabled={...remotePlaylistWriteSyncEnabled,[provider]:enabled}} onChanged={() => { void refreshSearchSources(); }} onBrowse={(source)=>void searchProviderPlaylists(source)}
             sidebarPlaylists={sidebarLayout.showAccountPlaylists} onSidebarPlaylistsChange={(value) => void persistSidebar({...sidebarLayout,showAccountPlaylists:value})}>
             {#snippet services()}<ConnectionsSetup onChanged={(status) => { updateSoulseekConfiguration(status); lyricsTranslationLanguage=status.settings.lyricsTranslation?.targetLanguage ?? "en";lyricsTranslationEnabled=status.settings.lyricsTranslation?.enabled===true; lyricsTranslationCredentialPresent=status.settings.lyricsTranslation?.provider === "googleFree" || status.settings.lyricsTranslation?.provider === "auto" || status.lyricsTranslationCredential?.present===true;contextLookupConfigured=status.contextLookupAvailable===true;contextLookupRevision++; sourceCapabilities={soulseek:soulseekConfigured,discogs:status.settings.discogsEnabled}; void refreshSearchSources(); void loadAutotagState().catch(()=>{}); }} />{/snippet}
@@ -12336,6 +12347,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   <footer use:touchGestures={{ accepts: () => phone && !showFullNowPlaying && Boolean(playingTrack),
     onSwipeLeft: () => void advanceQueue(1), onSwipeRight: () => void advanceQueue(-1), threshold: 56 }} use:swipeUp={{ enabled: phone && !showFullNowPlaying && Boolean(playingTrack), onSwipeUp: openPhonePlayer }} id="burrata-playback-controls" class:immersive-hidden={immersedNowPlaying && !playerRevealed && !showQueue && !showPlayingInfo} aria-label="Playback controls" class="player" class:has-offer={!phone && Boolean(webDevice.other)} class:compact={settings.compactPlaybackBar === true} class:radio-live={liveRadioPlayback} data-tier={playbarLayout} bind:offsetHeight={playerHeight} bind:clientWidth={playerWidth}>
     {#if !phone}<WebOfferBanner />{/if}
+    {#if capabilities().tauri || inAndroidApp() || (capabilities().web && !capabilities().guest)}<ShareIndicator here={view === "settings" && settingsCategory === "connections"} onMode={mode => sharing = mode} onOpen={openShareSettings} />{/if}
       {#snippet playingHeart()}
         <button class="player-heart" aria-label={playbackActionTrack?.favorite?"Remove playing track from favorites":"Add playing track to favorites"} aria-pressed={playbackActionTrack?.favorite??false} disabled={!playbackActionTrack || Boolean(liveRadioPlayback&&!currentRadioSong)} title={playbackActionTrack?.favorite ? "Remove playing track from favorites" : "Add playing track to favorites"} onclick={()=>{const track=playbackActionTrack;if(track)void favorite(track);}}><HeartIcon filled={playbackActionTrack?.favorite ?? false} /></button>
       {/snippet}
@@ -12376,6 +12388,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           <div class="phone-recording-links">
             {#if playerArtistLine.text}<button class="artist-link" title={playerArtistLine.full} onclick={openPlayingArtist}>{playerArtistLine.text}</button>{/if}
             {#if playingAlbumTarget?.album}<button class="album-link" title={playingAlbumTarget.album} onclick={openPlayingAlbum}>{playingAlbumTarget.album}</button>{/if}
+            {#if liveRadioPlayback && playingRadioStation}<button class="station-link" title={`Open ${playingRadioStationName}`} onclick={openPlayingRadioStation}>{playingRadioStationName}</button>{/if}
           </div>
           <AlternativeSourceNotice matching={activeRecordingMatch} requestedTitle={activeRecordingMatch?.requestedRecording?.title ?? playingTrack?.title} requestedArtist={activeRecordingMatch?.requestedRecording?.artist ?? playingTrack?.artist} />
         </div>
@@ -12415,11 +12428,11 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       </div>
 
       {#if liveRadioPlayback && (playbarLayout === "medium" || phoneNowPlaying)}<div class="player-live-pill" role="status" aria-label={`Live radio. Station: ${playingRadioStationName}. Elapsed ${time(playerPosition)}`}>
-        <span class="live-dot" aria-hidden="true"></span><span class="radio-live-label">LIVE</span><span class="pill-sep" aria-hidden="true">·</span><span class="radio-status-copy" title={playingRadioStationName}>{playingRadioStationName}</span><span class="time">{time(playerPosition)}</span>
+        <span class="live-dot" aria-hidden="true"></span><span class="radio-live-label">LIVE</span><span class="pill-sep" aria-hidden="true">·</span>{#if playingRadioStation}<button type="button" class="radio-status-copy station-link" title={`Open ${playingRadioStationName}`} onclick={openPlayingRadioStation}>{playingRadioStationName}</button>{:else}<span class="radio-status-copy" title={playingRadioStationName}>{playingRadioStationName}</span>{/if}<span class="time">{time(playerPosition)}</span>
       </div>{/if}
       {#if !liveRadioPlayback}<div class="player-scrubber">
         <span class="time">{time(playerPosition)}</span>
-        {#if waveformEnabled && playbarLayout !== "narrow"}
+        {#if waveformEnabled && (playbarLayout !== "narrow" || phoneNowPlaying)}
           <WaveformSeek position={playerPosition} duration={playerDuration} playing={!paused && !bufferingAudio} playbackIdentity={`${seekIdentity}:${nativeSnapshot?.generation}:${seekSerial}`} {seekIdentity}
             disabled={!nativeSnapshot?.canSeek}
             generation={waveformGeneration} trackId={waveformTrackId} waveform={playbackWaveformForDisplay}

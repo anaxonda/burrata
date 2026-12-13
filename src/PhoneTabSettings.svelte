@@ -2,13 +2,22 @@
   /** Settings → Tab bar (phone): which tabs the bottom bar shows, and in what order. */
   import { fixed, moveTab, optionalTabs, setTabEnabled, tabsFull, TAB_LIMIT_NOTE, MAX_TABS, type PhoneTab } from "./lib/phone-navigation";
   import { dragReorder } from "./lib/phone-reorder";
-  let { tabs, onChange }: { tabs: PhoneTab[]; onChange: (tabs: PhoneTab[]) => void } = $props();
+  import SettingRow from "./SettingRow.svelte";
+  let { tabs, onChange, open = false, onOpen, onClose }: { tabs: PhoneTab[]; onChange: (tabs: PhoneTab[]) => void; open?: boolean; onOpen: () => void; onClose: () => void } = $props();
   const available = $derived(optionalTabs.filter(option => !tabs.some(tab => tab.id === option.id)));
   const full = $derived(tabsFull(tabs));
 </script>
 
-<details class="settings-group phone-tab-editor" open>
-  <summary>Tab bar</summary>
+{#if !open}
+<section class="settings-group phone-tab-row" aria-labelledby="tab-bar-settings-title">
+  <h2 id="tab-bar-settings-title">Tab bar</h2>
+  <SettingRow label="Tabs in the bar" hint={tabs.map(tab => tab.label).join(", ")} wrap={false}>
+    <button type="button" class="phone-tab-open" aria-label="Edit the tab bar" onclick={onOpen}>Edit ›</button>
+  </SettingRow>
+</section>
+{:else}
+<section class="settings-group phone-tab-editor phone-tab-page" aria-label="Tab bar">
+  <header class="phone-tab-page-header"><button type="button" class="phone-tab-back" aria-label="Back to Settings" onclick={onClose}>←</button><h2>Tab bar</h2></header>
   <p class="tab-bar-note">Choose up to {MAX_TABS} tabs. Drag a row by its handle to reorder.</p>
   <div class="tab-bar-list" aria-label="Tabs in the bar">
     {#each tabs as tab (tab.id)}
@@ -29,7 +38,8 @@
     </div>
   {/if}
   {#if full}<p class="tab-bar-note" role="status">{TAB_LIMIT_NOTE}</p>{/if}
-</details>
+</section>
+{/if}
 
 <style>
   .phone-tab-editor .tab-bar-list { display: grid; grid-template-columns: minmax(0, 1fr); }
@@ -39,5 +49,9 @@
   .phone-tab-editor .tab-bar-row small { flex: none; color: var(--muted); }
   .phone-tab-editor .tab-bar-row input { width: 22px; min-width: 22px; height: 22px; min-height: 22px; flex: none; margin: 0; padding: 0; }
   .phone-tab-editor .placeholder { flex: none; width: 44px; }
+  .phone-tab-page-header { display: flex; align-items: center; gap: 8px; }
+  .phone-tab-page-header h2 { margin: 0; flex: 1; text-align: start; }
+  .phone-tab-page { border: 0; background: none; box-shadow: none; padding: 0; }
+  .phone-tab-back { min-width: 44px; min-height: 44px; flex: none; padding: 0 12px; }
   .phone-tab-editor .tab-bar-note { margin: 4px 0 8px; color: var(--muted); font-size: 13px; }
 </style>

@@ -1,4 +1,4 @@
-/** View-model helpers for Settings → Share on network → Sync with another device. */
+/** View-model helpers for Settings → Devices and Sharing. */
 
 export type SyncCategory = "library" | "history" | "settings" | "connections";
 

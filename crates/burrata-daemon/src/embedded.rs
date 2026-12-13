@@ -97,6 +97,14 @@ pub trait ShareControl: Send + Sync {
     fn set_device_sync(&self, id: &str, allowed: bool, dry_run: bool) -> Result<Value, String>;
     /// The calling paired device asks the owner for sync access.
     fn request_device_sync(&self) -> Result<Value, String>;
+    /// Rename one paired device and/or switch whether it may control playback.
+    fn update_device(
+        &self,
+        id: &str,
+        name: Option<&str>,
+        control: Option<bool>,
+        dry_run: bool,
+    ) -> Result<Value, String>;
 }
 
 /// `set_device_sync_access`: accept, decline or revoke one device's sync access.
@@ -128,6 +136,38 @@ fn set_device_sync(
     }
     devices.set_sync(&target.id, allowed)?;
     Ok(json!({"set": summary}))
+}
+
+/// `update_paired_device`: rename a device and/or allow or stop it controlling
+/// playback. A device cannot change its own access (it may be renamed).
+fn update_device(
+    devices: &tokens::TokenStore,
+    id: &str,
+    name: Option<&str>,
+    control: Option<bool>,
+    dry_run: bool,
+) -> Result<Value, String> {
+    if name.is_none() && control.is_none() {
+        return Err("Give a name, control, or both".into());
+    }
+    let target = devices
+        .list()?
+        .into_iter()
+        .find(|info| info.id == id)
+        .ok_or_else(|| "No such paired device".to_string())?;
+    let own = crate::party::CALLER
+        .try_with(|device| device.id == target.id)
+        .unwrap_or(false);
+    if own && control.is_some() {
+        return Err("a device cannot change its own access".into());
+    }
+    if dry_run {
+        return Ok(
+            json!({"dryRun": true, "wouldSet": {"id": target.id, "name": name.unwrap_or(&target.name), "control": control}}),
+        );
+    }
+    let info = devices.update(&target.id, name, control)?;
+    Ok(json!({"set": {"id": info.id, "name": info.name, "tier": info.tier.as_str()}}))
 }
 
 /// `request_device_sync_access`: the calling device asks; the owner answers.
@@ -288,6 +328,26 @@ pub fn share_tool(
             control
                 .ok_or_else(|| unsupported("Paired devices"))?
                 .set_device_sync(id, allowed, dry_run)
+                .map_err(CommandError::failed)
+        }
+        "update_paired_device" => {
+            let object = arguments.as_object();
+            let id = object
+                .and_then(|o| o.get("deviceId"))
+                .and_then(Value::as_str)
+                .filter(|id| !id.is_empty() && id.len() <= 64)
+                .ok_or_else(|| CommandError::invalid_argument("deviceId is required"))?;
+            let name = object.and_then(|o| o.get("name")).and_then(Value::as_str);
+            let control_flag = object
+                .and_then(|o| o.get("control"))
+                .and_then(Value::as_bool);
+            let dry_run = object
+                .and_then(|o| o.get("dryRun"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            control
+                .ok_or_else(|| unsupported("Paired devices"))?
+                .update_device(id, name, control_flag, dry_run)
                 .map_err(CommandError::failed)
         }
         "request_device_sync_access" => control
@@ -575,6 +635,16 @@ impl ShareControl for Inner {
 
     fn set_device_sync(&self, id: &str, allowed: bool, dry_run: bool) -> Result<Value, String> {
         set_device_sync(&self.devices, id, allowed, dry_run)
+    }
+
+    fn update_device(
+        &self,
+        id: &str,
+        name: Option<&str>,
+        control: Option<bool>,
+        dry_run: bool,
+    ) -> Result<Value, String> {
+        update_device(&self.devices, id, name, control, dry_run)
     }
 
     fn request_device_sync(&self) -> Result<Value, String> {
@@ -1220,6 +1290,16 @@ impl ShareControl for ShareManager {
 
     fn set_device_sync(&self, id: &str, allowed: bool, dry_run: bool) -> Result<Value, String> {
         set_device_sync(&self.devices, id, allowed, dry_run)
+    }
+
+    fn update_device(
+        &self,
+        id: &str,
+        name: Option<&str>,
+        control: Option<bool>,
+        dry_run: bool,
+    ) -> Result<Value, String> {
+        update_device(&self.devices, id, name, control, dry_run)
     }
 
     fn request_device_sync(&self) -> Result<Value, String> {

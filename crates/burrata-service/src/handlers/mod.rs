@@ -165,6 +165,7 @@ pub const APP_SIDE_NAMES: &[&str] = &[
     "create_share_invite",
     "revoke_paired_device",
     "set_device_sync_access",
+    "update_paired_device",
     "request_device_sync_access",
     // Party mode (item 73c): state lives in the embedded/daemon server.
     "party_start",

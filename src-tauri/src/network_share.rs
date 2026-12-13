@@ -523,7 +523,7 @@ pub(crate) async fn tool(
                 .await
                 .map_err(ToolError::failed)
         }
-        "set_device_sync_access" | "request_device_sync_access" => share
+        "set_device_sync_access" | "request_device_sync_access" | "update_paired_device" => share
             .device_sync_tool(name, &arguments)
             .await
             .map_err(ToolError::failed),

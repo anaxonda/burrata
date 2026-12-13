@@ -30,3 +30,9 @@ it("collapses to a search icon on phones and expands on tap, then clears", async
   await tick();
   expect(document.querySelector("input")).toBeNull();
 });
+
+it("is not a span, so toolbar rules that hide direct-child spans (such as .table-tools > span) cannot hide it", async () => {
+  instance = mount(ListFilter, { target: document.body, props: {} });
+  await tick();
+  expect(document.querySelector(".list-filter")?.tagName).toBe("DIV");
+});

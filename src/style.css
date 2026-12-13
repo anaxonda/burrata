@@ -2750,7 +2750,8 @@ input[type="checkbox"].setting-switch:focus-visible { outline:2px solid var(--ac
   :focus-visible { outline-color: Highlight; }
 }
 
-.hide-duplicates { display:inline-flex; align-items:center; gap:.35rem; white-space:nowrap; font-size:.85rem; color:var(--muted); }
+.hide-duplicates { display:inline-flex; flex-direction:row; align-items:center; gap:.35rem; margin:0; flex:none; white-space:nowrap; font-size:.85rem; color:var(--muted); }
+.hide-duplicates input[type="checkbox"] { margin:0; width:auto; flex:none; }
 .settings #backup-settings > .backup-restore, .settings #backup-settings .backup-restore { margin:14px 0; padding:15px 16px; border:1px solid var(--line); border-radius:9px; background:var(--surface); max-width:none; }
 .settings #backup-settings .backup-restore h2 { font-size:16px; }
 .settings .settings-advanced-body > .settings-card { margin:12px 0 0; padding:10px 0 0; border:0; border-top:1px solid var(--line); border-radius:0; background:transparent; }

@@ -6,10 +6,14 @@
   import ActionMenu from "./ActionMenu.svelte";
   import SourceLink from "./SourceLink.svelte";
   import MenuIcon from "./MenuIcon.svelte";
+  import VideoDescriptionDialog from "./VideoDescriptionDialog.svelte";
+  import { existingYoutubeDescription, validYoutubeDescriptionId } from "./lib/youtube-description";
   import { trackSource } from "./lib/source-link";
   import type { Track } from "./lib/types";
   import { webDevice } from "./lib/web-device.svelte";
-  let { group = false, track, onClose, onPlay, onNext, onQueue, onPlaylist, onFavorite, onDownload, onLocate, onUpgrade: _onUpgrade, onDetails, onCheckChapters, onShowRecordingCredits, onAddNote, catalogAlternatives = [], onSelect, onRemove, onRadio, onMoreInfo, onOpenMpv, queueOnly = false, onGoToAlbum, onArtist, onSearchYouTube, onOpenSource, albumActionLabel = "Go to album", onGoToAlbumUnavailable = false, radioBusy = false, anchor = null, playerHeight = 90 }: {
+  let { group = false, track, onClose, onPlay, onNext, onQueue, onPlaylist, onFavorite, onDownload, onLocate, onUpgrade: _onUpgrade, onDetails, onCheckChapters, onShowRecordingCredits, onAddNote, catalogAlternatives = [], onSelect, onRemove, onRadio, onMoreInfo, onOpenMpv, queueOnly = false, onGoToAlbum, onArtist, onSearchYouTube, onOpenSource, albumActionLabel = "Go to album", onGoToAlbumUnavailable = false, radioBusy = false, anchor = null, playerHeight = 90, videoDescription }: {
+    /** Description text a search result carries; otherwise the track's own saved YouTube description is used. */
+    videoDescription?: string;
     /** Party guests: only the queue actions, no source links, device download or album hints. */
     queueOnly?: boolean;
     /** The menu stands for a group of tracks (a recording or a work): per-file details are hidden and each action applies to the whole group. */
@@ -21,11 +25,16 @@
     onDetails?: () => void; onCheckChapters?: () => void; onShowRecordingCredits?: () => void; onAddNote?: () => void; onSelect?: () => void; onArtist?: () => void; onSearchYouTube?: () => void; onOpenSource?: () => void; onRemove?: () => void; onRadio?: () => void; onMoreInfo?: () => void; onOpenMpv?: () => void; onGoToAlbum?: () => void; onGoToAlbumUnavailable?: boolean; radioBusy?: boolean; anchor?: { x: number; y: number } | null; playerHeight?: number;
   } = $props();
   let showCatalogAlternatives = $state(false);
+  let showDescription = $state(false);
+  // Only for a YouTube video that actually has a description.
+  const description = $derived(!queueOnly && !group && track.provider === "youtube" && validYoutubeDescriptionId(track.providerId)
+    ? videoDescription ?? existingYoutubeDescription(track.provenance) : null);
   let hasSource = $derived(!queueOnly && !group && (Boolean(trackSource(track)) || Boolean(onOpenSource)));
   const favoriteMembership = getContext<FavoriteMembership | undefined>(FAVORITE_MEMBERSHIP);
   const favorite = $derived(favoriteMembership?.(track) ?? track.favorite);
   function action(callback: () => void) { callback(); onClose(); }
 </script>
+{#if showDescription && description}<VideoDescriptionDialog title={track.title} text={description} {onClose} />{:else}
 <ActionMenu class="track-menu" label={`Actions for ${track.title}`} title={track.title} subtitle={track.artist || undefined} closeLabel="Close track actions" {anchor} {playerHeight} {onClose}>
   {#snippet badge()}{#if !group && (track.localAvailability === "available" || (!track.localAvailability && track.localPath))}<span class="downloaded"><span aria-hidden="true">✓</span> Downloaded</span>{/if}{/snippet}
   {#if onPlay}<button class="primary-action" onclick={() => action(onPlay!)}><MenuIcon name="play"/><span>Play</span></button>{/if}
@@ -55,6 +64,7 @@
   {#if onDownload}<button onclick={() => action(onDownload!)}><MenuIcon name="download"/><span>{track.localAvailability === "missing" ? "Re-download…" : "Download options…"}</span></button>{/if}
   {#if webDevice.active && !queueOnly && !group && !inAndroidApp()}<button onclick={() => action(() => void webDevice.downloadTrack(track.id))}><MenuIcon name="download"/><span>Download to this device</span></button>{/if}
   {#if onDetails}<button onclick={() => action(onDetails!)}><MenuIcon name="info"/><span>Track information</span></button>{/if}
+  {#if description}<button type="button" onclick={() => showDescription = true}><MenuIcon name="info"/><span>Video description</span></button>{/if}
   {#if onShowRecordingCredits}<button onclick={() => action(onShowRecordingCredits!)}><MenuIcon name="info"/><span>Recording credits</span></button>{/if}
   {#if onAddNote}<button onclick={() => action(onAddNote!)}><MenuIcon name="info"/><span>Add note…</span></button>{/if}
   {#if onCheckChapters}<button onclick={() => action(onCheckChapters!)}><MenuIcon name="search"/><span>Check for chapters</span></button>{/if}
@@ -63,6 +73,7 @@
   {#if onSelect}<button class="menu-section" onclick={() => action(onSelect!)}><MenuIcon name="select"/><span>Select for batch actions</span></button>{/if}
   {#if onRemove}<button class="menu-section destructive" onclick={() => action(onRemove!)}><MenuIcon name="remove"/><span>Remove all occurrences of this recording</span></button>{/if}
 </ActionMenu>
+{/if}
 <style>
   .catalog-alternative{padding-inline-start:18px}.catalog-alternative small{display:block;color:var(--muted);font-size:.75rem}
   .downloaded{display:flex;align-items:center;gap:5px;width:max-content;margin-top:7px;padding:3px 7px;border:1px solid color-mix(in srgb,var(--accent) 55%,var(--line));border-radius:999px;color:var(--accent);font-size:10px;font-weight:650}.downloaded span{display:grid;place-items:center;width:14px;height:14px;border-radius:50%;background:color-mix(in srgb,var(--accent) 20%,transparent)}
