@@ -3664,7 +3664,8 @@ pub fn decode_with_session_and_diagnostics(
                 received,
             )
         } else {
-            let file = File::open(&input).map_err(|e| format!("could not open audio file: {e}"))?;
+            let file = burrata_core::local_source::open(std::path::Path::new(&input))
+                .map_err(|e| format!("could not open audio file: {e}"))?;
             let byte_len = file.metadata().ok().map(|metadata| metadata.len());
             (Box::new(file), byte_len, None, None, bytes_read.clone())
         };

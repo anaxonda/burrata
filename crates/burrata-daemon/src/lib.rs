@@ -433,6 +433,13 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
     let downloads = burrata_service::download_ops::DownloadService::new(
         burrata_service::download_ops::DESTINATION_SERVER,
     );
+    // Files of folders granted through the Android folder picker are opened through the host.
+    if let Some(host) = burrata_service::saf_library::host() {
+        burrata_core::local_source::set_opener(Arc::new(burrata_service::saf_library::SafOpener {
+            store: store.clone(),
+            host,
+        }));
+    }
     if let Some(exporter) = &config.storage_exporter {
         burrata_service::storage_export::set_host_exporter(exporter.clone());
     }

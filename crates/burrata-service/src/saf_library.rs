@@ -79,6 +79,30 @@ pub fn parse_listing(text: &str) -> Vec<SafAudio> {
 /// Prefix of the `local_assets.path` of a file that lives in a granted folder (it has no filesystem path).
 pub const PATH_SCHEME: &str = "saf://";
 
+/// Opens the files of imported SAF documents for playback: library path -> asset -> `saf` locator -> host.
+pub struct SafOpener {
+    pub store: Arc<burrata_store::storage::Store>,
+    pub host: Arc<dyn SafLibraryHost>,
+}
+
+impl burrata_core::local_source::LocalSourceOpener for SafOpener {
+    fn open(&self, path: &str) -> std::io::Result<std::fs::File> {
+        let not_found = |m: &str| std::io::Error::new(std::io::ErrorKind::NotFound, m.to_owned());
+        let asset = self
+            .store
+            .get_asset_by_path(path)
+            .map_err(|e| not_found(&e))?
+            .ok_or_else(|| not_found("not in the library"))?;
+        let locator = self
+            .store
+            .get_asset_locator(&asset.id)
+            .map_err(|e| not_found(&e))?
+            .filter(|l| l.kind == "saf")
+            .ok_or_else(|| not_found("no folder access recorded for this file"))?;
+        self.host.open(&locator.locator).map_err(|e| not_found(&e))
+    }
+}
+
 /// Result of one import batch.
 #[derive(Debug, Default, PartialEq, Eq, serde::Serialize)]
 pub struct ImportSummary {
@@ -301,6 +325,27 @@ mod tests {
             .expect("locator recorded");
         let locator = store.get_asset_locator(&asset_id).unwrap().unwrap();
         assert_eq!(locator.label, "Music/Artist/Album/good.wav");
+        // Playback opens the imported file through its library path, and the result can seek.
+        burrata_core::local_source::set_opener(Arc::new(SafOpener {
+            store: Arc::new(
+                burrata_store::storage::Store::open(
+                    &dir.path().join("library.db"),
+                    Arc::new(burrata_store::hooks::NoopStoreHooks),
+                )
+                .unwrap(),
+            ),
+            host: host.clone(),
+        }));
+        {
+            use std::io::{Read, Seek, SeekFrom};
+            let path = std::path::Path::new("saf://f1/Artist/Album/good.wav");
+            assert!(burrata_core::local_source::is_file(path));
+            let mut file = burrata_core::local_source::open(path).unwrap();
+            file.seek(SeekFrom::Start(44)).unwrap();
+            let mut four = [1u8; 4];
+            file.read_exact(&mut four).unwrap();
+            assert_eq!(four, [0, 0, 0, 0]);
+        }
         let again = import_folder(&store, host, &folder, 10).await.unwrap();
         assert_eq!(
             (again.imported, again.already_imported, again.failed),
