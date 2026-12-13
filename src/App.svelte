@@ -299,7 +299,9 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import { youtubeOutcomeMessage, youtubeProgressLabel, youtubeSupportNeedsAttention, updateYoutubeSupport, type YoutubeSupportStatus, type YoutubeUpdateProgress } from "./lib/youtube-support";
   import { failureNeedsYtDlpUpdate, failureOffersAnotherSource, plainSkipMessage, playAnywayDescription, playAnywayOffer } from "./lib/playback-notices";
   import { type SeekBookmarkMarker, type SeekBookmarkRequest, type TrackBookmark } from "./lib/track-bookmarks";
+  import { formatSeekTime } from "./lib/seek-preview";
   import SeekBookmarkMenu from "./SeekBookmarkMenu.svelte";
+  import BookmarkEditDialog from "./BookmarkEditDialog.svelte";
   import NoteEditorHost from "./NoteEditorHost.svelte";
   import NoteCard from "./NoteCard.svelte";
   import { NOTES_CHANGED_EVENT, noteAnchors as noteAnchorsOf, noteStack, type NoteAnchor } from "./lib/notes";
@@ -641,7 +643,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     rowDownloadFeedback = $state<Record<string, string>>({}),
     downloadRequest = 0;
   type NoticeExpiry = "transient" | "persistent";
-  type NoticeOwner = "playbackSkip" | "albumMissing" | "albumLookup" | "artistLookup" | "queueUndo" | null;
+  type NoticeOwner = "playbackSkip" | "albumMissing" | "albumLookup" | "artistLookup" | "queueUndo" | "bookmarkAdded" | null;
   let noticeState = $state<{message: string; expiry: NoticeExpiry; owner: NoticeOwner}>({message: "", expiry: "transient", owner: null});
   const notice = $derived(noticeState.message);
   let albumMissingSearch = $state("");
@@ -1127,6 +1129,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     add("lyrics", { id: "lyrics", icon: "🎤", label: "Fullscreen lyrics", disabled: !playingTrack, onSelect: () => { showFullscreenLyrics = true; } });
     add("info", { id: "info", icon: "ⓘ", label: "Track details", disabled: !playingTrack, onSelect: () => openPlayerPanel("info") });
     if (webDevice.active && !inAndroidApp() && playingTrack && !playingRadioStation) { const id = playingTrack.id; items.push({ id: "downloadHere", icon: "↓", label: "Download to this device", onSelect: () => { void webDevice.downloadTrack(id); } }); }
+    if (playingTrack && !liveRadioPlayback && !playingRadioStation) items.push({ id: "addBookmark", icon: "🔖", label: "Add bookmark", onSelect: () => { void addPlayingBookmark(playerPosition); } });
     return items;
   });
   function readLayoutWidth(kind: "sidebar" | "info", fallback: number) {
@@ -4990,7 +4993,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   }
   $effect(() => {
     const track = playingTrack;
-    const key = track && desktop() && !isStationPlaybackTrack(track) ? bookmarkTrackSignature(track) : "";
+    const key = track && !isStationPlaybackTrack(track) ? bookmarkTrackSignature(track) : "";
     if (key === bookmarkLoadKey) return;
     bookmarkLoadKey = key;
     const token = ++bookmarkLoadToken;
@@ -5020,6 +5023,19 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   function announceBookmarksChanged() {
     window.dispatchEvent(new Event("track-bookmarks-changed"));
   }
+  // The toast after adding a bookmark offers Undo and Add note.
+  let lastAddedBookmark = $state<TrackBookmark | null>(null);
+  let bookmarkNoteEditor = $state<TrackBookmark | null>(null);
+  async function undoAddedBookmark() {
+    const bookmark = lastAddedBookmark;
+    lastAddedBookmark = null;
+    setNotice("");
+    if (bookmark) await deletePlayingBookmark(bookmark);
+  }
+  function addNoteToAddedBookmark() {
+    bookmarkNoteEditor = lastAddedBookmark;
+    setNotice("");
+  }
   async function addPlayingBookmark(positionSeconds: number) {
     const track = playingTrack;
     if (!track) return;
@@ -5028,7 +5044,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       const bookmark = await call<TrackBookmark>("create_track_bookmark", { track, positionSeconds, name: null });
       if (token === bookmarkLoadToken) playingBookmarks = [...playingBookmarks, bookmark].sort((left, right) => left.positionSeconds - right.positionSeconds);
       if (error.startsWith("Could not add the bookmark")) error = "";
-      setNotice(`Added ${bookmark.name}.`);
+      lastAddedBookmark = bookmark;
+      setNotice(`Bookmark at ${formatSeekTime(bookmark.positionSeconds)}.`, "transient", "bookmarkAdded");
       announceBookmarksChanged();
     } catch (failure) {
       error = `Could not add the bookmark. ${failure instanceof Error ? failure.message : String(failure)}`;
@@ -10866,6 +10883,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           {#if noticeState.owner === "playbackSkip" && skipNoticeNeedsYtDlp}<button type="button" disabled={ytUpdateBusy} onclick={() => void updateYoutubeSupportAndRetry(retrySkippedTrack)}>{ytUpdateLabel}</button>{/if}
           {#if noticeState.owner === "playbackSkip" && skippedFailureYouTubeQuery}<button type="button" onclick={() => void openRegularYouTubeSearch(skippedFailureYouTubeQuery)}>Choose a source</button>{/if}
           {#if noticeState.owner === "albumMissing" && albumMissingSearch}<button type="button" onclick={() => void searchInsteadOfAlbum()}>Search instead</button>{/if}
+          {#if noticeState.owner === "bookmarkAdded" && lastAddedBookmark}<button type="button" onclick={() => void undoAddedBookmark()}>Undo</button><button type="button" onclick={addNoteToAddedBookmark}>Add note</button>{/if}
           {#if noticeState.owner === "queueUndo" && queueUndoToken}<button type="button" onclick={() => void undoQueueReplacement()}>Undo</button>{/if}
           {#if noticeState.owner === "playbackSkip" && skippedFailureAnotherSource && !skippedFailureYouTubeQuery}<button type="button" class="choose-another-source" onclick={() => void openRegularYouTubeSearch(skippedFailureAnotherSource)}>Choose another source</button>{/if}
           {#if noticeState.owner === "playbackSkip" && skipNoticePlayAnyway}{@const choice = skipNoticePlayAnyway}<button type="button" disabled={playAnywayBusy} title={playAnywayDescription(choice.offer)} onclick={() => void playAnyway(choice.trackId, choice.offer, true)}>Play anyway</button>{/if}
@@ -12294,6 +12312,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   {#if playlistActions}{@const menu = playlistActions}<PlaylistMenu onQueue={menu.collection.trackCount > 0 && collections.some(item=>item.id===menu.collection.id)?()=>void queueSavedPlaylist(menu.collection.id):undefined} onRefresh={remotePlaylistBindings.some(binding=>binding.collectionId===menu.collection.id||binding.sourceCollectionId===menu.collection.id)?()=>void refreshLinkedPlaylist(menu.collection.id):undefined} onExport={collections.some(item=>item.id===menu.collection.id)||menu.collection.id==="favorites"?()=>{portablePlaylistInitialMode="export";if(menu.collection.id==="favorites")portablePlaylistTarget={id:"favorites",name:menu.collection.name,trackCount:favoriteTrackIds.length};else portablePlaylistTarget=menu.collection;}:menu.collection.id==="history"?()=>showPortableHistory=true:undefined} onMoveToFolder={collections.some(item=>item.id===menu.collection.id)||menu.collection.id==="favorites"?()=>{portablePlaylistInitialMode="folder";if(menu.collection.id==="favorites")portablePlaylistTarget={id:"favorites",name:menu.collection.name,trackCount:favoriteTrackIds.length};else portablePlaylistTarget=menu.collection;}:undefined} onCopy={menu.collection.id==="favorites"||menu.collection.id===playlistPreferences.favoritesPlaylistId?()=>void copyFavoritesPlaylist():activeBrowserImport?.collectionId===menu.collection.id?()=>void run(copyCurrentImport):undefined} onRename={()=>startSidebarRename("playlist",menu.collection.id,menu.collection.name)} onDownload={!capabilities().web && collections.some(item=>item.id===menu.collection.id)?()=>void downloadPlaylist(menu.collection.id, view === "charts" && activeBrowserImport?.collectionId === menu.collection.id):undefined} onDownloadServer={destinationAvailability().server && collections.some(item=>item.id===menu.collection.id)?()=>void downloadPlaylistToServer(menu.collection.id, menu.collection.name):undefined} onOpenSource={(sourceUrlForCollection(menu.collection.id) || (menu.collection.id===chart?.id?currentChartSourceUrl:null)) ? () => void openSourceToRefresh((sourceUrlForCollection(menu.collection.id) || currentChartSourceUrl)!) : undefined} name={menu.collection.name} anchor={menu.anchor} {playerHeight} onClose={() => (playlistActions = null)} onOpen={view === "charts" && menu.collection.id === chart?.id && !activeBrowserImport ? undefined : () => void openPlaylist(menu.collection.id)} onMirrorSettings={collections.some(item=>item.id===menu.collection.id)||menu.collection.id==="favorites"||menu.collection.id==="history"?() => playlistMirrorSettingsTarget = { collectionId: menu.collection.id, name: menu.collection.name }:undefined} onDelete={menu.collection.id!==DOWNLOADS_PLAYLIST_ID && collections.some(item=>item.id===menu.collection.id)?()=>void deletePlaylist(menu.collection):undefined} />{/if}
   {#if actionTrack}{@const menuTrack = actionTrack}{@const searchActions = view === "search" && searchTrackMenu?.trackId === menuTrack.id ? searchTrackMenu.actions : undefined}{@const albumTarget = trackAlbumTarget(menuTrack)}<TrackMenu track={menuTrack} onSearchYouTube={() => void openRegularYouTubeSearch(youtubeSearchText(menuTrack.title, menuTrack.artist, menuTrack.version))} onRadio={() => void startSongRadio(menuTrack)} radioBusy={radioBusy === menuTrack.id} anchor={actionAnchor} {playerHeight} onRemove={view === "collections" ? () => void removePlaylistRecordingOccurrences(menuTrack) : undefined} onClose={() => { actionTrack = null; searchTrackMenu = null; }} onNext={() => queueArtistTracks([searchActions?.trackForQueue() ?? menuTrack], "next")} onQueue={() => queueArtistTracks([searchActions?.trackForQueue() ?? menuTrack], "append")} onCheckChapters={searchActions?.checkChapters} onShowRecordingCredits={searchActions?.showRecordingCredits} catalogAlternatives={searchActions?.catalogAlternatives} onPlaylist={() => void addArtistTrack(menuTrack)} albumActionLabel={albumTarget?.kind === "search" ? "Find album" : "Go to album"} onGoToAlbum={albumTarget ? () => void openTrackAlbum(menuTrack) : undefined} onGoToAlbumUnavailable={!albumTarget} onFavorite={() => void favorite(menuTrack)} onDownload={() => void openDownloadChooser(menuTrack, undefined, undefined, currentSavedPlaylistContext())} onLocate={menuTrack.localAvailability === "missing" ? () => openPlayerPanel("info", menuTrack) : undefined} onUpgrade={()=>void openDownloadChooser(menuTrack)} onMoreInfo={() => searchMoreInfo(menuTrack,importedAudioCandidate(menuTrack))} onArtist={() => void discoverArtist(menuTrack)} onOpenMpv={mpvAvailable?()=>void openTrackInMpv(menuTrack):undefined} onDetails={() => openPlayerPanel("info", menuTrack)} onAddNote={() => { const entry = view === "collections" && collectionId ? playlistPosition(menuTrack) : null; openNoteEditor({ track: menuTrack, playlistId: entry === null ? null : collectionId, position: entry === null ? null : entry - 1 }); }} onSelect={() => { if (view === "collections") localPlaylistSelectionMode = true; else batchSelectionMode = true; if (!checked.includes(menuTrack.id)) checked = [...checked, menuTrack.id]; }} />{/if}
   <NoteEditorHost />
+  {#if bookmarkNoteEditor}<BookmarkEditDialog bookmark={bookmarkNoteEditor} focus="note" noteOnly onSave={savePlayingBookmark} onClose={() => bookmarkNoteEditor = null} />{/if}
   {#if seekBookmarkRequest}<SeekBookmarkMenu request={seekBookmarkRequest} {playerHeight} onAdd={addPlayingBookmark} onSeek={(value) => void seekPlayer(value)} onSave={savePlayingBookmark} onDelete={deletePlayingBookmark} onClose={() => seekBookmarkRequest = null} />{/if}
   {#if infoSearchTarget}<TrackInfoSearch track={infoSearchTarget.track} candidate={infoSearchTarget.candidate} chapterTitle={infoSearchTarget.chapterTitle} onClose={() => (infoSearchTarget=null)} onCatalogSearch={openCatalogInfoSearch} onWebSearch={openWebInfoSearch} onOpenSource={openInfoSource} />{/if}
   {#if showFullNowPlaying && playingTrack}
@@ -12460,13 +12479,13 @@ import { radioMarking } from "./lib/radio-marking.svelte";
             disabled={!nativeSnapshot?.canSeek}
             generation={waveformGeneration} trackId={waveformTrackId} waveform={playbackWaveformForDisplay}
             detections={playbackDetectionMarkers} detectionSourceOffset={playbackDetectionMarkerSourceOffset}
-            bookmarks={playingBookmarkMarkers} noteAnchors={playingNoteAnchors} onBookmarkRequest={playingTrack && desktop() ? (request) => seekBookmarkRequest = request : undefined}
+            bookmarks={playingBookmarkMarkers} noteAnchors={playingNoteAnchors} onBookmarkRequest={playingTrack && !liveRadioPlayback ? (request) => seekBookmarkRequest = request : undefined}
             onSeek={(value) => void seekPlayer(value)} />
         {:else}
           <SeekSlider position={playerPosition} duration={playerDuration} playing={!paused && !bufferingAudio} playbackIdentity={`${seekIdentity}:${nativeSnapshot?.generation}:${seekSerial}`} {seekIdentity}
             disabled={!nativeSnapshot?.canSeek}
             detections={playbackDetectionMarkers} detectionSourceOffset={playbackDetectionMarkerSourceOffset}
-            bookmarks={playingBookmarkMarkers} noteAnchors={playingNoteAnchors} onBookmarkRequest={playingTrack && desktop() ? (request) => seekBookmarkRequest = request : undefined}
+            bookmarks={playingBookmarkMarkers} noteAnchors={playingNoteAnchors} onBookmarkRequest={playingTrack && !liveRadioPlayback ? (request) => seekBookmarkRequest = request : undefined}
             onSeek={(value) => void seekPlayer(value)} />
         {/if}
         <span class="time">{time(playerDuration)}</span>

@@ -26,7 +26,8 @@
   <BookmarkEditDialog bookmark={editing.bookmark} focus={editing.focus} {onSave} onClose={() => { editing = null; onClose(); }} />
 {:else if request.kind === "add"}
   {@const position = request.positionSeconds}
-  <ActionMenu role="menu" class="seek-bookmark-menu" label="Seek bar actions" anchor={request.anchor} {playerHeight} {onClose}>
+  <ActionMenu role="menu" class="seek-bookmark-menu" label="Seek bar actions" title={formatSeekTime(position)} anchor={request.anchor} {playerHeight} {onClose}>
+    <button role="menuitem" onclick={() => act(() => onSeek(position))}><MenuIcon name="play" /><span>Play from {formatSeekTime(position)}</span></button>
     <button role="menuitem" class="primary-action" onclick={() => act(() => onAdd(position))}><MenuIcon name="plus" /><span>Add bookmark at {formatSeekTime(position)}</span></button>
   </ActionMenu>
 {:else}

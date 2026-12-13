@@ -905,3 +905,14 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 /* The station name in Now Playing opens the station page: a plain-text link like the artist and album links. */
 .station-link { border: 0; background: transparent; color: inherit; padding: 0; min-height: 0; min-width: 0; font: inherit; text-align: start; cursor: pointer; }
 .app-shell.phone .phone-recording-links .station-link { display: block; flex-basis: 100%; min-height: 44px; color: var(--muted); }
+
+/* Bookmark marks on the seek bar: a finger-sized hit area around the thin mark. Tap jumps, long-press opens rename / note / delete. */
+.app-shell.phone .waveform-seek-frame .bookmark-marker,
+.app-shell.phone .seek-control .bookmark-marker { overflow: visible; }
+.app-shell.phone .waveform-seek-frame .bookmark-marker::after,
+.app-shell.phone .seek-control .bookmark-marker::after { content: ""; position: absolute; inset: -14px -17px; }
+
+/* The sharing indicator must not take a grid row of the mini bar (it pushed the title and artwork up under the progress line).
+   Hidden while sharing is off; while sharing or in a party it sits in the bar's top-right corner. */
+.app-shell.phone > footer.player > .share-indicator-button { position: absolute; z-index: 3; top: 5px; right: 6px; min-height: 22px; padding: 0 6px; background: color-mix(in srgb, var(--surface) 85%, transparent); }
+.app-shell.phone > footer.player > .share-indicator-button[data-state="off"] { display: none; }

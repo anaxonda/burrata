@@ -196,6 +196,7 @@ let artistProfileTopTracks: Track[] = [];
 let unsupportedArtistCommands = false;
 let artistCommandFailure: string | null = null;
 let artistProfileLinks: { label: string; url: string; provider?: string | null }[] = [];
+const bookmarkFixtures: { id: string; recordingId: null; sourceKey: string; track: Track; positionSeconds: number; name: string; note: string; createdAt: string; updatedAt: string }[] = [];
 let savedChartTracks: Track[] = [savedTrack];
 let automationTrackLookup: Track[] | null = null;
 let automationPlaybackAck: {protocolVersion:number;accepted:boolean;needFull:boolean} | undefined;
@@ -886,6 +887,9 @@ beforeEach(() => {
         return { collectionId, options, defaults, effective: { included: options.included, includeMediaLinks: options.includeMediaLinks ?? defaults.includeMediaLinks, includeYtdlpSearch: options.includeYtdlpSearch ?? defaults.includeYtdlpSearch }, globallyEnabled: configuredPlaylistMirroringEnabled !== false } satisfies PlaylistMirrorOptionsView;
       }
       case "get_sidebar_layout": return sidebarLayoutState;
+      case "list_track_bookmarks": return bookmarkFixtures;
+      case "create_track_bookmark": { const made = { id: "bm-new", recordingId: null, sourceKey: "k", track: (args as { track: Track }).track, positionSeconds: (args as { positionSeconds: number }).positionSeconds, name: "Bookmark", note: "", createdAt: "", updatedAt: "" }; bookmarkFixtures.push(made); return made; }
+      case "delete_track_bookmark": { const at = bookmarkFixtures.findIndex(item => item.id === (args as { id: string }).id); if (at >= 0) bookmarkFixtures.splice(at, 1); return at >= 0; }
       case "save_sidebar_layout": {
         sidebarLayoutState = args?.layout as typeof sidebarLayoutState;
         sidebarLayoutSaves.push(sidebarLayoutState);
@@ -14289,6 +14293,30 @@ describe("narrow phone navigation", () => {
     tab("info").click(); await settle();
     tab("info").click(); await settle();
     expect(document.querySelector('.phone-player-tabs [aria-selected="true"]')).toBeNull();
+  });
+  it("adds a bookmark from the Now Playing more menu with an Undo toast, and shows existing marks on the bar", async () => {
+    bookmarkFixtures.length = 0;
+    bookmarkFixtures.push({ id: "bm-old", recordingId: null, sourceKey: "k", track: savedTrack, positionSeconds: 40, name: "Old mark", note: "", createdAt: "", updatedAt: "" });
+    nativePlaybackSnapshot = makeNativeSnapshot({ status: "paused", track: savedTrack, trackId: savedTrack.id, queue: [savedTrack], currentIndex: 0, position: 12.3, duration: 180 });
+    await mountPhone();
+    document.querySelector<HTMLButtonElement>("footer.player .now-playing-open")!.click();
+    await settle();
+    await waitFor(() => expect(document.querySelector(".bookmark-marker")).not.toBeNull());
+    document.querySelector<HTMLButtonElement>('[aria-label="More playback controls"]')!.click();
+    await settle();
+    const item = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(entry => entry.textContent?.includes("Add bookmark"))!;
+    expect(item).toBeTruthy();
+    item.click();
+    await settle();
+    expect(mocks.call).toHaveBeenCalledWith("create_track_bookmark", expect.objectContaining({ positionSeconds: expect.any(Number), name: null }));
+    const toast = document.querySelector(".banner.notice")!;
+    expect(toast.textContent).toMatch(/Bookmark at 0:1\d/);
+    const undo = [...toast.querySelectorAll("button")].find(button => button.textContent === "Undo")!;
+    expect([...toast.querySelectorAll("button")].some(button => button.textContent === "Add note")).toBe(true);
+    undo.click();
+    await settle();
+    expect(mocks.call).toHaveBeenCalledWith("delete_track_bookmark", { id: "bm-new" });
+    expect(bookmarkFixtures.map(item => item.id)).toEqual(["bm-old"]);
   });
   it("retries only failed downloads and badges running downloads", async () => {
     downloadJobs = (["failed", "downloading"] as const).map(state => ({
