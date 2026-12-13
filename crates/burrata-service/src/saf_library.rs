@@ -29,6 +29,8 @@ pub trait SafLibraryHost: Send + Sync {
     fn scan(&self, folder_id: &str) -> Result<Vec<SafAudio>, String>;
     /// Release the grant. Library records made from the folder are never deleted by this.
     fn remove(&self, folder_id: &str) -> Result<(), String>;
+    /// Open a document for reading. The returned file owns a descriptor from the content resolver.
+    fn open(&self, locator: &str) -> Result<std::fs::File, String>;
 }
 
 static HOST: OnceLock<Arc<dyn SafLibraryHost>> = OnceLock::new();
@@ -74,9 +76,237 @@ pub fn parse_listing(text: &str) -> Vec<SafAudio> {
         .collect()
 }
 
+/// Prefix of the `local_assets.path` of a file that lives in a granted folder (it has no filesystem path).
+pub const PATH_SCHEME: &str = "saf://";
+
+/// Result of one import batch.
+#[derive(Debug, Default, PartialEq, Eq, serde::Serialize)]
+pub struct ImportSummary {
+    pub imported: usize,
+    pub already_imported: usize,
+    pub failed: usize,
+    /// Audio files of the folder not looked at yet (run again to continue).
+    pub remaining: usize,
+}
+
+/// Import up to `limit` audio documents of a granted folder that are not in the library yet: tags and duration
+/// are read through the open document (never a path), the file is hashed, and an asset with a `saf` locator is saved.
+pub async fn import_folder(
+    store: &burrata_store::storage::Store,
+    host: Arc<dyn SafLibraryHost>,
+    folder: &SafFolder,
+    limit: usize,
+) -> Result<ImportSummary, String> {
+    use burrata_core::models::LocalAsset;
+    use burrata_store::storage::locators::AssetLocator;
+    let scan_host = host.clone();
+    let id = folder.id.clone();
+    let audio = tokio::task::spawn_blocking(move || scan_host.scan(&id))
+        .await
+        .map_err(|e| e.to_string())??;
+    let mut summary = ImportSummary::default();
+    let settings = store.settings()?;
+    let mut tried = 0usize;
+    for doc in &audio {
+        if store
+            .find_asset_id_by_locator("saf", &doc.locator)?
+            .is_some()
+        {
+            summary.already_imported += 1;
+            continue;
+        }
+        if tried >= limit {
+            summary.remaining += 1;
+            continue;
+        }
+        tried += 1;
+        let file = match host.open(&doc.locator) {
+            Ok(file) => file,
+            Err(_) => {
+                summary.failed += 1;
+                continue;
+            }
+        };
+        // The open document is read through its descriptor for the whole import of this file.
+        #[cfg(unix)]
+        let read_path = {
+            use std::os::fd::AsRawFd;
+            let fd = file.as_raw_fd();
+            // The inspection runs ffprobe as a child: let it inherit this descriptor so the same
+            // `/proc/self/fd/N` names the document there too.
+            unsafe { libc::fcntl(fd, libc::F_SETFD, 0) };
+            std::path::PathBuf::from(format!("/proc/self/fd/{fd}"))
+        };
+        #[cfg(not(unix))]
+        let read_path = std::path::PathBuf::new();
+        let hash = match burrata_core::file_identity::hash_file(&read_path) {
+            Ok(hash) => hash,
+            Err(_) => {
+                summary.failed += 1;
+                continue;
+            }
+        };
+        if store.find_asset_by_hash(&hash)?.is_some() {
+            summary.already_imported += 1;
+            continue;
+        }
+        let mut track =
+            match burrata_providers::media::inspect_local_file(&read_path, &settings).await {
+                Ok(track) => track,
+                Err(_) => {
+                    summary.failed += 1;
+                    continue;
+                }
+            };
+        drop(file);
+        let pseudo_path = format!("{PATH_SCHEME}{}/{}", folder.id, doc.relative_path);
+        track.provider = "local".into();
+        track.provider_id = hash.clone();
+        track.id = format!("local:{hash}");
+        track.local_path = Some(pseudo_path.clone());
+        track.source_url = format!("local:{hash}");
+        let codec = track.provenance["codec"]
+            .as_str()
+            .unwrap_or("unknown")
+            .to_owned();
+        let asset = LocalAsset {
+            sample_rate: None,
+            channels: None,
+            bit_depth: None,
+            duration_seconds: None,
+            size_bytes: Some(doc.size),
+            bitrate_origin: None,
+            id: uuid::Uuid::new_v4().to_string(),
+            recording_id: track.id.clone(),
+            path: pseudo_path,
+            hash,
+            source_codec: codec.clone(),
+            final_codec: codec,
+            source_bitrate: track.provenance["bitrateKbps"].as_f64(),
+            final_bitrate: track.provenance["bitrateKbps"].as_f64(),
+            processing: "existing-local-file".into(),
+            track,
+        };
+        store.save_asset(&asset)?;
+        store.set_asset_locator(&AssetLocator {
+            asset_id: asset.id.clone(),
+            kind: "saf".into(),
+            locator: doc.locator.clone(),
+            label: format!("{}/{}", folder.label, doc.relative_path),
+        })?;
+        summary.imported += 1;
+    }
+    Ok(summary)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// One second of 8 kHz mono silence as a WAV.
+    fn wav_bytes() -> Vec<u8> {
+        let data = vec![0u8; 16000];
+        let mut out = Vec::new();
+        out.extend(b"RIFF");
+        out.extend((36 + data.len() as u32).to_le_bytes());
+        out.extend(b"WAVEfmt ");
+        out.extend(16u32.to_le_bytes());
+        out.extend(1u16.to_le_bytes());
+        out.extend(1u16.to_le_bytes());
+        out.extend(8000u32.to_le_bytes());
+        out.extend(16000u32.to_le_bytes());
+        out.extend(2u16.to_le_bytes());
+        out.extend(16u16.to_le_bytes());
+        out.extend(b"data");
+        out.extend((data.len() as u32).to_le_bytes());
+        out.extend(data);
+        out
+    }
+
+    struct FakeHost {
+        dir: std::path::PathBuf,
+    }
+    impl SafLibraryHost for FakeHost {
+        fn folders(&self) -> Result<Vec<SafFolder>, String> {
+            Ok(vec![SafFolder {
+                id: "f1".into(),
+                label: "Music".into(),
+            }])
+        }
+        fn scan(&self, _: &str) -> Result<Vec<SafAudio>, String> {
+            Ok(vec![
+                SafAudio {
+                    locator: "doc:good".into(),
+                    relative_path: "Artist/Album/good.wav".into(),
+                    size: 16044,
+                    modified_ms: 1,
+                    mime: "audio/wav".into(),
+                },
+                SafAudio {
+                    locator: "doc:gone".into(),
+                    relative_path: "gone.wav".into(),
+                    size: 1,
+                    modified_ms: 1,
+                    mime: "audio/wav".into(),
+                },
+            ])
+        }
+        fn remove(&self, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+        fn open(&self, locator: &str) -> Result<std::fs::File, String> {
+            match locator {
+                "doc:good" => {
+                    std::fs::File::open(self.dir.join("good.wav")).map_err(|e| e.to_string())
+                }
+                _ => Err("document is gone".into()),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn import_reads_the_document_and_records_a_saf_locator_without_a_path() {
+        if std::process::Command::new("ffprobe")
+            .arg("-version")
+            .output()
+            .is_err()
+        {
+            eprintln!("ffprobe not installed: skipping");
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("good.wav"), wav_bytes()).unwrap();
+        let store = burrata_store::storage::Store::open(
+            &dir.path().join("library.db"),
+            Arc::new(burrata_store::hooks::NoopStoreHooks),
+        )
+        .unwrap();
+        let host: Arc<dyn SafLibraryHost> = Arc::new(FakeHost {
+            dir: dir.path().to_path_buf(),
+        });
+        let folder = SafFolder {
+            id: "f1".into(),
+            label: "Music".into(),
+        };
+        let first = import_folder(&store, host.clone(), &folder, 10)
+            .await
+            .unwrap();
+        assert_eq!(
+            (first.imported, first.failed, first.already_imported),
+            (1, 1, 0)
+        );
+        let asset_id = store
+            .find_asset_id_by_locator("saf", "doc:good")
+            .unwrap()
+            .expect("locator recorded");
+        let locator = store.get_asset_locator(&asset_id).unwrap().unwrap();
+        assert_eq!(locator.label, "Music/Artist/Album/good.wav");
+        let again = import_folder(&store, host, &folder, 10).await.unwrap();
+        assert_eq!(
+            (again.imported, again.already_imported, again.failed),
+            (0, 1, 1)
+        );
+    }
 
     #[test]
     fn listing_lines_become_documents_and_unsafe_paths_are_dropped() {

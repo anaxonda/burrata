@@ -69,4 +69,16 @@ impl Store {
             .map_err(err)?;
         Ok(())
     }
+
+    /// The asset already recorded for this locator (an imported SAF document), if any.
+    pub fn find_asset_id_by_locator(&self, kind: &str, locator: &str) -> Result<Option<String>> {
+        let conn = self.lock_connection()?;
+        conn.query_row(
+            "SELECT asset_id FROM asset_locators WHERE kind=?1 AND locator=?2",
+            params![kind, locator],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(err)
+    }
 }

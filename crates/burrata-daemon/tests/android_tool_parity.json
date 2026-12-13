@@ -704,6 +704,10 @@
       "reason": "",
       "status": "supported"
     },
+    "import_saf_library_folder": {
+      "reason": "",
+      "status": "supported"
+    },
     "inspect_audio_source": {
       "reason": "",
       "status": "supported"

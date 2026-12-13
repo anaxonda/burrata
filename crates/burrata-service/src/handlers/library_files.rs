@@ -28,6 +28,7 @@ pub(super) const NAMES: &[&str] = &[
     "list_saf_library_folders",
     "scan_saf_library_folder",
     "remove_saf_library_folder",
+    "import_saf_library_folder",
     "add_directory_root",
     "remove_directory_root",
     "list_directory_children",
@@ -465,6 +466,30 @@ pub(super) fn call<'a>(
                     "totalBytes": files.iter().map(|f| f.size).sum::<u64>(),
                     "sample": files.iter().take(limit).map(|f| json!({"path": f.relative_path, "size": f.size, "mime": f.mime})).collect::<Vec<_>>(),
                 }))
+            }
+            "import_saf_library_folder" => {
+                let folder_id = str_arg(&a, "folderId", 200)?;
+                let limit = usize_arg(&a, "limit", 500)?.unwrap_or(100).max(1);
+                let host = crate::saf_library::host().ok_or_else(|| {
+                    CommandError::new(ErrorCode::Unsupported, "This device has no granted folders")
+                })?;
+                let folders = {
+                    let h = host.clone();
+                    blocking(move || h.folders()).await?
+                };
+                let folder = folders
+                    .into_iter()
+                    .find(|f| f.id == folder_id)
+                    .ok_or_else(|| {
+                        CommandError::new(ErrorCode::NotFound, "That folder is not granted")
+                    })?;
+                let _guard = ctx.mutations.lock().await;
+                let summary = crate::saf_library::import_folder(&ctx.store, host, &folder, limit)
+                    .await
+                    .map_err(CommandError::failed)?;
+                ctx.notify_library();
+                Ok(serde_json::to_value(summary)
+                    .map_err(|e| CommandError::failed(e.to_string()))?)
             }
             "remove_saf_library_folder" => {
                 let folder_id = str_arg(&a, "folderId", 200)?;

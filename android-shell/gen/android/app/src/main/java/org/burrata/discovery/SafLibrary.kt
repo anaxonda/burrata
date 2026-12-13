@@ -99,6 +99,14 @@ object SafLibrary {
     return out.toString()
   }
 
+  /** Open a document for reading; returns the detached file descriptor number (the caller owns and closes it). */
+  @JvmStatic
+  fun openFd(context: Context, locator: String): String = try {
+    val pfd = context.applicationContext.contentResolver.openFileDescriptor(android.net.Uri.parse(locator), "r")
+      ?: throw java.io.FileNotFoundException("no document")
+    pfd.detachFd().toString()
+  } catch (e: Exception) { "ERR: ${e.message}" }
+
   /** Release the grant and forget the folder. */
   @JvmStatic
   fun remove(context: Context, id: String): String {

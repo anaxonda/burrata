@@ -28,6 +28,7 @@ const MANAGE_TOOLS: &[&str] = &[
     "add_directory_root",
     "remove_directory_root",
     "remove_saf_library_folder",
+    "import_saf_library_folder",
     "start_directory_scan",
 ];
 

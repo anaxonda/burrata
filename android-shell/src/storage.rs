@@ -133,4 +133,23 @@ impl burrata_service::saf_library::SafLibraryHost for SafLibraryBridge {
     fn remove(&self, folder_id: &str) -> Result<(), String> {
         saf("remove", "(Landroid/content/Context;Ljava/lang/String;)Ljava/lang/String;", &[folder_id]).map(|_| ())
     }
+
+    fn open(&self, locator: &str) -> Result<std::fs::File, String> {
+        let out = saf("openFd", "(Landroid/content/Context;Ljava/lang/String;)Ljava/lang/String;", &[locator])?;
+        if let Some(reason) = out.strip_prefix("ERR: ") {
+            return Err(reason.to_string());
+        }
+        let fd: i32 = out.trim().parse().map_err(|_| "bad descriptor".to_string())?;
+        #[cfg(unix)]
+        {
+            use std::os::fd::FromRawFd;
+            // The Kotlin side detached the descriptor: this file owns it and closes it on drop.
+            Ok(unsafe { std::fs::File::from_raw_fd(fd) })
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = fd;
+            Err("not available on this platform".into())
+        }
+    }
 }
