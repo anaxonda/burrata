@@ -162,6 +162,9 @@ async fn start_daemon(
     let addr = daemon.addr;
     let web = daemon.web.clone();
     log(&format!("daemon on {addr}"));
+    // A later activity of this process (reopened after a swipe from recents) shows the UI without a new
+    // event loop: it reads where the daemon listens from here.
+    let _ = std::fs::write(files.join("daemon-addr"), addr.to_string());
     // Keep the daemon alive for the life of the process.
     std::mem::forget(daemon);
     Ok(Running { addr, web })
