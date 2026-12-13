@@ -243,6 +243,7 @@ pub const GUEST_DENIED_READ: &[&str] = &[
     "get_subsonic_status",
     "get_subsonic_track_artwork",
     "browse_subsonic",
+    "preview_orphaned_retag_temps",
     "preview_import_tracks",
     "load_browser_import",
     "check_downloads_page",

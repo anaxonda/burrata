@@ -6164,6 +6164,21 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     if (root) saveMissingRootDismissals(localStorage, recordMissingRootDismissal(
       root.root, root, loadMissingRootDismissals(localStorage)));
   });
+  type LeftoverCopies = { count: number; bytes: number };
+  let leftoverCopies = $state<LeftoverCopies | null>(null);
+  let leftoverConfirming = $state(false);
+  function leftoverSize(bytes: number) {
+    return bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)} GB` : `${Math.max(1, Math.round(bytes / 1e6))} MB`;
+  }
+  async function removeLeftoverCopies() {
+    if (!leftoverConfirming) { leftoverConfirming = true; return; }
+    leftoverConfirming = false;
+    await run(async () => {
+      const result = await call<{ removedCount: number; freedBytes: number; stagingRemovedCount: number; stagingFreedBytes: number }>("remove_orphaned_retag_temps", {});
+      leftoverCopies = null;
+      setNotice(`Removed ${result.removedCount + result.stagingRemovedCount} leftover temporary files (${leftoverSize(result.freedBytes + result.stagingFreedBytes)}).`);
+    });
+  }
   let relocatePreview = $state<RelocateAssetsPreview | null>(null);
   let relocateUndoSummary = $state<RelocateUndoSummary | null>(null);
   let relocateUndoBanner = $state<RelocateAssetsResult | null>(null);
@@ -9474,6 +9489,12 @@ import { radioMarking } from "./lib/radio-marking.svelte";
             }
           })
           .catch(() => {});
+        if (supports("preview_orphaned_retag_temps")) void call<{ removableCount: number; removableBytes: number; staging: { removableCount: number; removableBytes: number } }>("preview_orphaned_retag_temps")
+          .then(report => {
+            const count = (report?.removableCount ?? 0) + (report?.staging?.removableCount ?? 0);
+            if (!disposed && report && count > 0) leftoverCopies = { count, bytes: report.removableBytes + report.staging.removableBytes };
+          })
+          .catch(() => {});
         void call<RelocateUndoSummary | null>("get_relocate_assets_undo")
           .then(undo => {
             if (!disposed) relocateUndoSummary = undo;
@@ -10803,7 +10824,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
 {/if}
 {#snippet notifications(fullscreen: boolean)}
   {@const floatingNotice = notice && !queueUndoInPanel}
-  {#if error || playbackQueueSaveError || floatingNotice || deletedPlaylist || showPlaybackError || missingLibraryRoot || relocateUndoBanner}
+  {#if error || playbackQueueSaveError || floatingNotice || deletedPlaylist || showPlaybackError || missingLibraryRoot || relocateUndoBanner || leftoverCopies}
     <section class="notification-stack" class:fullscreen aria-label="Notifications">
       {#if error || playbackQueueSaveError}
         <div class="banner error" role="alert">
@@ -10867,6 +10888,13 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           onDismiss={() => dismissMissingLibraryRoot(false)}
           onDontRemind={() => dismissMissingLibraryRoot(true)}
         />
+      {/if}
+      {#if leftoverCopies}
+        <div class="banner notice leftover-copies-banner" role="status">
+          <span>{leftoverConfirming ? `Delete ${leftoverCopies.count} leftover temporary files (${leftoverSize(leftoverCopies.bytes)})? Library files are not touched.` : `${leftoverCopies.count} leftover temporary files from tag edits and downloads take ${leftoverSize(leftoverCopies.bytes)}.`}</span>
+          <button type="button" disabled={busy > 0} onclick={() => void removeLeftoverCopies()}>{leftoverConfirming ? "Confirm removal" : `Remove ${leftoverCopies.count} leftover temporary files (${leftoverSize(leftoverCopies.bytes)})`}</button>
+          <button type="button" class="notification-close" aria-label="Dismiss leftover files notice" onclick={() => { leftoverCopies = null; leftoverConfirming = false; }}>Dismiss</button>
+        </div>
       {/if}
       {#if relocateUndoBanner}
         <div class="banner notice relocate-undo-banner" role="status">

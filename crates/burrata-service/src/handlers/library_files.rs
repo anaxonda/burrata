@@ -16,6 +16,8 @@ use std::{path::Path, sync::Arc};
 
 pub(super) const NAMES: &[&str] = &[
     "check_library_files",
+    "preview_orphaned_retag_temps",
+    "remove_orphaned_retag_temps",
     "locate_missing_track_file",
     "remove_missing_track_file_record",
     "delete_track_file",
@@ -84,6 +86,13 @@ fn sanitized<T: serde::Serialize>(ctx: &ServiceCtx, value: &T) -> Result<Value, 
         strip_host_paths(&mut value);
     }
     Ok(value)
+}
+
+fn bool_flag(a: &Value, key: &str) -> Result<bool, CommandError> {
+    a.get(key).map_or(Ok(false), |v| {
+        v.as_bool()
+            .ok_or_else(|| CommandError::invalid_argument(&format!("{key} must be a boolean")))
+    })
 }
 
 fn browser(ctx: &ServiceCtx) -> Result<Arc<DirectoryBrowser>, CommandError> {
@@ -251,6 +260,40 @@ pub(super) fn call<'a>(
                 })
                 .await?;
                 sanitized(ctx, &report)
+            }
+            "preview_orphaned_retag_temps" => {
+                let include = bool_flag(&a, "includeUnmatched")?;
+                let store = ctx.store.clone();
+                let report = blocking(move || {
+                    burrata_providers::orphaned_retag_temps::preview(&store, include)
+                })
+                .await?;
+                sanitized(ctx, &report)
+            }
+            "remove_orphaned_retag_temps" => {
+                let include = bool_flag(&a, "includeUnmatched")?;
+                let store = ctx.store.clone();
+                if dry_run_requested(&a)? {
+                    let report = blocking(move || {
+                        burrata_providers::orphaned_retag_temps::preview(&store, include)
+                    })
+                    .await?;
+                    return Ok(planned_change(
+                        "remove_orphaned_retag_temps",
+                        json!({
+                            "removeCount": report.removable_count + report.staging.removable_count,
+                            "freedBytes": report.removable_bytes + report.staging.removable_bytes,
+                            "retagTemps": report.removable_count,
+                            "stagingFolders": report.staging.removable_count,
+                        }),
+                    ));
+                }
+                let _guard = ctx.mutations.lock().await;
+                let result = blocking(move || {
+                    burrata_providers::orphaned_retag_temps::remove(&store, include)
+                })
+                .await?;
+                sanitized(ctx, &result)
             }
             "locate_missing_track_file" => {
                 let track_id = str_arg(&a, "trackId", 300)?;

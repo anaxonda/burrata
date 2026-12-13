@@ -61,6 +61,8 @@ export const PARITY_UI_REQUESTS: Record<string, Record<string, unknown>> = {
   cancel_selected_asset_analysis: { jobId: "j1" },
   cancel_slskd_search: { searchId: "s1" },
   check_library_files: {},
+  preview_orphaned_retag_temps: {},
+  remove_orphaned_retag_temps: {},
   clear_playback_diagnostics: {},
   control_download_watch: { id: "w1", action: "pause" },
   update_track: { track, libraryArtistCredits: null },
