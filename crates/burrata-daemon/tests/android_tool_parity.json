@@ -1767,6 +1767,10 @@
     "write_analysis_cache_record": {
       "reason": "",
       "status": "supported"
+    },
+    "youtube_upload_dates": {
+      "reason": "",
+      "status": "supported"
     }
   }
 }
