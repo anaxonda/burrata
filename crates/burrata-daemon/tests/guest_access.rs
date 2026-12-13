@@ -434,6 +434,47 @@ async fn a_permissioned_guest_reaches_only_what_its_switches_allow() {
         "the library source needs the whole library: {body}"
     );
 
+    // "Ask guests for a code": the code-free way in closes, the code still works.
+    let open_join = || async {
+        net.http
+            .post(net.url("/v1/web/pair"))
+            .header("x-burrata-request", "1")
+            .header("origin", base(net.host))
+            .json(&json!({"guest": true, "name": "Bob", "client": "web"}))
+            .send()
+            .await
+            .unwrap()
+            .status()
+            .as_u16()
+    };
+    host.invite(InviteRequest {
+        role: Role::Guest,
+        ttl: None,
+        network_wide: Some(true),
+    })
+    .unwrap();
+    assert_eq!(open_join().await, 200, "an open link needs no code");
+    let ask = net
+        .owner(
+            &owner,
+            "set_guest_access",
+            json!({"permissions": {"requireCode": true}}),
+        )
+        .await;
+    assert_eq!(ask["isError"], false, "{ask}");
+    assert_eq!(open_join().await, 401, "a code is now required");
+    let invite = host
+        .invite(InviteRequest {
+            role: Role::Guest,
+            ttl: None,
+            network_wide: None,
+        })
+        .unwrap();
+    let (status, _, _) = net
+        .join(invite["code"].as_str().unwrap(), "Cy", "web")
+        .await;
+    assert_eq!(status, 200, "the code still works");
+
     // Saving a playlist on the host needs its own switch, then covers only that playlist.
     let (status, body) = net
         .cookie_call(&cookie, "create_playlist", json!({"name": "Guest made"}))

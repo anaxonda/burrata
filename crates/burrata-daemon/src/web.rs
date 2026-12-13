@@ -1356,7 +1356,18 @@ async fn pair(
                 )
             }
         },
-        None if body.guest && !state.party_only && state.web.invites.guest_open(now) => Role::Guest,
+        // "Ask guests for a code": the host's guest policy closes the code-free way in.
+        None if body.guest
+            && !state.party_only
+            && state.web.invites.guest_open(now)
+            && !state
+                .web
+                .devices
+                .guest_policy()
+                .is_some_and(|policy| policy.require_code) =>
+        {
+            Role::Guest
+        }
         None => {
             return error_response(
                 StatusCode::UNAUTHORIZED,

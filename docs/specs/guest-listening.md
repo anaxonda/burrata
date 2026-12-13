@@ -49,3 +49,7 @@ bookmarks, other guests, device pairing, sharing, and anything that needs a conf
 
 - Settings → Devices and Sharing → Guests (`src/GuestAccessSection.svelte`, shown while sharing is on): the "Let guests listen" switch (on = minimal policy, off = clears it), one row per permission for new guests, the Spotify and YouTube single choices, how long guests stay, "Ask guests for a code", and the guest list with "What they can do" (the same rows per guest), "Give lasting access" and "Remove". The editor is one component for the defaults and each guest.
 - Links are not announced by name (no mDNS): guest links use the IP address and the fixed port. Browser storage is per origin, so the pane advises a DHCP reservation, and the guest page shows `ADDRESS_CHANGE_NOTE` ("If the address changes, export your playlists first") beside their playlists.
+
+## Require a code
+
+With "Ask guests for a code" on, a guest cannot join without typing or following a code: the code-free (open link) sign-in is refused with INVALID_CODE; an invite code still works.

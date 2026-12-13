@@ -3394,6 +3394,7 @@ const PURE_READ_TOOLS: &[&str] = &[
     "get_remote_track",
     "get_selected_analysis",
     "get_settings",
+    "get_my_permissions",
     "get_sidebar_layout",
     "get_slskd_search",
     "get_slskd_shares",
