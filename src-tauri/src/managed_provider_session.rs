@@ -11,6 +11,7 @@ use crate::{
     browser_bridge::{BrowserBridge, ProviderTransport},
     tools,
 };
+use burrata_provider_session::*;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -46,7 +47,6 @@ const NATIVE_YOUTUBE_LOGIN_URL: &str =
 const NATIVE_MODE_CONFIRMED: &str = "native-confirmed";
 const NATIVE_MODE_READY: &str = "native-ready";
 const NATIVE_KEYRING_SERVICE: &str = "org.burrata.discovery.provider-session";
-const YOUTUBE_LOGIN_ORIGINS: &[&str] = &["https://www.youtube.com", "https://music.youtube.com"];
 const NATIVE_WORKER_FILES: &[(&str, &str)] = &[
     (
         "scripts/provider-session-worker.mjs",
@@ -106,29 +106,6 @@ const EXTENSION_FILES: &[(&str, &str)] = &[
     ),
 ];
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct PersistedSession {
-    session_id: String,
-    #[serde(default)]
-    accounts: BTreeMap<String, ConfirmedAccount>,
-    #[serde(default)]
-    background_opt_in: bool,
-    #[serde(default)]
-    native_transport_opt_in: bool,
-    #[serde(default)]
-    native_stopped: bool,
-    #[serde(default)]
-    youtube_reconnect_required: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ConfirmedAccount {
-    account_id: String,
-    revision: u64,
-}
-
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ManagedProviderSessionStatus {
@@ -159,30 +136,6 @@ struct SessionState {
 
 struct ActiveJobGuard<'a> {
     session: &'a ManagedProviderSession,
-}
-
-struct SecretBytes(Vec<u8>);
-
-impl Drop for SecretBytes {
-    fn drop(&mut self) {
-        self.0.fill(0);
-    }
-}
-
-#[derive(Clone)]
-struct SecretString(String);
-
-impl Drop for SecretString {
-    fn drop(&mut self) {
-        overwrite_string(&mut self.0);
-    }
-}
-
-fn overwrite_string(value: &mut String) {
-    // NUL bytes remain valid UTF-8; overwrite secret data before releasing its allocation.
-    unsafe {
-        value.as_mut_vec().fill(0);
-    }
 }
 
 #[derive(Serialize)]
@@ -222,52 +175,6 @@ struct SpotifyAuthRefreshRequest<'a> {
     cookie_header: &'a str,
     deadline_ms: u64,
     internal_auth_refresh: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct YoutubeSession {
-    origin: String,
-    cookie_header: String,
-    account_id: String,
-    display_name: String,
-    client_name: String,
-    client_version: String,
-    api_key: String,
-    visitor_data: String,
-    #[serde(
-        default,
-        deserialize_with = "deserialize_optional_non_null_string",
-        skip_serializing_if = "Option::is_none"
-    )]
-    data_sync_id: Option<String>,
-    auth_user: String,
-    #[serde(default)]
-    page_context_captured: bool,
-    hl: String,
-    gl: String,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct YoutubePageContext {
-    visitor_data: String,
-    data_sync_id: Option<String>,
-    auth_user: String,
-    logged_in: Option<bool>,
-}
-
-fn deserialize_optional_non_null_string<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    String::deserialize(deserializer).map(Some)
-}
-
-impl Drop for YoutubeSession {
-    fn drop(&mut self) {
-        overwrite_string(&mut self.cookie_header);
-    }
 }
 
 #[derive(Clone)]
@@ -2672,25 +2579,6 @@ async fn native_login_cookies(window: WebviewWindow) -> Result<Vec<(String, Stri
     Ok(result)
 }
 
-fn valid_native_spotify_capture_url(url: &url::Url) -> bool {
-    if url.as_str() == "about:blank" {
-        return true;
-    }
-    url.scheme() == "https"
-        && url.host_str() == Some("open.spotify.com")
-        && url.port().is_none()
-        && url.username().is_empty()
-        && url.password().is_none()
-}
-
-fn valid_native_spotify_accounts_url(url: &url::Url) -> bool {
-    url.scheme() == "https"
-        && url.host_str() == Some("accounts.spotify.com")
-        && url.port().is_none()
-        && url.username().is_empty()
-        && url.password().is_none()
-}
-
 fn pending_spotify_cookie(
     pending: &mut Option<(u64, SecretString)>,
     generation: u64,
@@ -2879,27 +2767,6 @@ async fn native_youtube_page_context(
     Ok(context)
 }
 
-fn valid_youtube_google_accounts_url(url: &url::Url) -> bool {
-    url.scheme() == "https"
-        && url.host_str() == Some("accounts.google.com")
-        && url.port().is_none()
-        && url.username().is_empty()
-        && url.password().is_none()
-}
-
-fn validate_youtube_login_return(
-    url: &url::Url,
-    authentication_cookie_present: bool,
-) -> Result<(), String> {
-    if !valid_youtube_google_accounts_url(url) {
-        return Err("Return to Music is available only from the owned Google sign-in page".into());
-    }
-    if !authentication_cookie_present {
-        return Err("Finish signing in to Google before returning to Music".into());
-    }
-    Ok(())
-}
-
 #[cfg(target_os = "linux")]
 fn youtube_confirm_requires_music_return(url: &url::Url) -> Result<bool, String> {
     if valid_youtube_music_page_url(url) {
@@ -2909,142 +2776,6 @@ fn youtube_confirm_requires_music_return(url: &url::Url) -> Result<bool, String>
     } else {
         Err("Finish signing in on music.youtube.com before confirming YouTube".into())
     }
-}
-
-fn youtube_login_page_classification(url: &url::Url) -> &'static str {
-    if valid_youtube_music_page_url(url) {
-        "music"
-    } else if valid_youtube_google_accounts_url(url) {
-        "google-accounts"
-    } else if url.scheme() == "https" && url.host_str() == Some("www.youtube.com") {
-        "youtube-www"
-    } else {
-        "other"
-    }
-}
-
-fn valid_youtube_music_page_url(url: &url::Url) -> bool {
-    url.scheme() == "https"
-        && url.host_str() == Some("music.youtube.com")
-        && url.port().is_none()
-        && url.username().is_empty()
-        && url.password().is_none()
-}
-
-fn parse_youtube_page_context(raw: &str) -> Result<YoutubePageContext, String> {
-    if raw.len() > 2_048 {
-        return Err("YouTube sign-in page context is too large".into());
-    }
-    let mut context: YoutubePageContext = serde_json::from_str(raw).map_err(|_| {
-        "YouTube sign-in page context is incomplete; finish loading Music and try again"
-    })?;
-    if context.visitor_data.is_empty()
-        || context.visitor_data.len() > 512
-        || context.visitor_data.chars().any(char::is_control)
-        || context.auth_user.is_empty()
-        || context.auth_user.len() > 3
-        || !context.auth_user.bytes().all(|byte| byte.is_ascii_digit())
-        || context.logged_in == Some(false)
-    {
-        return Err(
-            "YouTube sign-in page context is incomplete; finish signing in and try again".into(),
-        );
-    }
-    if let Some(raw_id) = context.data_sync_id.take() {
-        if raw_id.len() > 512 {
-            return Err("YouTube sign-in page context is invalid".into());
-        }
-        let id = raw_id.split("||").next().unwrap_or_default();
-        if id.is_empty() && raw_id.contains("||") {
-            return Err("YouTube sign-in page context is invalid".into());
-        }
-        if !id.is_empty()
-            && (id.len() > 256
-                || !id
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b':')))
-        {
-            return Err("YouTube sign-in page context is invalid".into());
-        }
-        context.data_sync_id = (!id.is_empty()).then(|| id.to_owned());
-    }
-    Ok(context)
-}
-
-fn youtube_cookie_from_rows(rows: Vec<(String, String)>) -> Result<SecretString, String> {
-    const COOKIE_NAMES: [&str; 15] = [
-        "SAPISID",
-        "__Secure-1PAPISID",
-        "__Secure-3PAPISID",
-        "LOGIN_INFO",
-        "SID",
-        "HSID",
-        "SSID",
-        "APISID",
-        "__Secure-1PSID",
-        "__Secure-3PSID",
-        "SIDCC",
-        "__Secure-1PSIDTS",
-        "__Secure-3PSIDTS",
-        "__Secure-1PSIDCC",
-        "__Secure-3PSIDCC",
-    ];
-    const AUTH_COOKIE_NAMES: [&str; 3] = ["SAPISID", "__Secure-1PAPISID", "__Secure-3PAPISID"];
-    let mut candidates: BTreeMap<String, String> = BTreeMap::new();
-    let mut invalid = false;
-    for (name, mut value) in rows {
-        if COOKIE_NAMES.contains(&name.as_str()) {
-            if value.len() < 8
-                || value.len() > 4096
-                || value.chars().any(|character| {
-                    character.is_control() || character.is_whitespace() || character == ';'
-                })
-                || candidates.contains_key(&name)
-            {
-                invalid = true;
-            } else {
-                candidates.insert(name, value.clone());
-            }
-        }
-        overwrite_string(&mut value);
-    }
-    if invalid {
-        for value in candidates.values_mut() {
-            overwrite_string(value);
-        }
-        return Err(
-            "YouTube sign-in returned an ambiguous or invalid session; refresh and try again"
-                .into(),
-        );
-    }
-    if !AUTH_COOKIE_NAMES
-        .iter()
-        .any(|name| candidates.contains_key(*name))
-    {
-        for value in candidates.values_mut() {
-            overwrite_string(value);
-        }
-        return Err("YouTube sign-in is incomplete; sign in and confirm the account".into());
-    }
-    let mut header = String::new();
-    for name in COOKIE_NAMES {
-        if let Some(value) = candidates.get(name) {
-            if !header.is_empty() {
-                header.push_str("; ");
-            }
-            header.push_str(name);
-            header.push('=');
-            header.push_str(value);
-        }
-    }
-    for value in candidates.values_mut() {
-        overwrite_string(value);
-    }
-    if header.len() > 16_384 {
-        overwrite_string(&mut header);
-        return Err("YouTube sign-in session is too large".into());
-    }
-    Ok(SecretString(header))
 }
 
 fn read_native_youtube_cookies(window: WebviewWindow) -> Result<Vec<(String, String)>, String> {
@@ -3073,54 +2804,6 @@ fn read_native_login_cookies(window: WebviewWindow) -> Result<Vec<(String, Strin
         .filter(|cookie| matches!(cookie.name(), "sp_dc" | "sp_key"))
         .map(|cookie| (cookie.name().to_owned(), cookie.value().to_owned()))
         .collect())
-}
-
-fn spotify_cookie_header(cookies: &[(String, String)]) -> Result<String, String> {
-    let mut sp_dc = None;
-    let mut sp_key = None;
-    for (name, value) in cookies {
-        if value.is_empty() || value.chars().any(|c| matches!(c, ';' | '\r' | '\n' | '\0')) {
-            continue;
-        }
-        match name.as_str() {
-            "sp_dc" if sp_dc.is_none() => sp_dc = Some(value.as_str()),
-            "sp_key" if sp_key.is_none() => sp_key = Some(value.as_str()),
-            "sp_dc" | "sp_key" => {
-                return Err("Spotify sign-in returned an ambiguous session".into());
-            }
-            _ => {}
-        }
-    }
-    let sp_dc = sp_dc.ok_or("Spotify sign-in is incomplete; sign in, then confirm again")?;
-    let header = match sp_key {
-        Some(key) => format!("sp_dc={sp_dc}; sp_key={key}"),
-        None => format!("sp_dc={sp_dc}"),
-    };
-    if !valid_spotify_cookie_header(&header) {
-        return Err("Spotify sign-in did not provide a usable session".into());
-    }
-    Ok(header)
-}
-
-fn valid_spotify_cookie_header(value: &str) -> bool {
-    if value.is_empty() || value.len() > 16_384 || value.chars().any(|c| c.is_control()) {
-        return false;
-    }
-    let mut has_dc = false;
-    let mut names = BTreeMap::<&str, ()>::new();
-    for field in value.split(';') {
-        let Some((name, cookie)) = field.trim().split_once('=') else {
-            return false;
-        };
-        if !matches!(name, "sp_dc" | "sp_key")
-            || cookie.trim().is_empty()
-            || names.insert(name, ()).is_some()
-        {
-            return false;
-        }
-        has_dc |= name == "sp_dc";
-    }
-    has_dc
 }
 
 fn native_session_ready(mode: &str) -> bool {
@@ -3323,148 +3006,6 @@ fn stage_native_worker_snapshot(root: &Path, embedded: &[(&str, &str)]) -> Resul
     }
     staged?;
     Ok(target)
-}
-
-fn valid_youtube_channel_id(value: &str) -> bool {
-    let Some(rest) = value.strip_prefix("UC") else {
-        return false;
-    };
-    (20..=30).contains(&rest.len())
-        && rest
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
-}
-
-fn valid_youtube_session(session: &YoutubeSession) -> Result<(), String> {
-    if !YOUTUBE_LOGIN_ORIGINS.contains(&session.origin.as_str()) {
-        return Err("YouTube session origin is invalid".into());
-    }
-    if !valid_youtube_cookie_header(&session.cookie_header) {
-        return Err("YouTube session credential is invalid".into());
-    }
-    let account_ok = valid_youtube_channel_id(&session.account_id)
-        || (session.account_id.starts_with('@')
-            && (4..=101).contains(&session.account_id.len())
-            && session.account_id[1..]
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-')));
-    if !account_ok
-        || session.display_name.trim().is_empty()
-        || session.display_name.len() > 256
-        || session.display_name.chars().any(char::is_control)
-        || !session
-            .client_name
-            .bytes()
-            .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit() || byte == b'_')
-        || !(2..=32).contains(&session.client_name.len())
-        || session.client_version.is_empty()
-        || session.client_version.len() > 64
-        || !session
-            .client_version
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
-        || (!session.api_key.is_empty()
-            && (session.api_key.len() > 160
-                || !session
-                    .api_key
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')))
-        || session.visitor_data.len() > 512
-        || session.visitor_data.chars().any(char::is_control)
-        || (session.page_context_captured && session.visitor_data.is_empty())
-        || session.data_sync_id.as_ref().is_some_and(|value| {
-            value.is_empty()
-                || value.len() > 256
-                || !value
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b':'))
-        })
-        || session.auth_user.len() > 3
-        || !session.auth_user.bytes().all(|byte| byte.is_ascii_digit())
-        || !(2..=16).contains(&session.hl.len())
-        || !session
-            .hl
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
-        || !session.hl.as_bytes()[..2]
-            .iter()
-            .all(u8::is_ascii_lowercase)
-        || session.gl.len() != 2
-        || !session.gl.bytes().all(|byte| byte.is_ascii_uppercase())
-    {
-        return Err("YouTube session context is invalid".into());
-    }
-    Ok(())
-}
-
-fn valid_youtube_cookie_header(header: &str) -> bool {
-    const COOKIE_NAMES: [&str; 15] = [
-        "SAPISID",
-        "__Secure-1PAPISID",
-        "__Secure-3PAPISID",
-        "LOGIN_INFO",
-        "SID",
-        "HSID",
-        "SSID",
-        "APISID",
-        "__Secure-1PSID",
-        "__Secure-3PSID",
-        "SIDCC",
-        "__Secure-1PSIDTS",
-        "__Secure-3PSIDTS",
-        "__Secure-1PSIDCC",
-        "__Secure-3PSIDCC",
-    ];
-    const AUTH_COOKIE_NAMES: [&str; 3] = ["SAPISID", "__Secure-1PAPISID", "__Secure-3PAPISID"];
-    if header.is_empty() || header.len() > 16_384 {
-        return false;
-    }
-    let mut seen = [false; COOKIE_NAMES.len()];
-    for item in header.split("; ") {
-        let Some((name, value)) = item.split_once('=') else {
-            return false;
-        };
-        let Some(index) = COOKIE_NAMES.iter().position(|known| *known == name) else {
-            return false;
-        };
-        if seen[index]
-            || value.len() < 8
-            || value.len() > 4096
-            || value.chars().any(|character| {
-                character.is_control() || character.is_whitespace() || character == ';'
-            })
-        {
-            return false;
-        }
-        seen[index] = true;
-    }
-    AUTH_COOKIE_NAMES.iter().any(|name| {
-        COOKIE_NAMES
-            .iter()
-            .position(|known| *known == *name)
-            .is_some_and(|index| seen[index])
-    })
-}
-
-fn youtube_cookie_name_allowed(name: &str) -> bool {
-    matches!(
-        name,
-        "SAPISID"
-            | "__Secure-1PAPISID"
-            | "__Secure-3PAPISID"
-            | "LOGIN_INFO"
-            | "SID"
-            | "HSID"
-            | "SSID"
-            | "APISID"
-            | "__Secure-1PSID"
-            | "__Secure-3PSID"
-            | "SIDCC"
-            | "__Secure-1PSIDTS"
-            | "__Secure-3PSIDTS"
-            | "__Secure-1PSIDCC"
-            | "__Secure-3PSIDCC"
-    )
 }
 
 fn managed_host_executable(

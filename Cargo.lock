@@ -558,6 +558,7 @@ dependencies = [
  "burrata-core",
  "burrata-daemon",
  "burrata-engine",
+ "burrata-provider-session",
  "burrata-providers",
  "burrata-remote",
  "burrata-service",
@@ -715,6 +716,16 @@ name = "burrata-keyfinder-sys"
 version = "0.1.0"
 dependencies = [
  "cmake",
+]
+
+[[package]]
+name = "burrata-provider-session"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "serde",
+ "serde_json",
+ "url",
 ]
 
 [[package]]
