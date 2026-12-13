@@ -269,3 +269,140 @@ pub fn complete_release_setup(store: &Store, radio_recognition: bool) -> Result<
     set_radio_recognition(store, radio_recognition)?;
     store.set_json_preference("releaseSetupComplete.v1", &serde_json::json!(true))
 }
+
+/// Matching candidates for a local album. `host_paths` keeps the full folder paths (the desktop shows
+/// them); without it each folder is reduced to its last name, so a web client never sees host paths.
+pub fn local_album_matches(
+    store: &Store,
+    local_album_id: &str,
+    query: &str,
+    host_paths: bool,
+) -> Result<serde_json::Value, String> {
+    let page = store.local_album_matches(local_album_id, query)?;
+    let mut value = serde_json::to_value(page).map_err(|e| e.to_string())?;
+    if !host_paths {
+        if let Some(folders) = value.get_mut("folders").and_then(|f| f.as_array_mut()) {
+            for folder in folders {
+                if let Some(text) = folder.as_str() {
+                    let name = text
+                        .trim_end_matches(['/', '\\'])
+                        .rsplit(['/', '\\'])
+                        .next()
+                        .unwrap_or_default()
+                        .to_owned();
+                    *folder = serde_json::Value::String(name);
+                }
+            }
+        }
+    }
+    Ok(value)
+}
+
+/// Check that a chapter row is one of the inspected source's chapters, re-inspect the source and save the
+/// parent and chapter rows.
+pub async fn register_chapter_track(store: &Store, track: Track) -> Result<Track, String> {
+    let range = track
+        .playback_range
+        .clone()
+        .ok_or("Chapter playback range is missing")?;
+    if !range.start_time.is_finite()
+        || !range.end_time.is_finite()
+        || range.start_time < 0.0
+        || range.end_time <= range.start_time
+        || range
+            .parent_duration_seconds
+            .is_some_and(|d| !d.is_finite() || d < range.end_time)
+        || track.id != format!("chapter:{}:{}", range.parent_track_id, range.chapter_id)
+        || track.provider != "chapter"
+    {
+        return Err("Invalid chapter identity or range".into());
+    }
+    let candidate: Candidate = serde_json::from_value(track.provenance["audioCandidate"].clone())
+        .map_err(|_| "Chapter source is missing")?;
+    burrata_core::source_url::validate_source_url(&range.source_url, &candidate.provider)?;
+    let matches_range = |chapters: &Option<Vec<Chapter>>| {
+        chapters.as_ref().is_some_and(|chapters| {
+            chapters.iter().any(|c| {
+                c.id == range.chapter_id
+                    && c.start_seconds == range.start_time
+                    && c.end_seconds == range.end_time
+            })
+        })
+    };
+    if candidate.url != range.source_url || !matches_range(&candidate.chapters) {
+        return Err("Chapter boundaries do not match the inspected source".into());
+    }
+    let parent: Track = serde_json::from_value(track.provenance["parentTrack"].clone())
+        .map_err(|_| "Chapter parent track is missing")?;
+    if parent.id != range.parent_track_id {
+        return Err("Chapter parent identity does not match".into());
+    }
+    let refreshed = inspect_source(store, &range.source_url).await?;
+    if !matches_range(&refreshed.chapters) {
+        return Err(
+            "Chapter boundaries changed. Refresh this source before playing the chapter.".into(),
+        );
+    }
+    let mut track = track;
+    track.provenance["audioCandidate"] =
+        serde_json::to_value(refreshed).map_err(|e| e.to_string())?;
+    store.cache_track(&parent)?;
+    store.cache_track(&track)
+}
+
+#[cfg(test)]
+mod chapter_tests {
+    use super::*;
+    use burrata_core::models::PlaybackRange;
+
+    fn store() -> Store {
+        let dir = std::env::temp_dir().join(format!("burrata-chapter-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        Store::open(
+            &dir.join("library.sqlite"),
+            std::sync::Arc::new(burrata_store::hooks::NoopStoreHooks),
+        )
+        .unwrap()
+    }
+
+    fn chapter() -> Track {
+        Track {
+            id: "chapter:youtube:abc:c1".into(),
+            provider: "chapter".into(),
+            playback_range: Some(PlaybackRange {
+                parent_track_id: "youtube:abc".into(),
+                chapter_id: "c1".into(),
+                start_time: 10.0,
+                end_time: 70.0,
+                source_url: "https://www.youtube.com/watch?v=abcdefghijk".into(),
+                parent_title: "Parent".into(),
+                parent_duration_seconds: None,
+            }),
+            ..Track::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn chapter_rows_with_a_bad_identity_or_range_are_refused() {
+        let store = store();
+        let mut missing = chapter();
+        missing.playback_range = None;
+        assert!(register_chapter_track(&store, missing).await.is_err());
+        let mut backwards = chapter();
+        backwards.playback_range.as_mut().unwrap().end_time = 5.0;
+        assert_eq!(
+            register_chapter_track(&store, backwards).await.unwrap_err(),
+            "Invalid chapter identity or range"
+        );
+        let mut renamed = chapter();
+        renamed.id = "chapter:youtube:abc:other".into();
+        assert_eq!(
+            register_chapter_track(&store, renamed).await.unwrap_err(),
+            "Invalid chapter identity or range"
+        );
+        assert_eq!(
+            register_chapter_track(&store, chapter()).await.unwrap_err(),
+            "Chapter source is missing"
+        );
+    }
+}

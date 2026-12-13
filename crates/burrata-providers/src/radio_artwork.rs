@@ -115,6 +115,13 @@ enum CachedLogo {
 fn cached_logo(store: &Store, key: &str, site_key: Option<&str>) -> Result<CachedLogo, String> {
     let own = store.get_provider_cache(CACHE, key)?;
     if let Some(data) = own.as_ref().and_then(|c| c["dataUrl"].as_str()) {
+        // Share it with the station's siblings, which may have cached a failure of their own.
+        if let Some(site_key) = site_key {
+            if store.get_provider_cache(CACHE, site_key)?.is_none() {
+                let _ =
+                    store.set_provider_cache(CACHE, site_key, &json!({"dataUrl": data}), 7 * 86400);
+            }
+        }
         return Ok(CachedLogo::Found(data.to_owned()));
     }
     if let Some(site_key) = site_key {
@@ -696,6 +703,26 @@ mod tests {
         assert!(matches!(
             cached_logo(&store, "other", None).unwrap(),
             CachedLogo::Miss
+        ));
+        // A station's own success is shared with its site, so a sibling that failed earlier finds it.
+        store
+            .set_provider_cache(
+                CACHE,
+                "main",
+                &json!({"dataUrl": "data:image/png;base64,BB"}),
+                600,
+            )
+            .unwrap();
+        assert!(matches!(
+            cached_logo(&store, "main", Some("site2")).unwrap(),
+            CachedLogo::Found(_)
+        ));
+        store
+            .set_provider_cache(CACHE, "mellow", &json!({"dataUrl": null}), 600)
+            .unwrap();
+        assert!(matches!(
+            cached_logo(&store, "mellow", Some("site2")).unwrap(),
+            CachedLogo::Found(d) if d.ends_with("BB")
         ));
     }
 

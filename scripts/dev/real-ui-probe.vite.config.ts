@@ -12,7 +12,18 @@ const PROBE_JS = `
     visible: !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length) });
   const all = sel => Array.from(document.querySelectorAll(sel));
   const byText = (sel, re) => all(sel).filter(el => new RegExp(re, "i").test((el.innerText ?? el.textContent ?? "").trim()));
+  // First Library rows this page load painted (to see a cached page appear before the live one).
+  window.__firstRows = null;
+  new MutationObserver(() => {
+    if (window.__firstRows) return;
+    const rows = Array.from(document.querySelectorAll("ol.shared-track-list li"));
+    if (rows.length) window.__firstRows = { n: rows.length, at: Math.round(performance.now()), texts: rows.slice(0, 3).map(el => (el.innerText ?? "").trim().replace(/\\s+/g, " ").slice(0, 100)) };
+  }).observe(document, { childList: true, subtree: true });
+  const CACHE_KEY = "burrata.libraryFirstPage.v1";
   const fns = {
+    firstRows: () => window.__firstRows,
+    cacheSize: () => localStorage.getItem(CACHE_KEY)?.length ?? null,
+    markCache: () => { const entry = JSON.parse(localStorage.getItem(CACHE_KEY)); for (const track of entry.tracks) track.title = "CACHED-MARKER " + track.title; localStorage.setItem(CACHE_KEY, JSON.stringify(entry)); return entry.tracks.length; },
     q: (sel, limit = 50) => all(sel).slice(0, limit).map(info),
     count: sel => all(sel).length,
     qt: (sel, re, limit = 20) => byText(sel, re).slice(0, limit).map(info),

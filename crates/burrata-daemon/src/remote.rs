@@ -218,6 +218,8 @@ pub const GUEST_DENIED_READ: &[&str] = &[
     "search_remote_playlists",
     "load_youtube_transcript",
     "get_release_setup",
+    "list_local_album_matches",
+    "enrich_chapters",
     "get_radio_history_setting",
     "poll_radio_station",
     "identify_radio_station",
