@@ -41,6 +41,7 @@ fn probe_unsafe(spec: &burrata_service::CommandSpec) -> bool {
 async fn probe() -> BTreeMap<String, (String, String)> {
     let dir = tempfile::tempdir().unwrap();
     let mut config = DaemonConfig::new(dir.path().join("data"));
+    config.use_memory_credentials();
     config.start_playback = false;
     config.remote_manage = true;
     config.share_toggle = true;

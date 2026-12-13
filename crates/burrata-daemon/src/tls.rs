@@ -81,8 +81,17 @@ impl TlsIdentity {
     /// pinned self-signed certificate for everything else (an IP, no SNI).
     /// A pairing link carries this, so an app that pins it matches what the
     /// address it opens serves.
+    ///
+    /// For a chain certificate the pin is the hash of its public key, so the
+    /// pairing survives a renewal that keeps the key (clients accept either
+    /// pin form).
     pub fn served_fingerprint(&self, sni: Option<&str>) -> String {
-        match self.resolver.pick(sni).cert.first() {
+        let served = self.resolver.pick(sni);
+        match served.cert.first() {
+            Some(leaf) if !Arc::ptr_eq(&served, &self.resolver.pinned) => {
+                public_key_fingerprint(leaf.as_ref())
+                    .unwrap_or_else(|| fingerprint_of(leaf.as_ref()))
+            }
             Some(leaf) => fingerprint_of(leaf.as_ref()),
             None => self.fingerprint.clone(),
         }
@@ -137,6 +146,13 @@ fn name_matches(name: &str, sni: &str) -> bool {
             .is_some_and(|(label, rest)| !label.is_empty() && rest == suffix),
         None => name == sni,
     }
+}
+
+/// `AB:CD:...` of the SHA-256 of a DER certificate's SubjectPublicKeyInfo.
+pub fn public_key_fingerprint(der: &[u8]) -> Option<String> {
+    use x509_parser::prelude::*;
+    let (_, cert) = X509Certificate::from_der(der).ok()?;
+    Some(fingerprint_of(cert.tbs_certificate.subject_pki.raw))
 }
 
 /// `AB:CD:...` (uppercase hex pairs) of the SHA-256 of a DER certificate.
@@ -405,9 +421,11 @@ mod tests {
             .next()
             .unwrap()
             .unwrap();
+        // The chain leaf is pinned by its public key: a renewal under the same
+        // key keeps the pairing valid.
         assert_eq!(
             identity.served_fingerprint(Some("nas.lan")),
-            fingerprint_of(leaf.as_ref())
+            public_key_fingerprint(leaf.as_ref()).unwrap()
         );
         assert_ne!(
             identity.served_fingerprint(Some("nas.lan")),

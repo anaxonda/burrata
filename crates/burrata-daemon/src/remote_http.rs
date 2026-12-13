@@ -177,6 +177,10 @@ fn bearer(headers: &HeaderMap) -> Option<&str> {
 }
 
 fn device(state: &RemoteState, headers: &HeaderMap) -> Option<Device> {
+    call_device(state, headers).filter(|d| d.tier != crate::tokens::Tier::Downloads)
+}
+
+fn call_device(state: &RemoteState, headers: &HeaderMap) -> Option<Device> {
     let device = match bearer(headers) {
         Some(token) => state.devices.authenticate(token),
         None => state
@@ -250,6 +254,24 @@ async fn gated_call(
     idempotency_key: Option<String>,
     local: bool,
 ) -> Result<Value, CommandError> {
+    // A download link must terminate at a standalone daemon. Never
+    // forward a network request through another desktop's paired profile.
+    if (call.name == "download_on_server"
+        || (call.name == "list_download_operations" && call.arguments["linked"] == true))
+        && state.service.ctx.downloads.destination() != "server"
+    {
+        return Err(CommandError::invalid_argument(
+            "Pair a standalone download server",
+        ));
+    }
+    if device.tier == Tier::Downloads
+        && call.name == "list_download_operations"
+        && call.arguments["linked"] != true
+    {
+        return Err(CommandError::invalid_argument(
+            "Download links require linked=true",
+        ));
+    }
     let confirmation = call.confirmation()?;
     if idempotency_key
         .as_ref()
@@ -360,7 +382,7 @@ async fn gated_call(
         device_id: device.id.clone(),
         name: device.name.clone(),
         // Owner tier: a manage or admin token that is not a guest session.
-        owner: device.tier >= Tier::Manage && !device.is_guest(),
+        owner: (device.tier >= Tier::Manage || device.sync_allowed) && !device.is_guest(),
         local: local && !device.is_guest(),
     };
     let mut result = burrata_service::device_sync::CALLER
@@ -422,7 +444,7 @@ pub async fn call_response(
     headers: &HeaderMap,
     call: Result<Json<ToolCall>, axum::extract::rejection::JsonRejection>,
 ) -> (StatusCode, Json<Value>) {
-    let Some(device) = device(state, headers) else {
+    let Some(device) = call_device(state, headers) else {
         return (
             StatusCode::UNAUTHORIZED,
             Json(envelope::unauthorized_call_body()),
@@ -533,6 +555,7 @@ mod tests {
                 id: info.id.clone(),
                 name: info.name.clone(),
                 tier: info.tier,
+                sync_allowed: info.sync_allowed,
             }),
         );
         let mut live = std::pin::pin!(live);

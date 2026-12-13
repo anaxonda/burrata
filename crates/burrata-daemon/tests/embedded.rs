@@ -18,6 +18,7 @@ use std::{path::Path, sync::Arc, time::Duration};
 /// own listener is never used), standing in for the desktop's ServiceCtx.
 async fn host_services(dir: &Path) -> RunningDaemon {
     let mut config = DaemonConfig::new(dir.to_path_buf());
+    config.use_memory_credentials();
     config.start_playback = true;
     start(config).await.unwrap()
 }
@@ -359,6 +360,24 @@ async fn guests_are_read_only_and_owner_codes_work_once() {
     assert_eq!(redeem_once(code.clone()).await, 200);
     assert_ne!(redeem_once(code).await, 200, "single use");
 
+    let link = host
+        .invite(InviteRequest {
+            role: Role::Owner,
+            ttl: None,
+            network_wide: Some(false),
+        })
+        .unwrap();
+    let pair: Value = http
+        .post(format!("{}/v1/pair/device", base(&host)))
+        .json(&json!({"code":link["code"],"name":"Desktop fixture","downloadsOnly":true}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(pair["tier"], "downloads");
+
     // A guest code is refused by the app-pairing endpoint but joins the web.
     let guest = host
         .invite(InviteRequest {
@@ -396,7 +415,8 @@ async fn guests_are_read_only_and_owner_codes_work_once() {
     assert_eq!(paired.status(), 200);
     let status = host.status();
     let clients = status["clients"].as_array().unwrap();
-    assert_eq!(clients.len(), 3);
+    // Includes the downloads-only desktop link paired above.
+    assert_eq!(clients.len(), 4);
     assert_eq!(clients.iter().filter(|c| c["guest"] == true).count(), 1);
     for expiring in [true, false] {
         assert!(clients

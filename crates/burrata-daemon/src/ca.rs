@@ -115,6 +115,16 @@ use rustls::pki_types::pem::PemObject;
 
 /// Issue a server certificate for `names` (DNS names and IP addresses).
 pub fn issue_server_cert(ca: &LocalCa, names: &[String]) -> Result<Issued, String> {
+    issue_server_cert_keeping(ca, names, None)
+}
+
+/// Like [`issue_server_cert`], reusing `key_pem` when given so a renewal keeps
+/// the public key that paired apps pinned.
+pub fn issue_server_cert_keeping(
+    ca: &LocalCa,
+    names: &[String],
+    key_pem: Option<&str>,
+) -> Result<Issued, String> {
     if names.is_empty() {
         return Err("a server certificate needs at least one name".into());
     }
@@ -130,7 +140,10 @@ pub fn issue_server_cert(ca: &LocalCa, names: &[String]) -> Result<Issued, Strin
     params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
     params.not_before = OffsetDateTime::now_utc() - Duration::days(1);
     params.not_after = OffsetDateTime::now_utc() + Duration::days(LEAF_DAYS);
-    let key = KeyPair::generate().map_err(|e| e.to_string())?;
+    let key = match key_pem.map(KeyPair::from_pem) {
+        Some(Ok(key)) => key,
+        _ => KeyPair::generate().map_err(|e| e.to_string())?,
+    };
     let leaf = params
         .signed_by(&key, &ca.cert, &ca.key)
         .map_err(|e| e.to_string())?;
@@ -157,6 +170,33 @@ pub fn trust_instructions(url: &str, fingerprint: &str) -> Vec<String> {
 mod tests {
     use super::*;
     use x509_parser::prelude::*;
+
+    #[test]
+    fn a_renewal_keeps_the_key_so_a_public_key_pin_still_matches() {
+        let dir = tempfile::tempdir().unwrap();
+        let ca = load_or_create(dir.path()).unwrap();
+        let names = vec!["nas.lan".to_owned()];
+        let first = issue_server_cert(&ca, &names).unwrap();
+        let renewed = issue_server_cert_keeping(&ca, &names, Some(&first.key_pem)).unwrap();
+        assert_eq!(first.key_pem, renewed.key_pem, "the key is kept");
+        let leaf = |chain: &str| {
+            rustls::pki_types::CertificateDer::pem_slice_iter(chain.as_bytes())
+                .next()
+                .unwrap()
+                .unwrap()
+        };
+        let (a, b) = (leaf(&first.chain_pem), leaf(&renewed.chain_pem));
+        assert_ne!(a.as_ref(), b.as_ref(), "a renewal is a new leaf");
+        assert_eq!(
+            crate::tls::public_key_fingerprint(a.as_ref()),
+            crate::tls::public_key_fingerprint(b.as_ref())
+        );
+        let fresh = issue_server_cert(&ca, &names).unwrap();
+        assert_ne!(
+            crate::tls::public_key_fingerprint(leaf(&fresh.chain_pem).as_ref()),
+            crate::tls::public_key_fingerprint(a.as_ref())
+        );
+    }
 
     #[test]
     fn the_ca_is_created_once_and_signs_a_leaf_with_the_requested_names() {

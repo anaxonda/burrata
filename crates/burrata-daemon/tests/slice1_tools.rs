@@ -35,6 +35,7 @@ impl Harness {
     async fn start() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let mut config = DaemonConfig::new(dir.path().to_path_buf());
+        config.use_memory_credentials();
         config.start_playback = false;
         let daemon = start(config).await.unwrap();
         daemon

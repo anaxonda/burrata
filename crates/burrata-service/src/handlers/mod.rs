@@ -37,6 +37,7 @@ mod radio;
 mod remote;
 mod server_downloads;
 mod server_library;
+pub use server_downloads::linked_metadata;
 mod settings;
 mod slskd_admin;
 mod speakers;
@@ -236,6 +237,8 @@ pub const APP_SIDE_NAMES: &[&str] = &[
     "set_network_share",
     "create_share_invite",
     "revoke_paired_device",
+    "set_device_sync_access",
+    "request_device_sync_access",
     // Party mode (item 73c): state lives in the embedded/daemon server.
     "party_start",
     "party_end",

@@ -38,4 +38,23 @@ describe("PairedDevices", () => {
     expect(onRevoke).toHaveBeenCalledExactlyOnceWith("b2");
     unmount(component);
   });
+
+  it("asks before a device may sync, with its name and id, and can stop it later", async () => {
+    const onSync = vi.fn();
+    const target = document.createElement("div");
+    document.body.append(target);
+    const list = [
+      { id: "c3", name: "Tablet", tier: "control", guest: false, lastUsedAt: null, connected: false, syncRequested: true },
+      { id: "d4", name: "Desk", tier: "control", guest: false, lastUsedAt: null, connected: false, syncAllowed: true },
+    ];
+    const component = mount(PairedDevices, { target, props: { clients: list, onRevoke: vi.fn(), onSync } });
+    await tick();
+    expect(target.textContent).toContain("Allow Tablet (device c3) to sync your library and connections?");
+    const buttons = [...target.querySelectorAll("button")] as HTMLButtonElement[];
+    buttons.find(b => b.textContent === "Decline")!.click();
+    buttons.find(b => b.textContent === "Accept")!.click();
+    (target.querySelector('button[aria-label="Stop syncing Desk"]') as HTMLButtonElement).click();
+    expect(onSync.mock.calls).toEqual([["c3", false], ["c3", true], ["d4", false]]);
+    unmount(component);
+  });
 });

@@ -4,6 +4,7 @@
   import { untrack } from "svelte";
   import { downloadStateLabel as stateLabel, downloadSourceLabel as sourceLabel, downloadPeer as peer, downloadTitle as title, downloadTransferDetail } from "./lib/download-display";
   import type { DownloadJob } from "./lib/types";
+  import LinkedDownloads from "./LinkedDownloads.svelte";
   import ServerDownloads from "./ServerDownloads.svelte";
 
   let {
@@ -118,6 +119,7 @@
   </header>
 
   <div class="activity-list" bind:this={activityList}>
+    <LinkedDownloads />
     <ListFilter bind:value={jobFilter} label="Filter downloads" placeholder="Filter downloads…" />
     <ServerDownloads />
     {#if !serverOnly}

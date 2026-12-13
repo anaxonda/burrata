@@ -11,6 +11,7 @@ async fn daemon(
 ) -> (tempfile::TempDir, RunningDaemon) {
     let dir = tempfile::tempdir().unwrap();
     let mut config = DaemonConfig::new(dir.path().to_path_buf());
+    config.use_memory_credentials();
     config.start_playback = false;
     config.listen = "127.0.0.1:0".parse().unwrap();
     // A non-loopback-looking consent without binding the LAN: tests listen on
@@ -186,6 +187,7 @@ async fn the_public_setup_response_carries_no_provisioning_diagnostics() {
 async fn invalid_chain_configuration_is_refused_at_start() {
     let dir = tempfile::tempdir().unwrap();
     let mut config = DaemonConfig::new(dir.path().to_path_buf());
+    config.use_memory_credentials();
     config.start_playback = false;
     config.chain.domain = Some("home.example.com".into());
     let error = start(config).await.err().expect("needs dnsProvider");

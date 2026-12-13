@@ -168,14 +168,40 @@ impl RemoteMode {
         fingerprint: Option<Fingerprint>,
         name: Option<&str>,
     ) -> Result<Value, String> {
+        self.pair_profile(addresses, code, fingerprint, name, false)
+            .await
+    }
+
+    async fn pair_profile(
+        &self,
+        addresses: &[String],
+        code: &str,
+        fingerprint: Option<Fingerprint>,
+        name: Option<&str>,
+        downloads: bool,
+    ) -> Result<Value, String> {
         let code = burrata_remote::pairing::normalize_code(code)?;
         let mut last = "Enter the server's address.".to_owned();
         for address in addresses {
             let address = burrata_remote::pairing::normalize_address(address)?;
-            match RemoteClient::pair(&address, fingerprint, &code, name.unwrap_or(DEVICE_NAME))
-                .await
+            if downloads && (!address.starts_with("https://") || fingerprint.is_none()) {
+                return Err("A download server needs HTTPS and a confirmed certificate.".into());
+            }
+            match RemoteClient::pair_with_access(
+                &address,
+                fingerprint,
+                &code,
+                name.unwrap_or(DEVICE_NAME),
+                downloads,
+            )
+            .await
             {
                 Ok(device) => {
+                    if downloads && device.tier != "downloads" {
+                        return Err("The server must support download-only pairing. Update Burrata on the server.".into());
+                    }
+                    std::fs::create_dir_all(&self.dir)
+                        .map_err(|_| "Cannot create server profile")?;
                     self.reset();
                     // Forget the previous server's token first.
                     if let Some(previous) = self.profile() {
@@ -187,7 +213,11 @@ impl RemoteMode {
                         address,
                         fingerprint: fingerprint.map(|f| f.to_string()).unwrap_or_default(),
                         device_id: device.device_id,
-                        name: device.name,
+                        name: if downloads {
+                            name.unwrap_or("Home").to_owned()
+                        } else {
+                            device.name
+                        },
                         tier: device.tier,
                         enabled: false,
                     })?;
@@ -303,6 +333,93 @@ impl RemoteMode {
 }
 
 // ------------------------------------------------------------------ commands
+
+fn download_link(dir: &std::path::Path) -> RemoteMode {
+    RemoteMode::with_secrets(dir.join("download-server"), os_credential_store())
+}
+
+pub async fn linked_call(dir: &std::path::Path, tool: &str, args: Value) -> Result<Value, String> {
+    if !matches!(tool, "download_on_server" | "list_download_operations") {
+        return Err("Unsupported download action".into());
+    }
+    let link = download_link(dir);
+    let profile = link
+        .profile()
+        .ok_or("Pair a download server in Settings.")?;
+    if profile.tier != "downloads"
+        || profile.fingerprint.is_empty()
+        || !profile.address.starts_with("https://")
+    {
+        return Err("Pair your download server again.".into());
+    }
+    link.client()?.call_tool(tool,args).await.map_err(|error|match error{
+        RemoteError::Unauthorized=>"Download server access was revoked. Pair again in Settings.".into(),
+        RemoteError::PinMismatch=>"The download server certificate changed. Check it before pairing again.".into(),
+        RemoteError::Daemon{..}=>"The server declined this download request. Check its version and download settings.".into(),
+        _=>"Cannot reach the download server. Check the connection.".into(),
+    })
+}
+
+#[tauri::command]
+pub async fn remote_download(
+    state: State<'_, RemoteMode>,
+    action: String,
+    args: Value,
+) -> Result<Value, String> {
+    let link = download_link(&state.dir);
+    match action.as_str() {
+        "status" => Ok(link.status_value()),
+        "forget" => link.forget(),
+        "pair" => {
+            let addresses: Vec<String> =
+                serde_json::from_value(args["addresses"].clone()).map_err(|_| "Missing address")?;
+            let pin = Fingerprint::parse(args["fingerprint"].as_str().unwrap_or_default())?;
+            let name = args["name"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && s.len() <= 64)
+                .ok_or("Enter a server name.")?;
+            link.pair_profile(
+                &addresses,
+                args["code"].as_str().unwrap_or_default(),
+                Some(pin),
+                Some(name),
+                true,
+            )
+            .await
+        }
+        "list" => {
+            linked_call(
+                &state.dir,
+                "list_download_operations",
+                json!({"linked":true}),
+            )
+            .await
+        }
+        "start" => {
+            let args = burrata_service::handlers::linked_metadata(&args)
+                .map_err(|_| "Choose 1 to 500 tracks with artists and titles.")?;
+            linked_call(&state.dir, "download_on_server", args).await
+        }
+        "resolve" => {
+            let id = args["operationId"]
+                .as_str()
+                .filter(|id| id.len() == 36)
+                .ok_or("Missing download operation")?;
+            let action = args["action"]
+                .as_str()
+                .filter(|a| matches!(*a, "importNow" | "keepWaiting" | "importRecognized"))
+                .ok_or("Choose Import now or Keep waiting")?;
+            linked_call(
+                &state.dir,
+                "resolve_album_import",
+                json!({"operationId": id, "action": action}),
+            )
+            .await
+        }
+        _ => Err("Unsupported download action".into()),
+    }
+}
 
 #[tauri::command]
 pub fn remote_parse_pairing(text: String) -> Result<Value, String> {

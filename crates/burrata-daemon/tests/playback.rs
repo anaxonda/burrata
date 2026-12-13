@@ -115,6 +115,7 @@ static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 async fn start_daemon(dir: &Path, playback: bool) -> RunningDaemon {
     let mut config = DaemonConfig::new(dir.to_path_buf());
+    config.use_memory_credentials();
     config.start_playback = playback;
     start(config).await.unwrap()
 }
@@ -349,6 +350,7 @@ async fn speakers_are_refused_when_disabled_or_when_there_is_no_engine() {
     // --no-speakers: the status says why and a hand-over is refused.
     let dir = tempfile::tempdir().unwrap();
     let mut config = DaemonConfig::new(dir.path().to_path_buf());
+    config.use_memory_credentials();
     config.speakers = false;
     let daemon = start(config).await.unwrap();
     let t = target(&daemon);

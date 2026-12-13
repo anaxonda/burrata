@@ -24,6 +24,7 @@ pub mod net_policy;
 pub mod party;
 pub mod plain_http;
 pub mod playback;
+pub mod provider_session_stores;
 pub mod remote;
 pub mod remote_http;
 pub mod secrets;
@@ -130,6 +131,14 @@ impl std::fmt::Debug for DaemonConfig {
 }
 
 impl DaemonConfig {
+    /// Keep connector credentials in memory only. Every test config calls this:
+    /// a test must never read or write the real OS keyring (see
+    /// `burrata_providers::connections::forbid_real_keyring_in_tests`).
+    pub fn use_memory_credentials(&mut self) -> &mut Self {
+        self.credentials = Some(burrata_providers::connections::MemoryCredentialStore::new());
+        self
+    }
+
     pub fn new(data_dir: PathBuf) -> Self {
         Self {
             data_dir,
@@ -830,6 +839,7 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         network_addr = Some(bound);
         tls_fingerprint = Some(identity.fingerprint.clone());
         web.set_fingerprint(identity.fingerprint.clone());
+        web.set_identity(identity.clone());
         let remote_app = remote_http::router(bus.clone(), remote_state.clone())
             .merge(web::router(web.clone(), remote_state.clone(), None, true))
             .layer(axum::middleware::from_fn(version::negotiate));

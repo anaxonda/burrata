@@ -340,6 +340,19 @@ impl Store {
         }).optional().map_err(err)
     }
 
+    /// Whether a finished download of this asset is still waiting to be handed
+    /// to the library connector. Its bytes are sealed for that handoff, so
+    /// nothing may rewrite the file until the import is done.
+    pub fn asset_has_pending_download_import(&self, asset_id: &str) -> Result<bool> {
+        self.lock_connection()?
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM download_imports WHERE asset_id=?1 AND done=0)",
+                [asset_id],
+                |r| r.get(0),
+            )
+            .map_err(err)
+    }
+
     pub fn download_handoff(&self, id: &str) -> Result<String> {
         self.lock_connection()?
             .query_row(
@@ -419,6 +432,28 @@ mod tests {
         store.save_job(&new).unwrap();
         assert!(store.admit_retry(&old, &old).is_err());
         assert_eq!(store.get_job("retry").unwrap().state, "completed");
+    }
+    #[test]
+    fn a_download_waiting_for_import_blocks_rewriting_its_asset() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_for_test(&dir.path().join("imports.sqlite")).unwrap();
+        assert!(!store.asset_has_pending_download_import("asset-1").unwrap());
+        {
+            let conn = store.lock_connection().unwrap();
+            conn.execute(
+                "INSERT INTO download_imports(job_id,source,asset_id,digest) VALUES('job-1','/x.mp3','asset-1','h')",
+                [],
+            )
+            .unwrap();
+        }
+        assert!(store.asset_has_pending_download_import("asset-1").unwrap());
+        assert!(!store.asset_has_pending_download_import("asset-2").unwrap());
+        store
+            .lock_connection()
+            .unwrap()
+            .execute("UPDATE download_imports SET done=1", [])
+            .unwrap();
+        assert!(!store.asset_has_pending_download_import("asset-1").unwrap());
     }
     #[test]
     fn operations_round_trip_in_start_order() {

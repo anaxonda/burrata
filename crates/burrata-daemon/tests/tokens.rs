@@ -97,6 +97,7 @@ fn the_binary_mints_lists_and_revokes() {
 async fn a_running_daemon_is_the_only_writer() {
     let dir = tempfile::tempdir().unwrap();
     let mut config = DaemonConfig::new(dir.path().to_path_buf());
+    config.use_memory_credentials();
     config.start_playback = false;
     let daemon = start(config).await.unwrap();
     let data_dir = dir.path().to_path_buf();
@@ -130,6 +131,7 @@ async fn a_running_daemon_is_the_only_writer() {
 async fn token_routes_need_the_full_loopback_token() {
     let dir = tempfile::tempdir().unwrap();
     let mut config = DaemonConfig::new(dir.path().to_path_buf());
+    config.use_memory_credentials();
     config.start_playback = false;
     let daemon = start(config).await.unwrap();
     let client = reqwest::Client::new();

@@ -246,7 +246,9 @@ impl Handler for DaemonService {
                 "get_network_share"
                 | "create_share_invite"
                 | "set_network_share"
-                | "revoke_paired_device" => {
+                | "revoke_paired_device"
+                | "set_device_sync_access"
+                | "request_device_sync_access" => {
                     crate::embedded::share_tool(self.share.get(), &spec.name, &arguments)
                 }
                 // Observes the engine, the store and the playback frontend,

@@ -5,6 +5,7 @@
 //! Debug builds also run the A1b diagnostics.
 
 mod diag;
+mod provider_login;
 mod storage;
 
 use std::{

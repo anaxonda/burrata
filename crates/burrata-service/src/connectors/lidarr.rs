@@ -115,6 +115,42 @@ impl LidarrClient {
             .ok_or_else(|| "Lidarr did not return a command id".to_string())
     }
 
+    /// Lidarr's interactive-import view of a folder: one item per audio file
+    /// with the artist, album and tracks it recognized and any rejections.
+    pub async fn manual_import_items(&self, folder: &str) -> Result<Vec<Value>, String> {
+        let value = self
+            .send(
+                self.http
+                    .get(self.url("/api/v1/manualimport"))
+                    .query(&[("folder", folder), ("filterExistingFiles", "false")]),
+            )
+            .await?;
+        value
+            .as_array()
+            .cloned()
+            .ok_or_else(|| "Lidarr returned an invalid import listing".to_string())
+    }
+
+    /// Queue Lidarr's interactive `ManualImport` for every recognized file in
+    /// `folder` (what its Interactive Import screen does after the user
+    /// accepts "has missing tracks"). Returns the command id.
+    pub async fn manual_import(&self, folder: &str, mode: ImportMode) -> Result<u64, String> {
+        let items = self.manual_import_items(folder).await?;
+        let files: Vec<Value> = items.iter().filter_map(manual_import_file).collect();
+        if files.is_empty() {
+            return Err("Lidarr recognized none of the files".into());
+        }
+        let body =
+            json!({"name": "ManualImport", "files": files, "importMode": mode.lidarr_value()});
+        let value = self
+            .send(self.http.post(self.url("/api/v1/command")).json(&body))
+            .await?;
+        value
+            .get("id")
+            .and_then(Value::as_u64)
+            .ok_or_else(|| "Lidarr did not return a command id".to_string())
+    }
+
     /// `(status, message)` of a command; status is Lidarr's own word
     /// (queued, started, completed, failed, aborted, cancelled).
     pub async fn command(&self, id: u64) -> Result<(String, Option<String>), String> {
@@ -227,5 +263,106 @@ impl LidarrClient {
                     .collect()
             })
             .unwrap_or_default())
+    }
+}
+
+/// One `ManualImport` file entry from an interactive-import item, when Lidarr
+/// recognized its artist, album and tracks.
+fn manual_import_file(item: &Value) -> Option<Value> {
+    let id = |v: &Value| v.as_u64().filter(|n| *n > 0);
+    let tracks: Vec<u64> = item["tracks"]
+        .as_array()?
+        .iter()
+        .filter_map(|t| id(&t["id"]))
+        .collect();
+    if tracks.is_empty() {
+        return None;
+    }
+    Some(json!({
+        "path": item["path"].as_str()?,
+        "artistId": id(&item["artist"]["id"])?,
+        "albumId": id(&item["album"]["id"])?,
+        "albumReleaseId": id(&item["albumReleaseId"])?,
+        "trackIds": tracks,
+        "quality": item["quality"],
+        "indexerFlags": item["indexerFlags"].as_u64().unwrap_or(0),
+        "disableReleaseSwitching": false,
+    }))
+}
+
+/// How many files Lidarr recognized when the only thing against importing the
+/// folder is that the album is incomplete (every file identified, every
+/// rejection about missing tracks). `None` when anything else is wrong.
+pub fn only_missing_tracks(items: &[Value]) -> Option<usize> {
+    if items.is_empty() || items.iter().any(|i| manual_import_file(i).is_none()) {
+        return None;
+    }
+    let incomplete = |reason: &str| {
+        let r = reason.to_lowercase();
+        r.contains("missing tracks") || r.contains("not close enough")
+    };
+    let mut rejected = false;
+    for item in items {
+        for rejection in item["rejections"].as_array().into_iter().flatten() {
+            rejected = true;
+            if !incomplete(rejection["reason"].as_str().unwrap_or_default()) {
+                return None;
+            }
+        }
+    }
+    rejected.then_some(items.len())
+}
+
+#[cfg(test)]
+mod manual_import_tests {
+    use super::*;
+
+    fn item(rejections: &[&str]) -> Value {
+        json!({
+            "path": "/media/downloads/x/01.mp3",
+            "artist": {"id": 3}, "album": {"id": 1}, "albumReleaseId": 9,
+            "tracks": [{"id": 77}], "quality": {"quality": {"id": 2}},
+            "rejections": rejections.iter().map(|r| json!({"reason": r, "type": "permanent"})).collect::<Vec<_>>(),
+        })
+    }
+
+    #[test]
+    fn a_folder_rejected_only_for_missing_tracks_can_be_imported_by_choice() {
+        let ok = [
+            item(&[
+                "Album match is not close enough: 52.6 % vs 80 % [tracks, missing tracks]",
+                "Has missing tracks",
+            ]),
+            item(&["Has missing tracks"]),
+        ];
+        assert_eq!(only_missing_tracks(&ok), Some(2));
+        // Any other reason, an unrecognized file, or nothing to import: no offer.
+        assert_eq!(
+            only_missing_tracks(&[item(&["Has missing tracks"]), item(&["Not an upgrade"])]),
+            None
+        );
+        assert_eq!(
+            only_missing_tracks(&[json!({"path": "/x.mp3", "tracks": [], "rejections": []})]),
+            None
+        );
+        assert_eq!(only_missing_tracks(&[]), None);
+        assert_eq!(
+            only_missing_tracks(&[item(&[])]),
+            None,
+            "nothing rejected: the scan would have worked"
+        );
+    }
+
+    #[test]
+    fn manual_import_sends_the_ids_lidarr_recognized() {
+        let file = manual_import_file(&item(&["Has missing tracks"])).unwrap();
+        assert_eq!(file["artistId"], 3);
+        assert_eq!(file["albumId"], 1);
+        assert_eq!(file["albumReleaseId"], 9);
+        assert_eq!(file["trackIds"], json!([77]));
+        assert!(manual_import_file(
+            &json!({"path": "/x", "tracks": [{"id": 1}], "artist": {"id": 0}})
+        )
+        .is_none());
     }
 }
