@@ -91,7 +91,19 @@ run() {
   if [ "$is_cargo" = 1 ]; then
     "$prune" --target-dir "$effective_target" --ensure-free "$floor" --siblings || true
   fi
-  nice -n 19 ionice -c3 "$@" || status=$?
+  # Contain each build in its own memory-capped cgroup: if a compile outgrows
+  # the cap, the kernel kills that build only, never the user's session or apps
+  # (a global OOM on 2026-12-12 killed the user's Burrata and the agent session).
+  # BURRATA_HEAVY_MEM_MAX=0 disables the cap.
+  local mem_max="${BURRATA_HEAVY_MEM_MAX:-6G}"
+  if [ "$mem_max" != 0 ] && command -v systemd-run >/dev/null 2>&1 \
+     && systemd-run --user --scope --quiet true >/dev/null 2>&1; then
+    systemd-run --user --scope --quiet --collect \
+      -p MemoryMax="$mem_max" -p MemorySwapMax=1G \
+      -- choom -n 1000 -- nice -n 19 ionice -c3 "$@" || status=$?
+  else
+    nice -n 19 ionice -c3 "$@" || status=$?
+  fi
   if [ "$is_cargo" = 1 ]; then
     "$prune" --target-dir "$effective_target" || true
     "$prune" --target-dir "$effective_target" --ensure-free "$floor" --siblings || true
