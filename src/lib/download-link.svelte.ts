@@ -12,7 +12,9 @@ type Row = {
   jellyfin?: string;
   reasonCode?: "noSource" | "timeout" | "soulseekDown" | null;
 };
+export type AlbumImport = { ready: number; waiting: number; total: number; decisionNeeded: boolean } | null;
 export type LinkedOperation = {
+  albumImport?: AlbumImport;
   operationId: string; name: string; state: string; tracks: Row[];
   counts: { requested: number; completed: number };
 };

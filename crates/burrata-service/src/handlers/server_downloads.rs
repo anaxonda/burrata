@@ -23,6 +23,7 @@ pub(super) const NAMES: &[&str] = &[
     "get_download_operation",
     "cancel_download_operation",
     "retry_download_operation",
+    "resolve_album_import",
 ];
 
 fn candidate_arg(value: &Value, what: &str) -> Result<Candidate, CommandError> {
@@ -642,6 +643,11 @@ pub(super) fn call<'a>(
                     ));
                 }
                 ctx.downloads.retry(ctx, &id).await
+            }
+            "resolve_album_import" => {
+                let id = str_arg(&a, "operationId", 36)?;
+                let action = str_arg(&a, "action", 16)?;
+                ctx.downloads.resolve_album_import(ctx, &id, &action).await
             }
             _ => Err(CommandError::new(
                 ErrorCode::UnknownTool,

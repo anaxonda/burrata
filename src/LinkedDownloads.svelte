@@ -1,8 +1,16 @@
 <script lang="ts">
-  import { downloadLink as link, linkedPhase } from "./lib/download-link.svelte";
+  import { downloadLink as link, linkedPhase, linkCall } from "./lib/download-link.svelte";
   import { PHASE_LABELS } from "./lib/server-download-phase";
   import type { Track } from "./lib/types";
   let { play }: { play?: (track: Track) => void } = $props();
+  async function resolve(operationId: string, action: "importNow" | "keepWaiting") {
+    try {
+      await linkCall("resolve", { operationId, action });
+    } catch (failure) {
+      link.error = failure instanceof Error ? failure.message : String(failure);
+    }
+    await link.refresh();
+  }
 </script>
 
 {#if link.profile.paired}
@@ -19,6 +27,11 @@
           <progress max={op.counts.requested * 100} value={op.tracks.reduce((n,t) => n + (t.job?.progress ?? 0), 0)}></progress>
         {/if}
         {#if op.counts.requested > 1}<small>{op.counts.completed}/{op.counts.requested} downloaded · {matches.length} in Jellyfin</small>{/if}
+        {#if op.albumImport?.decisionNeeded}
+          <p>{op.albumImport.ready} of {op.albumImport.total} ready, {op.albumImport.waiting} still waiting on slow sources.
+            <button onclick={() => void resolve(op.operationId, "importNow")}>Import now</button>
+            <button onclick={() => void resolve(op.operationId, "keepWaiting")}>Keep waiting</button></p>
+        {/if}
         {#if op.tracks.some(t => t.importStatus === "failed")}<p>Lidarr import failed. Check the server’s import queue and folders.</p>
         {:else if phase === "failed" || phase === "partial"}<p>{op.tracks.some(t => t.reasonCode === "soulseekDown") ? "The server lost its Soulseek connection. Retry in a minute." : op.tracks.some(t => t.reasonCode === "noSource") ? "Soulseek has no suitable source for this track right now. Try again later." : op.tracks.some(t => t.reasonCode === "timeout") ? "A Soulseek peer did not answer in time. Try again." : "Some tracks could not download. Check Soulseek connectivity and source availability."}</p>
         {:else if phase === "importing"}

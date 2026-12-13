@@ -131,7 +131,7 @@ impl RemotePolicy {
         let tier_allows = if tier == Tier::Downloads {
             matches!(
                 spec.name.as_str(),
-                "download_on_server" | "list_download_operations"
+                "download_on_server" | "list_download_operations" | "resolve_album_import"
             )
         } else {
             match spec.scope {

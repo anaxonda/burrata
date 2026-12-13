@@ -401,6 +401,22 @@ pub async fn remote_download(
                 .map_err(|_| "Choose 1 to 500 tracks with artists and titles.")?;
             linked_call(&state.dir, "download_on_server", args).await
         }
+        "resolve" => {
+            let id = args["operationId"]
+                .as_str()
+                .filter(|id| id.len() == 36)
+                .ok_or("Missing download operation")?;
+            let action = args["action"]
+                .as_str()
+                .filter(|a| matches!(*a, "importNow" | "keepWaiting"))
+                .ok_or("Choose Import now or Keep waiting")?;
+            linked_call(
+                &state.dir,
+                "resolve_album_import",
+                json!({"operationId": id, "action": action}),
+            )
+            .await
+        }
         _ => Err("Unsupported download action".into()),
     }
 }
