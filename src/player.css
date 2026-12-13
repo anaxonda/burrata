@@ -14,12 +14,6 @@ footer.player {
 }
 
 /* "Continue here" strip across the top of the bar; only while another device offers a session. */
-/* The sharing icon sits outside the grid, at the bar's far left, in every state (faint when off). */
-.app-shell:not(.phone) footer.player { position: relative; }
-.app-shell:not(.phone) footer.player.has-share-indicator { padding-left: 52px; }
-.app-shell:not(.phone) footer.player.has-share-indicator.share-party { padding-left: 104px; }
-.app-shell:not(.phone) footer.player > .share-indicator-button { position: absolute; left: 12px; top: 50%; transform: translateY(-50%); z-index: 3; }
-
 footer.player.has-offer { --offer-h: 34px; padding-top: calc(4px + var(--offer-h)); min-height: calc(84px + var(--offer-h)); }
 
 footer.player > .now-playing {
