@@ -308,6 +308,10 @@
       "reason": "",
       "status": "supported"
     },
+    "enrich_chapters": {
+      "reason": "",
+      "status": "supported"
+    },
     "enrich_import_track": {
       "reason": "",
       "status": "supported"
@@ -832,6 +836,10 @@
       "reason": "",
       "status": "supported"
     },
+    "list_local_album_matches": {
+      "reason": "",
+      "status": "supported"
+    },
     "list_notes": {
       "reason": "",
       "status": "supported"
@@ -1125,6 +1133,10 @@
       "status": "supported"
     },
     "register_backup_restore_root": {
+      "reason": "",
+      "status": "supported"
+    },
+    "register_chapter_track": {
       "reason": "",
       "status": "supported"
     },
@@ -1461,6 +1473,10 @@
       "status": "supported"
     },
     "set_live_bpm_enabled": {
+      "reason": "",
+      "status": "supported"
+    },
+    "set_local_album_match": {
       "reason": "",
       "status": "supported"
     },
