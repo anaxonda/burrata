@@ -5,38 +5,121 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 // @ts-expect-error Match the browser runtime used by the direct import above.
 vi.mock("svelte", async () => await import("../node_modules/svelte/src/index-client.js"));
 
+const h = vi.hoisted(() => ({
+  caps: { tauri: true } as Record<string, boolean>,
+  calls: [] as [string, unknown][],
+  state: {} as Record<string, unknown>,
+  lyrics: { status: "notFound" } as Record<string, unknown>,
+}));
+const link = { code: "A", display: "A", url: null, link: "https://h/#party=A", qrSvg: "<svg id=\"kq\"></svg>", expiresAt: 0 };
+const full = () => ({
+  active: true, connected: 4, partyName: "Lena's party", settings: {},
+  skip: { mode: "vote", votes: 1, needed: 3 },
+  nowPlaying: { entryId: "e0", track: { id: "n", title: "Big Song", artist: "Band", artworkUrl: "cover.png", durationSeconds: 200 }, addedBy: "Ann", position: 50, duration: 200, paused: false },
+  queue: [{ entryId: "e1", track: { id: "q", title: "Next Song", artist: "Band" }, addedBy: "Maria" }],
+  link,
+});
 vi.mock("./lib/api", () => ({
-  capabilities: () => ({ tauri: true }),
+  capabilities: () => h.caps,
   playable: (url: string) => url,
-  call: async () => ({
-    active: true,
-    connected: 4,
-    nowPlaying: { entryId: "e0", track: { id: "n", title: "Big Song", artist: "Band" }, addedBy: "Ann" },
-    queue: [{ entryId: "e1", track: { id: "q", title: "Next Song", artist: "Band" }, addedBy: "Bob" }],
-    link: { code: "A", display: "A", url: null, link: "https://h/#party=A", qrSvg: "<svg id=\"kq\"></svg>", expiresAt: 0 },
-  }),
+  call: async (tool: string, args: unknown) => {
+    h.calls.push([tool, args]);
+    if (tool === "get_current_track_lyrics") return h.lyrics;
+    return tool === "playback_command" ? {} : h.state;
+  },
 }));
 vi.mock("./lib/transport", () => ({ transport: () => ({}) }));
 import PartyKiosk from "./PartyKiosk.svelte";
 
 let destroy: (() => void) | undefined;
-afterEach(() => { destroy?.(); destroy = undefined; document.body.innerHTML = ""; });
+afterEach(() => { destroy?.(); destroy = undefined; document.body.innerHTML = ""; h.caps = { tauri: true }; h.calls = []; h.lyrics = { status: "notFound" }; });
 async function settle() { for (let i = 0; i < 8; i++) await Promise.resolve(); await new Promise((r) => setTimeout(r, 0)); await tick(); }
+async function open(state: Record<string, unknown>, size?: [number, number]) {
+  h.state = state;
+  if (size) { Object.assign(window, { innerWidth: size[0], innerHeight: size[1] }); }
+  const target = document.createElement("div");
+  document.body.append(target);
+  const onclose = vi.fn();
+  const instance = mount(PartyKiosk, { target, props: { onclose, intervalMs: 60_000 } });
+  destroy = () => unmount(instance);
+  await settle();
+  return { target, onclose };
+}
+const q = (target: HTMLElement, id: string) => target.querySelector(`[data-testid=${id}]`);
 
 describe("PartyKiosk", () => {
-  it("shows a large now playing with who added it, the next tracks and the party QR", async () => {
-    const target = document.createElement("div");
-    document.body.append(target);
-    const onclose = vi.fn();
-    const instance = mount(PartyKiosk, { target, props: { onclose, intervalMs: 60_000 } });
-    destroy = () => unmount(instance);
-    await settle();
-    expect(target.querySelector("[data-testid=kiosk-title]")!.textContent).toBe("Big Song");
+  it("shows now playing, who added what, progress, the party name and the join QR with the plain link", async () => {
+    const { target, onclose } = await open(full(), [1920, 1080]);
+    expect(q(target, "kiosk-title")!.textContent).toBe("Big Song");
+    expect(q(target, "kiosk-name")!.textContent).toBe("Lena's party");
     expect(target.textContent).toContain("added by Ann");
-    expect(target.textContent).toContain("Next Song");
+    expect(q(target, "kiosk-next")!.textContent).toContain("Next Song");
+    expect(q(target, "kiosk-next")!.textContent).toContain("added by Maria");
+    expect(q(target, "kiosk-remaining")!.textContent).toMatch(/^-2:[0-5]\d$/);
+    expect(q(target, "kiosk-votes")!.textContent).toBe("1 of 3 want to skip");
+    expect(target.textContent).toContain("Scan to add songs");
+    expect(q(target, "kiosk-link")!.textContent).toBe("h/#party=A");
     expect(target.querySelector("#kq")).not.toBeNull();
-    expect(target.querySelector("[data-testid=kiosk-guests]")!.textContent).toBe("4 here");
+    expect(q(target, "kiosk-guests")!.textContent).toBe("4 here");
+    expect(target.querySelector(".kiosk")!.getAttribute("data-layout")).toBe("wide");
     window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
     expect(onclose).toHaveBeenCalled();
+  });
+
+  it("follows the screen size: stacked on a portrait tablet, cover + title + QR only on a phone", async () => {
+    let view = await open(full(), [800, 1280]);
+    expect(view.target.querySelector(".kiosk")!.getAttribute("data-layout")).toBe("stacked");
+    expect(q(view.target, "kiosk-next")).not.toBeNull();
+    destroy!(); document.body.innerHTML = "";
+    view = await open(full(), [412, 915]);
+    expect(view.target.querySelector(".kiosk")!.getAttribute("data-layout")).toBe("phone");
+    expect(q(view.target, "kiosk-next")).toBeNull();
+    expect(q(view.target, "kiosk-title")).not.toBeNull();
+    expect(q(view.target, "kiosk-join")).not.toBeNull();
+  });
+
+  it("goes to a big centred QR with 'Add the first song' when nothing is playing or queued", async () => {
+    const { target } = await open({ ...full(), nowPlaying: null, queue: [] }, [1920, 1080]);
+    expect(q(target, "kiosk-empty")!.textContent).toContain("Add the first song");
+    expect(q(target, "kiosk-empty")!.textContent).toContain("Scan to add songs");
+    expect(q(target, "kiosk-title")).toBeNull();
+    expect(target.querySelector("#kq")).not.toBeNull();
+  });
+
+  it("shows host controls for five seconds after a tap, and only to the owner", async () => {
+    let { target } = await open(full(), [1920, 1080]);
+    expect(q(target, "kiosk-controls")).toBeNull();
+    (target.querySelector(".kiosk") as HTMLElement).click();
+    await tick();
+    expect(q(target, "kiosk-controls")).not.toBeNull();
+    (q(target, "kiosk-skip") as HTMLElement).click();
+    await settle();
+    expect(h.calls).toContainEqual(["playback_command", { command: { action: "next" } }]);
+    (q(target, "kiosk-playpause") as HTMLElement).click();
+    await settle();
+    expect(h.calls).toContainEqual(["playback_command", { command: { action: "pause" } }]);
+    destroy!(); document.body.innerHTML = "";
+
+    h.caps = { web: true, guest: true };
+    ({ target } = await open(full(), [1920, 1080]));
+    (target.querySelector(".kiosk") as HTMLElement).click();
+    await tick();
+    expect(q(target, "kiosk-controls")).toBeNull();
+  });
+
+  it("shows a karaoke line only when synced lyrics exist, with an on/off toggle", async () => {
+    let { target } = await open(full(), [1920, 1080]);
+    expect(q(target, "kiosk-lyrics")).toBeNull();
+    expect(q(target, "kiosk-lyrics-toggle")).toBeNull();
+    destroy!(); document.body.innerHTML = "";
+    h.lyrics = { status: "synced", lines: [{ timeSeconds: 10, text: "first" }, { timeSeconds: 40, text: "sung now" }, { timeSeconds: 90, text: "later" }] };
+    ({ target } = await open(full(), [1920, 1080]));
+    expect(q(target, "kiosk-lyric-now")!.textContent).toBe("sung now");
+    (q(target, "kiosk-lyrics-toggle") as HTMLElement).click();
+    await tick();
+    expect(q(target, "kiosk-lyrics")).toBeNull();
+    (q(target, "kiosk-lyrics-toggle") as HTMLElement).click();
+    await tick();
+    expect(q(target, "kiosk-lyrics")).not.toBeNull();
   });
 });

@@ -44,6 +44,8 @@ export interface PartySettings {
   autoStart: boolean;
   /** Guests may browse the host library; off means guests search online only (the server enforces it). */
   shareLibrary: boolean;
+  /** The name the host gave the party; empty means the server shows "<machine>'s party". */
+  hostName?: string;
 }
 
 export interface PartySkip {
@@ -65,7 +67,7 @@ export interface PartyYou {
 /** `get_party_state`: what a guest sees. */
 export interface PartyGuestState {
   active: boolean;
-  settings?: { allowPlayNext: boolean; skipMode: SkipMode; voteThreshold: number; queueLimit: number; rateLimitSeconds: number; explicitFilter: boolean; shareLibrary?: boolean };
+  settings?: { allowPlayNext: boolean; skipMode: SkipMode; voteThreshold: number; queueLimit: number; rateLimitSeconds: number; explicitFilter: boolean; shareLibrary?: boolean; hostName?: string };
   guests?: number;
   connected?: number;
   status?: string;
@@ -74,6 +76,8 @@ export interface PartyGuestState {
   queueTotal?: number;
   skip?: PartySkip;
   you?: PartyYou;
+  history?: PartyHistoryTrack[];
+  partyName?: string;
 }
 
 export interface PartyGuestRow {
@@ -97,6 +101,8 @@ export interface PartyHostState {
   active: boolean;
   settings: PartySettings;
   partyId?: string;
+  /** The name to show: the host's own, else from the machine name. */
+  partyName?: string;
   link?: { pending?: boolean; plainHttp?: boolean; plainHttpEnabled?: boolean; plainHttpReason?: string | null; browserTrusted?: boolean; code: string; display: string; url: string | null; link: string | null; qrSvg: string | null; expiresAt: number };
   guests?: PartyGuestRow[];
   connected?: number;
@@ -106,6 +112,7 @@ export interface PartyHostState {
   queueTotal?: number;
   skip?: PartySkip;
   recentAdds?: PartyAdded[];
+  history?: PartyHistoryTrack[];
 }
 
 type CallTool = <T>(tool: string, args: Record<string, unknown>) => Promise<T>;
@@ -177,3 +184,29 @@ export function partyCodeFromHash(hash: string): string | null {
 }
 
 export const isKioskHash = (hash: string): boolean => hash.replace(/^#/, "").split("&")[0] === "kiosk";
+
+/** One remembered track of the party (`history` in the party state). */
+export interface PartyHistoryTrack { id: string; title: string; artist: string; addedBy: string | null }
+
+const LAST_KEY = "burrata.party.last";
+/** Guests are signed out when the party ends, so the page keeps the party's track list while it can. */
+export function rememberParty(name: string, tracks: PartyHistoryTrack[] | undefined): void {
+  if (!tracks?.length) return;
+  try { store()?.setItem(LAST_KEY, JSON.stringify({ name, date: new Date().toISOString().slice(0, 10), tracks })); } catch { /* Not kept. */ }
+}
+export function lastParty(): { name: string; date: string; tracks: PartyHistoryTrack[] } | null {
+  try {
+    const saved = JSON.parse(store()?.getItem(LAST_KEY) ?? "null");
+    return saved && Array.isArray(saved.tracks) && saved.tracks.length ? saved : null;
+  } catch { return null; }
+}
+export const forgetLastParty = (): void => store()?.removeItem(LAST_KEY);
+
+/** An M3U8 text list: each track with who added it. */
+export function partyPlaylistText(party: { name: string; date: string; tracks: PartyHistoryTrack[] }): string {
+  const lines = ["#EXTM3U", `#PLAYLIST:${party.name} ${party.date}`];
+  for (const track of party.tracks) {
+    lines.push(`#EXTINF:-1,${[track.artist, track.title].filter(Boolean).join(" - ")}${track.addedBy ? ` (added by ${track.addedBy})` : ""}`);
+  }
+  return lines.join("\n") + "\n";
+}
