@@ -70,3 +70,10 @@ Findings from reading `src-tauri/src/managed_provider_session.rs` (about 6,000 l
   3. Node worker scripts (`scripts/provider-session-worker.mjs`, `youtube-session-worker.mjs`) run by a bundled `node` binary for every Spotify and YouTube account operation (status, playlists, liked songs, library sync).
 - An Android port therefore needs: (a) a WebView sign-in activity that returns cookies to Rust (JNI bridge like `SafLibrary`), (b) Android Keystore-backed storage in place of the keyring, and (c) a way to run the worker logic. Node is not available on the phone. Options: port the workers to Rust (the cleanest, one code path), or run them in the app's WebView or a bundled JS engine (the spike found how JS runs on-device).
 - This is larger than one batch. Next step is a spec choosing (c), then (a)+(b) as the first deliverable (sign in, confirm account, status).
+
+### Progress: Android pieces for provider sign-in (2026-12-13)
+
+- `crates/burrata-daemon/src/provider_session_stores.rs`: `ConnectorBackedCredentials` (the crate's `CredentialStore` over the host's existing connector store, so on Android credentials stay in the Keystore-keyed encrypted file; kind `android-keystore`) and `JsonSessionState`. Host tests pass. No new Keystore code was needed: `KeystoreVault` already wraps the data key.
+- `android-shell/src/provider_login.rs` (`AndroidLoginSurface`) with Kotlin `ProviderLogin` + `ProviderLoginActivity`: a WebView limited to the crate's navigation hosts, cookie merge per origin, YouTube page-context script, jar cleared before and after, Back or Cancel is a cancel. Rust polls Kotlin with strings (no native callbacks).
+- Phone check (debug `DebugLoginReceiver`, nothing signed in): the Spotify and Google sign-in pages render in the window; Done returns cookie names only; Cancel returns `cancelled`. Google's sign-in page loads in the WebView (the `; wv` marker removed). Whether Google accepts a real sign-in is still to be tested by the user.
+- Still to do: the `ProviderSessionHost` itself (the crate's later batches), then wiring it into the daemon config and the Android shell.

@@ -647,6 +647,7 @@ dependencies = [
  "axum",
  "burrata-core",
  "burrata-engine",
+ "burrata-provider-session",
  "burrata-providers",
  "burrata-remote",
  "burrata-service",

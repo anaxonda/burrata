@@ -24,6 +24,7 @@ pub mod net_policy;
 pub mod party;
 pub mod plain_http;
 pub mod playback;
+pub mod provider_session_stores;
 pub mod remote;
 pub mod remote_http;
 pub mod secrets;

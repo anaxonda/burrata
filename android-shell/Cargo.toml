@@ -29,6 +29,8 @@ burrata-core = { path = "../crates/burrata-core" }
 burrata-providers = { path = "../crates/burrata-providers" }
 burrata-daemon = { path = "../crates/burrata-daemon" }
 burrata-service = { path = "../crates/burrata-service" }
+burrata-provider-session = { path = "../crates/burrata-provider-session" }
+async-trait = "0.1"
 
 [target.'cfg(target_os = "android")'.dependencies]
 log = "0.4"
