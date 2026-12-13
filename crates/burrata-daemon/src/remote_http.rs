@@ -428,6 +428,14 @@ async fn gated_call(
         narrow_capabilities(state, device, &mut result);
     }
     if let Some(perms) = &guest_perms {
+        if call.name == "create_playlist" && !dry_run {
+            if let Some(id) = result.get("playlistId").and_then(Value::as_str) {
+                // The guest keeps access to the playlist it saved, nothing more.
+                let _ = state
+                    .devices
+                    .set_guest_permissions(&device.id, perms.with_own_playlist(id));
+            }
+        }
         crate::guest_access::filter_result(perms, &call.name, &mut result);
     }
     if device.is_guest() && call.name == "catalog_artist_suggestions" {

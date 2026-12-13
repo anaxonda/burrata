@@ -250,6 +250,7 @@ impl Handler for DaemonService {
                 | "set_device_sync_access"
                 | "update_paired_device"
                 | "get_guest_access"
+                | "get_my_permissions"
                 | "set_guest_access"
                 | "give_guest_lasting_access"
                 | "request_device_sync_access" => {

@@ -1,0 +1,127 @@
+/**
+ * A guest's own playlists, kept in this browser (IndexedDB). The server is not
+ * involved unless the host allows "Save their playlists on your server".
+ */
+export interface GuestPlaylist {
+  id: string;
+  name: string;
+  trackIds: string[];
+  updatedAt: number;
+}
+
+/** The slice of IndexedDB the store needs; tests pass an in-memory one. */
+export interface PlaylistBackend {
+  all(): Promise<GuestPlaylist[]>;
+  put(playlist: GuestPlaylist): Promise<void>;
+  remove(id: string): Promise<void>;
+}
+
+export class MemoryBackend implements PlaylistBackend {
+  private rows = new Map<string, GuestPlaylist>();
+  async all() {
+    return [...this.rows.values()].map((p) => structuredClone(p));
+  }
+  async put(playlist: GuestPlaylist) {
+    this.rows.set(playlist.id, structuredClone(playlist));
+  }
+  async remove(id: string) {
+    this.rows.delete(id);
+  }
+}
+
+const DB = "burrata-guest";
+const STORE = "playlists";
+
+export function indexedDbBackend(factory: IDBFactory = indexedDB): PlaylistBackend {
+  const open = () =>
+    new Promise<IDBDatabase>((resolve, reject) => {
+      const request = factory.open(DB, 1);
+      request.onupgradeneeded = () => request.result.createObjectStore(STORE, { keyPath: "id" });
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+  const run = async <T>(mode: IDBTransactionMode, work: (s: IDBObjectStore) => IDBRequest<T>) => {
+    const db = await open();
+    try {
+      return await new Promise<T>((resolve, reject) => {
+        const request = work(db.transaction(STORE, mode).objectStore(STORE));
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error);
+      });
+    } finally {
+      db.close();
+    }
+  };
+  return {
+    all: () => run("readonly", (s) => s.getAll() as IDBRequest<GuestPlaylist[]>),
+    put: async (playlist) => void (await run("readwrite", (s) => s.put(playlist))),
+    remove: async (id) => void (await run("readwrite", (s) => s.delete(id))),
+  };
+}
+
+export class GuestPlaylists {
+  constructor(
+    private readonly backend: PlaylistBackend,
+    private readonly now: () => number = () => Date.now(),
+    private readonly newId: () => string = () => crypto.randomUUID(),
+  ) {}
+
+  async list(): Promise<GuestPlaylist[]> {
+    return (await this.backend.all()).sort((a, b) => b.updatedAt - a.updatedAt);
+  }
+
+  async create(name: string): Promise<GuestPlaylist> {
+    const playlist = { id: this.newId(), name: name.trim() || "Untitled", trackIds: [], updatedAt: this.now() };
+    await this.backend.put(playlist);
+    return playlist;
+  }
+
+  async rename(id: string, name: string): Promise<void> {
+    const playlist = await this.get(id);
+    if (playlist && name.trim()) await this.backend.put({ ...playlist, name: name.trim(), updatedAt: this.now() });
+  }
+
+  async add(id: string, trackIds: string[]): Promise<void> {
+    const playlist = await this.get(id);
+    if (playlist) await this.backend.put({ ...playlist, trackIds: [...playlist.trackIds, ...trackIds], updatedAt: this.now() });
+  }
+
+  async removeAt(id: string, index: number): Promise<void> {
+    const playlist = await this.get(id);
+    if (playlist) {
+      await this.backend.put({ ...playlist, trackIds: playlist.trackIds.filter((_, i) => i !== index), updatedAt: this.now() });
+    }
+  }
+
+  async delete(id: string): Promise<void> {
+    await this.backend.remove(id);
+  }
+
+  async get(id: string): Promise<GuestPlaylist | undefined> {
+    return (await this.backend.all()).find((p) => p.id === id);
+  }
+
+  /** The playlist as JSON the guest can keep (needs the "Export playlists" switch on the host for server-rendered formats; this one is local). */
+  async exportJson(id: string): Promise<string | null> {
+    const playlist = await this.get(id);
+    return playlist ? JSON.stringify({ name: playlist.name, trackIds: playlist.trackIds }, null, 2) : null;
+  }
+
+  /**
+   * "Save to server": create the playlist on the host and add its tracks. The
+   * host refuses unless the guest may save playlists there.
+   */
+  async saveToServer(
+    id: string,
+    call: (tool: string, args: object) => Promise<unknown>,
+  ): Promise<string | null> {
+    const playlist = await this.get(id);
+    if (!playlist) return null;
+    const created = (await call("create_playlist", { name: playlist.name })) as { playlistId?: string };
+    if (!created.playlistId) return null;
+    if (playlist.trackIds.length) {
+      await call("add_tracks_to_playlist", { playlistId: created.playlistId, trackIds: playlist.trackIds });
+    }
+    return created.playlistId;
+  }
+}

@@ -1432,6 +1432,10 @@
       "reason": "",
       "status": "supported"
     },
+    "get_my_permissions": {
+      "reason": "",
+      "status": "supported"
+    },
     "set_guest_access": {
       "reason": "",
       "status": "supported"

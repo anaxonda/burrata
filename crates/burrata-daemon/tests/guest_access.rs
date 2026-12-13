@@ -315,6 +315,13 @@ async fn a_permissioned_guest_reaches_only_what_its_switches_allow() {
         "the whole library stays closed: {body}"
     );
 
+    // A guest can read its own switches (and only its own).
+    let (status, body) = net
+        .cookie_call(&cookie, "get_my_permissions", json!({}))
+        .await;
+    assert!(!refused(status, &body), "{body}");
+    assert!(body.to_string().contains("\"guest\""), "{body}");
+
     // Never reachable: owner routes, accounts, history, other guests, deletion.
     for tool in [
         "get_network_share",
@@ -426,6 +433,42 @@ async fn a_permissioned_guest_reaches_only_what_its_switches_allow() {
         refused(status, &body),
         "the library source needs the whole library: {body}"
     );
+
+    // Saving a playlist on the host needs its own switch, then covers only that playlist.
+    let (status, body) = net
+        .cookie_call(&cookie, "create_playlist", json!({"name": "Guest made"}))
+        .await;
+    assert!(refused(status, &body), "saving is off: {body}");
+    permissions["savePlaylistsOnServer"] = json!(true);
+    let set = net
+        .owner(
+            &owner,
+            "set_guest_access",
+            json!({"guestId": guest_id, "permissions": permissions}),
+        )
+        .await;
+    assert_eq!(set["isError"], false, "{set}");
+    let (status, body) = net
+        .cookie_call(&cookie, "create_playlist", json!({"name": "Guest made"}))
+        .await;
+    assert!(!refused(status, &body), "{body}");
+    let made = result(&body)["playlistId"].as_str().unwrap().to_string();
+    let (status, body) = net
+        .cookie_call(
+            &cookie,
+            "add_tracks_to_playlist",
+            json!({"playlistId": made, "trackIds": [shared_track]}),
+        )
+        .await;
+    assert!(!refused(status, &body), "their own saved playlist: {body}");
+    let (status, body) = net
+        .cookie_call(
+            &cookie,
+            "add_tracks_to_playlist",
+            json!({"playlistId": ids["Hidden"], "trackIds": [shared_track]}),
+        )
+        .await;
+    assert!(refused(status, &body), "not someone else's: {body}");
 
     // Give lasting access: the guest becomes a device under a real name.
     let promoted = net

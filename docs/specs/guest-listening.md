@@ -36,3 +36,11 @@ bookmarks, other guests, device pairing, sharing, and anything that needs a conf
   tool list until the party moves onto the permission records.
 * Tests: `guest_access.rs` unit tests (per switch) and `tests/guest_access.rs` (end to end: hidden playlists, owner
   routes, streams, download, per-guest updates, lasting access).
+
+## Slice 2: what the guest browser knows and keeps
+
+- `get_my_permissions` (read scope, allowed for every guest) returns the caller's kind (owner, device, party, guest) and, for a guest, its switches and expiry. The page only uses it to hide what the server would refuse; the server still enforces every switch. `src/lib/my-permissions.ts` maps it to the flags the page gates on; `webDevice.allowed` exposes them (owners and paired devices are unrestricted). First use: "Download to this device" shows only with Save to their device.
+- Own playlists live in the guest's browser (IndexedDB, `src/lib/guest-playlists.ts`): create, add, remove, rename, delete, export as JSON. Nothing reaches the server.
+- Save to the host's server is the switch "Save their playlists on your server": `create_playlist` is allowed only with it. The playlist the guest creates is added to that guest's library and edit lists (and nothing else is), so the guest can then add tracks to it and no other playlist.
+- Not built here (needs a certificate and name-resolution change): a link on the host's `.local` name. Links keep using the host's chain URL (fixed port, LAN address fallback).
+- Still to do: "Require a code" is stored but not yet enforced on the link; party still uses its own tool list instead of `party_preset`.

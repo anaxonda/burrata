@@ -125,6 +125,20 @@ fn guest_access_tool(
     };
     let guest_id = arguments.get("guestId").and_then(Value::as_str);
     match tool {
+        "get_my_permissions" => {
+            let device = crate::party::CALLER.try_with(|d| d.clone()).ok();
+            Ok(match device {
+                None => json!({"kind": "owner", "permissions": null}),
+                Some(d) if d.is_party_guest() => json!({"kind": "party", "permissions": null}),
+                Some(d) if d.is_guest() => {
+                    let info = devices.list()?.into_iter().find(|i| i.id == d.id);
+                    json!({"kind": "guest", "name": d.name,
+                           "expiresAt": info.as_ref().and_then(|i| i.expires_at),
+                           "permissions": devices.guest_permissions(&d.id)})
+                }
+                Some(d) => json!({"kind": "device", "name": d.name, "permissions": null}),
+            })
+        }
         "get_guest_access" => {
             let guests: Vec<Value> = devices
                 .list()?
@@ -438,7 +452,10 @@ pub fn share_tool(
                 .update_device(id, name, control_flag, dry_run)
                 .map_err(CommandError::failed)
         }
-        "get_guest_access" | "set_guest_access" | "give_guest_lasting_access" => control
+        "get_guest_access"
+        | "get_my_permissions"
+        | "set_guest_access"
+        | "give_guest_lasting_access" => control
             .ok_or_else(|| unsupported("Guest access"))?
             .guest_access(name, arguments)
             .map_err(CommandError::failed),

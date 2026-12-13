@@ -117,6 +117,27 @@ pub struct GuestPermissions {
 
 impl GuestPermissions {
     /// A party guest: searches online, may add to the queue, sees the library only when shared.
+    /// A playlist this guest just saved on the host: the guest may then see and edit that one
+    /// playlist (and nothing else it was not already given).
+    pub fn with_own_playlist(&self, playlist_id: &str) -> Self {
+        let mut next = self.clone();
+        for access in [&mut next.library, &mut next.edit_playlists] {
+            match access.mode {
+                Reach::All => {}
+                Reach::None => {
+                    access.mode = Reach::Selected;
+                    access.playlists = vec![playlist_id.to_string()];
+                }
+                Reach::Selected => {
+                    if !access.playlists.iter().any(|id| id == playlist_id) {
+                        access.playlists.push(playlist_id.to_string());
+                    }
+                }
+            }
+        }
+        next
+    }
+
     pub fn party_preset(share_library: bool) -> Self {
         Self {
             library: if share_library {
@@ -133,7 +154,7 @@ impl GuestPermissions {
 }
 
 /// Tools any permissioned guest needs to start (its own limited settings view).
-const BASELINE: &[&str] = &["get_settings"];
+const BASELINE: &[&str] = &["get_settings", "get_my_permissions"];
 /// Library tools that stay open with a selected-playlists library: the playlist views, checked by id.
 const SELECTED_LIBRARY_TOOLS: &[&str] = &["list_playlists", "get_playlist", "get_playlist_artwork"];
 const SEARCH_TOOLS: &[&str] = &[
@@ -317,6 +338,13 @@ pub fn gate(
             Ok(())
         } else {
             Err(denied("Guests may not control the host's playback"))
+        };
+    }
+    if name == "create_playlist" {
+        return if perms.save_playlists_on_server {
+            Ok(())
+        } else {
+            Err(denied("Guests may not save playlists on the host"))
         };
     }
     if PLAYLIST_EDIT_TOOLS.contains(&name) {
@@ -642,6 +670,32 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn saving_a_playlist_on_the_host_is_its_own_switch_and_grants_only_that_playlist() {
+        let mut p = GuestPermissions::default();
+        assert!(!ok(&p, "create_playlist", json!({"name":"Mine"})));
+        p.save_playlists_on_server = true;
+        assert!(ok(&p, "create_playlist", json!({"name":"Mine"})));
+        // Saving does not by itself open anything that already exists.
+        assert!(!ok(
+            &p,
+            "add_tracks_to_playlist",
+            json!({"playlistId":"p1","trackIds":["t"]})
+        ));
+        let own = p.with_own_playlist("p9");
+        assert!(ok(
+            &own,
+            "add_tracks_to_playlist",
+            json!({"playlistId":"p9","trackIds":["t"]})
+        ));
+        assert!(!ok(
+            &own,
+            "add_tracks_to_playlist",
+            json!({"playlistId":"p1","trackIds":["t"]})
+        ));
+        assert!(own.library.covers("p9") && !own.library.covers("p1"));
     }
 
     #[test]
