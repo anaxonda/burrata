@@ -37,7 +37,7 @@ const trackIds = (tracks: unknown): string[] => ((tracks ?? []) as { id: string 
 const idOf = (track: unknown): string | undefined => (track as { id?: string } | undefined)?.id;
 
 /** The track sources `search_tracks` accepts (the app also names chart providers, which only the desktop searches). */
-const SEARCHABLE_TRACK_SOURCES = ["library", "musicbrainz", "youtube", "soundcloud", "bandcamp", "soulseek", "monochrome"];
+const SEARCHABLE_TRACK_SOURCES = ["library", "musicbrainz", "youtube", "soundcloud", "bandcamp", "soulseek", "monochrome", "beatport", "traxsource"];
 
 /**
  * A listing the server may not have stored (a radio song): its id plus the visible names, so the server resolves a
