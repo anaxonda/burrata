@@ -3067,11 +3067,13 @@ async fn apply_selected_asset_analysis(
     asset_id: String,
     selection: stream_analysis::ApplyAnalysisSelection,
 ) -> Result<Track> {
-    let _writer_lease = state.store.try_library_write()?;
-    state
-        .analysis_selection_jobs
-        .apply(&state.store, &job_id, &asset_id, &selection)
-        .await
+    service_typed(
+        &state,
+        "apply_selected_analysis",
+        serde_json::json!({"kind": "asset", "jobId": job_id, "id": asset_id,
+            "fields": selection.fields, "policies": selection.policies}),
+    )
+    .await
 }
 
 #[tauri::command]
@@ -3089,7 +3091,7 @@ async fn start_selected_stream_analysis(
 }
 
 #[tauri::command]
-fn start_stream_media_analysis(
+async fn start_stream_media_analysis(
     state: State<'_, AppState>,
     track: analysis_stream_selection::StreamMediaTrackContext,
     provider: String,
@@ -3098,45 +3100,19 @@ fn start_stream_media_analysis(
     audio_variant: Option<stream_analysis::StreamAudioVariant>,
     automatic: Option<bool>,
     webview_generation: Option<u64>,
-) -> Result<analysis_stream_selection::SelectedStreamAnalysisJob> {
-    restore_work_policy::ensure_stream_media_analysis_allowed(
-        &state.store,
-        automatic.unwrap_or(false),
-    )?;
-    let selected_candidate = if let Some(generation) = webview_generation {
-        let gate = state
-            .playback_resolution
-            .lock()
-            .map_err(|_| "Playback resolver unavailable")?;
-        active_stream_candidate_for_context(
-            &gate,
-            generation,
-            &track,
-            duration_seconds,
-            &provider,
-            &source_id,
-        )?
-    } else {
-        None
-    };
-    state.stream_analysis_selection_jobs.start_media_analysis(
-        state.store.clone(),
-        state.acquisition.clone(),
-        state.playback.observed_analysis_manager(),
-        analysis_stream_selection::SelectedStreamMediaAnalysisRequest {
-            track,
-            provider,
-            source_id,
-            duration_seconds,
-            audio_variant,
-            webview_generation,
-        },
-        selected_candidate,
+) -> Result<serde_json::Value> {
+    service_tool(
+        &state,
+        "start_stream_media_analysis",
+        serde_json::json!({"track": track, "provider": provider, "sourceId": source_id,
+            "durationSeconds": duration_seconds, "audioVariant": audio_variant,
+            "automatic": automatic, "webviewGeneration": webview_generation}),
     )
+    .await
 }
 
 #[tauri::command]
-fn get_cached_stream_media_analysis(
+async fn get_cached_stream_media_analysis(
     state: State<'_, AppState>,
     track: analysis_stream_selection::StreamMediaTrackContext,
     provider: String,
@@ -3144,23 +3120,13 @@ fn get_cached_stream_media_analysis(
     duration_seconds: f64,
     audio_variant: Option<stream_analysis::StreamAudioVariant>,
 ) -> Result<Option<stream_analysis::WholeTrackAnalysis>> {
-    let track = {
-        let gate = state
-            .playback_resolution
-            .lock()
-            .map_err(|_| "Playback resolver unavailable")?;
-        stream_media_cache_lookup_track(&gate, &track, duration_seconds, &provider, &source_id)?
-    };
-    Ok(state
-        .playback
-        .observed_analysis_manager()
-        .cached_stream_media(
-            &track,
-            &provider,
-            &source_id,
-            duration_seconds,
-            audio_variant.as_ref(),
-        ))
+    service_typed(
+        &state,
+        "get_cached_stream_media_analysis",
+        serde_json::json!({"track": track, "provider": provider, "sourceId": source_id,
+            "durationSeconds": duration_seconds, "audioVariant": audio_variant}),
+    )
+    .await
 }
 
 #[tauri::command]
@@ -3194,11 +3160,13 @@ async fn apply_selected_stream_analysis(
     track_id: String,
     selection: stream_analysis::ApplyAnalysisSelection,
 ) -> Result<Track> {
-    let _writer_lease = state.store.try_library_write()?;
-    state
-        .stream_analysis_selection_jobs
-        .apply(&state.store, &job_id, &track_id, &selection)
-        .await
+    service_typed(
+        &state,
+        "apply_selected_analysis",
+        serde_json::json!({"kind": "stream", "jobId": job_id, "id": track_id,
+            "fields": selection.fields, "policies": selection.policies}),
+    )
+    .await
 }
 
 #[derive(Default)]
@@ -6868,19 +6836,20 @@ async fn detection_resource_key_blocking(
     .map_err(|error| error.to_string())
 }
 
-fn current_detection_resource_key(
-    state: &AppState,
+/// The playback a detection request must still match: the current finite recording, the
+/// source generation and the seek serial the request was made for.
+fn check_detection_playback(
+    snapshot: &serde_json::Value,
+    native: bool,
     generation: u64,
     seek_serial: u64,
     track_id: &str,
-) -> Result<playing_track_detections::DetectionResourceKey> {
-    let snapshot = state.automation.playback_tracking_snapshot();
+) -> Result<()> {
     if !matches!(snapshot["status"].as_str(), Some("playing" | "paused"))
         || snapshot["trackId"].as_str() != Some(track_id)
     {
         return Err("Play the current finite recording before changing detection options".into());
     }
-    let native = state.playback.native_enabled();
     let current_generation = if native {
         snapshot["generation"].as_u64()
     } else {
@@ -6892,6 +6861,46 @@ fn current_detection_resource_key(
     if snapshot["seekSerial"].as_u64() != Some(seek_serial) {
         return Err("Playback position changed before detection options were read".into());
     }
+    Ok(())
+}
+
+#[cfg(test)]
+mod detection_playback_tests {
+    use super::check_detection_playback;
+    use serde_json::json;
+
+    fn playing() -> serde_json::Value {
+        json!({"status":"playing","trackId":"t1","generation":7,"sourceGeneration":3,"seekSerial":2})
+    }
+
+    #[test]
+    fn the_current_generation_and_seek_serial_pass() {
+        assert!(check_detection_playback(&playing(), true, 7, 2, "t1").is_ok());
+        assert!(check_detection_playback(&playing(), false, 3, 2, "t1").is_ok());
+    }
+
+    #[test]
+    fn a_stale_generation_or_seek_serial_is_refused() {
+        let stale_generation = check_detection_playback(&playing(), true, 6, 2, "t1");
+        assert!(stale_generation.unwrap_err().contains("Playback changed"));
+        let stale_seek = check_detection_playback(&playing(), true, 7, 1, "t1");
+        assert!(stale_seek.unwrap_err().contains("position changed"));
+        let other_track = check_detection_playback(&playing(), true, 7, 2, "t2");
+        assert!(other_track.unwrap_err().contains("Play the current"));
+        let stopped = json!({"status":"stopped","trackId":"t1","generation":7,"seekSerial":2});
+        assert!(check_detection_playback(&stopped, true, 7, 2, "t1").is_err());
+    }
+}
+
+fn current_detection_resource_key(
+    state: &AppState,
+    generation: u64,
+    seek_serial: u64,
+    track_id: &str,
+) -> Result<playing_track_detections::DetectionResourceKey> {
+    let snapshot = state.automation.playback_tracking_snapshot();
+    let native = state.playback.native_enabled();
+    check_detection_playback(&snapshot, native, generation, seek_serial, track_id)?;
     if !native
         && !state
             .webview_identification
@@ -6960,23 +6969,17 @@ async fn current_detection_resource_key_blocking(
 
 #[tauri::command]
 async fn get_playing_track_detections(
-    app: tauri::AppHandle,
+    state: State<'_, AppState>,
     track_id: String,
     generation: u64,
     seek_serial: u64,
-) -> Result<playing_track_detections::DetectionResourceView> {
-    let app = app.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        let state = app.state::<AppState>();
-        let key = current_detection_resource_key(&state, generation, seek_serial, &track_id)?;
-        let view = playing_track_detections::read(&state.store, &key)?;
-        if current_detection_resource_key(&state, generation, seek_serial, &track_id)? != key {
-            return Err("Playback source changed while detection options were read".into());
-        }
-        Ok(view)
-    })
+) -> Result<serde_json::Value> {
+    service_tool(
+        &state,
+        "get_track_detections",
+        serde_json::json!({"trackId": track_id, "generation": generation, "seekSerial": seek_serial}),
+    )
     .await
-    .map_err(|error| error.to_string())?
 }
 
 /// Read detections for a saved or currently displayed track without requiring
@@ -7157,28 +7160,19 @@ async fn notes_album_summaries(
 
 #[tauri::command]
 async fn set_playing_track_detection_enabled(
-    app: tauri::AppHandle,
+    state: State<'_, AppState>,
     track_id: String,
     generation: u64,
     seek_serial: u64,
     enabled: bool,
-) -> Result<playing_track_detections::DetectionResourceView> {
-    let app = app.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        let state = app.state::<AppState>();
-        let key = current_detection_resource_key(&state, generation, seek_serial, &track_id)?;
-        if current_detection_resource_key(&state, generation, seek_serial, &track_id)? != key {
-            return Err("Playback source changed while detection options were updated".into());
-        }
-        let view =
-            playing_track_detections::set_enabled(&state.store, &key, enabled, Some(&track_id))?;
-        if current_detection_resource_key(&state, generation, seek_serial, &track_id)? != key {
-            return Err("Playback source changed while detection options were updated".into());
-        }
-        Ok(view)
-    })
+) -> Result<serde_json::Value> {
+    service_tool(
+        &state,
+        "set_track_detection_enabled",
+        serde_json::json!({"trackId": track_id, "generation": generation,
+            "seekSerial": seek_serial, "enabled": enabled}),
+    )
     .await
-    .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]

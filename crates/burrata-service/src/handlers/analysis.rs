@@ -128,6 +128,29 @@ fn tool_paths(ctx: &ServiceCtx) -> Result<(std::path::PathBuf, std::path::PathBu
 }
 
 /// A saved track and the key its detections are stored under.
+/// The desktop app names the playing source by generation and seek serial; its guard maps that
+/// to the same trackId-keyed detection key every other caller uses. `None` for every other caller.
+fn playing_key(
+    ctx: &ServiceCtx,
+    a: &Value,
+) -> Result<Option<burrata_providers::playing_track_detections::DetectionResourceKey>, CommandError>
+{
+    let Some(guard) = ctx.local_guard.as_ref() else {
+        return Ok(None);
+    };
+    let (Some(generation), Some(seek_serial)) = (
+        a.get("generation").and_then(Value::as_u64),
+        a.get("seekSerial").and_then(Value::as_u64),
+    ) else {
+        return Ok(None);
+    };
+    let track_id = str_arg(a, "trackId", 300)?;
+    guard
+        .playing_detection_key(&track_id, generation, seek_serial)
+        .map(Some)
+        .map_err(CommandError::failed)
+}
+
 fn detection_target(
     ctx: &ServiceCtx,
     a: &Value,
@@ -269,9 +292,15 @@ pub(super) fn call<'a>(
                 let Some(playback) = ctx.playback.as_deref() else {
                     return Ok(Value::Null);
                 };
-                let track = track
-                    .into_sanitized_track(duration, &provider, &source_id)
-                    .map_err(CommandError::invalid_argument)?;
+                let track = match ctx.local_guard.as_ref() {
+                    // The app's own player may hold the active YouTube handoff the strict check refuses.
+                    Some(guard) => guard
+                        .stream_media_track(&track, duration, &provider, &source_id)
+                        .map_err(CommandError::invalid_argument)?,
+                    None => track
+                        .into_sanitized_track(duration, &provider, &source_id)
+                        .map_err(CommandError::invalid_argument)?,
+                };
                 let cached = playback.observed_analysis_manager().cached_stream_media(
                     &track,
                     &provider,
@@ -295,6 +324,18 @@ pub(super) fn call<'a>(
                         "Streamed-track analysis needs the audio engine on this host",
                     )
                 })?;
+                // Only the app's own web-view player has a stream generation; its guard resolves the
+                // candidate it holds. Every other caller leaves the server to resolve the source.
+                let webview_generation = ctx
+                    .local_guard
+                    .as_ref()
+                    .and(a.get("webviewGeneration").and_then(Value::as_u64));
+                let selected_candidate = match (ctx.local_guard.as_ref(), webview_generation) {
+                    (Some(guard), Some(generation)) => guard
+                        .stream_media_candidate(generation, &track, duration, &provider, &source_id)
+                        .map_err(CommandError::failed)?,
+                    _ => None,
+                };
                 let job = jobs(ctx)?
                     .stream_selection
                     .start_media_analysis(
@@ -307,10 +348,9 @@ pub(super) fn call<'a>(
                             source_id,
                             duration_seconds: duration,
                             audio_variant: variant,
-                            // Only the desktop's web view has a stream generation; the server resolves the source itself.
-                            webview_generation: None,
+                            webview_generation,
                         },
-                        None,
+                        selected_candidate,
                     )
                     .map_err(failed)?;
                 encode(&job)
@@ -478,8 +518,10 @@ pub(super) fn call<'a>(
                 }
                 .map_err(failed)?;
                 ctx.notify_library();
-                let mut value = encode(&track)?;
-                crate::tracks::strip_file_fields(&mut value);
+                // The desktop app keeps the saved track's local paths; network callers never see them.
+                let mut value = serde_json::to_value(&track)
+                    .map_err(|_| CommandError::failed("Result could not be encoded"))?;
+                crate::tracks::strip_file_fields_for(ctx.caller, &mut value);
                 Ok(value)
             }
             "detect_playing_track_segment" => {
@@ -544,6 +586,16 @@ pub(super) fn call<'a>(
                 )
             }
             "get_track_detections" => {
+                if let Some(key) = playing_key(ctx, &a)? {
+                    let view = burrata_providers::playing_track_detections::read(&ctx.store, &key)
+                        .map_err(failed)?;
+                    if playing_key(ctx, &a)?.as_ref() != Some(&key) {
+                        return Err(CommandError::failed(
+                            "Playback source changed while detection options were read",
+                        ));
+                    }
+                    return encode(&view);
+                }
                 let (_, key) = detection_target(ctx, &a)?;
                 encode(
                     &burrata_providers::playing_track_detections::read(&ctx.store, &key)
@@ -555,7 +607,11 @@ pub(super) fn call<'a>(
                     .get("enabled")
                     .and_then(Value::as_bool)
                     .ok_or_else(|| CommandError::invalid_argument("enabled must be a boolean"))?;
-                let (id, key) = detection_target(ctx, &a)?;
+                let live_key = playing_key(ctx, &a)?;
+                let (id, key) = match live_key.clone() {
+                    Some(key) => (str_arg(&a, "trackId", 300)?, key),
+                    None => detection_target(ctx, &a)?,
+                };
                 if dry_run_requested(&a)? {
                     let current =
                         burrata_providers::playing_track_detections::read(&ctx.store, &key)
@@ -565,15 +621,19 @@ pub(super) fn call<'a>(
                         json!({"from":current.enabled,"to":enabled}),
                     ));
                 }
-                encode(
-                    &burrata_providers::playing_track_detections::set_enabled(
-                        &ctx.store,
-                        &key,
-                        enabled,
-                        Some(&id),
-                    )
-                    .map_err(failed)?,
+                let view = burrata_providers::playing_track_detections::set_enabled(
+                    &ctx.store,
+                    &key,
+                    enabled,
+                    Some(&id),
                 )
+                .map_err(failed)?;
+                if live_key.is_some() && playing_key(ctx, &a)?.as_ref() != Some(&key) {
+                    return Err(CommandError::failed(
+                        "Playback source changed while detection options were updated",
+                    ));
+                }
+                encode(&view)
             }
             "review_recognition" => {
                 let asset_id = str_arg(&a, "assetId", 300)?;

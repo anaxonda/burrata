@@ -416,6 +416,34 @@ mod guard_tests {
             }
             Ok(visible)
         }
+        fn playing_detection_key(
+            &self,
+            _track_id: &str,
+            _generation: u64,
+            _seek_serial: u64,
+        ) -> Result<burrata_providers::playing_track_detections::DetectionResourceKey, String>
+        {
+            Err("not used".into())
+        }
+        fn stream_media_track(
+            &self,
+            _context: &burrata_engine::analysis_stream_selection::StreamMediaTrackContext,
+            _duration_seconds: f64,
+            _provider: &str,
+            _source_id: &str,
+        ) -> Result<burrata_core::models::Track, String> {
+            Err("not used".into())
+        }
+        fn stream_media_candidate(
+            &self,
+            _generation: u64,
+            _context: &burrata_engine::analysis_stream_selection::StreamMediaTrackContext,
+            _duration_seconds: f64,
+            _provider: &str,
+            _source_id: &str,
+        ) -> Result<Option<burrata_core::models::Candidate>, String> {
+            Err("not used".into())
+        }
     }
 
     fn visible(detection: bool) -> Value {

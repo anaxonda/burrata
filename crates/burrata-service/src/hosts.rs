@@ -246,4 +246,30 @@ pub trait LocalPlaybackGuard: Send + Sync {
         snapshot: &Value,
         visible: Option<burrata_providers::lyrics::LyricsRequestInput>,
     ) -> Result<Option<burrata_providers::lyrics::LyricsRequestInput>, String>;
+    /// The detection key of what the app plays now, if it is still `track_id` at this source
+    /// generation and seek serial (the webview player and the engine map to the same key).
+    fn playing_detection_key(
+        &self,
+        track_id: &str,
+        generation: u64,
+        seek_serial: u64,
+    ) -> Result<burrata_providers::playing_track_detections::DetectionResourceKey, String>;
+    /// The track a streamed-media cache lookup is for: the strict sanitized one, or (for the
+    /// active YouTube handoff) the one the app's playback resolver holds.
+    fn stream_media_track(
+        &self,
+        context: &burrata_engine::analysis_stream_selection::StreamMediaTrackContext,
+        duration_seconds: f64,
+        provider: &str,
+        source_id: &str,
+    ) -> Result<burrata_core::models::Track, String>;
+    /// The candidate the app's player resolved for `generation`, when the analysis is of that source.
+    fn stream_media_candidate(
+        &self,
+        generation: u64,
+        context: &burrata_engine::analysis_stream_selection::StreamMediaTrackContext,
+        duration_seconds: f64,
+        provider: &str,
+        source_id: &str,
+    ) -> Result<Option<burrata_core::models::Candidate>, String>;
 }
