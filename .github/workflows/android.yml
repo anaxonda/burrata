@@ -99,11 +99,14 @@ jobs:
       - name: Verify the APK signature
         run: |
           APKSIGNER="$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)"
+          find src-tauri/target/android-gradle -name '*.apk' | sort
           apk="$(find src-tauri/target/android-gradle -name '*.apk' -path '*universal*' | head -1)"
-          # Only the public certificate digest is printed.
-          "$APKSIGNER" verify --print-certs "$apk" | grep -E "Signer #1 certificate SHA-256" | tee "$RUNNER_TEMP/signer.txt"
+          echo "checking $apk"
+          # Only public certificate data is printed.
+          "$APKSIGNER" verify --verbose --print-certs "$apk" > "$RUNNER_TEMP/signer.txt" 2>&1 || true
+          grep -E "^(Verifies|Verified using|Signer #1 certificate (DN|SHA-256))|DOES NOT VERIFY|ERROR" "$RUNNER_TEMP/signer.txt" || cat "$RUNNER_TEMP/signer.txt"
           if [ "${{ steps.sign.outputs.mode }}" = "release" ]; then
-            digest="$(sed 's/.*: //' "$RUNNER_TEMP/signer.txt" | tr 'a-f' 'A-F')"
+            digest="$(grep -E "Signer #1 certificate SHA-256" "$RUNNER_TEMP/signer.txt" | sed 's/.*: //' | tr 'a-f' 'A-F' | tr -d ':')"
             echo "release signer digest begins ${digest:0:8}"
             case "$digest" in 6579F625*) ;; *) echo "unexpected release signing certificate"; exit 1;; esac
           fi

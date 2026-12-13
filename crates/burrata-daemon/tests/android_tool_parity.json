@@ -125,8 +125,8 @@
       "status": "supported"
     },
     "cancel_playing_track_identification": {
-      "reason": "The UI bridge is unavailable on this host",
-      "status": "unsupported"
+      "reason": "needs the playback engine (present in the app)",
+      "status": "supported"
     },
     "cancel_public_spotify_duration_repair": {
       "reason": "",
@@ -713,7 +713,7 @@
       "status": "supported"
     },
     "identify_playing_track": {
-      "reason": "not probed here (network or host state); same shared handler as the daemon",
+      "reason": "needs the playback engine (present in the app)",
       "status": "supported"
     },
     "identify_radio_station": {

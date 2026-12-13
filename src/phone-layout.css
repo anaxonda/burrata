@@ -879,3 +879,9 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 .app-shell.phone .phone-playlist-art { flex: none; width: 48px; height: 48px; border-radius: 6px; overflow: hidden; display: block; background: var(--raised); }
 .app-shell.phone .phone-playlist-open > .phone-playlist-title { white-space: normal; overflow: hidden; text-overflow: ellipsis; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere; }
 .app-shell.phone .phone-playlist-open > small { flex: none; }
+/* Track row subtitle: the artist keeps its width, the album gives way with an ellipsis, source and duration stay whole.
+   Without this a long album overflowed into the source text. */
+.app-shell.phone .shared-track-list .track-subtitle > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.app-shell.phone .shared-track-list .track-subtitle > span:first-of-type { flex: 0 0 auto; max-width: 55%; }
+.app-shell.phone .shared-track-list .track-subtitle > span:last-of-type { flex: 0 0 auto; }
+.app-shell.phone .shared-track-list .track-subtitle > .album { display: block; }
