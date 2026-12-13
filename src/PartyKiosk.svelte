@@ -3,7 +3,8 @@
   import { partyTool, skipText, trackLine, type PartyHostState } from "./lib/party";
   import { activeSyncedLine, canControlParty, cleanSyncedLines, keepScreenAwake, partyIsEmpty, plainLink, progressFraction, remainingText, screenLayout, type SyncedLine } from "./lib/party-screen";
 
-  let { onclose, intervalMs = 2000 }: { onclose: () => void; intervalMs?: number } = $props();
+  /** `onplaypause`, `onnext` and `paused` come from the main player, so the app's own paused state stays right. */
+  let { onclose, intervalMs = 2000, onplaypause, onnext, paused }: { onclose: () => void; intervalMs?: number; onplaypause?: () => void; onnext?: () => void; paused?: boolean } = $props();
   let party = $state<PartyHostState | null>(null);
   let error = $state("");
   let width = $state(typeof window === "undefined" ? 1920 : window.innerWidth);
@@ -92,9 +93,15 @@
   let controlsUntil = $state(0);
   const controlsShown = $derived(canControl && controlsUntil > clock);
   function reveal(): void { if (canControl) { controlsUntil = Date.now() + 5000; clock = Date.now(); } }
-  async function control(action: "pause" | "resume" | "next"): Promise<void> {
+  const isPaused = $derived(paused ?? playing?.paused ?? false);
+  async function control(action: "toggle" | "next"): Promise<void> {
     reveal();
-    try { await call("playback_command", { command: { action } }); await refresh(); } catch { error = "That did not work."; }
+    try {
+      if (action === "toggle" && onplaypause) onplaypause();
+      else if (action === "next" && onnext) onnext();
+      else await call("playback_command", { command: { action: action === "next" ? "next" : isPaused ? "resume" : "pause" } });
+      setTimeout(() => void refresh(), 300);
+    } catch { error = "That did not work."; }
   }
 </script>
 
@@ -159,7 +166,7 @@
     {#if controlsShown}
       <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
       <div class="kiosk-controls" data-testid="kiosk-controls" onclick={(event) => event.stopPropagation()}>
-        <button type="button" class="kiosk-btn" data-testid="kiosk-playpause" onclick={() => void control(playing?.paused ? "resume" : "pause")}>{playing?.paused ? "Play" : "Pause"}</button>
+        <button type="button" class="kiosk-btn" data-testid="kiosk-playpause" onclick={() => void control("toggle")}>{isPaused ? "Play" : "Pause"}</button>
         <button type="button" class="kiosk-btn" data-testid="kiosk-skip" onclick={() => void control("next")}>Skip</button>
       </div>
     {/if}
