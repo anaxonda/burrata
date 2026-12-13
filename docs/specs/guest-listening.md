@@ -44,3 +44,8 @@ bookmarks, other guests, device pairing, sharing, and anything that needs a conf
 - Save to the host's server is the switch "Save their playlists on your server": `create_playlist` is allowed only with it. The playlist the guest creates is added to that guest's library and edit lists (and nothing else is), so the guest can then add tracks to it and no other playlist.
 - Not built here (needs a certificate and name-resolution change): a link on the host's `.local` name. Links keep using the host's chain URL (fixed port, LAN address fallback).
 - Still to do: "Require a code" is stored but not yet enforced on the link; party still uses its own tool list instead of `party_preset`.
+
+## Slice 3: host UI and links
+
+- Settings → Devices and Sharing → Guests (`src/GuestAccessSection.svelte`, shown while sharing is on): the "Let guests listen" switch (on = minimal policy, off = clears it), one row per permission for new guests, the Spotify and YouTube single choices, how long guests stay, "Ask guests for a code", and the guest list with "What they can do" (the same rows per guest), "Give lasting access" and "Remove". The editor is one component for the defaults and each guest.
+- Links are not announced by name (no mDNS): guest links use the IP address and the fixed port. Browser storage is per origin, so the pane advises a DHCP reservation, and the guest page shows `ADDRESS_CHANGE_NOTE` ("If the address changes, export your playlists first") beside their playlists.

@@ -125,3 +125,6 @@ export class GuestPlaylists {
     return created.playlistId;
   }
 }
+
+/** Shown beside the guest's playlists: they are stored per address of the host. */
+export const ADDRESS_CHANGE_NOTE = "If the address changes, export your playlists first: they are kept in this browser for this address only.";

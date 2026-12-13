@@ -13,6 +13,7 @@
   import ShareQrView from "./ShareQrView.svelte";
   import PartySection from "./PartySection.svelte";
   import PartyPanel from "./PartyPanel.svelte";
+  import GuestAccessSection from "./GuestAccessSection.svelte";
 
   /** Settings → Devices and Sharing: this computer's share switch, every paired or synced device in one list, one Add a device flow, the party, and Advanced. Same on every platform. */
   let { intervalMs = 3000 }: { intervalMs?: number } = $props();
@@ -499,6 +500,7 @@
   <div class="setting-row"><button type="button" data-testid="add-device" disabled={busy} onclick={() => void openAdd()}>+ Add a device</button></div>
 
   <PartySection running={status.running} {busy} bind:party {ensureSharing} />
+  <GuestAccessSection running={status.running} {busy} />
 
   {#if error}<p class="settings-error" role="alert">{error}</p>{/if}
   {#if status.offSavePending}
