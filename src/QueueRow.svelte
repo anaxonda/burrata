@@ -4,8 +4,10 @@
   import type { Snippet } from "svelte";
   import { playable } from "./lib/api";
   import type { PartyTrack } from "./lib/party";
-  let { track, playback, addedBy = null, own = false, current = false, actions, testId }: {
+  let { track, playback, phoneRow = false, addedBy = null, own = false, current = false, actions, testId }: {
     track: PartyTrack | Track;
+    /** Phone queue row: artwork instead of a track number. */
+    phoneRow?: boolean;
     playback?: { index: number; paused: boolean; buffering: boolean; onKey: (event: KeyboardEvent) => void; onClick: (event: MouseEvent) => void };
     addedBy?: string | null;
     /** Added by the person looking at the list: highlighted. */
@@ -30,7 +32,7 @@
   <button class="track-select" class:current onkeydown={playback.onKey} onclick={playback.onClick}
     title={[track.title, track.artist].filter(Boolean).join(" · ")}
     aria-label={current ? `${playback.buffering ? "Buffering" : playback.paused ? "Paused" : "Playing"} ${track.title}` : "Play " + track.title}>
-    <span class="track-index">{current ? playback.buffering ? "…" : playback.paused ? "♪" : "♫" : String(playback.index + 1).padStart(2, "0")}</span>
+    {#if phoneRow}{#if track.artworkUrl}<img class="row-art" src={playable(track.artworkUrl)} alt="" width="48" height="48" loading="lazy" />{:else}<span class="art row-art" aria-hidden="true">{current ? playback.buffering ? "…" : playback.paused ? "♪" : "♫" : "♫"}</span>{/if}{:else}<span class="track-index">{current ? playback.buffering ? "…" : playback.paused ? "♪" : "♫" : String(playback.index + 1).padStart(2, "0")}</span>{/if}
     {@render copy()}
     {@render actions?.()}
   </button>

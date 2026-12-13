@@ -541,7 +541,7 @@ pub fn build_status(
             status.url = host.as_deref().map(|host| base_url(host, port));
             if host.is_none() {
                 status.state = "unavailable".into();
-                status.message = "For browser sharing, configure a resolvable DNS name or enable .local name discovery. Burrata apps can still pair by IP.".into();
+                status.message = "Devices connect by this device's network address. A browser shows a certificate warning once: continue only when the fingerprint matches the one shown when pairing.".into();
             } else if done.kind == Kind::BuiltInCa {
                 status.state = "needsTrust".into();
                 let url = status.url.clone().unwrap_or_default();

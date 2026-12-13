@@ -32,6 +32,19 @@ android {
         jniLibs { useLegacyPackaging = true }
     }
     androidResources { noCompress += listOf("zip") }
+    // Release signing is opt-in: CI exports these only when the repo secrets exist.
+    // Without them the release variant is left unsigned and CI ships the debug-signed APK.
+    val releaseKeystore = System.getenv("ANDROID_KEYSTORE_PATH")
+    if (!releaseKeystore.isNullOrBlank()) {
+        signingConfigs {
+            create("burrataRelease") {
+                storeFile = file(releaseKeystore)
+                storePassword = System.getenv("ANDROID_KEY_PASSWORD")
+                keyAlias = System.getenv("ANDROID_KEY_ALIAS")
+                keyPassword = System.getenv("ANDROID_KEY_PASSWORD")
+            }
+        }
+    }
     buildTypes {
         getByName("debug") {
             manifestPlaceholders["usesCleartextTraffic"] = "true"
@@ -43,6 +56,9 @@ android {
             }
         }
         getByName("release") {
+            if (!releaseKeystore.isNullOrBlank()) {
+                signingConfig = signingConfigs.getByName("burrataRelease")
+            }
             optimization {
                enable = true
             }

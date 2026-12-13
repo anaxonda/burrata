@@ -40,6 +40,7 @@ mod settings;
 mod slskd_admin;
 mod speakers;
 mod ui;
+mod ui_gaps;
 mod watches;
 mod webui;
 mod youtube_support;
@@ -110,6 +111,7 @@ const GROUPS: &[(&[&str], Call)] = &[
     (connections::NAMES, connections::call),
     (lidarr::NAMES, lidarr::call),
     (ui::NAMES, ui::call),
+    (ui_gaps::NAMES, ui_gaps::call),
     (navigation::NAMES, navigation::call),
     (webui::NAMES, webui::call),
     (speakers::NAMES, speakers::call),
@@ -160,6 +162,7 @@ pub const APP_SIDE_NAMES: &[&str] = &[
     "get_network_share",
     "set_network_share",
     "create_share_invite",
+    "revoke_paired_device",
     // Party mode (item 73c): state lives in the embedded/daemon server.
     "party_start",
     "party_end",

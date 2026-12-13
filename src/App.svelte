@@ -1,4 +1,8 @@
 <script lang="ts">
+  import { directStationLogo, radioCover, resolveStationLogo } from "./lib/radio-station-art";
+  import PhoneListRow from "./PhoneListRow.svelte";
+  import StationLogo from "./StationLogo.svelte";
+  import { radioSecondary } from "./lib/phone-list";
   let { startupWarning = "", startupBackupReads }: {
     startupWarning?: string;
     startupBackupReads?: BackupStartupReads;
@@ -6,8 +10,11 @@
   let kioskOpen = $state(typeof location !== "undefined" && isKioskHash(location.hash));
   $effect(() => {
     const sync = () => (kioskOpen = isKioskHash(location.hash));
+    // Settings opens the party screen with an event: changing the URL would push a history entry that Back mistakes for a page step.
+    const open = () => (kioskOpen = true);
     window.addEventListener("hashchange", sync);
-    return () => window.removeEventListener("hashchange", sync);
+    window.addEventListener("burrata:open-kiosk", open);
+    return () => { window.removeEventListener("hashchange", sync); window.removeEventListener("burrata:open-kiosk", open); };
   });
   import { beginBackupStartupReads, type BackupStartupReads } from "./lib/backup-startup-reads";
   import { autoPage } from "./lib/auto-page";
@@ -221,6 +228,9 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import DeviceSyncSettings from "./DeviceSyncSettings.svelte";
   import AndroidRemoteConnect from "./AndroidRemoteConnect.svelte";
   import { inAndroidApp, remoteConnectAvailable } from "./lib/android-app";
+  import SettingsIcon from "./SettingsIcon.svelte";
+  import { FAILED_NOTICE_MS, loadSeenFailures, saveSeenFailures, unseenFailures } from "./lib/failed-download-notice";
+  import { requestBatteryExemptionIfNeeded } from "./lib/android-folder";
   import ShareIndicator from "./ShareIndicator.svelte";
   import PartyKiosk from "./PartyKiosk.svelte";
   import { partyTool, type PartyHostState } from "./lib/party";
@@ -253,6 +263,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import PortablePlaylist from "./PortablePlaylist.svelte";
   import PortableHistory from "./PortableHistory.svelte";
   import SettingRow from "./SettingRow.svelte";
+  import FolderField from "./FolderField.svelte";
   import DownloadDestination from "./DownloadDestination.svelte";
   import ServerDownloads from "./ServerDownloads.svelte";
   import ServerDownloadSettings from "./ServerDownloadSettings.svelte";
@@ -439,9 +450,10 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import { downloadStateLabel, downloadSourceLabel, downloadPeer, downloadTitle, downloadTransferDetail } from "./lib/download-display";
   import LibrarySidebar from "./LibrarySidebar.svelte";
   import PhoneTabs from "./PhoneTabs.svelte";
+  import PhoneTabSettings from "./PhoneTabSettings.svelte";
   import { dragToDismiss, pullToRefresh, swipeUp, touchGestures } from "./lib/touch-gestures";
-  import { isPhone } from "./lib/phone.svelte";
-  import { armPageBack, installBackStack, pushLayer } from "./lib/back-stack";
+  import { isPhone, isPhoneLandscape } from "./lib/phone.svelte";
+  import { armPageBack, claimPageStep, installBackStack, pushLayer } from "./lib/back-stack";
   import AddRadioStationDialog from "./AddRadioStationDialog.svelte";
   import { PlaybackQueue, savePlaybackQueue, loadPlaybackQueue } from "./lib/playback-queue";
   import { applyPendingBackupPlaybackRestore, type BackupPlaybackRestoreAck } from "./lib/backup-playback-hydration";
@@ -621,9 +633,19 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     rowDownloadFeedback = $state<Record<string, string>>({}),
     downloadRequest = 0;
   type NoticeExpiry = "transient" | "persistent";
-  type NoticeOwner = "playbackSkip" | "albumLookup" | "artistLookup" | "queueUndo" | null;
+  type NoticeOwner = "playbackSkip" | "albumMissing" | "albumLookup" | "artistLookup" | "queueUndo" | null;
   let noticeState = $state<{message: string; expiry: NoticeExpiry; owner: NoticeOwner}>({message: "", expiry: "transient", owner: null});
   const notice = $derived(noticeState.message);
+  let albumMissingSearch = $state("");
+  async function searchInsteadOfAlbum() {
+    const text = albumMissingSearch;
+    albumMissingSearch = "";
+    setNotice("");
+    if (!text) return;
+    rememberRoute();
+    query = text; searchRelease = null; automationSearch = null; catalogSearchRequest++;
+    await navigate("search", false);
+  }
   function setNotice(message: string, expiry: NoticeExpiry = "transient", owner: NoticeOwner = null) {
     noticeState = {message, expiry, owner};
   }
@@ -847,6 +869,8 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     }
   }
   async function refreshStreamMediaAnalysisRestorePolicy(): Promise<void> {
+    // A server has no restored-profile review; stream analysis there is governed by the server's own settings.
+    if (!supports("get_restore_work_policy")) { streamMediaAnalysisRestorePolicyReady = true; streamMediaAnalysisRestorePaused = false; return; }
     try {
       const policy = await call<{ reviewRequired: boolean; categories: Array<{ kind: string; paused: boolean }> }>("get_restore_work_policy");
       updateStreamMediaAnalysisRestorePolicy(policy);
@@ -1088,7 +1112,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     add("queue", { id: "queue", icon: "☰", label: "Queue and chapters", pressed: showQueue, onSelect: () => openPlayerPanel(showQueue ? null : "queue") });
     add("lyrics", { id: "lyrics", icon: "🎤", label: "Fullscreen lyrics", disabled: !playingTrack, onSelect: () => { showFullscreenLyrics = true; } });
     add("info", { id: "info", icon: "ⓘ", label: "Track details", disabled: !playingTrack, onSelect: () => openPlayerPanel("info") });
-    if (webDevice.active && playingTrack && !playingRadioStation) { const id = playingTrack.id; items.push({ id: "downloadHere", icon: "↓", label: "Download to this device", onSelect: () => { void webDevice.downloadTrack(id); } }); }
+    if (webDevice.active && !inAndroidApp() && playingTrack && !playingRadioStation) { const id = playingTrack.id; items.push({ id: "downloadHere", icon: "↓", label: "Download to this device", onSelect: () => { void webDevice.downloadTrack(id); } }); }
     return items;
   });
   function readLayoutWidth(kind: "sidebar" | "info", fallback: number) {
@@ -1546,9 +1570,13 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
         await call("open_external_url", { url: resolved.sourceAlbumUrl });
         return;
       }
-      setNotice(spotifyLookupError || resolved.reason || "No verified album was found for this track.");
+      const albumName = (target.album || track.album || "").trim(), artistName = albumLookupArtist(track).trim();
+      if (albumName && artistName) {
+        albumMissingSearch = `${artistName} ${albumName}`;
+        setNotice(`Couldn't find "${albumName}" by ${artistName}${spotifyLookupError || resolved.reason ? `. ${spotifyLookupError || resolved.reason}` : ""}`, "persistent", "albumMissing");
+      } else setNotice(`Couldn't find this album.${spotifyLookupError || resolved.reason ? ` ${spotifyLookupError || resolved.reason}` : ""}`);
     } catch (failure) {
-      if (stillOnSourceRoute()) setNotice(safePreviewError(failure));
+      if (stillOnSourceRoute()) setNotice(`Couldn't find this album. ${safePreviewError(failure)}`);
     } finally {
       if (request === trackAlbumLookupRequest) {
         activeAlbumRead = null;
@@ -2352,7 +2380,9 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     if (activeLiveMeasurementResourceToken === resourceToken) persistedLiveMeasurements = record;
   }
   const waveformTrackId = $derived(playingTrack?.id ?? null);
-  const waveformGeneration = $derived(nativeSnapshot?.generation ?? null);
+  // A browser or Android web player has no native playback generation; its waveform comes from the server's file analysis.
+  const webWaveform = $derived(!nativeSnapshot && capabilities().webPlayback === true);
+  const waveformGeneration = $derived(nativeSnapshot?.generation ?? (webWaveform ? 0 : null));
   const cachedStreamAnalysisTrackId = $derived(playingTrack?.id ?? null);
   const cachedStreamAnalysisGeneration = $derived(nativeSnapshot?.engine === "native" ? nativeSnapshot.generation : null);
   const cachedStreamAnalysisResource = $derived(currentStreamMediaResource());
@@ -2417,7 +2447,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     }
     await readCachedStreamAnalysis(event.trackId, event.generation, resource, revision);
   }
-  const waveformLocalAssetId = $derived(nativeSnapshot?.quality?.sourceKind === "localAsset" ? nativeSnapshot.quality.assetId ?? null : null);
+  const waveformLocalAssetId = $derived(nativeSnapshot?.quality?.sourceKind === "localAsset" ? nativeSnapshot.quality.assetId ?? null : webWaveform ? playingTrack?.assetId ?? null : null);
   const playbackWaveformForDisplay = $derived.by(() => {
     if (playbackWaveform?.source === "local-analysis") {
       const binding = verifiedLocalWaveformBinding;
@@ -2878,7 +2908,25 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       if (undo?.token === token && !notice) announceQueueUndo(undo);
     }
   }
+  // A radio-identified song has no catalog credits; the shared service step resolves it to its catalog recording
+  // before it is queued or played (cached per song, so repeated taps are instant).
+  const radioSongResolutions = new Map<string, Track>();
+  async function withCatalogRadioSongs(tracks: Track[]): Promise<Track[]> {
+    if (!tracks.some(track => track.provider === "radio_song")) return tracks;
+    return Promise.all(tracks.map(async track => {
+      if (track.provider !== "radio_song" || (track.provenance as { catalog?: { verified?: boolean } } | null)?.catalog?.verified === true) return track;
+      const cached = radioSongResolutions.get(track.id);
+      if (cached) return cached;
+      const result = await call<{ status: string; track?: Track }>("resolve_radio_song", { track }).catch(() => null);
+      if (result?.status !== "resolved" || !result.track) return track;
+      radioSongResolutions.set(track.id, result.track);
+      return result.track;
+    }));
+  }
   async function nativeCommand(command: Parameters<NativePlaybackBridge["command"]>[0]) {
+    if ((command.action === "play" || command.action === "queue") && Array.isArray((command as { tracks?: Track[] }).tracks)) {
+      command = { ...command, tracks: await withCatalogRadioSongs((command as { tracks: Track[] }).tracks) } as typeof command;
+    }
     const restoresReplacement = command.action === "restore_queue" && nativeSnapshot?.queueUndo?.token === command.token
       && Boolean(nativeSnapshot?.queueUndo?.droppedCount);
     if (["play", "select", "pause", "resume", "stop", "next", "previous", "seek", "restore"].includes(command.action)
@@ -4603,6 +4651,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
         playbackWaveform.trackId === trackId && playbackWaveform.generation === generation || currentStreamWaveformMatchesPlayback() &&
         playbackWaveform?.trackId === trackId && playbackWaveform.generation === generation;
       if (!active || inFlight || localWaveformAnalysisJobId || localWaveformCacheRebindOwnerKey === owner || completeAnalysisWaveformIsCurrent) return;
+      if (!supports("get_playback_waveform")) return;
       inFlight = true;
       try {
         const result = await call<{
@@ -7744,6 +7793,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
         persistedMusicDirectory = targetDirectory;
       }
       if (capabilities().tauri) settings = latestSettings;
+      requestBatteryExemptionIfNeeded();
       const job = await deviceCall<DownloadJob>("enqueue_download", {
         request: {
           chapterIds: splitChapters ? selectedChapterIds : null,
@@ -8617,17 +8667,22 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     const station = playingRadioStation;
     // Resolved whenever a station plays: full screen uses it as the cover and the
     // mini player falls back to it when the listed favicon fails.
-    if (!station || !desktop()) return;
+    if (!station) return;
     if (untrack(() => radioLargeArtwork?.stationId === station.id)) return;
     const stationId = station.id;
     radioLargeArtwork = { stationId, url: null };
-    void call<string | null>("resolve_radio_station_artwork_large", { stationId }).then(url => {
-      if (radioLargeArtwork?.stationId === stationId) radioLargeArtwork = { stationId, url: typeof url === "string" && url.startsWith("data:image/") ? url : null };
-    }).catch(() => {});
+    // A larger image when the station has one, else its regular logo (both resolved by the host, so a
+    // plain-http logo still shows); the player draws a placeholder only when neither exists.
+    void call<string | null>("resolve_radio_station_artwork_large", { stationId })
+      .then(url => (typeof url === "string" && url.startsWith("data:image/") ? url : resolveStationLogo(stationId)))
+      .catch(() => resolveStationLogo(stationId))
+      .then(url => {
+        if (radioLargeArtwork?.stationId === stationId) radioLargeArtwork = { stationId, url: typeof url === "string" && url.startsWith("data:image/") ? url : null };
+      }).catch(() => {});
   });
   const radioStationCover = $derived(playingRadioStation && radioLargeArtwork?.stationId === playingRadioStation.id && !currentRadioSong?.artworkUrl && !activeDetectedArtwork
     && !((playingTrack?.provenance as { radioMetadata?: { artworkUrl?: string | null } } | undefined)?.radioMetadata?.artworkUrl)
-    ? radioLargeArtwork.url : null);
+    ? radioCover({ stationLogo: radioLargeArtwork.url }) : null);
   const playingRadioStationName = $derived.by(() => {
     if (!liveRadioPlayback) return "";
     const provenance = playingTrack?.provenance as {radioStationName?:string} | undefined;
@@ -8640,7 +8695,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       providerId: station.id,
       title: station.name,
       artist: station.provider === "radio_paradise" ? "Radio Paradise" : "Internet radio",
-      artworkUrl: station.faviconUrl ?? undefined,
+      artworkUrl: directStationLogo(station.faviconUrl) || undefined,
       sourceUrl: station.homepageUrl ?? station.sourceUrl,
       favorite: false,
       provenance: { stationId: station.id, radioStreamUrl: station.streamUrl, sourceKind: "radio" },
@@ -8982,8 +9037,9 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     if (browserRefreshInFlight) return browserRefreshInFlight;
     browserRefreshInFlight = (async () => {
       try {
+        // The browser companion pairs with the desktop app; a server client only lists the imports.
         const [status, imports] = await Promise.all([
-          call<BrowserStatus>("get_browser_status"), call<BrowserImportResult[]>("list_browser_imports"),
+          supports("get_browser_status") ? call<BrowserStatus>("get_browser_status") : Promise.resolve(browserStatus), call<BrowserImportResult[]>("list_browser_imports"),
         ]);
         browserStatus = status; browserImports = imports;
       } finally { browserRefreshInFlight = null; }
@@ -9262,7 +9318,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       maintenancePublished = startupLibraryComplete;
       const args = { ready: true, startupLibraryComplete, startupLibraryPageMs, ...report };
       const publish = async () => {
-        if (!disposed) await call("set_automation_frontend_ready", args);
+        if (!disposed && supports("set_automation_frontend_ready")) await call("set_automation_frontend_ready", args);
       };
       readinessPublication = (readinessPublication ? readinessPublication.then(publish) : publish()).catch(() => {});
     };
@@ -9290,7 +9346,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     else if (desktop()) playbackControlsOwned = true;
     const deferred = (task: () => void) => afterStartup(() => { if (!disposed) task(); });
     if (playingTrack) void cacheCover(playingTrack);
-    if (desktop()) deferred(() => {
+    if (desktop() && !capabilities().webPlayback && supports("get_release_setup")) deferred(() => {
       void call<{ setupComplete: boolean; musicDirectory?: string | null }>("get_release_setup").then(status => {
         const musicDirectory = status?.musicDirectory === undefined ? settings.musicDirectory : status.musicDirectory;
         if (!disposed && status && !status.setupComplete && !musicDirectory) showReleaseSetup = true;
@@ -9301,7 +9357,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     void call<typeof sidebarLayout>("get_sidebar_layout").then(layout=>{if(layout?.sections&&layout?.assignments)sidebarLayout=layout;}).catch(()=>{});
     void call<PlaylistPreferences>("get_playlist_preferences").then(value=>{playlistPreferences=value;return refreshFavorites();}).catch(()=>{});
     deferred(() => {
-      void call<boolean>("get_radio_history_setting").then(value=>includeRadioHistory=value).catch(()=>{});
+      if (supports("get_radio_history_setting")) void call<boolean>("get_radio_history_setting").then(value=>includeRadioHistory=value).catch(()=>{});
       void call<RadioStation[]>("get_radio_stations").then(stations=>{radioStations=stations??[];}).catch(()=>{});
       if (desktop()) {
         void refreshSearchSources();
@@ -9314,9 +9370,19 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
             // An exhausted budget can omit a folder or report only a prefix.
             const dismissals = report.budgetExhausted ? previous : reconcileMissingRootDismissals(observed, previous);
             if (!report.budgetExhausted) saveMissingRootDismissals(localStorage, dismissals);
+            // A folder without a usable name (web sessions hide host paths) cannot be located or remembered.
             missingLibraryRoots = [...observed.values()]
-              .filter(root => root.triggered && shouldShowMissingRootNotice(root.root, root, dismissals))
+              .filter(root => root.triggered && root.root.trim() !== "" && shouldShowMissingRootNotice(root.root, root, dismissals))
               .sort((a, b) => Number(b.isConfiguredRoot) - Number(a.isConfiguredRoot) || b.missingCount - a.missingCount);
+            // "Notice only the first time": remember each folder as soon as its notice is shown, so a
+            // later launch repeats it only when more files have gone missing.
+            if (!report.budgetExhausted) {
+              let remembered = dismissals;
+              for (const shown of missingLibraryRoots) {
+                if (!remembered[shown.root]) remembered = recordMissingRootDismissal(shown.root, shown, remembered, false);
+              }
+              if (remembered !== dismissals) saveMissingRootDismissals(localStorage, remembered);
+            }
           })
           .catch(() => {});
         void call<RelocateUndoSummary | null>("get_relocate_assets_undo")
@@ -9339,12 +9405,12 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     window.addEventListener("focus", recheckDownloads);
     document.addEventListener("visibilitychange", recheckDownloads);
     const syncTimer = setInterval(() => {
-      if (desktop()) void runPeriodicPlaylistSyncFallback(
+      if (desktop() && supports("playlist_watcher_running")) void runPeriodicPlaylistSyncFallback(
         () => call<boolean>("playlist_watcher_running"),
         syncMirrors,
       );
     }, 60000);
-    if (desktop()) { deferred(() => void runPeriodicPlaylistSyncFallback(() => call<boolean>("playlist_watcher_running"), syncMirrors)); if (view !== "library") void navigate("library", false); }
+    if (desktop()) { if (supports("playlist_watcher_running")) deferred(() => void runPeriodicPlaylistSyncFallback(() => call<boolean>("playlist_watcher_running"), syncMirrors)); if (view !== "library") void navigate("library", false); }
     let unlisten: (() => void) | undefined;
     let unlistenWarning: (() => void) | undefined;
     const refreshOpenSearchSources = () => {
@@ -9382,7 +9448,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       }
     }).catch(() => { /* Older desktop builds do not emit sort-availability-updated. */ });
     const browserTimer = setInterval(() => {
-      if (!desktop()) return;
+      if (!desktop() || !supports("get_browser_status")) return;
       if (showImport) void refreshBrowser().catch((e) => (browserMessage = String(e)));
       else if (showReleaseSetup || (view === "settings" && settingsCategory === "integrations"))
         void call<BrowserStatus>("get_browser_status").then(status => { if (!disposed) browserStatus = status; }).catch(() => {});
@@ -9424,7 +9490,9 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
         // A link passed on the command line (OS URL handler) waits in the
         // backend until this listener exists.
         if (!ready || disposed) return;
-        void call<string | null>("take_launch_spotify_link").then(url => {
+        // Saved radio songs are moved to their catalog recordings in the background (same step on every device).
+        if (supports("migrate_radio_songs")) window.setTimeout(() => { if (!disposed) void call("migrate_radio_songs").catch(() => {}); }, 30_000);
+        if (supports("take_launch_spotify_link")) void call<string | null>("take_launch_spotify_link").then(url => {
           const link = typeof url === "string" ? parseSpotifyLink(url) : null;
           if (link && !disposed) void openSpotifyLink(link);
         }).catch(() => {});
@@ -9932,7 +10000,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       });
       register<unknown>("automation-ui-control", () => setNotice("An agent is controlling the app"));
       register<unknown>("automation-library-changed", () => { void refreshRemotePlaylistBindings(); void call<typeof browserImports>("list_browser_imports").then(value => browserImports = value).catch(() => {}); void refreshFavorites().catch(()=>{}); void runPeriodicPlaylistSyncFallback(() => call<boolean>("playlist_watcher_running"), syncMirrors); requestLocalPrefixRefresh(undefined, true); });
-      deferred(() => void call<{permissions: {control: boolean; manage: boolean; uiControl?: boolean}}>("get_automation_status").then((status) => { if (status?.permissions) automationPermissions = { ...automationPermissions, ...status.permissions }; }).catch(() => {}));
+      deferred(() => void (supports("get_automation_status") ? call<{permissions: {control: boolean; manage: boolean; uiControl?: boolean}}>("get_automation_status").then((status) => { if (status?.permissions) automationPermissions = { ...automationPermissions, ...status.permissions }; }).catch(() => {}) : undefined));
 
       register<{ assetId: string; inputHash?: string; version?: number; status: string; bpm?: number | null; key?: string | null; error?: string; payload?: Record<string, unknown> | null }>("analysis-progress", (status) => {
         analysisStatuses = [...analysisStatuses.filter((item) => item.assetId !== status.assetId), status];
@@ -10290,15 +10358,14 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
   let trackTools = $state<HTMLDivElement>();
   let phoneMoreOpen = $state(false), phoneToolsOpen = $state(false);
   import PhoneOutput from "./PhoneOutput.svelte";
-  import { dragReorder } from "./lib/phone-reorder";
   import PhoneSheet from "./PhoneSheet.svelte";
   import MenuIcon from "./MenuIcon.svelte";
   let playlistSelectRequest = $state(0);
   import { edgeSwipeBack, motionKind, playPageMotion, slideOutPage } from "./lib/phone-motion";
   import { WEB_CLIENT } from "./lib/server-version";
-  import { defaults, dropIndex, editTabs, fixed, isPinned, moveTab, PIN_LIMIT_MESSAGE, pinTab, readSection, readTabs, savePreference, sectionIds, sectionKey, sections, tabKey, unpinTab, type PhoneTab, type PinnedEntity, type Section } from "./lib/phone-navigation";
-  type PhoneTabId = "library" | "search" | "more";
-  let phoneSheetMode = $state<"more" | "playlists">("more");
+  import { defaults, readSection, readTabs, savePreference, sectionIds, sectionKey, sections, tabKey, type PhoneTab, type Section } from "./lib/phone-navigation";
+  type PhoneTabId = "library" | "search" | "settings";
+  let phoneSheetMode = $state<"more" | "playlists">("playlists");
   let lastPhoneTab = $state<PhoneTabId>("library");
   let phoneTabs = $state<PhoneTab[]>(defaults);
   let phoneSection = $state<Section>("playlists");
@@ -10308,7 +10375,6 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
   /** Phone Library tab: the section list is the tab's first page; sections open above it. The section underneath stays mounted, so its scroll is kept. */
   let phoneHome = $state(true);
   let pinPage = $state<PhoneTab | null>(null);
-  let shareIndicator = $state<ReturnType<typeof ShareIndicator>>();
   let sharing = $state<"off" | "sharing" | "party">("off");
   const webDownloads = $derived(Boolean(serverClient()) && !capabilities().tauri);
   const runningDownloads = $derived(webDownloads
@@ -10317,7 +10383,25 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
   const failedDownloads = $derived(webDownloads
     ? serverDownloads.items.filter(item => item.phase === "failed" || item.phase === "partial")
     : jobs.filter(job => job.state === "failed"));
-  const phoneViewTab = $derived<PhoneTabId | null>(view === "search" ? "search" : view === "settings" ? "more"
+  let seenFailures = $state(loadSeenFailures());
+  const failedIds = $derived(failedDownloads.map((job) => String(job.id)));
+  const failedNoticeIds = $derived(unseenFailures(failedIds, seenFailures));
+  function markFailuresSeen(ids: readonly string[]) {
+    if (!ids.length) return;
+    seenFailures = new Set([...seenFailures, ...ids]);
+    saveSeenFailures(seenFailures);
+  }
+  async function openFailedDownloads() {
+    markFailuresSeen(failedNoticeIds);
+    await phoneOpen("library", () => openHomeSection("downloaded"));
+  }
+  $effect(() => {
+    const ids = failedNoticeIds;
+    if (!ids.length) return;
+    const timer = setTimeout(() => markFailuresSeen(ids), FAILED_NOTICE_MS);
+    return () => clearTimeout(timer);
+  });
+  const phoneViewTab = $derived<PhoneTabId | null>(view === "search" ? "search" : view === "settings" ? "settings"
     : ["library","directory-browser","radio","history","favorites","collections","downloads"].includes(view) ? "library" : null);
   const phoneRoot = $derived.by((): Section | null => {
     if (view === "history") return "history";
@@ -10331,7 +10415,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
   });
   const phoneHomeShown = $derived(phone && phoneHome && phoneRoot !== null);
   $effect(() => { if (phone && phoneHome && phoneRoot === null && !restoringRoute) untrack(() => { phoneHome = false; }); });
-  const phoneSectionIcons: Record<Section, string> = { playlists: "☰", artists: "♪", albums: "◫", tracks: "♫", radio: "◉", downloaded: "⤓", notes: "✎", bookmarks: "⚑", history: "◷", folders: "▤" };
+  const phoneSectionIcons: Record<Section, string> = { playlists: "☰", artists: "♪", albums: "◫", works: "♬", tracks: "♫", radio: "◉", downloaded: "⤓", notes: "✎", bookmarks: "⚑", history: "◷", folders: "▤" };
   /** Open a section from the Library list; Back returns to the list. */
   async function openHomeSection(id: Section) {
     if (id === "downloaded" && webDownloads) { openPlayerPanel("downloads"); return; }
@@ -10340,44 +10424,24 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     await openSection(id, true);
     backRoutes = [...before.slice(-99), home]; forwardRoutes = [];
   }
-  function withArt(tab: PhoneTab, art: unknown): PhoneTab {
-    const url = typeof art === "string" ? safeArtworkUrl(art) : null;
-    return url && /^https?:/i.test(url) ? { ...tab, art: url } : tab;
-  }
+  /** The page the header's ⋯ sheet belongs to (null where there is none). */
   const phonePage = $derived.by((): PhoneTab | null => {
     if (showQueue) return { id: "queue", label: "Queue" };
     if (phoneRoot) return { id: phoneRoot, label: sections[phoneRoot] };
-    if (view === "radio" && selectedRadioStationId) {
-      const station = radioStations.find(item => item.id === selectedRadioStationId);
-      return withArt({ id: "station:" + selectedRadioStationId, label: activeWorkspaceLabel }, station?.faviconUrl || station?.favicon);
-    }
-    const entity = view === "library" ? libraryBrowser.entity : null;
-    if (entity?.id) {
-      const pinned: PinnedEntity = { id: entity.id, kind: entity.kind, name: entity.name, artist: entity.artist, provider: entity.provider, providerId: entity.providerId, sourceUrl: entity.sourceUrl, artworkUrl: entity.artworkUrl, releaseDate: entity.releaseDate, totalTracks: entity.totalTracks, explicitlySaved: entity.explicitlySaved, trackCount: entity.trackCount, albumCount: entity.albumCount };
-      return { ...withArt({ id: entity.kind === "album" ? "album:" + entity.id : "artist:library:" + entity.id, label: entity.name }, entity.artworkUrl), entity: pinned };
-    }
+    if (view === "radio" && selectedRadioStationId) return { id: "station:" + selectedRadioStationId, label: activeWorkspaceLabel };
+    if (view === "library" && libraryBrowser.entity?.id) return { id: (libraryBrowser.entity.kind === "album" ? "album:" : "artist:library:") + libraryBrowser.entity.id, label: libraryBrowser.entity.name };
     if (view === "artist" && activeArtistRef && !spotifyAlbumId && !spotifyArtistId) return { id: `artist:${activeArtistRef.provider}:${activeArtistRef.id}`, label: activeArtistName || "Artist" };
-    if (view === "favorites" || view === "collections" || (view === "charts" && activeBrowserImport)) {
-      const id = view === "favorites" ? "favorites" : view === "charts" ? activeBrowserImport!.collectionId : collectionId;
-      return withArt({ id: "playlist:" + id, label: pageHeading }, (namedCollections.find(item => item.id === id) as { artworkUrl?: string } | undefined)?.artworkUrl);
-    }
+    if (view === "favorites" || view === "collections" || (view === "charts" && activeBrowserImport)) return { id: "playlist:" + (view === "favorites" ? "favorites" : view === "charts" ? activeBrowserImport!.collectionId : collectionId), label: pageHeading };
     return null;
   });
-  const phoneTab = $derived(phoneMoreOpen ? (phoneSheetMode === "more" ? "more" : "library")
+  const phoneTab = $derived(phoneMoreOpen ? "library"
     : phoneTabs.find(tab => tab.id === phonePage?.id)?.id ?? phoneViewTab ?? lastPhoneTab);
   $effect(() => { if (phoneViewTab) lastPhoneTab = phoneViewTab; });
   function setPhoneTabs(next: PhoneTab[]) {
     phoneTabs = next;
     savePreference(tabKey, JSON.stringify(next));
   }
-  function requestPin() { if (phone && phonePage && !phoneHomeShown) pinPage = phonePage; }
-  /** Pin from a row menu (playlist or station) without opening the page. */
-  function pinFromMenu(page: PhoneTab) {
-    const result = pinTab(phoneTabs, page);
-    if (result.error === "limit") setNotice(PIN_LIMIT_MESSAGE);
-    else if (!result.error) { setPhoneTabs(result.tabs); setNotice(`Pinned ${page.label} to the tab bar.`); }
-  }
-  function unpinFromMenu(id: string, label: string) { setPhoneTabs(unpinTab(phoneTabs, id)); setNotice(`Unpinned ${label}.`); }
+  function openPageOptions() { if (phone && phonePage && !phoneHomeShown) pinPage = phonePage; }
   async function openSection(id: Section, remember = true) {
     if (id === "downloaded" && webDownloads) {
       openPlayerPanel("downloads");
@@ -10416,30 +10480,19 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     });
   });
   async function phoneSettings(category: SettingsCategory = "general", target?: string) {
-    await phoneOpen("more", async () => { await navigate("settings"); await openSettingsCategory(category, target); });
+    await phoneOpen("settings", async () => { await navigate("settings"); await openSettingsCategory(category, target); });
   }
-  function phoneSharing(startParty = false) {
+  /** The one place sharing and parties are controlled: Settings → Share on network. */
+  function openShareSettings() {
     if (showFullNowPlaying) closePhonePlayer();
-    if (sharing !== "off" && shareIndicator) shareIndicator.showSharing(startParty && sharing === "sharing");
-    else if (capabilities().tauri || inAndroidApp()) void phoneSettings("general", "network-share-toggle");
-    else setNotice("Enable Share on network in Burrata on the host to share or start a party.");
+    if (capabilities().tauri || inAndroidApp()) {
+      if (phone) void phoneSettings("general", "network-share-toggle");
+      else void navigate("settings").then(() => openSettingsCategory("general", "network-share-toggle"));
+    } else setNotice("Enable Share on network in Burrata on the host to share or start a party.");
   }
+  const phoneSharing = (_startParty = false) => openShareSettings();
   async function openPin(id: string) {
-    const tab = phoneTabs.find(item => item.id === id);
-    if (tab?.entity && (id.startsWith("album:") || id.startsWith("artist:library:"))) {
-      // The library's own album/artist page (what tapping the card in Library > Albums opens), not an external catalog page.
-      if (view !== "library" || librarySource !== "all") await chooseLibrarySource("all");
-      navigateLibraryBrowser({ ...initialLibraryBrowserState(), tab: tab.entity.kind === "album" ? "albums" : "artists", entity: { ...tab.entity, artworkUrl: tab.entity.artworkUrl ?? undefined }, section: "albums" });
-      phoneHome = false;
-    } else if (id.startsWith("artist:")) {
-      const [, provider, ...rest] = id.split(":");
-      await discoverArtistRef({ provider, id: rest.join(":") } as ArtistRef, "overview", [], tab?.label ?? "");
-    } else if (id.startsWith("station:")) {
-      const station = radioStations.find(item => item.id === id.slice(8));
-      if (station) openRadioStation(station);
-      else setNotice("Station unavailable. Remove its tab in Settings.");
-    } else if (id.startsWith("playlist:")) await openPlaylist(id.slice(9));
-    else if (sectionIds.includes(id as Section)) await openSection(id as Section, false);
+    if (sectionIds.includes(id as Section)) await openSection(id as Section, false);
   }
   /** Each tab keeps its own page, back and forward history; leaving a tab saves them and returning restores them. */
   const phoneTabStacks = new Map<PhoneTabId, { route: Route; back: Route[]; forward: Route[] }>();
@@ -10463,10 +10516,12 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
   }
   async function selectPhoneTab(tab: string) {
     if (restoringRoute) return;
-    if (tab === "more") {
-      const same = phoneMoreOpen && phoneSheetMode === tab;
-      phoneSheetMode = tab;
-      phoneMoreOpen = !same;
+    if (tab === "settings") {
+      phoneMoreOpen = false;
+      if (showFullNowPlaying) showFullNowPlaying = false;
+      if (showQueue || showPlayingInfo) openPlayerPanel(null);
+      if (untrack(() => view) === "settings" && scrollPhoneTabToTop()) return;
+      await phoneSettings();
       return;
     }
     const wasOpen = phoneMoreOpen;
@@ -10561,6 +10616,15 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     const action = pullToRefresh(main, { onRefresh: refreshCurrentList, enabled: () => !phoneMoreOpen && !showFullNowPlaying && (view === "library" || view === "history" || view === "collections" || view === "favorites") });
     return () => action.destroy();
   });
+  /** Back from a tab's first page: Settings returns to the tab it was opened from; other tabs have nothing behind them. */
+  const canPageBack = $derived(backRoutes.length > 0 || (phone && (view === "settings" || (phoneViewTab === "library" && phoneRoot !== null && !phoneHome))));
+  async function pageBack(): Promise<void> {
+    if (backRoutes.length) { await travelRoute("back"); return; }
+    if (phone && view === "settings") await selectPhoneTab(lastBeforeSettings);
+    else if (phone && phoneViewTab === "library") await selectPhoneTab("library");
+  }
+  let lastBeforeSettings = $state<"library" | "search">("library");
+  $effect(() => { if (phoneViewTab === "library" || phoneViewTab === "search") lastBeforeSettings = phoneViewTab; });
   /** One history entry per open sheet, so the back gesture closes the top sheet first. */
   function backLayer(open: () => boolean, close: () => void) {
     $effect(() => {
@@ -10568,6 +10632,8 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       return pushLayer(close);
     });
   }
+  function closeKiosk() { kioskOpen = false; if (isKioskHash(location.hash)) location.hash = ""; }
+  backLayer(() => kioskOpen, () => { kioskOpen = false; });
   backLayer(() => phoneMoreOpen, () => { phoneMoreOpen = false; });
   backLayer(() => phoneToolsOpen, () => { phoneToolsOpen = false; });
   // One layer for Now Playing: Back closes the panel and the player together (closePhonePlayer resets the panel).
@@ -10576,9 +10642,9 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
   backLayer(() => showFullNowPlaying && phonePanel !== null, () => selectPhonePanel(null));
   $effect(() => {
     if (!phone) return;
-    installBackStack({ canGoBack: () => backRoutes.length > 0 && !restoringRoute, goBack: () => void travelRoute("back") });
+    installBackStack({ canGoBack: () => canPageBack && !restoringRoute, goBack: () => void pageBack() });
   });
-  $effect(() => { if (phone && backRoutes.length) armPageBack(); });
+  $effect(() => { if (phone && canPageBack) armPageBack(); });
   // Phone page motion: pages push in from the right, Back pops, tab switches cross-fade. Only the page container animates.
   let motionPrevious: { key: string; tab: string | null; depth: number } | null = null;
   let swipedBack = false;
@@ -10604,14 +10670,14 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       release = await slideOutPage(document.querySelector<HTMLElement>("main#main-content"));
       swipedBack = true; setTimeout(() => { swipedBack = false; }, 800);
     }
-    try { await travelRoute("back"); } finally { requestAnimationFrame(() => requestAnimationFrame(release)); }
+    try { await pageBack(); } finally { requestAnimationFrame(() => requestAnimationFrame(release)); }
   }
   // Swipe from the left edge to go Back; the page follows the finger and returns if released early.
   $effect(() => {
     if (!phone || startupPending) return;
     return edgeSwipeBack(() => document.querySelector<HTMLElement>("main#main-content"), {
       enabled: () => backRoutes.length > 0 && !restoringRoute && !phoneMoreOpen && !showFullNowPlaying && !phoneToolsOpen && !pinPage && !document.querySelector("dialog[open]"),
-      onCommit: () => { swipedBack = true; setTimeout(() => { swipedBack = false; }, 800); void travelRoute("back"); },
+      onCommit: () => { if (!claimPageStep()) return; swipedBack = true; setTimeout(() => { swipedBack = false; }, 800); void travelRoute("back"); },
     });
   });
   $effect(() => { if (!phone) { phoneMoreOpen = false; phoneToolsOpen = false; pinPage = null; } });
@@ -10677,6 +10743,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
           <span>{notice}</span>
           {#if noticeState.owner === "playbackSkip" && skipNoticeNeedsYtDlp}<button type="button" disabled={ytUpdateBusy} onclick={() => void updateYoutubeSupportAndRetry(retrySkippedTrack)}>{ytUpdateLabel}</button>{/if}
           {#if noticeState.owner === "playbackSkip" && skippedFailureYouTubeQuery}<button type="button" onclick={() => void openRegularYouTubeSearch(skippedFailureYouTubeQuery)}>Choose a source</button>{/if}
+          {#if noticeState.owner === "albumMissing" && albumMissingSearch}<button type="button" onclick={() => void searchInsteadOfAlbum()}>Search instead</button>{/if}
           {#if noticeState.owner === "queueUndo" && queueUndoToken}<button type="button" onclick={() => void undoQueueReplacement()}>Undo</button>{/if}
           {#if noticeState.owner === "playbackSkip" && skippedFailureAnotherSource && !skippedFailureYouTubeQuery}<button type="button" class="choose-another-source" onclick={() => void openRegularYouTubeSearch(skippedFailureAnotherSource)}>Choose another source</button>{/if}
           {#if noticeState.owner === "playbackSkip" && skipNoticePlayAnyway}{@const choice = skipNoticePlayAnyway}<button type="button" disabled={playAnywayBusy} title={playAnywayDescription(choice.offer)} onclick={() => void playAnyway(choice.trackId, choice.offer, true)}>Play anyway</button>{/if}
@@ -10713,7 +10780,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
   {/if}
 {/snippet}
 <!-- Keep the compact rail and 280px pane minimums in sync with the 624px docking rule in desktop-layout.css. -->
-<div class:light={settings.theme === "light" || settings.theme === "system" && systemLight} class:has-player-panel={showPlayingInfo || showQueue} class:phone class:phone-np={phoneNowPlaying} class:np-expanded={phoneNowPlaying && Boolean(phonePanel)} class:phone-more={phone && phoneMoreOpen} class="app-shell" inert={startupPending} aria-busy={startupPending} style={`--player-height: ${playerHeight}px; --library-sidebar-width:${sidebarLayoutWidth}px; --info-panel-width:clamp(280px, calc(${screenWidth - 280}px - var(--library-sidebar-width)), ${infoPanelWidth}px)`}>
+<div class:light={settings.theme === "light" || settings.theme === "system" && systemLight} class:has-player-panel={showPlayingInfo || showQueue} class:phone class:phone-np={phoneNowPlaying} class:phone-landscape={phone && isPhoneLandscape()} class:np-expanded={phoneNowPlaying && Boolean(phonePanel)} class:phone-more={phone && phoneMoreOpen} class="app-shell" inert={startupPending} aria-busy={startupPending} style={`--player-height: ${playerHeight}px; --library-sidebar-width:${sidebarLayoutWidth}px; --info-panel-width:clamp(280px, calc(${screenWidth - 280}px - var(--library-sidebar-width)), ${infoPanelWidth}px)`}>
   {#if !showFullNowPlaying}<a class="skip-navigation" href="#main-content">Skip to main content</a>{/if}
   <LibrarySidebar bind:drawerRequested={phoneMoreOpen} sheetMode={phoneSheetMode} {sharing} onSharing={phoneSharing} onSettingsCategory={(category) => void phoneSettings(category)} inert={showFullNowPlaying} call={startupPending && !startupError ? undefined : call} signedInSources={signedInSidebarSources} showAccountPlaylists={sidebarLayout.showAccountPlaylists} onRemotePlaylist={(source,url) => void openRemotePlaylist(source,url)} compact={sidebarCompact} drawerMode={sidebarNarrow} onToggleCollapsed={toggleSidebarCollapsed} favoritesPlaylistId={playlistPreferences.favoritesPlaylistId} playlistNames={sidebarLayout.names??{}} onRadioContext={(station,event)=>radioActions={station,anchor:{x:event.clientX,y:event.clientY}}} {radioStations} activeRadioStationId={selectedRadioStationId} {playingRadioStationId} radioPaused={paused} onRadioStation={selectRadioStation} onAddRadio={()=>{showAddRadio=true;}} width={sidebarWidth} onWidthChange={(width)=>saveLayoutWidth("sidebar",width)} {view} collections={namedCollections} browserImports={sidebarImports} {localPlaylistIds} activeSource="all" activeCollectionId={view === "collections" || view === "charts" ? collectionId : ""}
     onDirectoryBrowser={() => { directoryBrowserVisited = true; if (view !== "directory-browser") void navigate("directory-browser"); }}
@@ -10721,7 +10788,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     onNavigate={(next) => { if (next === "library") { if (view === "library" && (libraryBrowser.tab !== "tracks" || libraryBrowser.entity)) navigateLibraryBrowser(initialLibraryBrowserState()); if (view !== "library" || librarySource !== "all") void chooseLibrarySource("all"); } else if (view !== next || (next === "search" && searchRelease)) void navigate(next as View); }}
     onPlaylist={(id) => { if (id === DOWNLOADS_PLAYLIST_ID && webDownloads) { openPlayerPanel("downloads"); void refreshJobs(); } else void phoneOpen("library", () => openPlaylist(id)); }} onPlaylistContext={(id, event) => { const collection = namedCollections.find(item => item.id === id)??(["favorites","history"].includes(id)?{id,name:sidebarLayout.names?.[id]??(id==="favorites"?"Liked Songs":"History"),trackCount:0}:null); if (collection) playlistActions = { collection, anchor: { x: event.clientX, y: event.clientY } }; }} onSource={(source) => source === "spotify" || source === "youtube" ? void searchProviderPlaylists(source) : void browseProviderCharts(source)}
     sections={sidebarLayout.sections} assignments={sidebarLayout.assignments} onCreateSection={createSection} onRenameSection={renameSection} onDeleteSection={deleteSection} onMovePlaylist={movePlaylistToSection} onCreatePlaylist={(sectionId)=>void createNewPlaylist(sectionId)}
-    onImport={() => void createNewPlaylist()} onSettings={() => phone ? void phoneSettings() : void phoneOpen("more", () => navigate("settings"))} settingsBadge={ytSupportBadge} onDownloads={() => { openPlayerPanel("downloads"); void refreshJobs(); }}
+    onImport={() => void createNewPlaylist()} onSettings={() => phone ? void phoneSettings() : void phoneOpen("settings", () => navigate("settings"))} settingsBadge={ytSupportBadge} onDownloads={() => { openPlayerPanel("downloads"); void refreshJobs(); }}
     activeJobs={runningDownloads} />
   <main id="main-content" data-view={view} tabindex="-1" inert={showFullNowPlaying}>
     {#if workspaceTabs.length > 1}
@@ -10729,22 +10796,22 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
         onSelect={id => void switchWorkspaceTab(id)} onClose={id => void closeWorkspaceTab(id)} onNew={() => void createWorkspaceTab()} />
     {/if}
     {#key activeWorkspaceTab}
-    <header class:compact-playlist-heading={playlistHeroVisible && !phone} class:phone-home-header={phoneHomeShown} use:touchGestures={{ accepts: () => phone && Boolean(phonePage) && !phoneHomeShown, onLongPress: requestPin }}>
-      <div class="navigation-controls"><button aria-label="Go back" disabled={restoringRoute || !backRoutes.length} onclick={() => void goBackAnimated()}>←</button><button aria-label="Go forward" disabled={restoringRoute || !forwardRoutes.length} onclick={() => void travelRoute("forward")}>→</button>
+    <header class:compact-playlist-heading={playlistHeroVisible && !phone} class:phone-home-header={phoneHomeShown} use:touchGestures={{ accepts: () => phone && Boolean(phonePage) && !phoneHomeShown, }}>
+      <div class="navigation-controls"><button aria-label="Go back" disabled={restoringRoute || !canPageBack} onclick={() => void goBackAnimated()}>←</button><button aria-label="Go forward" disabled={restoringRoute || !forwardRoutes.length} onclick={() => void travelRoute("forward")}>→</button>
         {#if workspaceTabs.length === 1}<button type="button" class="open-workspace-tab" aria-label="New tab" title="New tab" disabled={restoringRoute} onclick={() => void createWorkspaceTab()}>＋</button>{/if}
       </div>
       {#if phone && phoneRoot}
         <div class="phone-library-heading">
           <h1>{phoneHomeShown ? "Library" : sections[phoneRoot]}</h1>
-          {#if phoneHomeShown}<button type="button" class="phone-home-settings" aria-label="Library settings" onclick={() => void phoneSettings()}>⚙</button>{/if}
+          {#if phoneHomeShown}<button type="button" class="phone-home-settings" aria-label="Library settings" onclick={() => void phoneSettings()}><SettingsIcon size={22} /></button>{/if}
         </div>
       {:else if playlistHeroVisible && !phone}<h1 class="playlist-heading-label">{pageHeading}</h1>
       {:else}<div><div class="eyebrow">DISCOVER · AUDITION · COLLECT</div><h1>{phone && phonePage && !showQueue ? phonePage.label : pageHeading}</h1></div>
       <div class="header-actions">
-        {#if capabilities().tauri || (capabilities().web && !capabilities().guest)}<ShareIndicator bind:this={shareIndicator} onMode={mode => sharing = mode} />
+        {#if capabilities().tauri || (capabilities().web && !capabilities().guest)}<ShareIndicator onMode={mode => sharing = mode} onOpen={openShareSettings} />
         {/if}
-        {#if phoneHomeShown}<button aria-label="Library settings" onclick={() => void phoneSettings()}>⚙</button>{/if}
-        {#if kioskOpen && (capabilities().tauri || (capabilities().web && !capabilities().guest))}<PartyKiosk onclose={() => { location.hash = ""; }} />{/if}
+        {#if phoneHomeShown}<button aria-label="Library settings" onclick={() => void phoneSettings()}><SettingsIcon size={22} /></button>{/if}
+        {#if kioskOpen && (capabilities().tauri || (capabilities().web && !capabilities().guest))}<PartyKiosk onclose={closeKiosk} />{/if}
         {#if busy}<span class="busy">Working…</span>{/if}{#if !phone && view !== "directory-browser" && view !== "artist" && view !== "settings" && !searchRelease && !phoneHomeShown}<button
           class="header-new-playlist" aria-label="New playlist" title="New playlist"
           onclick={() => void createNewPlaylist()}><span class="header-new-playlist-label">＋ New playlist</span><span class="header-new-playlist-compact" aria-hidden="true">♫＋</span></button
@@ -10774,8 +10841,8 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       {#if phone && trackTools && !showQueue && !phoneHomeShown}
         <button type="button" class="phone-tools-open" aria-label="Sort and filter" aria-expanded={phoneToolsOpen} onclick={() => phoneToolsOpen = !phoneToolsOpen}><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M4 7h16M7 12h10M10 17h4" /></svg></button>
       {/if}
-      {#if phone && phonePage && !showQueue && !phoneHomeShown && view !== "directory-browser"}
-        <button type="button" aria-label="Page options" aria-haspopup="dialog" onclick={requestPin}>…</button>
+      {#if phone && phonePage && !showQueue && !phoneHomeShown && view !== "directory-browser" && view !== "artist"}
+        <button type="button" aria-label="Page options" aria-haspopup="dialog" onclick={openPageOptions}>…</button>
       {/if}
     </header>
     {#if phoneHomeShown}
@@ -10796,7 +10863,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
         and access local files.
       </div>{/if}
     {#if directoryBrowserVisited}<div hidden={view !== "directory-browser"} aria-hidden={view !== "directory-browser"}>
-      <LazyView loader={loadDirectoryBrowser} label="directory browser" onInstance={(instance) => directoryBrowser = instance as typeof directoryBrowser} componentProps={{ onPin: phone ? requestPin : undefined, onTrackAlbum: (track: Track) => void openTrackAlbum(track), call, location: directoryLocation, rootRegistryRevision: directoryRootsRevision, onLocationChange: (location: DirectoryBrowserLocation | null, context: { reason?: string; previousSnapshot: DirectoryBrowserSnapshot } | null) => { if (context?.reason === "user") rememberRoute({directorySnapshot:context.previousSnapshot,directoryLocation:context.previousSnapshot.location}); directoryLocation = location; }, onRootsChanged: () => directoryRootsRevision++, onPlayFile: (_file: unknown, track: Track) => void startPreview(track, false, false, [track], 0), onPlayAll: (tracks: Track[], shuffle: boolean) => { const list = shuffle ? [...tracks].sort(() => Math.random() - 0.5) : tracks; if (list.length) void startPreview(list[0], false, false, list, 0); }, onQueueAll: (tracks: Track[]) => queueArtistTracks(tracks, "append"), playingTrack, bufferingTrack: loadingPlaybackTrack, paused, onDownload: openDownloadChooser, onFavorite: favorite, onQueue: (track: Track) => queueArtistTracks([track], "append"), onNext: (track: Track) => queueArtistTracks([track], "next"), onPlaylist: addArtistTrack, onArtist: discoverArtist, onInfo: (track: Track) => openPlayerPanel("info", track), onContext: (track: Track, event: MouseEvent) => { actionTrack = track; actionAnchor = { x: event.clientX, y: event.clientY }; }, onAddSelectedToPlaylist: addTracksToPlaylist }} />
+      <LazyView loader={loadDirectoryBrowser} label="directory browser" onInstance={(instance) => directoryBrowser = instance as typeof directoryBrowser} componentProps={{ onTrackAlbum: (track: Track) => void openTrackAlbum(track), call, location: directoryLocation, rootRegistryRevision: directoryRootsRevision, onLocationChange: (location: DirectoryBrowserLocation | null, context: { reason?: string; previousSnapshot: DirectoryBrowserSnapshot } | null) => { if (context?.reason === "user") rememberRoute({directorySnapshot:context.previousSnapshot,directoryLocation:context.previousSnapshot.location}); directoryLocation = location; }, onRootsChanged: () => directoryRootsRevision++, onPlayFile: (_file: unknown, track: Track) => void startPreview(track, false, false, [track], 0), onPlayAll: (tracks: Track[], shuffle: boolean) => { const list = shuffle ? [...tracks].sort(() => Math.random() - 0.5) : tracks; if (list.length) void startPreview(list[0], false, false, list, 0); }, onQueueAll: (tracks: Track[]) => queueArtistTracks(tracks, "append"), playingTrack, bufferingTrack: loadingPlaybackTrack, paused, onDownload: openDownloadChooser, onFavorite: favorite, onQueue: (track: Track) => queueArtistTracks([track], "append"), onNext: (track: Track) => queueArtistTracks([track], "next"), onPlaylist: addArtistTrack, onArtist: discoverArtist, onInfo: (track: Track) => openPlayerPanel("info", track), onContext: (track: Track, event: MouseEvent) => { actionTrack = track; actionAnchor = { x: event.clientX, y: event.clientY }; }, onAddSelectedToPlaylist: addTracksToPlaylist }} />
     </div>{/if}
     {#if deletedCollections}<dialog use:modalDialog={() => { deletedCollections = null; }} aria-label="Deleted playlists" class="playlist-trash"><h2>Deleted playlists</h2><p>Restore a playlist with its tracks. Audio files are kept when playlists are deleted.</p>{#each deletedCollections as item (item.id)}<div class="trash-row"><span>{item.name}<small>{item.trackCount} tracks</small></span><button aria-label={`Restore ${item.name}`} onclick={() => void undoDeletePlaylist(item)}>Restore</button></div>{:else}<p>No deleted playlists.</p>{/each}<button onclick={() => (deletedCollections = null)}>Close</button></dialog>{/if}
     {#if showImport}
@@ -10888,7 +10955,9 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       <section class="phone-page-list" aria-label="Radio stations">
         <button onclick={() => showAddRadio = true}>＋ Add station</button>
         {#each radioStations as station (station.id)}
-          <button onclick={() => selectRadioStation(station)}><span>{station.name}</span></button>
+          <PhoneListRow title={station.name} subtitle={radioSecondary(station)} active={playingRadioStationId === station.id} onclick={() => selectRadioStation(station)}>
+            {#snippet art()}<StationLogo stationId={station.id} favicon={station.faviconUrl} />{/snippet}
+          </PhoneListRow>
         {/each}
       </section>
     {:else if view === "artist"}
@@ -10902,19 +10971,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
         {#if phone && settingsCategory === "advanced"}<h2>About Burrata · {WEB_CLIENT.appVersion}</h2>{/if}
         {#if settingsCategory === "general"}
         {#if phone}
-          <details class="settings-group phone-tab-editor">
-            <summary>Tab bar</summary>
-            {#each phoneTabs as tab, index (tab.id)}
-              <div data-reorder-row>
-                <span class="drag-handle" role="img" aria-label={"Drag to reorder " + tab.label} use:dragReorder={{ onMove: (from, to) => setPhoneTabs(moveTab(phoneTabs, from, to)) }}>⠿</span>
-                <span>{tab.label}</span>
-                <button aria-label={"Move " + tab.label + " up"} disabled={!index} onclick={() => setPhoneTabs(editTabs(phoneTabs, index, -1))}>↑</button>
-                <button aria-label={"Move " + tab.label + " down"} disabled={index === phoneTabs.length - 1} onclick={() => setPhoneTabs(editTabs(phoneTabs, index, 1))}>↓</button>
-                {#if !fixed(tab.id)}<button aria-label={"Remove " + tab.label} onclick={() => setPhoneTabs(editTabs(phoneTabs, index, 0))}>Remove</button>{/if}
-              </div>
-            {/each}
-            <p>Open a page’s ⋯ menu (or long-press a playlist or station) and choose Pin to tab bar. Up to five tabs. Drag a row by its handle to reorder.</p>
-          </details>
+          <PhoneTabSettings tabs={phoneTabs} onChange={setPhoneTabs} />
         {/if}
         <section class="settings-group" aria-labelledby="appearance-settings-title">
           <h2 id="appearance-settings-title">Appearance</h2>
@@ -11109,8 +11166,10 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
         <section class="settings-group" aria-labelledby="download-save-settings-title">
           <h2 id="download-save-settings-title">Save to</h2>
           <SettingRow id="music-folder-setting" label="Music folder" hint="Finished downloads are saved here." wrap={false} wide>
-            <input id="music-directory-setting" aria-label="Music folder" bind:value={settings.musicDirectory} placeholder="/home/you/Music/DJ" onchange={saveMusicDirectory} onkeydown={(event) => { if (event.key === "Enter") saveMusicDirectory(); }} />
-            {#if supports("choose_music_directory")}<button disabled={busy>0} onclick={()=>void chooseMusicDirectory()}>Choose…</button>{/if}
+            <FolderField label="Music folder" value={settings.musicDirectory} disabled={busy>0}
+              nativeCommand={supports("choose_music_directory") ? () => call<string | null>("choose_music_directory") : undefined}
+              onPick={(path) => { settings.musicDirectory = path; if (supports("choose_music_directory")) { persistedMusicDirectory = path; setNotice("Music folder saved."); } else saveMusicDirectory(); }}
+              onTyped={(path) => { settings.musicDirectory = path; saveMusicDirectory(); }} />
           </SettingRow>
           <SettingRow label="Moved library folder" hint="Relink database paths when downloaded files already moved to another folder.">
             {#if supports("pick_directory")}<button type="button" disabled={busy>0} onclick={() => void startRelocateMovedFolder(settings.musicDirectory)}>Relink moved folder…</button>{/if}
@@ -11926,6 +11985,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
           <button aria-label="Close download chooser" onclick={() => { downloadRequest++; downloadTrack = null; downloadPlaylistContext = null; downloadCandidates = []; downloadCandidate = null; }}>✕</button>
         </header>
         <DownloadDestination bind:value={downloadDestination} />
+        {#if error}<p class="banner error download-error" role="alert" data-testid="download-error">{error}</p>{/if}
         {#if downloadLoading}<p role="status">{downloadCandidate ? "Checking quality and additional sources…" : "Finding a source…"}</p>{/if}
         <DownloadSourceChooser candidates={downloadCandidates} selected={downloadCandidate} selectedFormatId={downloadCandidate ? candidateFormats[candidateKey(downloadCandidate)] : undefined} soulseekStatus={downloadSoulseekStatus} loading={downloadLoading} preferredProvider={preferredSource(settings)} providerOrder={downloadProviderOrder(preferredSource(settings),true,settings.downloadFallbackSources??defaultDownloadFallbackSources)} existingFiles={downloadFiles} onSelect={(candidate)=>void inspectDownloadCandidate(candidate)} onPreferred={(assetId)=>downloadTrack&&void preferTrackFile(downloadTrack,assetId)} onReplace={(assetId)=>{const file=downloadFiles.find(item=>item.id===assetId);if(file)downloadDisposition={mode:"replace",targetAssetId:file.id,expectedHash:file.hash};}} />
         {#if downloadDisposition.mode==="replace"}<div class="download-replacement" role="status">Replace selected file after validation. A recoverable backup will be kept. <button onclick={()=>downloadDisposition={mode:"keep"}}>Keep existing files instead</button></div>{/if}
@@ -12003,12 +12063,12 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
         {#if !settings.musicDirectory}<button onclick={() => { downloadTrack = null; void navigate("settings"); }}>Open Settings</button>{/if}{/if}
         <footer>
           <button onclick={() => { downloadRequest++; downloadTrack = null; downloadPlaylistContext = null; downloadCandidates = []; downloadCandidate = null; }}>Cancel</button>
-          <button class="primary" disabled={!downloadCandidate || downloadSubmitting || downloadCandidate.permission === "restricted" || (splitChapters && !focusedDownloadChapterId && !selectedChapterIds.length)} onclick={() => void queueDownloadChoice()}>{downloadDestination === "server" ? "Download on the server" : "Download"}</button>
+          <button class="primary" disabled={!downloadCandidate || downloadSubmitting || downloadCandidate.permission === "restricted" || (splitChapters && !focusedDownloadChapterId && !selectedChapterIds.length)} onclick={() => void queueDownloadChoice()}>{downloadDestination === "server" ? (inAndroidApp() ? "Download" : "Download on the server") : "Download"}</button>
         </footer>
       </dialog>
     </div>{/if}
   {#if showFullNowPlaying}{@render notifications(true)}{/if}
-  {#if showDownloads}<DownloadActivity serverOnly={webDownloads} onViewAll={() => { openPlayerPanel(null); void navigate("downloads"); }} onFindSource={(job) => void openDownloadChooser(job.track)} tagStatuses={downloadTagStatuses} onVisiblePaths={setVisibleDownloadPaths} onReviewTags={(id)=>void openAutotagReview(id)} jobs={jobs.filter(job=>!(job.track.provenance as Record<string,unknown>)?.deferredSoulseekWatchId)} onClose={() => (showDownloads = false)} onRefresh={() => void refreshJobs()} onCancel={(jobId) => void run(async () => { await call("cancel_download", {jobId}); await refreshJobs(); })} onRetry={(jobId) => void run(async () => { await call("retry_download", {jobId}); await refreshJobs(); })} onShowFile={(path) => void run(() => call("open_in_file_manager", {path}))} />{/if}
+  {#if showDownloads}<DownloadActivity serverOnly={webDownloads} onViewAll={() => { openPlayerPanel(null); void navigate("downloads"); }} onFindSource={(job) => void openDownloadChooser(job.track)} tagStatuses={downloadTagStatuses} onVisiblePaths={setVisibleDownloadPaths} onReviewTags={(id)=>void openAutotagReview(id)} jobs={jobs.filter(job=>!(job.track.provenance as Record<string,unknown>)?.deferredSoulseekWatchId)} onClose={() => (showDownloads = false)} onRefresh={() => void refreshJobs()} onCancel={(jobId) => void run(async () => { await call("cancel_download", {jobId}); await refreshJobs(); })} onRetry={(jobId) => void run(async () => { await call("retry_download", {jobId}); await refreshJobs(); })} onRemove={(jobId) => void run(async () => { await call("remove_download_job", {jobId}); await refreshJobs(); })} onShowFile={(path) => void run(() => call("open_in_file_manager", {path}))} />{/if}
   {#snippet playerPanel()}
   {#if showPlayingInfo || showQueue}<section class="player-panel-host" class:fullscreen-panel={showFullNowPlaying} aria-label="Player panel">{#if showQueue}
   <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions (Keyboard and pointer splitter.) -->
@@ -12016,7 +12076,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
   {#if showPlayingInfo && (infoTrack || playingTrack)}{@const shownTrack = infoTrack || playingTrack!}{@const shownActionTrack = shownTrack.id===playingTrack?.id ? playbackActionTrack??shownTrack : shownTrack}<PlayingInfo musicVideoVersion={shownTrack.id === playingTrack?.id ? musicVideoVersion : undefined} contextTargets={shownActionTrack.id !== shownTrack.id ? [{track:shownActionTrack,label:"Current item",targetKind:"song"},{track:shownTrack,label:"Playing source",targetKind:"set"}] : undefined} contextLookupConfigured={contextLookupConfigured} contextLookupRevision={contextLookupRevision} loadRecording={recordingInformation.load} onRecordingRelease={(release,artist) => void browseRecordingRelease(release,artist)} loadArtist={loadNowPlayingArtist} onArtistRef={(artist) => {openPlayerPanel(null);void discoverArtistRef(artist);}} onArtistName={(name) => {openPlayerPanel(null);void openSharedArtistByName(name);}} onAlbum={trackAlbumTarget(shownTrack) ? () => { const track = shownTrack; openPlayerPanel(null); void openTrackAlbum(track, { allowExternal: false }); } : undefined} stationName={shownTrack.id===playingTrack?.id ? playingRadioStation?.name ?? "" : ""} stationUrl={shownTrack.id===playingTrack?.id ? playingRadioStation?.homepageUrl ?? playingRadioStation?.sourceUrl : undefined} liveBpm={shownTrack.id===playingTrack?.id && !paused ? liveBpmEstimate : null} liveKey={shownTrack.id===playingTrack?.id && !paused ? liveKeyEstimate : null} lastLiveBpm={shownTrack.id===playingTrack?.id ? lastLiveBpm : null} lastLiveKey={shownTrack.id===playingTrack?.id ? lastLiveKey : null} liveBpmStatus={shownTrack.id===playingTrack?.id ? settings.liveBpmEnabled !== true ? "disabled" : paused ? "paused" : liveBpmPollStatus : undefined} liveBpmStatusReason={shownTrack.id===playingTrack?.id ? liveBpmPollReason : null} artworkDisplayUrl={artworkDisplayUrls[shownTrack.artworkUrl ?? ""]} onArtworkError={(track,failedUrl)=>void recoverDisplayArtwork(track,failedUrl)} onFavorite={()=>void favorite(shownTrack.id===playingTrack?.id?(playbackActionTrack??shownTrack):shownTrack)} favorite={isFavorite(shownActionTrack)} docked={true} activeChapter={shownTrack.id===playingTrack?.id ? activeChapter?.title : undefined} panelWidth={infoPanelWidth} onPanelWidthChange={(width)=>saveLayoutWidth("info",width)} onPlay={()=>{if(shownTrack.id===playingTrack?.id)void toggleCurrentPlayback();else void startPreview(shownTrack);}} onOpenMpv={mpvAvailable?()=>void openTrackInMpv(shownTrack):undefined} onIdentifyRadio={shownTrack.id===playingTrack?.id&&(playingRadioStation||true||preview?.sourceGeneration!==undefined)?()=>void (radioRecognizing?cancelRadioIdentification():identifyPlayingTrack()):undefined} onCancelIdentifyRadio={!playingRadioStation ? () => cancelRadioIdentification() : undefined} identifyProgress={radioIdentifyProgress} identifyingRadio={radioRecognizing} loudnessStatus={shownTrack.id === playingTrack?.id ? (nativeSnapshot as (NativePlaybackSnapshot & {
     loudnessNormalization?: LoudnessPlaybackStatus;
 }) | null)?.loudnessNormalization ?? null : null} loudnessMode={loudnessSettings.mode} loudnessAnalysisJob={loudnessAnalysisJob} pendingLoudnessAnalysisCount={pendingLoudnessAssetIds.length} loudnessAnalysisMessage={loudnessAnalysisMessage} onAnalyzeLoudness={trackAsset(shownActionTrack) || shownActionTrack.localPath ? () => void analyzeLoudnessTracks([shownActionTrack]) : undefined} onCancelLoudnessAnalysis={cancelLoudnessAnalysis} onRetryLoudnessAnalysis={retryQueuedLoudnessAnalysis} analysisEstimate={shownTrack.id===playingTrack?.id ? currentPlaybackAnalysisEstimate : null} analysisStatus={shownTrack.id===playingTrack?.id ? currentLocalAnalysisStatus || streamMediaAnalysisStatus : ""} trackDetectionView={shownTrack.id===playingTrack?.id && currentPlayingTrackDetectionOwner()!==null ? playingTrackDetectionView : savedDetectionViewsByTrack[shownTrack.id] ?? null} trackDetectionStatus={shownTrack.id===playingTrack?.id ? playingTrackDetectionStatus : ""} trackDetectionDisabledReason={shownTrack.id===playingTrack?.id ? playingTrackDetectionDisabledReason : ""} trackDetectionAvailable={desktop() && shownTrack.id===playingTrack?.id && currentPlayingTrackDetectionOwner()!==null} onTrackDetectionToggle={togglePlayingTrackDetection} trackDetectionKeepEnabledForQueue={keepTrackDetectionForQueue} onTrackDetectionKeepEnabledForQueueToggle={(enabled)=>keepTrackDetectionForQueue=enabled} trackDetectionMarkersEnabled={detectionMarkersEnabled} onTrackDetectionMarkersToggle={(enabled)=>detectionMarkersEnabled=enabled} onTrackDetectionSeek={(seconds)=>{if(shownTrack.id===playingTrack?.id)seekChapter(seconds);else void (async()=>{await startPreview(shownTrack);if(playingTrack?.id===shownTrack.id)seekChapter(seconds);})();}} onTrackDetectionOpen={(track)=>void startPreview(track)} onTrackDetectionAddToPlaylist={(track)=>void addArtistTrack(track,false)} onTrackDetectionsAddToPlaylist={(tracks)=>void addTracksToPlaylist(tracks)} track={shownTrack} trackLibrarySummary={trackLibrarySummaryTrackId === shownTrack.id && trackLibrarySummary ? { ...trackLibrarySummary, playlists: projectPlaylistMembershipsForDisplay(trackLibrarySummary.playlists, remotePlaylistBindings) } : null} trackLibrarySummaryLoading={trackLibrarySummaryLoading && trackLibrarySummaryTrackId === shownTrack.id} trackLibrarySummaryRequested={trackLibrarySummaryTrackId === shownTrack.id} onSaveLibraryArtistCredits={saveLibraryArtistCredits} asset={trackAsset(shownTrack)} verifyFilePresence availableFiles={trackInfoFiles?.trackId === shownTrack.id && (trackInfoFiles.files.length > 0 || !shownTrack.playbackRange) ? trackInfoFiles.files : filesForTrack(shownTrack)} preferredAssetId={shownTrack.assetId??null} onPreferredFile={(assetId)=>void preferTrackFile(shownTrack,assetId)} onLocateFile={assetId => void locateTrackInfoFile(shownTrack, assetId)} onRedownloadFile={() => void openDownloadChooser(shownTrack)} onRemoveFileRecord={assetId => void removeTrackInfoFileRecord(shownTrack, assetId)} streamQuality={shownTrack.id === playingTrack?.id && ((preview?.kind === "native" ? nativeSnapshot?.quality?.sourceKind !== "localAsset" : preview?.kind === "audio" || !playingTrack?.localPath)) ? { codec: nativeSnapshot?.quality?.codec ?? preview?.audioCodec, bitrateKbps: nativeSnapshot?.quality?.bitrateKbps ?? preview?.audioBitrateKbps, sampleRate: nativeSnapshot?.quality?.sampleRate, channels: nativeSnapshot?.quality?.channels, bitrateOrigin: nativeSnapshot?.quality?.bitrateOrigin, live: Boolean(playingRadioStation) } : undefined} onUpgrade={()=>void openDownloadChooser(shownActionTrack)} onRadio={() => { showPlayingInfo = false; void startSongRadio(shownActionTrack); }} radioBusy={radioBusy === shownTrack.id} candidate={shownTrack.id === playingTrack?.id ? playingCandidate : null} onClose={() => { showPlayingInfo = false; infoTrack = null; }} onArtist={() => { const track = shownTrack; openPlayerPanel(null); void discoverArtist(track, { resolveFromRecording: true }); }} onDownload={() => { showPlayingInfo = false; void openDownloadChooser(shownActionTrack); }} onPlaylist={() => { showPlayingInfo = false; void addArtistTrack(shownActionTrack); }} onHistoryOccurrence={(sessionId)=>void openHistoryOccurrence(sessionId)} onPlaylistMembership={(playlistId,trackId)=>void openPlaylistMembership(playlistId,trackId)} onMoreInfo={() => searchMoreInfo(shownTrack,shownTrack.id===playingTrack?.id?playingCandidate:null,shownTrack.id===playingTrack?.id?activeChapter?.title:undefined)} />{/if}
-  {#if showQueue}<PlaybackQueuePanel {phone} inline={phoneNowPlaying} onPin={phone ? requestPin : undefined} partyItems={partyQueueItems} onPartyBlock={(id, name) => void blockPartyGuest(id, name)} {favoriteTrackIds} onVisibleTrack={loadSavedTrackDetections} {detectionsByTrack} onSeekDetection={(parent,observation,index)=>{void (async()=>{if(parent.id!==playingTrack?.id)await startPreview(parent,true,false,queueTracks,index);if(playingTrack?.id===parent.id)seekChapter(observation.detectedAtSeconds);})();}} onInfoDetection={(track)=>void startPreview(track)} onAddDetectionToPlaylist={(track)=>void addArtistTrack(track,false)} onAddDetectionsToPlaylist={(tracks)=>void addTracksToPlaylist(tracks)} queueRevision={nativeSnapshot?.queueRevision} onInteractionMove={queueUiMove??undefined} interactionSignal={queueUiController?.signal} paused={paused} buffering={playbackLoading} activePlaybackTrack={playbackActionTrack} {chapterRangesByTrack} radioNowPlaying={currentRadioSong} radioStationName={playingRadioStation?.name??""} radioQueueHistory={previousRadioQueue} {radioRecognizing} radioIdentifyProgress={radioIdentifyProgress} onIdentifyRadio={playingRadioStation?()=>void (radioRecognizing?cancelRadioIdentification():identifyPlayingRadio()):undefined} onCancelIdentifyRadio={undefined} onIdentifyCurrent={playingTrack && !playingRadioStation ? () => void (radioRecognizing ? cancelRadioIdentification() : identifyPlayingTrack()) : undefined} onCancelIdentifyCurrent={()=>cancelRadioIdentification()} identifyingCurrentAudio={radioRecognizing} onPlayRadioTrack={(track)=>void startPreview(track)} onDownloadRadioTrack={(track)=>void openDownloadChooser(track)} onFavoriteRadioTrack={(track)=>void favorite(track)} onArtistRadioTrack={(track)=>void discoverArtist(track)} onInfoRadioTrack={(track)=>openPlayerPanel("info",track)} onContextRadioTrack={(track)=>{actionTrack=track;actionAnchor=null;}} onInfoTrack={(track)=>openPlayerPanel("info",track)} onAddToPlaylist={(track)=>void addArtistTrack(track,false)} {chaptersByTrack} onPlayChapter={(parent,chapter)=>{const candidate=candidateForQueue(parent);if(candidate)playChapter(parent,candidate,chapter);}} onQueueChapter={(parent,chapter)=>{const candidate=candidateForQueue(parent);if(candidate)queueChapter(parent,candidate,chapter,"append");}} onAddChapterToPlaylist={(parent,chapter)=>void addChapterToPlaylist(parent,chapter)} onDownloadChapter={(parent,chapter)=>{const candidate=candidateForQueue(parent);if(candidate)void downloadChapter(parent,candidate,chapter);}} onInfoChapter={(parent,chapter)=>{const candidate=candidateForQueue(parent);if(candidate){const virtual=virtualChapterTrack(parent,candidate,chapter);if(virtual)searchMoreInfo(virtual,candidate,chapter.title);}}} onQueueAllChapters={(parent,chapters)=>queueAllChapters(parent,chapters)} onInspectChapters={(parent)=>void inspectQueueChapters(parent)} tracks={queueTracks} entryIds={nativeSnapshot?.queueEntryIds} userQueuedEntryIds={nativeSnapshot?.queueUserQueuedEntryIds} contextName={nativeSnapshot?.queueContextName ?? null} undoNotice={queueUndoInPanel ? {message:notice,canUndo:Boolean(queueUndoToken)} : null} onUndoReplacement={() => void undoQueueReplacement()} onDismissUndoNotice={() => { noticeHeld = false; setNotice(""); }} onHoldUndoNotice={(held) => noticeHeld = held} currentIndex={queueIndex} chapters={currentSourceChapters} {position} chapterPosition={playingTrack?.playbackRange ? chapterAbsolutePosition(playingTrack, position) : position} {repeatMode} {shuffleEnabled} onClose={() => openPlayerPanel(null)} onPlay={playQueueIndex} onMove={moveQueueItem} onSortUpcoming={sortUpcoming} onRemove={removeQueueItem} onRemoveMany={removeQueueItems} onSeek={seekChapter} onToggleShuffle={toggleShuffle} onCycleRepeat={cycleRepeat} />{/if}
+  {#if showQueue}<PlaybackQueuePanel {phone} inline={phoneNowPlaying} partyItems={partyQueueItems} onPartyBlock={(id, name) => void blockPartyGuest(id, name)} {favoriteTrackIds} onVisibleTrack={loadSavedTrackDetections} {detectionsByTrack} onSeekDetection={(parent,observation,index)=>{void (async()=>{if(parent.id!==playingTrack?.id)await startPreview(parent,true,false,queueTracks,index);if(playingTrack?.id===parent.id)seekChapter(observation.detectedAtSeconds);})();}} onInfoDetection={(track)=>void startPreview(track)} onAddDetectionToPlaylist={(track)=>void addArtistTrack(track,false)} onAddDetectionsToPlaylist={(tracks)=>void addTracksToPlaylist(tracks)} queueRevision={nativeSnapshot?.queueRevision} onInteractionMove={queueUiMove??undefined} interactionSignal={queueUiController?.signal} paused={paused} buffering={playbackLoading} activePlaybackTrack={playbackActionTrack} {chapterRangesByTrack} radioNowPlaying={currentRadioSong} radioStationName={playingRadioStation?.name??""} radioQueueHistory={previousRadioQueue} {radioRecognizing} radioIdentifyProgress={radioIdentifyProgress} onIdentifyRadio={playingRadioStation?()=>void (radioRecognizing?cancelRadioIdentification():identifyPlayingRadio()):undefined} onCancelIdentifyRadio={undefined} onIdentifyCurrent={playingTrack && !playingRadioStation ? () => void (radioRecognizing ? cancelRadioIdentification() : identifyPlayingTrack()) : undefined} onCancelIdentifyCurrent={()=>cancelRadioIdentification()} identifyingCurrentAudio={radioRecognizing} onPlayRadioTrack={(track)=>void startPreview(track)} onDownloadRadioTrack={(track)=>void openDownloadChooser(track)} onFavoriteRadioTrack={(track)=>void favorite(track)} onArtistRadioTrack={(track)=>void discoverArtist(track)} onInfoRadioTrack={(track)=>openPlayerPanel("info",track)} onContextRadioTrack={(track)=>{actionTrack=track;actionAnchor=null;}} onInfoTrack={(track)=>openPlayerPanel("info",track)} onAddToPlaylist={(track)=>void addArtistTrack(track,false)} {chaptersByTrack} onPlayChapter={(parent,chapter)=>{const candidate=candidateForQueue(parent);if(candidate)playChapter(parent,candidate,chapter);}} onQueueChapter={(parent,chapter)=>{const candidate=candidateForQueue(parent);if(candidate)queueChapter(parent,candidate,chapter,"append");}} onAddChapterToPlaylist={(parent,chapter)=>void addChapterToPlaylist(parent,chapter)} onDownloadChapter={(parent,chapter)=>{const candidate=candidateForQueue(parent);if(candidate)void downloadChapter(parent,candidate,chapter);}} onInfoChapter={(parent,chapter)=>{const candidate=candidateForQueue(parent);if(candidate){const virtual=virtualChapterTrack(parent,candidate,chapter);if(virtual)searchMoreInfo(virtual,candidate,chapter.title);}}} onQueueAllChapters={(parent,chapters)=>queueAllChapters(parent,chapters)} onInspectChapters={(parent)=>void inspectQueueChapters(parent)} tracks={queueTracks} entryIds={nativeSnapshot?.queueEntryIds} userQueuedEntryIds={nativeSnapshot?.queueUserQueuedEntryIds} contextName={nativeSnapshot?.queueContextName ?? null} undoNotice={queueUndoInPanel ? {message:notice,canUndo:Boolean(queueUndoToken)} : null} onUndoReplacement={() => void undoQueueReplacement()} onDismissUndoNotice={() => { noticeHeld = false; setNotice(""); }} onHoldUndoNotice={(held) => noticeHeld = held} currentIndex={queueIndex} chapters={currentSourceChapters} {position} chapterPosition={playingTrack?.playbackRange ? chapterAbsolutePosition(playingTrack, position) : position} {repeatMode} {shuffleEnabled} onClose={() => openPlayerPanel(null)} onPlay={playQueueIndex} onMove={moveQueueItem} onSortUpcoming={sortUpcoming} onRemove={removeQueueItem} onRemoveMany={removeQueueItems} onSeek={seekChapter} onToggleShuffle={toggleShuffle} onCycleRepeat={cycleRepeat} />{/if}
   </section>{/if}
   {/snippet}
   {#if !phoneNowPlaying}{@render playerPanel()}{/if}
@@ -12053,8 +12113,8 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     </dialog>
   {/if}
   {#if renameTarget}<dialog class="download-dialog playlist-picker-dialog" use:activateRenameDialog aria-label={`Rename ${renameTarget.kind}`} tabindex="-1"><form onsubmit={(event)=>{event.preventDefault();void saveSidebarRename();}}><h2>Rename {renameTarget.kind==="radio"?"station":"playlist"}</h2><label>Name<input aria-label="New name" maxlength="160" bind:value={sidebarRenameValue}/></label><footer><button type="button" onclick={()=>renameTarget=null}>Cancel</button><button class="primary" disabled={!sidebarRenameValue.trim()}>Save</button></footer></form></dialog>{/if}
-  {#if radioActions}{@const menu=radioActions}<PlaylistMenu onPin={phone && !isPinned(phoneTabs, "station:"+menu.station.id) ? ()=>pinFromMenu(withArt({id:"station:"+menu.station.id,label:menu.station.name}, menu.station.faviconUrl||menu.station.favicon)) : undefined} onUnpin={phone && isPinned(phoneTabs, "station:"+menu.station.id) ? ()=>unpinFromMenu("station:"+menu.station.id, menu.station.name) : undefined} onDelete={()=>void removeSidebarStation(menu.station)} kind="radio station" name={menu.station.name} anchor={menu.anchor} {playerHeight} onRename={()=>startSidebarRename("radio",menu.station.id,menu.station.name)} onOpen={()=>openRadioStation(menu.station)} onQueue={()=>queueArtistTracks([radioStationTrack(menu.station)],"append")} onOpenSource={()=>void openSourceToRefresh(menu.station.homepageUrl??menu.station.sourceUrl)} onClose={()=>radioActions=null}/>{/if}
-  {#if playlistActions}{@const menu = playlistActions}<PlaylistMenu onPin={phone && !isPinned(phoneTabs, "playlist:"+menu.collection.id) ? ()=>pinFromMenu(withArt({id:"playlist:"+menu.collection.id,label:menu.collection.name}, (namedCollections.find(item=>item.id===menu.collection.id) as { artworkUrl?: string } | undefined)?.artworkUrl)) : undefined} onUnpin={phone && isPinned(phoneTabs, "playlist:"+menu.collection.id) ? ()=>unpinFromMenu("playlist:"+menu.collection.id, menu.collection.name) : undefined} onQueue={menu.collection.trackCount > 0 && collections.some(item=>item.id===menu.collection.id)?()=>void queueSavedPlaylist(menu.collection.id):undefined} onRefresh={remotePlaylistBindings.some(binding=>binding.collectionId===menu.collection.id||binding.sourceCollectionId===menu.collection.id)?()=>void refreshLinkedPlaylist(menu.collection.id):undefined} onExport={collections.some(item=>item.id===menu.collection.id)||menu.collection.id==="favorites"?()=>{portablePlaylistInitialMode="export";if(menu.collection.id==="favorites")portablePlaylistTarget={id:"favorites",name:menu.collection.name,trackCount:favoriteTrackIds.length};else portablePlaylistTarget=menu.collection;}:menu.collection.id==="history"?()=>showPortableHistory=true:undefined} onMoveToFolder={collections.some(item=>item.id===menu.collection.id)||menu.collection.id==="favorites"?()=>{portablePlaylistInitialMode="folder";if(menu.collection.id==="favorites")portablePlaylistTarget={id:"favorites",name:menu.collection.name,trackCount:favoriteTrackIds.length};else portablePlaylistTarget=menu.collection;}:undefined} onCopy={menu.collection.id==="favorites"||menu.collection.id===playlistPreferences.favoritesPlaylistId?()=>void copyFavoritesPlaylist():activeBrowserImport?.collectionId===menu.collection.id?()=>void run(copyCurrentImport):undefined} onRename={()=>startSidebarRename("playlist",menu.collection.id,menu.collection.name)} onDownload={!capabilities().web && collections.some(item=>item.id===menu.collection.id)?()=>void downloadPlaylist(menu.collection.id, view === "charts" && activeBrowserImport?.collectionId === menu.collection.id):undefined} onDownloadServer={destinationAvailability().server && collections.some(item=>item.id===menu.collection.id)?()=>void downloadPlaylistToServer(menu.collection.id, menu.collection.name):undefined} onOpenSource={(sourceUrlForCollection(menu.collection.id) || (menu.collection.id===chart?.id?currentChartSourceUrl:null)) ? () => void openSourceToRefresh((sourceUrlForCollection(menu.collection.id) || currentChartSourceUrl)!) : undefined} name={menu.collection.name} anchor={menu.anchor} {playerHeight} onClose={() => (playlistActions = null)} onOpen={view === "charts" && menu.collection.id === chart?.id && !activeBrowserImport ? undefined : () => void openPlaylist(menu.collection.id)} onMirrorSettings={collections.some(item=>item.id===menu.collection.id)||menu.collection.id==="favorites"||menu.collection.id==="history"?() => playlistMirrorSettingsTarget = { collectionId: menu.collection.id, name: menu.collection.name }:undefined} onDelete={menu.collection.id!==DOWNLOADS_PLAYLIST_ID && collections.some(item=>item.id===menu.collection.id)?()=>void deletePlaylist(menu.collection):undefined} />{/if}
+  {#if radioActions}{@const menu=radioActions}<PlaylistMenu onDelete={()=>void removeSidebarStation(menu.station)} kind="radio station" name={menu.station.name} anchor={menu.anchor} {playerHeight} onRename={()=>startSidebarRename("radio",menu.station.id,menu.station.name)} onOpen={()=>openRadioStation(menu.station)} onQueue={()=>queueArtistTracks([radioStationTrack(menu.station)],"append")} onOpenSource={()=>void openSourceToRefresh(menu.station.homepageUrl??menu.station.sourceUrl)} onClose={()=>radioActions=null}/>{/if}
+  {#if playlistActions}{@const menu = playlistActions}<PlaylistMenu onQueue={menu.collection.trackCount > 0 && collections.some(item=>item.id===menu.collection.id)?()=>void queueSavedPlaylist(menu.collection.id):undefined} onRefresh={remotePlaylistBindings.some(binding=>binding.collectionId===menu.collection.id||binding.sourceCollectionId===menu.collection.id)?()=>void refreshLinkedPlaylist(menu.collection.id):undefined} onExport={collections.some(item=>item.id===menu.collection.id)||menu.collection.id==="favorites"?()=>{portablePlaylistInitialMode="export";if(menu.collection.id==="favorites")portablePlaylistTarget={id:"favorites",name:menu.collection.name,trackCount:favoriteTrackIds.length};else portablePlaylistTarget=menu.collection;}:menu.collection.id==="history"?()=>showPortableHistory=true:undefined} onMoveToFolder={collections.some(item=>item.id===menu.collection.id)||menu.collection.id==="favorites"?()=>{portablePlaylistInitialMode="folder";if(menu.collection.id==="favorites")portablePlaylistTarget={id:"favorites",name:menu.collection.name,trackCount:favoriteTrackIds.length};else portablePlaylistTarget=menu.collection;}:undefined} onCopy={menu.collection.id==="favorites"||menu.collection.id===playlistPreferences.favoritesPlaylistId?()=>void copyFavoritesPlaylist():activeBrowserImport?.collectionId===menu.collection.id?()=>void run(copyCurrentImport):undefined} onRename={()=>startSidebarRename("playlist",menu.collection.id,menu.collection.name)} onDownload={!capabilities().web && collections.some(item=>item.id===menu.collection.id)?()=>void downloadPlaylist(menu.collection.id, view === "charts" && activeBrowserImport?.collectionId === menu.collection.id):undefined} onDownloadServer={destinationAvailability().server && collections.some(item=>item.id===menu.collection.id)?()=>void downloadPlaylistToServer(menu.collection.id, menu.collection.name):undefined} onOpenSource={(sourceUrlForCollection(menu.collection.id) || (menu.collection.id===chart?.id?currentChartSourceUrl:null)) ? () => void openSourceToRefresh((sourceUrlForCollection(menu.collection.id) || currentChartSourceUrl)!) : undefined} name={menu.collection.name} anchor={menu.anchor} {playerHeight} onClose={() => (playlistActions = null)} onOpen={view === "charts" && menu.collection.id === chart?.id && !activeBrowserImport ? undefined : () => void openPlaylist(menu.collection.id)} onMirrorSettings={collections.some(item=>item.id===menu.collection.id)||menu.collection.id==="favorites"||menu.collection.id==="history"?() => playlistMirrorSettingsTarget = { collectionId: menu.collection.id, name: menu.collection.name }:undefined} onDelete={menu.collection.id!==DOWNLOADS_PLAYLIST_ID && collections.some(item=>item.id===menu.collection.id)?()=>void deletePlaylist(menu.collection):undefined} />{/if}
   {#if actionTrack}{@const menuTrack = actionTrack}{@const searchActions = view === "search" && searchTrackMenu?.trackId === menuTrack.id ? searchTrackMenu.actions : undefined}{@const albumTarget = trackAlbumTarget(menuTrack)}<TrackMenu track={menuTrack} onSearchYouTube={() => void openRegularYouTubeSearch(youtubeSearchText(menuTrack.title, menuTrack.artist, menuTrack.version))} onRadio={() => void startSongRadio(menuTrack)} radioBusy={radioBusy === menuTrack.id} anchor={actionAnchor} {playerHeight} onRemove={view === "collections" ? () => void removePlaylistRecordingOccurrences(menuTrack) : undefined} onClose={() => { actionTrack = null; searchTrackMenu = null; }} onNext={() => queueArtistTracks([searchActions?.trackForQueue() ?? menuTrack], "next")} onQueue={() => queueArtistTracks([searchActions?.trackForQueue() ?? menuTrack], "append")} onCheckChapters={searchActions?.checkChapters} onShowRecordingCredits={searchActions?.showRecordingCredits} catalogAlternatives={searchActions?.catalogAlternatives} onPlaylist={() => void addArtistTrack(menuTrack)} albumActionLabel={albumTarget?.kind === "search" ? "Find album" : "Go to album"} onGoToAlbum={albumTarget ? () => void openTrackAlbum(menuTrack) : undefined} onGoToAlbumUnavailable={!albumTarget} onFavorite={() => void favorite(menuTrack)} onDownload={() => void openDownloadChooser(menuTrack, undefined, undefined, currentSavedPlaylistContext())} onLocate={menuTrack.localAvailability === "missing" ? () => openPlayerPanel("info", menuTrack) : undefined} onUpgrade={()=>void openDownloadChooser(menuTrack)} onMoreInfo={() => searchMoreInfo(menuTrack,importedAudioCandidate(menuTrack))} onArtist={() => void discoverArtist(menuTrack)} onOpenMpv={mpvAvailable?()=>void openTrackInMpv(menuTrack):undefined} onDetails={() => openPlayerPanel("info", menuTrack)} onAddNote={() => { const entry = view === "collections" && collectionId ? playlistPosition(menuTrack) : null; openNoteEditor({ track: menuTrack, playlistId: entry === null ? null : collectionId, position: entry === null ? null : entry - 1 }); }} onSelect={() => { if (view === "collections") localPlaylistSelectionMode = true; else batchSelectionMode = true; if (!checked.includes(menuTrack.id)) checked = [...checked, menuTrack.id]; }} />{/if}
   <NoteEditorHost />
   {#if seekBookmarkRequest}<SeekBookmarkMenu request={seekBookmarkRequest} {playerHeight} onAdd={addPlayingBookmark} onSeek={(value) => void seekPlayer(value)} onSave={savePlayingBookmark} onDelete={deletePlayingBookmark} onClose={() => seekBookmarkRequest = null} />{/if}
@@ -12102,15 +12162,6 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     {@const libraryPage = view === "library" && phoneRoot === "tracks"}
     {@const listPage = view === "collections" || view === "favorites" || view === "library" && (phoneRoot === "tracks" || phoneRoot === "playlists")}
     <PhoneSheet label="Page options" title={page.label} onClose={() => pinPage = null}>
-      <div class="sheet-group">
-        {#if isPinned(phoneTabs, page.id)}
-          <button type="button" class="sheet-row" onclick={() => { setPhoneTabs(unpinTab(phoneTabs, page.id)); pinPage = null; }}><MenuIcon name="remove" /><span>Unpin from tab bar</span></button>
-        {:else if phoneTabs.length >= 5}
-          <p class="sheet-note">{PIN_LIMIT_MESSAGE}</p>
-        {:else}
-          <button type="button" class="sheet-row" onclick={() => { setPhoneTabs(pinTab(phoneTabs, page).tabs); pinPage = null; }}><MenuIcon name="info" /><span>Pin to tab bar</span></button>
-        {/if}
-      </div>
       {#if (view === "radio" || phoneRoot === "radio") || listPage || libraryPage}
         <div class="sheet-group">
           {#if view === "radio" || phoneRoot === "radio"}<button type="button" class="sheet-row" onclick={() => { pinPage = null; showAddRadio = true; }}><MenuIcon name="plus" /><span>Add radio station</span></button>{/if}
@@ -12128,17 +12179,11 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
   {#if phone}
     <div class="phone-offer"><WebOfferBanner {phone} /></div>
     {#if !phoneNowPlaying && !phoneMoreOpen && !showPlaybackError}
-      {#if failedDownloads.length}
-        <button class="phone-notice" disabled={Boolean(busy)} onclick={() => void run(async () => {
-          for (const job of failedDownloads) {
-            try {
-              if ("phase" in job) await serverDownloads.retry(job);
-              else await call("retry_download", { jobId: job.id });
-            }
-            catch { setNotice("Some downloads could not be retried."); }
-          }
-          if (!webDownloads) await refreshJobs(true);
-        })}>{failedDownloads.length} {webDownloads ? (failedDownloads.length === 1 ? "download" : "downloads") : (failedDownloads.length === 1 ? "track" : "tracks")} failed · Retry</button>
+      {#if failedNoticeIds.length}
+        <div class="phone-notice failed-notice" role="status" data-testid="failed-download-notice">
+          <button type="button" class="failed-notice-open" onclick={() => void openFailedDownloads()}>{failedNoticeIds.length} {failedNoticeIds.length === 1 ? "download" : "downloads"} failed · View</button>
+          <button type="button" class="failed-notice-close" aria-label="Dismiss" onclick={() => markFailuresSeen(failedNoticeIds)}>✕</button>
+        </div>
       {:else if ytSupport?.updateAvailable && view !== "settings"}
         <button class="phone-notice" onclick={() => void phoneSettings("advanced", "release-setup-title")}>Update ready</button>
       {/if}
@@ -12290,7 +12335,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       {#if !phoneNowPlaying && barShows("info")}<button title="Track details" aria-label="Show track details" onclick={() => openPlayerPanel("info")} disabled={!playingTrack}>ⓘ</button>{/if}
       {#if phoneNowPlaying}
         <PhoneOutput output={webDevice.active?.guest ? undefined : webDevice.active?.player.output}
-          browser={capabilities().web} {sharing} onSharing={phoneSharing} />
+          browser={capabilities().web} />
       {/if}
       {#if playbarLayout !== "wide" || playbarOverflowItems.length}
         <PlayerOverflowMenu items={playbarOverflowItems}

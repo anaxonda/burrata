@@ -14,3 +14,21 @@ export function isPhone(): boolean {
   query ??= new MediaQuery(PHONE_QUERY);
   return query.current;
 }
+
+/** Phone landscape: a short, wide screen. Keep in sync with the landscape media blocks in phone-layout.css. */
+export const PHONE_LANDSCAPE_MAX_HEIGHT = 500;
+export const PHONE_LANDSCAPE_QUERY = `(orientation: landscape) and (max-height: ${PHONE_LANDSCAPE_MAX_HEIGHT}px)`;
+export type PhoneLayoutMode = "portrait" | "landscape";
+
+/** Layout mode for a viewport: landscape when wider than tall and no taller than 500px. */
+export function phoneLayoutMode(width: number, height: number): PhoneLayoutMode {
+  return width > height && height <= PHONE_LANDSCAPE_MAX_HEIGHT ? "landscape" : "portrait";
+}
+
+let landscapeQuery: MediaQuery | undefined;
+/** Reactive: true on a phone held in landscape. */
+export function isPhoneLandscape(): boolean {
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") return false;
+  landscapeQuery ??= new MediaQuery(PHONE_LANDSCAPE_QUERY);
+  return landscapeQuery.current;
+}

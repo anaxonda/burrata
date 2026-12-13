@@ -45,4 +45,14 @@ describe("MissingRootBanner", () => {
     unmount(component);
     target.remove();
   });
+
+  it("never renders an empty folder name", async () => {
+    const target = document.createElement("div");
+    document.body.append(target);
+    const component = mount(MissingRootBanner, { target, props: { root: "  ", onLocate: vi.fn(), onShowMissing: vi.fn(), onDismiss: vi.fn() } });
+    await tick();
+    expect(target.textContent).toContain("missing from a folder.");
+    expect(target.textContent).not.toContain("missing from .");
+    unmount(component);
+  });
 });

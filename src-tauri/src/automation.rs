@@ -6392,9 +6392,10 @@ impl AutomationService {
                     self.status()
                 }
             }
-            "get_network_share" | "set_network_share" | "create_share_invite" => {
-                crate::network_share::tool(name, a).await?
-            }
+            "get_network_share"
+            | "set_network_share"
+            | "create_share_invite"
+            | "revoke_paired_device" => crate::network_share::tool(name, a).await?,
             // Party mode (item 73c): state lives in the embedded server.
             n if burrata_daemon::party::TOOLS.contains(&n) => {
                 crate::network_share::party_tool(n, a).await?
@@ -11010,10 +11011,8 @@ mod tests {
             .find(|v| v["name"] == "assess_download_source")
             .expect("download assessment tool is registered");
         assert_eq!(tool["scope"], "read");
-        assert_eq!(
-            tool["inputSchema"]["required"],
-            json!(["trackId", "candidate"])
-        );
+        // The track is named by `trackId` or sent whole as `track`, so only the candidate is required.
+        assert_eq!(tool["inputSchema"]["required"], json!(["candidate"]));
         assert_eq!(tool["inputSchema"]["additionalProperties"], false);
     }
 

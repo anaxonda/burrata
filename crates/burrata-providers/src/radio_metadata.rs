@@ -77,11 +77,80 @@ pub fn record_played_radio_identification(
         .unwrap_or_else(|e| e.into_inner());
     let state = states.entry((station_id.into(), generation)).or_default();
     if let Some(pair) = &state.last_station_pair {
-        if *pair != metadata_pair(identified) {
+        // A spelling or qualifier difference for the same song does not contradict the station tag.
+        let same = same_artist(&pair.0, &identified.artist)
+            && base_title(&pair.1) == base_title(&identified.title);
+        if *pair == metadata_pair(identified) {
+            state.rejected_station_pair = None;
+        } else if !same {
             state.rejected_station_pair = Some(pair.clone());
         }
     }
     state.audio = Some((identified.clone(), Instant::now()));
+}
+/// The title without its mix, edit, live or version qualifier: "(Kascade mix)", "[Live]" or " - Radio Edit".
+fn base_title(title: &str) -> String {
+    let mut out = String::new();
+    let mut depth = 0usize;
+    for c in title.chars() {
+        match c {
+            '(' | '[' => depth += 1,
+            ')' | ']' => depth = depth.saturating_sub(1),
+            _ if depth == 0 => out.push(c),
+            _ => {}
+        }
+    }
+    let out = out.split(" - ").next().unwrap_or_default();
+    burrata_core::matching::normalize(out)
+}
+fn has_qualifier(title: &str) -> bool {
+    base_title(title) != burrata_core::matching::normalize(title)
+}
+fn same_artist(a: &str, b: &str) -> bool {
+    burrata_core::matching::normalize(a) == burrata_core::matching::normalize(b)
+}
+/// Same performer and same base title, whatever the qualifier says.
+fn same_song(a: &RadioTrackMetadata, b: &RadioTrackMetadata) -> bool {
+    same_artist(&a.artist, &b.artist) && base_title(&a.title) == base_title(&b.title)
+}
+/// What a fingerprint result may change about a song already established for this station tag. A result
+/// for the same song that drops the mix/version qualifier is a downgrade and the established identity
+/// stays; a result that keeps the qualifier may use the fingerprint's spelling ("Kaskade Remix"); a
+/// different song replaces it.
+pub fn settle_identification(
+    established: Option<&RadioTrackMetadata>,
+    identified: RadioTrackMetadata,
+) -> RadioTrackMetadata {
+    match established {
+        Some(known) if same_song(known, &identified) => {
+            if has_qualifier(&known.title) && !has_qualifier(&identified.title) {
+                known.clone()
+            } else {
+                identified
+            }
+        }
+        _ => identified,
+    }
+}
+/// Record a fingerprint result for the audible song and return the identity to show: the station tag
+/// (or, without one, the earlier recognition) is the established identity within one song.
+pub fn adopt_identification(
+    station_id: &str,
+    generation: u64,
+    station_reported: Option<&RadioTrackMetadata>,
+    identified: Option<RadioTrackMetadata>,
+) -> Option<RadioTrackMetadata> {
+    let identified = identified.filter(valid_history_track)?;
+    let earlier = played_radio_evidence()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&(station_id.to_owned(), generation))
+        .and_then(|state| state.audio.as_ref())
+        .filter(|(_, at)| at.elapsed() <= Duration::from_secs(45 * 60))
+        .map(|(track, _)| track.clone());
+    let settled = settle_identification(station_reported.or(earlier.as_ref()), identified);
+    record_played_radio_identification(station_id, generation, Some(&settled));
+    Some(settled)
 }
 /// A repeated, contradicted station tag cannot overwrite a newer audible match.
 /// A changed station tag is considered fresh again; expired audio is not shown
@@ -1286,6 +1355,73 @@ fn find_executable(names: &[&str]) -> Option<std::path::PathBuf> {
         .iter()
         .map(|name| tools::executable(name, name))
         .find(|path| path.is_file())
+}
+
+#[cfg(test)]
+mod identity_tests {
+    use super::*;
+
+    fn meta(title: &str) -> RadioTrackMetadata {
+        RadioTrackMetadata {
+            identifiers: None,
+            station_id: "mansion".into(),
+            artist: "Empire of the Sun".into(),
+            title: title.into(),
+            album: None,
+            year: None,
+            artwork_url: None,
+            source_url: String::new(),
+            observed_at: None,
+            metadata_confidence: "SongRec".into(),
+        }
+    }
+
+    #[test]
+    fn a_plain_recognition_never_replaces_the_station_remix() {
+        let icy = meta("Walking on a Dream (Kascade mix)");
+        let remix = settle_identification(Some(&icy), meta("Walking On A Dream (Kaskade Remix)"));
+        assert_eq!(remix.title, "Walking On A Dream (Kaskade Remix)");
+        let plain = settle_identification(Some(&icy), meta("Walking on a Dream"));
+        assert_eq!(plain.title, "Walking on a Dream (Kascade mix)");
+    }
+
+    #[test]
+    fn the_exact_mansionnet_sequence_keeps_the_remix_through_the_plain_result() {
+        let icy = meta("Walking on a Dream (Kascade mix)");
+        let first = adopt_identification(
+            "mansion-seq",
+            1,
+            Some(&icy),
+            Some(meta("Walking On A Dream (Kaskade Remix)")),
+        )
+        .unwrap();
+        assert_eq!(first.title, "Walking On A Dream (Kaskade Remix)");
+        // The station tag is unchanged; the later plain result is a downgrade of both the tag and the earlier match.
+        let second = adopt_identification(
+            "mansion-seq",
+            1,
+            Some(&icy),
+            Some(meta("Walking on a Dream")),
+        )
+        .unwrap();
+        assert_eq!(second.title, "Walking on a Dream (Kascade mix)");
+        // Without a station tag the earlier recognition is the established identity.
+        let third =
+            adopt_identification("mansion-seq", 1, None, Some(meta("Walking on a Dream"))).unwrap();
+        assert_eq!(third.title, "Walking on a Dream (Kascade mix)");
+        // A genuinely different song switches.
+        let other =
+            adopt_identification("mansion-seq", 1, None, Some(meta("Standing on the Shore")))
+                .unwrap();
+        assert_eq!(other.title, "Standing on the Shore");
+    }
+
+    #[test]
+    fn a_more_specific_recognition_upgrades_a_plain_station_tag() {
+        let plain = meta("Walking on a Dream");
+        let remix = settle_identification(Some(&plain), meta("Walking on a Dream (Kaskade Remix)"));
+        assert!(remix.title.contains("Kaskade"));
+    }
 }
 
 #[cfg(test)]

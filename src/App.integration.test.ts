@@ -8532,8 +8532,8 @@ describe("saved recording navigation", () => {
     const instance=mount(App,{target:document.body});unmountApp=()=>{void unmount(instance);};await settle();
     document.querySelector<HTMLButtonElement>('.library-sidebar [aria-label="Settings"]')!.dispatchEvent(new MouseEvent("click",{bubbles:true}));await settle();
     [...document.querySelectorAll<HTMLButtonElement>('.settings-nav button')].find(item=>item.textContent?.trim()==="Downloads")!.click();await settle();
-    const folder=document.querySelector('input[placeholder="/home/you/Music/DJ"]') as HTMLInputElement;
-    folder.value="/unsaved/music";folder.dispatchEvent(new Event("input",{bubbles:true}));
+    // The music folder is chosen with the native picker: there is no typed draft to leak into other saves.
+    expect(document.querySelector('input[placeholder="/home/you/Music/DJ"]')).toBeNull();
     [...document.querySelectorAll<HTMLButtonElement>('.settings-nav button')].find(item=>item.textContent?.trim()==="Playback")!.click();await settle();
     expect(document.querySelector('input[type="number"][max="5000"]')).toBeNull();
     const autoPreview=document.querySelector('#auto-preview-setting') as HTMLInputElement;
@@ -8541,7 +8541,6 @@ describe("saved recording navigation", () => {
     autoPreview.click();await settle();
     const save=mocks.call.mock.calls.filter(([command])=>command==="save_settings").slice(-1)[0]!;
     expect((save[1] as {settings:Settings}).settings).toMatchObject({musicDirectory:"/saved/music",autoPreview:!autoPreviewBefore});
-    expect(folder.value).toBe("/unsaved/music");
   });
 
   it("serializes rapid individual preference saves without losing changes or a folder draft", async () => {
@@ -8562,8 +8561,6 @@ describe("saved recording navigation", () => {
     const instance = mount(App, { target: document.body }); unmountApp = () => { void unmount(instance); }; await settle();
     document.querySelector<HTMLButtonElement>('.library-sidebar [aria-label="Settings"]')!.click(); await settle();
     [...document.querySelectorAll<HTMLButtonElement>(".settings-nav button")].find(button => button.textContent?.trim() === "Downloads")!.click(); await settle();
-    const folder = document.querySelector<HTMLInputElement>('input[placeholder="/home/you/Music/DJ"]')!;
-    folder.value = "/unsaved/music"; folder.dispatchEvent(new Event("input", { bubbles: true }));
     [...document.querySelectorAll<HTMLButtonElement>(".settings-nav button")].find(button => button.textContent?.trim() === "General")!.click(); await settle();
     const theme = [...document.querySelectorAll<HTMLLabelElement>("label")].find(label => label.textContent?.trim().startsWith("Theme"))!.querySelector("select")!;
     theme.value = "light"; theme.dispatchEvent(new Event("change", { bubbles: true })); await settle();
@@ -8572,7 +8569,6 @@ describe("saved recording navigation", () => {
     expect(mocks.call.mock.calls.filter(([command]) => command === "save_settings")).toHaveLength(1);
     releaseFirst?.(); await settle(); await settle();
     expect(persisted).toMatchObject({ theme: "light", compactPlaybackBar: true, musicDirectory: "/saved/music" });
-    expect(folder.value).toBe("/unsaved/music");
   });
 
   it("opens the AcoustID connection from download settings", async () => {
@@ -8603,9 +8599,6 @@ describe("saved recording navigation", () => {
     await settle();
     [...document.querySelectorAll<HTMLButtonElement>('.settings-nav button')].find((item) => item.textContent?.trim()==="Downloads")!.click();
     await settle();
-    const folder = document.querySelector('input[placeholder="/home/you/Music/DJ"]') as HTMLInputElement;
-    folder.value = "/unsaved/music";
-    folder.dispatchEvent(new Event("input", { bubbles: true }));
     const soundcloud = document.querySelector('[aria-label="Use SoundCloud for downloads"]') as HTMLInputElement;
     soundcloud.checked = true;
     soundcloud.dispatchEvent(new Event("change", { bubbles: true }));
@@ -8615,7 +8608,6 @@ describe("saved recording navigation", () => {
     const saves = mocks.call.mock.calls.filter(([command]) => command === "save_settings");
     expect(saves.every(([, args]) => (args as { settings: Settings }).settings.musicDirectory === "/saved/music")).toBe(true);
     expect((saves.slice(-1)[0]![1] as { settings: Settings }).settings).toMatchObject({ musicDirectory: "/saved/music", preferredDownloadSource: "soundcloud", downloadFallbackEnabled: true, downloadFallbackSources: ["youtube"] });
-    expect(folder.value).toBe("/unsaved/music");
     expect(document.body.textContent).toContain("Preferred download source saved: SoundCloud.");
   });
 
@@ -9178,6 +9170,112 @@ describe("saved recording navigation", () => {
       track: expect.objectContaining({ provider: "radio_song", title: "Zoblazo", artist: "Ruthee" }),
     }));
     expect(mocks.call.mock.calls.some(([command]) => command === "get_release_tracks")).toBe(false);
+  });
+
+  it("opens album and artist from a name-only radio song in web mode and says when the album is not found", async () => {
+    mocks.webPhone = true;
+    mocks.http = new HttpTransport({ fetch: async () => Response.json({ structuredContent: { result: {} } }) });
+    const { toolFor } = await import("./lib/http-commands");
+    radioStationState = [{ id: "main", name: "Main Mix", streamUrl: "https://radio.example/live", sourceUrl: "https://radio.example", provider: "radio_paradise", isCustom: false }];
+    const metadata = { stationId: "main", artist: "Natalie Merchant", title: "Thick As Thieves", album: "Ophelia", sourceUrl: "https://radio.example/live", metadataConfidence: "station-reported metadata" };
+    const originalCall = mocks.call.getMockImplementation()!;
+    const sent: Record<string, unknown>[] = [];
+    mocks.call.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+      if (command === "get_station_details") return { stationId: "main", history: [metadata], historyAvailable: true, note: "" };
+      if (command === "resolve_track_album") {
+        sent.push(toolFor(command)!.args!(args ?? {}));
+        return { status: "unavailable", reason: "" };
+      }
+      return originalCall(command, args);
+    });
+    try {
+      const instance = mount(App, { target: document.body });
+      unmountApp = () => { void unmount(instance); };
+      await settle();
+      [...document.querySelectorAll<HTMLButtonElement>(".radio-section .playlist-card")].find(button => button.textContent?.includes("Main Mix"))!.click();
+      await settle(); await settle();
+      const openMenu = async () => {
+        const row = [...document.querySelectorAll<HTMLElement>(".radio-page .track-list-viewport li")].find(item => item.textContent?.includes("Thick As Thieves"))!;
+        row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 300, clientY: 200 }));
+        await settle(); await settle();
+      };
+      await openMenu();
+      [...document.querySelectorAll<HTMLButtonElement>("dialog.track-menu button")].find(button => button.textContent?.trim() === "Find album")!.click();
+      await settle();
+      expect(sent[0]).toMatchObject({ track: { title: "Thick As Thieves", artist: "Natalie Merchant", album: "Ophelia" } });
+      expect(document.querySelector(".banner.notice")?.textContent).toContain('Couldn\'t find "Ophelia" by Natalie Merchant');
+      expect([...document.querySelectorAll<HTMLButtonElement>(".banner.notice button")].some(b => b.textContent?.trim() === "Search instead")).toBe(true);
+      await openMenu();
+      [...document.querySelectorAll<HTMLButtonElement>("dialog.track-menu button")].find(button => button.textContent?.includes("Open artist"))!.click();
+      await settle(); await settle();
+      expect(mocks.call.mock.calls.some(([command, args]) => command === "search_artists" && JSON.stringify(args).includes("Natalie Merchant"))).toBe(true);
+    } finally {
+      mocks.http = undefined;
+    }
+  });
+
+  it("opens the album from Track info in web mode through mapped tools only", async () => {
+    mocks.webPhone = true;
+    const http = new HttpTransport({ fetch: async () => Response.json({ structuredContent: { result: {} } }) });
+    mocks.http = http;
+    radioStationState = [{ id: "main", name: "Main Mix", streamUrl: "https://radio.example/live", sourceUrl: "https://radio.example", provider: "radio_paradise", isCustom: false }];
+    const metadata = { stationId: "main", artist: "Stromae", title: "Formidable", album: "Racine carrée", sourceUrl: "https://radio.example/live", metadataConfidence: "station-reported metadata" };
+    const originalCall = mocks.call.getMockImplementation()!;
+    mocks.call.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+      if (command === "get_station_details") return { stationId: "main", history: [metadata], historyAvailable: true, note: "" };
+      if (command === "resolve_track_album") return { status: "unavailable", reason: "" };
+      return originalCall(command, args);
+    });
+    try {
+      const instance = mount(App, { target: document.body });
+      unmountApp = () => { void unmount(instance); };
+      await settle();
+      [...document.querySelectorAll<HTMLButtonElement>(".radio-section .playlist-card")].find(button => button.textContent?.includes("Main Mix"))!.click();
+      await settle(); await settle();
+      const row = [...document.querySelectorAll<HTMLElement>(".radio-page .track-list-viewport li")].find(item => item.textContent?.includes("Formidable"))!;
+      row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 300, clientY: 200 }));
+      await settle(); await settle();
+      [...document.querySelectorAll<HTMLButtonElement>("dialog.track-menu button")].find(button => menuActionText(button) === "Track information")!.click();
+      await settle();
+      mocks.call.mockClear();
+      document.querySelector<HTMLButtonElement>(".playing-info .album-link")!.click();
+      await settle(); await settle();
+      const called = [...new Set(mocks.call.mock.calls.map(([name]) => String(name)))];
+      expect(called).toContain("resolve_track_album");
+      expect(called.filter(name => !http.supports(name))).toEqual([]);
+      expect(document.querySelector(".banner.notice")?.textContent).toContain('Couldn\'t find "Racine carrée" by Stromae');
+    } finally {
+      mocks.http = undefined;
+    }
+  });
+
+  it("queues a radio song as its resolved catalog recording and keeps the song when nothing matches", async () => {
+    radioStationState = [{ id: "main", name: "Main Mix", streamUrl: "https://radio.example/live", sourceUrl: "https://radio.example", provider: "radio_paradise", isCustom: false }];
+    const metadata = { stationId: "main", artist: "Natalie Merchant", title: "Thick As Thieves", album: "Ophelia", sourceUrl: "https://radio.example/live", metadataConfidence: "station-reported metadata" };
+    const catalog = { ...savedTrack, id: "musicbrainz:r1", provider: "musicbrainz", providerId: "r1", title: "Thick As Thieves", artist: "Natalie Merchant", provenance: { catalog: { verified: true } } };
+    let resolution: unknown = { status: "resolved", track: catalog };
+    const originalCall = mocks.call.getMockImplementation()!;
+    mocks.call.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+      if (command === "get_station_details") return { stationId: "main", history: [metadata], historyAvailable: true, note: "" };
+      if (command === "resolve_radio_song") return resolution;
+      return originalCall(command, args);
+    });
+    const instance = mount(App, { target: document.body });
+    unmountApp = () => { void unmount(instance); };
+    await settle();
+    [...document.querySelectorAll<HTMLButtonElement>(".radio-section .playlist-card")].find(button => button.textContent?.includes("Main Mix"))!.click();
+    await settle(); await settle();
+    const queueSong = async () => {
+      const row = [...document.querySelectorAll<HTMLElement>(".radio-page .track-list-viewport li")].find(item => item.textContent?.includes("Thick As Thieves"))!;
+      row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 300, clientY: 200 }));
+      await settle(); await settle();
+      [...document.querySelectorAll<HTMLButtonElement>("dialog.track-menu button")].find(button => menuActionText(button) === "Add to queue")!.click();
+      await settle(); await settle();
+    };
+    await queueSong();
+    const queued = mocks.call.mock.calls.filter(([command, args]) => command === "playback_command" && (args as { command?: { action?: string } })?.command?.action === "queue");
+    expect(mocks.call.mock.calls.some(([command]) => command === "resolve_radio_song")).toBe(true);
+    expect((queued[queued.length - 1]![1] as { command: { tracks: Track[] } }).command.tracks[0]).toMatchObject({ provider: "musicbrainz", id: "musicbrainz:r1" });
   });
 
   it("offers mpv only when available and uses local files before remote candidates", async () => {
@@ -12654,7 +12752,7 @@ describe("native playback frontend", () => {
       if (command === "get_cached_track_album") return null;
       if (command === "resolve_track_album") {
         const mapping = toolFor(command)!;
-        expect(mapping.args!(args)).toEqual({ trackId: track.id, requestId: expect.any(String) });
+        expect(mapping.args!(args)).toMatchObject({ trackId: track.id, requestId: expect.any(String) });
         return { status: "resolved", destination: { release, artist } };
       }
       return original(command, args);
@@ -13846,7 +13944,7 @@ describe("narrow phone navigation", () => {
   it("lists the Library sections as a home list, opens one, and Back, Library re-tap and the remembered section behave", async () => {
     await mountPhone();
     expect(document.querySelector('[aria-label="Library section"]')).toBeNull();
-    expect([...document.querySelectorAll(".phone-library-home .phone-home-name")].map(n => n.textContent)).toEqual(["Playlists", "Artists", "Albums", "Tracks", "Radio stations", "Downloaded", "Notes", "Bookmarks", "History", "Folders"]);
+    expect([...document.querySelectorAll(".phone-library-home .phone-home-name")].map(n => n.textContent)).toEqual(["Playlists", "Artists", "Albums", "Composers", "Tracks", "Radio stations", "Downloaded", "Notes", "Bookmarks", "History", "Folders"]);
     expect(document.querySelector("main > header h1")?.textContent).toBe("Library");
     expect(document.querySelector('[aria-label="Library settings"]')).not.toBeNull();
     expect(document.querySelector('[aria-label="Page options"]')).toBeNull();
@@ -13868,102 +13966,53 @@ describe("narrow phone navigation", () => {
     expect(homeRow("History").classList.contains("last-opened")).toBe(true);
   });
   const pinnedLabels = () => [...document.querySelectorAll(".phone-tabs .phone-tab")].map(tab => tab.getAttribute("aria-label"));
-  async function pageMenu(action: string) {
-    document.querySelector<HTMLButtonElement>('[aria-label="Page options"]')!.click();
-    await tick();
-    const button = [...document.querySelectorAll<HTMLButtonElement>('dialog[aria-label="Page options"] button')].find(item => item.textContent === action);
-    expect(button, action).toBeDefined();
-    button!.click();
+  async function openPhoneSettings() {
+    document.querySelector<HTMLButtonElement>('.phone-tabs [aria-label="Settings"]')!.click();
     await settle();
   }
-  it("pins and unpins each Library list from its page menu, and keeps the pin on this device", async () => {
+  const tabBox = (label: string) => document.querySelector<HTMLInputElement>(`.phone-tab-editor input[aria-label="${label}"]`)!;
+  it("has no Pin or Unpin in page options, row menus or headers; page options keep their other actions", async () => {
     await mountPhone();
-    for (const [row, label] of [["Playlists", "Playlists"], ["Radio stations", "Radio stations"], ["Bookmarks", "Bookmarks"], ["Notes", "Notes"], ["History", "History"], ["Downloaded", "Downloaded"]] as const) {
-      localStorage.removeItem("burrata.phone.tabs");
-      document.querySelector<HTMLButtonElement>('.phone-tabs [aria-label="Library"]')!.click();
-      await settle();
-      if (!document.querySelector(".phone-library-home")) { document.querySelector<HTMLButtonElement>('.phone-tabs [aria-label="Library"]')!.click(); await settle(); }
-      await openHome(row);
-      await pageMenu("Pin to tab bar");
-      expect(pinnedLabels(), row).toContain(label);
-      expect(JSON.parse(localStorage.getItem("burrata.phone.tabs")!).map((tab: { label: string }) => tab.label)).toContain(label);
-      await pageMenu("Unpin from tab bar");
-      expect(pinnedLabels(), row).not.toContain(label);
-    }
-  });
-  it("pins the open playlist and a station from their row long-press menus, and refuses a sixth tab", async () => {
-    radioStationState = [{ id: "main", name: "Main Mix", streamUrl: "https://radio.example/main", sourceUrl: "https://radio.example", provider: "radio_paradise", isCustom: false }];
-    localStorage.removeItem("burrata.phone.tabs");
-    await mountPhone();
-    const station = () => [...document.querySelectorAll<HTMLButtonElement>(".radio-section .playlist-card, .radio-section .phone-row-main")].find(button => button.textContent?.includes("Main Mix"))!;
-    const rowMenu = async (row: HTMLElement, kind: string, name: string, action: string) => {
-      row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 200, clientY: 200 }));
-      await settle();
-      const menu = document.querySelector<HTMLDialogElement>(`dialog.playlist-menu[aria-label="Actions for ${kind} ${name}"]`)!;
-      [...menu.querySelectorAll<HTMLButtonElement>("button")].find(button => menuActionText(button) === action)!.click();
-      await settle();
-    };
-    await rowMenu(station(), "radio station", "Main Mix", "Pin to tab bar");
-    expect(pinnedLabels()).toEqual(["Library", "Search", "Main Mix", "More"]);
-    // A pinned station opens its page and starts nothing by itself.
-    mocks.call.mockClear();
-    document.querySelector<HTMLButtonElement>('.phone-tabs [aria-label="Main Mix"]')!.click();
-    await settle();
-    expect(document.querySelector("main")?.dataset.view).toBe("radio");
-    expect(mocks.call.mock.calls.map(([name]) => String(name)).filter(name => /^(play|start|preview|native_play)/i.test(name))).toEqual([]);
-    await rowMenu(collectionCard("Empty Collection"), "playlist", "Empty Collection", "Pin to tab bar");
-    expect(pinnedLabels()).toEqual(["Library", "Search", "Main Mix", "Empty Collection", "More"]);
-    // Unpin from the same menu, then pin again and open the page: its menu offers Unpin.
-    await rowMenu(collectionCard("Empty Collection"), "playlist", "Empty Collection", "Unpin from tab bar");
-    expect(pinnedLabels()).toEqual(["Library", "Search", "Main Mix", "More"]);
-    await rowMenu(collectionCard("Empty Collection"), "playlist", "Empty Collection", "Pin to tab bar");
-    document.querySelector<HTMLButtonElement>('.phone-tabs [aria-label="Empty Collection"]')!.click();
-    await settle();
-    document.querySelector<HTMLButtonElement>('[aria-label="Page options"]')!.click();
-    await tick();
-    expect(document.querySelector('dialog[aria-label="Page options"]')?.textContent).toContain("Unpin from tab bar");
-  });
-  it("tells the user when five tabs are already pinned", async () => {
-    localStorage.setItem("burrata.phone.tabs", JSON.stringify([...defaultTabsForTest, { id: "history", label: "History" }, { id: "queue", label: "Queue" }]));
-    await mountPhone();
-    await openHome("Notes");
+    await openHome("Playlists");
     document.querySelector<HTMLButtonElement>('[aria-label="Page options"]')!.click();
     await tick();
     const dialog = document.querySelector('dialog[aria-label="Page options"]')!;
-    expect(dialog.textContent).toContain("Five tabs pinned. Remove one in Settings → Tab bar.");
-    expect([...dialog.querySelectorAll("button")].map(button => button.textContent)).toEqual(["Cancel"]);
+    expect(dialog.textContent).not.toMatch(/pin/i);
+    expect(dialog.textContent).toContain("New playlist");
+    expect(document.querySelector('[aria-label="Queue options"]')).toBeNull();
+  });
+  it("chooses tabs from Settings, orders them, limits them to five and keeps them on the device", async () => {
+    localStorage.removeItem("burrata.phone.tabs");
+    await mountPhone();
+    await openPhoneSettings();
+    expect(document.querySelector(".phone-tab-editor")).not.toBeNull();
+    for (const fixedLabel of ["Library", "Search", "Settings"]) expect(tabBox(fixedLabel).disabled, fixedLabel).toBe(true);
+    tabBox("Queue").click(); await settle();
+    tabBox("History").click(); await settle();
+    expect(pinnedLabels()).toEqual(["Library", "Search", "Queue", "History", "Settings"]);
+    expect(JSON.parse(localStorage.getItem("burrata.phone.tabs")!).map((tab: { id: string }) => tab.id)).toEqual(["library", "search", "queue", "history", "settings"]);
+    expect(tabBox("Notes").disabled).toBe(true);
+    expect(document.querySelector(".phone-tab-editor")?.textContent).toContain("Five tabs is the limit");
+    tabBox("Queue").click(); await settle();
+    expect(pinnedLabels()).toEqual(["Library", "Search", "History", "Settings"]);
+    expect(tabBox("Notes").disabled).toBe(false);
     localStorage.removeItem("burrata.phone.tabs");
   });
-
-  async function openPinnedAndRoundTrip(tab: Record<string, unknown>, view: string) {
-    localStorage.setItem("burrata.phone.tabs", JSON.stringify([...defaultTabsForTest.slice(0, 2), tab, defaultTabsForTest[2]]));
+  it("migrates saved pins: list pins stay, item pins go", async () => {
+    localStorage.setItem("burrata.phone.tabs", JSON.stringify([...defaultTabsForTest.slice(0, 2), { id: "playlist:abc", label: "Road trip" }, { id: "history", label: "History" }, defaultTabsForTest[2]]));
     await mountPhone();
-    document.querySelector<HTMLButtonElement>(`.phone-tabs [aria-label="${tab.label}"]`)!.click();
+    expect(pinnedLabels()).toEqual(["Library", "Search", "History", "Settings"]);
+    localStorage.removeItem("burrata.phone.tabs");
+  });
+  it("opens the queue from a Queue tab as a page of phone rows", async () => {
+    localStorage.setItem("burrata.phone.tabs", JSON.stringify([...defaultTabsForTest.slice(0, 2), { id: "queue", label: "Queue" }, defaultTabsForTest[2]]));
+    await mountPhone();
+    document.querySelector<HTMLButtonElement>('.phone-tabs [aria-label="Queue"]')!.click();
     await settle();
-    expect(document.querySelector("main")?.dataset.view).toBe(view);
-    // The page recognises itself as pinned: its menu offers Unpin, then Pin again (the same id comes back).
-    await pageMenu("Unpin from tab bar");
-    expect(pinnedLabels()).not.toContain(tab.label);
-    await pageMenu("Pin to tab bar");
-    expect(JSON.parse(localStorage.getItem("burrata.phone.tabs")!).map((item: { id: string }) => item.id)).toContain(tab.id);
+    expect(document.querySelector(".playback-queue-panel")).not.toBeNull();
+    expect(document.querySelector('.phone-tabs [aria-label="Queue"]')?.getAttribute("aria-current")).toBe("page");
+    expect(document.querySelector('.phone-actions button.clear-queue, [aria-label="Queue actions and filters"]')).not.toBeNull();
     localStorage.removeItem("burrata.phone.tabs");
-  }
-  it("pins an artist page and reopens it from the tab bar", async () => {
-    await openPinnedAndRoundTrip({ id: "artist:musicbrainz:11111111-1111-4111-8111-111111111111", label: "Michael Kiwanuka" }, "artist");
-  });
-  it("pins a library album page and reopens it from the tab bar", async () => {
-    await openPinnedAndRoundTrip({ id: "album:album:ref:spotify:alb1", label: "Love & Hate", entity: { id: "album:ref:spotify:alb1", kind: "album", name: "Love & Hate", artist: "Michael Kiwanuka", provider: "spotify", providerId: "alb1", explicitlySaved: true, trackCount: 10, albumCount: 0 } }, "library");
-  });
-  it("pins Folders from the folder actions sheet", async () => {
-    directoryBrowserRoots = [{ id: "folder-root", name: "Music", path: "/music" }];
-    await mountPhone();
-    await openHome("Folders");
-    document.querySelector<HTMLButtonElement>(".phone-folder-more")!.click(); await tick();
-    const row = [...document.querySelectorAll<HTMLButtonElement>("dialog.phone-sheet .sheet-row")].find(item => item.textContent === "Pin to tab bar")!;
-    row.click(); await tick();
-    // The shared page-options sheet opens for the same page; confirm there.
-    document.querySelector<HTMLButtonElement>('dialog[aria-label="Page options"] .sheet-row')!.click(); await settle();
-    expect(pinnedLabels()).toContain("Folders");
   });
 
   it("keeps the Search header an in-flow row: no back arrow on a tab root, an icon search field row, no New playlist button", async () => {
@@ -13980,16 +14029,19 @@ describe("narrow phone navigation", () => {
     expect(filters.getAttribute("aria-label")).toBe("Filters");
     expect(filters.querySelector(".phone-filters-badge")).toBeNull();
   });
-  it("keeps History reachable from the Library list and lets the user pin it without a recent strip", async () => {
+  it("opens Composers from the Library list (the works view) and remembers it", async () => {
+    await mountPhone();
+    await openHome("Composers");
+    expect(document.querySelector(".phone-library-home")).toBeNull();
+    expect(document.querySelector("main > header h1")?.textContent).toBe("Composers");
+    expect(document.querySelector("main")?.dataset.view).toBe("library");
+    expect(localStorage.getItem("burrata.phone.library")).toBe("works");
+  });
+  it("keeps History reachable from the Library list without a recent strip", async () => {
     await mountPhone();
     expect(document.querySelector(".phone-recent")).toBeNull();
     await openHome("History");
     expect(document.querySelector("main")?.dataset.view).toBe("history");
-    document.querySelector<HTMLButtonElement>('[aria-label="Page options"]')!.click();
-    await tick();
-    document.querySelector<HTMLButtonElement>(".phone-actions button")!.click();
-    await tick();
-    expect(document.querySelector('.phone-tabs [aria-label="History"]')).not.toBeNull();
   });
 
   it("opens track filters directly from the phone header", async () => {
@@ -14027,34 +14079,6 @@ describe("narrow phone navigation", () => {
     expect(document.querySelector("main")?.dataset.view).toBe("search");
   });
 
-  it("pins the page and Queue with keyboard activation and returns focus", async () => {
-    await mountPhone();
-    await openHome("Playlists");
-    async function activate(button: HTMLButtonElement) {
-      button.focus();
-      expect(document.activeElement).toBe(button);
-      // jsdom needs the native button's Enter default action supplied explicitly.
-      if (button.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }))) button.click();
-      await tick();
-    }
-    for (const [label, tab] of [["Page options", "Playlists"], ["Queue actions and filters", "Queue"]]) {
-      if (tab === "Queue") {
-        document.querySelector<HTMLButtonElement>(".queue-toggle")!.click();
-        await settle();
-      }
-      const opener = document.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!;
-      await activate(opener);
-      if (tab === "Queue") {
-        const options = [...document.querySelectorAll<HTMLButtonElement>(".phone-actions button")].find(button => button.textContent === "Queue options");
-        await activate(options!);
-        await settle();
-      }
-      await activate(document.querySelector<HTMLButtonElement>('dialog[aria-label="Page options"] button')!);
-      expect(document.activeElement).toBe(opener);
-      expect(document.querySelector(`.phone-tabs [aria-label="${tab}"]`)).not.toBeNull();
-    }
-  });
-
   it("opens server activity and retries only failed HTTP downloads without local jobs", async () => {
     const calls: { name: string; arguments: unknown }[] = [];
     const http = new HttpTransport({ fetch: async (_, init) => {
@@ -14076,9 +14100,11 @@ describe("narrow phone navigation", () => {
       document.querySelector<HTMLButtonElement>('[aria-label="Close download activity"]')!.click();
       await settle();
       expect(document.querySelector(".phone-library-home")).not.toBeNull();
-      document.querySelector<HTMLButtonElement>(".phone-notice")!.click();
+      document.querySelector<HTMLButtonElement>(".failed-notice-open")!.click();
       await settle();
-      expect(calls.filter(call => call.name === "retry_download")).toEqual([{ name: "retry_download", arguments: { jobId: "failed" } }]);
+      expect(document.querySelectorAll(".download-activity .server-download")).toHaveLength(2);
+      expect(document.querySelector(".failed-notice")).toBeNull();
+      expect(calls.filter(call => call.name === "retry_download")).toEqual([]);
       window.dispatchEvent(new Event("focus"));
       await settle();
       expect(mocks.call.mock.calls.map(([name]) => name)).not.toContain("check_downloads_page");
@@ -14087,17 +14113,30 @@ describe("narrow phone navigation", () => {
     }
   });
 
-  it("remembers Library choices, pins a header and opens it from the tab bar", async () => {
+  it("never calls a desktop-only command while the web phone UI loads and opens its pages", async () => {
+    const { DESKTOP_ONLY_COMMANDS } = await import("./lib/http-commands-parity");
+    const http = new HttpTransport({ fetch: async () => Response.json({ structuredContent: { result: { items: [] } } }) });
+    mocks.http = http;
+    try {
+      await mountPhone();
+      for (const row of ["Tracks", "Radio stations", "Playlists"]) {
+        await openHome(row);
+        document.querySelector<HTMLButtonElement>('.phone-tabs [aria-label="Library"]')!.click();
+        await settle();
+      }
+      const called = [...new Set(mocks.call.mock.calls.map(([name]) => String(name)))];
+      expect(called.filter(name => DESKTOP_ONLY_COMMANDS.includes(name))).toEqual([]);
+    } finally {
+      mocks.http = undefined;
+    }
+  });
+
+  it("remembers Library choices and opens a chosen tab from the tab bar", async () => {
+    localStorage.setItem("burrata.phone.tabs", JSON.stringify([...defaultTabsForTest.slice(0, 2), { id: "radio", label: "Radio stations" }, defaultTabsForTest[2]]));
     await mountPhone();
     expect(homeRow("Playlists").classList.contains("last-opened")).toBe(true);
     await openHome("Radio stations");
     expect(localStorage.getItem("burrata.phone.library")).toBe("radio");
-    const heading = document.querySelector("main > header h1")!;
-    touch(heading, "pointerdown", 100);
-    await new Promise(resolve => setTimeout(resolve, 550));
-    touch(heading, "pointercancel", 100);
-    document.querySelector<HTMLButtonElement>(".phone-actions button")!.click();
-    await tick();
     document.querySelector<HTMLButtonElement>('.phone-tabs [aria-label="Library"]')!.click();
     await settle();
     expect(document.querySelector(".phone-library-home")).not.toBeNull();
@@ -14109,26 +14148,29 @@ describe("narrow phone navigation", () => {
     await settle();
     expect(document.querySelector(".phone-library-home")).not.toBeNull();
     expect(homeRow("Tracks").classList.contains("last-opened")).toBe(true);
-    document.querySelector<HTMLButtonElement>('.phone-tabs [aria-label="More"]')!.click();
+    expect(document.querySelector('.phone-tabs [aria-label="More"]')).toBeNull();
+    document.querySelector<HTMLButtonElement>('.phone-tabs [aria-label="Settings"]')!.click();
     await settle();
-    const more = document.querySelector(".drawer-open .phone-more-groups")!;
-    expect(more.querySelector("h3")).toBeNull();
-    expect([...more.querySelectorAll("button")].map(b => b.children[1].textContent)).toEqual(["Settings", "Connections", "Share on network · Off", "Party", "About / updates"]);
-    more.querySelector<HTMLButtonElement>(".phone-more-settings")!.click();
+    expect(document.querySelector(".settings")).not.toBeNull();
+    // The top-left arrow is available in Settings (it returns to the tab Settings was opened from).
+    const back = document.querySelector<HTMLButtonElement>('main > header [aria-label="Go back"]')!;
+    expect(back.disabled).toBe(false);
+    document.querySelector<HTMLButtonElement>('.phone-tabs [aria-label="Library"]')!.click();
     await settle();
-    document.querySelector<HTMLButtonElement>('[aria-label="Remove Radio stations"]')!.click();
-    await tick();
+    expect(document.querySelector(".settings")).toBeNull();
+    document.querySelector<HTMLButtonElement>('.phone-tabs [aria-label="Settings"]')!.click();
+    await settle();
+    tabBox("Radio stations").click();
+    await settle();
     expect(document.querySelectorAll(".phone-tab")).toHaveLength(3);
   });
-  it("restores a device playlist pin, Queue and the update action", async () => {
+  it("drops an old playlist pin, keeps Queue, and shows the update action", async () => {
     localStorage.setItem("burrata.phone.tabs", JSON.stringify([
       { id: "library" }, { id: "search" }, { id: "more" },
       { id: "playlist:collection-empty", label: "Empty Collection" }, { id: "queue", label: "Queue" },
     ]));
     await mountPhone();
-    document.querySelector<HTMLButtonElement>('.phone-tabs [aria-label="Empty Collection"]')!.click();
-    await settle();
-    expect(document.querySelector("main > header h1")?.textContent).toBe("Empty Collection");
+    expect(document.querySelector('.phone-tabs [aria-label="Empty Collection"]')).toBeNull();
     document.querySelector<HTMLButtonElement>('.phone-tabs [aria-label="Queue"]')!.click();
     await settle();
     expect(document.querySelector(".queue-header")).not.toBeNull();
@@ -14136,7 +14178,7 @@ describe("narrow phone navigation", () => {
     eventHandlers.get("youtube-support-state")!({ event: "youtube-support-state", id: 1, payload: { updateAvailable: true } });
     await tick();
     expect(document.querySelector(".phone-notice")?.textContent).toContain("Update ready");
-    expect(document.querySelector(".phone-more-about .settings-badge")).not.toBeNull();
+    expect(document.querySelector('.phone-tabs [aria-label="Settings"] .phone-tab-badge')).not.toBeNull();
   });
   it("swipes between recordings and opens the player with a heart beside the title", async () => {
     nativePlaybackSnapshot = makeNativeSnapshot({
@@ -14166,11 +14208,14 @@ describe("narrow phone navigation", () => {
     }));
     await mountPhone();
     expect(homeRow("Downloaded").textContent).toContain("1 running");
-    const retry = document.querySelector<HTMLButtonElement>(".phone-notice")!;
-    expect(retry.textContent).toContain("1 track failed");
-    retry.click();
+    const notice = document.querySelector<HTMLElement>(".failed-notice")!;
+    expect(notice.textContent).toContain("1 download failed");
+    // Dismissing marks the failure as seen: the notice never returns, the Downloaded badge stays.
+    notice.querySelector<HTMLButtonElement>(".failed-notice-close")!.click();
     await settle();
-    expect(mocks.call).toHaveBeenCalledWith("retry_download", { jobId: "failed" });
-    expect(mocks.call).not.toHaveBeenCalledWith("retry_download", { jobId: "downloading" });
+    expect(document.querySelector(".failed-notice")).toBeNull();
+    expect(homeRow("Downloaded").textContent).toContain("1 failed");
+    expect(localStorage.getItem("burrata.failedDownloadsSeen.v1")).toContain("failed");
+    expect(mocks.call).not.toHaveBeenCalledWith("retry_download", expect.anything());
   });
 });

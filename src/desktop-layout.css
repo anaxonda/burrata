@@ -466,8 +466,12 @@ section .sticky-toolbar.compact-track-filter-bar {
   align-items: center;
   gap: 6px;
   min-height: 40px;
+  /* The scroll container pads its content by --sticky-bleed and sticky offsets are measured inside that padding: offset by it so the opaque bar sticks flush under the header with nothing visible above it. */
+  top: calc(-1 * var(--sticky-bleed, 1rem));
   padding-block: 3px;
+  background: var(--panel, var(--surface));
 }
+section .sticky-toolbar.compact-track-filter-bar > .duration-filter { align-self: center; }
 section .sticky-toolbar.compact-track-filter-bar > input { flex: 1 1 0; width: auto; min-width: 68px; }
 section .sticky-toolbar.compact-track-filter-bar > select { flex: 0 1 128px; min-width: 68px; max-width: 160px; }
 

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-list-release-owned-tracks"
+description = "Enables the list_release_owned_tracks command without any pre-configured scope."
+commands.allow = ["list_release_owned_tracks"]
+
+[[permission]]
+identifier = "deny-list-release-owned-tracks"
+description = "Denies the list_release_owned_tracks command without any pre-configured scope."
+commands.deny = ["list_release_owned_tracks"]

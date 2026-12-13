@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { androidFolderPickerAvailable, pickAndroidFolder, treeIdToPath } from "./android-folder";
+import { androidFolderPickerAvailable, pickAndroidFolder, requestBatteryExemptionIfNeeded, androidDownloadFolder } from "./android-folder";
 
 describe("android folder picker bridge", () => {
   it("is unavailable without the native bridge", async () => {
@@ -7,29 +7,29 @@ describe("android folder picker bridge", () => {
     expect(androidFolderPickerAvailable(host)).toBe(false);
     await expect(pickAndroidFolder(host)).rejects.toThrow();
   });
-  it("resolves with the path the native side reports", async () => {
+  it("resolves with the readable folder name the native side reports", async () => {
     const host: Parameters<typeof pickAndroidFolder>[0] = {};
-    host.BurrataAndroid = { pickFolder: vi.fn(() => queueMicrotask(() => host.__burrataFolderPicked?.("primary:Music/Albums"))) };
-    await expect(pickAndroidFolder(host)).resolves.toBe("/storage/emulated/0/Music/Albums");
+    host.BurrataAndroid = { pickFolder: vi.fn(() => queueMicrotask(() => host.__burrataFolderPicked?.("Download/Burrata"))) };
+    await expect(pickAndroidFolder(host)).resolves.toBe("Download/Burrata");
   });
-  it("treats a cancelled or non-absolute answer as null", async () => {
+  it("treats a cancelled answer as null", async () => {
     const host: Parameters<typeof pickAndroidFolder>[0] = {};
     host.BurrataAndroid = { pickFolder: vi.fn(() => queueMicrotask(() => host.__burrataFolderPicked?.(""))) };
     await expect(pickAndroidFolder(host)).resolves.toBeNull();
-    host.BurrataAndroid = { pickFolder: vi.fn(() => queueMicrotask(() => host.__burrataFolderPicked?.("content://x"))) };
-    await expect(pickAndroidFolder(host)).resolves.toBeNull();
   });
+  it("reads the saved download folder, empty when none or the bridge is missing", () => {
+    expect(androidDownloadFolder({ BurrataAndroid: { exportFolder: () => "Download/Burrata" } })).toBe("Download/Burrata");
+    expect(androidDownloadFolder({ BurrataAndroid: { exportFolder: () => "" } })).toBe("");
+    expect(androidDownloadFolder({})).toBe("");
+  });
+});
 
-  it("maps document ids to paths and refuses traversal", () => {
-    expect(treeIdToPath("primary:")).toBe("/storage/emulated/0");
-    expect(treeIdToPath("1A2B-3C4D:Songs/Rock")).toBe("/storage/1A2B-3C4D/Songs/Rock");
-    expect(treeIdToPath("primary:../data")).toBeNull();
-    expect(treeIdToPath("content://x")).toBeNull();
-    expect(treeIdToPath("")).toBeNull();
-  });
-  it("reports a missing all-files grant as an error", async () => {
-    const host: Parameters<typeof pickAndroidFolder>[0] = {};
-    host.BurrataAndroid = { pickFolder: vi.fn(() => queueMicrotask(() => host.__burrataFolderPicked?.("!all-files"))) };
-    await expect(pickAndroidFolder(host)).rejects.toThrow(/all-files/);
+describe("battery exemption request", () => {
+  it("asks only when not exempt yet, and never throws", () => {
+    const ask = vi.fn();
+    requestBatteryExemptionIfNeeded({ BurrataAndroid: { batteryExempt: () => false, requestBatteryExemption: ask } });
+    requestBatteryExemptionIfNeeded({ BurrataAndroid: { batteryExempt: () => true, requestBatteryExemption: ask } });
+    requestBatteryExemptionIfNeeded({});
+    expect(ask).toHaveBeenCalledTimes(1);
   });
 });

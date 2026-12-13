@@ -2,6 +2,14 @@
 import { call, capabilities } from "./api";
 import { transport } from "./transport";
 
+/** The online sources a party guest may search (the server allow-lists the same ids; Spotify and Soulseek stay the host's). */
+export const GUEST_SEARCH_SOURCES: { id: string; name: string; kinds?: string[] }[] = [
+  { id: "musicbrainz", name: "MusicBrainz" }, { id: "discogs", name: "Discogs" }, { id: "monochrome", name: "Monochrome", kinds: ["track", "artist", "album"] },
+  { id: "deezer", name: "Deezer", kinds: ["track"] }, { id: "itunes", name: "iTunes Search", kinds: ["track"] },
+  { id: "youtube", name: "YouTube" }, { id: "youtube-music", name: "YouTube Music", kinds: ["track", "artist", "album"] },
+  { id: "soundcloud", name: "SoundCloud" }, { id: "bandcamp", name: "Bandcamp", kinds: ["track", "artist", "album"] },
+];
+
 export type SkipMode = "off" | "vote" | "direct";
 
 export interface PartyTrack {

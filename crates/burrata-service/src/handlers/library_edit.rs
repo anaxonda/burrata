@@ -40,6 +40,27 @@ const OPTIONAL_TEXT: &[&str] = &[
     "key",
 ];
 const OPTIONAL_COUNT: &[&str] = &["trackNumber", "trackTotal", "discNumber", "discTotal"];
+/// Every field `update_track` may change.
+const EDITABLE_FIELDS: &[&str] = &[
+    "title",
+    "artist",
+    "version",
+    "album",
+    "albumArtist",
+    "recordingDate",
+    "label",
+    "genre",
+    "releaseDate",
+    "isrc",
+    "catalogNumber",
+    "key",
+    "trackNumber",
+    "trackTotal",
+    "discNumber",
+    "discTotal",
+    "bpm",
+    "remixers",
+];
 
 fn fail(error: impl std::fmt::Display) -> CommandError {
     CommandError::failed(error.to_string())
@@ -142,11 +163,42 @@ pub(super) fn call<'a>(
     Box::pin(async move {
         match name {
             "update_track" => {
-                let track_id = str_arg(&a, "trackId", 300)?;
-                let fields = match a.get("fields") {
-                    None | Some(Value::Null) => Map::new(),
-                    Some(Value::Object(fields)) => fields.clone(),
-                    Some(_) => return Err(invalid("fields must be an object")),
+                // The editor sends the whole edited `track`; the fields that differ from the
+                // stored row are the change. A call with credits alone leaves the fields be.
+                let edited_row = match a.get("track") {
+                    Some(Value::Object(row)) => Some(row.clone()),
+                    None | Some(Value::Null) => None,
+                    Some(_) => return Err(invalid("track must be an object")),
+                };
+                let track_id = match &edited_row {
+                    Some(row) => row
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .filter(|id| !id.is_empty() && id.len() <= 300)
+                        .map(str::to_owned)
+                        .ok_or_else(|| invalid("track needs an id"))?,
+                    None => str_arg(&a, "trackId", 300)?,
+                };
+                let credits_only = edited_row.is_some()
+                    && a.get("libraryArtistCredits").is_some_and(|v| !v.is_null());
+                let fields = match (&edited_row, a.get("fields")) {
+                    (Some(_), _) if credits_only => Map::new(),
+                    (Some(row), _) => {
+                        let stored = serde_json::to_value(required_track(&ctx.store, &track_id)?)
+                            .map_err(fail)?;
+                        let mut changed = Map::new();
+                        for key in EDITABLE_FIELDS {
+                            if let Some(value) = row.get(*key) {
+                                if stored.get(*key).unwrap_or(&Value::Null) != value {
+                                    changed.insert((*key).to_owned(), value.clone());
+                                }
+                            }
+                        }
+                        changed
+                    }
+                    (None, None | Some(Value::Null)) => Map::new(),
+                    (None, Some(Value::Object(fields))) => fields.clone(),
+                    (None, Some(_)) => return Err(invalid("fields must be an object")),
                 };
                 let credits = match a.get("libraryArtistCredits") {
                     None | Some(Value::Null) => None,
@@ -157,6 +209,12 @@ pub(super) fn call<'a>(
                         Some(normalize_library_artist_credits(credits).map_err(fail)?)
                     }
                 };
+                if fields.is_empty() && credits.is_none() && edited_row.is_some() {
+                    // Nothing differs: the edit is already in place.
+                    return Ok(
+                        json!({"track": safe_track(required_track(&ctx.store, &track_id)?), "changes": []}),
+                    );
+                }
                 if fields.is_empty() && credits.is_none() {
                     return Err(invalid(
                         "Give fields, libraryArtistCredits or both to change",
@@ -221,29 +279,42 @@ pub(super) fn call<'a>(
                 Ok(json!({"track": safe_track(updated), "changes": changes}))
             }
             "save_library_tracks" => {
-                let ids = string_array(&a, "trackIds", MAX_SAVE_TRACKS)?;
-                if ids.is_empty() {
-                    return Err(invalid("trackIds needs at least one track"));
+                // The app sends its own track rows (catalog, radio or saved); `trackIds` names saved ones.
+                let tracks: Vec<burrata_core::models::Track> = match a.get("tracks") {
+                    Some(rows) if !rows.is_null() => serde_json::from_value(rows.clone())
+                        .map_err(|_| invalid("tracks must be a list of tracks"))?,
+                    _ => {
+                        let ids = string_array(&a, "trackIds", MAX_SAVE_TRACKS)?;
+                        let mut found = Vec::with_capacity(ids.len());
+                        for id in &ids {
+                            found.push(required_track(&ctx.store, id)?);
+                        }
+                        found
+                    }
+                };
+                if tracks.is_empty() {
+                    return Err(invalid("Give at least one track"));
                 }
-                let mut tracks = Vec::with_capacity(ids.len());
-                for id in &ids {
-                    tracks.push(required_track(&ctx.store, id)?);
+                if tracks.len() > MAX_SAVE_TRACKS {
+                    return Err(invalid("At most 500 tracks at a time"));
                 }
                 if dry_run_requested(&a)? {
+                    let ids: Vec<&str> = tracks.iter().map(|t| t.id.as_str()).collect();
                     return Ok(planned_change(
                         "save_library_tracks",
                         json!({"trackIds": ids, "count": tracks.len()}),
                     ));
                 }
                 let _guard = ctx.mutations.lock().await;
-                let saved = ctx.store.save_library_tracks(&tracks).map_err(fail)?;
-                for track in tracks
-                    .iter()
-                    .filter(|t| burrata_providers::youtube_enrichment::needs_enrichment(t))
-                {
-                    burrata_providers::youtube_enrichment_runner::request(&track.id);
-                }
-                burrata_providers::source_preparation::schedule(ctx.acquisition.clone(), tracks);
+                let saved = crate::shared::save_library_tracks(
+                    &ctx.store,
+                    &ctx.artists,
+                    &ctx.acquisition,
+                    &ctx.connections,
+                    tracks,
+                )
+                .await
+                .map_err(fail)?;
                 ctx.notify_library();
                 Ok(json!({"savedCount": saved.len(), "savedTrackIds": saved}))
             }

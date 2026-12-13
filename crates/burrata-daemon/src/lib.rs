@@ -82,6 +82,13 @@ pub struct DaemonConfig {
     pub direct_youtube_streams: bool,
     /// The label for this host when the UI runs on the same device (Android: "This phone").
     pub own_device_label: Option<String>,
+    /// Where downloads go until the user picks a music folder: created and saved when the setting is
+    /// empty (the Android app uses a folder in its own storage so a download works out of the box).
+    pub default_music_directory: Option<PathBuf>,
+    /// Replaces the desktop yt-dlp support host (Android's managed zipapp).
+    pub youtube_support_host: Option<Arc<dyn burrata_service::YouTubeSupportHost>>,
+    /// Android: move finished downloads from `default_music_directory` into shared storage.
+    pub storage_exporter: Option<Arc<dyn burrata_service::storage_export::StorageExporter>>,
     /// Let the owner switch the LAN listener on and off at runtime (`set_network_share`),
     /// as the Android app does. Off by default; `listen`/`allow_network` stay the static route.
     pub share_toggle: bool,
@@ -131,6 +138,9 @@ impl DaemonConfig {
             start_playback: true,
             direct_youtube_streams: false,
             own_device_label: None,
+            default_music_directory: None,
+            youtube_support_host: None,
+            storage_exporter: None,
             share_toggle: false,
             speakers: true,
             web_ui: None,
@@ -423,6 +433,18 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
     let downloads = burrata_service::download_ops::DownloadService::new(
         burrata_service::download_ops::DESTINATION_SERVER,
     );
+    if let Some(exporter) = &config.storage_exporter {
+        burrata_service::storage_export::set_host_exporter(exporter.clone());
+    }
+    if let (Some(exporter), Some(root)) =
+        (&config.storage_exporter, &config.default_music_directory)
+    {
+        downloads.add_hook(Arc::new(burrata_service::storage_export::ExportHook::new(
+            store.clone(),
+            exporter.clone(),
+            root.clone(),
+        )));
+    }
     let artists = Arc::new(ArtistService::new(store.clone())?);
     let autotagger = burrata_engine::autotag::AutoTagger::deferred(
         events.clone(),
@@ -634,9 +656,12 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         downloads,
         ui_bridge: None,
         discovery: Some(discovery),
-        youtube_support: Some(Arc::new(
-            burrata_service::youtube_host::ManagedYouTubeSupport::of(youtube_support.clone()),
-        )),
+        youtube_support: Some(match config.youtube_support_host.clone() {
+            Some(host) => host,
+            None => Arc::new(burrata_service::youtube_host::ManagedYouTubeSupport::of(
+                youtube_support.clone(),
+            )),
+        }),
         directory_browser: Some(directory_browser),
         analysis_jobs: Some(Arc::new(burrata_service::analysis_jobs::AnalysisJobs::new())),
         backups: Some(backup_service),
@@ -867,7 +892,25 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
     }
 
     // Restore only after every fallible startup step, under the host lease.
-    let settings = service.ctx.store.settings()?;
+    let mut settings = service.ctx.store.settings()?;
+    if let Some(default_dir) = &config.default_music_directory {
+        // Also repair a value saved by an earlier build: the unresolved spelling of the same folder.
+        let stored = settings.music_directory.trim();
+        if stored.is_empty() || std::path::Path::new(stored) == default_dir.as_path() {
+            std::fs::create_dir_all(default_dir)
+                .map_err(|e| format!("cannot create {}: {e}", default_dir.display()))?;
+            // The download code refuses a path that crosses a symlink (Android's /data/user/0 is one),
+            // so keep the resolved location.
+            let resolved = std::fs::canonicalize(default_dir)
+                .map_err(|e| format!("cannot resolve {}: {e}", default_dir.display()))?;
+            settings.music_directory = resolved.to_string_lossy().into_owned();
+            service
+                .ctx
+                .store
+                .save_settings(&settings)
+                .map_err(|e| e.to_string())?;
+        }
+    }
     burrata_providers::media::recover_download_publications(&service.ctx.store, &settings)?;
     burrata_providers::verification_staging::inventory_interrupted(
         &service.ctx.store,

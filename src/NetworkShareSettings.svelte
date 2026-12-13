@@ -2,8 +2,13 @@
   import { call } from "./lib/api";
   import { transport } from "./lib/transport";
   import { inAndroidApp } from "./lib/android-app";
+  import { requestBatteryExemptionIfNeeded } from "./lib/android-folder";
+  import PairedDevices from "./PairedDevices.svelte";
   import { PORT_CHOICES, plainHttpLine, shareStatusLine, type ShareStatus } from "./lib/network-share";
   import ShareQrView from "./ShareQrView.svelte";
+  import PartySection from "./PartySection.svelte";
+  import PartyPanel from "./PartyPanel.svelte";
+  import type { PartyHostState } from "./lib/party";
 
   /** Refresh period while the section is open (the certificate finishes preparing in the background). */
   let { intervalMs = 3000 }: { intervalMs?: number } = $props();
@@ -13,6 +18,7 @@
   let error = $state("");
   let confirming = $state(false);
   let pairing = $state(false);
+  let party = $state<PartyHostState | null>(null);
   /** The port choice in the Advanced dropdown: "auto", a listed port or "custom". */
   let choice = $state<string>("auto");
   let custom = $state(8787);
@@ -63,6 +69,7 @@
       const direct = inAndroidApp() ? (transport() as { callTool?: <T>(tool: string, args: Record<string, unknown>) => Promise<T> }).callTool : undefined;
       status = direct ? await direct.call(transport(), "set_network_share", args) as ShareStatus : await call<ShareStatus>("set_network_share", args);
       confirming = false;
+      if (enabled) requestBatteryExemptionIfNeeded();
       syncChoice(status);
     } catch (failure) {
       error = message(failure, "Could not change sharing.");
@@ -70,6 +77,19 @@
       await refresh();
     } finally {
       busy = false;
+    }
+  }
+
+  async function revoke(deviceId: string): Promise<void> {
+    busy = true;
+    error = "";
+    try {
+      await call("revoke_paired_device", { deviceId });
+    } catch (failure) {
+      error = message(failure, "Could not revoke the device.");
+    } finally {
+      busy = false;
+      await refresh();
     }
   }
 
@@ -92,26 +112,26 @@
 
 <section class="settings-group" aria-labelledby="network-share-title">
   <h2 id="network-share-title">Share on network</h2>
-  <p class="settings-group-hint">Lets devices on your home network or tailnet that you pair open Burrata in a browser and control this app.</p>
+  <p class="settings-group-hint">Pair other devices to open and control Burrata from your network.</p>
   <div class="setting-row">
     <label for="network-share-toggle">Share on network</label>
     <input type="checkbox" class="setting-switch" id="network-share-toggle" aria-label="Share on network" disabled={busy || status.offSavePending} checked={status.running} onchange={(event) => toggle(event.currentTarget.checked)} />
   </div>
   {#if status.running}
     <div class="setting-row">
-      <span>Pair another device</span>
+      <span>Pair a device</span>
       <button type="button" data-testid="pair-button" disabled={busy || !canPair} onclick={() => (pairing = true)}>Pair</button>
     </div>
     {#if line}<p class="settings-group-hint" role="status" data-testid="share-status-line">{line}</p>{/if}
+    <PartySection running={status.running} {busy} bind:party />
   {/if}
   {#if confirming}
     <div class="network-share-confirm" role="alertdialog" aria-labelledby="network-share-confirm-title">
       <h3 id="network-share-confirm-title">What sharing exposes</h3>
       <ul>
-        <li>This app starts a secure (HTTPS) web server, reachable only from your local network and tailnet.</li>
-        <li>Nothing can connect until you pair a device with a one-time code or QR. Guests you invite to a party can search and add to the queue within limits you set, nothing else.</li>
-        <li>Paired devices control this app's playback and queue and can read your library. They cannot manage or delete anything unless you separately allow remote management.</li>
-        <li>You can stop sharing any time here or from the indicator in the top bar. Sharing stops when the app closes and returns when you reopen it.</li>
+        <li>Devices on your network can connect only after you pair them with a code or QR.</li>
+        <li>Paired devices can control playback and the queue and see your library. They cannot change or delete anything.</li>
+        <li>Stop sharing here at any time. It also stops when the app closes.</li>
       </ul>
       <button type="button" onclick={() => void apply(true, true)} disabled={busy}>Start sharing</button>
       <button type="button" onclick={() => (confirming = false)}>Cancel</button>
@@ -125,7 +145,6 @@
     <p class="settings-error" role="alert">Could not start: {status.error}</p>
   {/if}
   {#if status.running && status.error && !error && status.error !== status.plainHttp?.error}<p class="settings-error" role="alert" data-testid="share-warning">{status.error}</p>{/if}
-  {#if plainLine}<p class="settings-error" role="alert" data-testid="plain-http-problem">{plainLine}</p>{/if}
   <details class="network-share-advanced" data-testid="share-advanced">
     <summary>Advanced</summary>
     <div class="setting-row">
@@ -140,6 +159,7 @@
         <button type="button" disabled={busy || !(custom >= 1024 && custom <= 65535)} onclick={() => choosePort(String(custom))}>Use</button>
       {/if}
     </div>
+    {#if plainLine}<p class="settings-error" role="alert" data-testid="plain-http-problem">{plainLine}</p>{/if}
     {#if status.running}
       <dl class="network-share-details">
         <dt>Address</dt><dd>{status.url ?? "-"}</dd>
@@ -147,6 +167,8 @@
         <dt>Status</dt><dd data-testid="share-status-detail">{status.tls?.message ?? "Running"}</dd>
       </dl>
     {/if}
+    {#if status.clients?.length}<PairedDevices clients={status.clients} {busy} onRevoke={revoke} />{/if}
+    {#if party?.active}<PartyPanel {party} onchange={(next) => (party = next)} />{/if}
   </details>
 </section>
 {#if pairing}<ShareQrView role="owner" onclose={() => (pairing = false)} />{/if}

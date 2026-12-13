@@ -37,6 +37,14 @@ function render(props: Record<string, unknown> = {}) {
 }
 
 describe("TrackList", () => {
+  it("marks a saved radio song without a confirmed catalog recording as needing a source", async () => {
+    const radio = { ...tracks[0], id: "radio_song:x", provider: "radio_song", provenance: { catalog: { verified: false } } } as Track;
+    const verified = { ...tracks[0], id: "radio_song:y", provider: "radio_song", provenance: { catalog: { verified: true } } } as Track;
+    const target = render({ tracks: [radio, verified] });
+    await tick();
+    expect(target.querySelectorAll(".needs-source")).toHaveLength(1);
+    expect(target.querySelector(".needs-source")?.textContent).toBe("Needs a source");
+  });
   it("labels scheduled YouTube uploads and disables their row play controls", async () => {
     const onPlay = vi.fn();
     const target = render({

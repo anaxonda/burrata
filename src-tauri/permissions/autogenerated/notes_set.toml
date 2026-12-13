@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-notes-set"
+description = "Enables the notes_set command without any pre-configured scope."
+commands.allow = ["notes_set"]
+
+[[permission]]
+identifier = "deny-notes-set"
+description = "Denies the notes_set command without any pre-configured scope."
+commands.deny = ["notes_set"]
