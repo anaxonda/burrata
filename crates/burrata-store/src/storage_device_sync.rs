@@ -874,8 +874,22 @@ impl Store {
     /// Merge remote ops (last writer wins), then write the winners into the
     /// live tables. Ops that fail validation are counted as rejected.
     pub fn sync_apply(&self, ops: &[SyncOp], categories: &[String]) -> Result<ApplyOutcome> {
+        self.sync_apply_with(ops, categories, true)
+    }
+
+    /// `collect` folds local edits into the change log first. A session that pages through a large
+    /// library collects once, on its first batch: diffing the whole library for every 500 records
+    /// made a first sync O(library x batches).
+    pub fn sync_apply_with(
+        &self,
+        ops: &[SyncOp],
+        categories: &[String],
+        collect: bool,
+    ) -> Result<ApplyOutcome> {
         // Fold in local edits first so they take part in the merge.
-        self.sync_collect()?;
+        if collect {
+            self.sync_collect()?;
+        }
         let mut outcome = ApplyOutcome::default();
         let mut touched: Vec<(String, String)> = Vec::new();
         {
@@ -1135,35 +1149,43 @@ fn ops_for_in(
     let mut stmt = conn
         .prepare("SELECT kind,key,hlc,origin,deleted,payload FROM sync_records WHERE hlc>?1 ORDER BY hlc")
         .map_err(err)?;
+    // Rows the peer already has are skipped before their payload is parsed: a first sync pages through
+    // the whole log, so every batch walks past everything sent before.
     let rows = stmt
         .query_map([floor], |r| {
-            Ok(SyncOp {
-                kind: r.get(0)?,
-                key: r.get(1)?,
-                hlc: r.get(2)?,
-                origin: r.get(3)?,
-                deleted: r.get::<_, i64>(4)? != 0,
-                payload: serde_json::from_str(&r.get::<_, String>(5)?).unwrap_or(Value::Null),
-            })
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, i64>(4)? != 0,
+                r.get::<_, String>(5)?,
+            ))
         })
         .map_err(err)?;
     let mut ops = Vec::new();
     let mut bytes = 0usize;
     for row in rows {
-        let op = row.map_err(err)?;
-        if peer_vv.get(&op.origin).is_some_and(|seen| *seen >= op.hlc)
-            || !kind_allowed(&op.kind, categories)
+        let (kind, key, hlc, origin, deleted, payload) = row.map_err(err)?;
+        if peer_vv.get(&origin).is_some_and(|seen| *seen >= hlc) || !kind_allowed(&kind, categories)
         {
             continue;
         }
-        let size = op.payload.to_string().len() + op.key.len() + 128;
+        let size = payload.len() + key.len() + 128;
         if limit
             .is_some_and(|l| ops.len() >= l || (!ops.is_empty() && bytes + size > MAX_BATCH_BYTES))
         {
             return Ok((ops, true));
         }
         bytes += size;
-        ops.push(op);
+        ops.push(SyncOp {
+            kind,
+            key,
+            hlc,
+            origin,
+            deleted,
+            payload: serde_json::from_str(&payload).unwrap_or(Value::Null),
+        });
     }
     Ok((ops, false))
 }

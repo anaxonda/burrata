@@ -306,6 +306,9 @@
     scrollTop = Math.max(0, scrollElement.scrollTop - toolbarHeight);
     viewportHeight = Math.max(1, (scrollElement.clientHeight || 560) - toolbarHeight);
   }
+  // On a phone the whole row is one play target: the artist and album names are plain text (Open artist and
+  // Go to album live in the row's actions menu), so a tap beside the title can never open another page.
+  const phoneRows = $derived(isPhone() && Boolean(onPlay));
   function handleRowClick(node: HTMLOListElement) {
     const onClick = (event: MouseEvent) => {
       const target = event.target as Element;
@@ -314,7 +317,9 @@
       if (!row || !node.contains(row)) return;
       const index = Number(row.dataset.trackIndex);
       const track = tracks[index];
-      if (track && Number.isInteger(index)) onRowSelect?.(track, event, index);
+      if (!track || !Number.isInteger(index)) return;
+      if (phoneRows && !showSelection && !(showUpcomingAvailability && isUpcomingYouTubeUpload(track))) { onPlay?.(track, tracks, index); return; }
+      onRowSelect?.(track, event, index);
     };
     node.addEventListener("click", onClick);
     return { destroy: () => node.removeEventListener("click", onClick) };
@@ -509,7 +514,7 @@
             <span class="classical-movement">{classicalRow.movement}</span>
             {#if performerCredits.length}<span aria-hidden="true">{" · "}</span>{@render creditLinks(performerCredits)}
             {:else if classicalRow.performers.length}<span aria-hidden="true">{" · "}</span>{#each classicalRow.performers as performer, performerIndex (performer)}{@const name = displayLinkedCredit?.(performer) ?? performer}{#if performerIndex > 0}<span aria-hidden="true">{", "}</span>{/if}{#if onArtist || openCreditArtist}<button class="artist-link" aria-label={`Find recordings by ${performer}`} title={performer} onclick={() => openPerformer(track, performer)}>{name}</button>{:else}<span title={performer}>{name}</span>{/if}{/each}{/if}
-            {#if albumName}<span class="album">{" · "}{#if onAlbum}<button class="album-link" aria-label={`Open album ${albumName}`} aria-busy={albumLookupPending?.(track.id) ?? false} onclick={(event) => { if (albumLookupPending?.(track.id)) return; event.currentTarget.focus({ preventScroll: true }); onAlbum?.(track); }}>{#if albumLookupPending?.(track.id)}Finding album…{:else}{albumName}{/if}</button>{:else}{albumName}{/if}{#if noteSets.get(noteKey(track, notePosition(track)))?.album}<NoteMark kind="album" {track} playlistId={notesPlaylistId} position={notePosition(track)} />{/if}</span>{/if}
+            {#if albumName}<span class="album">{" · "}{#if onAlbum && !phoneRows}<button class="album-link" aria-label={`Open album ${albumName}`} aria-busy={albumLookupPending?.(track.id) ?? false} onclick={(event) => { if (albumLookupPending?.(track.id)) return; event.currentTarget.focus({ preventScroll: true }); onAlbum?.(track); }}>{#if albumLookupPending?.(track.id)}Finding album…{:else}{albumName}{/if}</button>{:else}{albumName}{/if}{#if noteSets.get(noteKey(track, notePosition(track)))?.album}<NoteMark kind="album" {track} playlistId={notesPlaylistId} position={notePosition(track)} />{/if}</span>{/if}
             {#if availabilityLabel}<span class="local-asset-status" class:local-asset-missing={availabilityLabel === "Not available"}>{availabilityLabel}</span>{/if}
             {#if rowMeta}<span>{" · "}{rowMeta}</span>{/if}
           </div>
@@ -520,8 +525,8 @@
           {#if classical?.movement && classical.workTitle}<span>{classical.workTitle} · </span>{/if}
           {#if classical?.credits.length}
             {@render creditLinks(classical.credits)}
-          {:else if artistName}{@const shownArtist = shortArtistCredit(artistName)}{#if onArtist}<button class="artist-link" aria-label={`Find recordings by ${artistName}`} title={featuredArtist ? "Featured artist from the video title" : shownArtist.truncated ? shownArtist.full : undefined} onclick={() => onArtist?.(track)}>{shownArtist.text}</button>{:else}<span title={featuredArtist ? "Featured artist from the video title" : shownArtist.truncated ? shownArtist.full : undefined}>{shownArtist.text}</span>{/if}{#if noteSets.get(noteKey(track, notePosition(track)))?.artist}<NoteMark kind="artist" {track} playlistId={notesPlaylistId} position={notePosition(track)} />{/if}{/if}
-          {#if albumName}<span class="album">{artistName || classical?.credits.length ? " · " : ""}{#if onAlbum}<button class="album-link" aria-label={`Open album ${albumName}`} aria-busy={albumLookupPending?.(track.id) ?? false} onclick={(event) => { if (albumLookupPending?.(track.id)) return; event.currentTarget.focus({ preventScroll: true }); onAlbum?.(track); }}>{#if albumLookupPending?.(track.id)}Finding album…{:else}{albumName}{/if}</button>{:else}{albumName}{/if}{#if noteSets.get(noteKey(track, notePosition(track)))?.album}<NoteMark kind="album" {track} playlistId={notesPlaylistId} position={notePosition(track)} />{/if}</span>{/if}
+          {:else if artistName}{@const shownArtist = shortArtistCredit(artistName)}{#if onArtist && !phoneRows}<button class="artist-link" aria-label={`Find recordings by ${artistName}`} title={featuredArtist ? "Featured artist from the video title" : shownArtist.truncated ? shownArtist.full : undefined} onclick={() => onArtist?.(track)}>{shownArtist.text}</button>{:else}<span title={featuredArtist ? "Featured artist from the video title" : shownArtist.truncated ? shownArtist.full : undefined}>{shownArtist.text}</span>{/if}{#if noteSets.get(noteKey(track, notePosition(track)))?.artist}<NoteMark kind="artist" {track} playlistId={notesPlaylistId} position={notePosition(track)} />{/if}{/if}
+          {#if albumName}<span class="album">{artistName || classical?.credits.length ? " · " : ""}{#if onAlbum && !phoneRows}<button class="album-link" aria-label={`Open album ${albumName}`} aria-busy={albumLookupPending?.(track.id) ?? false} onclick={(event) => { if (albumLookupPending?.(track.id)) return; event.currentTarget.focus({ preventScroll: true }); onAlbum?.(track); }}>{#if albumLookupPending?.(track.id)}Finding album…{:else}{albumName}{/if}</button>{:else}{albumName}{/if}{#if noteSets.get(noteKey(track, notePosition(track)))?.album}<NoteMark kind="album" {track} playlistId={notesPlaylistId} position={notePosition(track)} />{/if}</span>{/if}
           {#if availabilityLabel}<span class="local-asset-status" class:local-asset-missing={availabilityLabel === "Not available"}>{availabilityLabel}</span>{/if}
           {#if rowMeta}<span>{artistName || albumName ? " · " : ""}{rowMeta}</span>{/if}
           {#if upcomingYoutube}<span>{artistName || albumName || rowMeta ? " · " : ""}Upcoming on YouTube</span>{/if}
