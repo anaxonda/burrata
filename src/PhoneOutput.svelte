@@ -23,7 +23,7 @@
   </svg>
 </button>
 {#if open}
-  <dialog class="phone-actions" use:modalDialog={() => open = false} aria-label="Play on">
+  <dialog class="phone-actions" use:modalDialog={{ onCancel: () => open = false, outside: true }} aria-label="Play on">
     <h2>Play on</h2>
     {#if output}
       {#if !output.speakers?.available}<p>{device}</p>{/if}

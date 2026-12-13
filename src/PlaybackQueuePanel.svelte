@@ -459,7 +459,7 @@
     {/if}
   {/snippet}
   {#if phone && queueToolsOpen}
-    <dialog class="phone-actions" aria-label="Queue actions and filters" use:modalDialog={() => queueToolsOpen = false}>
+    <dialog class="phone-actions" aria-label="Queue actions and filters" use:modalDialog={{ onCancel: () => queueToolsOpen = false, outside: true }}>
       <h2>Queue</h2>
       <TrackDownloadFilter bind:value={downloadAvailability} />
       <button disabled={!tracks.length || movingRows} onclick={() => { selecting = true; queueToolsOpen = false; }}>Select</button>

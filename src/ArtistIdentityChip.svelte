@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { dismissDetails } from "./lib/dismiss-details";
+  import { dismissDetails } from "./lib/dismiss";
 
   let { label, href, action, onAction, onClear, disabled = false }: {
     label: string;

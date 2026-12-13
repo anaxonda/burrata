@@ -2008,7 +2008,7 @@ describe("saved library navigation", () => {
     expect(savedScope).toContain("2 saved tracks");
     expect(savedScope).not.toContain("2 of 2 catalog tracks saved");
     expect(document.body.textContent).toContain("Download album");
-    expect(document.body.textContent).toContain("Play album");
+    expect(document.querySelector(".collection-play")?.getAttribute("title")).toBe("Play album");
 
     document.querySelector<HTMLElement>("[aria-label=\"More album actions for Borrowed Light\"]")!.click();
     [...document.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent?.trim() === "Analyze album loudness")!.click(); await settle(); await settle();
@@ -3913,7 +3913,7 @@ describe("saved recording navigation", () => {
     await settle();
     mocks.call.mockClear();
 
-    const play = document.querySelector<HTMLButtonElement>('[aria-label="Play all 205 saved tracks in playlist order, ignoring filters"]')!;
+    const play = document.querySelector<HTMLButtonElement>('[title="Play all 205 saved tracks in playlist order, ignoring filters"]')!;
     expect(play.disabled).toBe(false);
     play.click();
     await settle();
@@ -3951,7 +3951,7 @@ describe("saved recording navigation", () => {
     await settle();
     collectionCard().click();
     await settle();
-    const play = document.querySelector<HTMLButtonElement>('[aria-label="Play all 131 saved tracks in playlist order, ignoring filters"]')!;
+    const play = document.querySelector<HTMLButtonElement>('[title="Play all 131 saved tracks in playlist order, ignoring filters"]')!;
     play.click();
     await settle();
     expect(play.disabled).toBe(true);
@@ -3977,7 +3977,7 @@ describe("saved recording navigation", () => {
     await settle();
     collectionCard().click();
     await settle();
-    document.querySelector<HTMLButtonElement>('[aria-label="Play all 131 saved tracks in playlist order, ignoring filters"]')!.click();
+    document.querySelector<HTMLButtonElement>('[title="Play all 131 saved tracks in playlist order, ignoring filters"]')!.click();
     await settle();
     eventHandlers.get("automation-ui-navigation")!({ event: "automation-ui-navigation", id: 1, payload: { requestId: "playlist-play-failure-away", target: { kind: "view", view: "library" } } });
     await settle();
@@ -3994,7 +3994,7 @@ describe("saved recording navigation", () => {
     await settle();
     collectionCard("Empty Collection").click();
     await settle();
-    expect(document.querySelector<HTMLButtonElement>('[aria-label="Play all 0 saved tracks in playlist order, ignoring filters"]')?.disabled).toBe(true);
+    expect(document.querySelector<HTMLButtonElement>('[title="Play all 0 saved tracks in playlist order, ignoring filters"]')?.disabled).toBe(true);
     document.querySelector<HTMLButtonElement>('[aria-label="More actions for Empty Collection"]')!.click();
     await settle();
     const playlistMenu = document.querySelector<HTMLDialogElement>('dialog.playlist-menu[aria-label="Actions for playlist Empty Collection"]')!;

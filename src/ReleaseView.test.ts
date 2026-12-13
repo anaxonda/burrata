@@ -90,8 +90,8 @@ describe("ReleaseView", () => {
   it("plays and queues the album, with track playback using the displayed list and index", async () => {
     const onPlay = vi.fn(); const onQueue = vi.fn();
     const target = render({ onPlay, onQueue });
-    target.querySelector<HTMLButtonElement>(".hero-actions .primary")!.click();
-    target.querySelector<HTMLButtonElement>(".hero-actions button:not(.primary)")!.click(); await settle();
+    target.querySelector<HTMLButtonElement>('[aria-label^="Play "].collection-play')!.click();
+    target.querySelector<HTMLButtonElement>(".hero-actions button:not(.primary):not(.collection-shuffle)")!.click(); await settle();
     expect(onPlay).toHaveBeenCalledWith(tracks[1], [tracks[1], tracks[0]], 0);
     expect(onQueue).toHaveBeenCalledWith([tracks[1], tracks[0]], "append");
     target.querySelector<HTMLButtonElement>('[aria-label="Play Zulu"]')!.click();
@@ -132,7 +132,7 @@ describe("ReleaseView", () => {
     const menu = target.querySelector<HTMLDetailsElement>(".download-menu")!;
     menu.querySelector("summary")!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
     expect(target.querySelector('[aria-label^="Search album"]')).toBeNull();
-    target.querySelector<HTMLButtonElement>('[type="button"]')!.click(); await settle();
+    target.querySelector<HTMLButtonElement>(".download-album-action")!.click(); await settle();
     expect(onDownloadAlbum).toHaveBeenCalledOnce();
     expect(target.querySelector('[role="status"]')?.textContent).toContain("Album download failed: music folder is unavailable");
   });

@@ -1,5 +1,6 @@
 <script lang="ts">
   import { isPhone } from "./lib/phone.svelte";
+  import CollectionActions from "./CollectionActions.svelte";
   import { autoPage, roundRobinPages, type PageSource } from "./lib/auto-page";
   import { createOwnershipVisibility } from "./lib/ownership-visibility.svelte";
   import { releaseRecordingIdentities } from "./lib/local-ownership";
@@ -36,7 +37,7 @@
   import { linkedAlbumEditionProofs, sharedAlbumArtwork, splitAlbumEdition } from "./lib/shared-discography";
   import { artistDisplayName, DISPLAY_LINKED_ARTIST_CREDIT } from "./lib/artist-display-name";
   import ProviderLogo from "./ProviderLogo.svelte";
-  import { dismissDetails } from "./lib/dismiss-details";
+  import { dismissDetails } from "./lib/dismiss";
 
   import { musicBrainzCover, trackArtworkSources } from "./lib/catalog-artwork";
   import { artistCatalogKey, artistCatalogUrl, linkedCatalogArtist } from "./lib/artist-catalog";
@@ -2145,6 +2146,10 @@
         {#if selectedArtist?.artist.provider !== "discogs" && selectedArtist?.disambiguation}<p class="muted">{selectedArtist.disambiguation}</p>{/if}
       {/snippet}
       {#snippet actions()}
+        {#if !bandcampLabel && onPlayTrack}
+          {@const disabled = busy || loadingArtistPlayback || (!artistPlayback.length && (section === "local" || Boolean(tracks)))}
+          <CollectionActions name={display.name || "artist"} {disabled} onPlay={() => void playArtist(false)} onShuffle={() => void playArtist(true)} />
+        {/if}
         {#if selectedArtist?.name}
           {#if !bandcampLabel && (selectedArtist.artist.provider !== "bandcamp" || profile)}
             <SaveArtistButton name={selectedArtist.name} provider={selectedArtist.artist.provider} providerId={selectedArtist.artist.id} sourceUrl={selectedArtist.sourceUrl} artworkUrl={shownProfile?.imageUrl} />
@@ -2214,13 +2219,6 @@
         {/if}
       {/snippet}
     </ArtistBanner>
-    {#if !bandcampLabel && onPlayTrack}
-      {@const disabled = busy || loadingArtistPlayback || (!artistPlayback.length && (section === "local" || Boolean(tracks)))}
-      <div class="phone-sticky-actions" role="group" aria-label="Play artist">
-        <button type="button" class="primary" {disabled} onclick={() => void playArtist(false)}>Play</button>
-        <button type="button" {disabled} onclick={() => void playArtist(true)}>Shuffle</button>
-      </div>
-    {/if}
     <nav class="tabs section-switcher sticky-toolbar" aria-label="Artist sections">
       {#each [["overview", "Overview"], ["releases", "Discography"], ["tracks", "Tracks"], ["collaborations", "Collaborations"], ["local", "In library"], ["history", "History"]] as item}
         {#if !bandcampLabel || item[0] === "releases"}
@@ -2594,7 +2592,6 @@
   /* .artist-page is the scroller and has 1.25rem padding; a sticky bar at top:0 would
      leave that strip open, so scrolled rows showed above it. Stick to the edge instead
      and fill the strip with the bar's own background. */
-  .phone-sticky-actions { display: none; }
   .tabs.sticky-toolbar { z-index:5; flex-wrap:nowrap; overflow:auto hidden; top:-1.25rem; margin-top:-1rem; padding-top:calc(1.25rem + .4rem); }
   .tabs.sticky-toolbar button { flex:none; white-space:nowrap; }
   /* The banner isolates its children, so lift the banner while its menu is open. */
