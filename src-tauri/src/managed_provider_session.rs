@@ -633,7 +633,7 @@ impl ManagedProviderSession {
         let session_id = self.state.lock().ok()?.persisted.session_id.clone();
         let cached = self.native_youtube_session.lock().ok()?.clone();
         let json = match cached {
-            Some(secret) => secret.0,
+            Some(secret) => secret.0.clone(),
             None => crate::subsonic::os_keyring_entry(
                 NATIVE_KEYRING_SERVICE,
                 &format!("youtube:{session_id}"),
@@ -660,7 +660,7 @@ impl ManagedProviderSession {
         let session_id = self.state.lock().ok()?.persisted.session_id.clone();
         let cached = self.native_cookie_header.lock().ok()?.clone();
         let cookie = match cached {
-            Some(secret) => secret.0,
+            Some(secret) => secret.0.clone(),
             None => crate::subsonic::os_keyring_entry(
                 NATIVE_KEYRING_SERVICE,
                 &format!("spotify:{session_id}"),
