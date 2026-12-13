@@ -14269,7 +14269,8 @@ describe("narrow phone navigation", () => {
     document.querySelector<HTMLButtonElement>("footer.player .now-playing-open")!.click();
     await settle();
     mocks.call.mockClear();
-    const stationLink = document.querySelector<HTMLButtonElement>(".phone-recording-links .station-link")!;
+    const stationLink = document.querySelector<HTMLButtonElement>(".player-live-pill .station-link")!;
+    expect(document.querySelectorAll("footer.player .station-link")).toHaveLength(1);
     expect(stationLink.textContent).toBe("Main Mix");
     stationLink.click();
     await settle();
