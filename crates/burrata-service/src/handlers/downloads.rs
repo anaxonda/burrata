@@ -48,13 +48,17 @@ pub(super) fn call<'a>(
                     || a.get("trackId").and_then(Value::as_str).is_some();
                 if names_track {
                     let track = track_arg(&ctx.store, &a)?;
-                    let candidates = burrata_providers::acquisition::find_candidates(
-                        &track,
-                        &providers,
-                        &ctx.store.settings().map_err(CommandError::failed)?,
-                    )
-                    .await
-                    .map_err(CommandError::failed)?;
+                    // The manager searches Soulseek through the configured slskd connection; the free
+                    // function knows only the web providers.
+                    let candidates = ctx
+                        .acquisition
+                        .find_candidates(
+                            &track,
+                            &providers,
+                            &ctx.store.settings().map_err(CommandError::failed)?,
+                        )
+                        .await
+                        .map_err(CommandError::failed)?;
                     json!({"items":candidates})
                 } else {
                     let mut tracks = ctx
