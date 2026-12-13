@@ -1615,9 +1615,22 @@ impl DeviceSyncService {
         fingerprint: Option<&str>,
     ) -> Result<Value, String> {
         let code = burrata_remote::pairing::normalize_code(code)?;
-        let fingerprint = fingerprint
+        let mut fingerprint = fingerprint
             .map(burrata_remote::Fingerprint::parse)
             .transpose()?;
+        // A typed number alone is enough: the device showing it answers a search
+        // of the local network with its address and the certificate to pin.
+        let mut found = Vec::new();
+        if addresses.is_empty() {
+            let host = burrata_remote::discover::find(code.clone()).await?;
+            fingerprint = Some(host.fingerprint);
+            found.push(host.address);
+        }
+        let addresses = if found.is_empty() {
+            addresses
+        } else {
+            &found[..]
+        };
         let mut last = "Enter the other device's address.".to_owned();
         for address in addresses {
             let address = burrata_remote::pairing::normalize_address(address)?;

@@ -1,6 +1,7 @@
 <script lang="ts">
   import { call } from "./lib/api";
   import type { PairingPayload, RemoteStatus } from "./lib/remote-server";
+  import PairCodeField from "./PairCodeField.svelte";
 
   let { reload = () => location.reload() }: { reload?: () => void } = $props();
 
@@ -91,6 +92,23 @@
     }
   }
 
+  /** The typed number: find the Burrata showing it on this network, pin its certificate, pair. */
+  async function pairByNumber(code: string): Promise<void> {
+    busy = true;
+    error = "";
+    notice = "";
+    try {
+      const found = await call<{ addresses: string[]; fingerprint: string }>("remote_discover", { code });
+      status = await call<RemoteStatus>("remote_pair", { addresses: found.addresses, code, fingerprint: found.fingerprint });
+      notice = "Paired. Choose “Use this server” to open its library.";
+      clearForm();
+    } catch (failure) {
+      error = message(failure, "Pairing failed.");
+    } finally {
+      busy = false;
+    }
+  }
+
   async function useServer(enabled: boolean): Promise<void> {
     busy = true;
     error = "";
@@ -142,6 +160,12 @@
     </div>
   {/if}
 
+  <div class="remote-server-form">
+    <PairCodeField {busy} onComplete={pairByNumber} hint="On the other Burrata open Settings, Share on network, Pair, and type the number it shows. It pairs when the last digit is in." />
+  </div>
+
+  <details class="remote-server-advanced" data-testid="remote-advanced">
+    <summary>Advanced</summary>
   <form
     class="remote-server-form"
     onsubmit={(event) => {
@@ -160,7 +184,7 @@
         oninput={() => { payload = null; fingerprint = ""; }}
       ></textarea>
     </label>
-    <p class="settings-group-hint">Scan the QR code, or paste its link, or type the number. On the desktop, open Share on network, Pair; on a server run <code>burrata-daemon pair</code>.</p>
+    <p class="settings-group-hint">Paste the link or address when the other Burrata is not on this network (or on a server run <code>burrata-daemon pair</code>).</p>
     {#if !payload || payload.addresses.length === 0}
       <label>
         Server address (only if you pasted just a code)
@@ -187,6 +211,7 @@
       {/if}
     </div>
   </form>
+  </details>
   {#if error}<p role="alert" class="settings-error">{error}</p>{/if}
   {#if notice}<p role="status" class="settings-group-hint">{notice}</p>{/if}
 </section>
@@ -195,6 +220,7 @@
   .remote-server-form { display:grid; gap:8px; max-width:560px; }
   .remote-server-form label { display:grid; gap:4px; font-size:13px; }
   .remote-server-form textarea, .remote-server-form input { font:inherit; width:100%; box-sizing:border-box; }
+  .remote-server-advanced { margin-top: 10px; }
   .remote-server-actions { display:flex; gap:8px; flex-wrap:wrap; }
   .remote-server-card, .remote-server-confirm { display:grid; gap:4px; margin:8px 0; }
   code { overflow-wrap:anywhere; }

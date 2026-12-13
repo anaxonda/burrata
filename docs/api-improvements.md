@@ -141,3 +141,8 @@ Format: `- [area] problem → proposed fix (found by, date)`
 - [notes] No batched marker read for `work` / `work_recording` notes: the Composers page pages `list_notes` by kind instead of one `notes_markers`-style call per recording.
 - [artist] `list_artist_local_assets_page` now has `scope: library` (every library track credited to the artist, `provider` source filter); it is a name-based scan over `list_tracks_page` candidates (25 pages per name cap), a proper artist filter inside the track-page SQL would be cheaper.
 - [playback] The startup deadline is absolute across engine and providers, so an accepted exact search candidate cannot be given an "extension"; the fix reserves a fair fallback window instead (own-source attempt and retry leave search plus one extraction).
+- [pairing] Typed-number pairing needs a LAN search: `burrata_remote::discover` (host responder + client). The desktop
+  exposes it as the Tauri-only `remote_discover` (like the other `remote_*` client commands) and the shared
+  `pairPeer` action discovers the host itself when no address is given. Android has its own bridge
+  (`discoverHost`, `scanQr`). There is no registry tool to discover a pairing host from the CLI or MCP; add one if a
+  headless client ever needs it.

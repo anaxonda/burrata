@@ -81,6 +81,11 @@ class MainActivity : TauriActivity() {
     webView?.evaluateJavascript("(function(){if(typeof window.__burrataFolderPicked==='function')window.__burrataFolderPicked($quoted);})()", null)
   }
 
+  private fun deliverQr(text: String, error: String) {
+    val result = org.json.JSONObject().put("text", text).put("error", error)
+    webView?.evaluateJavascript("(function(){if(typeof window.__burrataQrScanned==='function')window.__burrataQrScanned($result);})()", null)
+  }
+
   // Remote client mode: the WebView shows another Burrata server's own UI. The certificate is
   // pinned (self-signed servers); a normally trusted certificate never reaches the pin check.
   private var localUrl: String? = null
@@ -182,6 +187,38 @@ class MainActivity : TauriActivity() {
       }
       return ""
     }
+    /** Search the local network for the device showing this number; the answer goes to window.__burrataHostFound. */
+    @android.webkit.JavascriptInterface
+    fun discoverHost(code: String) {
+      if (remoteOrigin != null) return
+      Thread {
+        val result = org.json.JSONObject()
+        try {
+          val found = PairDiscovery.find(code)
+          if (found == null) result.put("error", "No device on this network is showing that code. Check the number and that both are on the same network.")
+          else { result.put("address", found.address); result.put("fingerprint", found.fingerprint) }
+        } catch (e: Exception) { result.put("error", "Cannot search the network.") }
+        ui.post { webView?.evaluateJavascript("(function(){if(typeof window.__burrataHostFound==='function')window.__burrataHostFound($result);})()", null) }
+      }.start()
+    }
+
+    /** The camera scanner; the text of the QR code goes to window.__burrataQrScanned (empty text: cancelled). */
+    @android.webkit.JavascriptInterface
+    fun scanQr() {
+      if (remoteOrigin != null) return
+      ui.post {
+        try {
+          val options = com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions.Builder()
+            .setBarcodeFormats(com.google.mlkit.vision.barcode.common.Barcode.FORMAT_QR_CODE)
+            .build()
+          com.google.mlkit.vision.codescanner.GmsBarcodeScanning.getClient(this@MainActivity, options).startScan()
+            .addOnSuccessListener { barcode -> deliverQr(barcode.rawValue ?: "", "") }
+            .addOnCanceledListener { deliverQr("", "") }
+            .addOnFailureListener { deliverQr("", "The camera scanner is not available here. Type the number instead.") }
+        } catch (e: Exception) { deliverQr("", "The camera scanner is not available here. Type the number instead.") }
+      }
+    }
+
     @android.webkit.JavascriptInterface
     fun remoteInfo(): String = remoteOrigin ?: ""
     @android.webkit.JavascriptInterface
