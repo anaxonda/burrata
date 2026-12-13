@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-record-radio-song-playback"
+description = "Enables the record_radio_song_playback command without any pre-configured scope."
+commands.allow = ["record_radio_song_playback"]
+
+[[permission]]
+identifier = "deny-record-radio-song-playback"
+description = "Denies the record_radio_song_playback command without any pre-configured scope."
+commands.deny = ["record_radio_song_playback"]

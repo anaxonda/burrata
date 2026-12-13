@@ -8,12 +8,12 @@ Goal: each feature exists once in the shared crates (burrata-service handlers an
 | | Count |
 |---|---|
 | UI commands | 407 |
-| Reach a shared tool over HTTP | 287 (pass-through 242, adapted 45) |
-| Desktop command calls the shared service code | 77 of 287 |
-| Desktop command still has its own copy of the logic | 210 of 287 |
+| Reach a shared tool over HTTP | 291 (pass-through 246, adapted 45) |
+| Desktop command calls the shared service code | 100 of 291 |
+| Desktop command still has its own copy of the logic | 191 of 291 |
 | Browser-local or empty result | 13 |
 | Desktop-only by nature | 78 |
-| Open (no shared tool yet) | 29 |
+| Open (no shared tool yet) | 25 |
 <!-- one-path-summary:end -->
 
 The table above is generated: run `scripts/dev/one-path-summary.py` after editing rows (`--check` fails when it is stale); never edit the table by hand, and edit only your own rows. Two separate gaps remain and are tracked apart: (1) the open commands, and (2) commands that have a shared tool for HTTP but whose desktop command in src-tauri still holds its own copy of the logic. The script counts a desktop command as calling the shared code when its body contains `service_tool(` or `burrata_service::`; a command that reaches the service through another helper counts as its own copy until it is changed to call it directly. Adapted rows are the lossy reshaping to remove next (nine still reduce a track to its id; the vitest "does not add an adapter that reduces a track to its id" pins that list so it can only shrink).
@@ -111,7 +111,7 @@ The table above is generated: run `scripts/dev/one-path-summary.py` after editin
 | `dismiss_enrichment_suggestion` | shared tool | dismiss_enrichment_suggestion (exact) | pass-through |
 | `edit_radio_station_url` | shared tool | edit_radio_station_url (result unwrapped) | pass-through arguments, result unwrapped |
 | `enqueue_download` | shared tool | enqueue_download (result unwrapped) | pass-through arguments, result unwrapped |
-| `enrich_chapters` | open | desktop playback, capture and live recognition | no shared tool yet |
+| `enrich_chapters` | shared tool | enrich_chapters (exact) | pass-through |
 | `enrich_import_track` | shared tool | enrich_import_track (exact) | pass-through |
 | `enrich_search_result` | shared tool | enrich_search_result (adapted) | adapter reshapes arguments or result |
 | `enrich_youtube_track` | shared tool | enrich_youtube_track (exact) | pass-through |
@@ -234,7 +234,7 @@ The table above is generated: run `scripts/dev/one-path-summary.py` after editin
 | `list_library_albums_for_track` | shared tool | list_library_albums_for_track (exact) | pass-through |
 | `list_library_entities` | shared tool | ui_list_library_entities (exact) | pass-through |
 | `list_library_entity_tracks` | shared tool | list_library_entity_tracks (exact) | pass-through |
-| `list_local_album_matches` | open | local library and folder management (host paths) | no shared tool yet |
+| `list_local_album_matches` | shared tool | list_local_album_matches (exact) | pass-through |
 | `list_radio_playlist_targets` | shared tool | list_radio_playlist_targets (exact) | pass-through |
 | `list_release_owned_tracks` | shared tool | list_release_owned_tracks (exact) | pass-through |
 | `list_remote_playlist_bindings` | shared tool | list_remote_playlist_bindings (result unwrapped) | pass-through arguments, result unwrapped |
@@ -299,7 +299,7 @@ The table above is generated: run `scripts/dev/one-path-summary.py` after editin
 | `redownload_legacy_chapters` | open | desktop playback, capture and live recognition | no shared tool yet |
 | `refresh_remote_playlist_binding` | shared tool | refresh_remote_playlist (exact) | pass-through |
 | `register_browser_host` | desktop-only by nature | operating system integration | n/a |
-| `register_chapter_track` | open | desktop playback, capture and live recognition | no shared tool yet |
+| `register_chapter_track` | shared tool | register_chapter_track (exact) | pass-through |
 | `relocate_assets` | shared tool | relocate_assets (exact) | pass-through |
 | `remember_track_album_choice` | shared tool | remember_track_album_choice (adapted) | adapter reshapes arguments or result |
 | `remote_audio_control` | desktop-only by nature | desktop remote mode plumbing (a browser is already a remote client) | n/a |
@@ -383,7 +383,7 @@ The table above is generated: run `scripts/dev/one-path-summary.py` after editin
 | `set_favorites_playlist` | shared tool | set_favorites_playlist (exact) | pass-through |
 | `set_history_mirror_options` | shared tool | set_history_mirror_options (exact) | pass-through |
 | `set_import_playback_mode` | shared tool | set_import_playback_mode (exact) | pass-through |
-| `set_local_album_match` | open | local library and folder management (host paths) | no shared tool yet |
+| `set_local_album_match` | shared tool | set_local_album_match (exact) | pass-through |
 | `set_loudness_settings` | shared tool | set_loudness_settings (exact) | pass-through |
 | `set_network_share` | desktop-only by nature | destructive or local-only (the server refuses them from the network) | n/a |
 | `set_now_playing_fullscreen` | desktop-only by nature | operating system integration | n/a |

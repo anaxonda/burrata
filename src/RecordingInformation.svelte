@@ -11,9 +11,9 @@
   import type { RecordingInformationResult, RecordingCatalogInfo, RecordingReleaseInfo } from "./lib/recording-information";
   type ContextTarget = { track: Track; label: string; targetKind: "song" | "concert" | "set" };
   type ContextResponse = { requestId: string; identity: string; answer: string; model: string; provider: "openaiCompatible"; sources?: {title:string;url:string}[] };
-  let {track, loadRecording, onRelease, onArtist, compact = false, showSourceDetails = true, contextLookupConfigured = false, contextLookupRevision = 0, contextTargets, catalogEnrichment = false}: {
+  let {track, loadRecording, onRelease, onArtist, compact = false, showSourceDetails = true, contextLookupConfigured = false, contextLookupRevision = 0, contextTargets, catalogEnrichment = false, onChooseSource}: {
     track: Track; loadRecording: (track: Track) => Promise<RecordingInformationResult>;
-    onRelease?: (release: RecordingReleaseInfo, artist: ArtistRef | null) => void;
+    onRelease?: (release: RecordingReleaseInfo, artist: ArtistRef | null) => void; onChooseSource?: (track: Track) => void;
     onArtist?: (artist: ArtistRef) => void; compact?: boolean; showSourceDetails?: boolean; contextLookupConfigured?: boolean; contextLookupRevision?: number; contextTargets?: ContextTarget[]; catalogEnrichment?: boolean;
   } = $props();
   let result = $state<RecordingInformationResult | null>(null);
@@ -178,6 +178,7 @@
 </script>
 <section class="recording-information" class:compact aria-label="Recording catalog information">
   <h2>Song information</h2>
+  {#if track.provider === "radio_song" && (evidence.catalog as { verified?: boolean } | undefined)?.verified !== true}<p class="unconfirmed-match">Matched by name, not confirmed.{#if onChooseSource} <button type="button" onclick={() => onChooseSource?.(track)}>Choose a source</button>{/if}</p>{/if}
   {#if catalogEnrichment}<YoutubeEnrichment {track} />{/if}
   {#if contextLookupConfigured}<section class="context-lookup" aria-label="AI song and set context">
     {#each visibleContextTargets as target (trackTargetKey(target.track, target.targetKind))}

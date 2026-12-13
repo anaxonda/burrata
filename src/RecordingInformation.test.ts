@@ -247,3 +247,15 @@ it("shows safe guidance when AI access changes after rendering", async () => {
  expect(alert).toContain("Settings → Connections");
  expect(alert).not.toContain("private");
 });
+
+it("says the song was matched by name and offers Choose a source", async () => {
+    const onChooseSource = vi.fn();
+    const target = document.createElement("div"); document.body.append(target);
+    const track = { id: "radio_song:x", provider: "radio_song", title: "Bahar", artist: "islandman", provenance: {} } as never;
+    const view = mount(RecordingInformation, { target, props: { track, loadRecording: async () => ({ catalog: [], releases: [] }) as never, onChooseSource } });
+    await tick();
+    expect(target.textContent).toContain("Matched by name, not confirmed.");
+    target.querySelector<HTMLButtonElement>(".unconfirmed-match button")!.click();
+    expect(onChooseSource).toHaveBeenCalledOnce();
+    unmount(view);
+});
