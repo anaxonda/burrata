@@ -88,6 +88,8 @@ pub struct DaemonConfig {
     pub default_music_directory: Option<PathBuf>,
     /// Replaces the desktop yt-dlp support host (Android's managed zipapp).
     pub youtube_support_host: Option<Arc<dyn burrata_service::YouTubeSupportHost>>,
+    /// Replaces the stream-based slice reader that browser-player detection uses (tests).
+    pub source_slice_host: Option<Arc<dyn burrata_service::SourceSliceHost>>,
     /// Android: move finished downloads from `default_music_directory` into shared storage.
     pub storage_exporter: Option<Arc<dyn burrata_service::storage_export::StorageExporter>>,
     /// Let the owner switch the LAN listener on and off at runtime (`set_network_share`),
@@ -151,6 +153,7 @@ impl DaemonConfig {
             own_device_label: None,
             default_music_directory: None,
             youtube_support_host: None,
+            source_slice_host: None,
             storage_exporter: None,
             share_toggle: false,
             server_library: None,
@@ -728,7 +731,10 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         local_guard: None,
         server_library,
         library_backfill: None,
-        source_slices: Some(slice_host.clone()),
+        source_slices: Some(match config.source_slice_host.clone() {
+            Some(host) => host,
+            None => slice_host.clone(),
+        }),
         device_sync: Some(device_sync.clone()),
     };
     // Remote management enabled on the server (daemon.json `remoteManage` or
