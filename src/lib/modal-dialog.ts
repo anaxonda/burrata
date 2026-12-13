@@ -1,4 +1,6 @@
-type Options = { onCancel: () => void; /** Phone sheets: focus the sheet, not its first field, so no keyboard opens by itself. */ noAutofocus?: boolean };
+import { pushLayer } from "./back-stack";
+
+type Options = { onCancel: () => void; /** Close when the backdrop is clicked (menu-like dialogs; not for forms with unsaved input). */ outside?: boolean; /** Phone sheets: focus the sheet, not its first field, so no keyboard opens by itself. */ noAutofocus?: boolean };
 
 export function modalDialog(node: HTMLDialogElement, options: (() => void) | Options) {
   const onCancelRequest = typeof options === "function" ? options : options.onCancel;
@@ -8,13 +10,23 @@ export function modalDialog(node: HTMLDialogElement, options: (() => void) | Opt
     event.preventDefault();
     onCancelRequest();
   };
+  const outside = typeof options === "function" ? false : Boolean(options.outside);
+  const onBackdrop = (event: MouseEvent) => {
+    if (!outside || event.target !== node) return;
+    const box = node.getBoundingClientRect();
+    if (event.clientX < box.left || event.clientX > box.right || event.clientY < box.top || event.clientY > box.bottom) onCancelRequest();
+  };
   node.addEventListener("cancel", onCancel);
+  node.addEventListener("click", onBackdrop);
+  const releaseBack = pushLayer(onCancelRequest);
   if (typeof node.showModal === "function") node.showModal();
   else node.setAttribute("open", "");
   if (noAutofocus) { node.tabIndex = -1; node.focus(); }
   return {
     destroy() {
       node.removeEventListener("cancel", onCancel);
+      node.removeEventListener("click", onBackdrop);
+      releaseBack();
       if (node.open && typeof node.close === "function") node.close();
       if (restoreFocus?.isConnected) restoreFocus.focus();
     },

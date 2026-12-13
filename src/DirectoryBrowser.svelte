@@ -7,6 +7,7 @@
 </script>
 
 <script lang="ts">
+  import { dismissDetails } from "./lib/dismiss";
   import PhoneSheet from "./PhoneSheet.svelte";
   import { supports } from "./lib/api";
   import { isPhone } from "./lib/phone.svelte";
@@ -558,7 +559,7 @@
     <div class="directory-view-tools" aria-label="Directory track view options">
       <TrackDownloadFilter bind:value={downloadAvailability} />
       <input aria-label="Filter directory tracks" placeholder="Filter tracks by title, artist, album, or filename" bind:value={query} oninput={filterChanged} />
-      <details class="directory-duration-filters"><summary class="dropdown-trigger">Duration</summary><div class="dropdown-menu">
+      <details use:dismissDetails class="directory-duration-filters"><summary class="dropdown-trigger">Duration</summary><div class="dropdown-menu">
         <label>Minimum<input aria-label="Minimum directory track duration" placeholder="seconds or mm:ss" bind:value={durationMinimum} oninput={filterChanged} /></label>
         <label>Maximum<input aria-label="Maximum directory track duration" placeholder="seconds or mm:ss" bind:value={durationMaximum} oninput={filterChanged} /></label>
       </div></details>

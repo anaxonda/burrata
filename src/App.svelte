@@ -24,7 +24,7 @@
   import { browserCompanionStatus } from "./lib/browser-companion-status";
   import HeartIcon from "./HeartIcon.svelte";
   import LibrarySourcePicker from "./LibrarySourcePicker.svelte";
-  import { dismissDetails } from "./lib/dismiss-details";
+  import { dismissDetails } from "./lib/dismiss";
   import { createArtistSuggestionSearch, type ArtistSuggestionSource, type FederatedArtistSuggestion } from "./lib/federated-artist-suggestions";
   import { identityProviders, type ArtistCorroboration, type ArtistCorroborationSeed } from "./lib/artist-corroboration";
   import { ProviderReadCancellation } from "./lib/provider-read-cancellation";

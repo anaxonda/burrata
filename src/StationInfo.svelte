@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { getContext, onMount } from "svelte";
+  import { dismissDetails } from "./lib/dismiss";
+  import { getContext } from "svelte";
   import { SOURCE_OPENER, type SourceOpener } from "./lib/source-opening";
   import { call } from "./lib/api";
   import type { Track } from "./lib/types";
@@ -38,20 +39,6 @@
     event.preventDefault();
     void sourceOpener(track, url);
   }
-  onMount(() => {
-    const onPointerDown = (event: PointerEvent) => {
-      if (detailsElement?.open && event.target instanceof Node && !detailsElement.contains(event.target)) closeDisclosure(false);
-    };
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (detailsElement?.open && event.key === "Escape") { event.preventDefault(); closeDisclosure(true); }
-    };
-    document.addEventListener("pointerdown", onPointerDown, true);
-    document.addEventListener("keydown", onKeyDown);
-    return () => {
-      document.removeEventListener("pointerdown", onPointerDown, true);
-      document.removeEventListener("keydown", onKeyDown);
-    };
-  });
   function safeHttpUrl(value: unknown): string {
     if (typeof value !== "string" || !value.trim()) return "";
     try {
@@ -64,7 +51,7 @@
 </script>
 
 {#if stationName.trim()}
-  <details bind:this={detailsElement} class:compact class="station-info" ontoggle={onToggle}>
+  <details use:dismissDetails bind:this={detailsElement} class:compact class="station-info" ontoggle={onToggle}>
     <summary aria-label={`Station information for ${stationName}`} title={`Station information for ${stationName}`}>
       <span class="station-name">{stationName}</span><span class="station-info-icon" aria-hidden="true"><MenuIcon name="info" /></span>
     </summary>

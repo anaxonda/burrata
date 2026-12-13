@@ -24,6 +24,6 @@ it("explains source ordering and safe upgrades in keyboard-accessible disclosure
   expect(details[0].textContent).toContain("sources after Soulseek are held");
   window.dispatchEvent(new KeyboardEvent("keydown", {key:"Escape"}));
   expect(details[0].open).toBe(false);
-  details[1].open = true; document.body.click();
+  details[1].open = true; document.body.dispatchEvent(new Event("pointerdown", { bubbles: true }));
   expect(details[1].open).toBe(false);
 });

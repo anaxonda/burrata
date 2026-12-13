@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { dismissWhile } from "./lib/dismiss";
   import { call, capabilities } from "./lib/api";
   import type { PairingPayload, RemoteStatus } from "./lib/remote-server";
   import { linkCall, downloadLink, preferredDestination, rememberDestination } from "./lib/download-link.svelte";
@@ -414,7 +415,7 @@
             <span class="devices-status" data-testid="device-status">{row.status}</span>
             {#if row.peer?.lastError && row.peer.state !== "stopped"}<span class="settings-error">{row.peer.lastError}</span>{/if}
           </div>
-          <div class="devices-menu">
+          <div class="devices-menu" use:dismissWhile={{ open: menu === row.key, onDismiss: () => { if (menu === row.key) menu = null; } }}>
             <button type="button" aria-label={`More for ${row.name}`} aria-haspopup="true" aria-expanded={menu === row.key} onclick={() => (menu = menu === row.key ? null : row.key)}>⋯</button>
             {#if menu === row.key}
               <div class="devices-menu-list" role="group" aria-label={`Actions for ${row.name}`}>

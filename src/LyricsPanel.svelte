@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { dismissDetails } from "./lib/dismiss-details";
+  import { dismissDetails } from "./lib/dismiss";
   import { tick, untrack, onDestroy } from "svelte";
   import { sortLyricCandidates, lyricRuntime, lyricDurationDifference, type LyricResultSort } from "./lib/lyric-candidates";
   import LanguagePicker from "./LanguagePicker.svelte";
