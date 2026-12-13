@@ -8,12 +8,14 @@ Goal: each feature exists once in the shared crates (burrata-service handlers an
 | | Count |
 |---|---|
 | UI commands | 407 |
-| Reach a shared tool over HTTP | 299 (pass-through 252, adapted 47) |
-| Desktop command calls the shared service code | 229 of 299 |
-| Desktop command still has its own copy of the logic | 70 of 299 |
+| Reach a shared tool over HTTP | 300 (pass-through 252, adapted 48) |
+| Desktop command calls the shared service code | 235 of 300 |
+| Desktop command still has its own copy of the logic | 65 of 300 |
+| Own copy, reason recorded below | 65 |
+| Own copy, no reason recorded | 0 |
 | Browser-local or empty result | 13 |
 | Desktop-only by nature | 78 |
-| Open (no shared tool yet) | 17 |
+| Open (no shared tool yet) | 16 |
 <!-- one-path-summary:end -->
 
 The table above is generated: run `scripts/dev/one-path-summary.py` after editing rows (`--check` fails when it is stale); never edit the table by hand, and edit only your own rows. Two separate gaps remain and are tracked apart: (1) the open commands, and (2) commands that have a shared tool for HTTP but whose desktop command in src-tauri still holds its own copy of the logic. The script counts a desktop command as calling the shared code when its body contains `service_tool(` or `burrata_service::`; a command that reaches the service through another helper counts as its own copy until it is changed to call it directly. Adapted rows are the lossy reshaping to remove next (nine still reduce a track to its id; the vitest "does not add an adapter that reduces a track to its id" pins that list so it can only shrink).
@@ -106,7 +108,7 @@ The table above is generated: run `scripts/dev/one-path-summary.py` after editin
 | `create_youtube_handoff_pairing_code` | desktop-only by nature | operating system integration | n/a |
 | `delete_collection` | shared tool | delete_collection (exact) | pass-through |
 | `delete_track_bookmark` | shared tool | delete_track_bookmark (result unwrapped) | pass-through arguments, result unwrapped |
-| `detect_playing_track_segment` | open | desktop playback, capture and live recognition | no shared tool yet |
+| `detect_playing_track_segment` | shared tool | detect_playing_track_segment (adapted) | adapter reshapes arguments or result |
 | `disconnect_remote_playlist_provider` | open | not done: no registry tool yet | no shared tool yet |
 | `dismiss_enrichment_suggestion` | shared tool | dismiss_enrichment_suggestion (exact) | pass-through |
 | `edit_radio_station_url` | shared tool | edit_radio_station_url (result unwrapped) | pass-through arguments, result unwrapped |
@@ -469,3 +471,77 @@ The shared tools strip host paths unless the caller is the desktop app (`Service
 ### Playback-bound commands and the local playback guard
 
 `LocalPlaybackGuard` (set only on the desktop app's in-process context) holds the checks that tie a call to the app's live playback: the lyrics snapshot and detection-claim authorization, the playing detection key (source generation and seek serial map to the same trackId-keyed key every caller uses, re-checked after the read or write), the streamed-media track lookup and the web-view stream candidate. The lyrics, detection, streamed-media analysis, selected-analysis and apply commands call the shared tools. `identify_playing_track` and `detect_playing_track_segment` call the shared tools when the engine plays; the web-view capture branch stays on the desktop because it records audio inside the app window.
+
+### Own-copy rows and why
+
+Every command whose desktop body does not call the shared service code has a reason here (the Status table counts the rows without one). WRAP: a thin call into the same manager or store function the tool calls, nothing duplicated. EMIT: the same shared store call, then the desktop emits its own library event. PATH: the result carries host paths that the tool strips for remote callers (needs a caller-aware tool result before the desktop can call it). DIALOG: a native dialog. STATE: needs desktop-only state or side effects. WEBVIEW: audio captured inside the app window. DIFF: different arguments or result than the tool.
+
+<!-- own-copy-reasons:begin -->
+| Command | Code | Reason |
+|---|---|---|
+| `accept_enrichment_suggestion` | EMIT | Applies through the shared describe(); the desktop then emits automation-library-changed itself |
+| `add_directory_browser_root` | PATH | Calls the same DirectoryBrowser::add_root; the result is a root path the tool strips for remote callers |
+| `apply_autotag_review` | PATH | Same AutoTagManager call; returns the LocalAsset with its path |
+| `apply_recognition_review` | PATH | Same AutoTagManager call; returns the LocalAsset with its path |
+| `browse_directory_browser` | PATH | Same DirectoryBrowser; entry paths and the app handle for events stay on the desktop |
+| `cancel_local_waveform_analysis` | WRAP | Same WaveformJobs::cancel; the tool name differs (cancel_waveform_analysis) |
+| `cancel_public_spotify_duration_repair` | WRAP | Same RemotePlaylistService call; the result is unwrapped by the web adapter |
+| `create_backup` | DIALOG | Opens a native save dialog to choose the file, then runs the shared backup |
+| `create_share_invite` | WRAP | Same NetworkShare::invite, managed as Tauri state |
+| `delete_track_bookmark` | EMIT | Same store delete; the desktop handle is only used to reach the store |
+| `dismiss_enrichment_suggestion` | EMIT | Same as accept: shared store decision, desktop emits the library-changed event |
+| `enqueue_download` | PATH | Same AcquisitionManager::download; the DownloadJob carries output paths the tool strips |
+| `export_mp3` | PATH | Same media export; returns the LocalAsset with its path |
+| `get_active_backup_job` | PATH | Same BackupManager read; the status carries the backup path |
+| `get_analysis_status` | WRAP | Same AnalysisManager::status read |
+| `get_autotag_jobs` | WRAP | Same AutoTagManager::records read |
+| `get_backup_job` | PATH | Same BackupManager read; the status carries the backup path |
+| `get_current_youtube_transcript` | DIFF | Desktop checks its own playback snapshot; the tool asks the engine host |
+| `get_local_waveform_analysis` | WRAP | Same waveform_analysis::cached_waveform read; the tool name differs |
+| `get_local_waveform_analysis_status` | WRAP | Same WaveformJobs::status; the tool name differs |
+| `get_managed_provider_session_status` | STATE | Also records the observed session into playback state |
+| `get_network_share` | WRAP | Same NetworkShare::status, managed as Tauri state |
+| `get_party` | WRAP | Same NetworkShare::party call |
+| `get_playback_snapshot` | PATH | Same engine snapshot; the desktop keeps the file paths in it |
+| `get_release_setup` | STATE | Needs the desktop app handle to find the bundled tools |
+| `get_saved_track_detections` | DIFF | Takes a full Track; the tool takes a listing reference and resolves it by names |
+| `identify_radio_station` | WEBVIEW | Engine path is shared; the non-engine branch captures audio in the web view |
+| `list_all_track_bookmarks` | WRAP | Same store read; the tool takes the same filters under another name |
+| `list_artist_local_assets_page` | PATH | Same store query; the rows are LocalAssets with paths |
+| `list_deleted_collections` | WRAP | Same store read; the result is unwrapped by the web adapter |
+| `list_directory_browser_roots` | PATH | Same DirectoryBrowser::roots; root paths are visible only to the desktop |
+| `list_download_watches` | WRAP | Same AcquisitionManager read; the result is unwrapped by the web adapter |
+| `list_remote_playlist_bindings` | WRAP | Same RemotePlaylistService read; the result is unwrapped by the web adapter |
+| `list_track_info_files` | PATH | Same store read; Track info files carry their paths |
+| `list_tracks_page` | DIFF | The desktop result adds sort-availability state and a different shape (the directory-browser sort work) |
+| `locate_missing_track_file` | EMIT | Shared validation and store update; the desktop emits the library event and takes a path |
+| `match_artist_playback_sources` | PATH | Same store match; returns LocalAssets with paths |
+| `party_block_guest` | WRAP | Same NetworkShare::party call |
+| `party_end` | WRAP | Same NetworkShare::party call |
+| `party_start` | WRAP | Same NetworkShare::party call |
+| `poll_radio_station` | STATE | Re-checks the desktop playback snapshot around the poll to refuse late answers |
+| `prepare_search_result_sources` | DIFF | The desktop takes Track rows; the tool takes saved ids |
+| `public_spotify_duration_repair_running` | WRAP | Same RemotePlaylistService call; the result is unwrapped by the web adapter |
+| `queue_download_watch` | WRAP | Same AcquisitionManager::queue_download_watch |
+| `relocate_assets` | EMIT | Shared apply_relocate_assets; the desktop emits the library event |
+| `remove_missing_downloads` | WRAP | Same store call; the result is unwrapped by the web adapter |
+| `remove_missing_track_file_record` | EMIT | Shared store removal; the desktop emits the library event |
+| `render_history_playlist_export` | WRAP | Same playlist_sync render; the result is unwrapped by the web adapter |
+| `render_portable_playlist_export` | WRAP | Same playlist_sync render; the result is unwrapped by the web adapter |
+| `repair_soulseek_metadata` | EMIT | Shared store repair; the desktop emits an asset event |
+| `request_browser_import` | WRAP | Same browser companion call; the result is unwrapped by the web adapter |
+| `resolve_portable_playback_candidate` | WRAP | Same playlist_sync resolver; the desktop supplies its own cancel channel |
+| `review_autotag_candidate` | WRAP | Same AutoTagManager::review call |
+| `search_artists` | DIFF | The desktop takes a page size the tool does not |
+| `set_party_settings` | WRAP | Same NetworkShare::party call |
+| `set_preferred_track_file` | EMIT | Shared store call; the desktop emits library-updated with the track |
+| `start_local_waveform_analysis` | WRAP | Same WaveformJobs::start with the configured ffmpeg; the tool name differs |
+| `start_loudness_analysis` | WRAP | Same LoudnessJobs::start with the configured tools; the result is unwrapped by the web adapter |
+| `start_slskd_search` | WRAP | Same AcquisitionManager::start_slskd_search; the result is unwrapped by the web adapter |
+| `undo_enrichment` | EMIT | Same as accept: shared store decision, desktop emits the library-changed event |
+| `undo_relocate_assets` | EMIT | Shared undo; the desktop emits the library event |
+| `youtube_support_check` | STATE | Uses the desktop YouTube support manager and emits its state event |
+| `youtube_support_rollback` | WRAP | Same support manager; the tool shares the active-download check |
+| `youtube_support_set_auto_update` | EMIT | Same support manager; the desktop emits youtube-support-state |
+| `youtube_support_update` | STATE | Runs the update with progress events on the desktop |
+<!-- own-copy-reasons:end -->

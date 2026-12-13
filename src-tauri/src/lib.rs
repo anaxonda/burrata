@@ -828,9 +828,15 @@ async fn youtube_support_rollback(
 }
 #[tauri::command]
 async fn youtube_support_diagnose(
+    state: State<'_, AppState>,
     url: Option<String>,
 ) -> Result<youtube_support::SupportDiagnosis> {
-    Ok(youtube_manager()?.diagnose_url(url.as_deref()).await)
+    service_typed(
+        &state,
+        "diagnose_youtube_support",
+        serde_json::json!({"url": url}),
+    )
+    .await
 }
 
 #[tauri::command]
@@ -1186,11 +1192,13 @@ fn submit_backup_checkpoint(
 async fn estimate_backup(
     state: State<'_, AppState>,
     include_media: bool,
-) -> Result<backup_manager::BackupEstimate> {
-    let manager = state.backup_manager.clone();
-    tauri::async_runtime::spawn_blocking(move || manager.estimate(include_media))
-        .await
-        .map_err(|e| e.to_string())?
+) -> Result<serde_json::Value> {
+    service_tool(
+        &state,
+        "estimate_backup",
+        serde_json::json!({"includeMedia": include_media}),
+    )
+    .await
 }
 
 #[tauri::command]
@@ -1344,14 +1352,17 @@ async fn review_restored_automatic_work(
 }
 
 #[tauri::command]
-fn preview_backup_restore(
+async fn preview_backup_restore(
     state: State<'_, AppState>,
     preview_id: String,
     options: backup_manager::RestorePreviewOptions,
 ) -> Result<backup_state::RestoreStateSummary> {
-    state
-        .backup_manager
-        .preview_restore_selection(&preview_id, options)
+    service_typed(
+        &state,
+        "preview_backup_restore",
+        serde_json::json!({"previewId": preview_id, "options": options}),
+    )
+    .await
 }
 
 #[tauri::command]
@@ -9272,10 +9283,12 @@ async fn search_remote_playlist_writeback_candidates(
     binding_id: String,
     local_track_id: String,
 ) -> Result<remote_playlists::RemotePlaylistTrackMatches> {
-    state
-        .remote_playlists
-        .search_remote_playlist_writeback_candidates(&binding_id, &local_track_id)
-        .await
+    service_typed(
+        &state,
+        "search_remote_playlist_writeback_candidates",
+        serde_json::json!({"bindingId": binding_id, "localTrackId": local_track_id}),
+    )
+    .await
 }
 #[tauri::command]
 async fn apply_remote_playlist_sync_preview(

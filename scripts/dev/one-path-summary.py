@@ -16,7 +16,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 DOC = ROOT / "docs/one-path.md"
 BEGIN, END = "<!-- one-path-summary:begin -->", "<!-- one-path-summary:end -->"
-SHARED_CALLS = ("service_tool(", "service_typed(", "shared_tool(", "shared_stations(", "shared_tool::<", "burrata_service::", "run_service_tool(")
+SHARED_CALLS = ("service_tool(", "service_typed(", "shared_tool(", "shared_stations(", "shared_tool::<", "burrata_service::", "run_service_tool(", "service_ctx()", "service_ctx_local()")
 
 
 def rows(text):
@@ -39,12 +39,26 @@ def command_bodies():
     return bodies
 
 
+def own_copy_reasons(text):
+    """Commands named in the own-copy reasons section, with their reason code."""
+    found = {}
+    block = re.search(r"<!-- own-copy-reasons:begin -->(.*?)<!-- own-copy-reasons:end -->", text, re.S)
+    for line in (block.group(1) if block else "").splitlines():
+        cells = [c.strip() for c in line.strip().strip("|").split("|")]
+        if line.startswith("| `") and len(cells) >= 3:
+            found[cells[0].strip("`")] = cells[1]
+    return found
+
+
 def summary(text):
     data = rows(text)
     bodies = command_bodies()
     count = lambda pred: sum(1 for r in data if pred(r))
     shared = [r for r in data if r[1] == "shared tool"]
     calls = [r for r in shared if any(c in bodies.get(r[0], "") for c in SHARED_CALLS)]
+    own = [r[0] for r in shared if r not in calls]
+    reasons = own_copy_reasons(text)
+    explained = [n for n in own if n in reasons]
     lines = [
         BEGIN,
         "| | Count |",
@@ -53,6 +67,8 @@ def summary(text):
         f"| Reach a shared tool over HTTP | {len(shared)} (pass-through {count(lambda r: r[1] == 'shared tool' and r[2].startswith('pass-through'))}, adapted {count(lambda r: r[1] == 'shared tool' and not r[2].startswith('pass-through'))}) |",
         f"| Desktop command calls the shared service code | {len(calls)} of {len(shared)} |",
         f"| Desktop command still has its own copy of the logic | {len(shared) - len(calls)} of {len(shared)} |",
+        f"| Own copy, reason recorded below | {len(explained)} |",
+        f"| Own copy, no reason recorded | {len(own) - len(explained)} |",
         f"| Browser-local or empty result | {count(lambda r: r[1] in ('browser-local', 'empty result'))} |",
         f"| Desktop-only by nature | {count(lambda r: r[1] == 'desktop-only by nature')} |",
         f"| Open (no shared tool yet) | {count(lambda r: r[1] == 'open')} |",
