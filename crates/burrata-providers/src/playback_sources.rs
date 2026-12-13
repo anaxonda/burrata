@@ -5876,18 +5876,29 @@ pub const SOURCE_ACCESS_REFUSED: &str =
     "YouTube refused the audio stream; retry or choose another source";
 /// A YouTube extraction measured at 4-7 s must fit in its first attempt, yet
 /// one slow attempt must not consume the whole startup deadline. The cap is
-/// `max(10 s, learned p90 * 1.5)`, further limited to 60% of what remains.
+/// `max(10 s, learned p90 * 1.5)`, further limited to 60% of what remains and
+/// to what leaves the search fallback a fair window (search plus one typical
+/// extraction), never below `OWN_SOURCE_FIRST_ATTEMPT_MIN`.
 fn own_source_first_attempt_budget(
     remaining: Duration,
     youtube: bool,
     attempt_cap: Duration,
 ) -> Duration {
     if youtube {
-        (remaining * 3 / 5).min(attempt_cap)
+        let fair = remaining
+            .saturating_sub(FAIR_FALLBACK_WINDOW)
+            .max(OWN_SOURCE_FIRST_ATTEMPT_MIN);
+        (remaining * 3 / 5).min(attempt_cap).min(fair)
     } else {
         remaining / 2
     }
 }
+/// Time the search fallback needs to find, accept and extract an exact
+/// candidate after the own source failed: about 4 s of search plus one
+/// typical (default p90) extraction.
+const FAIR_FALLBACK_WINDOW: Duration = Duration::from_secs(12);
+/// A first attempt shorter than this cannot finish a measured 4-7 s extraction.
+const OWN_SOURCE_FIRST_ATTEMPT_MIN: Duration = Duration::from_secs(7);
 /// Optional attempts must leave discovery and output time. A verified
 /// locator or ranked discovery hit gets the final turn if two cannot fit.
 #[derive(Clone, Copy)]
@@ -5929,9 +5940,10 @@ fn catalog_deadline(parent: PlaybackDeadline, turn: CatalogTurn) -> Option<Playb
 const OWN_SOURCE_RETRY_DELAY: Duration = Duration::from_secs(1);
 /// A retry shorter than this cannot finish a typical extraction.
 const OWN_SOURCE_RETRY_MIN: Duration = Duration::from_secs(8);
-/// Startup time kept for the search fallback after the retry, when the
-/// deadline is long enough to afford both.
-const OWN_SOURCE_RETRY_FALLBACK_RESERVE: Duration = Duration::from_secs(6);
+/// Startup time kept for the search fallback after the retry. The retry only
+/// runs when this fair window survives it, so a slow own source can never
+/// starve an accepted exact search candidate of its extraction time.
+const OWN_SOURCE_RETRY_FALLBACK_RESERVE: Duration = FAIR_FALLBACK_WINDOW;
 
 /// A source-access refusal or timeout of an explicit own source is often a
 /// transient stream/session hiccup. Terminal, support and sign-in failures are
@@ -5963,19 +5975,15 @@ fn own_source_fast_retry_eligible(error: &str) -> bool {
 }
 
 /// Budget for the one fast retry, or `None` when too little time remains.
-/// The search-fallback reserve is only kept when the retry still gets at least
-/// its minimum afterwards; otherwise the explicit known source gets the time.
+/// The retry runs only when it still gets its minimum after the fair
+/// search-fallback window is reserved.
 fn own_source_retry_budget(remaining: Duration, attempt_cap: Duration) -> Option<Duration> {
     let available = remaining.checked_sub(OWN_SOURCE_RETRY_DELAY)?;
     if available.min(attempt_cap) < OWN_SOURCE_RETRY_MIN {
         return None;
     }
     let reserved = available.saturating_sub(OWN_SOURCE_RETRY_FALLBACK_RESERVE);
-    if reserved >= OWN_SOURCE_RETRY_MIN {
-        Some(reserved.min(attempt_cap))
-    } else {
-        Some(available.min(attempt_cap))
-    }
+    (reserved >= OWN_SOURCE_RETRY_MIN).then(|| reserved.min(attempt_cap))
 }
 
 /// Replace a "no results" outcome with the access failure that actually
@@ -14833,23 +14841,24 @@ mod tests {
     }
 
     #[test]
-    fn own_youtube_first_attempt_fits_a_slow_extraction_at_both_deadlines() {
+    fn own_youtube_first_attempt_fits_a_slow_extraction_and_leaves_a_fair_fallback() {
         use crate::youtube_extraction_estimate::{cap_for, DEFAULT_P90};
         let cap = cap_for(DEFAULT_P90);
         assert_eq!(cap, Duration::from_secs(12));
-        for deadline in [20, 30] {
+        for (deadline, expected) in [(20, 8), (30, 12)] {
             let remaining = Duration::from_secs(deadline);
             let first = own_source_first_attempt_budget(remaining, true, cap);
             // A 7 s extraction (6.5 s measured on the one-file binary under
             // load) succeeds on the first attempt.
             assert!(first >= Duration::from_secs(7), "{deadline}: {first:?}");
-            assert_eq!(first, Duration::from_secs(12));
-            assert_eq!(
-                own_source_retry_budget(remaining - first, cap).is_some(),
-                deadline == 30
-            );
+            assert_eq!(first, Duration::from_secs(expected));
         }
-        // A 20 s startup caps the first attempt at 60% of the deadline.
+        // On a 20 s startup the search fallback keeps a search plus an extraction.
+        let twenty = Duration::from_secs(20);
+        assert!(
+            twenty - own_source_first_attempt_budget(twenty, true, cap) >= FAIR_FALLBACK_WINDOW
+        );
+        // A short startup caps the first attempt at 60% of the deadline.
         assert_eq!(
             own_source_first_attempt_budget(Duration::from_secs(15), true, cap),
             Duration::from_secs(9)
@@ -14866,6 +14875,11 @@ mod tests {
             own_source_first_attempt_budget(Duration::from_secs(45), true, slow),
             Duration::from_secs(18)
         );
+        // A slower learned p90 never takes the fair fallback window on 20 s.
+        assert_eq!(
+            own_source_first_attempt_budget(Duration::from_secs(20), true, slow),
+            Duration::from_secs(8)
+        );
         // A fast machine keeps the 10 s floor.
         assert_eq!(
             own_source_first_attempt_budget(
@@ -14878,31 +14892,62 @@ mod tests {
     }
 
     #[test]
-    fn own_source_retry_budget_reserves_fallback_time_only_when_affordable() {
+    fn own_source_retry_budget_reserves_the_fair_fallback_window() {
         let cap = Duration::from_secs(12);
-        // 30 s startup, first attempt took 12 s: 18 s left, 1 s delay, 6 s
-        // reserve leaves 11 s (>= 8 s minimum), so the reserve is kept.
+        // 12 s left after a timed-out first attempt: no retry, the search
+        // fallback keeps the whole window.
+        assert_eq!(own_source_retry_budget(Duration::from_secs(12), cap), None);
+        assert_eq!(own_source_retry_budget(Duration::from_secs(18), cap), None);
+        // Delay + minimum retry + fair window keeps the reserve.
         assert_eq!(
-            own_source_retry_budget(Duration::from_secs(18), cap),
-            Some(Duration::from_secs(11))
+            own_source_retry_budget(Duration::from_secs(21), cap),
+            Some(Duration::from_secs(8))
         );
         assert_eq!(
             own_source_retry_budget(Duration::from_secs(60), cap),
             Some(cap)
         );
-        // Eight seconds before the delay cannot fit a full retry.
-        assert_eq!(own_source_retry_budget(Duration::from_secs(8), cap), None);
-        assert_eq!(
-            own_source_retry_budget(Duration::from_secs(11), cap),
-            Some(Duration::from_secs(10))
-        );
-        // Exactly the minimum retry plus reserve and delay keeps the reserve.
-        assert_eq!(
-            own_source_retry_budget(Duration::from_secs(15), cap),
-            Some(Duration::from_secs(8))
-        );
         assert_eq!(own_source_retry_budget(Duration::from_secs(2), cap), None);
         assert_eq!(own_source_retry_budget(Duration::ZERO, cap), None);
+    }
+
+    /// Fake extractor that hangs on the own source and takes 5 s for the
+    /// search candidate: the accepted exact candidate must still finish inside
+    /// the 20 s startup deadline (own timeout 12 s, search gate at 16 s, exact
+    /// extraction cut off at 20 s in the reported failure).
+    #[tokio::test(start_paused = true)]
+    async fn slow_own_source_leaves_the_exact_search_candidate_time_to_extract() {
+        let parent = PlaybackDeadline::after(Duration::from_secs(20));
+        let own = PlaybackDeadline::at(parent.cap(own_source_first_attempt_budget(
+            parent.remaining(),
+            true,
+            crate::youtube_extraction_estimate::attempt_cap(),
+        )));
+        let hang = within_shared_deadline(
+            own,
+            Box::pin(async {
+                tokio::time::sleep(Duration::from_secs(60)).await;
+                Ok(())
+            }),
+        )
+        .await;
+        assert_eq!(hang.unwrap_err(), PLAYBACK_DEADLINE_MESSAGE);
+        let retry = own_source_retry_budget(
+            parent.remaining(),
+            crate::youtube_extraction_estimate::attempt_cap(),
+        );
+        assert!(retry.is_none(), "{retry:?}");
+        // Search takes 4 s, then the exact candidate extracts in 5 s.
+        tokio::time::sleep(Duration::from_secs(4)).await;
+        let exact = within_shared_deadline(
+            parent,
+            Box::pin(async {
+                tokio::time::sleep(Duration::from_secs(5)).await;
+                Ok("exact")
+            }),
+        )
+        .await;
+        assert_eq!(exact.unwrap(), "exact");
     }
 
     #[test]
