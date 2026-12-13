@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import LibrarySourcePicker from "./LibrarySourcePicker.svelte";
+  import ListFilter from "./ListFilter.svelte";
   import { libraryOriginLabel, matchesLibraryCopySource } from "./lib/library";
   import ActionMenu from "./ActionMenu.svelte";
   import BookmarkEditDialog from "./BookmarkEditDialog.svelte";
@@ -137,7 +138,7 @@
 
 <section class="library-bookmarks" aria-label="Bookmarks">
   <div class="controls">
-    <input type="search" aria-label="Filter bookmarks" placeholder="Filter by name, note, title or artist…" value={query} oninput={event => onQuery(event.currentTarget.value)} />
+    <ListFilter bind:value={() => query, onQuery} label="Filter bookmarks" placeholder="Filter by name, note, title or artist…" />
     {#if onEntitySource}<LibrarySourcePicker entity value={entitySource} servers={libraryServers} onchange={onEntitySource} />{/if}
     {#if sources.length > 1 || source}
       <select aria-label="Added from" bind:value={source}>

@@ -6,6 +6,7 @@
   import ArtworkImage from "./ArtworkImage.svelte";
   import ActionMenu from "./ActionMenu.svelte";
   import TrackMenu from "./TrackMenu.svelte";
+  import ListFilter from "./ListFilter.svelte";
   import NoteCard from "./NoteCard.svelte";
   import { openNoteEditor } from "./lib/note-editor";
   import { NOTES_CHANGED_EVENT, notedTargetKeys } from "./lib/notes";
@@ -324,7 +325,7 @@
       </ArtistBanner>
       <NoteCard kind="work" label={work.title} args={{ workKey: work.key, label: work.title }} heading="Work note" addLabel="Add work note" />
       <div class="controls">
-        <input type="search" aria-label="Filter recordings" placeholder="Filter recordings…" title="Performer, album, year or source" bind:value={recordingFilter} />
+        <ListFilter bind:value={recordingFilter} label="Filter recordings" placeholder="Filter recordings…" />
         <small>{count(work.recordings.length, "recording")}{work.hasComplete ? "" : " · no complete recording saved"}</small>
         {@render moreActions(workActions(work, visibleRecordings))}
       </div>
@@ -377,7 +378,7 @@
         {/snippet}
       </ArtistBanner>
       <div class="controls">
-        <input type="search" aria-label="Filter works" placeholder="Filter works…" title="Work, catalogue number, form or key" value={browserState.query} oninput={event => change({ query: event.currentTarget.value })} />
+        <ListFilter bind:value={() => browserState.query, value => change({ query: value })} label="Filter works" placeholder="Filter works…" />
         <select aria-label="Sort works" value={pageSort} onchange={event => change({ classicalSort: event.currentTarget.value })}>
           <option value="catalogue">Catalogue number</option>
           <option value="title">Title</option>
@@ -411,7 +412,7 @@
     {/if}
   {:else}
     <div class="controls">
-      <input type="search" aria-label="Filter composers" placeholder="Filter composers…" title="Composer, work or catalogue number" value={browserState.query} oninput={event => change({ query: event.currentTarget.value })} />
+      <ListFilter bind:value={() => browserState.query, value => change({ query: value })} label="Filter composers" placeholder="Filter composers…" />
       <select aria-label="Sort composers" value={listSort} onchange={event => change({ classicalSort: event.currentTarget.value })}>
         <option value="name">Name</option>
         <option value="works">Works</option>
