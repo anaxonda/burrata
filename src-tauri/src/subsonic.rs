@@ -1076,6 +1076,39 @@ impl Service {
         }
     }
 
+    /// The catalog track for a `<provider>:<account>.<id>` this app has not saved: from the
+    /// cached snapshot, else read from the server. `None` when the id is not this connection's.
+    pub(crate) async fn catalog_track(self: &Arc<Self>, id: &str) -> Result<Option<Track>, String> {
+        let Some((account, item)) = id
+            .strip_prefix(&format!("{}:", self.protocol.provider()))
+            .and_then(reference_id)
+        else {
+            return Ok(None);
+        };
+        let Some(config) = self
+            .configuration()?
+            .filter(|config| config.account() == account)
+        else {
+            return Ok(None);
+        };
+        let provider = self.protocol.provider();
+        if let Some(song) =
+            self.with_cache(|conn| subsonic_cache::catalog_song(conn, account, &item))?
+        {
+            return Ok(Some(server_track(provider, account, &song)));
+        }
+        let client = self.client(&config).await?;
+        self.check_current_account(account)?;
+        let song = client.song(&item).await?;
+        if song.id != item {
+            return Err(format!(
+                "The server did not return the requested {} song",
+                self.protocol.label()
+            ));
+        }
+        Ok(Some(server_track(provider, account, &song)))
+    }
+
     pub(crate) fn fallback_track(&self, track: &Track) -> Option<Track> {
         let (account, id) = server_track_reference(self.protocol.provider(), track)?;
         let config = self.configuration().ok()??;

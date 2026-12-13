@@ -273,3 +273,21 @@ pub trait LocalPlaybackGuard: Send + Sync {
         source_id: &str,
     ) -> Result<Option<burrata_core::models::Candidate>, String>;
 }
+
+/// The connected Subsonic/Navidrome and Jellyfin servers (catalog cache, sign-in, streaming
+/// leases). The app owns the sessions; headless hosts without one leave it out and the tools
+/// answer "unavailable". `provider` is `subsonic` (Navidrome is a Subsonic server) or `jellyfin`.
+pub trait ServerLibraryHost: Send + Sync {
+    /// One page of the cached server catalog (`{tracks,total,snapshotId}`), optionally scoped to
+    /// the artist or album of a track (`{"kind":"artist"|"album","trackId":..}`).
+    fn browse(
+        &self,
+        provider: &str,
+        query: &str,
+        offset: usize,
+        limit: usize,
+        scope: Option<Value>,
+    ) -> Result<Value, String>;
+    /// Re-read the server catalog; answers the connection status.
+    fn refresh<'a>(&'a self, provider: &'a str) -> BoxFuture<'a, Result<Value, String>>;
+}

@@ -1454,6 +1454,56 @@ impl From<burrata_service::CommandError> for ToolError {
     }
 }
 
+impl burrata_service::ServerLibraryHost for AutomationService {
+    fn browse(
+        &self,
+        provider: &str,
+        query: &str,
+        offset: usize,
+        limit: usize,
+        scope: Option<Value>,
+    ) -> Result<Value, String> {
+        let scope = scope
+            .map(serde_json::from_value::<crate::subsonic::BrowseScope>)
+            .transpose()
+            .map_err(|_| "scope must be {kind: artist|album, trackId}".to_owned())?;
+        self.state_with(|state| {
+            let service = if provider == "jellyfin" {
+                &state.jellyfin
+            } else {
+                &state.subsonic
+            };
+            service
+                .page(query, offset, limit, scope)
+                .and_then(|page| serde_json::to_value(page).map_err(|e| e.to_string()))
+        })
+        .unwrap_or_else(|| Err("The app is not ready".into()))
+    }
+
+    fn refresh<'a>(
+        &'a self,
+        provider: &'a str,
+    ) -> burrata_service::BoxFuture<'a, Result<Value, String>> {
+        Box::pin(async move {
+            let (store, service) = self
+                .state_with(|state| {
+                    (
+                        state.store.clone(),
+                        if provider == "jellyfin" {
+                            state.jellyfin.clone()
+                        } else {
+                            state.subsonic.clone()
+                        },
+                    )
+                })
+                .ok_or_else(|| "The app is not ready".to_owned())?;
+            let _library_write = store.try_library_write().map_err(|e| e.to_string())?;
+            let status = service.refresh().await?;
+            serde_json::to_value(status).map_err(|e| e.to_string())
+        })
+    }
+}
+
 impl burrata_service::LocalPlaybackGuard for AutomationService {
     fn lyrics_snapshot(&self) -> Value {
         self.state_with(|state| crate::current_lyrics_snapshot(state))
@@ -4578,6 +4628,10 @@ impl AutomationService {
                 .map(|service| service as Arc<dyn burrata_service::PlaybackFrontend>),
             device_sync: self.device_sync.get().cloned(),
             local_guard: None,
+            server_library: self
+                .this
+                .upgrade()
+                .map(|service| service as Arc<dyn burrata_service::ServerLibraryHost>),
         }
     }
 
@@ -5978,6 +6032,26 @@ impl AutomationService {
     /// is not saved is read from the Spotify catalog (honouring the shared
     /// rate-limit gate) and played unsaved, like Spotify artist and album
     /// pages in the UI do.
+    /// A Jellyfin or Subsonic id from the connected server's catalog that was never saved:
+    /// read from the cached snapshot or the server, and saved so playback can find it again.
+    async fn server_catalog_track(&self, id: &str) -> Result<Option<Track>, ToolError> {
+        let service = if id.starts_with("jellyfin:") {
+            self.state_with(|state| state.jellyfin.clone())
+        } else if id.starts_with("subsonic:") {
+            self.state_with(|state| state.subsonic.clone())
+        } else {
+            return Ok(None);
+        };
+        let Some(service) = service else {
+            return Ok(None);
+        };
+        let track = service.catalog_track(id).await.map_err(ToolError::failed)?;
+        if let Some(track) = &track {
+            self.store.cache_track(track).map_err(ToolError::failed)?;
+        }
+        Ok(track)
+    }
+
     async fn playback_tracks(&self, ids: &[String]) -> Result<Vec<Track>, ToolError> {
         if ids.len() > 500 {
             return Err(ToolError::bad("At most 500 tracks can be requested"));
@@ -5986,6 +6060,10 @@ impl AutomationService {
         let mut remote_lookups = 0usize;
         for id in ids {
             if let Some(track) = self.store.get_track(id).map_err(ToolError::failed)? {
+                tracks.push(track);
+                continue;
+            }
+            if let Some(track) = self.server_catalog_track(id).await? {
                 tracks.push(track);
                 continue;
             }

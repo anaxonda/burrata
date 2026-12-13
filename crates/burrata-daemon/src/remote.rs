@@ -215,6 +215,8 @@ struct Pending {
 /// Any read tool not named here is allowed, so new read tools need a decision:
 /// the `guest_policy` test pins the resulting allowed set.
 pub const GUEST_DENIED_READ: &[&str] = &[
+    "browse_jellyfin",
+    "browse_subsonic",
     "search_remote_playlists",
     "load_youtube_transcript",
     "get_release_setup",

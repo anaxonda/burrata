@@ -76,6 +76,10 @@
       "reason": "",
       "status": "supported"
     },
+    "browse_jellyfin": {
+      "reason": "",
+      "status": "supported"
+    },
     "browse_remote_artist_tracks": {
       "reason": "",
       "status": "supported"
@@ -85,6 +89,10 @@
       "status": "supported"
     },
     "browse_spotify_track": {
+      "reason": "",
+      "status": "supported"
+    },
+    "browse_subsonic": {
       "reason": "",
       "status": "supported"
     },
@@ -1160,7 +1168,15 @@
       "reason": "",
       "status": "supported"
     },
+    "refresh_jellyfin": {
+      "reason": "",
+      "status": "supported"
+    },
     "refresh_remote_playlist": {
+      "reason": "",
+      "status": "supported"
+    },
+    "refresh_subsonic": {
       "reason": "",
       "status": "supported"
     },

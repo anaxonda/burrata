@@ -55,6 +55,10 @@ const visibleTrack = (a: Args): Args => ({ visibleTrack: a.visibleTrack ? pickKe
 
 /** UI commands that are also registry tools taking and returning the UI's shapes. */
 export const PARITY_EXACT_TOOLS = [
+  "browse_jellyfin",
+  "browse_subsonic",
+  "refresh_jellyfin",
+  "refresh_subsonic",
   "match_artist_playback_sources",
   "list_artist_local_assets_page",
   "list_release_owned_tracks",

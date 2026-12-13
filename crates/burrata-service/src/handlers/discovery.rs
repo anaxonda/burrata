@@ -60,7 +60,22 @@ pub(super) fn call<'a>(
                 if let Some(remote) = ctx.remote_playlists.clone() {
                     discovery.set_remote_service(remote);
                 }
-                let mut pages = discovery.async_shared_search(request.clone()).await;
+                // Connected media servers answer from their own catalog, not the shared providers.
+                let (server_ids, other_ids): (Vec<String>, Vec<String>) = request
+                    .source_ids
+                    .iter()
+                    .cloned()
+                    .partition(|id| media_server_provider(id).is_some());
+                let mut pages = if !server_ids.is_empty() && other_ids.is_empty() {
+                    Vec::new()
+                } else {
+                    let mut shared = request.clone();
+                    shared.source_ids = other_ids;
+                    discovery.async_shared_search(shared).await
+                };
+                for id in &server_ids {
+                    pages.push(media_server_page(ctx, id, &request));
+                }
                 let filtered = refine_album_pages(&request.query, &request.kinds, &mut pages);
                 let sources = source_statuses(&pages, &filtered);
                 for page in &pages {
@@ -285,6 +300,36 @@ fn source_statuses(pages: &[DiscoveryPage], dropped: &[(String, usize)]) -> Vec<
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn media_server_sources_map_to_their_protocol() {
+        assert_eq!(super::media_server_provider("jellyfin"), Some("jellyfin"));
+        assert_eq!(super::media_server_provider("navidrome"), Some("subsonic"));
+        assert_eq!(super::media_server_provider("subsonic"), Some("subsonic"));
+        assert_eq!(super::media_server_provider("spotify"), None);
+    }
+
+    #[test]
+    fn a_media_server_page_lists_playable_tracks_or_warns() {
+        let track = serde_json::to_value(burrata_core::models::Track {
+            id: "jellyfin:a.b".into(),
+            provider: "jellyfin".into(),
+            provider_id: "a.b".into(),
+            title: "Song".into(),
+            artist: "Band".into(),
+            ..Default::default()
+        })
+        .unwrap();
+        let page = super::server_page("jellyfin", Ok(serde_json::json!({"tracks": [track]})));
+        assert_eq!(page.source_id, "jellyfin");
+        assert_eq!(page.results.len(), 1);
+        assert_eq!(page.results[0].kind, "track");
+        assert_eq!(page.results[0].track.as_ref().unwrap().id, "jellyfin:a.b");
+        assert!(page.warnings.is_empty());
+        let down = super::server_page("jellyfin", Err("not connected".into()));
+        assert!(down.results.is_empty());
+        assert_eq!(down.warnings, vec!["jellyfin: not connected".to_owned()]);
+    }
+
     use super::*;
     use burrata_providers::discovery::DiscoveryResult;
 
@@ -445,4 +490,69 @@ async fn legacy_catalog_search(
         return Err(CommandError::failed(errors.join("; ")));
     }
     Ok((result, errors))
+}
+
+/// The media-server protocol behind a discovery source id (Navidrome speaks Subsonic).
+fn media_server_provider(source: &str) -> Option<&'static str> {
+    match source {
+        "jellyfin" => Some("jellyfin"),
+        "subsonic" | "navidrome" => Some("subsonic"),
+        _ => None,
+    }
+}
+
+/// A connected media server's catalog as one discovery page (tracks only).
+fn media_server_page(ctx: &ServiceCtx, source: &str, request: &DiscoveryRequest) -> DiscoveryPage {
+    if !request.kinds.is_empty() && !request.kinds.iter().any(|kind| kind == "track") {
+        return server_page(source, Ok(json!({"tracks": []})));
+    }
+    let provider = media_server_provider(source).unwrap_or("subsonic");
+    let limit = request.limit.unwrap_or(25).clamp(1, 100);
+    let page = server_page(
+        source,
+        super::server_library::browse(ctx, provider, &request.query, 0, limit, None)
+            .map_err(|error| error.message),
+    );
+    for result in &page.results {
+        if let Some(track) = &result.track {
+            let _ = ctx.store.cache_track(track);
+        }
+    }
+    page
+}
+
+/// The discovery page for one media-server browse answer.
+fn server_page(source: &str, browsed: Result<Value, String>) -> DiscoveryPage {
+    let mut page = DiscoveryPage {
+        source_id: source.to_owned(),
+        results: Vec::new(),
+        next_cursor: None,
+        complete: true,
+        progress: None,
+        warnings: Vec::new(),
+    };
+    let tracks = browsed.and_then(|value| {
+        serde_json::from_value::<Vec<burrata_core::models::Track>>(value["tracks"].clone())
+            .map_err(|error| error.to_string())
+    });
+    match tracks {
+        Ok(tracks) => {
+            for track in tracks {
+                page.results
+                    .push(burrata_providers::discovery::DiscoveryResult {
+                        id: format!("{source}:{}", track.id),
+                        kind: "track".into(),
+                        source_id: source.to_owned(),
+                        title: track.title.clone(),
+                        subtitle: (!track.artist.is_empty()).then(|| track.artist.clone()),
+                        url: None,
+                        artwork_url: None,
+                        track: Some(track),
+                        data: json!({}),
+                    });
+            }
+        }
+        Err(message) => page.warnings.push(format!("{source}: {message}")),
+    }
+    page
 }

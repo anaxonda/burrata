@@ -36,6 +36,7 @@ mod provider_host;
 mod radio;
 mod remote;
 mod server_downloads;
+mod server_library;
 mod settings;
 mod slskd_admin;
 mod speakers;
@@ -106,6 +107,7 @@ const GROUPS: &[(&[&str], Call)] = &[
     (extras::NAMES, extras::call),
     (watches::NAMES, watches::call),
     (server_downloads::NAMES, server_downloads::call),
+    (server_library::NAMES, server_library::call),
     (slskd_admin::NAMES, slskd_admin::call),
     (organize::NAMES, organize::call),
     (connections::NAMES, connections::call),

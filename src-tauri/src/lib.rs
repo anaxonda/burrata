@@ -603,14 +603,19 @@ async fn set_subsonic_preferences(
 }
 
 #[tauri::command]
-fn browse_subsonic(
+async fn browse_subsonic(
     state: State<'_, AppState>,
     query: String,
     offset: usize,
     limit: usize,
-    scope: Option<subsonic::BrowseScope>,
-) -> Result<subsonic::Page> {
-    state.subsonic.page(&query, offset, limit, scope)
+    scope: Option<serde_json::Value>,
+) -> Result<serde_json::Value> {
+    service_tool(
+        &state,
+        "browse_subsonic",
+        serde_json::json!({"query": query, "offset": offset, "limit": limit, "scope": scope}),
+    )
+    .await
 }
 
 #[tauri::command]
@@ -622,9 +627,8 @@ async fn get_subsonic_track_artwork(
 }
 
 #[tauri::command]
-async fn refresh_subsonic(state: State<'_, AppState>) -> Result<subsonic::Status> {
-    let _library_write = state.store.try_library_write()?;
-    state.subsonic.refresh().await
+async fn refresh_subsonic(state: State<'_, AppState>) -> Result<serde_json::Value> {
+    service_tool(&state, "refresh_subsonic", serde_json::json!({})).await
 }
 
 #[tauri::command]
@@ -653,9 +657,8 @@ async fn disconnect_jellyfin(state: State<'_, AppState>) -> Result<subsonic::Sta
 }
 
 #[tauri::command]
-async fn refresh_jellyfin(state: State<'_, AppState>) -> Result<subsonic::Status> {
-    let _library_write = state.store.try_library_write()?;
-    state.jellyfin.refresh().await
+async fn refresh_jellyfin(state: State<'_, AppState>) -> Result<serde_json::Value> {
+    service_tool(&state, "refresh_jellyfin", serde_json::json!({})).await
 }
 
 #[tauri::command]
@@ -669,14 +672,19 @@ async fn set_jellyfin_preferences(
 }
 
 #[tauri::command]
-fn browse_jellyfin(
+async fn browse_jellyfin(
     state: State<'_, AppState>,
     query: String,
     offset: usize,
     limit: usize,
-    scope: Option<subsonic::BrowseScope>,
-) -> Result<subsonic::Page> {
-    state.jellyfin.page(&query, offset, limit, scope)
+    scope: Option<serde_json::Value>,
+) -> Result<serde_json::Value> {
+    service_tool(
+        &state,
+        "browse_jellyfin",
+        serde_json::json!({"query": query, "offset": offset, "limit": limit, "scope": scope}),
+    )
+    .await
 }
 
 #[tauri::command]

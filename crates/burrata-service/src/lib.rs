@@ -61,7 +61,7 @@ pub use frontend::{PlaybackFrontend, SpeakerInfo};
 pub use hosts::{
     ArtistLinkHost, AutoTagHost, BrowserHost, CollectionImportHost, LocalPlaybackGuard,
     PlaylistEditHost, PlaylistEnrichmentHost, PlaylistExportHost, ProviderSessionHost,
-    ReleaseDownloadHost, UiBridge, YouTubeSupportHost,
+    ReleaseDownloadHost, ServerLibraryHost, UiBridge, YouTubeSupportHost,
 };
 pub use registry::{Registry, RegistryError};
 pub use spec::{CommandSpec, Scope, Surfaces, DEFAULT_TIMEOUT_MS, UI_CONTROL_PREFIX};
