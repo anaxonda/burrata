@@ -447,14 +447,15 @@ impl Store {
     /// Diff the live tables against the last synced state and log a local op
     /// for every create, change and removal. Returns the number of ops.
     pub fn sync_collect(&self) -> Result<usize> {
+        // The diff is computed from a WAL reader; the writer is then taken for
+        // short transactions of COLLECT_CHUNK records each, so one big local
+        // change never holds the writer (and every request behind it) for seconds.
+        const COLLECT_CHUNK: usize = 100;
         let snapshot = self.sync_snapshot()?;
-        let mut conn = self.lock_connection()?;
-        let device = sync_device_id_in(&conn)?;
-        let tx = conn.transaction().map_err(err)?;
-        let mut changed = 0;
         let mut existing: BTreeMap<(String, String), (String, bool)> = BTreeMap::new();
         {
-            let mut stmt = tx
+            let conn = self.lock_read_connection()?;
+            let mut stmt = conn
                 .prepare("SELECT kind,key,fp,deleted FROM sync_records")
                 .map_err(err)?;
             let rows = stmt
@@ -470,6 +471,7 @@ impl Store {
                 existing.insert(k, v);
             }
         }
+        let mut upserts: Vec<(&(String, String), &Value, String)> = Vec::new();
         for (k, payload) in &snapshot.records {
             let fp = fingerprint(&k.0, payload);
             if k.0 == KIND_SETTING
@@ -484,47 +486,94 @@ impl Store {
             {
                 continue;
             }
-            let hlc = Self::next_hlc(&tx, &device)?;
-            write_record(&tx, &k.0, &k.1, &hlc, &device, false, &fp, payload)?;
-            changed += 1;
+            upserts.push((k, payload, fp));
         }
-        for (k, (_, dead)) in &existing {
-            if *dead || !snapshot.kinds.contains(k.0.as_str()) || snapshot.records.contains_key(k) {
-                continue;
-            }
-            // A record that could not be written into the live tables is not
-            // a deletion: never turn it into a tombstone.
-            let held = meta_get(&tx, &format!("unmat:{}|{}", k.0, k.1))?.is_some()
-                || (k.0 == KIND_ENTRY
-                    && k.1.split_once('/').is_some_and(|(pid, _)| {
-                        meta_get(&tx, &format!("unmat:entries|{pid}"))
-                            .ok()
-                            .flatten()
-                            .is_some()
-                    }));
-            if held {
-                continue;
-            }
-            let hlc = Self::next_hlc(&tx, &device)?;
-            let last: Value = tx
-                .query_row(
-                    "SELECT payload FROM sync_records WHERE kind=?1 AND key=?2",
-                    params![k.0, k.1],
-                    |r| r.get::<_, String>(0),
-                )
-                .ok()
-                .and_then(|p| serde_json::from_str(&p).ok())
-                .unwrap_or(Value::Null);
-            let mut last = last;
-            if let Some(new_id) = meta_get(&tx, &format!("replaced|{}", k.1))? {
-                if last.is_object() {
-                    last["replacedBy"] = Value::String(new_id);
+        let removals: Vec<&(String, String)> = existing
+            .iter()
+            .filter(|(k, (_, dead))| {
+                !*dead
+                    && snapshot.kinds.contains(k.0.as_str())
+                    && !snapshot.records.contains_key(*k)
+            })
+            .map(|(k, _)| k)
+            .collect();
+        let mut changed = 0;
+        for chunk in upserts.chunks(COLLECT_CHUNK) {
+            let mut conn = self.lock_connection()?;
+            let device = sync_device_id_in(&conn)?;
+            let tx = conn.transaction().map_err(err)?;
+            for (k, payload, fp) in chunk {
+                // Re-check under the writer: a sync apply may have landed in between.
+                let current: Option<(String, bool)> = tx
+                    .query_row(
+                        "SELECT fp,deleted<>0 FROM sync_records WHERE kind=?1 AND key=?2",
+                        params![k.0, k.1],
+                        |r| Ok((r.get(0)?, r.get(1)?)),
+                    )
+                    .optional()
+                    .map_err(err)?;
+                if current.is_some_and(|(old, dead)| !dead && old == *fp) {
+                    continue;
                 }
+                let hlc = Self::next_hlc(&tx, &device)?;
+                write_record(&tx, &k.0, &k.1, &hlc, &device, false, fp, payload)?;
+                changed += 1;
             }
-            write_record(&tx, &k.0, &k.1, &hlc, &device, true, "", &last)?;
-            changed += 1;
+            tx.commit().map_err(err)?;
+            drop(conn);
+            std::thread::sleep(std::time::Duration::from_millis(1));
         }
-        tx.commit().map_err(err)?;
+        for chunk in removals.chunks(COLLECT_CHUNK) {
+            let mut conn = self.lock_connection()?;
+            let device = sync_device_id_in(&conn)?;
+            let tx = conn.transaction().map_err(err)?;
+            for k in chunk {
+                let live: Option<bool> = tx
+                    .query_row(
+                        "SELECT deleted=0 FROM sync_records WHERE kind=?1 AND key=?2",
+                        params![k.0, k.1],
+                        |r| r.get(0),
+                    )
+                    .optional()
+                    .map_err(err)?;
+                if live != Some(true) {
+                    continue;
+                }
+                // A record that could not be written into the live tables is not
+                // a deletion: never turn it into a tombstone.
+                let held = meta_get(&tx, &format!("unmat:{}|{}", k.0, k.1))?.is_some()
+                    || (k.0 == KIND_ENTRY
+                        && k.1.split_once('/').is_some_and(|(pid, _)| {
+                            meta_get(&tx, &format!("unmat:entries|{pid}"))
+                                .ok()
+                                .flatten()
+                                .is_some()
+                        }));
+                if held {
+                    continue;
+                }
+                let hlc = Self::next_hlc(&tx, &device)?;
+                let mut last: Value = tx
+                    .query_row(
+                        "SELECT payload FROM sync_records WHERE kind=?1 AND key=?2",
+                        params![k.0, k.1],
+                        |r| r.get::<_, String>(0),
+                    )
+                    .ok()
+                    .and_then(|p| serde_json::from_str(&p).ok())
+                    .unwrap_or(Value::Null);
+                if let Some(new_id) = meta_get(&tx, &format!("replaced|{}", k.1))? {
+                    if last.is_object() {
+                        last["replacedBy"] = Value::String(new_id);
+                    }
+                }
+                write_record(&tx, &k.0, &k.1, &hlc, &device, true, "", &last)?;
+                changed += 1;
+            }
+            tx.commit().map_err(err)?;
+            drop(conn);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
         Ok(changed)
     }
 
@@ -937,13 +986,16 @@ impl Store {
         }
         let mut outcome = ApplyOutcome::default();
         let mut touched: Vec<(String, String)> = Vec::new();
-        {
+        // Short transactions: the writer is released every APPLY_CHUNK ops so a large
+        // incoming batch does not hold up every other request behind it.
+        const APPLY_CHUNK: usize = 50;
+        for chunk in ops.chunks(APPLY_CHUNK) {
             let mut conn = self.lock_connection()?;
             let device = sync_device_id_in(&conn)?;
             let tx = conn.transaction().map_err(err)?;
             let now = chrono::Utc::now().timestamp_millis();
             let verifier = self.sync_verifier.lock().map_err(err)?.clone();
-            for op in ops {
+            for op in chunk {
                 if validate_op(op).is_err() || !kind_allowed(&op.kind, categories) {
                     outcome.rejected += 1;
                     continue;
@@ -1051,6 +1103,8 @@ impl Store {
                 touched.push((op.kind.clone(), op.key.clone()));
             }
             tx.commit().map_err(err)?;
+            drop(conn);
+            std::thread::sleep(std::time::Duration::from_millis(1));
         }
         if !touched.is_empty() {
             self.sync_materialize(&touched)?;
