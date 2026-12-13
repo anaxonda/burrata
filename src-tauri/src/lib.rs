@@ -7564,52 +7564,17 @@ async fn search_tracks(
     query: String,
     provider_ids: Vec<String>,
 ) -> Result<Vec<Track>> {
-    let query = query.trim();
-    if query.is_empty() || query.chars().count() > 300 {
-        return Err("Search must contain 1–300 characters".into());
+    let page = service_tool(
+        &state,
+        "search_tracks",
+        serde_json::json!({"query": query, "providers": provider_ids}),
+    )
+    .await?;
+    if let Some(warnings) = page["warnings"].as_array().filter(|rows| !rows.is_empty()) {
+        let text: Vec<&str> = warnings.iter().filter_map(|row| row.as_str()).collect();
+        let _ = app.emit("provider-warning", text.join("; "));
     }
-    let mut result = Vec::new();
-    let mut errors = Vec::new();
-    for id in provider_ids {
-        match providers::provider(&id) {
-            Ok(p) => match p.search_tracks(query).await {
-                Ok(tracks) => {
-                    for t in tracks {
-                        result.push(state.store.cache_track(&t)?);
-                    }
-                }
-                Err(e) => errors.push(e),
-            },
-            Err(e) => errors.push(e),
-        }
-    }
-    let terms: Vec<_> = query
-        .to_lowercase()
-        .split_whitespace()
-        .map(str::to_string)
-        .collect();
-    for t in state.store.list_tracks("all", None)? {
-        let haystack = format!(
-            "{} {} {} {}",
-            t.artist,
-            t.title,
-            t.version.as_deref().unwrap_or(""),
-            t.label.as_deref().unwrap_or("")
-        )
-        .to_lowercase();
-        if terms.iter().all(|v| haystack.contains(v))
-            && !result.iter().any(|v: &Track| v.id == t.id)
-        {
-            result.push(t)
-        }
-    }
-    if !errors.is_empty() {
-        let _ = app.emit("provider-warning", errors.join("; "));
-    }
-    if result.is_empty() && !errors.is_empty() {
-        return Err(errors.join("; "));
-    }
-    Ok(result)
+    serde_json::from_value(page["items"].clone()).map_err(|error| error.to_string())
 }
 /// Runs a shared tool in-process, as the HTTP route does, and returns its result.
 async fn service_tool(
