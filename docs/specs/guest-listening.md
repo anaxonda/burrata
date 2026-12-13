@@ -53,3 +53,7 @@ bookmarks, other guests, device pairing, sharing, and anything that needs a conf
 ## Require a code
 
 With "Ask guests for a code" on, a guest cannot join without typing or following a code: the code-free (open link) sign-in is refused with INVALID_CODE; an invite code still works.
+
+## Guest playlists screen
+
+`src/GuestPlaylistsPanel.svelte` (mounted for guests with the browser-playlists switch) opens from the track menu's "Add to my playlist (this browser)…" or the `burrata:guest-playlists` event. It lists the guest's playlists, creates one, adds the chosen song, exports as JSON, deletes, shows `ADDRESS_CHANGE_NOTE`, and offers "Save on the host" only with the Save their playlists on your server switch (shared `create_playlist` and `add_tracks_to_playlist`; the host enforces).

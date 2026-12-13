@@ -153,6 +153,7 @@
   import { classicalWorkPlacement, composerIdentity } from "./lib/classical-works";
   import type { ComposerArtistTarget } from "./lib/classical-library";
   import LazyView from "./LazyView.svelte";
+  import GuestPlaylistsPanel from "./GuestPlaylistsPanel.svelte";
   import {
     applyBackupFrontendPreferences,
     type BackupFrontendPreferenceAck,
@@ -12513,6 +12514,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     onClose={() => { if (busy === 0) relocatePreview = null; }}
   />
 {/if}
+
+{#if webDevice.active?.guest && webDevice.allowed.browserPlaylists}<GuestPlaylistsPanel />{/if}
 
 {#if localAlbumLoudnessReview}
   <LazyView loader={loadLocalAlbumLoudnessReview} label="album loudness review" componentProps={{
