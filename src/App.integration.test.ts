@@ -12764,8 +12764,17 @@ describe("native playback frontend", () => {
         document.querySelector<HTMLButtonElement>("footer .now-playing-open")!.click();
         await settle();
       }
-      const parent = surface === "row" ? ".track-list-viewport li" : "footer .phone-recording-links";
-      document.querySelector<HTMLButtonElement>(parent + " ." + link + "-link")!.click();
+      if (surface === "row") {
+        // A phone row is one play target: the names are plain text and the actions menu opens the pages.
+        expect(document.querySelector(".track-list-viewport li ." + link + "-link")).toBeNull();
+        document.querySelector<HTMLButtonElement>(".track-list-viewport li .row-more")!.click();
+        await settle();
+        const label = link === "artist" ? "Open artist" : "Go to album";
+        [...document.querySelectorAll<HTMLButtonElement>("button")].find(b => b.textContent?.trim() === label)!.click();
+        await settle();
+        return;
+      }
+      document.querySelector<HTMLButtonElement>("footer .phone-recording-links ." + link + "-link")!.click();
       await settle();
     }
     await tap("artist");

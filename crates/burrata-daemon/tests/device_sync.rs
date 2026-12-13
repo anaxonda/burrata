@@ -1707,9 +1707,16 @@ async fn first_sync_of_a_large_library_survives_concurrent_syncs_and_local_write
         );
     }
     sync_all(&[&phone, &desktop]).await;
-    assert_eq!(
-        phone.playlist_ids(&pid).len(),
-        2500,
-        "the phone has the whole playlist"
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < std::time::Duration::from_secs(90),
+        "a 12,000 entry first sync took {elapsed:?}"
     );
+    for pid in &playlists {
+        assert_eq!(
+            phone.playlist_ids(pid).len(),
+            120,
+            "the phone has playlist {pid}"
+        );
+    }
 }
