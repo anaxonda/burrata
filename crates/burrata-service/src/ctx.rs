@@ -65,6 +65,8 @@ pub struct ServiceCtx {
     pub server_library: Option<Arc<dyn crate::ServerLibraryHost>>,
     /// App-run background library work (sort-availability backfill).
     pub library_backfill: Option<Arc<dyn crate::LibraryBackfillHost>>,
+    /// Short slices of a track's source for detection on hosts that do not play it themselves.
+    pub source_slices: Option<Arc<dyn crate::SourceSliceHost>>,
 }
 
 impl ServiceCtx {

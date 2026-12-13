@@ -237,7 +237,7 @@ export const PARITY_COMMAND_TOOLS: Readonly<Record<string, ToolMapping>> = Objec
   set_local_album_match: exact("set_local_album_match"),
   enrich_chapters: exact("enrich_chapters"),
   register_chapter_track: exact("register_chapter_track"),
-  detect_playing_track_segment: adapted("detect_playing_track_segment", (a) => ({ trackId: a.trackId, generation: a.generation, seekSerial: a.seekSerial, captureId: a.captureId })),
+  detect_playing_track_segment: adapted("detect_playing_track_segment", (a) => ({ trackId: a.trackId, generation: a.generation, seekSerial: a.seekSerial, captureId: a.captureId, ...(a.position === undefined ? {} : { position: a.position }) })),
   get_cached_stream_analysis: exact("get_cached_stream_analysis"),
   get_cached_stream_media_analysis: exact("get_cached_stream_media_analysis"),
   start_stream_media_analysis: exact("start_stream_media_analysis"),
