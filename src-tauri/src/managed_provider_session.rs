@@ -654,6 +654,74 @@ impl ManagedProviderSession {
         self.accept_youtube_handoff(&code, value).await.map(|_| ())
     }
 
+    /// The confirmed Spotify session (the stored cookie header) as one sealed-sync item with its account.
+    pub fn export_spotify_session_for_sync(&self) -> Option<(String, String)> {
+        let account = self.status().spotify_account_id?;
+        let session_id = self.state.lock().ok()?.persisted.session_id.clone();
+        let cached = self.native_cookie_header.lock().ok()?.clone();
+        let cookie = match cached {
+            Some(secret) => secret.0,
+            None => crate::subsonic::os_keyring_entry(
+                NATIVE_KEYRING_SERVICE,
+                &format!("spotify:{session_id}"),
+            )
+            .ok()?
+            .get_password()
+            .ok()?,
+        };
+        Some((cookie, account))
+    }
+
+    /// Keep a Spotify session received through device sync after Spotify confirms whose it is
+    /// (the same status job the sign-in window's confirmation runs).
+    pub async fn import_spotify_session_for_sync(&self, cookie: &str) -> Result<(), String> {
+        if !self.native_transport_enabled() {
+            return Err("Native Spotify sign-in is unavailable in this build".into());
+        }
+        if !valid_spotify_cookie_header(cookie) {
+            return Err("Spotify session is malformed".into());
+        }
+        let generation = self.native_generation.load(Ordering::SeqCst);
+        let cookie_header = SecretString(cookie.to_owned());
+        let result = self
+            .run_native_job(
+                "spotify",
+                "status",
+                serde_json::json!({}),
+                cookie_header.clone(),
+                None,
+                generation,
+                None,
+            )
+            .await?;
+        let account_id = result
+            .get("accountId")
+            .and_then(Value::as_str)
+            .filter(|v| !v.trim().is_empty() && v.len() <= 256)
+            .ok_or("Spotify did not return a verified account identity")?
+            .to_owned();
+        let _control = self
+            .native_control
+            .lock()
+            .map_err(|_| "Managed provider session is unavailable")?;
+        if self.native_generation.load(Ordering::SeqCst) != generation {
+            return Err("Spotify sign-in was cancelled".into());
+        }
+        self.persist_native_cookie(&cookie_header.0)?;
+        self.record_account("spotify", &account_id)?;
+        let mut state = self
+            .state
+            .lock()
+            .map_err(|_| "Managed provider session is unavailable")?;
+        activate_native_session(&mut state);
+        persist_session(&self.data_dir, &state.persisted)?;
+        Ok(())
+    }
+
+    pub fn has_spotify_session(&self) -> bool {
+        self.status().spotify_account_id.is_some()
+    }
+
     pub fn has_youtube_session(&self) -> bool {
         self.status().youtube_account_id.is_some()
     }

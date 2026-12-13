@@ -10277,7 +10277,7 @@ pub fn run() {
                     Arc::new(burrata_service::device_sync::connections::BuiltinConnections {
                         store: store.clone(),
                         manager: connections.clone(),
-                        sign_ins: Some(Arc::new(subsonic::DesktopSignIns { subsonic: subsonic.clone(), jellyfin: jellyfin.clone(), youtube: youtube_sync_session.clone() })),
+                        sign_ins: Some(Arc::new(subsonic::DesktopSignIns { subsonic: subsonic.clone(), jellyfin: jellyfin.clone(), session: youtube_sync_session.clone() })),
                     }),
                     sync_name,
                     false,

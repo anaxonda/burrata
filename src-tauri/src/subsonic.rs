@@ -2029,7 +2029,7 @@ pub(crate) struct DesktopSignIns {
     pub(crate) subsonic: Arc<Service>,
     pub(crate) jellyfin: Arc<Service>,
     /// Set once the managed provider session exists (it is built after device sync).
-    pub(crate) youtube:
+    pub(crate) session:
         Arc<std::sync::OnceLock<Arc<crate::managed_provider_session::ManagedProviderSession>>>,
 }
 
@@ -2040,12 +2040,23 @@ impl burrata_service::device_sync::connections::SignInHost for DesktopSignIns {
             .filter_map(|service| service.sync_export())
             .collect();
         if let Some((secret, account)) = self
-            .youtube
+            .session
             .get()
             .and_then(|session| session.export_youtube_session_for_sync())
         {
             items.push(burrata_service::device_sync::connections::ConnItem {
                 provider: "youtube".into(),
+                secret,
+                settings: serde_json::json!({"accountId": account}),
+            });
+        }
+        if let Some((secret, account)) = self
+            .session
+            .get()
+            .and_then(|session| session.export_spotify_session_for_sync())
+        {
+            items.push(burrata_service::device_sync::connections::ConnItem {
+                provider: "spotify".into(),
                 secret,
                 settings: serde_json::json!({"accountId": account}),
             });
@@ -2057,9 +2068,13 @@ impl burrata_service::device_sync::connections::SignInHost for DesktopSignIns {
             "navidrome" => self.subsonic.sync_has(),
             "jellyfin" => self.jellyfin.sync_has(),
             "youtube" => self
-                .youtube
+                .session
                 .get()
                 .is_some_and(|session| session.has_youtube_session()),
+            "spotify" => self
+                .session
+                .get()
+                .is_some_and(|session| session.has_spotify_session()),
             _ => false,
         }
     }
@@ -2068,11 +2083,20 @@ impl burrata_service::device_sync::connections::SignInHost for DesktopSignIns {
         item: burrata_service::device_sync::connections::ConnItem,
     ) -> burrata_service::BoxFuture<'_, Result<(), String>> {
         if item.provider == "youtube" {
-            let session = self.youtube.get().cloned();
+            let session = self.session.get().cloned();
             return Box::pin(async move {
                 match session {
                     Some(session) => session.import_youtube_session_for_sync(&item.secret).await,
                     None => Err("YouTube sign-in is not ready yet".to_string()),
+                }
+            });
+        }
+        if item.provider == "spotify" {
+            let session = self.session.get().cloned();
+            return Box::pin(async move {
+                match session {
+                    Some(session) => session.import_spotify_session_for_sync(&item.secret).await,
+                    None => Err("Spotify sign-in is not ready yet".to_string()),
                 }
             });
         }

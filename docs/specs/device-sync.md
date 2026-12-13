@@ -210,8 +210,11 @@ Sign-ins. `BuiltinConnections` covers slskd, Discogs, Last.fm, AcoustID and Lida
 desktop adds `DesktopSignIns` (Jellyfin and Navidrome through the app's own sign-in services, whose
 password lives in the system keyring). The app stores a password, not a token, so those items travel
 marked `secretKind: password` and are copied with a note; the Jellyfin API-key route (section 7) is
-used when the sender holds a token. Spotify uses a managed browser session in the app and is not
-copyable: the receiver shows "sign in on this device".
+used when the sender holds a token. Spotify and YouTube sessions travel like the other sign-ins on the desktop app: the managed
+session exports its stored session, and the receiver keeps it only after the provider confirms whose it
+is (the same status check as signing in). Android and the headless server have no managed session
+manager yet (the shared provider-session crate holds only validation and storage shapes), so they
+neither send nor keep these two until that manager exists; the receiver shows "sign in on this device".
 
 Play history and saved tracks. History is a registered `SyncDomain` (one record per session id,
 category `history`). Saved single tracks are records of kind `saved_track` (provider tracks only);
