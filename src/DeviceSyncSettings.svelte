@@ -1,4 +1,5 @@
 <script lang="ts">
+  import PairCodeField from "./PairCodeField.svelte";
   import { call } from "./lib/api";
   import {
     categoriesLabel, outcomeLabel, peerLine, suggestedHub, syncedViaLine,
@@ -66,6 +67,12 @@
   async function pair(): Promise<void> {
     await run({ action: "pairPeer", address: pairAddress.trim(), code: pairCode.trim() });
     if (!error) { pairing = false; pairAddress = ""; pairCode = ""; }
+  }
+
+  /** The typed number alone: the host searches this network for the device showing it. */
+  async function pairByNumber(code: string): Promise<void> {
+    await run({ action: "pairPeer", code });
+    if (!error) pairing = false;
   }
 
   const request = () => picking && run({ action: "request", peer: picking.peer, categories: chosen });
@@ -168,10 +175,14 @@
   {/if}
   {#if pairing}
     <div class="sync-pair" role="group" aria-label="Pair another device">
-      <p class="settings-group-hint">On the other device choose Share on network, then create an owner pairing code, and enter its address and code here.</p>
-      <input aria-label="Other device address" placeholder="https://192.168.1.5:7878" bind:value={pairAddress} autocomplete="off" spellcheck="false" />
-      <input aria-label="Pairing code" placeholder="Pairing code" bind:value={pairCode} autocomplete="off" spellcheck="false" />
-      <button type="button" disabled={busy || !pairAddress.trim() || !pairCode.trim()} onclick={() => void pair()}>Pair</button>
+      <PairCodeField {busy} onComplete={pairByNumber} hint="On the other device open Settings, Share on network, Pair, and type the number it shows. It pairs when the last digit is in." />
+      <details data-testid="sync-pair-advanced">
+        <summary>Advanced</summary>
+        <p class="settings-group-hint">Use this when the other device is not on this network: its address and pairing code.</p>
+        <input aria-label="Other device address" placeholder="https://192.168.1.5:7878" bind:value={pairAddress} autocomplete="off" spellcheck="false" />
+        <input aria-label="Pairing code" placeholder="Pairing code" bind:value={pairCode} autocomplete="off" spellcheck="false" />
+        <button type="button" disabled={busy || !pairAddress.trim() || !pairCode.trim()} onclick={() => void pair()}>Pair</button>
+      </details>
       <button type="button" onclick={() => (pairing = false)}>Cancel</button>
     </div>
   {:else}

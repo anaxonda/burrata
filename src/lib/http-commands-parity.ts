@@ -57,6 +57,7 @@ const visibleTrack = (a: Args): Args => ({ visibleTrack: a.visibleTrack ? pickKe
 export const PARITY_EXACT_TOOLS = [
   "match_artist_playback_sources",
   "list_artist_local_assets_page",
+  "discover_pairing_host",
   "list_release_owned_tracks",
   "catalog_search_verified_playback_links",
   "inspect_youtube_source",

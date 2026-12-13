@@ -230,6 +230,7 @@ export const PARITY_UI_REQUESTS: Record<string, Record<string, unknown>> = {
   local_ownership: { items: [{ kind: "track", title: "Song", artists: ["Artist"], durationSeconds: 200 }] },
   filter_owned_for_download: { items: [{ kind: "track", title: "Song", artists: ["Artist"] }] },
   get_release_setup: {},
+  discover_pairing_host: { code: "12345678" },
   complete_release_setup: { radioRecognition: true },
   set_radio_recognition: { enabled: true },
   get_radio_history_setting: {},

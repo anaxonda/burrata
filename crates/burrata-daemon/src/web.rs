@@ -379,6 +379,18 @@ impl Invitations {
         (code, ttl)
     }
 
+    /// The owner codes that can still be redeemed (what a host offers to
+    /// devices searching the local network for a typed number).
+    pub fn owner_codes(&self) -> Vec<String> {
+        let now = Instant::now();
+        self.lock()
+            .invites
+            .iter()
+            .filter(|invite| invite.role == Role::Owner && invite.expires > now)
+            .map(|invite| invite.code.clone())
+            .collect()
+    }
+
     /// Allow guest sessions without a code ("anyone on this network") until
     /// `ttl` from now.
     pub fn open_guest_access(&self, ttl: Duration, now: Instant) {
@@ -627,6 +639,38 @@ impl Web {
     /// Whether a web UI is served (a directory or embedded assets).
     pub fn serves_ui(&self) -> bool {
         self.ui_dir.is_some() || self.assets.get().is_some()
+    }
+
+    /// Answer devices on this network that search for an owner code someone
+    /// typed (`burrata_remote::discover`). Dropping the result stops it. `port`
+    /// is the HTTPS port they should pair on.
+    pub fn announce_pairing(
+        self: &Arc<Self>,
+        port: u16,
+    ) -> Option<burrata_remote::discover::Responder> {
+        let web = self.clone();
+        let offer = move || {
+            let codes = web.invites.owner_codes();
+            if codes.is_empty() {
+                return None;
+            }
+            let fingerprint = burrata_remote::Fingerprint::parse(web.fingerprint()?).ok()?;
+            Some(burrata_remote::discover::Offer {
+                codes,
+                port,
+                fingerprint,
+            })
+        };
+        match burrata_remote::discover::Responder::spawn(
+            burrata_remote::discover::default_bind(),
+            offer,
+        ) {
+            Ok(responder) => Some(responder),
+            Err(error) => {
+                eprintln!("burrata: {error}");
+                None
+            }
+        }
     }
 
     /// The pinned certificate fingerprint (`AB:CD:..`), once networked.
