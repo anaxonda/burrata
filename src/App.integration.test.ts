@@ -3506,8 +3506,10 @@ describe("saved recording navigation", () => {
     favorite.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 310, clientY: 180 }));
     await settle();
     const menu = document.querySelector<HTMLDialogElement>('dialog.playlist-menu[aria-label="Actions for playlist Liked Songs"]')!;
-    expect([...menu.querySelectorAll<HTMLButtonElement>("button")].map(menuActionText)).toContain("Export playlist");
-    [...menu.querySelectorAll<HTMLButtonElement>("button")].find(button => menuActionText(button) === "Export playlist")!.click();
+    expect([...menu.querySelectorAll<HTMLButtonElement>("button")].map(menuActionText)).toContain("Playlist file…");
+    [...menu.querySelectorAll<HTMLButtonElement>("button")].find(button => menuActionText(button) === "Playlist file…")!.click();
+    await settle();
+    [...menu.querySelectorAll<HTMLButtonElement>("button")].find(button => menuActionText(button) === "Save as file…")!.click();
     await settle();
     expect(document.querySelector<HTMLDialogElement>('dialog[aria-label="Portable playlist"]')).toBeTruthy();
     expect(document.querySelector<HTMLInputElement>('[aria-label="Include search links for this export"]')?.checked).toBe(true);
@@ -8521,8 +8523,10 @@ describe("saved recording navigation", () => {
     renderedPlaylist.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 340, clientY: 200 }));
     await settle();
     const menu = document.querySelector<HTMLDialogElement>('dialog.playlist-menu[aria-label="Actions for playlist Saved Collection"]')!;
-    expect([...menu.querySelectorAll<HTMLButtonElement>("button")].some((button) => menuActionText(button) === "Playlist files…")).toBe(true);
-    [...menu.querySelectorAll<HTMLButtonElement>("button")].find((button) => menuActionText(button) === "Playlist files…")!.click();
+    expect([...menu.querySelectorAll<HTMLButtonElement>("button")].some((button) => menuActionText(button) === "Playlist file…")).toBe(true);
+    [...menu.querySelectorAll<HTMLButtonElement>("button")].find((button) => menuActionText(button) === "Playlist file…")!.click();
+    await settle();
+    [...menu.querySelectorAll<HTMLButtonElement>("button")].find((button) => menuActionText(button) === "Keep a copy up to date…")!.click();
     await settle();
     expect(document.querySelector<HTMLDialogElement>('dialog[aria-label="Playlist file settings"]')).not.toBeNull();
   });
