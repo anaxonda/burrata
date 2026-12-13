@@ -70,10 +70,12 @@ pub(crate) fn safe_message(message: &str) -> String {
     }
 }
 
-fn sanitized<T: serde::Serialize>(value: &T) -> Result<Value, CommandError> {
+fn sanitized<T: serde::Serialize>(ctx: &ServiceCtx, value: &T) -> Result<Value, CommandError> {
     let mut value = serde_json::to_value(value)
         .map_err(|_| CommandError::failed("Result could not be encoded"))?;
-    strip_host_paths(&mut value);
+    if !ctx.caller.shows_host_paths() {
+        strip_host_paths(&mut value);
+    }
     Ok(value)
 }
 
@@ -226,7 +228,7 @@ pub(super) fn call<'a>(
                     library_files::check_library_files_for_store(&store, &settings)
                 })
                 .await?;
-                sanitized(&report)
+                sanitized(ctx, &report)
             }
             "locate_missing_track_file" => {
                 let track_id = str_arg(&a, "trackId", 300)?;
@@ -415,7 +417,7 @@ pub(super) fn call<'a>(
                 })
                 .await?;
                 ctx.notify_library();
-                sanitized(&result)
+                sanitized(ctx, &result)
             }
             "undo_relocate_assets" => {
                 let store = ctx.store.clone();
@@ -426,19 +428,19 @@ pub(super) fn call<'a>(
                         .ok_or_else(|| CommandError::new(ErrorCode::NotFound, "Nothing to undo"))?;
                     return Ok(planned_change(
                         "undo_relocate_assets",
-                        json!({"batch": sanitized(&summary)?}),
+                        json!({"batch": sanitized(ctx, &summary)?}),
                     ));
                 }
                 let _guard = ctx.mutations.lock().await;
                 let result = blocking(move || library_files::undo_relocate_assets(&store)).await?;
                 ctx.notify_library();
-                sanitized(&result)
+                sanitized(ctx, &result)
             }
             "get_relocate_assets_undo" => {
                 let store = ctx.store.clone();
                 let summary =
                     blocking(move || library_files::get_relocate_assets_undo(&store)).await?;
-                Ok(json!({"undo": summary.map(|s| sanitized(&s)).transpose()?}))
+                Ok(json!({"undo": summary.map(|s| sanitized(ctx, &s)).transpose()?}))
             }
             "list_directory_roots" => {
                 let browser = browser(ctx)?;
@@ -486,7 +488,7 @@ pub(super) fn call<'a>(
                 let relative = optional_str_arg(&a, "relativePath", 4096)?.unwrap_or_default();
                 let browser = browser(ctx)?;
                 let children = blocking(move || browser.children(&root_id, &relative)).await?;
-                sanitized(&children)
+                sanitized(ctx, &children)
             }
             "browse_directory" => {
                 let root_id = str_arg(&a, "rootId", 300)?;
@@ -505,7 +507,7 @@ pub(super) fn call<'a>(
                     browser.browse_with_options(&root_id, &relative, offset, limit, &options)
                 })
                 .await?;
-                let mut value = sanitized(&page)?;
+                let mut value = sanitized(ctx, &page)?;
                 // Files are addressed by asset id and relative path only.
                 if let Some(files) = value["files"].as_array_mut() {
                     for (file, source) in files.iter_mut().zip(&page.files) {
@@ -525,19 +527,19 @@ pub(super) fn call<'a>(
                     ));
                 }
                 let scan = browser.start_scan(&root_id).map_err(not_found_or_failed)?;
-                scan_json(&scan)
+                scan_json(ctx, &scan)
             }
             "get_directory_scan" => {
                 let job_id = str_arg(&a, "jobId", 300)?;
                 let browser = browser(ctx)?;
                 let scan = browser.scan_status(&job_id).map_err(not_found_or_failed)?;
-                scan_json(&scan)
+                scan_json(ctx, &scan)
             }
             "cancel_directory_scan" => {
                 let job_id = str_arg(&a, "jobId", 300)?;
                 let browser = browser(ctx)?;
                 let scan = browser.cancel_scan(&job_id).map_err(not_found_or_failed)?;
-                scan_json(&scan)
+                scan_json(ctx, &scan)
             }
             "preview_local_folder_import" => {
                 let root_id = str_arg(&a, "rootId", 300)?;
@@ -582,7 +584,7 @@ pub(super) fn call<'a>(
                     }
                     (tracks, seals)
                 };
-                let mut value = sanitized(&json!({"tracks": tracks}))?;
+                let mut value = sanitized(ctx, &json!({"tracks": tracks}))?;
                 value["seals"] = json!(seals);
                 value["rootId"] = json!(root_id);
                 Ok(value)
@@ -633,7 +635,7 @@ pub(super) fn call<'a>(
                             .map_err(not_found_or_failed)?,
                     );
                 }
-                sanitized(&json!({"tracks": tracks}))
+                sanitized(ctx, &json!({"tracks": tracks}))
             }
             other => Err(CommandError::new(
                 ErrorCode::UnknownTool,
@@ -652,9 +654,10 @@ fn not_found_or_failed(message: String) -> CommandError {
 }
 
 fn scan_json(
+    ctx: &ServiceCtx,
     scan: &burrata_providers::directory_browser::DirectoryScan,
 ) -> Result<Value, CommandError> {
-    let mut value = sanitized(scan)?;
+    let mut value = sanitized(ctx, scan)?;
     if let Some(error) = scan.error.as_deref() {
         value["error"] = json!(safe_message(error));
     }
