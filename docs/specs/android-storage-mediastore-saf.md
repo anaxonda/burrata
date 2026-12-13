@@ -59,3 +59,25 @@ The existing picker returns a path derived from the tree document id, which only
 
 - Is the library entry for an exported file allowed to carry a content URI (new `storage` field), or must it be a path? This spec assumes a URI plus `StorageReader`, because a plain path is not readable on all Android versions without all-files access.
 - Should "choose another folder" for downloads copy into the tree (this spec) or only be available when the user grants all-files access?
+
+## Decisions recorded (coordinator answers)
+
+- A file record may carry a generic storage locator (`kind` + `locator` + readable `label`) in the shared store
+  (`asset_locators`, local only, never synced). Desktop records stay plain paths. A synced record from another
+  device is never treated as a local file.
+- "Choose another folder" for downloads copies finished files into the chosen SAF tree; the library file stays in
+  app storage and a `saf` locator records the copy. `delete_track_file` removes both.
+- No all-files access anywhere. The picker returns a readable name and the app keeps a persisted tree grant.
+
+## Library folders through SAF (phased, not yet built)
+
+1. Grant: `ACTION_OPEN_DOCUMENT_TREE`, persisted read grant, saved as a library root `{kind: "saf", locator: treeUri, label}`.
+2. List: Kotlin walks the tree with `DocumentsContract.buildChildDocumentsUriUsingTree` (id, name, mime, size,
+   modified); Rust gets batches through JNI and never builds filesystem paths.
+3. Import: audio files become listings whose asset has a `saf` locator (document URI). Tags, duration and artwork
+   are read from a ParcelFileDescriptor opened by `ContentResolver`, passed to Rust as `/proc/self/fd/N`.
+4. Playback and ffmpeg: the same fd path (`/proc/self/fd/N`) so decoders see a normal file; fd lifetime is owned by
+   the Kotlin side until the reader closes it.
+5. Rescan: compare size and modified time; a missing document shows the existing "missing files" notice
+   (Locate / Remove chosen by the user); nothing is ever removed automatically.
+6. Lost grant (permission lapse): the root shows "Choose the folder again"; records stay.
