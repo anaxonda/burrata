@@ -2716,17 +2716,7 @@ async fn native_youtube_page_context(
         return Err("Finish signing in on music.youtube.com before confirming YouTube".into());
     }
 
-    const SCRIPT: &str = r#"(()=>{
-      if (location.origin !== 'https://music.youtube.com' || window.top !== window) return null;
-      const c = window.yt && window.yt.config_;
-      if (!c || typeof c !== 'object') return null;
-      return JSON.stringify({
-        visitorData: typeof c.VISITOR_DATA === 'string' ? c.VISITOR_DATA : null,
-        dataSyncId: typeof c.DATASYNC_ID === 'string' ? c.DATASYNC_ID : null,
-        authUser: typeof c.SESSION_INDEX === 'string' || Number.isInteger(c.SESSION_INDEX) ? String(c.SESSION_INDEX) : null,
-        loggedIn: typeof c.LOGGED_IN === 'boolean' ? c.LOGGED_IN : null
-      });
-    })()"#;
+    const SCRIPT: &str = YOUTUBE_PAGE_CONTEXT_SCRIPT;
 
     let (sender, receiver) = tokio::sync::oneshot::channel::<Option<String>>();
     window
@@ -2740,7 +2730,8 @@ async fn native_youtube_page_context(
                         .ok()
                         .and_then(|result| result.js_value())
                         .map(|value| value.to_string());
-                    let _ = sender.send(text.filter(|text| text.len() <= 2_048));
+                    let _ = sender
+                        .send(text.filter(|text| text.len() <= YOUTUBE_PAGE_CONTEXT_MAX_BYTES));
                 },
             );
         })

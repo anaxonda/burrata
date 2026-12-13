@@ -61,3 +61,14 @@ mod migration_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod send_tests {
+    fn assert_send<T: Send + 'static>() {}
+    #[test]
+    fn login_results_cross_threads() {
+        assert_send::<crate::traits::CapturedLogin>();
+        assert_send::<crate::traits::LoginError>();
+        assert_send::<crate::traits::CancelToken>();
+    }
+}

@@ -31,6 +31,36 @@ pub fn overwrite_string(value: &mut String) {
 pub const YOUTUBE_LOGIN_ORIGINS: &[&str] =
     &["https://www.youtube.com", "https://music.youtube.com"];
 
+/// Origins whose cookies a sign-in surface reads and merges (by name).
+pub const SPOTIFY_COOKIE_ORIGINS: &[&str] = &[
+    "https://accounts.spotify.com",
+    "https://open.spotify.com",
+    "https://www.spotify.com",
+];
+pub const YOUTUBE_COOKIE_ORIGINS: &[&str] = &[
+    "https://accounts.google.com",
+    "https://www.youtube.com",
+    "https://music.youtube.com",
+];
+/// Hosts a sign-in surface may navigate to (https only, no port or userinfo).
+/// Spotify capture may also be `about:blank`.
+pub const SPOTIFY_NAVIGATION_HOSTS: &[&str] = &["accounts.spotify.com", "open.spotify.com"];
+pub const YOUTUBE_NAVIGATION_HOSTS: &[&str] = &["accounts.google.com", "music.youtube.com"];
+/// Largest page-context result the controller accepts.
+pub const YOUTUBE_PAGE_CONTEXT_MAX_BYTES: usize = 2_048;
+/// Script run on music.youtube.com; returns a JSON string or null.
+pub const YOUTUBE_PAGE_CONTEXT_SCRIPT: &str = r#"(()=>{
+      if (location.origin !== 'https://music.youtube.com' || window.top !== window) return null;
+      const c = window.yt && window.yt.config_;
+      if (!c || typeof c !== 'object') return null;
+      return JSON.stringify({
+        visitorData: typeof c.VISITOR_DATA === 'string' ? c.VISITOR_DATA : null,
+        dataSyncId: typeof c.DATASYNC_ID === 'string' ? c.DATASYNC_ID : null,
+        authUser: typeof c.SESSION_INDEX === 'string' || Number.isInteger(c.SESSION_INDEX) ? String(c.SESSION_INDEX) : null,
+        loggedIn: typeof c.LOGGED_IN === 'boolean' ? c.LOGGED_IN : null
+      });
+    })()"#;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct YoutubeSession {
