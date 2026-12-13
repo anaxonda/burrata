@@ -1,0 +1,35 @@
+{
+  "schemaVersion": 1,
+  "provider": "shazam",
+  "kind": "chart",
+  "title": "Top 200",
+  "sourceUrl": "https://www.shazam.com/charts/top-200/world",
+  "capturedAt": "2026-12-13T12:00:00Z",
+  "complete": false,
+  "expectedTotal": 200,
+  "warnings": [
+    "Captured 1 of 200 entries; import may be incomplete."
+  ],
+  "entries": [
+    {
+      "providerId": "12345",
+      "sourceUrl": "https://www.shazam.com/song/12345/loser",
+      "artist": "Tame Impala",
+      "title": "Loser",
+      "position": 1,
+      "rank": 1,
+      "version": null,
+      "durationSeconds": null,
+      "bpm": null,
+      "key": null,
+      "album": null,
+      "label": null,
+      "genre": null,
+      "releaseDate": null,
+      "artworkUrl": null,
+      "isrc": null,
+      "catalogNumber": null,
+      "metadata": null
+    }
+  ]
+}

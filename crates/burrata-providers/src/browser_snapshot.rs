@@ -204,6 +204,23 @@ pub fn canonical_id(provider: &str, u: Option<&url::Url>, id: Option<&str>) -> O
         _ => None,
     }
 }
+pub fn provider_from_url(value: &str) -> Result<&'static str, String> {
+    let parsed = url::Url::parse(value).map_err(|_| "Invalid source URL")?;
+    let provider = match parsed.host_str() {
+        Some("beatport.com" | "www.beatport.com") => "beatport",
+        Some("traxsource.com" | "www.traxsource.com") => "traxsource",
+        Some("open.spotify.com") => "spotify",
+        Some("music.youtube.com" | "www.youtube.com" | "youtube.com") => "youtube",
+        Some("shazam.com" | "www.shazam.com") => "shazam",
+        Some("last.fm" | "www.last.fm") => "lastfm",
+        Some("soundcloud.com" | "www.soundcloud.com") => "soundcloud",
+        Some(host) if host == "bandcamp.com" || host.ends_with(".bandcamp.com") => "bandcamp",
+        _ => return Err("Unsupported collection source URL".into()),
+    };
+    provider_url(value, provider)?;
+    Ok(provider)
+}
+
 pub fn validate_snapshot(s: &BrowserSnapshot) -> Result<Chart, String> {
     if s.schema_version != 1 {
         return Err("Unsupported browser snapshot version".into());

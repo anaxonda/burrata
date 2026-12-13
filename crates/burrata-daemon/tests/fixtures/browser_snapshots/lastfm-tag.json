@@ -1,0 +1,40 @@
+{
+  "schemaVersion": 1,
+  "provider": "lastfm",
+  "kind": "chart",
+  "title": "Top Tracks tagged Afro House",
+  "sourceUrl": "https://www.last.fm/tag/afro+house/tracks",
+  "capturedAt": "2026-12-13T12:00:00Z",
+  "complete": false,
+  "expectedTotal": null,
+  "warnings": [
+    "Provider total unavailable; completeness is unknown."
+  ],
+  "entries": [
+    {
+      "providerId": null,
+      "sourceUrl": "https://www.last.fm/music/Artist/_/Song",
+      "artist": "Artist",
+      "title": "Song",
+      "position": 1,
+      "rank": 1,
+      "version": null,
+      "durationSeconds": null,
+      "bpm": null,
+      "key": null,
+      "album": null,
+      "label": null,
+      "genre": null,
+      "releaseDate": null,
+      "artworkUrl": null,
+      "isrc": null,
+      "catalogNumber": null,
+      "metadata": {
+        "artistUrl": "https://www.last.fm/music/Artist",
+        "musicbrainzId": null,
+        "plays": null,
+        "listeners": null
+      }
+    }
+  ]
+}

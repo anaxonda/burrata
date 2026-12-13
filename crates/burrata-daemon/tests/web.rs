@@ -1451,6 +1451,86 @@ async fn a_paired_device_token_calls_tools_on_the_loopback_listener_from_an_exte
     w.daemon.shutdown().await;
 }
 
+/// The daemon (headless and Android) answers the browser-snapshot import tools exactly as the
+/// desktop host does: the desktop wraps the same `ServiceHost`, so each supported site's snapshot
+/// (produced by the extension's real parsers, see extension/tests/host-snapshots.test.mjs) must
+/// give the same preview and the same applied result through the daemon and through the host.
+#[tokio::test(flavor = "multi_thread")]
+async fn daemon_snapshot_import_matches_the_shared_host_for_every_supported_site() {
+    use burrata_service::{collection_imports::ServiceHost, CollectionImportHost};
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/browser_snapshots");
+    let mut files: Vec<_> = std::fs::read_dir(&fixtures)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    files.sort();
+    assert_eq!(files.len(), 18, "one fixture per supported site and page type: {files:?}");
+    let direct_dir = tempfile::tempdir().unwrap();
+    let store =
+        burrata_engine::storage_open::open_store(&direct_dir.path().join("library.db")).unwrap();
+    let host = ServiceHost;
+    let w = web(true, true).await;
+    let invitation = w.invitation(json!({"role":"owner"})).await;
+    let paired: Value = w
+        .req(Method::POST, "/v1/pair/device")
+        .json(&json!({"code": invitation["code"], "name": "Browser companion"}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let token = paired["token"].as_str().unwrap().to_owned();
+    let call = |name: &str, arguments: Value| {
+        let request = w
+            .req(Method::POST, "/v1/call")
+            .bearer_auth(&token)
+            .json(&json!({"name": name, "arguments": arguments}));
+        async move {
+            let reply: Value = request.send().await.unwrap().json().await.unwrap();
+            assert_eq!(reply["isError"], false, "{name}: {reply}");
+            reply["structuredContent"]["result"].clone()
+        }
+    };
+    let strip = |mut value: Value, keys: &[&str]| {
+        for key in keys {
+            value.as_object_mut().unwrap().remove(*key);
+        }
+        value
+    };
+    for file in files {
+        let site = file.file_stem().unwrap().to_string_lossy().into_owned();
+        let snapshot: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        // Desktop path: the host called directly on its own store.
+        let direct_preview = host
+            .preview_snapshot(&store, snapshot.clone())
+            .unwrap_or_else(|error| panic!("{site}: host refused the snapshot: {error:?}"));
+        let direct_applied = host
+            .apply(&store, direct_preview["previewId"].as_str().unwrap())
+            .unwrap();
+        // Daemon path.
+        let preview = call("preview_browser_snapshot", json!({"snapshot": snapshot})).await;
+        let applied = call(
+            "apply_collection_import",
+            json!({"previewId": preview["previewId"]}),
+        )
+        .await;
+        assert!(preview["capturedCount"].as_u64().unwrap() > 0, "{site}");
+        assert_eq!(
+            strip(preview, &["previewId"]),
+            strip(direct_preview, &["previewId"]),
+            "{site}: preview differs"
+        );
+        let volatile = ["id", "fetchedAt", "collectionId"];
+        assert_eq!(
+            strip(applied, &volatile),
+            strip(direct_applied, &volatile),
+            "{site}: applied result differs"
+        );
+    }
+    w.daemon.shutdown().await;
+}
+
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn logout_reports_a_revocation_that_could_not_be_saved_and_the_server_retries() {

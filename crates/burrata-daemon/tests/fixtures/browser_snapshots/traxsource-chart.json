@@ -1,0 +1,41 @@
+{
+  "schemaVersion": 1,
+  "provider": "traxsource",
+  "kind": "chart",
+  "title": "Deep House Top 100",
+  "sourceUrl": "https://www.traxsource.com/genre/13/deep-house/top",
+  "capturedAt": "2026-12-13T12:00:00Z",
+  "complete": false,
+  "expectedTotal": 100,
+  "warnings": [
+    "Captured 1 of 100 entries; import may be incomplete."
+  ],
+  "entries": [
+    {
+      "providerId": "123",
+      "sourceUrl": "https://www.traxsource.com/track/123/hello",
+      "artist": "Artist",
+      "title": "Hello",
+      "position": 8,
+      "rank": 8,
+      "version": "Extended Mix",
+      "durationSeconds": 392,
+      "bpm": null,
+      "key": null,
+      "album": null,
+      "label": "Label",
+      "genre": null,
+      "releaseDate": null,
+      "artworkUrl": null,
+      "isrc": null,
+      "catalogNumber": null,
+      "metadata": {
+        "artistUrls": [],
+        "albumUrl": null,
+        "labelUrl": null,
+        "remixers": []
+      },
+      "artistCredits": null
+    }
+  ]
+}

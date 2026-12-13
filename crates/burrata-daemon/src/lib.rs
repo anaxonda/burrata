@@ -722,7 +722,7 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         autotag: Some(autotag),
         browser: None,
         playlist_enrichment: None,
-        collection_imports: None,
+        collection_imports: Some(Arc::new(burrata_service::collection_imports::ServiceHost)),
         artist_links: None,
         playlist_edit: None,
         playlist_export: None,
