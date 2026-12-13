@@ -506,3 +506,26 @@ Every command whose desktop body does not call the shared service code has a rea
 ## Media-server sessions live in the shared crate
 
 The Subsonic/Navidrome and Jellyfin session service (sign-in, catalog refresh, browse, audio leases, the loopback audio relay, device-sync sign-ins) moved from `src-tauri/src/subsonic.rs` to `crates/burrata-service/src/media_server.rs`; the desktop and the daemon run the same code. Passwords go through `ServerSecrets`: the desktop passes `KeyringSecrets` (the legacy `org.burrata.discovery.*` keyring entries, unchanged), the daemon passes `StoreSecrets` over its credential store (OS keyring, the encrypted file store or an injected Keystore store). The daemon builds both services by default, registers them with the acquisition manager (so playback resolves their tracks), mounts their relay routes on the loopback listener, gives device sync the sign-ins, and hands the tools `MediaServers` as the `ServerLibraryHost`. A host can still inject its own through `DaemonConfig.server_library`. Tests: the moved service tests (including the mock Jellyfin refresh/play flow and the unsaved-id resolution) run in burrata-service; `media_server_tools.rs` covers the daemon default and the fake host. The desktop-only part left in src-tauri is `KeyringSecrets`, the Strawberry file dialog (`seed_subsonic`) and the cover-art cache (`cache_server_track_artwork`; its end-to-end assertion was dropped from the moved Jellyfin test because it needs the app context).
+
+## Blocking work and the async workers
+
+Handlers read SQLite and the filesystem inline, and a daemon on a small runtime (Android runs two workers) stops
+accepting connections while a worker is blocked in a big query. Policy:
+
+- `handlers::call` (the one entry for every migrated tool, desktop and daemon) runs the whole handler on a
+  blocking-pool thread and drives its awaits there (`Handle::block_on`). Network and timer waits inside the handler
+  are still driven by the runtime. No per-handler routing is needed, so a new handler cannot forget it.
+- Code that is not a handler and does store work in an async fn (the device sync exchange, the daemon's stream and
+  artwork routes) uses `spawn_blocking` / `on_store` itself. Threshold: anything that scans or pages a table,
+  writes a batch, or touches a file larger than a few KB. A single-row read or settings read in such code may stay
+  inline.
+- The daemon's own token store is an in-memory map with a small file write; it stays inline.
+- Task-locals do not cross to the blocking thread, so `handlers::call` carries the device-sync caller itself and a host registers its own with `handlers::register_task_context` (the daemon registers the party caller).
+- Test: `a_two_worker_daemon_accepts_new_connections_during_a_large_sync` (crates/burrata-daemon/tests/device_sync.rs)
+  runs a 4,800 entry sync with two clients listing the whole library, searching and estimating a backup, and
+  requires fresh TLS connections to be answered in under 2 s.
+
+First sync: the exchange runs in batches of 500, each its own call (so the per-call timeout applies to a batch, not
+the whole sync; the sync's own client allows a batch 5 minutes, since a batch can queue behind the peer's other exchange) and each batch's progress is saved. Confirming a new link waits up to 20 s for the first sync, then
+returns `syncing: true` and the background loop carries on at once. The status carries `syncing` per peer
+(`received`, `sent`, `rounds`), and the device sync settings show it ("Syncing: 1,500 received, 500 sent").

@@ -13,6 +13,8 @@ export type SyncPeerRow = {
   hub?: boolean;
   lastSyncAt?: string | null;
   pendingLocal?: number;
+  /** What the sync running right now has moved (a long first sync); null when idle. */
+  syncing?: { received: number; sent: number; rounds: number } | null;
   conflictsResolved?: number;
   lastError?: string | null;
 };
@@ -67,6 +69,12 @@ export function categoriesLabel(categories: SyncCategory[]): string {
 export function peerLine(peer: SyncPeerRow, now = Date.now()): string {
   if (peer.state === "stopped") return "Stopped. Nothing was deleted.";
   if (peer.state === "offline") return "Offline. Changes are kept and sent when it is back.";
+  if (peer.syncing) {
+    const { received, sent } = peer.syncing;
+    const moved = [`${received.toLocaleString("en-US")} received`, `${sent.toLocaleString("en-US")} sent`];
+    const waiting = (peer.pendingLocal ?? 0) > 0 ? ` · ${peer.pendingLocal} still to send` : "";
+    return `Syncing: ${moved.join(", ")}${waiting}`;
+  }
   const pending = peer.pendingLocal ?? 0;
   const when = peer.lastSyncAt ? ago(Date.parse(peer.lastSyncAt), now) : "not yet";
   const parts = [`Last sync ${when}`];

@@ -1748,6 +1748,8 @@ async fn first_sync_of_a_large_library_survives_concurrent_syncs_and_local_write
 /// against it: the store work of a sync batch runs on the blocking pool, never on the workers that accept
 /// and answer requests. A fresh TLS connection and a cheap call, made from a separate thread and runtime
 /// every 200 ms for as long as the sync runs, each finish well inside the clients' 8 s connect timeout.
+/// Two more clients meanwhile list the whole library, search it and estimate a backup in a loop: those
+/// handlers read SQLite and the filesystem inline, so they run on the blocking pool as well.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_two_worker_daemon_accepts_new_connections_during_a_large_sync() {
     let (desktop, phone) = (node("Desktop", false).await, node("Phone", false).await);
@@ -1766,11 +1768,52 @@ async fn a_two_worker_daemon_accepts_new_connections_during_a_large_sync() {
             .replace_playlist_entries(&pid, &tracks)
             .unwrap();
     }
+    let library: Vec<Track> = (0..5000)
+        .map(|i| desktop.track(&format!("lib-{i}")))
+        .collect();
+    desktop.store().save_library_tracks(&library).unwrap();
     join(&phone, &desktop, all()).await;
 
     let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let heavy: Vec<_> = (0..2)
+        .map(|n| {
+            let done = done.clone();
+            let (port, fingerprint, token) = (
+                desktop.daemon.network_addr.unwrap().port(),
+                desktop.daemon.tls_fingerprint.clone(),
+                token.clone(),
+            );
+            std::thread::spawn(move || {
+                let runtime = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap();
+                let client = burrata_remote::RemoteClient::new(&burrata_remote::Connection {
+                    address: format!("https://127.0.0.1:{port}"),
+                    fingerprint: fingerprint
+                        .as_deref()
+                        .map(|f| burrata_remote::Fingerprint::parse(f).unwrap()),
+                    token,
+                })
+                .unwrap();
+                let mut calls = 0;
+                while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                    let _ =
+                        runtime.block_on(client.call_tool("list_tracks", json!({"view": "all"})));
+                    let _ = runtime.block_on(
+                        client.call_tool("search_library", json!({"query": "a", "limit": 100})),
+                    );
+                    let _ = runtime.block_on(client.call_tool("estimate_backup", json!({})));
+                    calls += 3;
+                    std::thread::sleep(std::time::Duration::from_millis(700 * (n + 1)));
+                }
+                calls
+            })
+        })
+        .collect();
     let probe = {
         let done = done.clone();
+        let responder = desktop.sync();
         let (port, fingerprint) = (
             desktop.daemon.network_addr.unwrap().port(),
             desktop.daemon.tls_fingerprint.clone(),
@@ -1782,6 +1825,7 @@ async fn a_two_worker_daemon_accepts_new_connections_during_a_large_sync() {
                 .unwrap();
             let mut slowest = std::time::Duration::ZERO;
             let mut probes = 0;
+            let mut saw_progress = false;
             while !done.load(std::sync::atomic::Ordering::Relaxed) {
                 let started = std::time::Instant::now();
                 let client = burrata_remote::RemoteClient::new(&burrata_remote::Connection {
@@ -1797,16 +1841,34 @@ async fn a_two_worker_daemon_accepts_new_connections_during_a_large_sync() {
                     .expect("a new connection is answered while a sync runs");
                 slowest = slowest.max(started.elapsed());
                 probes += 1;
+                // The status shows what the running sync has moved so far (read in-process: the remote
+                // status also dials candidate devices, which is slow and not what is being checked).
+                let status = responder.status().unwrap();
+                saw_progress |= status["peers"]
+                    .as_array()
+                    .is_some_and(|peers| peers.iter().any(|p| p["syncing"]["received"].is_u64()));
                 std::thread::sleep(std::time::Duration::from_millis(200));
             }
-            (probes, slowest)
+            (probes, slowest, saw_progress)
         })
     };
     let started = std::time::Instant::now();
     let report = phone.sync().sync_now(None).await.unwrap().to_string();
     let elapsed = started.elapsed();
     done.store(true, std::sync::atomic::Ordering::Relaxed);
-    let (probes, slowest) = probe.join().unwrap();
+    let (probes, slowest, saw_progress) = probe.join().unwrap();
+    assert!(
+        saw_progress,
+        "the status never showed the sync's progress: report {report}; desktop {}; phone {}",
+        desktop.sync().status().unwrap()["peers"],
+        phone.sync().status().unwrap()["peers"]
+    );
+    let heavy_calls: u32 = heavy.into_iter().map(|h| h.join().unwrap()).sum();
+    eprintln!("{heavy_calls} list, search and estimate calls ran alongside");
+    assert!(
+        heavy_calls >= 6,
+        "the heavy callers barely ran ({heavy_calls})"
+    );
     assert!(
         !report.contains("\"ok\":false"),
         "the sync itself failed: {report}"

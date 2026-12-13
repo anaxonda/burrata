@@ -393,6 +393,7 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         ));
     }
     config.chain.validate()?;
+    burrata_service::handlers::register_task_context(&party::CALLER_CONTEXT);
     stream::set_direct_youtube_streams(config.direct_youtube_streams);
     let data_dir = config.data_dir.clone();
     std::fs::create_dir_all(&data_dir)

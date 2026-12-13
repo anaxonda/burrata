@@ -25,6 +25,8 @@ const BATCH: usize = 500;
 const CODE_TTL: Duration = Duration::from_secs(600);
 const MAX_ATTEMPTS: u32 = 5;
 const TICK: Duration = Duration::from_secs(30);
+/// How long a link counts as syncing after its last batch.
+const PROGRESS_IDLE: Duration = Duration::from_secs(10);
 
 /// Who is calling `device_sync_peer`; set by the network listener from the
 /// authenticated token. Absent for local callers (UI, CLI, loopback).
@@ -145,6 +147,23 @@ struct Inner {
     outcomes: BTreeMap<String, String>,
 }
 
+/// What one link has moved during its current sync, shown by the status so a long first sync is visible.
+#[derive(Default, Clone)]
+struct Progress {
+    received: usize,
+    sent: usize,
+    rounds: u32,
+    /// An initiator exchange is running.
+    active: bool,
+    touched: Option<Instant>,
+}
+
+/// How long one sync batch may take on the peer, queueing included.
+const BATCH_CALL_TIMEOUT: Duration = Duration::from_secs(300);
+
+/// A first sync that outlasts this wait carries on in the background loop.
+const FIRST_SYNC_WAIT: Duration = Duration::from_secs(20);
+
 pub struct DeviceSyncService {
     store: Arc<Store>,
     peers: Arc<dyn PeerDirectory>,
@@ -155,6 +174,9 @@ pub struct DeviceSyncService {
     minter: std::sync::OnceLock<Arc<dyn TokenMinter>>,
     key_lock: Mutex<()>,
     inner: Mutex<Inner>,
+    progress: Mutex<BTreeMap<String, Progress>>,
+    /// Wakes the background loop (a sync that outlasted the wait for it).
+    wake: tokio::sync::Notify,
     /// One exchange at a time per process keeps merge and materialise atomic.
     gate: tokio::sync::Mutex<()>,
 }
@@ -399,6 +421,8 @@ impl DeviceSyncService {
             minter: std::sync::OnceLock::new(),
             key_lock: Mutex::new(()),
             inner: Mutex::new(Inner::default()),
+            progress: Mutex::new(BTreeMap::new()),
+            wake: tokio::sync::Notify::new(),
             gate: tokio::sync::Mutex::new(()),
         })
     }
@@ -1303,7 +1327,7 @@ impl DeviceSyncService {
         self.store
             .sync_set_meta(&format!("peer_ref:{hub_id}"), dir_id)
             .map_err(fail)?;
-        self.sync_now(Some(&hub_id)).await?;
+        self.first_sync(&hub_id).await?;
         Ok(())
     }
 
@@ -1564,6 +1588,7 @@ impl DeviceSyncService {
         if ops.len() > BATCH * 2 {
             return Err(CommandError::invalid_argument("too many ops"));
         }
+        let ops_in = ops.len();
         let peer_vv: BTreeMap<String, String> =
             serde_json::from_value(a["vv"].clone()).unwrap_or_default();
         // A session pages through the library in batches: the first batch collects local edits, and the
@@ -1595,6 +1620,7 @@ impl DeviceSyncService {
             Ok::<_, String>((out, more, s.sync_vv()?))
         })
         .await?;
+        self.note_progress(&id, ops_in, out.len(), None);
         Ok(json!({"vv": vv, "ops": out, "more": more}))
     }
 
@@ -1605,7 +1631,11 @@ impl DeviceSyncService {
             .peers
             .connection(directory_id)
             .ok_or_else(|| fail("that device is not paired with this one"))?;
-        RemoteClient::new(&connection).map_err(remote_error)
+        // One batch can wait behind the peer's other exchange (it handles one at a time), so a batch gets
+        // far longer than an ordinary call before the sync gives up on it.
+        RemoteClient::new(&connection)
+            .map(|client| client.with_call_timeout(BATCH_CALL_TIMEOUT))
+            .map_err(remote_error)
     }
 
     fn resolve_directory(&self, peer: &str) -> Result<DirPeer, CommandError> {
@@ -1817,9 +1847,11 @@ impl DeviceSyncService {
         if let Ok(mut inner) = self.inner.lock() {
             inner.outgoing.remove(&peer_id);
         }
-        self.sync_now(Some(&peer_id)).await?;
+        let finished = self.first_sync(&peer_id).await?;
         self.bring_hubs(&peer_id, &dir_id, &agreed).await;
-        Ok(json!({"state": "active", "peerId": peer_id, "categories": agreed}))
+        Ok(
+            json!({"state": "active", "peerId": peer_id, "categories": agreed, "syncing": !finished}),
+        )
     }
 
     pub fn accept(
@@ -1852,6 +1884,58 @@ impl DeviceSyncService {
     }
 
     /// Exchange with one peer (or every active initiator link) now.
+    fn note_progress(&self, peer_id: &str, received: usize, sent: usize, active: Option<bool>) {
+        if let Ok(mut all) = self.progress.lock() {
+            let p = all.entry(peer_id.to_owned()).or_default();
+            if active == Some(true) {
+                *p = Progress::default();
+            } else if p.touched.is_none_or(|t| t.elapsed() > PROGRESS_IDLE) && !p.active {
+                // A peer's own exchange arriving after a quiet spell starts a new count.
+                *p = Progress::default();
+            }
+            if received + sent > 0 {
+                p.rounds += 1;
+            }
+            p.received += received;
+            p.sent += sent;
+            if let Some(active) = active {
+                p.active = active;
+            }
+            p.touched = Some(Instant::now());
+        }
+    }
+
+    fn progress_of(&self, peer_id: &str) -> Value {
+        let found = self
+            .progress
+            .lock()
+            .ok()
+            .and_then(|all| all.get(peer_id).cloned());
+        match found {
+            Some(p) if p.active || p.touched.is_some_and(|t| t.elapsed() < PROGRESS_IDLE) => {
+                json!({"received": p.received, "sent": p.sent, "rounds": p.rounds})
+            }
+            _ => Value::Null,
+        }
+    }
+
+    /// The first sync of a new link: wait for it for a while, then leave it to the background loop
+    /// (progress is saved after every batch, so it carries on where it stopped). Returns whether it finished.
+    async fn first_sync(&self, peer_id: &str) -> Result<bool, CommandError> {
+        match tokio::time::timeout(FIRST_SYNC_WAIT, self.sync_now(Some(peer_id))).await {
+            Ok(result) => result.map(|_| true),
+            Err(_) => {
+                if let Ok(mut all) = self.progress.lock() {
+                    if let Some(p) = all.get_mut(peer_id) {
+                        p.active = false;
+                    }
+                }
+                self.wake.notify_one();
+                Ok(false)
+            }
+        }
+    }
+
     pub async fn sync_now(&self, peer: Option<&str>) -> Result<Value, CommandError> {
         let peers = self.store.sync_peers().map_err(fail)?;
         let mut reports = Vec::new();
@@ -1886,7 +1970,20 @@ impl DeviceSyncService {
             .ok_or_else(|| fail("no connection for this peer"))?;
         let client = self.dial(&dir_id)?;
         let me = self.device_id()?;
-        let mut peer_vv = link.vv.clone();
+        let peer_vv = link.vv.clone();
+        self.note_progress(&link.peer_id, 0, 0, Some(true));
+        let result = self.exchange_rounds(link, client, me, peer_vv).await;
+        self.note_progress(&link.peer_id, 0, 0, Some(false));
+        result
+    }
+
+    async fn exchange_rounds(
+        &self,
+        link: &SyncPeer,
+        client: RemoteClient,
+        me: String,
+        mut peer_vv: BTreeMap<String, String>,
+    ) -> Result<(), CommandError> {
         let mut older_peer = false;
         for round in 0..200 {
             let first = round == 0;
@@ -1904,6 +2001,7 @@ impl DeviceSyncService {
                 })
                 .await?
             };
+            let ops_sent = ops.len();
             let mut message = json!({"op":"exchange","from": me,"vv": our_vv,"ops": ops});
             if round > 0 && !older_peer {
                 message["continue"] = json!(true);
@@ -1924,6 +2022,7 @@ impl DeviceSyncService {
             };
             let incoming: Vec<burrata_store::storage::device_sync::SyncOp> =
                 serde_json::from_value(reply["ops"].clone()).map_err(|_| fail("bad reply"))?;
+            self.note_progress(&link.peer_id, incoming.len(), ops_sent, None);
             let outcome = {
                 let _gate = self.gate.lock().await;
                 let categories = link.categories.clone();
@@ -2223,6 +2322,7 @@ impl DeviceSyncService {
                 "pendingLocal": self.store.sync_pending_for(&p.peer_id).map_err(fail)?,
                 "conflictsResolved": p.conflicts_resolved, "lastError": p.last_error,
                 "clockWarning": clock_warning,
+                "syncing": self.progress_of(&p.peer_id),
                 "introducedBy": self.store.sync_meta(&format!("introduced:{}", p.peer_id)).ok().flatten()
                     .and_then(|id| self.store.sync_peer(&id).ok().flatten().map(|m| m.name)),
             }));
@@ -2268,7 +2368,10 @@ impl DeviceSyncService {
         let service = Arc::clone(self);
         tokio::spawn(async move {
             loop {
-                tokio::time::sleep(TICK).await;
+                tokio::select! {
+                    _ = tokio::time::sleep(TICK) => {}
+                    _ = service.wake.notified() => {}
+                }
                 let _ = service.sync_now(None).await;
             }
         })

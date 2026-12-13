@@ -47,6 +47,9 @@ describe("device sync helpers", () => {
     const now = Date.parse("2026-12-12T12:00:00Z");
     expect(peerLine({ peerId: "1", name: "P", state: "active", categories: ["library"], lastSyncAt: "2026-12-12T11:58:00Z", pendingLocal: 3, conflictsResolved: 1 }, now))
       .toBe("Last sync 2 min ago · 3 changes waiting · 1 conflict resolved");
+    expect(peerLine({ peerId: "1", name: "P", state: "active", categories: ["library"], pendingLocal: 40, syncing: { received: 1500, sent: 500, rounds: 4 } }, now))
+      .toBe("Syncing: 1,500 received, 500 sent · 40 still to send");
+    expect(peerLine({ peerId: "1", name: "P", state: "active", categories: ["library"], syncing: null }, now)).toContain("Last sync");
     expect(peerLine({ peerId: "1", name: "P", state: "offline", categories: [] }, now)).toContain("Offline");
     expect(peerLine({ peerId: "1", name: "P", state: "stopped", categories: [] }, now)).toContain("Nothing was deleted");
     expect(syncedViaLine({ ...base, syncedVia: ["Home server"] })).toBe("Synced via Home server");

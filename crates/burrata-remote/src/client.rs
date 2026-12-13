@@ -125,6 +125,8 @@ pub struct RemoteClient {
     token: String,
     client: ClientInfo,
     server: std::sync::Mutex<Option<ServerInfo>>,
+    /// Overrides the process-wide call timeout for this client (a sync batch may queue behind another).
+    call_timeout: Option<Duration>,
 }
 
 static APP_INFO: std::sync::OnceLock<ClientInfo> = std::sync::OnceLock::new();
@@ -276,7 +278,14 @@ impl RemoteClient {
             token: connection.token.clone(),
             client: default_client_info(),
             server: std::sync::Mutex::new(None),
+            call_timeout: None,
         })
+    }
+
+    /// Allow each call of this client this long instead of the default.
+    pub fn with_call_timeout(mut self, timeout: Duration) -> Self {
+        self.call_timeout = Some(timeout);
+        self
     }
 
     /// Identify the embedding app (its version and build) to the server.
@@ -395,7 +404,9 @@ impl RemoteClient {
         target: &str,
         body: Option<Vec<u8>>,
     ) -> Result<Fetched, RemoteError> {
-        let mut request = self.builder(method, target)?.timeout(call_timeout());
+        let mut request = self
+            .builder(method, target)?
+            .timeout(self.call_timeout.unwrap_or_else(call_timeout));
         if let Some(body) = body {
             request = request
                 .header(reqwest::header::CONTENT_TYPE, "application/json")
