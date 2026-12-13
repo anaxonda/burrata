@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-get-relocate-assets-undo"
+description = "Enables the get_relocate_assets_undo command without any pre-configured scope."
+commands.allow = ["get_relocate_assets_undo"]
+
+[[permission]]
+identifier = "deny-get-relocate-assets-undo"
+description = "Denies the get_relocate_assets_undo command without any pre-configured scope."
+commands.deny = ["get_relocate_assets_undo"]

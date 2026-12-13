@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-list-asset-presence-for-paths"
+description = "Enables the list_asset_presence_for_paths command without any pre-configured scope."
+commands.allow = ["list_asset_presence_for_paths"]
+
+[[permission]]
+identifier = "deny-list-asset-presence-for-paths"
+description = "Denies the list_asset_presence_for_paths command without any pre-configured scope."
+commands.deny = ["list_asset_presence_for_paths"]

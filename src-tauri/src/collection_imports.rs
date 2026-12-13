@@ -355,6 +355,25 @@ impl burrata_service::CollectionImportHost for ServiceHost {
         let result = apply(store, preview_id)?;
         serde_json::to_value(result).map_err(|e| e.to_string())
     }
+    fn apply_with_destination(
+        &self,
+        store: &Store,
+        preview_id: &str,
+        destination_collection_id: Option<&str>,
+        duplicate_policy: Option<&str>,
+        folder_path: Option<&str>,
+        section_name: Option<&str>,
+    ) -> Result<Value, String> {
+        let result = apply_with_destination(
+            store,
+            preview_id,
+            destination_collection_id,
+            duplicate_policy,
+            folder_path,
+            section_name,
+        )?;
+        serde_json::to_value(result).map_err(|e| e.to_string())
+    }
     fn retry<'a>(
         &'a self,
         store: &'a Store,

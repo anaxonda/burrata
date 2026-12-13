@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-set-artist-override"
+description = "Enables the set_artist_override command without any pre-configured scope."
+commands.allow = ["set_artist_override"]
+
+[[permission]]
+identifier = "deny-set-artist-override"
+description = "Denies the set_artist_override command without any pre-configured scope."
+commands.deny = ["set_artist_override"]

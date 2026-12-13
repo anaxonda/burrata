@@ -9,8 +9,6 @@ pub(super) const NAMES: &[&str] = &[
     "list_radio_stations",
     "search_radio_stations",
     "get_station_details",
-    "poll_radio_station",
-    "identify_radio_station",
     "get_radio_playlist_option",
     "list_radio_playlist_targets",
     "set_radio_playlist_option",
@@ -62,32 +60,6 @@ pub(super) fn call<'a>(
                     .await
                     .map_err(CommandError::failed)?;
                 serde_json::to_value(details).map_err(|e| CommandError::failed(e.to_string()))?
-            }
-            "poll_radio_station" => {
-                let station_id = str_arg(&a, "stationId", 120)?;
-                let recognize = a.get("recognize").and_then(Value::as_bool).unwrap_or(false);
-                let enabled = ctx
-                    .store
-                    .get_json_preference("radioRecognitionEnabled.v1")
-                    .map_err(CommandError::failed)?
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(true);
-                let metadata = burrata_providers::radio::poll_radio_station(
-                    station_id,
-                    recognize && enabled,
-                    &ctx.store,
-                )
-                .await
-                .map_err(CommandError::failed)?;
-                serde_json::to_value(metadata).map_err(|e| CommandError::failed(e.to_string()))?
-            }
-            "identify_radio_station" => {
-                let station_id = str_arg(&a, "stationId", 120)?;
-                let metadata =
-                    burrata_providers::radio::identify_radio_station(station_id, &ctx.store)
-                        .await
-                        .map_err(CommandError::failed)?;
-                serde_json::to_value(metadata).map_err(|e| CommandError::failed(e.to_string()))?
             }
             "get_radio_playlist_option" => {
                 let station_id = str_arg(&a, "stationId", 120)?;

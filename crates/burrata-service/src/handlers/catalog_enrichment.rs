@@ -49,8 +49,10 @@ pub fn list(store: &Store, a: &Value) -> Result<Value, CommandError> {
             .map_err(CommandError::failed)?;
         return Ok(json!({"item": record.map(|r| describe(store, &r))}));
     }
+    // The app names the filter `status`.
     let state = a
         .get("state")
+        .or_else(|| a.get("status"))
         .and_then(Value::as_str)
         .unwrap_or("suggested");
     if !burrata_store::storage::enrichment::STATES.contains(&state) {

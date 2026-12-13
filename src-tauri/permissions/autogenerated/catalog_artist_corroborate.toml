@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-catalog-artist-corroborate"
+description = "Enables the catalog_artist_corroborate command without any pre-configured scope."
+commands.allow = ["catalog_artist_corroborate"]
+
+[[permission]]
+identifier = "deny-catalog-artist-corroborate"
+description = "Denies the catalog_artist_corroborate command without any pre-configured scope."
+commands.deny = ["catalog_artist_corroborate"]

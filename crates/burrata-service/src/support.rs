@@ -45,6 +45,24 @@ pub fn safe_job(job: DownloadJob) -> Value {
     value
 }
 
+/// A source assessed against a track the way the Download picker shows it
+/// (the match plus whether the source may be identified). Used by the desktop
+/// command and the `assess_download_source` tool.
+pub fn assess_download_source(
+    store: &Store,
+    track: &Track,
+    candidate: &Candidate,
+) -> Result<burrata_providers::download_verification::DownloadAssessment, String> {
+    let assessment = burrata_providers::download_verification::assess_with_saved_matching_settings(
+        store, track, candidate,
+    )?;
+    Ok(
+        burrata_providers::download_verification::DownloadAssessment::new(
+            assessment, track, candidate,
+        ),
+    )
+}
+
 pub fn assess_download_source_with_saved_settings(
     store: &Store,
     track_id: &str,

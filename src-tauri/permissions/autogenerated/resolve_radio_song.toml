@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-resolve-radio-song"
+description = "Enables the resolve_radio_song command without any pre-configured scope."
+commands.allow = ["resolve_radio_song"]
+
+[[permission]]
+identifier = "deny-resolve-radio-song"
+description = "Denies the resolve_radio_song command without any pre-configured scope."
+commands.deny = ["resolve_radio_song"]

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-filter-owned-for-download"
+description = "Enables the filter_owned_for_download command without any pre-configured scope."
+commands.allow = ["filter_owned_for_download"]
+
+[[permission]]
+identifier = "deny-filter-owned-for-download"
+description = "Denies the filter_owned_for_download command without any pre-configured scope."
+commands.deny = ["filter_owned_for_download"]
