@@ -55,6 +55,14 @@ const visibleTrack = (a: Args): Args => ({ visibleTrack: a.visibleTrack ? pickKe
 
 /** UI commands that are also registry tools taking and returning the UI's shapes. */
 export const PARITY_EXACT_TOOLS = [
+  "get_jellyfin_status",
+  "connect_jellyfin",
+  "disconnect_jellyfin",
+  "set_jellyfin_preferences",
+  "get_subsonic_status",
+  "connect_subsonic",
+  "disconnect_subsonic",
+  "set_subsonic_preferences",
   "browse_jellyfin",
   "browse_subsonic",
   "refresh_jellyfin",
@@ -326,6 +334,8 @@ export const PARITY_COMMAND_TOOLS: Readonly<Record<string, ToolMapping>> = Objec
   // --- backups (owner): the folder picker and restore stay on the desktop ---
   // The app's own `{options}` form; the server saves to its default backup folder (the picker is desktop-only).
   // The server downloads to the server; a host that auto-waits for Soulseek answers a watch, not a job.
+  get_jellyfin_track_artwork: resultOnly("get_jellyfin_track_artwork", field("artwork")),
+  get_subsonic_track_artwork: resultOnly("get_subsonic_track_artwork", field("artwork")),
   enqueue_download: resultOnly("enqueue_download", field("job")),
   apply_collection_import: exact("apply_collection_import"),
   update_track: resultOnly("update_track", field("track")),

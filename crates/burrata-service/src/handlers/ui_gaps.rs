@@ -395,13 +395,43 @@ async fn run(ctx: &ServiceCtx, name: &str, a: Value) -> Result<Value, CommandErr
                 .map_err(failed)?
                 .and_then(|v| v.as_bool())
                 .unwrap_or(true);
-            let metadata = burrata_providers::radio::poll_radio_station(
-                station_id,
+            // Playback must not change while the station is read: a native engine, or the
+            // app's webview player (through the guard), is checked before and after.
+            let tracked = |ctx: &ServiceCtx| -> Option<(Value, &'static str)> {
+                match ctx.playback.as_ref().filter(|p| p.native_enabled()) {
+                    Some(playback) => Some((playback.snapshot(), "generation")),
+                    None => ctx
+                        .local_guard
+                        .as_ref()
+                        .map(|guard| (guard.playback_tracking_snapshot(), "sourceGeneration")),
+                }
+            };
+            let before = tracked(ctx);
+            let mut metadata = burrata_providers::radio::poll_radio_station(
+                station_id.clone(),
                 recognize && enabled,
                 &ctx.store,
             )
             .await
             .map_err(failed)?;
+            if let (Some((before, field)), Some((after, _))) = (before, tracked(ctx)) {
+                if before[field] != after[field] || before["sessionId"] != after["sessionId"] {
+                    return Err(failed("Playback changed during station metadata lookup"));
+                }
+                let active = after["trackId"]
+                    .as_str()
+                    .or_else(|| after["track"]["id"].as_str());
+                if active == Some(format!("radio:{station_id}").as_str()) {
+                    if let Some(generation) = after[field].as_u64() {
+                        metadata.now_playing =
+                            burrata_providers::radio::reconcile_played_radio_metadata(
+                                &station_id,
+                                generation,
+                                metadata.now_playing,
+                            );
+                    }
+                }
+            }
             Ok(json!(metadata))
         }
         "identify_radio_station" => {

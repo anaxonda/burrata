@@ -9,9 +9,9 @@ Goal: each feature exists once in the shared crates (burrata-service handlers an
 |---|---|
 | UI commands | 407 |
 | Reach a shared tool over HTTP | 300 (pass-through 252, adapted 48) |
-| Desktop command calls the shared service code | 289 of 300 |
-| Desktop command still has its own copy of the logic | 11 of 300 |
-| Own copy, reason recorded below | 11 |
+| Desktop command calls the shared service code | 292 of 300 |
+| Desktop command still has its own copy of the logic | 8 of 300 |
+| Own copy, reason recorded below | 8 |
 | Own copy, no reason recorded | 0 |
 | Browser-local or empty result | 13 |
 | Desktop-only by nature | 78 |
@@ -485,13 +485,20 @@ Every command whose desktop body does not call the shared service code has a rea
 |---|---|---|
 | `create_backup` | DIALOG | Opens a native save dialog to choose the file, then runs the shared backup |
 | `create_share_invite` | STATE | Manages this desktop app's own network-share server (settings window state); the web client is served by that server |
-| `enqueue_download` | DIFF | Decision needed: the tool is the server download path (destination checks, operations); the desktop enqueues straight into the acquisition manager |
 | `get_managed_provider_session_status` | STATE | Also records the observed provider session into the app's playback state |
 | `get_network_share` | STATE | Reads this desktop app's own network-share server state; the web client is served by that server |
 | `get_release_setup` | STATE | Needs the desktop app handle to find the bundled tools |
-| `list_tracks_page` | DIFF | Decision needed: the desktop result adds sort-availability state and a different shape (the directory-browser sort work) |
-| `poll_radio_station` | DIFF | Decision needed: the desktop re-checks its playback snapshot around the poll; could move behind LocalPlaybackGuard |
 | `youtube_support_check` | STATE | Desktop-owned yt-dlp manager; emits its state event to the window |
 | `youtube_support_set_auto_update` | STATE | Desktop-owned yt-dlp manager; the tool strips the status path the desktop shows |
 | `youtube_support_update` | STATE | Desktop-owned yt-dlp manager; streams update progress events to the window |
 <!-- own-copy-reasons:end -->
+
+## DIFF rows resolved (enqueue_download, list_tracks_page, poll_radio_station)
+
+- `enqueue_download`: the desktop command now calls the shared `enqueue_download` tool with the app's `{request}` form and returns its `job`; the tool's destination, release-group and track-number steps run for every client.
+- `list_tracks_page`: the desktop command calls `ui_list_tracks_page` (debug-only paint delay stays in the wrapper). The tool asks the host to run the sort-availability backfill through `LibraryBackfillHost` when the sort state is pending, as the desktop copy did.
+- `poll_radio_station`: the tool re-checks playback before and after the poll (native engine snapshot; the app's webview player through `LocalPlaybackGuard::playback_tracking_snapshot`), refuses a poll that overlapped a playback change, and reconciles the played-radio metadata. The desktop command calls it.
+
+## Media-server connection tools
+
+`get_*_status`, `connect_*`, `disconnect_*`, `set_*_preferences` and `get_*_track_artwork` for `jellyfin` and `subsonic` are shared tools over `ServerLibraryHost` (the desktop commands call them). Status and artwork are read tools denied to party guests; connect/disconnect/preferences are manage tools (the password is write-only). `seed_subsonic` (native file dialog / Strawberry import) stays desktop-only.

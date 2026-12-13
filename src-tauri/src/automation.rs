@@ -1454,6 +1454,12 @@ impl From<burrata_service::CommandError> for ToolError {
     }
 }
 
+impl burrata_service::LibraryBackfillHost for AutomationService {
+    fn request_sort_availability(&self) {
+        self.state_with(|state| state.sort_availability_backfill.request());
+    }
+}
+
 impl burrata_service::ServerLibraryHost for AutomationService {
     fn browse(
         &self,
@@ -1485,26 +1491,105 @@ impl burrata_service::ServerLibraryHost for AutomationService {
         provider: &'a str,
     ) -> burrata_service::BoxFuture<'a, Result<Value, String>> {
         Box::pin(async move {
-            let (store, service) = self
-                .state_with(|state| {
-                    (
-                        state.store.clone(),
-                        if provider == "jellyfin" {
-                            state.jellyfin.clone()
-                        } else {
-                            state.subsonic.clone()
-                        },
-                    )
-                })
-                .ok_or_else(|| "The app is not ready".to_owned())?;
+            let (store, service) = self.server_session(provider)?;
             let _library_write = store.try_library_write().map_err(|e| e.to_string())?;
             let status = service.refresh().await?;
             serde_json::to_value(status).map_err(|e| e.to_string())
         })
     }
+
+    fn status<'a>(
+        &'a self,
+        provider: &'a str,
+    ) -> burrata_service::BoxFuture<'a, Result<Value, String>> {
+        Box::pin(async move {
+            let (store, service) = self.server_session(provider)?;
+            let status = match store.try_library_write() {
+                Ok(_library_write) => service.status_with_existing_login().await?,
+                Err(_) => service.status()?,
+            };
+            serde_json::to_value(status).map_err(|e| e.to_string())
+        })
+    }
+
+    fn connect<'a>(
+        &'a self,
+        provider: &'a str,
+        endpoint: &'a str,
+        username: &'a str,
+        password: String,
+    ) -> burrata_service::BoxFuture<'a, Result<Value, String>> {
+        Box::pin(async move {
+            let (store, service) = self.server_session(provider)?;
+            let _library_write = store.try_library_write().map_err(|e| e.to_string())?;
+            let status = service.connect(endpoint, username, password).await?;
+            serde_json::to_value(status).map_err(|e| e.to_string())
+        })
+    }
+
+    fn disconnect<'a>(
+        &'a self,
+        provider: &'a str,
+    ) -> burrata_service::BoxFuture<'a, Result<Value, String>> {
+        Box::pin(async move {
+            let (store, service) = self.server_session(provider)?;
+            let _library_write = store.try_library_write().map_err(|e| e.to_string())?;
+            let status = service.disconnect().await?;
+            serde_json::to_value(status).map_err(|e| e.to_string())
+        })
+    }
+
+    fn preferences<'a>(
+        &'a self,
+        provider: &'a str,
+        visible: bool,
+        allow_fallback: bool,
+    ) -> burrata_service::BoxFuture<'a, Result<Value, String>> {
+        Box::pin(async move {
+            let (store, service) = self.server_session(provider)?;
+            let _library_write = store.try_library_write().map_err(|e| e.to_string())?;
+            let status = service.preferences(visible, allow_fallback).await?;
+            serde_json::to_value(status).map_err(|e| e.to_string())
+        })
+    }
+
+    fn track_artwork<'a>(
+        &'a self,
+        provider: &'a str,
+        track_id: &'a str,
+    ) -> burrata_service::BoxFuture<'a, Result<Option<String>, String>> {
+        Box::pin(async move {
+            let (_, service) = self.server_session(provider)?;
+            service.track_artwork(track_id).await
+        })
+    }
+}
+
+impl AutomationService {
+    /// The store and the Subsonic or Jellyfin session behind a media-server provider.
+    fn server_session(
+        &self,
+        provider: &str,
+    ) -> Result<(Arc<Store>, Arc<crate::subsonic::Service>), String> {
+        self.state_with(|state| {
+            (
+                state.store.clone(),
+                if provider == "jellyfin" {
+                    state.jellyfin.clone()
+                } else {
+                    state.subsonic.clone()
+                },
+            )
+        })
+        .ok_or_else(|| "The app is not ready".to_owned())
+    }
 }
 
 impl burrata_service::LocalPlaybackGuard for AutomationService {
+    fn playback_tracking_snapshot(&self) -> Value {
+        AutomationService::playback_tracking_snapshot(self)
+    }
+
     fn lyrics_snapshot(&self) -> Value {
         self.state_with(|state| crate::current_lyrics_snapshot(state))
             .unwrap_or_else(|| serde_json::json!({}))
@@ -4632,6 +4717,10 @@ impl AutomationService {
                 .this
                 .upgrade()
                 .map(|service| service as Arc<dyn burrata_service::ServerLibraryHost>),
+            library_backfill: self
+                .this
+                .upgrade()
+                .map(|service| service as Arc<dyn burrata_service::LibraryBackfillHost>),
         }
     }
 

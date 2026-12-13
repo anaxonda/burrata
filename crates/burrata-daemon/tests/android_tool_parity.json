@@ -220,6 +220,14 @@
       "reason": "",
       "status": "supported"
     },
+    "connect_jellyfin": {
+      "reason": "",
+      "status": "supported"
+    },
+    "connect_subsonic": {
+      "reason": "",
+      "status": "supported"
+    },
     "control_download_watch": {
       "reason": "",
       "status": "supported"
@@ -278,6 +286,14 @@
     },
     "diagnose_youtube_support": {
       "reason": "not probed here (network or host state); same shared handler as the daemon",
+      "status": "supported"
+    },
+    "disconnect_jellyfin": {
+      "reason": "",
+      "status": "supported"
+    },
+    "disconnect_subsonic": {
+      "reason": "",
       "status": "supported"
     },
     "discover_music": {
@@ -488,6 +504,14 @@
       "reason": "",
       "status": "supported"
     },
+    "get_jellyfin_status": {
+      "reason": "",
+      "status": "supported"
+    },
+    "get_jellyfin_track_artwork": {
+      "reason": "",
+      "status": "supported"
+    },
     "get_lastfm_top_track_artwork": {
       "reason": "",
       "status": "supported"
@@ -685,6 +709,14 @@
       "status": "supported"
     },
     "get_station_details": {
+      "reason": "",
+      "status": "supported"
+    },
+    "get_subsonic_status": {
+      "reason": "",
+      "status": "supported"
+    },
+    "get_subsonic_track_artwork": {
       "reason": "",
       "status": "supported"
     },
@@ -1528,6 +1560,10 @@
       "reason": "",
       "status": "supported"
     },
+    "set_jellyfin_preferences": {
+      "reason": "",
+      "status": "supported"
+    },
     "set_live_bpm_enabled": {
       "reason": "",
       "status": "supported"
@@ -1599,6 +1635,10 @@
     "set_search_continuation": {
       "reason": "set_search_continuation (it drives the desktop window) is not available in the headless daemon",
       "status": "unsupported"
+    },
+    "set_subsonic_preferences": {
+      "reason": "",
+      "status": "supported"
     },
     "set_track_detection_enabled": {
       "reason": "",

@@ -568,11 +568,8 @@ fn unregister_browser_host() -> Result<install_integration::InstallStatus> {
 }
 
 #[tauri::command]
-async fn get_subsonic_status(state: State<'_, AppState>) -> Result<subsonic::Status> {
-    let Ok(_library_write) = state.store.try_library_write() else {
-        return state.subsonic.status();
-    };
-    state.subsonic.status_with_existing_login().await
+async fn get_subsonic_status(state: State<'_, AppState>) -> Result<serde_json::Value> {
+    service_tool(&state, "get_subsonic_status", serde_json::json!({})).await
 }
 
 #[tauri::command]
@@ -581,15 +578,18 @@ async fn connect_subsonic(
     endpoint: String,
     username: String,
     password: String,
-) -> Result<subsonic::Status> {
-    let _library_write = state.store.try_library_write()?;
-    state.subsonic.connect(&endpoint, &username, password).await
+) -> Result<serde_json::Value> {
+    service_tool(
+        &state,
+        "connect_subsonic",
+        serde_json::json!({"endpoint": endpoint, "username": username, "password": password}),
+    )
+    .await
 }
 
 #[tauri::command]
-async fn disconnect_subsonic(state: State<'_, AppState>) -> Result<subsonic::Status> {
-    let _library_write = state.store.try_library_write()?;
-    state.subsonic.disconnect().await
+async fn disconnect_subsonic(state: State<'_, AppState>) -> Result<serde_json::Value> {
+    service_tool(&state, "disconnect_subsonic", serde_json::json!({})).await
 }
 
 #[tauri::command]
@@ -597,9 +597,13 @@ async fn set_subsonic_preferences(
     state: State<'_, AppState>,
     visible: bool,
     allow_fallback: bool,
-) -> Result<subsonic::Status> {
-    let _library_write = state.store.try_library_write()?;
-    state.subsonic.preferences(visible, allow_fallback).await
+) -> Result<serde_json::Value> {
+    service_tool(
+        &state,
+        "set_subsonic_preferences",
+        serde_json::json!({"visible": visible, "allowFallback": allow_fallback}),
+    )
+    .await
 }
 
 #[tauri::command]
@@ -623,7 +627,13 @@ async fn get_subsonic_track_artwork(
     state: State<'_, AppState>,
     track_id: String,
 ) -> Result<Option<String>> {
-    state.subsonic.track_artwork(&track_id).await
+    service_field(
+        &state,
+        "get_subsonic_track_artwork",
+        serde_json::json!({"trackId": track_id}),
+        "artwork",
+    )
+    .await
 }
 
 #[tauri::command]
@@ -632,11 +642,8 @@ async fn refresh_subsonic(state: State<'_, AppState>) -> Result<serde_json::Valu
 }
 
 #[tauri::command]
-async fn get_jellyfin_status(state: State<'_, AppState>) -> Result<subsonic::Status> {
-    let Ok(_library_write) = state.store.try_library_write() else {
-        return state.jellyfin.status();
-    };
-    state.jellyfin.status_with_existing_login().await
+async fn get_jellyfin_status(state: State<'_, AppState>) -> Result<serde_json::Value> {
+    service_tool(&state, "get_jellyfin_status", serde_json::json!({})).await
 }
 
 #[tauri::command]
@@ -645,15 +652,18 @@ async fn connect_jellyfin(
     endpoint: String,
     username: String,
     password: String,
-) -> Result<subsonic::Status> {
-    let _library_write = state.store.try_library_write()?;
-    state.jellyfin.connect(&endpoint, &username, password).await
+) -> Result<serde_json::Value> {
+    service_tool(
+        &state,
+        "connect_jellyfin",
+        serde_json::json!({"endpoint": endpoint, "username": username, "password": password}),
+    )
+    .await
 }
 
 #[tauri::command]
-async fn disconnect_jellyfin(state: State<'_, AppState>) -> Result<subsonic::Status> {
-    let _library_write = state.store.try_library_write()?;
-    state.jellyfin.disconnect().await
+async fn disconnect_jellyfin(state: State<'_, AppState>) -> Result<serde_json::Value> {
+    service_tool(&state, "disconnect_jellyfin", serde_json::json!({})).await
 }
 
 #[tauri::command]
@@ -666,9 +676,13 @@ async fn set_jellyfin_preferences(
     state: State<'_, AppState>,
     visible: bool,
     allow_fallback: bool,
-) -> Result<subsonic::Status> {
-    let _library_write = state.store.try_library_write()?;
-    state.jellyfin.preferences(visible, allow_fallback).await
+) -> Result<serde_json::Value> {
+    service_tool(
+        &state,
+        "set_jellyfin_preferences",
+        serde_json::json!({"visible": visible, "allowFallback": allow_fallback}),
+    )
+    .await
 }
 
 #[tauri::command]
@@ -692,7 +706,13 @@ async fn get_jellyfin_track_artwork(
     state: State<'_, AppState>,
     track_id: String,
 ) -> Result<Option<String>> {
-    state.jellyfin.track_artwork(&track_id).await
+    service_field(
+        &state,
+        "get_jellyfin_track_artwork",
+        serde_json::json!({"trackId": track_id}),
+        "artwork",
+    )
+    .await
 }
 
 #[tauri::command]
@@ -969,50 +989,13 @@ async fn poll_radio_station(
     state: State<'_, AppState>,
     station_id: String,
     recognize: bool,
-) -> Result<radio::RadioMetadata> {
-    let enabled = state
-        .store
-        .get_json_preference("radioRecognitionEnabled.v1")?
-        .and_then(|v| v.as_bool())
-        .unwrap_or(true);
-    let before = if state.playback.native_enabled() {
-        state.playback.snapshot()
-    } else {
-        state.automation.playback_tracking_snapshot()
-    };
-    let mut result =
-        radio::poll_radio_station(station_id.clone(), recognize && enabled, &state.store).await?;
-    let snapshot = if state.playback.native_enabled() {
-        state.playback.snapshot()
-    } else {
-        state.automation.playback_tracking_snapshot()
-    };
-    let generation_field = if state.playback.native_enabled() {
-        "generation"
-    } else {
-        "sourceGeneration"
-    };
-    if before[generation_field] != snapshot[generation_field]
-        || before["sessionId"] != snapshot["sessionId"]
-    {
-        return Err("Playback changed during station metadata lookup".into());
-    }
-    let active_id = snapshot["trackId"]
-        .as_str()
-        .or_else(|| snapshot["track"]["id"].as_str());
-    if active_id == Some(format!("radio:{station_id}").as_str()) {
-        if let Some(generation) = snapshot[if state.playback.native_enabled() {
-            "generation"
-        } else {
-            "sourceGeneration"
-        }]
-        .as_u64()
-        {
-            result.now_playing =
-                radio::reconcile_played_radio_metadata(&station_id, generation, result.now_playing);
-        }
-    }
-    Ok(result)
+) -> Result<serde_json::Value> {
+    service_tool(
+        &state,
+        "poll_radio_station",
+        serde_json::json!({"stationId": station_id, "recognize": recognize}),
+    )
+    .await
 }
 #[tauri::command]
 async fn identify_radio_station(
@@ -6164,7 +6147,6 @@ async fn list_tracks_page(
     added_from: Option<String>,
     has_note: Option<bool>,
 ) -> Result<serde_json::Value> {
-    let limit = limit.clamp(1, 1000);
     // Debug builds only: hold the first page back so UI checks can see a cached paint.
     #[cfg(debug_assertions)]
     if offset == 0 {
@@ -6175,47 +6157,18 @@ async fn list_tracks_page(
             tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
         }
     }
-    let store = state.store.clone();
-    let result = tokio::task::spawn_blocking(move || {
-        store.list_tracks_page_filtered(
-            if view == "collections" {
-                "collection"
-            } else {
-                &view
-            },
-            collection_id.as_deref(),
-            limit,
-            offset,
-            query.as_deref(),
-            sort_field.as_deref(),
-            direction.as_deref(),
-            min_duration_seconds,
-            max_duration_seconds,
-            availability.as_deref(),
-            provider.as_deref(),
-            added_from.as_deref(),
-            has_note.unwrap_or(false),
-        )
-    })
+    service_tool(
+        &state,
+        "ui_list_tracks_page",
+        serde_json::json!({
+            "view": view, "collectionId": collection_id, "limit": limit, "offset": offset,
+            "query": query, "sortField": sort_field, "direction": direction,
+            "minDurationSeconds": min_duration_seconds, "maxDurationSeconds": max_duration_seconds,
+            "availability": availability, "provider": provider, "addedFrom": added_from,
+            "hasNote": has_note,
+        }),
+    )
     .await
-    .map_err(|error| error.to_string())??;
-    let (tracks, total, availability_state, sort_pending) = result;
-    let pending = matches!(
-        &availability_state,
-        Some(storage::SortAvailabilityState::Pending)
-    );
-    let sort_availability = match availability_state {
-        Some(storage::SortAvailabilityState::Ready(fields)) => Some(fields),
-        Some(storage::SortAvailabilityState::Pending) | None => None,
-    };
-    if sort_pending || (pending && offset == 0) {
-        state.sort_availability_backfill.request();
-    }
-    Ok(serde_json::json!({
-        "tracks": tracks, "total": total, "offset": offset, "limit": limit,
-        "sortAvailability": sort_availability, "sortAvailabilityPending": pending,
-        "sortPending": sort_pending
-    }))
 }
 #[tauri::command]
 async fn list_track_prefix(
@@ -8271,11 +8224,15 @@ fn assess_download_candidate(
 async fn enqueue_download(
     state: State<'_, AppState>,
     request: DownloadRequest,
-) -> Result<DownloadJob> {
-    state
-        .acquisition
-        .download(request, state.store.settings()?)
-        .await
+) -> Result<serde_json::Value> {
+    let request = serde_json::to_value(request).map_err(|error| error.to_string())?;
+    service_field(
+        &state,
+        "enqueue_download",
+        serde_json::json!({"request": request}),
+        "job",
+    )
+    .await
 }
 #[tauri::command]
 async fn remove_download_job(state: State<'_, AppState>, job_id: String) -> Result<()> {

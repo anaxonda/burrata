@@ -1,7 +1,10 @@
 //! Subsonic/Navidrome and Jellyfin catalogs: browse the cached server library and refresh it.
 //! The sessions belong to the host (`ServerLibraryHost`); the tools are the same for the app,
 //! the CLI, the web player and Android.
-use crate::{args::usize_arg, BoxFuture, CommandError, ErrorCode, ServiceCtx};
+use crate::{
+    args::{str_arg, usize_arg},
+    BoxFuture, CommandError, ErrorCode, ServiceCtx,
+};
 use serde_json::Value;
 
 pub(super) const NAMES: &[&str] = &[
@@ -9,10 +12,20 @@ pub(super) const NAMES: &[&str] = &[
     "refresh_jellyfin",
     "browse_subsonic",
     "refresh_subsonic",
+    "get_jellyfin_status",
+    "connect_jellyfin",
+    "disconnect_jellyfin",
+    "set_jellyfin_preferences",
+    "get_jellyfin_track_artwork",
+    "get_subsonic_status",
+    "connect_subsonic",
+    "disconnect_subsonic",
+    "set_subsonic_preferences",
+    "get_subsonic_track_artwork",
 ];
 
 fn provider_of(name: &str) -> &'static str {
-    if name.ends_with("jellyfin") {
+    if name.contains("jellyfin") {
         "jellyfin"
     } else {
         "subsonic"
@@ -77,6 +90,42 @@ pub(super) fn call<'a>(
                 .refresh(provider)
                 .await
                 .map_err(CommandError::failed),
+            "get_jellyfin_status" | "get_subsonic_status" => host(ctx)?
+                .status(provider)
+                .await
+                .map_err(CommandError::failed),
+            "connect_jellyfin" | "connect_subsonic" => {
+                let endpoint = str_arg(&a, "endpoint", 2000)?;
+                let username = str_arg(&a, "username", 500)?;
+                let password = str_arg(&a, "password", 2000)?;
+                host(ctx)?
+                    .connect(provider, &endpoint, &username, password)
+                    .await
+                    .map_err(CommandError::failed)
+            }
+            "disconnect_jellyfin" | "disconnect_subsonic" => host(ctx)?
+                .disconnect(provider)
+                .await
+                .map_err(CommandError::failed),
+            "set_jellyfin_preferences" | "set_subsonic_preferences" => {
+                let flag = |key: &str| {
+                    a.get(key).and_then(Value::as_bool).ok_or_else(|| {
+                        CommandError::invalid_argument(format!("{key} must be true or false"))
+                    })
+                };
+                host(ctx)?
+                    .preferences(provider, flag("visible")?, flag("allowFallback")?)
+                    .await
+                    .map_err(CommandError::failed)
+            }
+            "get_jellyfin_track_artwork" | "get_subsonic_track_artwork" => {
+                let track_id = str_arg(&a, "trackId", 2000)?;
+                let artwork = host(ctx)?
+                    .track_artwork(provider, &track_id)
+                    .await
+                    .map_err(CommandError::failed)?;
+                Ok(serde_json::json!({"artwork": artwork}))
+            }
             _ => Err(CommandError::new(
                 ErrorCode::UnknownTool,
                 format!("Unknown tool: {name}"),
@@ -113,6 +162,36 @@ mod tests {
         }
         fn refresh<'a>(&'a self, _provider: &'a str) -> BoxFuture<'a, Result<Value, String>> {
             Box::pin(async { Ok(json!({})) })
+        }
+        fn status<'a>(&'a self, _p: &'a str) -> BoxFuture<'a, Result<Value, String>> {
+            Box::pin(async { Ok(json!({})) })
+        }
+        fn connect<'a>(
+            &'a self,
+            _p: &'a str,
+            _e: &'a str,
+            _u: &'a str,
+            _pw: String,
+        ) -> BoxFuture<'a, Result<Value, String>> {
+            Box::pin(async { Ok(json!({})) })
+        }
+        fn disconnect<'a>(&'a self, _p: &'a str) -> BoxFuture<'a, Result<Value, String>> {
+            Box::pin(async { Ok(json!({})) })
+        }
+        fn preferences<'a>(
+            &'a self,
+            _p: &'a str,
+            _v: bool,
+            _f: bool,
+        ) -> BoxFuture<'a, Result<Value, String>> {
+            Box::pin(async { Ok(json!({})) })
+        }
+        fn track_artwork<'a>(
+            &'a self,
+            _p: &'a str,
+            _t: &'a str,
+        ) -> BoxFuture<'a, Result<Option<String>, String>> {
+            Box::pin(async { Ok(None) })
         }
     }
 

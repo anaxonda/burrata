@@ -216,6 +216,10 @@ struct Pending {
 /// the `guest_policy` test pins the resulting allowed set.
 pub const GUEST_DENIED_READ: &[&str] = &[
     "browse_jellyfin",
+    "get_jellyfin_status",
+    "get_jellyfin_track_artwork",
+    "get_subsonic_status",
+    "get_subsonic_track_artwork",
     "browse_subsonic",
     "search_remote_playlists",
     "load_youtube_transcript",
