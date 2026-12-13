@@ -9618,9 +9618,31 @@ async fn list_artist_local_assets_page(
     min_duration_seconds: Option<u32>,
     max_duration_seconds: Option<u32>,
     availability: Option<String>,
+    provider: Option<String>,
+    scope: Option<String>,
 ) -> Result<serde_json::Value> {
     let store = state.store.clone();
     tokio::task::spawn_blocking(move || {
+        if scope.as_deref() == Some("library") {
+            // Same store function as the shared `list_artist_local_assets_page` tool.
+            let (items, total, sort_availability) = store.list_artist_library_tracks_page(
+                &names,
+                limit,
+                offset,
+                query.as_deref(),
+                sort_field.as_deref(),
+                direction.as_deref(),
+                min_duration_seconds,
+                max_duration_seconds,
+                availability.as_deref(),
+                provider.as_deref(),
+            )?;
+            let items: Vec<_> = items.into_iter().map(|track| serde_json::json!({"track": track})).collect();
+            return Ok(serde_json::json!({
+                "items": items, "total": total, "limit": limit.clamp(1, 200),
+                "offset": offset, "sortAvailability": sort_availability,
+            }));
+        }
         let (items, total, sort_availability) = store.list_artist_local_assets_page(
             &names,
             limit,

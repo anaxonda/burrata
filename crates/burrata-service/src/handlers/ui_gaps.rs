@@ -116,26 +116,54 @@ async fn run(ctx: &ServiceCtx, name: &str, a: Value) -> Result<Value, CommandErr
             let sort_field = optional_str_arg(&a, "sortField", 40)?;
             let direction = optional_str_arg(&a, "direction", 10)?;
             let availability = optional_str_arg(&a, "availability", 20)?;
+            let provider = optional_str_arg(&a, "provider", 80)?;
+            let scope = optional_str_arg(&a, "scope", 10)?.unwrap_or_else(|| "local".into());
             let min = crate::args::optional_u32_arg(&a, "minDurationSeconds")?;
             let max = crate::args::optional_u32_arg(&a, "maxDurationSeconds")?;
             let store = ctx.store.clone();
-            let (items, total, sort_availability) = blocking(move || {
-                store.list_artist_local_assets_page(
-                    &names,
-                    limit,
-                    offset,
-                    query.as_deref(),
-                    sort_field.as_deref(),
-                    direction.as_deref(),
-                    min,
-                    max,
-                    availability.as_deref(),
-                )
-            })
-            .await?;
-            Ok(
-                json!({"items": items, "total": total, "limit": limit.clamp(1, 200), "offset": offset, "sortAvailability": sort_availability}),
-            )
+            match scope.as_str() {
+                "local" => {
+                    let (items, total, sort_availability) = blocking(move || {
+                        store.list_artist_local_assets_page(
+                            &names,
+                            limit,
+                            offset,
+                            query.as_deref(),
+                            sort_field.as_deref(),
+                            direction.as_deref(),
+                            min,
+                            max,
+                            availability.as_deref(),
+                        )
+                    })
+                    .await?;
+                    Ok(
+                        json!({"items": items, "total": total, "limit": limit.clamp(1, 200), "offset": offset, "sortAvailability": sort_availability}),
+                    )
+                }
+                "library" => {
+                    let (items, total, sort_availability) = blocking(move || {
+                        store.list_artist_library_tracks_page(
+                            &names,
+                            limit,
+                            offset,
+                            query.as_deref(),
+                            sort_field.as_deref(),
+                            direction.as_deref(),
+                            min,
+                            max,
+                            availability.as_deref(),
+                            provider.as_deref(),
+                        )
+                    })
+                    .await?;
+                    let items: Vec<Value> = items.into_iter().map(|track| json!({"track": track})).collect();
+                    Ok(
+                        json!({"items": items, "total": total, "limit": limit.clamp(1, 200), "offset": offset, "sortAvailability": sort_availability}),
+                    )
+                }
+                _ => Err(CommandError::invalid_argument("scope must be local or library")),
+            }
         }
         "list_release_owned_tracks" => {
             let provider = str_arg(&a, "provider", 64)?;
