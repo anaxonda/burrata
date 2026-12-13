@@ -457,9 +457,9 @@
     <LibraryBookmarks {call} {libraryServers} entitySource={browserState.entitySource} onEntitySource={entitySource => change({ entitySource })} query={browserState.query} onQuery={query => change({ query })} onPlayBookmark={bookmark => onPlayBookmark?.(bookmark)} {onSaveBookmark} />
   {:else if worksView}
     <LibraryComposers {call} {browserState} {libraryServers} {showCatalogProviderFilter} {onOpenComposerArtist} onStateChange={onStateChange}
-      onQueueRecordings={onQueue}
+      onQueueRecordings={onQueue} onDownloadTracks={items => onDownloadAlbum?.(items)}
       onNavigate={next => { scrollElement.scrollTop = 0; onNavigate(next); }}
-      trackActions={{ onPlay, onDownload, onFavorite, onPlaylist, onArtist, onAlbum, onContext, onQueue: track => onQueue([track], 'append'),
+      trackActions={{ onPlay, onDownload, onFavorite, onPlaylist, onArtist, onAlbum, onContext, onAddSelectedToPlaylist, onQueue: track => onQueue([track], 'append'),
         onNext: track => onQueue([track], 'next'), playingTrack, bufferingTrack, bufferingTrackId, playbackFailed, paused, showProviderCounts }} />
   {:else}
   {#if browserState.entity?.kind === 'artist'}

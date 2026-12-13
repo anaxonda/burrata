@@ -41,6 +41,7 @@ let instance: ReturnType<typeof mount> | undefined;
 afterEach(async () => {
   if (instance) await unmount(instance);
   instance = undefined;
+  extra = {};
   document.body.innerHTML = "";
   invalidateClassicalLibrary();
 });
@@ -48,6 +49,7 @@ const settle = async () => { for (let i = 0; i < 6; i++) { await new Promise(res
 
 type ComposerCall = (command: string, args?: Record<string, unknown>) => Promise<unknown>;
 
+let extra: { trackActions?: Record<string, unknown>; props?: Record<string, unknown> } = {};
 async function render(patch: Partial<LibraryBrowserState> = {}, rows: Track[] = [...titled, ...tagged, sortName], call = vi.fn<ComposerCall>(async (_command, args) => {
   const offset = Number(args?.offset ?? 0), limit = Number(args?.limit ?? 0);
   return { tracks: [...rows].reverse().slice(offset, offset + limit), total: rows.length };
@@ -57,7 +59,7 @@ async function render(patch: Partial<LibraryBrowserState> = {}, rows: Track[] = 
   const browserState = { ...initialLibraryBrowserState(), tab: "works" as const, artistLayout: "list" as const, ...patch };
   const state = signal(browserState);
   instance = mount(LibraryComposers, { target, props: { call,
-    get browserState() { return get(state); }, showCatalogProviderFilter, onNavigate, onStateChange, onOpenComposerArtist, trackActions: { onPlay } } as never });
+    get browserState() { return get(state); }, showCatalogProviderFilter, onNavigate, onStateChange, onOpenComposerArtist, trackActions: { onPlay, ...extra.trackActions }, ...extra.props } as never });
   await settle();
   const setSource = (entitySource: string) => set(state, { ...browserState, entitySource });
   return { target, call, onNavigate, onStateChange, onPlay, onOpenComposerArtist, setSource };
@@ -318,4 +320,46 @@ it("explains how works are recognised when none are saved", async () => {
   const { target } = await render({}, []);
   expect(target.textContent).toContain("catalogue number");
   expect(target.textContent).toContain("MusicBrainz");
+});
+
+const menuLabels = () => [...document.querySelectorAll(".track-menu button")].map(button => button.textContent?.trim());
+
+const stubDialog = () => {
+  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+  Object.defineProperty(HTMLDialogElement.prototype, "showModal", { configurable: true, value(this: HTMLDialogElement) { this.setAttribute("open", ""); } });
+  Object.defineProperty(HTMLDialogElement.prototype, "close", { configurable: true, value(this: HTMLDialogElement) { this.removeAttribute("open"); } });
+};
+it("gives a recording row the shared track menu applied to all its movements, with a recording note", async () => {
+  stubDialog();
+  const onFavorite = vi.fn(), onAddSelectedToPlaylist = vi.fn(), onQueueRecordings = vi.fn(), onDownloadTracks = vi.fn();
+  extra = { trackActions: { onFavorite, onAddSelectedToPlaylist }, props: { onQueueRecordings, onDownloadTracks } };
+  const { target, onPlay } = await render({ composerKey: "bach", workKey: "bach|c:bwv 1007" });
+  const more = [...target.querySelectorAll<HTMLButtonElement>(".recording-row > .icon-action")].find(button => button.getAttribute("aria-label")?.startsWith("More actions for"))!;
+  more.click(); await settle();
+  // The same action vocabulary as a Library track row (TrackMenu), not a separate hand-built menu.
+  expect(menuLabels()).toEqual(expect.arrayContaining(
+    ["Play", "Play next", "Add to queue", "Add to playlist…", "Add to Liked Songs", "Download options…", "Add note…"]));
+  const click = (label: string) => { [...document.querySelectorAll<HTMLButtonElement>(".track-menu button")].find(button => button.textContent?.trim() === label)!.click(); };
+  click("Add to queue"); await settle();
+  expect(onQueueRecordings).toHaveBeenCalledWith(expect.any(Array), "append");
+  expect(onQueueRecordings.mock.calls[0]![0].length).toBeGreaterThan(1);
+  more.click(); await settle(); click("Add to playlist…");
+  expect(onAddSelectedToPlaylist.mock.calls[0]![0].length).toBeGreaterThan(1);
+  more.click(); await settle(); click("Add to Liked Songs");
+  expect(onFavorite).toHaveBeenCalledTimes(onAddSelectedToPlaylist.mock.calls[0]![0].length);
+  more.click(); await settle(); click("Play");
+  expect(onPlay).toHaveBeenCalled();
+});
+
+it("opens the host's shared track menu from a movement row, including right-click", async () => {
+  const onContext = vi.fn();
+  extra = { trackActions: { onContext } };
+  const { target } = await render({ composerKey: "bach", workKey: "bach|c:bwv 1007" });
+  target.querySelector("details")!.setAttribute("open", "");
+  await settle();
+  const row = target.querySelector<HTMLElement>(".recording-row li")!;
+  row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+  expect(onContext).toHaveBeenCalledTimes(1);
+  row.querySelector<HTMLButtonElement>(".row-more")!.click();
+  expect(onContext).toHaveBeenCalledTimes(2);
 });
