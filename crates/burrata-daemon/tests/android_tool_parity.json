@@ -260,6 +260,10 @@
       "reason": "",
       "status": "supported"
     },
+    "detect_playing_track_segment": {
+      "reason": "",
+      "status": "supported"
+    },
     "device_sync_peer": {
       "reason": "",
       "status": "supported"
@@ -356,6 +360,10 @@
       "reason": "",
       "status": "supported"
     },
+    "find_soulseek_album_candidates": {
+      "reason": "",
+      "status": "supported"
+    },
     "get_acquisition_preferences": {
       "reason": "",
       "status": "supported"
@@ -417,6 +425,14 @@
       "status": "supported"
     },
     "get_backup_schedule": {
+      "reason": "",
+      "status": "supported"
+    },
+    "get_cached_stream_analysis": {
+      "reason": "",
+      "status": "supported"
+    },
+    "get_cached_stream_media_analysis": {
       "reason": "",
       "status": "supported"
     },
@@ -554,6 +570,10 @@
     },
     "get_playback_snapshot": {
       "reason": "needs the playback engine (present in the app)",
+      "status": "supported"
+    },
+    "get_playback_waveform": {
+      "reason": "",
       "status": "supported"
     },
     "get_playlist": {
@@ -949,6 +969,10 @@
       "status": "supported"
     },
     "match_artist_playback_sources": {
+      "reason": "",
+      "status": "supported"
+    },
+    "merge_recordings": {
       "reason": "",
       "status": "supported"
     },
@@ -1617,6 +1641,10 @@
       "status": "supported"
     },
     "start_slskd_search": {
+      "reason": "",
+      "status": "supported"
+    },
+    "start_stream_media_analysis": {
       "reason": "",
       "status": "supported"
     },

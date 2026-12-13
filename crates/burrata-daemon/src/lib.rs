@@ -635,6 +635,7 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
     )));
     let sync_task = device_sync.spawn();
     let ctx = ServiceCtx {
+        caller: Default::default(),
         store,
         acquisition,
         artists,

@@ -1125,7 +1125,13 @@ describe("ArtistPage", () => {
     expect(loadPage).toHaveBeenCalledTimes(1);
     expect(loadPage).toHaveBeenLastCalledWith(expect.objectContaining({ names: ["Exact Local Artist", "Exact Local Alias"], limit: 200, offset: 0, query: "", sortField: "sourceOrder", direction: "asc", availability: "all" }));
     expect(target.querySelectorAll('[aria-label="Local artist recordings"] .track-title')).toHaveLength(1);
-    [...target.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent === "Load more local recordings")!.click();
+    // The tab is "In library" with a plain track count and a source filter, not the technical matching text.
+    expect([...target.querySelectorAll(".section-switcher button")].map(b => b.textContent)).toContain("In library");
+    expect(target.textContent).toContain("2 tracks");
+    expect(target.textContent).not.toContain("exact artist-credit");
+    expect(loadPage).toHaveBeenLastCalledWith(expect.objectContaining({ provider: "all" }));
+    expect(target.querySelector('[aria-label="Local artist recordings"]')).not.toBeNull();
+    [...target.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent === "Load more tracks")!.click();
     await settle();
     expect(loadPage).toHaveBeenCalledTimes(2);
     expect(loadPage).toHaveBeenLastCalledWith(expect.objectContaining({ offset: 1 }));
@@ -1134,6 +1140,15 @@ describe("ArtistPage", () => {
     minimum.value = "100"; minimum.dispatchEvent(new Event("input", { bubbles: true }));
     await settle();
     expect(loadPage).toHaveBeenLastCalledWith(expect.objectContaining({ offset: 0, minDurationSeconds: 100 }));
+  });
+
+  it("says plainly when none of the artist's tracks are in the library", async () => {
+    const ref = artist("local-empty", "Chavela Vargas");
+    const loadPage = vi.fn(async () => ({ items: [], total: 0, limit: 200, offset: 0, sortAvailability: { sourceOrder: true } }));
+    const target = render({ initialArtistRef: ref.artist, initialSection: "local", getArtistProfile: async () => profile(ref), onLoadLocalAssetsPage: loadPage });
+    await settle();
+    expect(target.textContent).toContain("None of this artist's tracks are in your library yet.");
+    expect(target.textContent).toContain("0 tracks");
   });
 
   it("restarts a pending Local page with profile aliases and ignores its earlier response", async () => {

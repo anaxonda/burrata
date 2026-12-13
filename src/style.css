@@ -449,13 +449,17 @@ h3 {
   line-height: 1.45;
   overflow-wrap: anywhere;
 }
-.notification-stack .banner > span { flex: 1; min-width: 0; }
+/* The message keeps a readable minimum width and the action buttons wrap
+   below it instead of squeezing the text into a one-character column. */
+.notification-stack .banner { flex-wrap: wrap; }
+.notification-stack .banner > span { flex: 1 1 12rem; min-width: min(12rem, 100%); }
+.notification-stack .banner:has(> button:not(.notification-close)) > span { flex-basis: 100%; }
 .notification-stack .player-error {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr);
   gap: 4px 8px;
 }
-.player-error-actions { display: flex; align-items: center; gap: 4px; }
+.player-error-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
 .player-error-retry { color: var(--accent); }
 .player-error-details { grid-column: 1 / -1; }
 .player-error-details > summary { cursor: pointer; width: fit-content; color: var(--muted); }

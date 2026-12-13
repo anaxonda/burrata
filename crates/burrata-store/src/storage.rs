@@ -8686,6 +8686,160 @@ impl Store {
         Ok((items, total, sort_availability))
     }
 
+    /// Every library track credited to one of the artist's names, whatever its
+    /// source (local files, Jellyfin/Navidrome, saved Spotify or YouTube, imports).
+    /// The credit rule is the same exact normalized match as the local-asset page;
+    /// candidates come from the ordinary library listing (so `provider` is the
+    /// same source filter as Library -> Tracks) and are then filtered, sorted and
+    /// paged here.
+    pub fn list_artist_library_tracks_page(
+        &self,
+        names: &[String],
+        limit: usize,
+        offset: usize,
+        query: Option<&str>,
+        sort_field: Option<&str>,
+        direction: Option<&str>,
+        min_duration_seconds: Option<u32>,
+        max_duration_seconds: Option<u32>,
+        availability: Option<&str>,
+        provider: Option<&str>,
+    ) -> Result<(Vec<Track>, usize, std::collections::BTreeMap<String, bool>)> {
+        const PAGE: usize = 200;
+        const MAX_PAGES_PER_NAME: usize = 25;
+        if names.len() > 200 || names.iter().any(|name| name.len() > 1024) {
+            return Err(
+                "Artist matching accepts at most 200 names of up to 1024 bytes each".into(),
+            );
+        }
+        let requested = names
+            .iter()
+            .map(|name| normalize_artist_name(name))
+            .filter(|name| !name.is_empty())
+            .collect::<std::collections::HashSet<_>>();
+        let mut sort_availability =
+            std::collections::BTreeMap::from([("sourceOrder".to_owned(), true)]);
+        if requested.is_empty() {
+            return Ok((Vec::new(), 0, sort_availability));
+        }
+        match availability.unwrap_or("all") {
+            "all" | "on-device" | "not-on-device" => {}
+            _ => return Err("Invalid artist asset availability filter".into()),
+        }
+        let mut seen = std::collections::HashSet::new();
+        let mut matches = Vec::<Track>::new();
+        let mut searched = std::collections::HashSet::new();
+        for name in names {
+            let key = normalize_artist_name(name);
+            if key.is_empty() || !searched.insert(key) {
+                continue;
+            }
+            for page in 0..MAX_PAGES_PER_NAME {
+                let (rows, total, _, _) = self.list_tracks_page_filtered(
+                    "library",
+                    None,
+                    PAGE,
+                    page * PAGE,
+                    Some(name.trim()),
+                    Some("sourceOrder"),
+                    Some("asc"),
+                    min_duration_seconds,
+                    max_duration_seconds,
+                    None,
+                    provider,
+                    None,
+                    false,
+                )?;
+                let fetched = rows.len();
+                for track in rows {
+                    if requested.contains(&normalize_artist_name(&track.artist))
+                        && seen.insert(track.id.clone())
+                    {
+                        matches.push(track);
+                    }
+                }
+                if fetched < PAGE || (page + 1) * PAGE >= total {
+                    break;
+                }
+            }
+        }
+        let on_device =
+            |track: &Track| track.local_availability == "available" || track.local_path.is_some();
+        match availability.unwrap_or("all") {
+            "on-device" => matches.retain(on_device),
+            "not-on-device" => matches.retain(|track| !on_device(track)),
+            _ => {}
+        }
+        if let Some(query) = query.filter(|value| !value.trim().is_empty()) {
+            let query = burrata_core::text_fold::search_fold(query.trim());
+            matches.retain(|track| {
+                [
+                    Some(track.title.as_str()),
+                    Some(track.artist.as_str()),
+                    track.album.as_deref(),
+                    track.version.as_deref(),
+                    track.genre.as_deref(),
+                ]
+                .into_iter()
+                .flatten()
+                .any(|text| burrata_core::text_fold::search_fold(text).contains(&query))
+            });
+        }
+        fn text_key(text: Option<&str>) -> Option<String> {
+            text.map(burrata_core::text_fold::search_fold)
+                .filter(|value| !value.is_empty())
+        }
+        type Key = fn(&Track) -> Option<String>;
+        let sortable: [(&str, Key); 5] = [
+            ("title", |t| text_key(Some(&t.title))),
+            ("artist", |t| text_key(Some(&t.artist))),
+            ("album", |t| text_key(t.album.as_deref())),
+            ("duration", |t| {
+                t.duration_seconds
+                    .filter(|d| d.is_finite())
+                    .map(|d| format!("{:020.3}", d))
+            }),
+            ("releaseDate", |t| {
+                t.release_date.clone().filter(|d| !d.is_empty())
+            }),
+        ];
+        for (field, key) in &sortable {
+            sort_availability.insert(
+                (*field).to_owned(),
+                matches.iter().any(|t| key(t).is_some()),
+            );
+        }
+        for field in ["dateAdded", "bpm", "key", "plays", "views"] {
+            sort_availability.insert(field.to_owned(), false);
+        }
+        if let Some((_, key)) = sortable
+            .iter()
+            .find(|(field, _)| Some(*field) == sort_field)
+        {
+            let descending = direction == Some("desc");
+            // Rows without the field always sort last.
+            matches.sort_by(|a, b| match (key(a), key(b)) {
+                (Some(a), Some(b)) => {
+                    if descending {
+                        b.cmp(&a)
+                    } else {
+                        a.cmp(&b)
+                    }
+                }
+                (Some(_), None) => std::cmp::Ordering::Less,
+                (None, Some(_)) => std::cmp::Ordering::Greater,
+                (None, None) => std::cmp::Ordering::Equal,
+            });
+        }
+        let total = matches.len();
+        let page = matches
+            .into_iter()
+            .skip(offset)
+            .take(limit.clamp(1, 200))
+            .collect();
+        Ok((page, total, sort_availability))
+    }
+
     /// Resolve only the exact source tracks requested, preserving unique local-match semantics.
     pub fn match_artist_playback_sources(
         &self,

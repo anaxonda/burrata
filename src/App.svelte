@@ -308,6 +308,8 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import TrackMenu from "./TrackMenu.svelte";
   import ActionMenu from "./ActionMenu.svelte";
   import PlaylistMenu from "./PlaylistMenu.svelte";
+  import AccountPlaylistSidebar from "./AccountPlaylistSidebar.svelte";
+  import ListFilter from "./ListFilter.svelte";
   import PlaylistMirrorSettings from "./PlaylistMirrorSettings.svelte";
   let radioActions=$state<{station:RadioStation;anchor:{x:number;y:number}}|null>(null);
   let showReleaseSetup=$state(false);
@@ -515,6 +517,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     BrowserStatus, BrowserImportResult, CollectionImportPreview, CandidatePreviewStatus, NativePlaybackSnapshot, NativePlaybackFailure, PlayAnywayOffer, PlaybackTrackFailure, LiveBpmEstimate, LiveKeyEstimate, LivePlaybackEstimates,
   } from "./lib/types";
 import { radioSongPlayFailed } from "./lib/radio-song";
+import { radioMarking } from "./lib/radio-marking.svelte";
   import { projectPlaylistMembershipsForDisplay, type TrackLibrarySummary } from "./lib/track-library-summary";
   type View =
     | "charts"
@@ -3307,6 +3310,7 @@ import { radioSongPlayFailed } from "./lib/radio-song";
         names: request.names.slice(0, 200), limit: Math.min(200, Math.max(1, request.limit)), offset: Math.max(0, request.offset),
         query: request.query, sortField: request.sortField, direction: request.direction,
         minDurationSeconds: request.minDurationSeconds, maxDurationSeconds: request.maxDurationSeconds, availability: request.availability,
+        scope: "library", provider: request.provider,
       });
       return { ...page, items: page.items.map(asset => asset.track) };
     } catch (failure) {
@@ -5595,6 +5599,7 @@ import { radioSongPlayFailed } from "./lib/radio-song";
   const resolvingPlayback = $derived(pendingTrackResolution || (nativeSnapshot?.engine === "native" && nativeSnapshot.status === "resolving"));
   const playbackLoading = $derived(resolvingPlayback || bufferingAudio || pendingArtistPlayback !== null);
   const playbackFailed = $derived(nativePlaybackStatus === "failed" && !playbackLoading);
+  $effect(() => { radioMarking.on = settings.markUnplayableRadioSongs === true; });
   // A saved radio song is marked "Needs a source" only after a play attempt found nothing to play; it clears once it plays.
   $effect(() => {
     const track = playingTrack;
@@ -10249,7 +10254,7 @@ import { radioSongPlayFailed } from "./lib/radio-song";
     onScroll: (position: number) => artistScroll = position,
     onSectionChange: (section: string) => { if (artistSection !== section) { rememberRoute(); if (!restoringRoute) restoreArtistScroll(0); } artistSection = section as typeof artistSection; },
     onArtistSelected: (artist: ArtistRef | null, name?: string, recordRoute = true) => { if (activeArtistRef?.id === artist?.id && activeArtistRef?.provider === artist?.provider) { if (name && !activeArtistName) activeArtistName = name; return; } if (recordRoute) rememberRoute(); if (!restoringRoute) restoreArtistScroll(0); activeArtistRef = artist; linkedArtistRefs = []; activeArtistName = name ?? ""; },
-    localTracks: [], onLoadLocalAssetsPage: getArtistLocalAssetsPage,
+    localTracks: [], libraryServers, onLoadLocalAssetsPage: getArtistLocalAssetsPage,
     searchArtists, getArtistProfile: getArtistPageProfile, prepareArtistProfileTopTracks, getArtistReleases, getReleaseEditions, getReleaseTracks, getArtistTracks, getArtistTopTracks,
     onCancelBandcampReads: () => bandcampArtistReads.cancelAll(),
     albumPlaybackSourceOrder: [
@@ -10405,6 +10410,7 @@ import { radioSongPlayFailed } from "./lib/radio-song";
   import { WEB_CLIENT } from "./lib/server-version";
   import { defaults, readSection, readTabs, savePreference, sectionIds, sectionKey, sections, tabKey, type PhoneTab, type Section } from "./lib/phone-navigation";
   type PhoneTabId = "library" | "search" | "settings";
+  let phonePlaylistFilter = $state("");
   let phoneSheetMode = $state<"more" | "playlists">("playlists");
   let lastPhoneTab = $state<PhoneTabId>("library");
   let phoneTabs = $state<PhoneTab[]>(defaults);
@@ -10985,31 +10991,40 @@ import { radioSongPlayFailed } from "./lib/radio-song";
     {/if}
     {#if autotagReviewId && currentTagJob && currentTagAsset}<section class="autotag-page"><button onclick={()=>{autotagReviewId=null;autotagReviewAsset=null;}}>← Back</button><AutotagReview job={currentTagJob} asset={currentTagAsset} onReview={(assetId,providerId)=>call<AutotagJob>("review_autotag_candidate",{assetId,providerId})} onApply={async(assetId,fieldKeys)=>{await call("apply_autotag_review",{assetId,fieldKeys});autotagReviewAsset=await call<LocalAsset|null>("get_asset_by_id",{assetId});await loadAutotagState();}} onApplyRecognition={async(assetId,fieldKeys)=>{await call("apply_recognition_review",{assetId,fieldKeys});autotagReviewAsset=await call<LocalAsset|null>("get_asset_by_id",{assetId});await loadAutotagState();}} onRepairSource={desktop()?recoverDownloadSourceTags:undefined} onRetry={async(assetId)=>{await call("retry_autotag",{assetId});await loadAutotagState();}} /></section>
     {:else if phone && phoneRoot === "playlists"}
-      <section class="phone-page-list" aria-label="Playlists">
-        <button class="new-playlist-row" onclick={() => void createNewPlaylist()}>＋ New playlist</button>
-        <button onclick={() => { phoneSheetMode = "playlists"; phoneMoreOpen = true; }}>Manage playlists and sources ▸</button>
-        <PhoneListRow class="phone-playlist-row" title={sidebarLayout.names?.favorites ?? "Liked Songs"} subtitle={`${favoriteTrackIds.length} ${favoriteTrackIds.length === 1 ? "track" : "tracks"}`} onclick={() => void openPlaylist("favorites")}>
-          {#snippet art()}<PlaylistArtwork fallback="♥" />{/snippet}
-        </PhoneListRow>
-        {#snippet phonePlaylistRow(item: { id: string; name: string; trackCount: number; artworkUrl?: string | null })}
-          <PhoneListRow class="phone-playlist-row" title={item.name} subtitle={`${item.trackCount} ${item.trackCount === 1 ? "track" : "tracks"}`} onclick={() => void openPlaylist(item.id)}
-            oncontextmenu={(event) => { event.preventDefault(); const collection = namedCollections.find(c => c.id === item.id); if (collection) playlistActions = { collection, anchor: { x: event.clientX, y: event.clientY } }; }}>
-            {#snippet art()}<PlaylistArtwork coverUrl={item.artworkUrl} urls={phonePlaylistArtwork[item.id] ?? []} />{/snippet}
-          </PhoneListRow>
-        {/snippet}
-        <!-- Same grouping as the desktop sidebar: personal playlists, folders, then one group per import source. -->
-        {#each phonePlaylistGroups.personal as item (item.id)}{@render phonePlaylistRow(item)}{/each}
+      {@const needle = phonePlaylistFilter.trim().toLowerCase()}
+      {@const shows = (name: string) => !needle || name.toLowerCase().includes(needle)}
+      {@const ownCollections = namedCollections.filter(item => item.id !== DOWNLOADS_PLAYLIST_ID && item.id !== playlistPreferences.favoritesPlaylistId && shows(item.name))}
+      {@const accountSources = (["spotify", "youtube"] as const).filter(source => sidebarLayout.showAccountPlaylists?.[source])}
+      {#snippet playlistRow(id: string, title: string, count: number | null, glyph = "")}
+        <div class="phone-playlist-row">
+          <button type="button" class="phone-playlist-open" onclick={() => void openPlaylist(id)}>
+            <span class="phone-playlist-art" aria-hidden="true"><PlaylistArtwork coverUrl={(namedCollections.find(item => item.id === id) as { artworkUrl?: string | null } | undefined)?.artworkUrl} urls={phonePlaylistArtwork[id] ?? []} fallback={id === "favorites" ? "♥" : id === "history" ? "◷" : "♫"} /></span>
+            <span class="phone-playlist-title">{glyph}{title}</span>{#if count !== null}<small>{count}</small>{/if}</button>
+          <button type="button" class="phone-playlist-more" aria-label={`More actions for ${title}`} aria-haspopup="dialog" onclick={event => { const collection = namedCollections.find(item => item.id === id) ?? { id, name: title, trackCount: 0 }; const box = event.currentTarget.getBoundingClientRect(); playlistActions = { collection, anchor: { x: box.right, y: box.bottom } }; }}>⋯</button>
+        </div>
+      {/snippet}
+      <section class="phone-page-list phone-playlists-page" aria-label="Playlists">
+        <header class="phone-playlists-header"><ListFilter compact bind:value={phonePlaylistFilter} label="Filter playlists" placeholder="Filter playlists…" /><button type="button" class="new-playlist-row" aria-label="New playlist" title="New playlist" onclick={() => void createNewPlaylist()}>＋</button></header>
+        {#if shows(sidebarLayout.names?.favorites ?? "Liked Songs")}{@render playlistRow("favorites", sidebarLayout.names?.favorites ?? "Liked Songs", null, "♥ ")}{/if}
+        {#if shows(sidebarLayout.names?.history ?? "History")}{@render playlistRow("history", sidebarLayout.names?.history ?? "History", null)}{/if}
+        {#each phonePlaylistGroups.personal.filter(item => shows(item.name)) as item (item.id)}{@render playlistRow(item.id, item.name, item.trackCount)}{/each}
         <PlaylistSections showUnsorted={false} sections={sidebarLayout.sections} assignments={sidebarLayout.assignments} artworkById={phonePlaylistArtwork}
-          collections={namedCollections.filter(item => item.id !== DOWNLOADS_PLAYLIST_ID && item.id !== "history" && item.id !== "favorites" && item.id !== playlistPreferences.favoritesPlaylistId)}
+          collections={ownCollections.filter(item => item.id !== "history" && item.id !== "favorites")}
           activeCollectionId={collectionId} onPlaylist={(id) => void openPlaylist(id)} onPlaylistContext={(id, event) => { const collection = namedCollections.find(c => c.id === id); if (collection) playlistActions = { collection, anchor: { x: event.clientX, y: event.clientY } }; }}
           onCreateSection={createSection} onRenameSection={renameSection} onDeleteSection={deleteSection} onMovePlaylist={movePlaylistToSection} onCreatePlaylist={() => void createNewPlaylist()} />
+        <!-- Same grouping as the desktop sidebar (src/lib/playlist-groups.ts): one collapsible group per import source. -->
         {#each phonePlaylistGroups.groups.filter(group => group.count > 0) as group (group.id)}
-          <h3 class="phone-source-heading" data-source={group.id}>{group.label} <small>{group.count}</small></h3>
-          {#each group.imports as imported (imported.id)}
-            {@const collection = namedCollections.find(c => c.id === imported.collectionId)}
-            {#if collection}{@render phonePlaylistRow(collection)}{/if}
-          {/each}
-          {#each group.collections as collection (collection.id)}{@render phonePlaylistRow(collection)}{/each}
+          <details class="phone-source-group" data-source={group.id} open>
+            <summary>{group.label}<small>{group.count}</small></summary>
+            {#each group.imports.filter(item => shows(item.title)) as imported (imported.id)}{@render playlistRow(imported.collectionId, imported.title, namedCollections.find(item => item.id === imported.collectionId)?.trackCount ?? 0)}{/each}
+            {#each group.collections.filter(item => shows(item.name)) as item (item.id)}{@render playlistRow(item.id, item.name, item.trackCount)}{/each}
+          </details>
+        {/each}
+        {#each accountSources as source (source)}
+          <details class="phone-source-group" open>
+            <summary>{source === "spotify" ? "Spotify account" : "YouTube account"}</summary>
+            <AccountPlaylistSidebar provider={source} enabled={true} {call} importedUrls={browserImports.map(item => item.sourceUrl)} onOpen={url => void openRemotePlaylist(source, url)} />
+          </details>
         {/each}
       </section>
     {:else if phone && phoneRoot === "radio"}
@@ -11207,6 +11222,11 @@ import { radioSongPlayFailed } from "./lib/radio-song";
             onchange={event => {
               settings.showLibraryCatalogFilter = event.currentTarget.checked;
               void saveSettingsFields(["showLibraryCatalogFilter"], "Catalog provider filter preference saved.");
+            }} /></SettingRow>
+          <SettingRow label="Mark radio songs that couldn't be played" hint="Shows “Needs a source” on a saved radio song after Burrata failed to play it." info="Off by default. The mark clears when the song plays."><input id="mark-unplayable-radio-setting" class="setting-switch" type="checkbox" checked={settings.markUnplayableRadioSongs === true}
+            onchange={event => {
+              settings.markUnplayableRadioSongs = event.currentTarget.checked;
+              void saveSettingsFields(["markUnplayableRadioSongs"], "Radio song marking preference saved.");
             }} /></SettingRow>
           <PlaylistSettings part="shortcuts" preferences={playlistPreferences} collections={visibleCollections.filter(item=>!latestImports.some(imported=>imported.collectionId===item.id))} {call} onchange={(value)=>{playlistPreferences=value;void refreshFavorites();}} oncollections={()=>refreshCollections()}/>
           <h3 class="settings-subheading" id="dj-xml-settings">DJ XML</h3>

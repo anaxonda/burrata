@@ -53,10 +53,12 @@ fn failed(message: String) -> CommandError {
     }
 }
 
-fn encode<T: serde::Serialize>(value: &T) -> Result<Value, CommandError> {
+fn encode<T: serde::Serialize>(ctx: &ServiceCtx, value: &T) -> Result<Value, CommandError> {
     let mut value = serde_json::to_value(value)
         .map_err(|_| CommandError::failed("Result could not be encoded"))?;
-    strip_host_paths(&mut value);
+    if !ctx.caller.shows_host_paths() {
+        strip_host_paths(&mut value);
+    }
     Ok(value)
 }
 
@@ -153,6 +155,7 @@ pub(super) fn call<'a>(
                 let store = ctx.store.clone();
                 if name == "preview_portable_playlist_export" {
                     encode(
+                        ctx,
                         &blocking(move || {
                             playlist_sync::preview_portable_playlist_export(&store, &id, &options)
                         })
@@ -171,6 +174,7 @@ pub(super) fn call<'a>(
                 let history = ctx.history.clone();
                 if name == "preview_history_playlist_export" {
                     encode(
+                        ctx,
                         &blocking(move || {
                             playlist_sync::preview_history_export(&history, &options)
                         })
@@ -188,6 +192,7 @@ pub(super) fn call<'a>(
                 let options: PortablePlaylistImportOptions = parse_arg(&a, "options")?;
                 let settings = ctx.store.settings().map_err(CommandError::failed)?;
                 encode(
+                    ctx,
                     &playlist_sync::preview_portable_playlist_import_with_options(
                         &ctx.store,
                         &ctx.acquisition,
@@ -230,7 +235,7 @@ pub(super) fn call<'a>(
                 .await
                 .map_err(failed)?;
                 ctx.notify_library();
-                encode(&result)
+                encode(ctx, &result)
             }
             "resolve_portable_playback_candidate" => {
                 let track = super::navigation::listing(&ctx.store, &a)?;
@@ -246,7 +251,7 @@ pub(super) fn call<'a>(
                 .await
                 .map_err(failed)?;
                 Ok(json!({"candidate": match candidate {
-                    Some(candidate) => encode(&candidate)?,
+                    Some(candidate) => encode(ctx, &candidate)?,
                     None => Value::Null,
                 }}))
             }
@@ -292,7 +297,7 @@ pub(super) fn call<'a>(
                 .await
                 .map_err(failed)?;
                 ctx.notify_library();
-                encode(&result)
+                encode(ctx, &result)
             }
             "place_imported_playlist_items" => {
                 let id = str_arg(&a, "collectionId", 300)?;
@@ -321,12 +326,13 @@ pub(super) fn call<'a>(
                     playlist_hierarchy::place_imported_items(&store, &id, &folder, &section, count)
                 })
                 .await?;
-                encode(&hierarchy)
+                encode(ctx, &hierarchy)
             }
             "get_playlist_mirror_options" => {
                 let id = str_arg(&a, "collectionId", 300)?;
                 let store = ctx.store.clone();
                 encode(
+                    ctx,
                     &blocking(move || {
                         playlist_mirror_options::get_playlist_mirror_options(&store, &id)
                     })
@@ -354,6 +360,7 @@ pub(super) fn call<'a>(
                 }
                 let store = ctx.store.clone();
                 encode(
+                    ctx,
                     &blocking(move || {
                         playlist_mirror_options::set_playlist_mirror_options(&store, &id, options)
                     })
@@ -362,7 +369,10 @@ pub(super) fn call<'a>(
             }
             "get_history_mirror_options" => {
                 let store = ctx.store.clone();
-                encode(&blocking(move || playlist_sync::get_history_mirror_options(&store)).await?)
+                encode(
+                    ctx,
+                    &blocking(move || playlist_sync::get_history_mirror_options(&store)).await?,
+                )
             }
             "set_history_mirror_options" => {
                 let mut raw = a.get("options").cloned().unwrap_or(Value::Null);
@@ -379,6 +389,7 @@ pub(super) fn call<'a>(
                 }
                 let store = ctx.store.clone();
                 encode(
+                    ctx,
                     &blocking(move || playlist_sync::set_history_mirror_options(&store, options))
                         .await?,
                 )
@@ -399,7 +410,7 @@ pub(super) fn call<'a>(
                 })
                 .await?;
                 ctx.notify_library();
-                encode(&status)
+                encode(ctx, &status)
             }
             "resume_playlist_mirror" => {
                 let id = str_arg(&a, "collectionId", 300)?;
@@ -434,7 +445,7 @@ pub(super) fn call<'a>(
                     playlist_hierarchy::save(&store, &hierarchy)
                 })
                 .await?;
-                encode(&saved)
+                encode(ctx, &saved)
             }
             "list_remote_playlist_bindings" => {
                 let provider = optional_str_arg(&a, "provider", 32)?;
@@ -448,7 +459,7 @@ pub(super) fn call<'a>(
                 }
                 let service = remote_service(ctx);
                 let bindings = blocking(move || service.list_bindings(provider.as_deref())).await?;
-                let mut value = encode(&bindings)?;
+                let mut value = encode(ctx, &bindings)?;
                 if let Some(items) = value.as_array_mut() {
                     for item in items {
                         if let Some(object) = item.as_object_mut() {
