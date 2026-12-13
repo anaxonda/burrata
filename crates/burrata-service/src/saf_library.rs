@@ -202,8 +202,11 @@ pub async fn import_folder(
             };
         drop(file);
         let pseudo_path = format!("{PATH_SCHEME}{}/{}", folder.id, doc.relative_path);
-        if track.title.trim().is_empty() {
-            // The tags are read from an unnamed descriptor, so an untagged file has no name to fall back on.
+        let descriptor_name = read_path
+            .file_stem()
+            .map(|stem| stem.to_string_lossy().into_owned());
+        if track.title.trim().is_empty() || descriptor_name.as_deref() == Some(track.title.trim()) {
+            // The tags are read from a descriptor (named by its number), so an untagged file would be titled with that number.
             track.title = std::path::Path::new(&doc.relative_path)
                 .file_stem()
                 .map(|stem| stem.to_string_lossy().trim().to_owned())
@@ -358,6 +361,16 @@ mod tests {
             .expect("locator recorded");
         let locator = store.get_asset_locator(&asset_id).unwrap().unwrap();
         assert_eq!(locator.label, "Music/Artist/Album/good.wav");
+        // An untagged file is titled by its file name, never by the descriptor number it was read through.
+        assert_eq!(
+            store
+                .get_asset_by_id(&asset_id)
+                .unwrap()
+                .unwrap()
+                .track
+                .title,
+            "good"
+        );
         // Playback opens the imported file through its library path, and the result can seek.
         burrata_core::local_source::set_opener(Arc::new(SafOpener {
             store: Arc::new(
