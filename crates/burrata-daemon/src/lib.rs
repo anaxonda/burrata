@@ -129,6 +129,14 @@ impl std::fmt::Debug for DaemonConfig {
 }
 
 impl DaemonConfig {
+    /// Keep connector credentials in memory only. Every test config calls this:
+    /// a test must never read or write the real OS keyring (see
+    /// `burrata_providers::connections::forbid_real_keyring_in_tests`).
+    pub fn use_memory_credentials(&mut self) -> &mut Self {
+        self.credentials = Some(burrata_providers::connections::MemoryCredentialStore::new());
+        self
+    }
+
     pub fn new(data_dir: PathBuf) -> Self {
         Self {
             data_dir,

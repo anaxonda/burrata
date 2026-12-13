@@ -21,6 +21,7 @@ async fn daemon(
 ) -> (burrata_daemon::RunningDaemon, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
     let mut config = DaemonConfig::new(dir.path().join("data"));
+    config.use_memory_credentials();
     config.start_playback = false;
     configure(&mut config);
     (start(config).await.unwrap(), dir)

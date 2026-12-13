@@ -31,6 +31,7 @@ async fn web(with_ui: bool, remote_manage: bool) -> Web {
     let ui = tempfile::tempdir().unwrap();
     write_ui(ui.path());
     let mut config = DaemonConfig::new(dir.path().to_path_buf());
+    config.use_memory_credentials();
     config.start_playback = false;
     config.remote_manage = remote_manage;
     if with_ui {
@@ -895,6 +896,7 @@ async fn the_https_listener_serves_the_ui_and_sets_secure_cookies() {
     let ui = tempfile::tempdir().unwrap();
     write_ui(ui.path());
     let mut config = DaemonConfig::new(dir.path().to_path_buf());
+    config.use_memory_credentials();
     config.start_playback = false;
     config.listen = "0.0.0.0:0".parse().unwrap();
     config.allow_network = true;

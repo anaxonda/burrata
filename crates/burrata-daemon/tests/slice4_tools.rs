@@ -33,6 +33,7 @@ impl Harness {
     async fn start() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let mut config = DaemonConfig::new(dir.path().join("data"));
+        config.use_memory_credentials();
         config.start_playback = false;
         let daemon = start(config).await.unwrap();
         daemon
@@ -357,6 +358,7 @@ async fn create_inspect_and_restore_round_trip() {
     let Harness { dir, daemon, .. } = h;
     daemon.shutdown().await;
     let mut config = DaemonConfig::new(dir.path().join("data"));
+    config.use_memory_credentials();
     config.start_playback = false;
     let daemon = start(config).await.unwrap();
     let store = &daemon.service.ctx.store;

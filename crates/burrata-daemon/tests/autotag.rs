@@ -58,6 +58,7 @@ async fn wait_for<T>(mut check: impl FnMut() -> Option<T>) -> T {
 async fn a_finished_download_is_tagged_from_the_catalog_on_the_daemon() {
     let dir = tempfile::tempdir().unwrap();
     let mut config = DaemonConfig::new(dir.path().join("data"));
+    config.use_memory_credentials();
     config.start_playback = false;
     let daemon = start(config).await.unwrap();
     daemon
@@ -114,6 +115,7 @@ async fn a_finished_download_is_tagged_from_the_catalog_on_the_daemon() {
 async fn an_unmatched_download_stays_untouched_and_disabled_tagging_pauses() {
     let dir = tempfile::tempdir().unwrap();
     let mut config = DaemonConfig::new(dir.path().join("data"));
+    config.use_memory_credentials();
     config.start_playback = false;
     let daemon = start(config).await.unwrap();
     daemon
@@ -163,6 +165,7 @@ async fn an_unmatched_download_stays_untouched_and_disabled_tagging_pauses() {
 async fn finished_downloads_are_queued_for_analysis_on_the_daemon() {
     let dir = tempfile::tempdir().unwrap();
     let mut config = DaemonConfig::new(dir.path().join("data"));
+    config.use_memory_credentials();
     config.start_playback = false;
     let daemon = start(config).await.unwrap();
     let ctx = &daemon.service.ctx;
